@@ -14,7 +14,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { Readable, Transform, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { appMaxBytes, refused, type AppId, type RunnerId } from "@opensteer/core";
+import { appMaxBytes, refused, type AppId, type RunnerId, type ThreadId } from "@opensteer/core";
 import {
   appFrameHeaders,
   prepareAppHtml,
@@ -57,6 +57,7 @@ export interface PluginRunnerConnection {
    * which its strict frames refuse by ending its connection.
    */
   readonly withoutPluginServers?: string;
+  readonly taskPreview?: true;
 }
 
 /**
@@ -211,13 +212,22 @@ export class PluginTunnel {
 
   /** Opens one exchange to the exact running spec; a connect never starts a server. */
   async connect(
-    spec: AppRuntimeSpec,
+    spec:
+      | AppRuntimeSpec
+      | {
+          readonly preview: true;
+          readonly threadId: ThreadId;
+          readonly appId: AppId;
+          readonly targetRunnerId: RunnerId;
+          readonly port: number;
+        },
     signal: AbortSignal,
     expectedConnection?: RunnerConnectionId,
   ): Promise<{ stream: Duplex; port: number }> {
     const count = this.#counts.get(spec.appId) ?? 0;
     if (count >= 64) throw new PluginTunnelError("Too many requests to this app");
-    const computerId = spec.targetRunnerId ?? spec.folder.computerId;
+    const computerId =
+      "preview" in spec ? spec.targetRunnerId : (spec.targetRunnerId ?? spec.folder.computerId);
     const connection = this.#runners.appConnection(computerId);
     if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
       throw new PluginTunnelError("The app's computer is not connected");
@@ -225,6 +235,10 @@ export class PluginTunnel {
     // Kept for 0.1.808: its strict frames refuse this tree's spec, and it was sent no start.
     if (connection.withoutPluginServers)
       throw new PluginTunnelError(connection.withoutPluginServers);
+    if ("preview" in spec && (!connection.taskPreview || connection.withoutApps))
+      throw new PluginTunnelError(
+        "Update Opensteer on the task’s computer to preview a dev server.",
+      );
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;
@@ -258,7 +272,17 @@ export class PluginTunnel {
         await this.#runners.requestApp(
           computerId,
           connection.connectionId,
-          { type: "host.app.connect", requestId: randomUUID(), spec, ticket },
+          "preview" in spec
+            ? {
+                type: "host.app.preview",
+                threadId: spec.threadId,
+                requestId: randomUUID(),
+                appId: spec.appId,
+                generation: 1,
+                port: spec.port,
+                ticket,
+              }
+            : { type: "host.app.connect", requestId: randomUUID(), spec, ticket },
           setup,
         ),
       );
@@ -361,11 +385,17 @@ export function appOriginSetCookie(value: string): string | undefined {
 }
 export function appOriginRequestHeaders(
   headers: IncomingHttpHeaders,
+  preview = false,
 ): Record<string, string | string[]> {
   const forwarded = appProxyHeaders(headers);
   if (headers.authorization !== undefined) forwarded.authorization = headers.authorization;
   const cookie = appOriginCookies(headers.cookie);
   if (cookie) forwarded.cookie = cookie;
+  if (preview) {
+    for (const name of Object.keys(forwarded))
+      if (name.startsWith("cf-") || name.startsWith("x-opensteer-") || name === "true-client-ip")
+        delete forwarded[name];
+  }
   delete forwarded["x-opensteer-app-origin"];
   delete forwarded["x-opensteer-app-token"];
   return forwarded;
@@ -463,7 +493,28 @@ export function appRequestPath(value: string): string {
     throw refused("bad_request", "Use a normalized app-relative HTTP path");
   return value;
 }
+export class PreviewRedirectRefused extends Error {}
+
+/** Always emit an absolute path on the isolated origin. Never hand a browser a
+ * second authority, including one introduced by normalizing a relative path. */
+function previewLocation(location: string, origin: string | undefined, path: string, port: number) {
+  if (!origin) return null;
+  try {
+    const url = new URL(location, new URL(path, origin));
+    if (url.username || url.password || url.pathname.startsWith("//")) return null;
+    const local =
+      url.protocol === "http:" &&
+      Number(url.port) === port &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    if (!local && (url.origin !== origin || !["http:", "https:"].includes(url.protocol)))
+      return null;
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return null;
+  }
+}
 export async function requestAppHttp(input: {
+  readonly preview?: true;
   readonly connect: (signal: AbortSignal) => Promise<{ stream: Duplex; port: number }>;
   readonly method: string;
   readonly path: string;
@@ -477,7 +528,7 @@ export async function requestAppHttp(input: {
 }): Promise<AppHttpResponse> {
   appRequestPath(input.path);
   const headers = input.originMode
-    ? appOriginRequestHeaders(input.headers)
+    ? appOriginRequestHeaders(input.headers, input.preview)
     : appProxyHeaders(input.headers);
   const length = headers["content-length"];
   if (
@@ -537,7 +588,17 @@ export async function requestAppHttp(input: {
   delete outgoing["x-frame-options"];
   outgoing["content-type"] = response.headers["content-type"] ?? "application/octet-stream";
   const location = response.headers.location;
-  if (location) {
+  if (input.preview) {
+    delete outgoing.refresh;
+    if (location !== undefined) {
+      const next = previewLocation(location, input.originMode?.origin, input.path, port);
+      if (!next) {
+        response.destroy();
+        throw new PreviewRedirectRefused();
+      }
+      outgoing.location = next;
+    }
+  } else if (location) {
     if (location.startsWith("/") && !location.startsWith("//"))
       outgoing.location = input.prefix + location;
     else {
@@ -556,6 +617,7 @@ export async function requestAppHttp(input: {
     }
   }
   if (
+    !input.preview &&
     input.theme &&
     /^text\/html(?:;|$)/iu.test(String(outgoing["content-type"])) &&
     input.method !== "HEAD" &&
@@ -689,6 +751,7 @@ function fromLoopbackListener(request: FastifyRequest): boolean {
 export function appCertificateNames(
   database: Kysely<DatabaseSchema>,
   pluginPage: (plugin: string, activeVersion: string) => Promise<boolean>,
+  previewIds?: () => Iterable<string>,
 ): () => Promise<ReadonlySet<string>> {
   return async () => {
     const versions = await database
@@ -702,7 +765,7 @@ export function appCertificateNames(
       .where("plugin.deleting", "=", false)
       .where("version.prunedAt", "is", null)
       .execute();
-    const ids = new Set<string>();
+    const ids = new Set<string>(previewIds?.());
     for (const { id, pageSource, sandbox } of versions)
       if (pageSource || (sandbox?.hasPage === null && (await pluginPage(id, sandbox.deploymentId))))
         ids.add(id);

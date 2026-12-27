@@ -1557,6 +1557,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["harness.modelServers.discover", { environmentId: machine.environmentId }],
       ["needsYou.get", {}],
       ["references.resolve", { ids: [readTask] }],
+      ["task.preview", { threadId: readTask, port: 3000, path: "/", theme: "dark" }],
       ["thread.browserUsage.get", { threadId: readTask, runIds: [] }],
       ["thread.messages.list", { threadId: readTask }],
     ];
@@ -1724,6 +1725,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     {
       kind: "not a Home command",
       why: "runs a declared plugin tool and records its execution",
+    },
+  ],
+  [
+    "POST /v1/rpc/task.preview",
+    {
+      kind: "not a Home command",
+      why: "opens or closes the signed-in person's own view of what their task serves on its computer, held in memory: writes nothing",
     },
   ],
   ["POST /v1/personal-remote-access/account-link/consume", { kind: "door" }],

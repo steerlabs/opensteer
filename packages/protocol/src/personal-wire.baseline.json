@@ -14,6 +14,7 @@
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
   "command browser.exit.set": "hosted-browser-exit-v1",
+  "rpc task.preview": "task-preview-v1",
   "rpc browser.hosted.open": "hosted-browser-v1",
   "rpc browser.hosted.hint": "hosted-browser-v1",
   "rpc voice.open": "voice-run-v1",
@@ -887,6 +888,57 @@
     "cursor"
    ],
    "additionalProperties": false
+  },
+  "rpc task.preview": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "threadId": {
+       "type": "string",
+       "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "port": {
+       "type": "integer",
+       "minimum": 1024,
+       "maximum": 65535
+      },
+      "path": {
+       "type": "string",
+       "maxLength": 1024,
+       "pattern": "^\\/(?![/\\\\])[^\\s\\\\#\\p{Cc}]*$"
+      },
+      "theme": {
+       "type": "string",
+       "enum": [
+        "light",
+        "dark"
+       ]
+      }
+     },
+     "required": [
+      "threadId",
+      "port",
+      "path",
+      "theme"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "close": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      }
+     },
+     "required": [
+      "close"
+     ],
+     "additionalProperties": false
+    }
+   ]
   },
   "rpc plugins.page.view": {
    "type": "object",
@@ -31244,6 +31296,53 @@
    "required": [
     "plugins",
     "cursor"
+   ]
+  },
+  "rpc task.preview": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "id": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "entryUrl": {
+       "type": "string",
+       "maxLength": 4096,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "id",
+      "entryUrl"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "waiting": {
+       "type": "boolean",
+       "const": true
+      }
+     },
+     "required": [
+      "waiting"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "closed": {
+       "type": "boolean",
+       "const": true
+      }
+     },
+     "required": [
+      "closed"
+     ]
+    }
    ]
   },
   "rpc plugins.page.view": {

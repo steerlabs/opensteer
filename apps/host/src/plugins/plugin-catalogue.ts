@@ -71,6 +71,8 @@ export interface CatalogueRow {
 
 /** One activation of a plugin's page: a new version or a rollback is another. */
 export interface PluginPage {
+  /** Only an isolated, private task preview has a single viewing session and no app API. */
+  readonly previewSession?: string;
   readonly name: string;
   readonly version: number;
   readonly generation: number;

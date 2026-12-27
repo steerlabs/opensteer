@@ -65,6 +65,9 @@ vi.mock("../markdown/asset-image.js", () => ({
   AssetImage: () => null,
   RetainedToolImage: () => null,
 }));
+vi.mock("../thread/task-preview.js", () => ({
+  usePreviewLink: () => ({ offered: false, open: () => false, view: null }),
+}));
 vi.mock("../thread/node-watch.js", () => ({
   useNodeWatch: () => ({ snapshot: null, unreachable: true }),
 }));

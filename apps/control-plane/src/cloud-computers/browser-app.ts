@@ -39,10 +39,18 @@ const browserAppSchema = z.strictObject({
   /** What the person is asked to allow. */
   name: z.string().trim().min(1).max(80),
   redirectUri: NativeOAuthRedirectUriSchema,
+  /** Also accept a loopback redirect on a port chosen at sign-in (RFC 8252 §7.3). */
+  loopback: z.literal(true).optional(),
   /** Signs everybody out of it, for good. Nothing else does: one left out is only paused. */
   ended: z.literal(true).optional(),
 });
 export type BrowserApp = z.infer<typeof browserAppSchema>;
+
+function redirectUris(app: BrowserApp) {
+  return app.loopback
+    ? [app.redirectUri, "http://127.0.0.1/oauth/account-callback"]
+    : [app.redirectUri];
+}
 
 /** A redirect scheme belongs to one installed app, so no two clients may share one. */
 export const BrowserAppsSchema = z
@@ -109,7 +117,7 @@ export async function ensureBrowserApps(
           before &&
           (app.ended ||
             before.name !== app.name ||
-            JSON.stringify(before.redirectUris) !== JSON.stringify([app.redirectUri]))
+            JSON.stringify(before.redirectUris) !== JSON.stringify(redirectUris(app)))
         );
       })
       .map((app) => app.clientId);
@@ -142,7 +150,7 @@ export async function ensureBrowserApps(
         softwareId: "browser-app",
         softwareVersion: null,
         softwareStatement: null,
-        redirectUris: JSON.stringify([app.redirectUri]),
+        redirectUris: JSON.stringify(redirectUris(app)),
         postLogoutRedirectUris: null,
         tokenEndpointAuthMethod: "none",
         grantTypes: JSON.stringify(["authorization_code", "refresh_token"]),

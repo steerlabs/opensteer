@@ -17,6 +17,8 @@ import {
   webLinkSelection,
   type WebLinkFailureActions,
 } from "../desktop/web-links.js";
+import { TaskPreview } from "./workspace/task-preview.js";
+import type { TaskPreviewLink } from "@opensteer/client/host";
 import { openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
 import { RequestIdSchema, type ExecutionPreferences, type NotificationView } from "@opensteer/core";
@@ -454,9 +456,10 @@ export function AppShell({
           ?.runnerId ?? null);
   const thisMachineId = thisComputerRunnerId({ hostingRunnerId, localRunnerId });
   webLinkHere.current = thisMachineId;
+  const [preview, setPreview] = useState<TaskPreviewLink | null>(null);
   const openWebLink = useCallback(
     (address: string, threadId: string | null = null) =>
-      openWorkspaceWebLink(hostClient, nav, address, thisMachineId, threadId),
+      openWorkspaceWebLink(hostClient, nav, address, thisMachineId, threadId, setPreview),
     [hostClient, nav, thisMachineId],
   );
   // A window an app opened or a navigation of its frame reaches main, which hands it back here.
@@ -1126,6 +1129,15 @@ export function AppShell({
         toggleSidebar={toggleSidebarShortcut}
       >
         <WorkspaceInteractions hostClient={hostClient}>
+          {preview && (
+            <TaskPreview
+              key={preview.threadId + preview.port + preview.path + preview.hash}
+              target={preview}
+              client={hostClient}
+              onNavigate={setPreview}
+              onClose={() => setPreview(null)}
+            />
+          )}
           <WebLinkFailure failure={webLinkFailure} onResolve={() => setWebLinkFailure(null)} />
           <ConversationShown at={conversation} />
           <StandingAsks hostClient={hostClient} onOpen={openAsk} />

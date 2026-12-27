@@ -1,4 +1,4 @@
-import { AppIdSchema, RunnerIdSchema, type AppId, type RunnerId } from "@opensteer/core";
+import { createId, AppIdSchema, RunnerIdSchema, type AppId, type RunnerId } from "@opensteer/core";
 import {
   AppRuntimeSpecSchema,
   HostAppRequestSchema,
@@ -135,4 +135,15 @@ describe("a plugin server on a phone", () => {
     await plugins.sync(secondMac, connection, [{ spec, desiredState: "running" }]);
     expect(sent).toEqual([expect.objectContaining({ type: "host.apps.sync", apps: [] })]);
   });
+});
+
+it("never sends a private preview to an older Runner or treats it as a plugin", async () => {
+  const { tunnel: hub, sent } = tunnel({});
+  await expect(
+    hub.connect(
+      { appId, preview: true, threadId: createId("thread"), targetRunnerId: secondMac, port: 5173 },
+      AbortSignal.timeout(500),
+    ),
+  ).rejects.toThrow("Update");
+  expect(sent).toEqual([]);
 });

@@ -6,7 +6,7 @@ import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
 import { ConnectChrome } from "./chrome/connect-chrome.js";
 import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
-import { WebhookSetup } from "./plugins/plugin-page.js";
+import { WebhookSetup } from "./plugins/webhook-setup.js";
 import {
   chatLinkAction,
   commandCardLines,

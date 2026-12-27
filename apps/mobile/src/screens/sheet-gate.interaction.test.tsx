@@ -195,6 +195,10 @@ vi.mock("./use-deployment-update.js", hollow);
 vi.mock("./deployment-update.js", hollow);
 vi.mock("../iphone-apps/context.js", () => ({ useOptionalIphoneApps: () => null }));
 vi.mock("../phone-setup/removed-view.js", hollow);
+vi.mock("../thread/task-preview.js", () => ({
+  TaskPreview: () => null,
+  usePreviewLink: () => ({ offered: false, open: () => false, view: null }),
+}));
 vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));

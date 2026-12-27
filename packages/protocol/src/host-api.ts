@@ -2325,6 +2325,11 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.installed.page"].input,
     pluginReads["plugins.installed.page"].output,
   ),
+  "task.preview": declaration(
+    "POST",
+    pluginReads["task.preview"].input,
+    pluginReads["task.preview"].output,
+  ),
   "plugins.page.view": declaration(
     "GET",
     pluginReads["plugins.page.view"].input,
@@ -2948,6 +2953,7 @@ export const hostFeatureCapabilities: Readonly<
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
   "command browser.exit.set": "hosted-browser-exit-v1",
+  "rpc task.preview": "task-preview-v1",
   "rpc browser.hosted.open": "hosted-browser-v1",
   "rpc browser.hosted.hint": "hosted-browser-v1",
   "rpc voice.open": "voice-run-v1",

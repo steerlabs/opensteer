@@ -1,11 +1,12 @@
-import type { BrowserTabHistory, BrowserSecurityState } from "@opensteer/core";
+import type { BrowserTabHistory, BrowserSecurityState, TabId } from "@opensteer/core";
 import { useNavigate } from "react-router";
 import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
 import { useTabCloser } from "../workspace/tab-closer.js";
 import { BrowserDownloads } from "./browser-downloads.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
+import { taskLinkOrigin } from "../workspace/task-link-origin.js";
 import { Popover } from "../popover.js";
-import { browserAddressParts } from "@opensteer/client/host";
+import { browserAddressParts, offeredPreviewLink, taskForPreview } from "@opensteer/client/host";
 import {
   sameIdentity,
   startPageIndex,
@@ -425,10 +426,16 @@ const BrowserAddress = memo(function BrowserAddress({
       if (action.kind === "switch-to-place")
         workspace?.nav.beginPlaceOperation({ byPerson: true })(action.destination);
       else if (action.kind === "open-url" || action.kind === "search-web") {
-        onNavigate(
-          action.kind === "open-url" ? action.url : webSearchUrl(action.query),
-          row.kind === "address",
+        const address = action.kind === "open-url" ? action.url : webSearchUrl(action.query);
+        const snapshot = omnibox.hostClient.getSnapshot();
+        const opened = tabId ? snapshot.tabs.get(tabId as TabId)?.openedBy : null;
+        const task = taskForPreview(
+          opened ?? undefined,
+          tabId ? taskLinkOrigin(omnibox.hostClient, tabId) : null,
         );
+        if (workspace && offeredPreviewLink(snapshot, task, address))
+          workspace.openWebLink(address, task);
+        else onNavigate(address, row.kind === "address");
         onNavigated?.();
       }
     },

@@ -250,6 +250,7 @@ function pluginsUnavailable(): ReturnType<PluginOwnerApi["reads"]> {
     "plugins.server.secrets.list": refuse,
     "plugins.skills.list": refuse,
     "plugins.versions.list": refuse,
+    "task.preview": refuse,
     "plugins.page.view": refuse,
     "plugins.catalog.list": refuse,
     "plugins.catalog.get": refuse,

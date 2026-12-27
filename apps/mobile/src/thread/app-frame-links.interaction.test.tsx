@@ -17,6 +17,7 @@ const navigation = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
+  Modal: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   Alert: { alert: vi.fn() },
   Linking: linking,
   Platform: { OS: "ios", Version: "27.0", isPad: false, select: () => undefined },
@@ -83,6 +84,7 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  DisplayTitle: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
   monoFontFamily: "Menlo",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -112,6 +114,12 @@ function phone(deploymentId: string): IphoneAppsController {
     getState: () => state,
     subscribe: () => () => undefined,
   } as unknown as IphoneAppsController;
+}
+
+/** The Home says that it shows a task's own page. */
+function offersPreviews(host: MockHostClient) {
+  const snapshot = host.getSnapshot();
+  vi.spyOn(host, "getSnapshot").mockReturnValue({ ...snapshot, taskPreviewAvailable: true });
 }
 
 function app(
@@ -379,4 +387,66 @@ it("never hands the web view an address without a host from a real Home: the pag
     expect(frameSource(repaired, false)).toBeNull();
   // A mock's base64 page isn't read: the mock never makes one.
   expect(frameSource("data:text/html;base64,PHA+", true)).toBeNull();
+});
+
+it("shows a conversation's localhost link only in its private preview and closes it with the view", async () => {
+  const { host, openWindow, threadId } = app("conversation");
+  const id = "app_11111111-1111-1111-1111-111111111111";
+  const entryUrl = "https://ceirceirceirceirceirceirce.pages.example.test/dev";
+  const preview = vi.fn().mockResolvedValue({ ok: true, data: { id, entryUrl } });
+  Object.assign(host.rpc, { "task.preview": preview });
+  offersPreviews(host);
+  const open = vi.spyOn(host as unknown as TabsClient, "openTab");
+  await act(async () => {
+    openWindow("http://localhost:5173/dev");
+  });
+  expect(preview).toHaveBeenCalledWith({ threadId, port: 5173, path: "/dev", theme: "dark" });
+  expect(webViews.at(-1)!.source).toEqual({ uri: entryUrl });
+  const view = webViews.at(-1)!;
+  for (const navigationType of [undefined, "click"]) {
+    expect(
+      view.onShouldStartLoadWithRequest!({
+        url: "https://outside.example.test/",
+        isTopFrame: true,
+        navigationType,
+      } as Parameters<NonNullable<WebViewProps["onShouldStartLoadWithRequest"]>>[0]),
+    ).toBe(false);
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(linking.openURL).not.toHaveBeenCalled();
+  act(() => roots.pop()!.unmount());
+  expect(preview).toHaveBeenLastCalledWith({ close: id });
+});
+
+it("shows how to start a stopped server before mounting a WebView and opens it when ready", async () => {
+  const { host, openWindow } = app("conversation");
+  const id = "app_11111111-1111-1111-1111-111111111111";
+  const entryUrl = "https://ceirceirceirceirceirceirce.pages.example.test/dev";
+  const preview = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data: { waiting: true } })
+    .mockResolvedValue({ ok: true, data: { id, entryUrl } });
+  Object.assign(host.rpc, { "task.preview": preview });
+  offersPreviews(host);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      openWindow("http://localhost:5173/dev");
+    });
+    expect(document.body.textContent).toContain("Nothing is running here yet");
+    expect(document.body.textContent).toContain(
+      "Ask your agent to start the dev server. The page opens here by itself.",
+    );
+    expect(webViews.some((v) => (v.source as { uri?: string })?.uri === entryUrl)).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(webViews.at(-1)!.source).toEqual({ uri: entryUrl });
+    expect(document.body.textContent).not.toContain("Nothing is running here yet");
+    act(() => roots.pop()!.unmount());
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(preview).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

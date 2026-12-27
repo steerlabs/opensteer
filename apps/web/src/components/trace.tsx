@@ -1,3 +1,5 @@
+import { previewLinks } from "@opensteer/client/host";
+import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 import { onEachSecond } from "../second-clock.js";
 import {
   Suspense,
@@ -710,6 +712,7 @@ function PlaceRow({ entry }: { readonly entry: PlaceEntry }) {
 function ToolDetail({ tool: preview }: { readonly tool: ToolEntry }) {
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
+  const workspace = useOptionalWorkspace();
   const detail = useToolOutput(client, threadId, preview);
   const tool = detail.tool;
   const body = useMemo(() => toolBody(tool), [tool]);
@@ -724,6 +727,18 @@ function ToolDetail({ tool: preview }: { readonly tool: ToolEntry }) {
           <AssetImage key={image.path} path={image.path} />
         ))}
       </TranscriptImageContext>
+      {workspace && threadId && body.output
+        ? previewLinks(body.output).map((url) => (
+            <button
+              type="button"
+              key={url}
+              className="btn btn--small btn--ghost"
+              onClick={() => workspace.openWebLink(url, threadId)}
+            >
+              Open {url}
+            </button>
+          ))
+        : null}
       {body.summary ? <p className="trace-detail__summary">{body.summary}</p> : null}
       {body.command ? <pre className="trace-code trace-code--command">{body.command}</pre> : null}
       {body.files.map((file, index) => (

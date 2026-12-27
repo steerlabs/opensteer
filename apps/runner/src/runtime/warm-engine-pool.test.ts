@@ -217,3 +217,13 @@ it("pins work across idle deadlines and cache churn but still yields to memory p
     vi.useRealTimers();
   }
 });
+
+it("only the owning task can use an idle engine's preview scope", async () => {
+  const pool = new WarmEnginePool({ retire: async () => {} });
+  const id = "thr_a" as never;
+  await pool.put({ threadId: id, scope: "one" } as never);
+  expect(pool.idleScope(id)).toBe("one");
+  expect(pool.idleScope("thr_b" as never)).toBeUndefined();
+  await pool.take(id);
+  expect(pool.idleScope(id)).toBeUndefined();
+});

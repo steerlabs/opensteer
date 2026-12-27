@@ -227,6 +227,10 @@ async function mount(
     ),
   );
   await settle();
+  // A direct link to a Settings page may have started a section import on mount.
+  if ((typeof entry === "string" ? entry : entry.pathname).startsWith("/settings/")) {
+    await act(async () => vi.dynamicImportSettled());
+  }
   return node;
 }
 

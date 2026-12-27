@@ -6514,6 +6514,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   return {
     snapshot: {
       chatTasksAvailable: available.has("chat-tasks-v1"),
+      taskPreviewAvailable: available.has("task-preview-v1"),
       taskIdAvailable: available.has("task-id-v1"),
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),

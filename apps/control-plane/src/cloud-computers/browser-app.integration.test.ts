@@ -89,7 +89,7 @@ integration("The service owner's native browser apps", () => {
     return { id, account };
   }
 
-  async function authorize(account: Person, app: typeof computerApp, asked = scope) {
+  async function authorize(account: Person | undefined, app: typeof computerApp, asked = scope) {
     const verifier = randomBytes(32).toString("base64url");
     const query = new URLSearchParams({
       client_id: app.clientId,
@@ -104,9 +104,10 @@ integration("The service owner's native browser apps", () => {
     const response = await f.http({
       method: "GET",
       url: `/api/auth/oauth2/authorize?${query}`,
-      headers: { ...account.headers, accept: "application/json" },
+      headers: { ...account?.headers, accept: "application/json" },
       redirect: "manual",
     });
+    if (!account) expect(response.statusCode, response.body).toBe(200);
     const location = response.headers.location ?? response.json().url;
     return { verifier, location: new URL(location, publicOrigin) };
   }
@@ -135,17 +136,17 @@ integration("The service owner's native browser apps", () => {
       expect(consent.statusCode, consent.body).toBe(302);
       callback = new URL(consent.headers.location!);
     }
-    expect(`${callback.protocol}${callback.pathname}`).toBe(app.redirectUri);
+    expect(callback.href.split("?")[0]).toBe(app.redirectUri);
     expect(callback.searchParams.get("iss")).toBe(publicOrigin.origin);
     return {
       asked: location.pathname === "/consent",
-      redeem: () =>
+      redeem: (redirectUri = app.redirectUri) =>
         token({
           client_id: app.clientId,
           code: callback.searchParams.get("code")!,
           code_verifier: verifier,
           grant_type: "authorization_code",
-          redirect_uri: app.redirectUri,
+          redirect_uri: redirectUri,
         }),
     };
   }
@@ -229,6 +230,52 @@ integration("The service owner's native browser apps", () => {
     await pass();
     expect(calls("/end")).toEqual([]);
     expect(await open(renewed.json().access_token)).toEqual([200, { url: page }]);
+  });
+
+  it("lets an opted-in app receive its answer on the loopback interface, varying only the port", async () => {
+    const { account } = await owner();
+    const local = (port: number) => ({
+      ...computerApp,
+      redirectUri: `http://127.0.0.1:${port}/oauth/account-callback`,
+    });
+    const refused = async (app: typeof computerApp) => {
+      const { location } = await authorize(account, app);
+      expect(location.origin).toBe(publicOrigin.origin);
+      expect(location.searchParams.get("error")).toBe("invalid_redirect");
+    };
+    const unsupported = await authorize(undefined, local(50321));
+    expect(unsupported.location.origin + unsupported.location.pathname).toBe(
+      publicOrigin.origin + "/sign-in/failed",
+    );
+    expect(unsupported.location.searchParams.get("error")).toBe("invalid_redirect");
+    await refused(local(50321));
+    const original = await signIn(account);
+    const apps = [{ ...computerApp, loopback: true as const }, phoneApp];
+    await ensureBrowserApps(db, publicOrigin, apps);
+    expect((await renew(original.refresh_token)).statusCode).toBe(200);
+    const supported = await authorize(undefined, local(50321));
+    expect(supported.location.pathname).toBe("/sign-in");
+    await signIn(account, local(50321));
+    await signIn(account, local(51002));
+    await signIn(account, computerApp);
+    const unchanged = await allow(account, local(53007));
+    await ensureBrowserApps(db, publicOrigin, apps);
+    expect((await unchanged.redeem()).statusCode).toBe(200);
+    const pending = await allow(account, local(53007));
+    expect((await pending.redeem(local(53008).redirectUri)).statusCode).toBe(400);
+    await refused({ ...phoneApp, redirectUri: local(50321).redirectUri });
+    for (const redirectUri of [
+      "http://localhost:50321/oauth/account-callback",
+      "http://127.0.0.2:50321/oauth/account-callback",
+      "http://127.0.0.1:50321/oauth/other",
+      "http://127.0.0.1:50321/oauth/account-callback?extra=1",
+    ])
+      await refused({ ...computerApp, redirectUri });
+    const before = await allow(account, local(53881));
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp]);
+    expect((await before.redeem()).statusCode).toBe(400);
+    await refused(local(53881));
+    await signIn(account);
   });
 
   it("wants a recent sign-in, and only for this", async () => {

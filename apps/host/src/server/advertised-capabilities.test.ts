@@ -187,3 +187,15 @@ it("advertises what released apps ask for, whatever its setup", () => {
   });
   expect(bare).toEqual(expect.arrayContaining(releasedAppsAsk));
 });
+
+it("offers a look at a task's own page only where a page gets an address of its own", () => {
+  const offered = (appRealOrigins?: boolean) =>
+    advertisedCapabilities({
+      authenticator: { identity: { nativeOpenIdConfiguration: () => null } } as never,
+      plugins: { pages: { previews: {} } } as never,
+      ...(appRealOrigins === undefined ? {} : { appRealOrigins }),
+    }).includes("task-preview-v1");
+  expect(offered(true)).toBe(true);
+  expect(offered(false)).toBe(false);
+  expect(offered()).toBe(false);
+});

@@ -133,11 +133,13 @@ import {
   type AppId,
   type DeviceId,
 } from "@opensteer/core";
+import { TaskPreviews } from "../plugins/task-previews.js";
 import {
   agentsHeld,
   refreshAgentQueues,
   TabStore,
   AgentToolActivityStore,
+  taskPreviewComputer,
 } from "@opensteer/database";
 import { TabService } from "../tabs/tab-service.js";
 import { TabPreviewService } from "../tabs/tab-preview-service.js";
@@ -5436,7 +5438,12 @@ export async function createHostRuntime(
       accounts: (ids) => pluginAccountRecords(database, ids),
     });
     pluginTabPages = catalogue;
+    const previews = new TaskPreviews(
+      (owner, task) => taskPreviewComputer(database, owner, task),
+      pluginTunnel,
+    );
     const pluginPages = new PluginPages({
+      previews,
       catalogue,
       plugins: pluginStore,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
@@ -6128,6 +6135,7 @@ export async function createHostRuntime(
           store.database,
           async (plugin, version) =>
             (await pluginService?.skillCache.current(plugin, version))?.hasPage === true,
+          () => previews.ids(),
         ),
         homeOrigins: () => homeAddresses.current().origins,
         trustedProxy: hostTrustedProxy(config),

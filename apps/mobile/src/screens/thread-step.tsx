@@ -3,6 +3,8 @@ import { RetainedToolImage } from "../markdown/asset-image.js";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { AssetImage } from "../markdown/asset-image.js";
+import { usePreviewLink } from "../thread/task-preview.js";
+import { previewLinks } from "@opensteer/client/host";
 import { useToolOutput } from "@opensteer/client/react";
 import {
   activityStepHead,
@@ -23,8 +25,10 @@ import { useNodeWatch } from "../thread/node-watch.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
 import { ActionLine } from "../ui/action-line.js";
+import { AddressSentence } from "../ui/address-text.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice, monoFontFamily } from "../ui/primitives.js";
+import { sentence } from "../ui/sentence-parts.js";
 import { Symbol } from "../ui/symbol.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
@@ -122,6 +126,7 @@ function ToolDetail(props: {
   hostClient: HostClient;
   threadId: string;
 }): ReactNode {
+  const preview = usePreviewLink(props.hostClient, props.threadId);
   const detail = useToolOutput(props.hostClient, props.threadId, props.tool);
   const tool = detail.tool;
   const head = activityStepHead(tool);
@@ -142,6 +147,14 @@ function ToolDetail(props: {
           <AssetImage key={image.path} path={image.path} />
         ))}
       </TranscriptImageContext>
+      {preview.view}
+      {preview.offered && body.output
+        ? previewLinks(body.output).map((url) => (
+            <Pressable key={url} accessibilityRole="link" onPress={() => preview.open(url)}>
+              <AddressSentence parts={sentence`Open ${url}`} />
+            </Pressable>
+          ))
+        : null}
       {body.summary ? (
         <AppText role="body" selectable tone="soft">
           {body.summary}

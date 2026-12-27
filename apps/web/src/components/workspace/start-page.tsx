@@ -1,3 +1,4 @@
+import { rememberTaskLink } from "./task-link-origin.js";
 import { OmniboxResults, useOmnibox, omniboxChoosable as choosable } from "../browser/omnibox.js";
 import {
   memo,
@@ -17,6 +18,8 @@ import { useNavigate } from "react-router";
 import { DeviceIdSchema } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
+  offeredPreviewLink,
+  type TaskPreviewLink,
   workspaceBrowsers,
   browserCapabilities,
   browserProfileSettingsRows,
@@ -105,8 +108,11 @@ export function openWorkspaceWebLink(
   url: string,
   hereId: string | null,
   threadId: string | null,
+  preview?: (target: TaskPreviewLink) => void,
 ): void {
   const snapshot = hostClient.getSnapshot();
+  const localLink = preview && offeredPreviewLink(snapshot, threadId, url);
+  if (localLink && preview) return preview(localLink);
   const conversationRunnerId =
     threadId === null ? null : conversationComputerId(snapshot, threadId);
   const input = replyLinkTarget({
@@ -123,6 +129,7 @@ export function openWorkspaceWebLink(
   const target = pageOpenTarget(input, url, snapshot.machines);
   const local = beginLocalPage(hostClient, target, hereId);
   if (local) {
+    rememberTaskLink(hostClient, local, threadId);
     nav.beginPlaceOperation()({ kind: "tab", tabId: local });
     return;
   }
@@ -135,6 +142,7 @@ export function openWorkspaceWebLink(
     .openTab(target, { typed: true })
     .then(
       (tab) => {
+        rememberTaskLink(hostClient, tab.tabId, threadId);
         if (!show.standing()) release?.();
         show({ kind: "tab", tabId: tab.tabId });
       },

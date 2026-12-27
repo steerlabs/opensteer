@@ -675,6 +675,22 @@ export const pluginReads = {
       result: PluginCallResultSchema,
     }),
   },
+  "task.preview": {
+    input: z.union([
+      z.strictObject({
+        threadId: ThreadIdSchema,
+        port: z.number().int().min(1024).max(65535),
+        path: PluginPagePathSchema,
+        theme: z.enum(["light", "dark"]),
+      }),
+      z.strictObject({ close: PluginIdSchema }),
+    ]),
+    output: z.union([
+      z.object({ id: PluginIdSchema, entryUrl: z.url().max(4096) }),
+      z.object({ waiting: z.literal(true) }),
+      z.object({ closed: z.literal(true) }),
+    ]),
+  },
   "plugins.page.view": {
     input: z.strictObject({
       pluginId: PluginIdSchema,

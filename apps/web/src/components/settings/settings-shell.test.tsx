@@ -15,7 +15,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Outlet, Route, Routes, useNavigate } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ShellContext, useShell } from "../app-shell.js";
 import { defaultSettingsSection, settingsSectionForPath } from "./copy.js";
 import {
@@ -36,6 +36,13 @@ function ShellProbe() {
   shellSeenBySettings = useShell();
   return null;
 }
+
+// Static markup renders a suspended page's fallback. Let the section bundle arrive
+// once before inspecting the individual sections, leaving their own reads untouched.
+beforeAll(async () => {
+  renderSettings(placementFixtures().browser, "/settings/devices");
+  await import("./settings-sections.js");
+});
 
 describe("Settings navigation", () => {
   it("defaults to General and treats an unknown child as a real missing setting", () => {

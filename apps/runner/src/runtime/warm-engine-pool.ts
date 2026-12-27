@@ -127,6 +127,10 @@ export class WarmEnginePool {
     this.#retire = options.retire;
   }
 
+  idleScope(threadId: ThreadId): string | undefined {
+    return this.#idle.get(threadId)?.engine.scope;
+  }
+
   /** Whether an idle engine waits for the Thread's next Run. */
   has(threadId: ThreadId): boolean {
     return this.#idle.has(threadId);

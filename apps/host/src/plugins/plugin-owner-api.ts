@@ -144,7 +144,7 @@ export interface PluginOwnerApiOptions {
     ServerPart,
     "start" | "stop" | "secrets" | "install" | "uninstall" | "selectInstallation"
   >;
-  readonly pages?: Pick<PluginPages, "view">;
+  readonly pages?: Pick<PluginPages, "view"> & { readonly previews?: PluginPages["previews"] };
   readonly webhooks?: {
     service: Pick<PluginService, "webhook" | "readStream">;
     origin: () => Promise<string | undefined>;
@@ -297,6 +297,35 @@ export class PluginOwnerApi {
       "plugins.call": async (input, context) => {
         const session = await this.#owner(context);
         return rpcSuccess(await this.callTool(session.user.id, input, context.signal));
+      },
+      "task.preview": async (input, context) => {
+        const session = await this.#owner(context);
+        const previews = this.pages?.previews;
+        if (!previews || !this.#gateway) throw notFound();
+        if ("close" in input) {
+          previews.close(session, input.close);
+          return rpcSuccess({ closed: true as const });
+        }
+        this.#gateway.requireAppAddress();
+        const id = await previews.openWhenReady(
+          session,
+          input.threadId,
+          input.port,
+          context.signal,
+        );
+        if (id === null) return rpcSuccess({ waiting: true as const });
+        const entryUrl = this.#gateway.entryUrl(
+          id,
+          session,
+          input.theme,
+          context.headers,
+          input.path,
+        );
+        if (!entryUrl) {
+          previews.close(session, id);
+          throw notFound();
+        }
+        return rpcSuccess({ id, entryUrl });
       },
       "plugins.page.view": async (input, context) => {
         const session = await this.#owner(context);

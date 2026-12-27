@@ -571,6 +571,7 @@ function modulePrimaryMessageFence(message: PostAuthenticationHostMessage): Runn
     case "host.apps.sync":
     case "host.app.start":
     case "host.app.connect":
+    case "host.app.preview":
     case "host.app.stop":
     case "host.app.cancel":
       return message.fence;

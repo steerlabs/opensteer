@@ -1,4 +1,7 @@
+import { TaskPreview } from "./task-preview.js";
 import {
+  offeredPreviewLink,
+  type TaskPreviewLink,
   conversationComputerId,
   linkOnComputerNetwork,
   linkPlaces,
@@ -13,7 +16,7 @@ import { markdownLink } from "@opensteer/shared/markdownLinks";
 import { useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Alert, Linking, Platform } from "react-native";
 import { pageTargetFrom, useBrowserHere } from "../browser/browser-here.js";
 import { openMobileTab } from "../browser/open-tab.js";
@@ -56,6 +59,7 @@ export function ConversationLinksProvider(props: {
   readonly onOpen?: (() => void) | undefined;
 }): ReactNode {
   const { deploymentId, hostClient, onOpen, threadId } = props;
+  const [preview, setPreview] = useState<TaskPreviewLink | null>(null);
   const navigation = useNavigation();
   useHostSelector(hostClient, watchBrowserInventory);
   const here = useBrowserHere(hostClient, deploymentId);
@@ -140,6 +144,11 @@ export function ConversationLinksProvider(props: {
           void references?.open(url);
           return;
         }
+        const local = offeredPreviewLink(hostClient.getSnapshot(), threadId, url);
+        if (local) {
+          setPreview(local);
+          return;
+        }
         const target = tapped(url);
         if (target !== null) openOn(url, target);
         else {
@@ -202,6 +211,9 @@ export function ConversationLinksProvider(props: {
   return (
     <ConversationLinksContext.Provider value={links}>
       {props.children}
+      {preview && preview.threadId === threadId ? (
+        <TaskPreview target={preview} client={hostClient} onClose={() => setPreview(null)} />
+      ) : null}
     </ConversationLinksContext.Provider>
   );
 }
