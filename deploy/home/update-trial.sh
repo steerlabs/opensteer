@@ -41,9 +41,17 @@ room_for_trial() {
   local root space used free size available need
   # Both limits, plus 384 MiB for the live Home. Leave room for the restored
   # database, its indexes and WAL on Docker's disk, even after pulling images.
-  available=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) &&
-    [[ $available =~ ^[0-9]+$ ]] && ((available >= 1536)) ||
-    { echo 'Not enough available memory to try the new Home.' >&2; return 1; }
+  if [[ ${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true || ${1:-} == stopped ]]; then
+    available=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) &&
+      [[ $available =~ ^[0-9]+$ ]] || return 1
+    need=1536
+    if [[ ${1:-} == stopped ]]; then need=1152; fi
+    if ((available < need)); then
+      echo 'Not enough available memory to try the new Home.' >&2
+      wait_reason=memory
+      return 1
+    fi
+  fi
   root=$(docker info --format '{{.DockerRootDir}}') &&
     space=$(df -Pm -- "$root" | awk 'NR == 2 { print $3, $4 }') && read -r used free <<< "$space" &&
     size=$(postgres_tool psql -XAtc 'select pg_database_size(current_database())') &&
@@ -51,12 +59,35 @@ room_for_trial() {
     { echo 'Could not check disk space for the temporary database.' >&2; return 1; }
   # Only request growth for a shortfall. The extra space stays on the disk
   # after the trial. A repeat check before the pull includes the images.
+  if [[ ${1:-} == stopped ]]; then
+    # Allow another minute per GiB, at most half an hour in all.
+    trial_seconds=$((600 + 60 * (size / 1073741824 + 1)))
+    if ((trial_seconds > 1800)); then trial_seconds=1800; fi
+  fi
   need=$((512 + size / 524288))
   if [[ ${1:-} == before-pull ]]; then need=$((need + $(release_image_mib))); fi
   ((free >= need)) && return 0
   echo "The temporary database needs about $need MiB free. Docker has $free MiB." >&2
   request_update_space "$((used + need))"
+  wait_reason=disk
   return 1
+}
+
+trial_key() {
+  if [[ ${stopped:-false} == true ]]; then
+    # The stopped container still has its data mount. Stream this one file
+    # directly to the same tmpfs as in the live trial.
+    local container
+    container=$(host_container) || return 1
+    docker cp "$container:/var/lib/opensteer/keys/credential-v1.key" - |
+      tar -xOf - credential-v1.key | head -c 45
+  else
+    compose exec -T host sh -ec '
+      ulimit -c 0
+      key=/var/lib/opensteer/keys/credential-v1.key
+      test -f "$key" && test ! -L "$key" && head -c 45 "$key"
+    '
+  fi
 }
 
 # Only the credential key is needed from the old Host. Pipe it into tmpfs. Nothing
@@ -74,11 +105,7 @@ trial_host() {
   ((${#command[@]})) || return 1
   # The attached client must not keep the update lock after an interruption.
   # shellcheck disable=SC2016
-  compose exec -T host sh -ec '
-    ulimit -c 0
-    key=/var/lib/opensteer/keys/credential-v1.key
-    test -f "$key" && test ! -L "$key" && head -c 45 "$key"
-  ' 9>&- | docker run -i "${flags[@]}" --name "$host" --read-only --user 10001:10001 \
+  trial_key 9>&- | docker run -i "${flags[@]}" --name "$host" --read-only --user 10001:10001 \
     --memory 768m --memory-swap 768m --mount "type=volume,src=$trial-socket,dst=/var/run/postgresql,readonly,volume-nocopy" \
     --tmpfs /tmp:nosuid,nodev,noexec,size=64m --tmpfs /workspaces:nosuid,nodev,noexec,size=64m,uid=10001,gid=10001 \
     --tmpfs /var/lib/opensteer:nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700 \
@@ -110,7 +137,7 @@ trial_host() {
       ((status < 125)) && docker exec "$db" sh -ec '
         grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events && pg_isready -U opensteer
       ' >/dev/null &&
-        update_machine_healthy && pod_healthy "$(pod_snapshot)" || return 1
+        update_machine_healthy && trial_can_continue || return 1
       return 78
     fi
     if timeout 5 docker exec "$host" bash -c '
@@ -119,17 +146,24 @@ trial_host() {
     ' >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
+  wait_reason=timeout
+  echo 'The trial Host did not start within 240 seconds.' >&2
   return 1
 }
 
 # Maintenance waits for the same lock. Give it back promptly if the live
 # Home needs repair, and bound the whole try, including a stalled restore.
 trial_can_continue() {
-  pod_healthy "$(pod_snapshot)" && ((SECONDS < deadline))
+  if ((SECONDS >= deadline)); then
+    wait_reason=timeout
+    echo "The database trial exceeded ${trial_seconds:-600} seconds." >&2
+    return 1
+  fi
+  [[ ${stopped:-false} == true ]] || pod_healthy "$(pod_snapshot)"
 }
 
 run_update_trial() {
-  local trial=$1 db="$1-postgres" host="$1-host" image=$2 postgres=$3 until copy deadline=$((SECONDS + 600))
+  local trial=$1 db="$1-postgres" host="$1-host" image=$2 postgres=$3 until copy deadline=$((SECONDS + ${trial_seconds:-600}))
   # Never give either container a network. The copy has the live Home's
   # identity and credentials and could otherwise act on its behalf.
   local flags=(--rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges
@@ -172,15 +206,48 @@ run_update_trial() {
 trial_paused() {
   local stamp build now
   [[ -s $home_dir/update.trial.wait ]] &&
-    read -r stamp build < "$home_dir/update.trial.wait" &&
+    read -r stamp build _ < "$home_dir/update.trial.wait" &&
     [[ $build == "$1" && $stamp =~ ^[1-9][0-9]{0,10}$ ]] &&
     now=$(date +%s) && ((now >= stamp && now - stamp < 3600))
+}
+
+# Only an installed updater which can journal the stop may take this route.
+# Keep waiting for disk growth. Stopping writers cannot make the disk larger.
+trial_needs_stop() {
+  local build since reason age
+  [[ -s $home_dir/update.trial.wait ]] &&
+    read -r _ build since reason _ < "$home_dir/update.trial.wait" &&
+    [[ $build == "$1" && ( $reason == memory || $reason == timeout ) ]] &&
+    age=$(jq -ner --arg start "$since" --arg now "${offered_at:-}" \
+      '(if $now == "" then now else ($now|fromdateiso8601) end) - ($start|fromdateiso8601) | floor') &&
+    ((age >= 86400)) || return 1
+  ((age >= 172800)) || [[ $(postgres_tool psql -XAtc \
+    "select exists(select 1 from runs where status in ('queued','starting','running','waiting'))::int") == 0 ]]
+}
+
+# The ordinary status has a strict schema even on older Homes. Put the reason
+# only in the compact report. Preserve the first minute across changes of reason.
+report_trial_wait() {
+  local pause=$1 previous from version now report
+  previous=$(current_release) && from=$(sed -n 's/^OPENSTEER_HOME_VERSION=//p' "$previous/images.env") && version=$(cat "$to/version") &&
+    now=$(date +%s) || return 1
+  if [[ -z $since ]]; then since=${offered_at:-${OPENSTEER_HOME_OFFERED_AT:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}}; fi
+  record_update_result waiting "$from" "$version" "$since"
+  if [[ $prior_reason != "$wait_reason" || ! $sent =~ ^[0-9]{1,11}$ ]] || ((now < sent || now - sent >= 3600)); then
+    sent=$now
+    report=$(jq -ec --arg reason "$wait_reason" 'select(.result=="waiting") | {lastUpdate: ., trialWait: $reason}' "$home_dir/last-update.json") &&
+      ask_account health /dev/null "$report" || echo 'The Account did not acknowledge the update wait.' >&2
+  fi
+  printf '%s %s %s %s %s\n' "$pause" "$build" "$since" "$wait_reason" "$sent" > "$waitfile.new" &&
+    publish_file "$waitfile.new" "$waitfile"
 }
 
 # The candidate's own preparation also runs when the installed updater is older.
 # An already stopped Home can still take a repaired release by the offline route.
 try_migration() (
   local to=$release_dir trial state image postgres status=0 build remembered waitfile="$home_dir/update.trial.wait"
+  local stopped=false trial_seconds=600 wait_reason='' since='' prior_reason='' sent='' stamp=''
+  if [[ ${1:-} == stopped ]]; then stopped=true; fi
   ulimit -c 0 || exit 75
   remove_update_trial || exit 75
   # An older updater can forget the images after a refusal. Once we know
@@ -188,23 +255,30 @@ try_migration() (
   if [[ ${1:-} == before-pull && ! -s $waitfile ]]; then return 0; fi
   state=$(pod_state) || exit 75
   if [[ $state == down ]]; then
+    $stopped && exit 75
     echo 'The Home is stopped. The update will check its database offline.'
     return 0
   fi
-  if [[ ${1:-} != before-pull ]] && same_migrations "$to"; then return 0; fi
+  if ! $stopped && [[ ${1:-} != before-pull ]] && same_migrations "$to"; then return 0; fi
   build=$(release_identity "$(release_named "$to")" "$(cat "$to/recipe.sha256")") || exit 75
-  if [[ ${1:-} == before-pull ]]; then
-    read -r _ remembered < "$waitfile" && [[ $remembered == "$build" ]] || return 0
+  if [[ ! -s $waitfile ]] || ! read -r stamp remembered since prior_reason sent < "$waitfile" || [[ $remembered != "$build" ]]; then
+    if [[ ${1:-} == before-pull ]]; then return 0; fi
+    since='' prior_reason='' sent=''
   fi
-  if [[ ${OPENSTEER_HOME_RETRY:-false} != true ]] && trial_paused "$build"; then
+  if ! $stopped && [[ ${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true && ${OPENSTEER_HOME_RETRY:-false} != true ]] && trial_paused "$build"; then
     echo 'Waiting before trying this database copy again.' >&2
+    if [[ $prior_reason == timeout ]]; then
+      wait_reason=timeout
+      report_trial_wait "$stamp" && exit 77
+    fi
     exit 75
   fi
   if ! room_for_trial "$@"; then
+    if ! $stopped && [[ -n $wait_reason ]]; then report_trial_wait 0 && exit 77; fi
     printf '0 %s\n' "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || :
     exit 75
   fi
-  if [[ ${1:-} == before-pull ]]; then return 0; fi
+  if [[ ${1:-} == before-pull || ( ${OPENSTEER_HOME_STOPPED_TRIAL:-false} == true && $stopped == false ) ]]; then return 0; fi
   image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$to/images.env") && [[ -n $image ]] &&
     postgres=$(compose config --format json | jq -er '.services.postgres.image') &&
     trial="opensteer-trial-$(openssl rand -hex 16)" && printf '%s\n' "$trial" > "$home_dir/update.trial.new" &&
@@ -212,11 +286,18 @@ try_migration() (
   echo 'Checking the new Home on a temporary copy of this database.'
   trap 'remove_update_trial || exit 75' EXIT
   trap 'exit 75' INT TERM HUP
-  printf '%s %s\n' "$(date +%s)" "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
+  stamp=$(date +%s) || exit 75
+  printf '%s %s\n' "$stamp" "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
   run_update_trial "$trial" "$image" "$postgres" || status=$?
   remove_update_trial || exit 75
   trap - EXIT INT TERM HUP
-  if ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
+  if ! $stopped && [[ $wait_reason == timeout ]]; then report_trial_wait "$stamp" && exit 77; fi
+  if $stopped || ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
+  if $stopped && ((status != 0)); then
+    echo 'The trial failed while the Home was stopped. Returning to the previous Home.' >&2
+    if ((status == 78)); then exit 78; fi
+    exit 75
+  fi
   case $status in
     0) return 0 ;;
     78) echo 'The new Host failed on a copy of this database. The running Home was left alone.' >&2; exit 78 ;;
@@ -230,6 +311,7 @@ prepare_migration() {
   local status=0 cause=local previous
   try_migration "$@" || status=$?
   ((status)) || return 0
+  if ((status == 77)); then return 77; fi
   if [[ ! -e "$home_dir/update.recorded" ]]; then
     previous=$(current_release) || return 1
     if ((status == 78)); then

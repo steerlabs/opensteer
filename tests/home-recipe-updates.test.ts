@@ -205,7 +205,7 @@ eval "real_$(declare -f start_pod)"
 start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
 run_release() {
   if grep -q '^gate_release()' "$1/common.sh"; then
-    OPENSTEER_HOME_SWITCHING=\${1##*/} bash -c 'source "$1/common.sh"; source "$1/update.sh"; source "$2"; "\${3/release-/}_release" "\${@:4}"' step "$1" "${path}" "\${@:2}"
+    OPENSTEER_HOME_SWITCHING=\${1##*/} bash -c 'source "$1/common.sh"; source "$1/update.sh"; source "$1/machine-status.sh"; source "$2"; "\${3/release-/}_release" "\${@:4}"' step "$1" "${path}" "\${@:2}"
   else
     OPENSTEER_HOME_SWITCHING=\${1##*/} "$1/opensteer-home" "\${@:2}"
   fi
@@ -2206,15 +2206,22 @@ const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"),
 
 // The incoming recipe runs its own preflight, including when the current
 // updater predates it. Stand in for the containers, keep the real journal.
-const trial = (outcome: "exit" | "room" | "slow" | "ok") => `
+const trial = (outcome: "exit" | "room" | "slow" | "ok" | "memory" | "disk" | "timeout") => `
   same_migrations() { return 1; }
   gate_release() { echo gate >> "${log}"; }
+  trial_release() { prepare_release stopped; }
   prepare_release() {
     source "$release_dir/update-trial.sh"
-    room_for_trial() { return ${outcome === "room" ? 1 : 0}; }
+    room_for_trial() {
+      if [[ ${outcome} == disk || ( ${outcome} == memory && \${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true ) ]]; then
+        wait_reason=${outcome}; return 1
+      fi
+      return ${outcome === "room" ? 1 : 0}
+    }
     run_update_trial() {
       [[ -s "$home_dir/update.trial" && $1 == "$(cat "$home_dir/update.trial")" ]] || return 1
       echo trial >> "${log}"
+      if [[ ${outcome} == timeout ]]; then wait_reason=timeout; return 1; fi
       return ${outcome === "exit" ? 78 : outcome === "slow" ? 1 : 0}
     }
     eval "stub_$(declare -f docker)"
@@ -2222,7 +2229,7 @@ const trial = (outcome: "exit" | "room" | "slow" | "ok") => `
       if [[ $1 == ps && $* == *org.opensteer.trial* || $1 == volume ]]; then return 0; fi
       stub_docker "$@"
     }
-    prepare_migration
+    prepare_migration "$@"
   }
 `;
 
@@ -2273,13 +2280,166 @@ it("checks the room again before pulling a build whose trial had to wait", () =>
   for (let attempt = 0; attempt < 2; ++attempt) {
     const result = update(newer, "scheduled-update", undefined, lowMemory);
     expect(result.stderr).toContain("Not enough available memory");
-    expect(compactReport().updateFailure).toBe("local");
+    expect(lastUpdate()?.result).toBe("waiting");
+    const report = join(work, "reported.json");
+    if (attempt === 0) {
+      expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), trialWait: "memory" });
+      rmSync(report);
+    } else expect(existsSync(report)).toBe(false);
   }
   expect(said().match(/^pulled$/gmu)).toHaveLength(1);
   expect(said()).not.toContain("compose down");
   update({ ...newer, images: images("c") }, "scheduled-update", undefined, lowMemory);
   expect(said().match(/^pulled$/gmu)).toHaveLength(2);
 });
+
+const pressure = (reason: "memory" | "disk" | "timeout", busy = false, status = 0) =>
+  trial(reason) +
+  `
+  eval "before_$(declare -f compose)"
+  compose() {
+    if [[ $* == *"from runs"* ]]; then echo ${busy ? 1 : 0}; return; fi
+    before_compose "$@"
+  }
+  trial_release() {
+    [[ -s "$home_dir/update.pending" ]] || exit 90
+    echo stopped-trial >> "${log}"
+    return ${status}
+  }
+`;
+
+function ageTrial(hours: number) {
+  const path = join(home, "update.trial.wait");
+  const since = new Date(Date.now() - hours * 3600000).toISOString().slice(0, 16) + ":00Z";
+  writeFileSync(path, readFileSync(path, "utf8").replace(/\S+Z/u, since));
+  return since;
+}
+
+it("reports a change of wait reason immediately without losing its first minute", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const since = ageTrial(2);
+  update(newer, "scheduled-update", undefined, pressure("disk"));
+  expect(compactReport()).toEqual({
+    lastUpdate: { result: "waiting", at: since, fromVersion: "1.2.3", toVersion: "1.2.4" },
+    trialWait: "disk",
+  });
+  expect(said()).not.toContain("compose stop");
+});
+
+it("keeps serving if a Run starts while the updater prepares a stopped trial", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  ageTrial(25);
+  const next = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    pressure("memory") +
+      `
+    eval "earlier_$(declare -f compose)"
+    compose() {
+      if [[ $* == *"from runs"* ]]; then
+        if [[ -f "${work}/started" ]]; then echo 1; else touch "${work}/started"; echo 0; fi
+      else earlier_compose "$@"; fi
+    }
+  `,
+  );
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()?.result).toBe("waiting");
+});
+
+it("does not migrate a release held while the stopped trial ran", () => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "update",
+    undefined,
+    pressure("memory") +
+      `
+    retry_failed=true
+    trial_release() { echo held >> "${log}"; echo '{}' > "${work}/answer.json"; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("held");
+  expect(said()).toContain("start_pod");
+  expect(said()).not.toMatch(/pg_dump|pg_restore|^gate$/mu);
+  expect(current()).toBe(`releases/${running}`);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
+
+it("rechecks memory after stopping and bounds the time allowed for a larger database", () => {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo "$memory"; else command awk "$@"; fi; }
+    docker() { echo /; }
+    df() { printf 'header\\nfs 1000000 0 1000000\\n'; }
+    postgres_tool() { echo "$database_bytes"; }
+    memory=1151
+    if room_for_trial stopped; then exit 1; fi
+    [[ $wait_reason == memory ]]
+    memory=1152
+    for database_bytes in 1610612736 5368709120 68719476736; do
+      room_for_trial stopped
+      echo "$trial_seconds"
+    done
+  `,
+      "room",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split("\n")).toEqual(["720", "960", "1800"]);
+});
+
+it.each([
+  ["memory", 23, false, false],
+  ["memory", 24, false, true],
+  ["timeout", 24, true, false],
+  ["timeout", 48, true, true],
+  ["disk", 48, false, false],
+] as const)("wait for %s after %i hours with busy=%s", (reason, hours, busy, stop) => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure(reason, busy));
+  expect(compactReport().trialWait).toBe(reason);
+  ageTrial(hours);
+  const next = update(newer, "scheduled-update", undefined, pressure(reason, busy));
+  expect(next.status, next.stderr).toBe(0);
+  expect(said().includes("stopped-trial")).toBe(stop);
+  if (stop) {
+    expect(said()).toMatch(/compose stop[\s\S]*stopped-trial[\s\S]*gate/u);
+    expect(lastUpdate()?.result).toBe("updated");
+  } else expect(current()).toBe(`releases/${running}`);
+});
+
+it.each([75, 78])(
+  "restarts the original Home after a stopped trial exits %i and waits for another build",
+  (status) => {
+    pinned(sourceFiles());
+    const original = data();
+    const fail = pressure("memory", true, status);
+    const result = update(newer, "update", undefined, fail + "\nretry_failed=true");
+    expect(result.status).not.toBe(0);
+    expect(said()).toContain("stopped-trial");
+    expect(said()).toContain("start_pod");
+    expect(said()).not.toMatch(/^gate$|pg_restore|pg_dump/mu);
+    expect(current()).toBe(`releases/${running}`);
+    expect(data()).toBe(original);
+    expect(existsSync(join(home, "update.pending"))).toBe(false);
+    update(newer, "scheduled-update", undefined, fail);
+    expect(lastUpdate()?.result).toBe("not-retried");
+    expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  },
+);
 
 it.each(["an hour", "another build", "an operator"] as const)(
   "pauses a costly local failure until %s",

@@ -70,11 +70,15 @@ recover_home() {
 }
 
 case "${1:-}" in
-  release-prepare|release-gate)
+  release-prepare|release-gate|release-trial)
     # A step of a switch to this release, run under the lock of the update (or installer) switching.
     [[ $# == 1 && ${OPENSTEER_HOME_SWITCHING:-} == "${release_dir##*/}" ]] ||
       fail "Usage: opensteer-home $1 (only from a switch to this release)"
-    if [[ $1 == release-prepare ]]; then prepare_release; else gate_release; fi
+    case $1 in
+      release-prepare) prepare_release ;;
+      release-trial) trial_release ;;
+      release-gate) gate_release ;;
+    esac
     ;;
   release-own)
     # This release, current after a switch (or one undone), owns the Home as the main unit had it,

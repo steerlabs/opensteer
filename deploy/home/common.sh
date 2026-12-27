@@ -1316,6 +1316,12 @@ prepare_release() {
   if [[ -f "$home_dir/managed" ]]; then prepare_migration; fi
 }
 
+trial_release() {
+  # shellcheck source=deploy/home/update-trial.sh
+  source "$release_dir/update-trial.sh"
+  try_migration stopped
+}
+
 # check_units: the units this release writes, in staging: the main service and each scheduled task's
 # service and timer, each running the Home's current command.
 check_units() {
@@ -1499,6 +1505,18 @@ cutover() {
     return 2
   fi
   local rejected=0
+  if [[ ${stopped_trial:-false} == true ]]; then
+    # Keep PostgreSQL and the stopped Host's data mount until the copy is
+    # checked. No live migration has run yet. The usual journal covers a cut.
+    if ! { release_dir=$from compose stop "${services[@]}" &&
+      { run_release "$to" release-trial || { rejected=$?; false; }; } &&
+      confirm_release; }; then
+      release_dir=$from stop_switch || return 3
+      ((rejected == 78)) && return 6
+      ((rejected)) && return 1
+      return 5
+    fi
+  fi
   if ! { release_dir=$from stop_for_switch "$to" &&
     { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
     { run_release "$to" release-gate || { rejected=$?; false; }; } &&

@@ -77,11 +77,18 @@ settled() {
     record_update_result updated '' "$1"
 }
 
+confirm_release() {
+  ask_account release-feed "$manifest.check" &&
+    jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
+      (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
+    ' "$manifest.check" >/dev/null
+}
+
 # update_home [MANIFEST.json]: the Home's next release, prepared whole in its own directory beside
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
-  local offered_at=''
+  local offered_at='' stopped_trial=false
   local feed old_version new_version bundle_version change identity remembered since why first unit pod offline=1 old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
@@ -164,10 +171,12 @@ update_home() (
   source "$release_dir/backup.sh"
   # A release that failed its gate here waits for the next one, or the operator's `update --retry`.
   identity=$(release_identity "$manifest.env" "$(if [[ -s "$manifest.recipe" ]]; then jq -r .sha256 "$manifest.recipe"; else cat "$from/recipe.sha256" 2>/dev/null; fi)")
-  if $pinned && [[ ${retry_failed:-false} != true && -s $home_dir/update.trial.wait ]]; then
+  if $pinned && [[ -s $home_dir/update.trial.wait || ${retry_failed:-false} == true ]]; then
     # shellcheck source=deploy/home/update-trial.sh
     source "$release_dir/update-trial.sh"
-    if trial_paused "$identity"; then
+    if [[ ${retry_failed:-false} == true ]] || trial_needs_stop "$identity"; then
+      stopped_trial=true
+    elif trial_paused "$identity"; then
       echo "Waiting before trying this database copy again. Another release can still be installed."
       return 0
     fi
@@ -210,9 +219,12 @@ update_home() (
   # The way back is on this machine before anything stops: every image the running release runs.
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
-  OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare || {
+  OPENSTEER_HOME_STOPPED_TRIAL=$stopped_trial OPENSTEER_HOME_OFFERED_AT=$offered_at \
+    OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare || {
     local preparation=$?
-    if [[ $preparation == 78 && $pinned == true ]]; then
+    if [[ $preparation == 77 && $pinned == true ]]; then
+      return 0
+    elif [[ $preparation == 78 && $pinned == true ]]; then
       remember_failed "$to" release
       record_update_result failed "$old_version" "$new_version" "$offered_at" release
     elif [[ $preparation == 75 && $pinned == true ]]; then
@@ -224,7 +236,7 @@ update_home() (
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
-  elif [[ $pod == running && -f $home_dir/personal-linux ]]; then
+  elif [[ $pod == running && -f $home_dir/personal-linux && $stopped_trial == false ]]; then
     # Warm the disk cache while the Home can still answer. Only the fresh,
     # durable copy taken after the last writer stops is used for recovery.
     postgres_tool pg_dump --file=/dev/null --lock-wait-timeout=2s || :
@@ -232,16 +244,19 @@ update_home() (
   # A release can be held while its images are being pulled or its database copy is made.
   # Ask again before stopping anything, including for a rebuild of the same version.
   if $pinned; then
-    ask_account release-feed "$manifest.check" &&
-      jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
-        (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
-      ' "$manifest.check" >/dev/null ||
+    confirm_release ||
       fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
   fi
   # Pulling the images and ongoing work can spend the space we measured earlier.
   # An online dump is already in place. Check again before stopping for one.
   if ((offline)); then
     room_for_release || fail 'There is not enough room for the database copy. Nothing was stopped.'
+  fi
+  if [[ $pod != running || $offline != 1 ]]; then stopped_trial=false; fi
+  # A Run can start during the pull. Check again just before committing to a stop.
+  if $stopped_trial && [[ ${retry_failed:-false} != true ]] && ! trial_needs_stop "$identity"; then
+    echo 'Waiting for a quiet moment to try this update.'
+    return 0
   fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
