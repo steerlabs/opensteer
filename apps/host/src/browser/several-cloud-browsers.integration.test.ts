@@ -668,7 +668,11 @@ describeStore("Several cloud browsers of one Home", (it) => {
     };
     try {
       expect(placements()).toEqual([
-        expect.objectContaining({ hosted: place(personal), hostedOthers: [place(work)] }),
+        expect.objectContaining({
+          hosted: place(personal),
+          hostedOthers: [place(work)],
+          hostedIcons: true,
+        }),
       ]);
       // However many a person has kept, none of them costs an app the list.
       const [row] = placements();

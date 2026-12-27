@@ -1,6 +1,6 @@
 import { mockMainComputerStatus } from "@opensteer/client/mock";
 import { describe, expect, it, vi } from "vitest";
-import { exportSection, mainComputerRows } from "./main-computer-model.js";
+import { exportSection, mainComputerRows, runAgentsHereSection } from "./main-computer-model.js";
 import type { NativeSettingsRow } from "./native-settings-page.types.js";
 
 const status = (scene: Parameters<typeof mockMainComputerStatus>[0]) =>
@@ -10,37 +10,114 @@ const rows = (scene?: Parameters<typeof mockMainComputerStatus>[0]) =>
   mainComputerRows({
     status: scene ? status(scene) : undefined,
     computer,
-    onChange: vi.fn(),
+    live: true,
+    onSwitch: vi.fn(),
     onStop: vi.fn(),
   });
 const words = (list: readonly NativeSettingsRow[]) =>
   list.map((row) => ("detail" in row && row.detail ? `${row.label} · ${row.detail}` : row.label));
 
 describe("the phone's main computer rows", () => {
-  it("shows the computer with Change…, which only an account-managed main computer has", () => {
-    expect(words(rows("ok"))).toEqual(["Studio Mac", "Change…"]);
+  it("shows the computer, and offers nothing while the Home can’t be reached", () => {
+    expect(words(rows("ok"))).toEqual(["Studio Mac"]);
     expect(words(rows())).toEqual(["Studio Mac"]);
     // The Home would have to answer it, so it waits until it can be reached.
     expect(
-      words(mainComputerRows({ status: status("ok"), computer, onChange: null, onStop: vi.fn() })),
-    ).toEqual(["Studio Mac"]);
+      words(
+        mainComputerRows({
+          status: status("cloud-copying"),
+          computer,
+          live: false,
+          onSwitch: vi.fn(),
+          onStop: vi.fn(),
+        }),
+      ),
+    ).toEqual(["Studio Mac", "Cloud Computer · Copying your files"]);
   });
 
-  it("says what a Cloud Computer that is ready waits for, put off or not, above Change…", () => {
-    for (const scene of ["cloud-ready", "cloud-put-off"] as const)
-      expect(words(rows(scene))).toEqual([
-        "Studio Mac",
-        "Your Cloud Computer is ready · Nothing runs on it until you move Opensteer there. Your tasks and automations move along.",
-        "Change…",
-      ]);
-  });
-
-  it("says where Opensteer moves and the step, with Stop until it is stopping", () => {
-    expect(words(rows("moving-packing"))).toEqual([
-      "Moving to Alex's MacBook Pro… · Packing up · 40%",
-      "Stop",
+  it("has one row for the other computer, with Switch from the first moment", () => {
+    expect(words(rows("cloud-copying"))).toEqual([
+      "Studio Mac",
+      "Cloud Computer · Copying your files",
+      "Switch",
+      "Stop copying",
     ]);
-    expect(words(rows("stopping"))).toEqual(["Moving to Alex's MacBook Pro… · Stopping…"]);
+    expect(words(rows("cloud-ready"))).toEqual(["Studio Mac", "Cloud Computer", "Switch"]);
+    expect(words(rows("cloud-stayed"))[1]).toBe(
+      "Cloud Computer · Couldn’t switch. Free up space on Studio Mac.",
+    );
+  });
+
+  it("says before the press what has to be signed in to there, and nothing of it after", () => {
+    const signIns = "Sign in to Codex after switching";
+    const first = (scene: Parameters<typeof mockMainComputerStatus>[0]) =>
+      words(
+        mainComputerRows({
+          status: status(scene),
+          computer,
+          live: true,
+          onStop: vi.fn(),
+          onSwitch: vi.fn(),
+          signIns,
+        }),
+      )[1];
+    expect(first("cloud-ready")).toBe(`Cloud Computer · ${signIns}`);
+    // While files go ahead and after a switch that failed, Switch can be pressed as well.
+    expect(first("cloud-copying")).toBe(`Cloud Computer · Copying your files · ${signIns}`);
+    expect(first("cloud-stayed")).toBe(
+      `Cloud Computer · Couldn’t switch. Free up space on Studio Mac. ${signIns}`,
+    );
+    expect(first("moving-copying")).toContain("Switches in about 20 minutes");
+  });
+
+  it("keeps the computer's own row while it switches, with Stop until it is stopping", () => {
+    const to = "Alex's MacBook Pro";
+    expect(words(rows("moving-copying"))).toEqual([
+      "Studio Mac",
+      `${to} · Switches in about 20 minutes`,
+      "Stop switch",
+    ]);
+    expect(words(rows("moving-packing"))).toEqual([
+      "Studio Mac",
+      `${to} · Switching · Agents paused`,
+      "Stop switch",
+    ]);
+    expect(words(rows("stopping"))).toEqual(["Studio Mac", `${to} · Stopping…`]);
+  });
+
+  it("hands on what Switch and Stop are for", () => {
+    const [onSwitch, onStop] = [vi.fn(), vi.fn()];
+    for (const row of mainComputerRows({
+      status: status("cloud-copying"),
+      computer,
+      live: true,
+      onSwitch,
+      onStop,
+    }))
+      if (row.kind === "button") row.onPress();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith({
+      kind: "cloud-computer",
+      computerId: "cc_mock_ready",
+    });
+    expect(onStop).toHaveBeenCalledExactlyOnceWith({
+      copying: true,
+      startedAt: status("cloud-copying").startedAt,
+    });
+  });
+
+  it("says why it stayed also where no Cloud Computer waits", () => {
+    const stayed = { reason: "write-failed" as const, at: "2026-12-26T01:00:00.000Z" };
+    expect(
+      words(
+        mainComputerRows({
+          status: { ...status("ok"), stayed },
+          computer,
+          live: true,
+          onSwitch: vi.fn(),
+          onStop: vi.fn(),
+        }),
+      ),
+    ).toEqual(["Studio Mac", "Couldn’t switch. Everything is still on Studio Mac."]);
   });
 
   it("offers Resume for the restore the person sees", () => {
@@ -49,7 +126,8 @@ describe("the phone's main computer rows", () => {
     const list = mainComputerRows({
       status: { ...status("paused"), restoreId },
       computer,
-      onChange: vi.fn(),
+      live: true,
+      onSwitch: vi.fn(),
       onStop: vi.fn(),
       onResume,
     });
@@ -63,6 +141,28 @@ describe("the phone's main computer rows", () => {
     expect(words(rows("paused"))).toEqual([
       "Opensteer is paused · It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
     ]);
+  });
+});
+
+describe("Run your agents here, on a computer's own page", () => {
+  it("is one row to press, or the reason why not yet", () => {
+    const target = { kind: "device", deviceId: "dev_air" } as const;
+    const onSwitch = vi.fn();
+    const rows = (line: string | null) =>
+      runAgentsHereSection(
+        { line, question: null, target },
+        "Sign in to Codex after switching",
+        onSwitch,
+      )!.rows;
+    const [ready] = rows(null);
+    expect(ready).toMatchObject({ detail: "Sign in to Codex after switching" });
+    expect(ready?.label).toBe("Run your agents here");
+    if (ready?.kind === "button") ready.onPress();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith(target);
+    expect(rows("Wake it to switch")).toEqual([
+      expect.objectContaining({ kind: "text", detail: "Wake it to switch" }),
+    ]);
+    expect(runAgentsHereSection(null, null, onSwitch)).toBeNull();
   });
 });
 

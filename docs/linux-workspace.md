@@ -43,17 +43,17 @@ Optional workspaces use **Start Linux**, **Stop Linux** and **Keep Linux stopped
 
 ## Move Opensteer from a Mac
 
-Opensteer stays on your Mac until you move it. When your Cloud Computer is
-ready, Opensteer says so. Choose **Move Opensteer…** there, or open
-**Devices → Main computer → Change…** at any time later. Keep the Mac awake
-until the move is done. Moving stops work in progress.
+Opensteer stays on your Mac until you switch. Your Cloud Computer has its own
+row in **Devices**: choose **Switch** there whenever you like. Your files go
+first, while you work. Then agents pause until the rest has moved. Keep the Mac
+awake until the row says that your agents run on the Cloud Computer.
 
 Your Mac stays connected as a device. Your tasks, schedules and watches move to
 the Cloud Computer and go on there once it has connected. Those that work in a
 folder outside Agent home stay on the Mac with that folder and need it awake.
-**Change…** says how many before you confirm. Choose **Continue on** in such a
-task to go on without that folder. Sign in to your AI accounts on the Cloud
-Computer.
+Choose **Continue on** in such a task to go on without that folder. Sign in to your AI accounts on the Cloud
+Computer. To go back, open the Mac in **Devices** and choose **Switch** beside
+**Run your agents here**.
 
 Opensteer moves your Agent home, including `AGENTS.md` and memory files,
 to the computer the first time it connects. What your agents remember about you
@@ -400,13 +400,37 @@ there and are erased. The command can read the rest of your home, but cannot
 reach servers or databases running on your computer. You can use the same
 command yourself.
 
-One temporary computer stays for up to five minutes, so that your next command
-starts at once. The others are erased as soon as their command has ended.
+If you or an agent know a command needs at least 32 GiB of memory, use
+`pcc run --memory-gib 32 -- <command>`. Check `pcc run --help` for this option
+on older computers. Only the command waits. Your computer stays up and other
+work continues. The number is the minimum installed memory, including what
+the operating system uses. The command reports the size it gets.
+
+`pcc status` shows the sizes available for a new command. On a computer
+offering 8 and 32 GiB, a light serial job such as compiling one source file
+can cost less with `pcc run --memory-gib 8 -- <command>`. It gets two CPUs
+instead of eight on a new 8 GiB computer. A ready computer kept from an
+earlier command may be larger. Omit the option for the usual size. Both
+sizes count as one computer against your limit. A 64 GiB computer counts
+as two.
+
+If Linux kills a process for lack of memory during the command, the worker
+reports it when it can. Exit 137 alone can have other causes. Check the
+result before running the command again with more memory or fewer parallel jobs.
+
+If the request cannot be met or the project cannot be copied, the command
+doesn't start here. A refusal shows the current choices when available.
+If a connection drops during the command, check what happened before trying
+again. The command may already have changed something elsewhere.
+
+After an ordinary run, one temporary computer stays for up to five minutes
+so your next command can start at once. A command with a memory request
+releases its computer when done.
 
 On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
 Cloud Computer** with **Extra computers for heavy work**. While it is off,
-heavy commands take turns on your computer. You pay for the time each temporary
-computer runs, and the same line shows what today's have cost.
+heavy commands without a memory request take turns on your computer. You pay
+for the time each temporary computer runs. The same line shows today's cost.
 
 Turning it off, or shutting down your computer, ends the commands still running
 there. Your files stay as they are, and the results of those commands are lost.

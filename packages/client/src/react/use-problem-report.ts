@@ -3,11 +3,11 @@ import { presentClientIssue } from "../feedback/client-issue.js";
 import type { HostClient } from "../host/client.js";
 import { unwrapRpcResult } from "../host/rpc-result.js";
 import { createClientRead } from "../reads/client-read.js";
-import { cloudComputerVersion } from "../settings/cloud-computer-version.js";
+import { cloudComputerReport } from "../settings/cloud-computer-version.js";
 import { useClientRead } from "./use-client-read.js";
 
 /** Diagnostics and About share one read. Neither the disk sample nor an update result
- * changes a stored resource, so refresh while General is visible and on reconnect. */
+ * changes a stored resource, so refresh while the page is visible and on reconnect. */
 export function useProblemReport(host: HostClient | null, visible: boolean) {
   const resource = useMemo(
     () =>
@@ -34,6 +34,12 @@ export function useProblemReport(host: HostClient | null, visible: boolean) {
   }, [visible, sample, refresh]);
   const current =
     cloud && read.status === "ready" && (!read.stale || read.refreshing) ? data : null;
-  const cloudVersion = useMemo(() => cloudComputerVersion(current?.body ?? null), [current]);
-  return { data, error: read.issue ? presentClientIssue(read.issue).title : null, cloudVersion };
+  const report = useMemo(() => cloudComputerReport(current?.body ?? null), [current]);
+  return {
+    data,
+    error: read.issue ? presentClientIssue(read.issue).title : null,
+    cloudVersion: report?.version ?? null,
+    cloudDisk: report?.disk,
+    workspaceLow: !!current?.workspaceDisk,
+  };
 }

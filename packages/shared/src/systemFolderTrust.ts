@@ -50,6 +50,11 @@ export interface SystemFolderPlace {
   }>;
   /** Asked of every file and directory in it at the moment it is read. */
   readonly rule: (info: BigIntStats) => boolean;
+  /**
+   * Whether only an administrator can change any of these, everything in the folder: for a system
+   * whose answer `rule` can't have, and which is asked for all of them at once.
+   */
+  readonly controlled?: (entries: readonly SystemFolderEntry[]) => Promise<boolean>;
   /** What the app tells the Host it starts, which then asks nobody again. */
   readonly environment?: () => Readonly<Record<string, string>>;
 }
@@ -124,6 +129,8 @@ const FolderAccessSchema = z.object({
 });
 /** It answers in milliseconds, and a computer that is starting may take its time to start it. */
 const askTimeoutMs = 5_000;
+/** Windows starts a program with 32,767 characters at most. */
+const mostAskedCharacters = 24_000;
 
 /**
  * Asks Windows through a program of our own: it answers for a link itself and not for what that
@@ -146,6 +153,21 @@ const askWindows = (supervisor: string | undefined, paths: readonly string[]) =>
       },
     );
   });
+/** The same paths in parts that one start of the program takes. */
+function startable(paths: readonly string[]): readonly string[][] {
+  const parts: string[][] = [];
+  let characters = Number.POSITIVE_INFINITY;
+  for (const path of paths) {
+    // Quoted, and apart from the next.
+    characters += path.length + 3;
+    if (characters > mostAskedCharacters) {
+      parts.push([]);
+      characters = path.length + 3;
+    }
+    parts.at(-1)!.push(path);
+  }
+  return parts;
+}
 const accessDenied = 5;
 const notThere = new Set([2, 3]);
 /** Where ProgramData is, from the app to the Host it starts; empty while nobody knows. */
@@ -157,27 +179,34 @@ export function windowsPlace(app?: string): SystemFolderPlace {
   const told = app === undefined ? process.env[programDataVariable] : undefined;
   let said = told && win32.isAbsolute(told) ? told : undefined;
   let programData = said === undefined ? undefined : Promise.resolve(said);
-  let known: { readonly stamp: string; readonly sddls: readonly string[] } | undefined;
-  /** The owner and access list of each. A change of them moves the change time. */
-  const sddlsOf = async (entries: readonly SystemFolderEntry[]) => {
-    const stamp = entries.map(({ path, info }) => [path, info.ino, info.ctimeNs].join("\0")).join();
-    if (known?.stamp === stamp) return known.sddls;
-    const answer = await askWindows(
-      supervisor,
-      entries.map(({ path }) => path),
-    ).catch(() => {
+  const ask = async (paths: readonly string[]) => {
+    const answer = await askWindows(supervisor, paths).catch(() => {
       throw new SystemFolderStop("unchecked");
     });
-    const sddls = entries.map((_, index) => {
+    return paths.map((_, index) => {
       const { sddl, error = 0 } = answer.folders[index] ?? {};
       if (sddl !== undefined) return sddl;
       throw new SystemFolderStop(
         error === accessDenied ? "unreadable" : notThere.has(error) ? "changing" : "unchecked",
       );
     });
-    known = { stamp, sddls };
-    return sddls;
   };
+  /** The owner and access list of each. A change of them moves the change time. */
+  const remembered = () => {
+    let known: { readonly stamp: string; readonly sddls: readonly string[] } | undefined;
+    return async (entries: readonly SystemFolderEntry[]) => {
+      const stamp = entries
+        .map(({ path, info }) => [path, info.ino, info.ctimeNs].join("\0"))
+        .join();
+      if (known?.stamp === stamp) return known.sddls;
+      const sddls: string[] = [];
+      for (const paths of startable(entries.map(({ path }) => path)))
+        sddls.push(...(await ask(paths)));
+      known = { stamp, sddls };
+      return sddls;
+    };
+  };
+  const [sddlsOf, sddlsWithin] = [remembered(), remembered()];
   return {
     // Windows says where ProgramData is once, for the app and its Host together: only it knows of a
     // lock that lies elsewhere. Until it did, it is where every Windows has it that nobody set up in
@@ -197,8 +226,9 @@ export function windowsPlace(app?: string): SystemFolderPlace {
         strangers: strangersOwn(own),
       };
     },
-    // What is below the two directories inherits their access list.
+    // Each entry has an owner and access list of its own, and Windows is asked for all at once.
     rule: () => true,
+    controlled: async (entries) => (await sddlsWithin(entries)).every(administratorsOnly),
     environment: () => ({ [programDataVariable]: said ?? "" }),
   };
 }

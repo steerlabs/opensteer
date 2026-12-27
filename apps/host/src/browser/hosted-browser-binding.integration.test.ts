@@ -108,6 +108,7 @@ class FakeSocket extends EventEmitter {
 
 class AgentSocket extends EventEmitter {
   documentId = "doc";
+  favicon: string | null = null;
   children: { id: string; openerId: string }[] = [];
   readyState = 1;
   bufferedAmount = 0;
@@ -126,6 +127,7 @@ class AgentSocket extends EventEmitter {
       (id) => ({
         ...page(id),
         documentId: this.documentId,
+        ...(params?.icons ? { favicon: this.favicon } : {}),
         ...(id === "sheet" ? { popup: true, openerId: "root" } : {}),
         ...this.children.find((child) => child.id === id),
         targetId: id + "-target",
@@ -1303,6 +1305,36 @@ it("refuses an agent close of a pinned guest before forwarding it", async () => 
     );
     await cdp.request({ method: "Page.close", sessionId });
     expect(live.calls.at(-1)?.method).toBe("Page.close");
+  } finally {
+    cdp.close();
+    await f.close();
+  }
+});
+
+it("learns icon changes on the Home inventory without a viewer or an agent event", async () => {
+  const f = await hostedFixture();
+  const live = new AgentSocket();
+  const onEvent = vi.fn();
+  const cdp = new HostedCdp({
+    grant: async () => "test",
+    authorize: async () => {},
+    connect: () => live as unknown as WebSocket,
+    onEvent,
+    catalog: f.catalog,
+    targets: f.catalog.targets.bind(f.catalog),
+  });
+  try {
+    await cdp.request({ method: "Target.getTargets" });
+    live.favicon =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    live.emit("message", JSON.stringify({ method: "Opensteer.tabIconsChanged" }));
+    await vi.waitFor(async () =>
+      expect((await f.catalog.tabs.get(f.catalog.ownerId, f.id("root")))?.favicon).toBe(
+        live.favicon,
+      ),
+    );
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(await f.order()).toEqual([f.id("root"), f.id("other")]);
   } finally {
     cdp.close();
     await f.close();

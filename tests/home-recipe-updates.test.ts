@@ -201,10 +201,11 @@ compose() {
 }
 ${dockerStub(work, log)}
 df() { printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\nstand-in 100000 1 %s 1%% /\\n' "$(cat "${join(work, "free")}")"; }
+eval "real_$(declare -f start_pod)"
 start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
 run_release() {
   if grep -q '^gate_release()' "$1/common.sh"; then
-    OPENSTEER_HOME_SWITCHING=\${1##*/} bash -c 'source "$1/common.sh"; source "$1/update.sh"; source "$2"; "\${3/release-/}_release" "\${@:4}"' step "$1" "${path}" "\${@:2}"
+    OPENSTEER_HOME_SWITCHING=\${1##*/} bash -c 'source "$1/common.sh"; source "$1/update.sh"; source "$1/machine-status.sh"; source "$2"; "\${3/release-/}_release" "\${@:4}"' step "$1" "${path}" "\${@:2}"
   else
     OPENSTEER_HOME_SWITCHING=\${1##*/} "$1/opensteer-home" "\${@:2}"
   fi
@@ -389,6 +390,7 @@ it.each([
   expect(lastUpdate()).toMatchObject({ result: "rolled-back" });
   expect(JSON.parse(readFileSync(join(work, "reported.json"), "utf8"))).toEqual({
     lastUpdate: lastUpdate(),
+    updateFailure: "local",
   });
   // It is remembered, by the directory of its first failure, before A starts again.
   expect(readFileSync(join(home, "update.failed"), "utf8")).toMatch(
@@ -711,7 +713,11 @@ function nextStart(fault = "", recovery?: string) {
     [
       "-c",
       `source "$1"
-       compose() { printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"; }
+       # It reads what it is handed, as Docker Compose does: a late writer must not find it gone.
+       compose() {
+         [[ ! -p /dev/stdin ]] || cat > /dev/null
+         printf 'compose %s (%s)\\n' "$*" "\${release_dir##*/}" >> "${log}"
+       }
        docker() { printf 'docker %s\\n' "$*" >> "${log}"; }
        start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
        if [[ -n $2 ]]; then source "$2"; fi
@@ -814,6 +820,7 @@ function candidate() {
          ${dockerStub(work, log)}
          sync() { :; } # macOS syncs every disk at each call; when a release flushes is its own test
          check_release_stamps() { :; }
+         same_migrations() { :; }
          prepare_release`,
         "prepare",
         b,
@@ -1425,6 +1432,7 @@ it("says a person went back from a release, not that it did not start, when the 
   failedBefore(pinned(release("B")).sha256, "went-back");
   const again = update(newer);
   expect(again.status, again.stderr).toBe(0);
+  expect(existsSync(join(work, "reported.json"))).toBe(false);
   expect(again.stdout).toContain(
     "You went back from 1.2.4 on 2026-11-25: waiting for the next one (sudo opensteer-home update --retry installs it again).",
   );
@@ -1684,6 +1692,36 @@ it("asks the managed disk for room for the next dump before stopping the Home", 
   untouched();
 });
 
+it.each([
+  ["memory", 1535, 20000, ""],
+  ["disk", 1536, 11511, "17912"],
+] as const)(
+  "requests the space for a trial shortage of %s before making a copy",
+  (_why, memory, free, requested) => {
+    const check = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() { echo /docker; }
+    df() { printf 'fs\\n/disk 30000 6400 ${free} 20%% /\\n'; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo ${memory}; else command awk "$@"; fi; }
+    postgres_tool() { echo $((5500 * 1048576)); }
+    compose() { echo "\${!#}"; }
+    room_for_trial
+  `,
+        "trial",
+        source,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(check.status).not.toBe(0);
+    expect(check.stdout.trim()).toBe(requested);
+  },
+);
+
 it("takes the database copy only once the old Home has stopped writing", () => {
   pinned(release("B"));
   const result = update(newer);
@@ -1909,6 +1947,13 @@ it("starts a Home whose start had failed through its main unit after the switch"
   expect(said()).toContain("systemctl start --no-block opensteer-home.service");
   expect(said()).not.toContain("start_pod");
   expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(lastUpdate()?.result).not.toBe("updated");
+  expect(update(newer).status).not.toBe(0);
+  expect(lastUpdate()).toMatchObject({ result: "failed", toVersion: "1.2.4" });
+  const healthy = update(newer, "scheduled-update", undefined, "pod_healthy() { :; }");
+  expect(healthy.status, healthy.stderr).toBe(0);
+  expect(lastUpdate()?.result).toBe("updated");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });
 
 it.each([
@@ -2116,4 +2161,949 @@ it.each([
   expect(steps.indexOf("pg_dump") < stop).toBe(live);
   expect(steps.match(/pg_dump/gu)).toHaveLength(1);
   expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
+});
+
+it("checks the room left for a stopped copy after pulling the images", () => {
+  pinned(release("B", { duringPrepare: `echo 128 > "${work}/free"` }));
+  const result = update(newer);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("128 MiB free");
+  expect(said()).toContain("release B release-prepare");
+  untouched();
+});
+
+it.each(["failed", "interrupted", "interrupted online"])(
+  "frees a partial database copy before restarting the Home (%s)",
+  (outcome) => {
+    pinned(release("B"));
+    const partial = `compgen -G "$home_dir/releases/*/database.dump.new" >/dev/null || test -e "$home_dir/releases/database.dump.new"`;
+    const start = `start_pod() { if ${partial}; then return 1; fi; echo restarted >> "${log}"; }`;
+    const result = update(
+      newer,
+      "scheduled-update",
+      undefined,
+      `${start}
+       same_migrations() { return ${outcome === "interrupted online" ? 0 : 1}; }
+       eval "stub_$(declare -f compose)"
+       compose() {
+         if [[ $* == *"pg_dump --format=custom"* ]]; then
+           echo partial
+           echo 'No space left on device' >&2
+           ${outcome === "failed" ? "return 1" : 'kill -KILL "$BASHPID"'}
+         fi
+         stub_compose "$@"
+       }`,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("No space left on device");
+    if (outcome !== "failed") {
+      const next = nextStart(`sync() { :; }; ${start}`);
+      expect(next.status, next.stderr).toBe(0);
+    }
+    expect(current()).toBe(`releases/${running}`);
+    expect(said()).toContain("restarted");
+    expect(said()).not.toContain("release B release-gate");
+  },
+);
+
+const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"), "utf8"));
+
+// The incoming recipe runs its own preflight, including when the current
+// updater predates it. Stand in for the containers, keep the real journal.
+const trial = (outcome: "exit" | "room" | "slow" | "ok" | "memory" | "disk" | "timeout") => `
+  same_migrations() { return 1; }
+  gate_release() { echo gate >> "${log}"; }
+  trial_release() { prepare_release stopped; }
+  prepare_release() {
+    source "$release_dir/update-trial.sh"
+    room_for_trial() {
+      if [[ ${outcome} == disk || ( ${outcome} == memory && \${OPENSTEER_HOME_STOPPED_TRIAL:-false} != true ) ]]; then
+        wait_reason=${outcome}; return 1
+      fi
+      return ${outcome === "room" ? 1 : 0}
+    }
+    run_update_trial() {
+      [[ -s "$home_dir/update.trial" && $1 == "$(cat "$home_dir/update.trial")" ]] || return 1
+      echo trial >> "${log}"
+      if [[ ${outcome} == timeout ]]; then wait_reason=timeout; return 1; fi
+      return ${outcome === "exit" ? 78 : outcome === "slow" ? 1 : 0}
+    }
+    eval "stub_$(declare -f docker)"
+    docker() {
+      if [[ $1 == ps && $* == *org.opensteer.trial* || $1 == volume ]]; then return 0; fi
+      stub_docker "$@"
+    }
+    prepare_migration "$@"
+  }
+`;
+
+it("keeps a rejected migration trial off the live database and remembers the build", () => {
+  pinned(sourceFiles());
+  const first = update(newer, "scheduled-update", undefined, trial("exit"));
+  expect(first.status).not.toBe(0);
+  expect(first.stderr).toContain("failed on a copy");
+  expect(current()).toBe(`releases/${running}`);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "release" });
+  const again = update(newer, "scheduled-update", undefined, trial("ok"));
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried" },
+    updateFailure: "release",
+  });
+  expect(said().match(/^trial$/gmu)).toHaveLength(1);
+  expect(said()).not.toMatch(/compose down|pg_dump|^gate$/mu);
+});
+
+it("tries again after a local shortage and takes a fresh stopped dump after the trial", () => {
+  pinned(sourceFiles());
+  const first = update(newer, "scheduled-update", undefined, trial("room"));
+  expect(first.stderr).toContain("could not be tried here");
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "local" });
+  expect(said()).not.toMatch(/compose down|^trial$/mu);
+  expect(existsSync(join(home, "update.failed"))).toBe(false);
+  const again = update(newer, "scheduled-update", undefined, trial("ok"));
+  expect(again.status, again.stderr).toBe(0);
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down[\s\S]*pg_dump[\s\S]*\ngate\n/u);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it("checks the room again before pulling a build whose trial had to wait", () => {
+  pinned(sourceFiles());
+  const lowMemory = `
+    compose_project() { pod_project; }
+    plan_inventory() { :; }
+    fetch_release_images() { echo pulled >> "${log}"; }
+    check_release_stamps() { :; }
+    pin_release() { :; }
+    install_sandbox_policies() { :; }
+    check_units() { :; }
+    same_migrations() { return 1; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo 1000; else command awk "$@"; fi; }
+  `;
+  for (let attempt = 0; attempt < 2; ++attempt) {
+    const result = update(newer, "scheduled-update", undefined, lowMemory);
+    expect(result.stderr).toContain("Not enough available memory");
+    expect(lastUpdate()?.result).toBe("waiting");
+    const report = join(work, "reported.json");
+    if (attempt === 0) {
+      expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), trialWait: "memory" });
+      rmSync(report);
+    } else expect(existsSync(report)).toBe(false);
+  }
+  expect(said().match(/^pulled$/gmu)).toHaveLength(1);
+  expect(said()).not.toContain("compose down");
+  update({ ...newer, images: images("c") }, "scheduled-update", undefined, lowMemory);
+  expect(said().match(/^pulled$/gmu)).toHaveLength(2);
+});
+
+const pressure = (reason: "memory" | "disk" | "timeout" | "ok", busy = false, status = 0) =>
+  trial(reason) +
+  `
+  eval "before_$(declare -f compose)"
+  compose() {
+    if [[ $* == *"from runs"* ]]; then echo ${busy ? 1 : 0}; return; fi
+    before_compose "$@"
+  }
+  trial_release() {
+    [[ -s "$home_dir/update.pending" ]] || exit 90
+    echo stopped-trial >> "${log}"
+    return ${status}
+  }
+`;
+
+function ageTrial(hours: number) {
+  const path = join(home, "update.trial.wait");
+  const since = new Date(Date.now() - hours * 3600000).toISOString().slice(0, 16) + ":00Z";
+  writeFileSync(path, readFileSync(path, "utf8").replace(/\S+Z/u, since));
+  return since;
+}
+
+it("reports a change of wait reason immediately without losing its first minute", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const since = ageTrial(2);
+  update(newer, "scheduled-update", undefined, pressure("disk"));
+  expect(compactReport()).toEqual({
+    lastUpdate: { result: "waiting", at: since, fromVersion: "1.2.3", toVersion: "1.2.4" },
+    trialWait: "disk",
+  });
+  expect(said()).not.toContain("compose stop");
+});
+
+it("keeps serving if a Run starts while the updater prepares a stopped trial", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  ageTrial(25);
+  const next = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    pressure("memory") +
+      `
+    eval "earlier_$(declare -f compose)"
+    compose() {
+      if [[ $* == *"from runs"* ]]; then
+        if [[ -f "${work}/started" ]]; then echo 1; else touch "${work}/started"; echo 0; fi
+      else earlier_compose "$@"; fi
+    }
+  `,
+  );
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()?.result).toBe("waiting");
+});
+
+it("does not migrate a release held while the stopped trial ran", () => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "update",
+    undefined,
+    pressure("memory") +
+      `
+    retry_failed=true
+    trial_release() { echo held >> "${log}"; echo '{}' > "${work}/answer.json"; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toContain("held");
+  expect(said()).toContain("start_pod");
+  expect(said()).not.toMatch(/pg_dump|pg_restore|^gate$/mu);
+  expect(current()).toBe(`releases/${running}`);
+  expect(existsSync(join(home, "update.pending"))).toBe(false);
+});
+
+it("asks once more if the Account did not answer after the stopped trial", () => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "update",
+    undefined,
+    pressure("memory") +
+      `
+    retry_failed=true
+    sleep() { :; }
+    eval "connected_$(declare -f ask_account)"
+    ask_account() {
+      if [[ $1 == release-feed && -s "$home_dir/update.pending" && ! -e "${work}/miss" ]]; then
+        touch "${work}/miss"
+        return 1
+      fi
+      connected_ask_account "$@"
+    }
+  `,
+  );
+  expect(existsSync(join(work, "miss"))).toBe(true);
+  expect(result.status, result.stderr).toBe(0);
+  expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  expect(lastUpdate()?.result).toBe("updated");
+});
+
+it("rechecks memory after stopping and bounds the time allowed for a larger database", () => {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo "$memory"; else command awk "$@"; fi; }
+    docker() { echo /; }
+    df() { printf 'header\\nfs 1000000 0 1000000\\n'; }
+    postgres_tool() { echo "$database_bytes"; }
+    memory=1151
+    if room_for_trial stopped; then exit 1; fi
+    [[ $wait_reason == memory ]]
+    memory=1152
+    for database_bytes in 1610612736 5368709120 68719476736; do
+      room_for_trial stopped
+      echo "$trial_seconds"
+    done
+  `,
+      "room",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split("\n")).toEqual(["420", "600", "900"]);
+});
+
+it.each([
+  ["memory", 23, false, false],
+  ["memory", 24, false, true],
+  ["timeout", 24, true, false],
+  ["timeout", 48, true, true],
+  ["disk", 48, false, false],
+] as const)("wait for %s after %i hours with busy=%s", (reason, hours, busy, stop) => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure(reason, busy));
+  expect(compactReport().trialWait).toBe(reason);
+  ageTrial(hours);
+  const next = update(newer, "scheduled-update", undefined, pressure(reason, busy));
+  expect(next.status, next.stderr).toBe(0);
+  expect(said().includes("stopped-trial")).toBe(stop);
+  if (stop) {
+    expect(said()).toMatch(/compose stop[\s\S]*stopped-trial[\s\S]*gate/u);
+    expect(lastUpdate()?.result).toBe("updated");
+  } else expect(current()).toBe(`releases/${running}`);
+});
+
+it.each([75, 78])(
+  "restarts the original Home after a stopped trial exits %i and avoids another stop",
+  (status) => {
+    pinned(sourceFiles());
+    const original = data();
+    const fail = pressure("memory", true, status);
+    const result = update(newer, "update", undefined, fail + "\nretry_failed=true");
+    expect(result.status).not.toBe(0);
+    expect(said()).toContain("stopped-trial");
+    expect(said()).toContain("start_pod");
+    expect(said()).not.toMatch(/^gate$|pg_restore|pg_dump/mu);
+    expect(current()).toBe(`releases/${running}`);
+    expect(data()).toBe(original);
+    expect(existsSync(join(home, "update.pending"))).toBe(false);
+    update(newer, "scheduled-update", undefined, fail);
+    expect(existsSync(join(home, "update.failed"))).toBe(status === 78);
+    if (status === 78) expect(lastUpdate()?.result).toBe("not-retried");
+    else {
+      ageTrial(50);
+      update(newer, "scheduled-update", undefined, fail);
+      update({ ...newer, images: images("c") }, "scheduled-update", undefined, fail);
+    }
+    expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  },
+);
+
+it("keeps the first wait across three builds and an interrupted live trial", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const start = ageTrial(10);
+  const second = { ...newer, images: images("c") };
+  update(second, "scheduled-update", undefined, pressure("memory"));
+  expect(lastUpdate()?.at).toBe(start);
+  const interrupted = trial("ok").replace("echo trial >>", 'kill -KILL "$BASHPID"; echo trial >>');
+  update(second, "scheduled-update", undefined, interrupted);
+  expect(readFileSync(join(home, "update.trial.wait"), "utf8")).toContain(start);
+  ageTrial(25);
+  const third = { ...newer, images: images("d") };
+  update(third, "scheduled-update", undefined, pressure("memory"));
+  expect(said()).not.toContain("stopped-trial");
+  update(third, "scheduled-update", undefined, pressure("memory"));
+  expect(said().match(/stopped-trial/gu)).toHaveLength(1);
+  expect(lastUpdate()?.result).toBe("updated");
+});
+
+it("tries a new build live when memory returns after a day", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  ageTrial(25);
+  const result = update(
+    { ...newer, images: images("c") },
+    "scheduled-update",
+    undefined,
+    pressure("ok"),
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down/u);
+});
+
+it("keeps serving while a person has recently used the Home", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const recent = pressure("memory").replace(
+    'if [[ $* == *"from runs"* ]]',
+    'if [[ $* == *"from auth_sessions"* && $* == *"30 minutes"* ]]; then echo 1; return; fi; if [[ $* == *"from runs"* ]]',
+  );
+  ageTrial(25);
+  update(newer, "scheduled-update", undefined, recent);
+  expect(said()).not.toContain("compose stop");
+  ageTrial(48);
+  update(newer, "scheduled-update", undefined, recent);
+  expect(said()).toContain("stopped-trial");
+});
+
+it("tries the live copy on an operator retry once there is room", () => {
+  pinned(sourceFiles());
+  update(newer, "scheduled-update", undefined, pressure("memory"));
+  const next = update(newer, "update", undefined, trial("ok") + "\nretry_failed=true");
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).not.toContain("compose stop");
+  expect(said()).toMatch(/\ntrial\n[\s\S]*compose down/u);
+});
+
+it.each(["memory", "timeout"] as const)(
+  "tries an unacknowledged wait report for %s again on the next check",
+  (reason) => {
+    pinned(sourceFiles());
+    const outage =
+      pressure(reason) +
+      `
+    eval "original_$(declare -f ask_account)"
+    ask_account() { [[ $1 != health ]] && original_ask_account "$@"; }
+  `;
+    update(newer, "scheduled-update", undefined, outage);
+    expect(existsSync(join(work, "reported.json"))).toBe(false);
+    update(newer, "scheduled-update", undefined, pressure(reason));
+    expect(compactReport().trialWait).toBe(reason);
+    if (reason === "timeout") expect(said().match(/^trial$/gmu)).toHaveLength(1);
+  },
+);
+
+it.each(["an hour", "another build", "an operator"] as const)(
+  "pauses a costly local failure until %s",
+  (next) => {
+    pinned(sourceFiles());
+    expect(update(newer, "scheduled-update", undefined, trial("slow")).status).not.toBe(0);
+    expect(compactReport()).toMatchObject({ updateFailure: "local" });
+    const first = lastUpdate();
+    const again = update(newer, "scheduled-update", undefined, trial("ok"));
+    expect(again.stdout).toContain("Waiting before trying");
+    expect(lastUpdate()).toEqual(first);
+    expect(said().match(/^trial$/gmu)).toHaveLength(1);
+    expect(said()).not.toContain("compose down");
+    if (next === "an hour") {
+      const wait = join(home, "update.trial.wait");
+      const stamp = Math.floor(Date.now() / 1000) - 3601;
+      writeFileSync(wait, readFileSync(wait, "utf8").replace(/^\d+ /u, `${stamp} `));
+    }
+    const candidate = next === "another build" ? { ...newer, images: images("c") } : newer;
+    const go = update(
+      candidate,
+      next === "an operator" ? "update" : "scheduled-update",
+      undefined,
+      trial("ok") + (next === "an operator" ? "\nretry_failed=true" : ""),
+    );
+    expect(go.status, go.stderr).toBe(0);
+    expect(lastUpdate()?.result).toBe("updated");
+    expect(said().match(/^trial$/gmu)).toHaveLength(2);
+    expect(existsSync(join(home, "update.trial.wait"))).toBe(false);
+  },
+);
+
+it("finishes removal when Docker is already deleting a trial container and socket", () => {
+  const name = `opensteer-trial-${"d".repeat(32)}`;
+  const host = "e".repeat(64);
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const next = nextStart(`
+    sync() { :; }
+    sleep() { :; }
+    docker() {
+      case "$*" in
+        "ps "*"-host$ "*) if [[ ! -e "${work}/gone" ]]; then echo "${host}"; fi ;;
+        "ps "*"-postgres$ "*) : ;;
+        "rm -fv ${host}") touch "${work}/gone"; return 1 ;;
+        "volume ls "*"-socket$ "*) echo "${name}-socket" ;;
+        "volume ls "*"-data$ "*) : ;;
+        "volume rm ${name}-socket")
+          if [[ ! -e "${work}/unmounted" ]]; then touch "${work}/unmounted"; return 1; fi ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(next.status, next.stderr).toBe(0);
+  expect(existsSync(join(work, "unmounted"))).toBe(true);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it.each(["TERM", "INT"])("clears a trial interrupted by %s and keeps the pause", (signal) => {
+  pinned(sourceFiles());
+  const interrupted = trial("ok").replace(
+    "echo trial >>",
+    `kill -${signal} "$BASHPID"; echo trial >>`,
+  );
+  const result = update(newer, "scheduled-update", undefined, interrupted);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+  expect(existsSync(join(home, "update.trial.wait"))).toBe(true);
+  expect(said()).not.toContain("compose down");
+});
+
+it("removes the trial database after a reboot has already removed its container", () => {
+  const name = `opensteer-trial-${"d".repeat(32)}`;
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const next = nextStart(`
+    sync() { :; }
+    sleep() { :; }
+    docker() {
+      case "$*" in
+        "ps "*|"volume ls "*"-socket$ "*) : ;;
+        "volume ls -q --filter name=^${name}-data$ --filter label=org.opensteer.trial=${name}") echo "${name}-data" ;;
+        "volume rm ${name}-data") echo "$*" >> "${log}" ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(next.status, next.stderr).toBe(0);
+  expect(said()).toContain(`volume rm ${name}-data`);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it("removes only the journalled trial on recovery, before starting the Home", () => {
+  const name = `opensteer-trial-${"a".repeat(32)}`;
+  const host = "b".repeat(64);
+  const db = "c".repeat(64);
+  writeFileSync(join(home, "update.trial"), `${name}\n`);
+  const result = nextStart(`
+    sync() { :; }
+    docker() {
+      case "$*" in
+        "ps -aq --no-trunc --filter name=^/${name}-host$ --filter label=org.opensteer.trial=${name}") echo "${host}" ;;
+        "ps -aq --no-trunc --filter name=^/${name}-postgres$ --filter label=org.opensteer.trial=${name}") echo "${db}" ;;
+        "volume ls -q --filter name=^${name}-socket$ --filter label=org.opensteer.trial=${name}") echo "${name}-socket" ;;
+        "volume ls -q --filter name=^${name}-data$ --filter label=org.opensteer.trial=${name}") echo "${name}-data" ;;
+        "rm -fv "*|"volume rm "*) echo "$*" >> "${log}" ;;
+        *) return 1 ;;
+      esac
+    }
+  `);
+  expect(result.status, result.stderr).toBe(0);
+  expect(said().split("\n").slice(0, 4)).toEqual([
+    `rm -fv ${host}`,
+    `rm -fv ${db}`,
+    `volume rm ${name}-data`,
+    `volume rm ${name}-socket`,
+  ]);
+  expect(existsSync(join(home, "update.trial"))).toBe(false);
+});
+
+it.each(["running Home needs repair", "copy took too long"])(
+  "ends the copy locally if the %s",
+  (why) => {
+    const check = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() {
+      case "$1 $2" in
+        "volume inspect") echo trial ;;
+        "exec -i") cat >/dev/null; sleep .2 ;;
+      esac
+    }
+    postgres_tool() { echo copy; }
+    pod_snapshot() { :; }
+    pod_healthy() { ${why === "running Home needs repair" ? "return 1" : "SECONDS=$((SECONDS + 601)); return 0"}; }
+    trial_host() { echo started; }
+    run_update_trial trial host-image db-image
+  `,
+        "copy",
+        source,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(check.status, check.stderr).toBe(1);
+    expect(check.stdout).not.toContain("started");
+  },
+);
+
+it("starts both trial containers without a network and with a named database volume", () => {
+  const check = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    docker() {
+      case "$1 $2" in
+        "volume inspect") echo trial ;;
+        "image inspect") echo '[{"Config":{"Entrypoint":[],"Cmd":["node","test"]}}]' ;;
+        "run -d") printf '%s\\n' "$@" > "${work}/postgres.args" ;;
+        "run -i") printf '%s\\n' "$@" > "${work}/host.args"; cat >/dev/null ;;
+        "exec -i") cat >/dev/null ;;
+        "exec trial-postgres") echo fixture ;;
+      esac
+    }
+    postgres_tool() { echo copy; }
+    pod_snapshot() { :; }
+    pod_healthy() { :; }
+    random_secret() { echo fixture; }
+    compose() { :; }
+    kill() { [[ $2 != "$copy" ]]; } # Finished copying, Host still starting.
+    timeout() { wait "$pid"; }
+    cat() { if [[ $* == /proc/sys/kernel/random/uuid ]]; then echo fixture; else command cat "$@"; fi; }
+    run_update_trial trial host-image db-image
+  `,
+      "trial",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(check.status, check.stderr).toBe(0);
+  for (const container of ["postgres", "host"]) {
+    const args = readFileSync(join(work, `${container}.args`), "utf8").split("\n");
+    expect(args[args.indexOf("--network") + 1], container).toBe("none");
+    if (container === "postgres") {
+      expect(args).toContain("type=volume,src=trial-data,dst=/var/lib/postgresql");
+    }
+  }
+});
+
+it.each([true, false])("allows a slow Host only during a stopped trial (stopped=%s)", (stopped) => {
+  const check = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    source "$1/common.sh"
+    source "$1/update-trial.sh"
+    db=copy host=trial image=fixture trial=test flags=(--network none) deadline=$((SECONDS + 600))
+    docker() {
+      case "$1" in
+        image) echo '[{"Config":{"Entrypoint":[],"Cmd":["node","test"]}}]' ;;
+        exec) echo fixture ;;
+        run) cat >/dev/null ;;
+      esac
+    }
+    compose() { :; }
+    kill() { :; } # The Docker client is still waiting for the trial Host.
+    stopped=${stopped}
+    trial_key() { :; }
+    timeout() { ((SECONDS >= 250)); }
+    sleep() { SECONDS=$((SECONDS + 250)); }
+    cat() { if [[ $* == /proc/sys/kernel/random/uuid ]]; then echo fixture; else command cat "$@"; fi; }
+    update_machine_healthy() { :; }
+    pod_snapshot() { :; }
+    pod_healthy() { :; }
+    trial_host
+  `,
+      "trial",
+      source,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(check.status, check.stderr).toBe(stopped ? 0 : 1);
+});
+
+it.each([
+  ["exited", 6, "unconfirmed"],
+  ["could not be created", 1, "local"],
+] as const)("keeps a committed update failed while its Host %s", (_case, status, cause) => {
+  pinned(sourceFiles());
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    ${ownedByB}
+    start_pod() { return ${status}; }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(current()).toMatch(/^releases\/1\.2\.4-/u);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed", fromVersion: "1.2.3", toVersion: "1.2.4" },
+    updateFailure: cause,
+  });
+  const first = compactReport();
+  rmSync(join(work, "reported.json"));
+  writeFileSync(join(work, "down"), "");
+  const again = update(newer);
+  expect(again.status).not.toBe(0);
+  expect(compactReport()).toEqual(first);
+  expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  const healthy = update(newer, "scheduled-update", undefined, "pod_healthy() { :; }");
+  expect(healthy.status, healthy.stderr).toBe(0);
+  expect(lastUpdate()).toMatchObject({ result: "updated", toVersion: "1.2.4" });
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
+});
+
+it("does not turn an old updater's failed start into success on a 304", () => {
+  writeFileSync(join(home, "current", "database.dump"), "before the migration");
+  const failed = {
+    result: "failed",
+    fromVersion: "1.2.2",
+    toVersion: "1.2.3",
+    at: "2026-01-01T00:00:00Z",
+  };
+  writeFileSync(join(home, "last-update.json"), JSON.stringify(failed));
+  const check = update(newer, "scheduled-update", undefined, "managed_release() { return 3; }");
+  expect(check.status).not.toBe(0);
+  expect(lastUpdate()).toEqual(failed);
+});
+
+it("reports a local failure when the stopped copy runs out of room before the gate", () => {
+  pinned(release("B"));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    "snapshot_for_update() { return 1; }",
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).not.toContain("release B release-gate");
+  expect(said()).toContain(`start_pod (${running})`);
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()).toMatchObject({ result: "failed" });
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "local" });
+  expect(existsSync(join(home, "update.failed"))).toBe(false);
+});
+
+it("reports a different version read from the pulled image, even on the next check", () => {
+  pinned(sourceFiles());
+  const mismatch = `
+    compose_project() { pod_project; }
+    plan_inventory() { :; }
+    fetch_release_images() { :; }
+    eval "normal_$(declare -f docker)"
+    docker() {
+      if [[ $1 == run && \${!#} == */release.json ]]; then echo '{"version":"1.2.0"}'
+      else normal_docker "$@"; fi
+    }
+  `;
+  const result = update(newer, "scheduled-update", undefined, mismatch);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("does not match release 1.2.4");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("compose down");
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed", toVersion: "1.2.4" },
+    updateFailure: "release",
+  });
+  const at = lastUpdate()?.at;
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried", at },
+    updateFailure: "release",
+  });
+});
+
+it.each([
+  ["exited on its own", "exit", "unconfirmed"],
+  ["ran but never became healthy", "hang", "unconfirmed"],
+  ["was healthy when another service failed", "other", "local"],
+  ["exited on a full disk", "disk", "local"],
+  ["exited with a different image", "image", "local"],
+  ["exited when PostgreSQL was unavailable", "postgres", "local"],
+  ["was never started", "created", "local"],
+  ["was killed for lack of memory", "oom", "local"],
+] as const)("reports a rollback after the candidate Host %s", (_case, problem, failure) => {
+  writeFileSync(join(home, "personal-linux"), "");
+  pinned(sourceFiles());
+  const image = `sha256:${"2".repeat(64)}`;
+  const inspection = {
+    Image: problem === "image" ? `sha256:${"1".repeat(64)}` : image,
+    State: {
+      Status:
+        problem === "created"
+          ? "created"
+          : problem === "hang" || problem === "other"
+            ? "running"
+            : "exited",
+      Health: { Status: problem === "hang" ? "unhealthy" : "healthy" },
+      StartedAt: problem === "created" ? "0001-01-01T00:00:00Z" : "2026-01-01T00:00:00Z",
+      Error: "",
+      OOMKilled: problem === "oom",
+      ExitCode: 1,
+    },
+  };
+  const fault = `
+    prepare_release() { :; }
+    same_migrations() { :; }
+    write_caddyfile() { :; }
+    prepare_runner_apparmor() { :; }
+    host_container() { echo candidate-host; }
+    postgres_tool() { ${problem === "postgres" ? "return 1" : "echo 1"}; }
+    host_pid() { return 1; }
+    eval "normal_$(declare -f docker)"
+    docker() {
+      if [[ $1 == inspect && \${!#} == candidate-host ]]; then
+        ${problem === "disk" ? `echo 0 > "${work}/free"` : ""}
+        echo '${JSON.stringify(inspection)}'
+      elif [[ $1 == image && $2 == inspect && $3 == --format ]]; then echo '${image}'
+      else normal_docker "$@"; fi
+    }
+    if [[ $release_dir != */${running} ]]; then
+      start_pod() { real_start_pod "$@"; }
+    fi
+  `;
+  const result = update(newer, "scheduled-update", undefined, fault);
+  expect(result.status).not.toBe(0);
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).toContain(`start_pod (${running})`);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "rolled-back" },
+    updateFailure: failure,
+  });
+  const at = lastUpdate()?.at;
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried", at },
+    updateFailure: failure,
+  });
+  expect(said().match(/start_pod/gu)).toHaveLength(1);
+});
+
+it.each([
+  ["before the pull", { prepare: 78 }, "03", "04:00"],
+  ["at confirmation", { gate: 6 }, "06", "05:00"],
+] as const)(
+  "uses the Account's time %s when the Home clock is off by an hour",
+  (_when, steps, hour, time) => {
+    pinned(release("B", steps));
+    const curl = join(work, "curl");
+    writeFileSync(
+      curl,
+      readFileSync(curl, "utf8")
+        .replace("cat > /dev/null", 'cat > /dev/null\nargs="$*"')
+        .replace(
+          "printf 200",
+          `
+    if [[ $args != *'%header{date}'* ]]; then
+      printf 200
+    elif [[ $out == *.check ]]; then
+      printf '200 Sat, 26 Dec 2026 05:00:31 GMT'
+    else
+      printf '200 Sat, 26 Dec 2026 04:00:46 GMT'
+    fi
+  `,
+        ),
+    );
+    const clock = `date() { echo '2026-12-26T${hour}:00:00Z'; }`;
+    const first = update(newer, "scheduled-update", undefined, clock);
+    expect(first.status).not.toBe(0);
+    const at = `2026-12-26T${time}:00Z`;
+    expect(compactReport().lastUpdate.at).toBe(at);
+    rmSync(join(work, "reported.json"));
+    expect(update(newer, "scheduled-update", undefined, clock).status).toBe(0);
+    expect(compactReport().lastUpdate).toMatchObject({ result: "not-retried", at });
+  },
+);
+
+it.each([
+  ["the migration rejected the update", "echo migration-failed; return 1", "echo 1", "unconfirmed"],
+  ["the check could not start", "return 1", "echo 1", "local"],
+  ["the check was killed", "echo migration-failed; return 137", "echo 1", "local"],
+  ["the database stopped answering", "echo migration-failed; return 1", "return 1", "local"],
+] as const)("reports a rollback after %s", (_reason, command, database, cause) => {
+  const result = offlineCheck(
+    command,
+    `
+    postgres_tool() {
+      if [[ $* == *'select 1'* ]]; then ${database}; else compose exec "$@"; fi
+    }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).toMatch(/offline[\s\S]*pg_restore[\s\S]*start_pod/u);
+  expect(current()).toBe(`releases/${running}`);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "rolled-back" },
+    updateFailure: cause,
+  });
+});
+
+it("keeps the failure local on later checks if the previous Home also failed to start", () => {
+  pinned(release("B", { gate: 6 }));
+  const result = update(newer, "scheduled-update", undefined, "start_pod() { return 1; }");
+  expect(result.status).not.toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed" },
+    updateFailure: "local",
+  });
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried" },
+    updateFailure: "local",
+  });
+  expect(said().match(/release B release-gate/gu)).toHaveLength(1);
+});
+
+function resumeMaintenance() {
+  const next = nextStart(`source "${source}/machine-status.sh"
+    sync() { :; }
+    start_pod() { publish_machine_status "host running healthy 123"; }`);
+  expect(next.status, next.stderr).toBe(0);
+  return JSON.parse(readFileSync(join(home, "machine-status.last"), "utf8"));
+}
+
+it.each([
+  ["before the pull", 'images_present() { kill -KILL "$BASHPID"; }', "failed"],
+  ["when the old release stopped", 'stop_for_switch() { kill -KILL "$BASHPID"; }', "failed"],
+  ["after the rename", 'finish_switch() { kill -KILL "$BASHPID"; }', "updated"],
+  ["during the new start", 'own_home() { kill -KILL "$BASHPID"; }', "updated"],
+  [
+    "when writing the result",
+    'mv() { [[ ${!#} != */last-update.json ]] || return 1; command mv "$@"; }',
+    "updated",
+  ],
+] as const)("reports an interruption %s when maintenance resumes", (_point, fault, result) => {
+  pinned(release("B"));
+  update(newer, "scheduled-update", undefined, fault);
+  expect(lastUpdate()).toBeUndefined();
+  expect(resumeMaintenance().lastUpdate).toMatchObject({
+    result,
+    fromVersion: "1.2.3",
+    ...(result === "updated" ? { toVersion: "1.2.4" } : {}),
+  });
+  expect(existsSync(join(work, "reported.json"))).toBe(false);
+});
+
+it("reports an interrupted operator retry after it went from a live check to a stop", () => {
+  pinned(sourceFiles());
+  const fail =
+    pressure("memory") +
+    `
+    retry_failed=true
+    eval "normal_$(declare -f run_release)"
+    run_release() {
+      [[ $2 != release-trial ]] || kill -KILL "$BASHPID"
+      normal_run_release "$@"
+    }
+  `;
+  const result = update(newer, "update", undefined, fail);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(home, "update.pending"))).toBe(true);
+  expect(resumeMaintenance().lastUpdate).toMatchObject({ result: "failed", fromVersion: "1.2.3" });
+  expect(current()).toBe(`releases/${running}`);
+});
+
+it("preserves a rollback reported just before the updater stopped", () => {
+  pinned(release("B", { gate: 6 }));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    `
+    mv() {
+      command mv "$@" || return
+      if [[ \${!#} == */last-update.json ]]; then kill -KILL "$BASHPID"; fi
+    }
+  `,
+  );
+  expect(result.status).not.toBe(0);
+  expect(lastUpdate()?.result).toBe("rolled-back");
+  expect(resumeMaintenance().lastUpdate.result).toBe("rolled-back");
+});
+
+it("reports an interruption even if the Home corrected a fast clock since the last check", () => {
+  pinned(release("B"));
+  const last = join(home, "last-update.json");
+  const future = new Date(Date.now() + 3_600_000);
+  writeFileSync(
+    last,
+    JSON.stringify({ result: "updated", toVersion: "1.2.3", at: future.toISOString() }),
+  );
+  utimesSync(last, future, future);
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    'images_present() { kill -KILL "$BASHPID"; }',
+  );
+  expect(result.status).not.toBe(0);
+  expect(resumeMaintenance().lastUpdate).toMatchObject({ result: "failed", fromVersion: "1.2.3" });
 });

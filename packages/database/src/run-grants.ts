@@ -141,14 +141,47 @@ function runStops(database: Kysely<DatabaseSchema>, runId: RunId) {
     );
 }
 
+const moveStop = "main-computer-move";
+/**
+ * The authority of a stop nobody asked for: Opensteer switches computers, and the Run goes on. It
+ * is for the attempt it stops; the Run may end otherwise once it went on.
+ */
+export const moveStopAuthority = (bindingGeneration: number | null) => ({
+  kind: moveStop,
+  bindingGeneration,
+});
+const stopKind = sql<string | null>`commands.authority_source->>'kind'`;
+
 /** Whether someone asked this Run to stop: the person, or a cancelled Assignment. */
 export async function runWasStopped(
   database: Kysely<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
   return (
-    (await runStops(database, runId).select("commands.id").limit(1).executeTakeFirst()) !==
-    undefined
+    (await runStops(database, runId)
+      .where(stopKind, "is distinct from", moveStop)
+      .select("commands.id")
+      .limit(1)
+      .executeTakeFirst()) !== undefined
+  );
+}
+
+/** Whether this attempt of the Run was only stopped to switch computers. */
+export async function runMakesWayForMove(
+  database: Kysely<DatabaseSchema>,
+  runId: RunId,
+): Promise<boolean> {
+  const stops = await runStops(database, runId)
+    .select([
+      stopKind.as("kind"),
+      sql<boolean>`coalesce(
+        commands.authority_source->>'bindingGeneration' = runs.binding_generation::text, false)`.as(
+        "ofThisAttempt",
+      ),
+    ])
+    .execute();
+  return (
+    stops.some(({ ofThisAttempt }) => ofThisAttempt) && stops.every(({ kind }) => kind === moveStop)
   );
 }
 
@@ -186,15 +219,17 @@ export function stopReason(authority: {
 
 /**
  * Why a Run's stops ended it, when they all agree. A stop someone asked for
- * has no reason, so a Run a person also stopped reads as stopped.
+ * has no reason, so a Run a person also stopped reads as stopped. One to switch
+ * computers ends no Run, so it says nothing here.
  */
 export async function runStopReason(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
 ): Promise<RunStopReason> {
   const stops = await runStops(transaction, runId)
+    .where(stopKind, "is distinct from", moveStop)
     .select([
-      sql<unknown>`commands.authority_source->>'kind'`.as("kind"),
+      stopKind.as("kind"),
       sql<unknown>`commands.authority_source->>'message'`.as("message"),
     ])
     .execute();

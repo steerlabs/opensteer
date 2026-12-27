@@ -143,6 +143,9 @@ export class SystemFolder {
       }
     };
     await walk("");
+    const inside = entries.slice(2).map(({ path, info }) => ({ path: join(root, path), info }));
+    if (inside.length > 0 && (await this.#place.controlled?.(inside)) === false)
+      throw new SystemFolderStop("changeable");
     return entries;
   }
 

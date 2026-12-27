@@ -133,10 +133,10 @@ export function presenceReason(
         | undefined;
       const name = target?.kind === "device" ? deviceName(target.deviceId) : null;
       return target?.kind === "cloud-computer"
-        ? "move Opensteer to your Cloud Computer"
+        ? "run your agents on your Cloud Computer"
         : name
-          ? `move Opensteer to ${name}`
-          : "move Opensteer";
+          ? `run your agents on ${name}`
+          : "run your agents on another computer";
     }
     case "connection.token.create":
       return "show an agent's access token";

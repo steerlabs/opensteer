@@ -9,6 +9,7 @@ import {
 } from "@opensteer/harness";
 import type { RunnerSkillMetadataReport } from "@opensteer/protocol";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
+import { isOnThisComputer } from "../folders/agent-home.js";
 
 type CompleteInventory = Extract<RunnerSkillMetadataReport["result"], { status: "complete" }>;
 const maximumSkills = 64;
@@ -38,6 +39,8 @@ export async function discoverAgentHomeSkills(
   signal?.throwIfAborted();
   if (!rootStat) return empty();
   if (rootStat.isSymbolicLink()) {
+    const here = await isOnThisComputer(root, agentHomePath).catch(() => false);
+    if (!here) return warned("The Agent home skills path is a symlink");
     const canonicalHome = await realpath(agentHomePath).catch(() => null);
     const resolvedRoot = await realpath(root).catch(() => null);
     signal?.throwIfAborted();

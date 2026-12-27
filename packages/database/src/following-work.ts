@@ -16,6 +16,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { leftBehindNotices } from "./background-work-store.js";
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
 import { lockThreadProjectionParents } from "./run-projection-locks.js";
+import { beginConversationAnew, readConversationStart } from "./run-recovery.js";
 import type { DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import { personalSettings } from "./personal-settings-store.js";
@@ -107,9 +108,18 @@ const namedInSettings = sql<boolean>`exists (
     and strpos(agent_home_settings.settings::text, harness_instances.id) > 0)`;
 
 /**
- * The accounts that following tasks, or one task, name: their own and those picked for a message
- * that waits; those of the person's choices that follow; and with following tasks every account the
- * person added on that computer or named in settings.json. Empty when nothing waits to be placed.
+ * A Run that goes on after it was cut off. It keeps the account it was working with, whichever the
+ * task has by now; one that never started takes the task's as it is claimed.
+ */
+const wasCutOff = sql<boolean>`(runs.status = 'queued' and exists (
+  select 1 from run_attempts
+  where run_attempts.run_id = runs.id and run_attempts.binding_generation is not null))`;
+
+/**
+ * The accounts that following tasks, or one task, name: their own, those picked for a message that
+ * waits and those of their cut-off Runs; those of the person's choices that follow; and with
+ * following tasks every account the person added on that computer or named in settings.json. Empty
+ * when nothing waits to be placed.
  */
 export async function followedAccounts(
   database: Kysely<DatabaseSchema>,
@@ -125,18 +135,7 @@ export async function followedAccounts(
       );
   return database
     .selectFrom("harnessInstances")
-    .select([
-      "id as harnessInstanceId",
-      "environmentId",
-      "config",
-      "driverKind",
-      "name",
-      "sourceId",
-      "stateKind",
-      "cameFrom",
-      "wasSignedInAs",
-      "providedBy",
-    ])
+    .select(followedColumns)
     .where((eb) =>
       eb.or([
         eb("id", "in", tasks().select("threads.harnessInstanceId")),
@@ -149,6 +148,14 @@ export async function followedAccounts(
             .where("threadInputs.state", "=", "pending")
             .where("threadInputs.execution", "is not", null),
         ),
+        eb(
+          "id",
+          "in",
+          tasks()
+            .innerJoin("runs", "runs.threadId", "threads.id")
+            .select("runs.harnessInstanceId")
+            .where(wasCutOff),
+        ),
         ...(threadId === undefined
           ? [
               choiceCameAlong,
@@ -160,6 +167,43 @@ export async function followedAccounts(
               ]),
             ]
           : []),
+      ]),
+    )
+    .orderBy("id")
+    .execute();
+}
+
+const followedColumns = [
+  "id as harnessInstanceId",
+  "environmentId",
+  "config",
+  "driverKind",
+  "name",
+  "sourceId",
+  "stateKind",
+  "cameFrom",
+  "wasSignedInAs",
+  "providedBy",
+] as const;
+
+/**
+ * Every account on the computer of `account`, itself included: each has a place of its own. One of
+ * the company's counts also after it was taken back there, for the main computer has its own then.
+ */
+export function accountsBeside(
+  database: Kysely<DatabaseSchema>,
+  account: HarnessInstanceId,
+): Promise<readonly FollowedAccount[]> {
+  return database
+    .selectFrom("harnessInstances")
+    .select(followedColumns)
+    .where("environmentId", "=", (eb) =>
+      eb.selectFrom("harnessInstances as named").select("environmentId").where("id", "=", account),
+    )
+    .where((eb) =>
+      eb.or([
+        eb("removedAt", "is", null),
+        eb.and([eb("id", "=", account), eb("providedBy", "is not", null)]),
       ]),
     )
     .orderBy("id")
@@ -276,6 +320,22 @@ export async function placeFollowingTasks(
 }
 
 /**
+ * The Runs of these tasks that go on after they were cut off, and had a conversation with their
+ * engine on the computer they leave. One that never started gets its own as it is claimed.
+ */
+function cutOffRuns(tx: Transaction<DatabaseSchema>, threadIds: readonly ThreadId[]) {
+  return tx
+    .selectFrom("runs")
+    .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+    .selectAll("runs")
+    .where("runs.threadId", "in", threadIds)
+    .where(wasCutOff)
+    .whereRef("providerSessions.harnessInstanceId", "!=", "runs.harnessInstanceId")
+    .orderBy("runs.id")
+    .execute();
+}
+
+/**
  * Which of these tasks have a waiting message for an account without a counterpart that is another
  * owner's than the task's: the company's and not the person's own, or the other way round. It never
  * goes to the task's account, so they wait with it.
@@ -323,8 +383,8 @@ async function placeTasks(
   environmentId: EnvironmentId,
   placements: readonly { readonly threadId: ThreadId; readonly account: FollowingAccount }[],
   /**
-   * Of every account the tasks and their messages name. A message without one goes with its task,
-   * unless that is another owner's: then the task is left as it is.
+   * Of every account the tasks, their messages and cut-off Runs name. A message without one goes
+   * with its task, unless that is another owner's; a task with such a message or Run is left as it is.
    */
   accounts: FollowingAccounts,
   /** The person's own word for one task: out of a folder that stays, or past an unconfirmed stop. */
@@ -344,7 +404,7 @@ async function placeTasks(
   );
   const lockedRuns = await tx
     .selectFrom("runs")
-    .select(["id", "threadId", "status", "harnessInstanceId"])
+    .select(["id", "threadId", "status", "harnessInstanceId", wasCutOff.as("cutOff")])
     .where((eb) =>
       eb.or([
         eb.and([eb("threadId", "in", candidateIds), eb("status", "in", nonTerminalRunStatuses)]),
@@ -421,7 +481,11 @@ async function placeTasks(
   const busy = new Set<ThreadId>([
     ...(await waitForAnotherOwner(tx, candidateIds, accounts)),
     ...watching.map(({ anchorThreadId }) => anchorThreadId),
-    ...runs.filter(({ status }) => status !== "queued").map(({ threadId }) => threadId),
+    ...runs
+      .filter((run) =>
+        run.cutOff ? !accounts.get(run.harnessInstanceId) : run.status !== "queued",
+      )
+      .map(({ threadId }) => threadId),
     ...occurrences
       .filter(({ status }) => status !== "pending")
       .map(({ anchorThreadId }) => anchorThreadId),
@@ -461,6 +525,7 @@ async function placeTasks(
         })
         .where("id", "=", run.id)
         .execute();
+  const cutOff = await cutOffRuns(tx, ids);
   const due = occurrences.filter((row) => ids.includes(row.anchorThreadId)).map(({ id }) => id);
   if (due.length > 0)
     await tx
@@ -476,13 +541,42 @@ async function placeTasks(
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
+  if (watches.length > 0)
+    await tx
+      .selectFrom("triggerWatchActivations")
+      .select("id")
+      .where(
+        "triggerId",
+        "in",
+        watches.map(({ id }) => id),
+      )
+      .where("desired", "=", "active")
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
   for (const { id } of watches) await moveWatchActivation(tx, id, environmentId, now);
   const told = notices.filter(({ threadId }) => ids.includes(threadId));
   await lockThreadProjectionParents(tx, {
-    threadIds: told.map(({ threadId }) => threadId),
+    threadIds: [...told, ...cutOff].map(({ threadId }) => threadId),
     runIds: told.map(({ source }) => source.sourceRunId),
     doneWhenFinished: false,
   });
+  // Each begins a conversation at the other computer, with the task's history.
+  for (const run of cutOff) {
+    const session = await tx
+      .selectFrom("providerSessions")
+      .selectAll()
+      .where("id", "=", run.providerSessionId!)
+      .where("active", "=", true)
+      .executeTakeFirst();
+    const start = session && (await readConversationStart(tx, run));
+    if (start)
+      await beginConversationAnew(tx, run, session, start, {
+        bindingGeneration: session.bindingGeneration,
+        harnessInstanceId: run.harnessInstanceId,
+        now,
+      });
+  }
   const commands = await tx
     .selectFrom("commands")
     .select("id")
@@ -550,7 +644,7 @@ export async function continueAtMainComputer(
     readonly ownerId: UserId;
     readonly threadId: ThreadId;
     readonly environmentId: EnvironmentId;
-    /** For the accounts the task and its waiting messages name (`followedAccounts`). */
+    /** For the accounts the task, its waiting messages and cut-off Runs name (`followedAccounts`). */
     readonly accounts: FollowingAccounts;
     /** The boot of the computer the task is on, while that is connected. */
     readonly connectedBootId: string | null;
@@ -587,6 +681,18 @@ export async function continueAtMainComputer(
         code: "conflict",
         message: "Your main computer has no AI account that can run this task yet.",
         retryable: true,
+      });
+    const working = await tx
+      .selectFrom("runs")
+      .select("harnessInstanceId")
+      .where("threadId", "=", input.threadId)
+      .where(wasCutOff)
+      .execute();
+    if (working.some(({ harnessInstanceId }) => !input.accounts.get(harnessInstanceId)))
+      throw new OpensteerError({
+        code: "conflict",
+        message:
+          "The agent in this task was working with an AI account that your main computer doesn't have. Stop it first, then continue.",
       });
     const account = input.accounts.get(task.harnessInstanceId);
     const placed = await placeTasks(

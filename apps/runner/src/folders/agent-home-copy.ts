@@ -21,6 +21,7 @@ const answerWithinMs = 15_000;
  */
 export class AgentHomeCopy {
   readonly #root: string;
+  #closing: Promise<void> = Promise.resolve();
   #current: { readonly archiveId: string; readonly copy: Promise<ServedCopy> } | undefined;
 
   constructor(dataDirectory: string) {
@@ -35,8 +36,11 @@ export class AgentHomeCopy {
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "copy" }>> {
     const copy = await this.#copy(agentHome, request);
     signal.throwIfAborted();
-    const answered = (next: Extract<RunnerHomeFileData, { kind: "copy" }>["next"]) =>
-      ({ kind: "copy", next, progress: copy.progress }) as const;
+    const answered = (next: Extract<RunnerHomeFileData, { kind: "copy" }>["next"]) => {
+      // A Home of an earlier release refuses an answer with anything more in it.
+      const { heldBytes: _held, ...progress } = copy.progress;
+      return { kind: "copy", next, progress } as const;
+    };
     const next = await copy.next(request.position, request).catch((error: unknown) => {
       if (error instanceof CopyLostError) return "lost" as const;
       throw error;
@@ -69,13 +73,21 @@ export class AgentHomeCopy {
   }
 
   /** Ends what is being read; what the target has stays written down. */
-  async close(): Promise<void> {
+  close(): Promise<void> {
     const current = this.#current;
-    this.#current = undefined;
-    await (await current?.copy.catch(() => undefined))?.close();
+    if (current) {
+      this.#current = undefined;
+      // A part may still be writing after its answer timed out. Every close and open waits for it.
+      this.#closing = current.copy.then(
+        (copy) => copy.close(),
+        () => undefined,
+      );
+    }
+    return this.#closing;
   }
 
-  async #copy(agentHome: string, request: AgentHomeCopyRequest): Promise<ServedCopy> {
+  // Register answer's next() on the opening itself, ahead of a close requested in the same turn.
+  #copy(agentHome: string, request: AgentHomeCopyRequest): Promise<ServedCopy> {
     const { archiveId, dataKey, deploymentId } = request;
     if (this.#current?.archiveId === archiveId) return this.#current.copy;
     const ending = this.close();

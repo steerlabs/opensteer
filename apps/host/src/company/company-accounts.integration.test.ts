@@ -42,7 +42,12 @@ const rules = (more: object = {}, others: object = {}) => ({
 const secrets = { "acme-ai": "sk-first" };
 
 /** A main computer whose engine takes a key, and says of each account what a test tells it to. */
-async function mainComputer({ database, store, createRunFixture }: StoreFixture, suffix: string) {
+async function mainComputer(
+  { database, store, createRunFixture }: StoreFixture,
+  suffix: string,
+  /** The Home knows of its lease, and nobody has to resume it. */
+  started = true,
+) {
   const own = await createRunFixture(suffix);
   const { environmentId } = own;
   const driver = RunnerHarnessDriverSchema.parse({
@@ -96,8 +101,10 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
     here: "localhost",
     /** One it can't look up now. */
     unknown: "",
-    /** The Home came back from an older copy, and its owner has not resumed it. */
-    restored: false,
+    /** Whether this Home is the main computer, whether it is being copied, and who a seal waits for. */
+    speaks: "yes" as "yes" | "held" | "no",
+    sealed: false,
+    changing: 0,
   };
   const waiting = new Set<HarnessInstanceId>();
   type Harness = Parameters<CompanyAccountsOptions["authentication"]["ensure"]>[0]["harness"];
@@ -212,7 +219,12 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
     digestKey: Buffer.alloc(32, 1),
     report: (_applied, report) => reports.push(report),
     wakeExecution: vi.fn(),
-    restorePending: () => computer.restored,
+    mainComputer: async () => computer.speaks,
+    admit: () => {
+      if (computer.sealed) return undefined;
+      computer.changing += 1;
+      return () => void (computer.changing -= 1);
+    },
     onError: (error) => errors.push(error),
     clock,
   });
@@ -250,6 +262,7 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
       .set({ status: "completed", completedAt: new Date() })
       .where("id", "=", runId)
       .execute();
+  if (started) accounts.start();
   return {
     ...own,
     accounts,
@@ -401,24 +414,64 @@ describeStore("The pass over a company's AI accounts", (it) => {
     expect(main.errors).toEqual([]);
   });
 
-  it("sets up nothing on a restored Home before its owner resumes it", async ({
+  it("sets up nothing before the Home knows of its lease, or its owner resumed a restored one", async ({
     storeFixture,
     onTestFinished,
   }) => {
-    const main = await mainComputer(storeFixture, "accounts-restored");
+    const main = await mainComputer(storeFixture, "accounts-restored", false);
     onTestFinished(() => main.accounts.close());
     const { accounts, apply, computer, reports, rows } = main;
-    computer.restored = true;
     await apply(rules());
     // Its computer attaches, and an account of it answers.
     accounts.wake();
     await accounts.settled();
     expect([await rows(), reports, computer.submissions]).toEqual([[], [], 0]);
-    computer.restored = false;
-    accounts.wake();
+    accounts.start();
     await accounts.settled();
     expect(await rows()).toHaveLength(1);
     expect(computer.submissions).toBe(1);
+  });
+
+  it("changes nothing on a Home that is being copied, moved away, or may not be the main one", async ({
+    storeFixture,
+    onTestFinished,
+  }) => {
+    const main = await mainComputer(storeFixture, "accounts-standing");
+    onTestFinished(() => main.accounts.close());
+    const { accounts, apply, computer, reports, rows } = main;
+    const stands = async (speaks: typeof computer.speaks, sealed = false) => {
+      Object.assign(computer, { sealed, speaks });
+      // As its lease or the end of the move does.
+      accounts.wake();
+      await accounts.settled();
+      return [await rows(), reports.length, computer.submissions, computer.keys.size];
+    };
+    await stands("yes", true);
+    await apply(rules());
+    for (const [speaks, sealed] of [
+      ["yes", true],
+      ["held", false],
+      ["no", false],
+    ] as const)
+      expect(await stands(speaks, sealed)).toEqual([[], 0, 0, 0]);
+
+    // A move waits for the pass that is under way.
+    let changing = 0;
+    computer.meanwhile = () => void ({ changing } = computer);
+    expect(await stands("yes")).toEqual([[expect.anything()], 1, 1, 1]);
+    expect([changing, computer.changing]).toEqual([1, 0]);
+
+    // What the company gives no more stays as well until then.
+    computer.sealed = true;
+    await apply(null);
+    for (const [speaks, sealed] of [
+      ["yes", true],
+      ["held", false],
+      ["no", false],
+    ] as const)
+      expect(await stands(speaks, sealed)).toEqual([[expect.anything()], 1, 1, 1]);
+    expect(await stands("yes")).toEqual([[], 2, 1, 0]);
+    expect(main.errors).toEqual([]);
   });
 
   it("does nothing for a person without a company", async ({ storeFixture, onTestFinished }) => {
@@ -1038,6 +1091,7 @@ describeStore("The pass over a company's AI accounts", (it) => {
       connectedBoot: () => null,
       accountsKnown: () => true,
       onAccountAdded: vi.fn(),
+      onTakenOver: () => undefined,
       companyAccounts: () => main.accounts.settled(),
       onError: (error) => main.errors.push(error),
     });

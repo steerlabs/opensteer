@@ -6,6 +6,7 @@ import {
   beyondRestore,
   findHomeRelease,
   newerVersion,
+  ReleasedRunnerSchema,
   RestoreReadSchema,
   type FollowedReleaseSchema,
   type HomeRelease,
@@ -15,12 +16,16 @@ import {
 const releases = "https://github.com/steerlabs/opensteer/releases";
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 
-/** What the release's own list says of the Home. The other parts of it are the apps'. */
+/** The signed Home list. Its version can exist before either desktop app. */
 const releaseListSchema = z.object({
   channel: z.literal("beta"),
+  tag: z.string(),
   version: z.string(),
   sourceSha: z.string().regex(/^[0-9a-f]{40}$/u),
-  assets: z.object({ "opensteer-home.sh": digest }),
+  assets: z.object({
+    "opensteer-home.sh": digest,
+    "opensteer-runner-linux-amd64.tar.gz": digest.optional(),
+  }),
   home: z.object({
     images: z.strictObject({
       host: z.string(),
@@ -28,11 +33,25 @@ const releaseListSchema = z.object({
       "channel-runtime": z.string(),
     }),
     restore: RestoreReadSchema,
+    guard: z.unknown().optional(),
+    runner: ReleasedRunnerSchema.optional(),
   }),
 });
 
 /** Why a release is given to nobody. The operator reads it. */
 class Refusal extends Error {}
+class FailedTrial extends Refusal {}
+
+// Only fixed reasons from the signed list reach the operator's alarm.
+const trialFailure = z.enum([
+  "images",
+  "setup",
+  "migration",
+  "startup",
+  "data",
+  "gateway",
+  "timeout",
+]);
 
 export interface FollowerOptions {
   readonly database: Kysely<ControlPlaneDatabaseSchema>;
@@ -44,9 +63,9 @@ export interface FollowerOptions {
 }
 
 /**
- * Looks for a newer Beta on the public list and, when everything about it holds, names it as the
+ * Looks for a newer Home on the public list and, when everything about it holds, names it as the
  * one every Cloud Computer is given. Returns what is news, or undefined.
- * Whatever fails leaves the last good release named and says why; the next look tries again.
+ * A signed failed trial holds that version. Other refusals are checked again on the next look.
  */
 export async function followHomeReleases(options: FollowerOptions) {
   const { database, configured, restoreRead } = options;
@@ -77,7 +96,7 @@ export async function followHomeReleases(options: FollowerOptions) {
     (error: unknown) => ({
       release: null,
       sourceSha: null,
-      state: "refused" as const,
+      state: error instanceof FailedTrial ? ("held" as const) : ("refused" as const),
       why:
         error instanceof Refusal
           ? error.message
@@ -88,23 +107,25 @@ export async function followHomeReleases(options: FollowerOptions) {
   const { numInsertedOrUpdatedRows } = await database
     .insertInto("homeReleases")
     .values({ version, lookedAt: now, ...outcome })
-    // Meanwhile an operator may have held it, or another replica named it. Both stay.
-    .onConflict((conflict) =>
-      conflict
+    // Meanwhile an operator may have held it, or another replica named it. Both stay. So does one
+    // that another replica gives out by its settings, when this look only refuses it.
+    .onConflict((conflict) => {
+      const update = conflict
         .column("version")
         .doUpdateSet({ lookedAt: now, ...outcome })
-        .where("homeReleases.state", "=", "refused"),
-    )
+        .where("homeReleases.state", "=", "refused");
+      return outcome.namedAt ? update : update.where("homeReleases.namedAt", "is", null);
+    })
     .executeTakeFirstOrThrow();
   if (!numInsertedOrUpdatedRows) return undefined;
   if (before?.state === "refused" && before.why === outcome.why) return undefined;
   return { version, state: outcome.state, why: outcome.why };
 }
 
-/** The Betas GitHub's feed links to. Release notes in it can name others. */
+/** Only the Home links. The same feed also carries desktop Betas and their notes. */
 function published(atom: Uint8Array): string[] {
   const link =
-    /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/v(\d+\.\d+\.\d+)-insider"/gu;
+    /<link\b[^>]*\bhref="https:\/\/github\.com\/steerlabs\/opensteer\/releases\/tag\/home-v(\d+\.\d+\.\d+)"/gu;
   const feed = new TextDecoder()
     .decode(atom)
     .replaceAll(/<content\b[^>]*?(?:\/>|>.*?<\/content>)/gsu, "");
@@ -112,7 +133,8 @@ function published(atom: Uint8Array): string[] {
 }
 
 async function check(options: FollowerOptions, version: string) {
-  const files = `${releases}/download/v${version}-insider`;
+  const tag = `home-v${version}`;
+  const files = `${releases}/download/${tag}`;
   const list = await read(options, `${files}/release.json`, 100_000);
   const proof = await read(options, `${files}/release.json.sigstore.json`, 100_000).catch(() => {
     throw new Refusal("It carries no proof of where it was made.");
@@ -130,10 +152,21 @@ async function check(options: FollowerOptions, version: string) {
     JSON.parse(new TextDecoder().decode(list)),
   );
   if (named.version !== version) throw new Refusal("Its list names another version.");
+  if (named.tag !== tag) throw new Refusal("Its list names another release.");
+  if (home.guard !== "passed") {
+    const reason = trialFailure.safeParse(home.guard);
+    throw new FailedTrial(
+      reason.success
+        ? `The Home trial failed at ${reason.data}. This release is held.`
+        : "No successful Home trial was signed. This release is held.",
+    );
+  }
   const beyond = beyondRestore(home.restore, options.restoreRead);
   if (beyond) throw new Refusal(beyond);
   for (const [name, image] of Object.entries(home.images))
     await requireImage(options, name, version, image);
+  if (home.runner && home.runner.sha256 !== assets["opensteer-runner-linux-amd64.tar.gz"])
+    throw new Refusal("Its list names two different Runners.");
   return {
     sourceSha,
     release: {
@@ -143,11 +176,12 @@ async function check(options: FollowerOptions, version: string) {
       // A Cloud Computer never fetches the other names. They stay what the settings say.
       images: { ...options.configured.images, ...home.images },
       restore: home.restore,
+      ...(home.runner ? { runner: home.runner } : {}),
     } satisfies z.infer<typeof FollowedReleaseSchema>,
   };
 }
 
-/** The release is published before its images. Until they are there, nobody is given it. */
+/** Check public availability independently of the publisher. */
 async function requireImage(
   options: FollowerOptions,
   name: string,

@@ -25,7 +25,13 @@ import { commitPersonalMutation, repairPersonalStateInMigration } from "./person
 import { writeAgentHomeSettings } from "./personal-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  pendingEvent,
+  testContinuationIdentity,
+  type StoreFixture,
+} from "./store.integration.test-support.js";
+import { jsonValue } from "./store-primitives.js";
 import { TriggerStore } from "./trigger-store.js";
 
 const agentHome = "/Users/sam/Opensteer";
@@ -86,6 +92,42 @@ async function account(f: StoreFixture, environmentId: EnvironmentId, like: Harn
     stateKind: "isolated",
   });
   return new Map([[like, { harnessInstanceId: created.id }]]);
+}
+
+/** Stops the task's agent in the middle of its work for the change, as the seal does. */
+async function cutOff(
+  f: StoreFixture,
+  task: Awaited<ReturnType<StoreFixture["startRunFixture"]>>,
+): Promise<void> {
+  // It has a conversation with its engine on the former computer.
+  await f.database
+    .updateTable("providerSessions")
+    .set({ providerSessionReference: "native-there" })
+    .where("threadId", "=", task.threadId)
+    .execute();
+  await f.store.enqueueRunnerControl({
+    type: "run.interrupt",
+    idempotencyKey: `cut-off-${task.run.id}`,
+    keepQueueRunning: true,
+    forMove: true,
+    requestedBy: task.userId,
+    runId: task.run.id,
+    threadId: task.threadId,
+  });
+  await f.store.commitRunnerEvent({
+    environmentId: task.environmentId,
+    runnerBootId: task.runnerBootId,
+    runnerId: task.runnerId,
+    event: pendingEvent({
+      environmentId: task.environmentId,
+      bindingGeneration: task.bindingGeneration,
+      runId: task.run.id,
+      threadId: task.threadId,
+      ordinal: 1,
+      type: "run.interrupted",
+      data: { status: "interrupted" },
+    }),
+  });
 }
 
 const row = (f: StoreFixture, threadId: ThreadId) =>
@@ -155,16 +197,7 @@ describeStore("work that follows the main computer", (test) => {
       });
     // Its account has no counterpart there yet, or was not even looked for: the next round is due.
     expect(await place(new Map([[task.harnessInstance.id, null]]))).toMatchObject({ placed: 0 });
-    const matchedAgain = { code: "conflict", retryable: true };
-    await expect(place(new Map())).rejects.toMatchObject(matchedAgain);
-    // So it is when the counterpart was removed since.
-    const gone = await account(f, there.environmentId, task.harnessInstance.id);
-    await f.database
-      .updateTable("harnessInstances")
-      .set({ removedAt: new Date() })
-      .where("id", "=", gone.get(task.harnessInstance.id)!.harnessInstanceId)
-      .execute();
-    await expect(place(gone)).rejects.toMatchObject(matchedAgain);
+    await expect(place(new Map())).rejects.toMatchObject({ code: "conflict", retryable: true });
     const accounts = await account(f, there.environmentId, task.harnessInstance.id);
     expect(await place(accounts)).toMatchObject({ placed: 1 });
     expect(await place(accounts)).toEqual({ last: null, placed: 0 });
@@ -204,6 +237,335 @@ describeStore("work that follows the main computer", (test) => {
       expect((await f.store.claimCommand(id, "there"))?.command.environmentId).toBe(
         there.environmentId,
       );
+  });
+
+  test("goes on in the middle of a Run that was cut off for the change, in a conversation of its own there", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-cut-off");
+    await cutOff(f, task);
+    await mark(f, task.environmentId);
+    const there = await newComputer(f, task.userId);
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toMatchObject({ placed: 1 });
+
+    await f.database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
+      .where("id", "=", there.runnerId)
+      .execute();
+    const start = async () => {
+      const execute = (await f.store.listPendingCommands()).find(
+        ({ runId, type }) => runId === task.run.id && type === "run.execute",
+      )!;
+      expect(execute.environmentId).toBe(there.environmentId);
+      expect(await f.store.claimCommand(execute.id, "follow-dispatcher")).not.toBeNull();
+      return f.store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+        leaseTokenHash: `follow-cut-off-lease-${execute.id}`,
+        runnerBootId: "boot-there",
+        runnerId: there.runnerId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+    };
+    let bound = await start();
+    expect(bound.bindingGeneration).toBeGreaterThan(task.bindingGeneration);
+    const sessions = await f.database
+      .selectFrom("providerSessions")
+      .select(["active", "providerSessionReference"])
+      .where("threadId", "=", task.threadId)
+      .orderBy("createdAt")
+      .execute();
+    // The former computer keeps its own, for the day the task comes back.
+    expect(sessions).toEqual([
+      { active: false, providerSessionReference: "native-there" },
+      { active: true, providerSessionReference: null },
+    ]);
+    const interrupted = (ordinal: number, lost = false) =>
+      f.store.commitRunnerEvent({
+        environmentId: there.environmentId,
+        runnerBootId: "boot-there",
+        runnerId: there.runnerId,
+        event: pendingEvent({
+          environmentId: there.environmentId,
+          bindingGeneration: bound.bindingGeneration,
+          runId: task.run.id,
+          threadId: task.threadId,
+          ordinal,
+          type: "run.interrupted",
+          data: { status: "interrupted", ...(lost ? { cause: "lease-lost" as const } : {}) },
+        }),
+      });
+    // Further switches go on from where it is now, not where it began.
+    for (const ordinal of [2, 3]) {
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-cut-off-stop-${ordinal}`,
+        keepQueueRunning: true,
+        forMove: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+      await interrupted(ordinal);
+      bound = await start();
+    }
+    // Three planned stops must not spend the three recoveries allowed for crashes.
+    await interrupted(4, true);
+    bound = await start();
+    // Those stops were for attempts before this one: what ends now ends for good.
+    await interrupted(5);
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "interrupted" });
+  });
+
+  test("keeps a cut-off Run on the account it was working with, or waits, though the task has another by now", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-own-account");
+    const other = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("cursor"),
+      environmentId: task.environmentId,
+      name: "Cursor",
+      stateKind: "ambient",
+    });
+    // The person gives the task another account while its agent works, and then switches.
+    await f.database
+      .updateTable("threads")
+      .set({ harnessInstanceId: other.id })
+      .where("id", "=", task.threadId)
+      .execute();
+    await cutOff(f, task);
+    await mark(f, task.environmentId);
+    const remove = (id: HarnessInstanceId) =>
+      f.database
+        .updateTable("harnessInstances")
+        .set({ removedAt: new Date() })
+        .where("id", "=", id)
+        .execute();
+    // Off the computer's own list, as an engine's first account is, nothing but the Run names it.
+    await remove(task.harnessInstance.id);
+    for (const only of [undefined, task.threadId])
+      expect(
+        new Set((await followedAccounts(f.database, only)).map((one) => one.harnessInstanceId)),
+      ).toEqual(new Set([task.harnessInstance.id, other.id]));
+
+    const there = await newComputer(f, task.userId);
+    const { environmentId } = there;
+    const others = await account(f, environmentId, other.id);
+    const now = async () => ({
+      run: await f.database
+        .selectFrom("runs")
+        .select(["environmentId", "harnessInstanceId", "status"])
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+      task: await f.database
+        .selectFrom("threads")
+        .select(["environmentId", "harnessInstanceId", "followsMainComputer"])
+        .where("id", "=", task.threadId)
+        .executeTakeFirstOrThrow(),
+    });
+    const place = (accounts: Parameters<typeof placeFollowingTasks>[1]["accounts"]) =>
+      placeFollowingTasks(f.database, { environmentId, accounts, after: null });
+    // Its own isn't there, or not any more: it waits, and goes to no other by anybody's word.
+    const before = await now();
+    expect(before.task.followsMainComputer).toBe(true);
+    expect(await place(others)).toMatchObject({ placed: 0 });
+    const gone = await account(f, environmentId, task.harnessInstance.id);
+    await remove(gone.get(task.harnessInstance.id)!.harnessInstanceId);
+    // Removed only after the accounts were matched: they are matched again.
+    await expect(place(new Map([...gone, ...others]))).rejects.toMatchObject({
+      code: "conflict",
+      retryable: true,
+    });
+    await expect(
+      continueAtMainComputer(f.database, {
+        ownerId: task.userId,
+        threadId: task.threadId,
+        environmentId,
+        accounts: others,
+        connectedBootId: null,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Stop it first"),
+    });
+    expect(await now()).toEqual(before);
+
+    const own = await account(f, environmentId, task.harnessInstance.id);
+    const { harnessInstanceId: ownThere } = own.get(task.harnessInstance.id)!;
+    expect(await place(new Map([...own, ...others]))).toMatchObject({ placed: 1 });
+    expect(await now()).toEqual({
+      run: { environmentId, harnessInstanceId: ownThere, status: "queued" },
+      task: { environmentId, ...others.get(other.id)!, followsMainComputer: false },
+    });
+    // It starts there with that account, and the task keeps the one the person chose.
+    await f.database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
+      .where("id", "=", there.runnerId)
+      .execute();
+    const execute = (await f.store.listPendingCommands()).find(
+      ({ runId, type }) => runId === task.run.id && type === "run.execute",
+    )!;
+    expect(await f.store.claimCommand(execute.id, "follow-dispatcher")).not.toBeNull();
+    await f.store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: ownThere,
+      leaseTokenHash: "follow-own-account-lease",
+      runnerBootId: "boot-there",
+      runnerId: there.runnerId,
+      runId: task.run.id,
+      threadId: task.threadId,
+    });
+    expect(await now()).toMatchObject({
+      run: { harnessInstanceId: ownThere },
+      task: others.get(other.id)!,
+    });
+  });
+
+  test("ends a Run for good that the company stops while a change cuts it off, and says why", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-company-stop");
+    const why = "Not allowed by Acme.";
+    // Recorded one after the other: first the change's stop, then the company's.
+    for (const stop of [{ forMove: true as const }, { companyStop: why }])
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-company-stop-${Object.keys(stop)[0]}`,
+        keepQueueRunning: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ...stop,
+      });
+    await f.store.commitRunnerEvent({
+      environmentId: task.environmentId,
+      runnerBootId: task.runnerBootId,
+      runnerId: task.runnerId,
+      event: pendingEvent({
+        environmentId: task.environmentId,
+        bindingGeneration: task.bindingGeneration,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ordinal: 1,
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+      }),
+    });
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["status", "failure"])
+        .where("id", "=", task.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      status: "failed",
+      failure: { code: "agents-not-allowed", message: why, retryable: false },
+    });
+  });
+
+  test("goes on in every Run that was cut off, beside what else waits in their tasks", async ({
+    storeFixture: f,
+  }) => {
+    const tasks = [];
+    for (const name of ["follow-many-1", "follow-many-2", "follow-many-3"])
+      tasks.push(await f.startRunFixture(name));
+    const [first] = tasks;
+    const triggers = new TriggerStore(f.database);
+    for (const [index, task] of tasks.entries()) {
+      await triggers.create({
+        actorThreadId: null,
+        anchorThreadId: task.threadId,
+        createdBy: task.userId,
+        idempotencyKey: `follow-many-watch-${index}`,
+        name: `Watch ${index}`,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: { kind: "watch" },
+      });
+      const { harnessInstance, thread } = task;
+      await f.store.enqueueThreadInput({
+        requestedBy: task.userId,
+        threadId: task.threadId,
+        content: [{ type: "text", text: "Waiting behind it" }],
+        idempotencyKey: `follow-many-waiting-${index}`,
+        policy: "queue",
+        source: { kind: "human" },
+        execution: {
+          harnessInstanceId: harnessInstance.id,
+          modelSelection: thread.modelSelection,
+        },
+      });
+      await f.store.enqueueRunnerControl({
+        type: "run.interrupt",
+        idempotencyKey: `follow-many-stop-${index}`,
+        keepQueueRunning: true,
+        forMove: true,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        threadId: task.threadId,
+      });
+      await f.store.commitRunnerEvent({
+        environmentId: task.environmentId,
+        runnerBootId: task.runnerBootId,
+        runnerId: task.runnerId,
+        event: pendingEvent({
+          environmentId: task.environmentId,
+          bindingGeneration: task.bindingGeneration,
+          runId: task.run.id,
+          threadId: task.threadId,
+          ordinal: 1,
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        }),
+      });
+      await mark(f, task.environmentId);
+    }
+    const there = await newComputer(f, first!.userId);
+    const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    for (const task of tasks)
+      for (const [id, one] of await account(f, there.environmentId, task.harnessInstance.id))
+        accounts.set(id, one);
+
+    // The lock-order checker reads every row this takes.
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toMatchObject({ placed: 3 });
+
+    for (const task of tasks)
+      expect(
+        await f.database
+          .selectFrom("runs")
+          .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+          .select(["runs.environmentId", "runs.status", "providerSessions.harnessInstanceId"])
+          .where("runs.id", "=", task.run.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        environmentId: there.environmentId,
+        status: "queued",
+        harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+      });
   });
 
   test("has the person's choices name the accounts of the new main computer, once", async ({

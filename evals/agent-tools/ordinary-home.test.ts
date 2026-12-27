@@ -35,6 +35,18 @@ it("reads around a message as the product does", () => {
     "edit",
   ]);
   expect(around({ aroundMessageId, limit: 1, view: "activity" })).toEqual(["second"]);
+  // At either end of the history, the messages of the other side do not take the free places.
+  const newest = read(tasks, { aroundMessageId: "third", limit: 3 });
+  expect(newest).toMatchObject({ items: [{ itemId: "third" }, { itemId: "second" }] });
+  expect(around({ cursor: newest.nextCursor })).toEqual(["first"]);
+  expect(around({ aroundMessageId: "first", limit: 3 })).toEqual(["second", "first"]);
+  // Nor does a settled question appear on the pages that follow.
+  const alone = read(tasks, { aroundMessageId: "third", limit: 2 });
+  expect(alone.items).toMatchObject([{ itemId: "third" }]);
+  const next = read(tasks, { cursor: alone.nextCursor, limit: 1 });
+  expect(next.items).toMatchObject([{ itemId: "second" }]);
+  expect(around({ cursor: next.nextCursor })).toEqual(["first"]);
+  expect(around({ limit: 2 })).toEqual(["third", "question"]);
   const { nextCursor: cursor } = read(tasks, { aroundMessageId, limit: 1 });
   expect(around({ cursor })).toEqual(["first"]);
   expect(read(tasks, { cursor, view: "activity" })).toMatchObject({ $code: "bad_request" });

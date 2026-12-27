@@ -185,8 +185,8 @@ export class CompanyService {
   readonly #drain: DeadlineDrain;
   #work: Promise<unknown> = Promise.resolve();
   #running = false;
-  /** Gives back a key that `load` found no use for, once this may ask a server. */
-  #owed: (() => void) | undefined;
+  /** Each gives back a key this Home has no use for any more, once it may (`#speak`). */
+  #owed: (() => void)[] = [];
 
   #row: CompanyRow | undefined;
   #folder: CompanyFolderMeaning = { kind: "none" };
@@ -250,8 +250,6 @@ export class CompanyService {
   /** From here on it asks the company's server, now, and looks at the folder too every minute. */
   start(): void {
     this.#running = true;
-    this.#owed?.();
-    this.#owed = undefined;
     this.#wake();
   }
 
@@ -429,18 +427,39 @@ export class CompanyService {
   // One pass: the folder, a leave on its way, the question to the server.
 
   async #pass(): Promise<Date | BackoffNoLaterThan> {
-    if (this.#looked) this.#looked = false;
-    else await this.#follow();
-    if (this.#row?.leftAt) await this.#finishLeaving();
-    if (isJoined(this.#row)) await this.#checkIn(this.#row);
+    const looked = this.#looked;
+    this.#looked = false;
     // In about a minute again, and not all computers of a company at once.
     let wait = minute * (0.9 + 0.2 * (this.#options.random ?? Math.random)());
+    // Sealed, this Home is being copied, and nothing in it changes.
+    const release = this.#options.admit();
+    if (!release) return new Date(this.#clock.wall() + wait);
+    try {
+      if (!looked) await this.#follow();
+      await this.#speak();
+    } finally {
+      release();
+    }
     if (this.#goneAt !== null)
       wait = Math.min(wait, Math.max(0, this.#goneAt - this.#clock.monotonic()));
     const next = new Date(this.#clock.wall() + wait);
     // It may be right in seconds, so nobody waits a minute for the next look.
     const passing = this.#content?.kind === "unusable" && this.#content.passing;
     return passing ? { backoffNoLaterThan: next } : next;
+  }
+
+  /**
+   * What there is to say to a company's server. A Home that took over from this one has the same
+   * key until it traded it, so none goes back while this one is not sure to be the main computer.
+   */
+  async #speak(): Promise<void> {
+    if (!this.#owed.length && !this.#row?.leftAt && !isJoined(this.#row)) return;
+    const speaks = await this.#options.mainComputer();
+    if (speaks === "yes") {
+      for (const back of this.#owed.splice(0)) back();
+      if (this.#row?.leftAt) await this.#finishLeaving();
+    }
+    if (speaks !== "no" && isJoined(this.#row)) await this.#checkIn(this.#row, speaks);
   }
 
   async #follow(): Promise<void> {
@@ -728,44 +747,37 @@ export class CompanyService {
    * Asks the server, and writes down what it said, or only that this moment was: a clock that shows
    * less at the next start was set back.
    */
-  async #checkIn(row: CompanyRow): Promise<void> {
-    const speaks = await this.#options.mainComputer();
+  async #checkIn(row: CompanyRow, speaks: "yes" | "held"): Promise<void> {
     // Another Home may have this key, so this one trades it for its own before anything else.
     const moved = row.instance !== this.#options.hostInstanceId;
-    if (speaks === "no" || (moved && speaks === "held")) return;
-    const release = this.#options.admit();
-    if (!release) return;
-    try {
-      const next = moved && this.#key ? await this.#nextKey(row) : undefined;
-      const sent = this.#now();
-      const answer = this.#key
-        ? await this.#options.wire.checkIn(row.server!, this.#key, {
-            ...(await this.#said()),
-            ...(next ? { newKey: companyKeyHash(next) } : {}),
-          })
-        : ({ kind: "none" } as const);
-      this.#unheard = this.#key !== null && answer.kind === "none";
-      if (answer.kind === "news") return await this.#apply(answer.news, sent, next);
-      if (answer.kind === "ended") {
-        const { source, server, name, supportUrl, locked, person, joinedAt } = row;
-        const kept = { source, server, name, supportUrl, locked, person, joinedAt };
-        this.#refused = null;
-        return await this.#write({ ...nothing, ...kept, lastAnswer: "ended" });
-      }
-      const change: Change = {};
-      if (answer.kind === "unknown" || (answer.kind === "no-rules" && !this.#rules))
-        change.lastAnswer = answer.kind;
-      // Over by either clock, it is over until the next good answer, whatever somebody sets here.
-      const until = row.freshUntil?.getTime();
-      if (
-        until !== undefined &&
-        (until <= this.#clock.wall() || this.#deadline <= this.#clock.monotonic())
-      )
-        change.freshUntil = new Date(0);
-      await this.#write(change);
-    } finally {
-      release();
+    if (moved && speaks === "held") return;
+    const next = moved && this.#key ? await this.#nextKey(row) : undefined;
+    const sent = this.#now();
+    const answer = this.#key
+      ? await this.#options.wire.checkIn(row.server!, this.#key, {
+          ...(await this.#said()),
+          ...(next ? { newKey: companyKeyHash(next) } : {}),
+        })
+      : ({ kind: "none" } as const);
+    this.#unheard = this.#key !== null && answer.kind === "none";
+    if (answer.kind === "news") return this.#apply(answer.news, sent, next);
+    if (answer.kind === "ended") {
+      const { source, server, name, supportUrl, locked, person, joinedAt } = row;
+      const kept = { source, server, name, supportUrl, locked, person, joinedAt };
+      this.#refused = null;
+      return this.#write({ ...nothing, ...kept, lastAnswer: "ended" });
     }
+    const change: Change = {};
+    if (answer.kind === "unknown" || (answer.kind === "no-rules" && !this.#rules))
+      change.lastAnswer = answer.kind;
+    // Over by either clock, it is over until the next good answer, whatever somebody sets here.
+    const until = row.freshUntil?.getTime();
+    if (
+      until !== undefined &&
+      (until <= this.#clock.wall() || this.#deadline <= this.#clock.monotonic())
+    )
+      change.freshUntil = new Date(0);
+    await this.#write(change);
   }
 
   /** The key this Home will have instead of the one that came with a move, the same until it has. */
@@ -850,13 +862,14 @@ export class CompanyService {
     if (this.#accounts && this.#plugins) await this.#write(null);
   }
 
-  /** The key of a row this Home will not use any more. A server that is away keeps it as one never seen again. */
+  /**
+   * The key of a row this Home will not use any more goes back in the next pass that may. A server
+   * that is away then keeps it as one never seen again.
+   */
   #handBack(row: CompanyRow | undefined, key: string | null): void {
     const server = row?.server;
     if (!server || !key) return;
-    const back = (): void => void this.#options.wire.giveBack(server, key);
-    if (this.#running) back();
-    else this.#owed = back;
+    this.#owed.push(() => void this.#options.wire.giveBack(server, key));
   }
 
   // What is written, and what follows from it

@@ -20,7 +20,10 @@ import { OpensteerStore, TabStore, type TabRecord, type TabWrite } from "@openst
 
 /** What a cloud browser's profile is called until the person names it. */
 export const hostedProfileName = "Cloud Computer";
-export type GuestTarget = HostedHint["tabs"][number] & { targetId: string };
+export type GuestTarget = HostedHint["tabs"][number] & {
+  targetId: string;
+  favicon?: string | null | undefined;
+};
 function stale(): never {
   throw new OpensteerError({ code: "conflict", message: "This browser page has changed." });
 }
@@ -236,9 +239,11 @@ export class HostedCatalog {
       sessionId: this.sessionId,
       lineageId: this.sessionId,
       hint,
-      staleFrame: (id, documentId) =>
+      // Back may restore an old document. Accept it only from a window that
+      // saw the intervening page, and never over a live guest reader.
+      staleFrame: (id, documentId, fromCurrent) =>
         (this.#readers.size > 0 && this.#targets.has(id)) ||
-        this.#superseded.get(id)?.has(documentId) === true,
+        (!fromCurrent && this.#superseded.get(id)?.has(documentId) === true),
       ...(openedBy ? { openedBy } : {}),
     });
     if (targets) {
@@ -267,8 +272,11 @@ export class HostedCatalog {
     closed: string[] = [],
     openedBy?: ReadonlyMap<string, TabOpenedBy>,
   ) {
+    const icons: NonNullable<HostedHint["icons"]> = [];
+    for (const { id, favicon } of tabs)
+      if (favicon !== undefined) icons.push({ favicon, tabs: [{ id, previous: null }] });
     await this.#queue(
-      { browserId: this.browserId, tabs, closed, visits: [] },
+      { browserId: this.browserId, tabs, closed, visits: [], icons },
       openedBy ?? new Map(),
       tabs,
     );

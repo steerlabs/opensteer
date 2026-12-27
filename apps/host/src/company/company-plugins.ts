@@ -279,7 +279,10 @@ export class CompanyPlugins {
       await server.reconcileAll().catch(onError);
       changed(owner, { pluginIds: differ, viewPluginIds: differ });
     };
-    return (this.#following = this.#following.then(follow).catch(onError));
+    return (this.#following = this.#following.then(follow).catch((error: unknown) => {
+      // Nothing changes in a Home that is being copied for a move. Its end wakes the updater.
+      if (!isHomeWorkWaiting(error)) onError(error);
+    }));
   }
 
   /**

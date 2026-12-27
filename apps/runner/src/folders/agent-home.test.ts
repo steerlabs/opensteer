@@ -21,6 +21,7 @@ import {
   awayInstructionsSource,
   cleanupPriorRunInstructions,
   formatAgentInstructions,
+  isOnThisComputer,
   readAgentHomeInstructions,
   runInstructionsDirectoryName,
 } from "./agent-home.js";
@@ -106,6 +107,77 @@ describe("Agent home", () => {
     await expect(
       f.manager.prepare({ workspace: home(f.agentHome), signal: signal() }),
     ).rejects.toThrow();
+  });
+
+  it("knows on Windows whether a folder is on this computer, link by link", async () => {
+    const links = new Map([
+      ["C:\\home\\notes", "C:\\kept\\notes"],
+      ["C:\\kept", "D:/kept"],
+      ["C:\\home\\up", "..\\kept"],
+      ["C:\\home\\junction", "\\\\?\\C:\\kept"],
+      ["C:\\home\\mounted", "\\??\\C:\\kept"],
+      ["C:\\home\\share", "\\\\computer\\share"],
+      ["C:\\home\\slashes", "//computer/share"],
+      ["C:\\home\\object", "\\??\\UNC\\computer\\share"],
+      ["C:\\home\\device", "\\Device\\Mup\\computer\\share"],
+      ["C:\\home\\next", "share\\inside"],
+      ["C:\\home\\over", "share\\..\\notes"],
+      ["C:\\home\\beside", "missing\\..\\share"],
+      ["C:\\home\\drive", "D:kept"],
+      ["D:\\kept\\far", "C:\\home\\share"],
+      ["C:\\home\\round", "round"],
+      ["\\\\nas\\home\\near", "notes\\march"],
+      ["\\\\nas\\home\\out", "..\\other"],
+      ["\\\\nas\\home\\away", "\\\\computer\\share"],
+    ]);
+    const asked: string[] = [];
+    const look = async (path: string) => {
+      asked.push(path);
+      return path.endsWith("missing") ? undefined : (links.get(path) ?? null);
+    };
+    const here = (path: string, root: string | null = "C:\\home") =>
+      isOnThisComputer(path, root, look, true);
+
+    for (const path of [
+      "project",
+      "project\\AGENTS.md",
+      "missing",
+      "notes\\march",
+      "up\\march",
+      "junction\\march",
+      "mounted\\march",
+    ])
+      expect(await here(`C:\\home\\${path}`), path).toBe(true);
+    for (const path of [
+      "share",
+      "share\\march",
+      "slashes",
+      "object",
+      "device",
+      "next",
+      "over",
+      "beside",
+      "drive",
+      "up\\far",
+      "round",
+      "project\\..\\notes",
+    ])
+      expect(await here(`C:\\home\\${path}`), path).toBe(false);
+    expect(await here("\\\\computer\\share", null)).toBe(false);
+    expect(asked.filter((path) => !/^[CD]:\\/u.test(path))).toEqual([]);
+
+    // Agent home itself is where its owner put it.
+    asked.length = 0;
+    for (const path of ["AGENTS.md", "near"])
+      expect(await here(`\\\\nas\\home\\${path}`, "\\\\nas\\home"), path).toBe(true);
+    for (const path of ["out", "away"])
+      expect(await here(`\\\\nas\\home\\${path}`, "\\\\nas\\home"), path).toBe(false);
+    expect(asked.filter((path) => !path.startsWith("\\\\nas\\home\\"))).toEqual([]);
+    expect(await here("C:\\project", "\\\\nas\\home")).toBe(true);
+    for (const path of ["\\\\nas\\home\\notes\\..\\near", "\\\\nas\\other", "\\\\computer\\share"])
+      expect(await here(path, "\\\\nas\\home"), path).toBe(false);
+
+    expect(await isOnThisComputer("//computer/share", null, look, false)).toBe(true);
   });
 
   it("loads instructions symlinked to a regular file inside Agent home", async () => {

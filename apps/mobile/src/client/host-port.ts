@@ -1,12 +1,9 @@
-import {
-  HostSession,
-  type HostSessionExchange,
-  type NativeOAuthManager,
-} from "@opensteer/client/auth";
+import type { NativeOAuthManager } from "@opensteer/client/auth";
 import {
   DesktopUpdatesService,
   HostVersionMismatchError,
   HostTransportError,
+  usesHostNativeOAuth,
   verifyAccessEndpoint,
   type DeploymentCatalogStore,
   type DeploymentConnection,
@@ -23,7 +20,7 @@ import {
   type PersonalStreamCache,
   type PresenceProver,
 } from "@opensteer/client/host";
-import { DeploymentIdSchema, type DeploymentId, type MessageOrigin } from "@opensteer/core";
+import type { DeploymentId, MessageOrigin } from "@opensteer/core";
 import type { HostCapability } from "@opensteer/deployment-authority";
 import { apiVersionForHost, isSameHost } from "@opensteer/deployment-authority";
 import {
@@ -38,7 +35,7 @@ import {
   type DeploymentCredentials,
 } from "./deployment-credentials.js";
 import type { HostVerification } from "./deployment-rows.js";
-import { personalSessionFrom, type PersonalSessionStore } from "./personal-session-store.js";
+import type { PersonalSessionStore } from "./personal-session-store.js";
 import { registerMobileMediaHost } from "../browser/media-host-registry.js";
 import { registerPhoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
 
@@ -85,6 +82,7 @@ export interface MobileHostPort {
   }): HostClient;
   /** Below attachment: it must reach a Host on the other side of a protocol epoch. */
   desktopUpdates(input: {
+    readonly authorizationHeader: (connection: DeploymentConnection) => Promise<string | null>;
     readonly catalog: Pick<DeploymentCatalogStore, "load" | "subscribe">;
     readonly deploymentId: DeploymentId;
   }): DesktopUpdates;
@@ -98,7 +96,6 @@ export interface MobileHostPort {
 export type MobileHostPortFactory = (input: {
   readonly oauth: NativeOAuthManager;
   readonly sessions: PersonalSessionStore;
-  readonly sessionExchange: HostSessionExchange;
   /** A Host said Opensteer moved to another computer. */
   readonly onMoved?: () => void;
 }) => MobileHostPort;
@@ -121,7 +118,7 @@ export function createNetworkHostPort(options: {
   ) => WebSocketClient;
 }): MobileHostPortFactory {
   const maintenanceNetwork = createMaintenanceNetwork(options);
-  return ({ oauth, sessions, sessionExchange, onMoved }) => ({
+  return ({ oauth, sessions, onMoved }) => ({
     credentials: createDeploymentCredentials({ now: options.now, oauth, sessions }),
     clearPersonalStreamCache: async (deploymentId) => {
       // An unavailable private root cannot certify deletion of an earlier launch's files.
@@ -129,36 +126,24 @@ export function createNetworkHostPort(options: {
       await options.streamCache(deploymentId).removeDeployment(deploymentId);
     },
 
-    desktopUpdates: ({ catalog, deploymentId }) => {
-      const credentials = createDeploymentCredentials({ now: options.now, oauth, sessions });
-      return new DesktopUpdatesService({
+    desktopUpdates: ({ authorizationHeader, catalog, deploymentId }) =>
+      new DesktopUpdatesService({
         catalog,
-        credentials: {
-          authorizationHeader: (connection) => credentials.authorization(connection),
-        },
+        credentials: { authorizationHeader },
         deploymentId,
         localRuntime: { current: async () => null },
         network: maintenanceNetwork,
-        sessions: (attachment) =>
-          new HostSession({
-            attachment,
-            clearDeploymentSession: (id) => sessions.clear(DeploymentIdSchema.parse(id)),
-            exchange: {
-              supports: (resolved) => sessionExchange.supports(resolved),
-              probe: (resolved) => sessionExchange.probe(resolved),
-              establish: async (resolved) => {
-                const established = await sessionExchange.establish(resolved);
-                if ((await attachment.current()).resolved.key !== resolved.key)
-                  throw new Error("This computer's route changed during sign-in.");
-                await sessions.save(personalSessionFrom(resolved.deploymentId, established));
-                return established;
-              },
-            },
-            localOwner: { ownsHostSession: () => false, recoverOwnerSession: async () => false },
-            oauth,
-          }),
-      });
-    },
+        // Only MobileClient can decide whether a refused Personal login still stands.
+        // Maintenance can refresh an existing native OAuth bearer, never make a phone session.
+        sessions: () => ({
+          recoverUnauthorized: async ({ connection, resolved }) => {
+            if (!usesHostNativeOAuth(connection) || !resolved.authorization) return "unsupported";
+            return (await oauth.recoverHostAuthorization(connection, resolved.authorization))
+              ? "recovered"
+              : "account-required";
+          },
+        }),
+      }),
 
     attach({
       authorization,

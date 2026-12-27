@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MockHostClient } from "@opensteer/client/mock";
 import { rpcFailure } from "@opensteer/protocol";
-import { afterEach, expect, it, vi } from "vitest";
-import { BrowserAccount } from "./browser-account.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserAccount, SignInAgain } from "./browser-account.js";
 import { useSignOutRequest } from "./places/place-account.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -14,6 +14,8 @@ afterEach(() => {
   act(() => root?.unmount());
   document.body.innerHTML = "";
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -127,4 +129,46 @@ it("at this Opensteer's own address, ends this browser's session and signs in he
   await vi.waitFor(() => expect(text()).not.toContain("Signing out…"));
   expect(submitted).toEqual([]);
   expect(window.localStorage.getItem("opensteer.signed-out-here")).toBe("1");
+});
+
+describe("a sign-in in this browser that ended", () => {
+  const portalOrigin = "https://app.opensteer.test";
+  /** The app after its session ended, at a computer that answers so for the sign-in it holds. */
+  async function ended(answer: Promise<Response>) {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(
+      connectAddress,
+    );
+    vi.stubGlobal("fetch", () => answer);
+    const replace = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+    document.body.innerHTML = '<div id="root"></div>';
+    root = createRoot(document.querySelector("#root")!);
+    await act(async () =>
+      root!.render(
+        <SignInAgain
+          leaving={<p>Signing you in…</p>}
+          opening={<p>Getting Opensteer ready…</p>}
+          portalOrigin={portalOrigin}
+        />,
+      ),
+    );
+    return replace;
+  }
+
+  it("comes back by itself where nobody ended it, as after a switch", async () => {
+    const replace = await ended(Promise.resolve(Response.json({ stands: true })));
+    await vi.waitFor(() =>
+      expect(replace).toHaveBeenCalledExactlyOnceWith(`${portalOrigin}/auth/sign-in?silent=1`),
+    );
+    expect(text()).toBe("Signing you in…");
+  });
+
+  it("is asked for where it ran out or somebody ended it", async () => {
+    let answer!: (response: Response) => void;
+    const replace = await ended(new Promise((resolve) => (answer = resolve)));
+    // Nothing is said of signing in before it is known.
+    expect(text()).toBe("Getting Opensteer ready…");
+    await act(async () => answer(Response.json({ stands: false })));
+    await vi.waitFor(() => expect(text()).toContain("Sign in again"));
+    expect(replace).not.toHaveBeenCalled();
+  });
 });

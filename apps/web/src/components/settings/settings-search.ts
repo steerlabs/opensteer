@@ -201,9 +201,10 @@ const destinations: readonly SearchTarget[] = [
   { section: "account", label: "Cloud Computer", suffix: "#settings-account-cloud" },
   {
     section: "account",
-    label: "Power and access",
+    label: "Your agents’ computer",
     suffix: "/cloud-computer#linux-workspace",
-    keywords: "Linux Ubuntu workspace keep running always on sleep stopped automatic wake",
+    keywords:
+      "Power and access Linux Ubuntu workspace keep running always on sleep stopped automatic wake",
     requires: "personalLinux",
   },
   {

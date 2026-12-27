@@ -193,6 +193,7 @@ it("copies every part that does not depend on the app before the app, in each im
     host: ["cloudflared", "runner-native-fs-build", "process-supervisor-build", "host-build"],
     runner: ["claude-code", "runner-native-fs-build", "process-supervisor-build", "runner-build"],
     "channel-runtime": ["channel-runtime-build"],
+    "control-plane": ["control-plane-build"],
     "browser-egress": ["browser-runtime-build"],
     "browser-runtime-base": ["browser-runtime-build"],
   };
@@ -213,7 +214,21 @@ it("copies every part that does not depend on the app before the app, in each im
   for (const part of new Set(Object.values(names).flat())) {
     const stage = stages.find((text) => text.split("\n", 1)[0]?.endsWith(` AS ${part}`))!;
     expect(stage, part).toMatch(
-      /find \/layer -exec touch -h -d @0 \{\} \+|node split-modules\.mjs \S+ \S+ \/layer$/mu,
+      /find \/layer -exec touch -h -d @0 \{\} \+|node split-modules\.mjs \S+ \S+ \/layer(?: &&|$)/mu,
     );
+  }
+});
+
+it("normalizes Account files across checkout times", () => {
+  expect(readFileSync(join(container, "Containerfile"), "utf8")).toContain(
+    "find /output/control-plane -exec touch -h -d @0 {} +",
+  );
+});
+
+it("preserves identical gateway and application bytes across checkout times", () => {
+  const file = readFileSync(join(container, "Containerfile"), "utf8");
+  expect(file).toContain("touch -t 197001010000 /caddy");
+  for (const app of ["channel-runtime", "host"]) {
+    expect(file).toContain(`find /output/${app} -exec touch -h -d @0 {} +`);
   }
 });

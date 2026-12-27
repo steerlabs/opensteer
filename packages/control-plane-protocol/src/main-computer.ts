@@ -35,6 +35,9 @@ export type MainComputerKind = z.infer<typeof MainComputerKindSchema>;
  */
 export const hostOffersCloudComputerHeader = "x-opensteer-offers-cloud-computer";
 
+/** Older Homes reject an extra field on the waiting computer. */
+export const hostCopiesAheadHeader = "x-opensteer-copies-ahead";
+
 export const HostLeaseRequestSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   hostInstanceId: HostInstanceIdSchema,
@@ -94,6 +97,8 @@ export type HostLeaseReleaseResponse = z.infer<typeof HostLeaseReleaseResponseSc
 export const WaitingCloudComputerSchema = z.strictObject({
   computerId: z.string().min(1).max(255),
   name: z.string().trim().min(1).max(120),
+  /** Only a new purchase for this Opensteer, until its first transfer. Never starts a move. */
+  copyAhead: z.literal(true).optional(),
 });
 export type WaitingCloudComputer = z.infer<typeof WaitingCloudComputerSchema>;
 
@@ -161,7 +166,7 @@ export const HostLeaseResponseSchema = z.discriminatedUnion("status", [
     transfer: HostLeaseTransferSchema,
     /**
      * Present while a paid Cloud Computer of this account is booted far enough to adopt this
-     * Deployment and no transfer is open, so this Mac moves Opensteer onto it automatically.
+     * Deployment and no transfer is open. Moving still needs the person’s Switch.
      */
     waitingCloudComputer: WaitingCloudComputerSchema.optional(),
   }),
@@ -272,6 +277,8 @@ export const HostTransferCopyRequestSchema = z.strictObject({
   downloadToken: TransferDownloadTokenSchema,
   /** Agent home's full name on this computer, which agents wrote into their own files. */
   agentHome: z.string().min(1).max(4_096),
+  /** The target has everything there is, and the person has not started the move: nothing is fetched. */
+  resting: z.literal(true).optional(),
 });
 export type HostTransferCopyRequest = z.infer<typeof HostTransferCopyRequestSchema>;
 export const HostTransferCopyResponseSchema = z.strictObject({

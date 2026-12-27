@@ -75,6 +75,7 @@ export {
   followedAccounts,
   followingWork,
   placeChoices,
+  accountsBeside,
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,

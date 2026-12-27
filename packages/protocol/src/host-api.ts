@@ -1336,6 +1336,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("mainComputer.change.cancel"),
+    /** Which one, as the status names it (`startedAt`): never one that began after it. */
+    startedAt: z.iso.datetime().optional(),
   }),
   /** "Not now" to moving to the Cloud Computer that is ready. */
   z.strictObject({

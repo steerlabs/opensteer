@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import {
   transferCopyDownloadPath,
@@ -13,6 +13,7 @@ import {
   CopyLostError,
   TreeCopyReceiver,
   copyAnswerHeader,
+  copyContinuesRunsHeader,
   copyMigrationHeader,
   receiveCopy,
 } from "@opensteer/deployment-archive";
@@ -25,6 +26,7 @@ import {
   type CopySource,
   type MoveCopyOffer,
 } from "./move-copies.js";
+import { transferFolder } from "./transfer-archive.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const first = { part: 0, chain: "0".repeat(64) };
@@ -33,9 +35,16 @@ let root: string;
 let app: FastifyInstance;
 let copies: MoveCopies;
 let offer: MoveCopyOffer | null;
+let spare: boolean;
+/** While set, the look at the network waits for it. */
+let looking: Promise<void> | undefined;
+let looks: number;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "move-copies-"));
+  spare = false;
+  looking = undefined;
+  looks = 0;
   for (const name of ["host", "agent-home"]) {
     await mkdir(join(root, name));
     await writeFile(join(root, name, "file"), `of ${name}\n`);
@@ -62,6 +71,11 @@ beforeEach(async () => {
     reach: async () => true,
     agentHome: async () => join(root, "agent-home"),
     migrations: ["0001_first", "0002_second"],
+    spareNetwork: async () => {
+      looks += 1;
+      await looking;
+      return spare;
+    },
   });
   app = Fastify();
   registerMoveCopies(app, copies, async (transferId) =>
@@ -137,6 +151,113 @@ it("hands nothing to a computer whose Opensteer is too old for this Home's data"
   expect(copies.tooOld("dtr_1")).toBe(true);
   // The next move is judged by what its own target says.
   expect(copies.tooOld("dtr_2")).toBe(false);
+});
+
+it("knows whether the Home it goes to takes up the Runs that are cut off here", async () => {
+  const continues = { [copyContinuesRunsHeader]: "1" };
+  // An older one says nothing, and a newer Runner beside it cannot speak for it.
+  await (await ask("host")).arrayBuffer();
+  await (await ask("agent-home", undefined, continues)).arrayBuffer();
+  // Only from whom the copy is for.
+  expect((await ask("host", `otd_${"X".repeat(43)}`, continues)).status).toBe(404);
+  expect(copies.continuesRuns("dtr_1")).toBe(false);
+  await (await ask("host", undefined, continues)).arrayBuffer();
+  expect(copies.continuesRuns("dtr_1")).toBe(true);
+  expect(copies.continuesRuns("dtr_2")).toBe(false);
+});
+
+it("keeps files that only go ahead off a phone's hotspot, never those of a move", async () => {
+  const answered = async () => (await ask("agent-home")).headers.get(copyAnswerHeader);
+  offer = { ...offer!, ahead: true };
+  spare = true;
+  expect(await answered()).toBe("unchanged");
+  // It works, and only waits: nobody takes it for one that never asked, or for done.
+  expect((await ask("host")).status).toBe(204);
+  expect(copies.asked).toBe(true);
+  expect(copies.caughtUp).toBe(false);
+  spare = false;
+  expect(await answered()).toBe("part");
+  spare = true;
+  const { ahead: _ahead, ...move } = offer;
+  offer = move;
+  expect(await answered()).toBe("part");
+});
+
+it("opens nothing any more for a move that ended while the network was looked at", async () => {
+  const look = Promise.withResolvers<void>();
+  looking = look.promise;
+  offer = { ...offer!, ahead: true };
+  const late = ask("host");
+  await vi.waitFor(() => expect(looks).toBe(1));
+  await copies.close();
+  const next = { ...offer, transferId: "dtr_2", archiveId: offer.archiveId.replace(/1$/u, "2") };
+  const { ahead: _ahead, ...move } = next;
+  offer = move;
+  const asking = () => ask("host", secrets("host").downloadToken, {}, address("host", "dtr_2"));
+  const digest = (await asking()).headers.get("etag");
+  look.resolve();
+  expect((await late).status).toBe(503);
+  // Neither its folder is made again, nor does the next move lose its place.
+  expect(await readdir(dirname(transferFolder(join(root, "data"), "dtr_2")))).toEqual(["dtr_2"]);
+  expect((await asking()).headers.get("etag")).toBe(digest);
+});
+
+it("serves nothing more of a move that ended, however late somebody asks", async () => {
+  const late = offer!;
+  await copies.close(late.transferId);
+  offer = { ...late, transferId: "dtr_2", archiveId: late.archiveId.replace(/1$/u, "2") };
+  const asking = () => ask("host", secrets("host").downloadToken, {}, address("host", "dtr_2"));
+  const digest = (await asking()).headers.get("etag");
+  // It was still offered when they asked.
+  await expect(copies.next(late, "host", first)).rejects.toThrow("over");
+  expect(await readdir(dirname(transferFolder(join(root, "data"), "dtr_2")))).toEqual(["dtr_2"]);
+  expect((await asking()).headers.get("etag")).toBe(digest);
+});
+
+it("opens nothing for a move that ended while the one before it was still being closed", async () => {
+  const reading = Promise.withResolvers<void>();
+  const opened: string[] = [];
+  const slow = new MoveCopies({
+    open: async ({ transferId }) => {
+      opened.push(transferId);
+      return {
+        progress: { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null, looks: 0 },
+        next: async () => ({ kind: "unchanged" }),
+        close: () => reading.promise,
+      };
+    },
+    reach: async () => true,
+    agentHome: async () => root,
+    migrations: [],
+  });
+  await slow.next(offer!, "host", first);
+  const next = slow.next({ ...offer!, transferId: "dtr_2" }, "host", first);
+  const closed = slow.close("dtr_2");
+  reading.resolve();
+  await expect(next).rejects.toThrow("over");
+  await closed;
+  expect(opened).toEqual(["dtr_1"]);
+});
+
+it("is closed only once every file it reads is, whoever else closes it", async () => {
+  const reading = Promise.withResolvers<void>();
+  const slow = new MoveCopies({
+    open: async () => ({
+      progress: { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null, looks: 0 },
+      next: async () => ({ kind: "unchanged" }),
+      close: () => reading.promise,
+    }),
+    reach: async () => true,
+    agentHome: async () => root,
+    migrations: [],
+  });
+  await slow.next(offer!, "host", first);
+  const closed: string[] = [];
+  const both = ["one", "another"].map((who) => slow.close().then(() => void closed.push(who)));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(closed).toEqual([]);
+  reading.resolve();
+  await Promise.all(both);
 });
 
 it("knows whether every target ever asked, not only one", async () => {

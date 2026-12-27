@@ -96,6 +96,29 @@ describe("HostSessionExchange", () => {
     });
   });
 
+  it("signs in once for two that ask at the same time, and again for one the first left without", async () => {
+    const fixture = exchangeFixture();
+    const resolved = resolve(remoteConnection("connect", 7));
+    const [first, second] = await Promise.all([
+      fixture.exchange.establish(resolved),
+      fixture.exchange.establish(resolved),
+    ]);
+    expect(second).toBe(first);
+    expect(fixture.requests).toHaveLength(1);
+
+    const gate = Promise.withResolvers<void>();
+    fixture.exchangeGate.current = gate.promise;
+    const stop = new AbortController();
+    const stopped = fixture.exchange.establish(resolved, { signal: stop.signal });
+    const other = fixture.exchange.establish(resolved);
+    await vi.waitFor(() => expect(fixture.requests).toHaveLength(2));
+    stop.abort(new Error("Its window closed"));
+    gate.resolve();
+    await expect(stopped).rejects.toThrow("Its window closed");
+    await expect(other).resolves.toMatchObject({ credentialDelivery: "cookie" });
+    expect(fixture.requests).toHaveLength(3);
+  });
+
   it("asks for the delivery its own application can hold, and nothing else", async () => {
     const phone = exchangeFixture("mobile");
     const connection = remoteConnection("connect", 7);

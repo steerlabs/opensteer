@@ -9,12 +9,19 @@ export interface CloudComputerVersion {
 // release must not hide the running version. Diagnostics still shows the original bytes.
 const release = HomeHealthReportSchema.pick({ schema: true, version: true, home: true })
   .strip()
-  .extend({ lastUpdate: HomeHealthReportSchema.shape.lastUpdate.catch(undefined) });
+  .extend({
+    disk: HomeHealthReportSchema.shape.disk.catch(undefined),
+    lastUpdate: HomeHealthReportSchema.shape.lastUpdate.catch(undefined),
+  });
 
 export function cloudComputerVersion(
   body: string | null,
   now = new Date(),
 ): CloudComputerVersion | null {
+  return cloudComputerReport(body, now)?.version ?? null;
+}
+
+export function cloudComputerReport(body: string | null, now = new Date()) {
   if (!body) return null;
   let report: unknown;
   try {
@@ -23,7 +30,17 @@ export function cloudComputerVersion(
     return null;
   }
   const current = release.safeParse(report).data;
-  if (!current || current.home !== "cloud-computer" || current.version === "0.0.0") return null;
+  if (!current || current.home !== "cloud-computer") return null;
+  return {
+    disk: current.disk,
+    version: current.version === "0.0.0" ? null : runningVersion(current, now),
+  };
+}
+
+function runningVersion(
+  current: ReturnType<typeof release.parse>,
+  now: Date,
+): CloudComputerVersion {
   const last = current.lastUpdate;
   const title = `Cloud Computer · ${current.version}`;
   const versionOnly = { title, detail: null };

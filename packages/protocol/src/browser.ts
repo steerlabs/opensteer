@@ -1369,9 +1369,24 @@ export const HostedHintSchema = z.strictObject({
         id: hostedTabId,
         openerId: hostedTabId.nullable(),
         documentId: hostedTabId.optional(),
+        /** Last document confirmed by the Home, including before a Back restore. */
+        previousDocumentId: hostedTabId.optional(),
       }),
     )
     .max(500),
+  /** Only changed pictures. A competing window may have replaced the reference since. */
+  icons: z
+    .array(
+      z.strictObject({
+        favicon: BrowserFaviconSchema.nullable(),
+        tabs: z
+          .array(z.strictObject({ id: hostedTabId, previous: BrowserTabIconRefSchema.nullable() }))
+          .min(1)
+          .max(500),
+      }),
+    )
+    .max(500)
+    .optional(),
   closed: z.array(hostedTabId).max(500),
   /** Closed by this person's confirmed command, rather than lost with the page. */
   personClosed: z.array(hostedTabId).max(500).optional(),
@@ -1409,6 +1424,8 @@ export const BrowserPlacementSchema = z.object({
   hostedOthers: z
     .array(HostedPlaceSchema.extend({ missing: z.enum(["unlisted", "erased"]).optional() }))
     .optional(),
+  /** This Home accepts changed site icons in browser.hosted.hint. */
+  hostedIcons: z.literal(true).optional(),
   /** How many more cloud browsers this computer has room for. Absent: none can be made. */
   hostedRoom: z.number().int().nonnegative().max(64).optional(),
   available: z.boolean(),

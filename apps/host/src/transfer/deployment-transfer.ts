@@ -12,7 +12,6 @@ import {
   rename,
   rm,
   rmdir,
-  symlink,
   unlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +26,7 @@ import {
   agentHomePlace,
   archiveTreeRoots,
   dumpDatabase,
+  makeLink,
   packArchive,
   postgresConnection,
   restoreDatabase,
@@ -133,14 +133,17 @@ function openDatabase(config: HostConfig) {
 }
 
 /** Run the candidate's migrations alone, before any Host or agent may take work. */
-export async function checkDeploymentUpdate(config: HostConfig): Promise<"changed" | "unchanged"> {
+export async function checkDeploymentUpdate(
+  config: HostConfig,
+  beforeMigration?: () => void,
+): Promise<"changed" | "unchanged"> {
   const database = openDatabase(config);
   let authority: DeploymentAuthorityLease | undefined;
   try {
     authority = await acquireDeploymentAuthorityLease(database);
     if (await deploymentAdoptionUnfinished(database))
       throw new Error("This Home has not finished moving.");
-    const result = await migrateToLatest(database, homeMigrations);
+    const result = await migrateToLatest(database, homeMigrations, { beforeMigration });
     return result.results?.length ? "changed" : "unchanged";
   } finally {
     await authority?.close().catch(() => undefined);
@@ -693,7 +696,6 @@ export async function adoptDeployment(
       database,
       {
         deploymentId: manifest.deploymentId,
-        archiveCreatedAt: new Date(manifest.createdAt),
         source: {
           hostInstanceId: manifest.source.hostInstanceId,
           epoch: manifest.source.epoch,
@@ -863,9 +865,10 @@ async function placeLinkNoReplace(
   source: string,
   destination: string,
   target: string,
+  tree: string,
 ): Promise<void> {
   try {
-    await symlink(target, destination);
+    await makeLink(target, destination, tree);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
     throw error;
@@ -1091,8 +1094,8 @@ async function placeTree(
     touchedDirs.add(dirname(destination));
   }
   // Links last: nothing here is ever placed through one.
-  for (const { source, destination, target } of linksToPlace) {
-    await placeLinkNoReplace(source, destination, target);
+  for (const { source, destination, target: leadsTo } of linksToPlace) {
+    await placeLinkNoReplace(source, destination, leadsTo, target);
     touchedDirs.add(dirname(destination));
   }
   for (const source of filesAlreadyPresent) {

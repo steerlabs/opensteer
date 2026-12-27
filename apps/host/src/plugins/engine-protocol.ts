@@ -825,6 +825,7 @@ const brokerTokens = z.strictObject({
 const brokerResult = z.strictObject({ ...brokerAttempt, tokens: brokerTokens });
 export const OAuthConfigurationSchema = z.strictObject({
   clients: z.array(object),
+  clientsUnavailable: z.literal(true).optional(),
   metadataUrl: z.url().optional(),
   metadataRedirectUri: z.url().optional(),
 });

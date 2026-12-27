@@ -3,9 +3,11 @@ import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
+  besideSwitch,
   deviceWords,
   devicesScreen,
   hostsDeployment,
+  mainComputerPaused,
   type DeviceScreenRow,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
@@ -29,9 +31,8 @@ import { AddButton } from "../add-button.js";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import {
   MainComputerCard,
-  MainComputerHoldStatus,
-  MainComputerMovedNotice,
-  useMainComputerHold,
+  MainComputerPausedStatus,
+  MainComputerSwitchRow,
 } from "./main-computer-card.js";
 import { useHomeKind } from "./home-facts.js";
 import { deviceRoute } from "./device-routes.js";
@@ -45,7 +46,7 @@ export function DevicesSection() {
   // This browser window signs out the one way a browser does: the app's own sign-out.
   const requestSignOut = useSignOutRequest();
   const home = useHomeKind();
-  const hold = useMainComputerHold();
+  const paused = mainComputerPaused(snapshot.mainComputer);
   const popUps = usePopUps();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
@@ -77,10 +78,13 @@ export function DevicesSection() {
     home,
     deploymentName: homeName,
   });
-  // A move replaces the main computer summary, but the device remains reachable.
+  // Paused stands in place of the main computer's summary, but the device remains reachable.
   const mainRow = view.computers.find((row) => row.main);
-  const computers = hold ? view.computers : view.computers.filter((row) => !row.main);
-  const others = [...computers, ...view.phones];
+  const computers = paused ? view.computers : view.computers.filter((row) => !row.main);
+  const others = [
+    ...besideSwitch(snapshot.mainComputer, computers, (row) => row.machine.name),
+    ...view.phones,
+  ];
   // The Home's name can come before its devices. Its row opens nothing until they are read, and a
   // press begun on it then would be lost when they come.
   const waiting = view.main.machineId === null && !snapshot.loadedResources.includes("machine");
@@ -150,15 +154,15 @@ export function DevicesSection() {
         <SettingsUnreadable label="your devices" onRetry={machinesRead.retry} />
       ) : (
         <>
-          <MainComputerMovedNotice home={home} />
-          {hold ? <MainComputerHoldStatus hold={hold} /> : null}
+          {paused ? <MainComputerPausedStatus paused={paused} /> : null}
           {waiting ? <LoadingRows label="Loading devices" rows={1} /> : null}
-          {!hold && !waiting ? (
+          {!paused && !waiting ? (
             <section className="settings-group">
               <ul className="card devices-list">
                 <li className="devices-list__item">
-                  <MainComputerCard row={mainRow} home={home} main={view.main} />
+                  <MainComputerCard row={mainRow} main={view.main} />
                 </li>
+                <MainComputerSwitchRow />
               </ul>
             </section>
           ) : null}

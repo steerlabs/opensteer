@@ -1,7 +1,11 @@
 import { lockPluginChannels, endPluginChannels } from "./channel-deliveries.js";
 import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { isDeepStrictEqual } from "node:util";
-import { commandNotFoundMessage, pluginUnavailable } from "./resource-access.js";
+import {
+  assertHomeTakesChanges,
+  commandNotFoundMessage,
+  pluginUnavailable,
+} from "./resource-access.js";
 import { wholeCompanyOf } from "./company.js";
 import {
   assertPluginSourceAllowed,
@@ -846,6 +850,7 @@ export class PluginStore {
     const due = (await this.fromCatalog(owner)).filter((plugin) => change(plugin));
     if (!due.length) return [];
     return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await assertHomeTakesChanges(tx);
       const followed: string[] = [];
       for (const { id } of due) {
         const plugin = await lockPlugin(tx, owner, id).catch(() => undefined);
@@ -868,6 +873,7 @@ export class PluginStore {
   /** Records what of the company's secrets and origins a plugin was last set up with; null: none. */
   async setProvided(owner: UserId, pluginId: string, provided: string | null): Promise<void> {
     await commitPersonalMutation(this.database, async (tx) => {
+      await assertHomeTakesChanges(tx);
       const source = installedUpstream(await lockPlugin(tx, owner, pluginId));
       if (!source) return;
       const { provided: _earlier, ...rest } = source;
@@ -1642,6 +1648,7 @@ export class PluginStore {
     await commitPersonalMutation(this.database, (tx, mutation) =>
       administrationCommand(tx, identity, async () => {
         await lockCardThreads(tx, pluginId);
+        if (company) await assertHomeTakesChanges(tx);
         const { source } = await lockPlugin(tx, owner, pluginId);
         if (!company) assertPluginSourceAllowed(tx, source, "renamed");
         await renamePluginRecord(tx, mutation, pluginId, name);

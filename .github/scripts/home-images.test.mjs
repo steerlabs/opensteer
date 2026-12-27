@@ -19,31 +19,37 @@ const script = fileURLToPath(new URL("home-images.sh", import.meta.url));
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const version = "0.2.160";
 const sha = "a".repeat(40);
+const runnerFile = "opensteer-runner-linux-amd64.tar.gz";
 const names = ["host", "gateway", "channel-runtime"];
 const digest = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const image = (name) => `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(name)}`;
 const images = Object.fromEntries(names.map((name) => [name, image(name)]));
 
 /** Runs the script where docker, skopeo, curl and gh are stand-ins that write down what they were asked. */
-function run(t, args, { release, env = {}, readable = true, artifacts = [artifact(1)] } = {}) {
+function run(t, args, { release, env = {}, readable = true, part, archive = names } = {}) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "opensteer-home-images-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, "bin"));
-  writeFileSync(path.join(dir, "artifacts.json"), JSON.stringify({ artifacts }));
-  for (const { id, holds = names } of artifacts) {
-    mkdirSync(path.join(dir, `${id}`));
+  if (part) {
+    mkdirSync(path.join(dir, "out/home"), { recursive: true });
+    mkdirSync(path.join(dir, "out/images"));
+    writeFileSync(path.join(dir, "out/home/home.json"), JSON.stringify(part));
+    writeFileSync(path.join(dir, "out/home/opensteer-home.sh"), "installer");
     names.forEach((name, index) =>
-      writeFileSync(path.join(dir, `${id}`, `${name}.tar`), holds[index]),
+      writeFileSync(path.join(dir, "out/images", `${name}.tar`), archive[index]),
     );
   }
   if (release) writeFileSync(path.join(dir, "release.json"), JSON.stringify(release));
   writeFileSync(path.join(dir, "opensteer-home.sh"), "installer");
+  writeFileSync(path.join(dir, runnerFile), "runner");
   const stand = (name, body) =>
     writeFileSync(
       path.join(dir, "bin", name),
       `#!/usr/bin/env bash\nprintf '%s\\n' "${name} $*" >> "${dir}/calls"\n${body}\n`,
       { mode: 0o755 },
     );
+  writeFileSync(path.join(dir, "release.json.sigstore.json"), "proof");
+  stand("pnpm", 'exit "${BAD_PROOF:-0}"');
   // bake writes each archive where its output says, with its target's name inside.
   stand(
     "docker",
@@ -63,14 +69,7 @@ function run(t, args, { release, env = {}, readable = true, artifacts = [artifac
   );
   stand(
     "gh",
-    `if [[ $1 == api ]]; then
-      case $* in
-        */zip) id=\${2%/zip}; cd "${dir}/\${id##*/}" && zip -q - *.tar ;;
-        *) while [[ $1 != --jq ]]; do shift; done; jq -r "$2" "${dir}/artifacts.json" ;;
-      esac
-      exit
-    fi
-    while (($#)); do case $1 in --pattern) p=$2 ;; --dir) d=$2 ;; esac; shift; done; cp "${dir}/$p" "$d/$p"`,
+    `while (($#)); do case $1 in --pattern) p=$2 ;; --dir) d=$2 ;; esac; shift; done; cp "${dir}/$p" "$d/$p"`,
   );
   const out = path.join(dir, "out");
   const result = spawnSync("bash", [script, ...args.map((arg) => arg.replace("OUT", out))], {
@@ -87,22 +86,12 @@ function run(t, args, { release, env = {}, readable = true, artifacts = [artifac
   const calls = existsSync(path.join(dir, "calls"))
     ? readFileSync(path.join(dir, "calls"), "utf8")
     : "";
-  const part = path.join(out, "home", "home.json");
+  const partFile = path.join(out, "home", "home.json");
   return {
     ...result,
     calls,
     out,
-    home: existsSync(part) ? JSON.parse(readFileSync(part, "utf8")) : undefined,
-  };
-}
-/** An artifact as GitHub lists it: what a run on main left, unless `change` says otherwise. */
-function artifact(id, change = {}) {
-  return {
-    id,
-    created_at: `2026-12-25T00:00:0${id}Z`,
-    expired: false,
-    workflow_run: { head_branch: "main", repository_id: 7, head_repository_id: 7 },
-    ...change,
+    home: existsSync(partFile) ? JSON.parse(readFileSync(partFile, "utf8")) : undefined,
   };
 }
 const published = (change = {}) => ({
@@ -114,7 +103,7 @@ const published = (change = {}) => ({
   ...change,
 });
 const publishEnv = {
-  TAG: `v${version}-insider`,
+  TAG: `home-v${version}`,
   GITHUB_ACTOR: "actor",
   GH_TOKEN: "secret-token",
 };
@@ -147,85 +136,95 @@ test("build names each image by version and digest, packs the installer and push
   );
 });
 
-test("publish pushes exactly the images the published release names, then reads them without a login", (t) => {
-  const { status, stderr, calls } = run(t, ["publish", "OUT"], {
-    release: published(),
-    env: publishEnv,
-  });
-  assert.equal(status, 0, stderr);
-  for (const name of names)
-    assert.match(
-      calls,
-      new RegExp(
-        `copy .*--preserve-digests .*${name}\\.tar docker://ghcr\\.io/steerlabs/opensteer-home-${name}:${version}$`,
-        "mu",
-      ),
+const part = {
+  version,
+  sourceSha: sha,
+  installerSha256: digest("installer").slice(7),
+  images,
+  restore: { database: "0001_start", postgres: `postgres:18@${digest("pg")}` },
+  guard: "passed",
+};
+test("stage pushes this build's OCI files and produces only the Home list for signing", (t) => {
+  for (const guard of ["passed", "migration", "startup", "data", "gateway"]) {
+    const { status, stderr, calls, out } = run(t, ["stage", "OUT"], {
+      part: { ...part, guard },
+      env: publishEnv,
+    });
+    assert.equal(status, 0, stderr);
+    const list = JSON.parse(readFileSync(path.join(out, "home/release.json")));
+    assert.deepEqual(
+      list,
+      published({
+        channel: "beta",
+        tag: publishEnv.TAG,
+        home: { images, restore: part.restore, guard },
+      }),
     );
-  assert.ok(
-    calls.lastIndexOf("skopeo copy") < calls.indexOf("curl -fsS --retry 3 https://ghcr.io/token"),
-  );
-  assert.doesNotMatch(calls, /secret-token/u);
+    if (guard !== "passed") {
+      assert.doesNotMatch(calls, /login|copy|curl/u);
+      continue;
+    }
+    for (const name of names)
+      assert.ok(
+        calls.includes(`${name}.tar docker://ghcr.io/steerlabs/opensteer-home-${name}:${version}`),
+      );
+    assert.match(calls, /--preserve-digests/);
+    assert.match(calls, /https:\/\/ghcr.io\/token/);
+    assert.doesNotMatch(calls, /secret-token|^gh /mu);
+  }
+});
+test("an inconclusive trial cannot stage images or a list for signing", (t) => {
+  for (const guard of ["images", "setup", "timeout", "unknown"]) {
+    const { status, calls, out } = run(t, ["stage", "OUT"], {
+      part: { ...part, guard },
+      env: publishEnv,
+    });
+    assert.notEqual(status, 0, guard);
+    assert.equal(existsSync(path.join(out, "home/release.json")), false);
+    assert.doesNotMatch(calls, /login|copy|curl/u);
+  }
 });
 
-test("publish refuses another source or another image before it signs in", (t) => {
-  for (const release of [
-    published({ sourceSha: "b".repeat(40) }),
-    published({ tag: "v9.9.9-insider" }),
-    published({ version: "9.9.9" }),
-    published({
-      home: { images: { ...images, gateway: image("host").replace("home-host", "home-gateway") } },
-    }),
+test("only a successful trial offers the Runner to the cloud and desktop", (t) => {
+  const runner = { sha256: digest("runner").slice(7) };
+  for (const guard of ["migration", "passed"]) {
+    const staged = run(t, ["stage", "OUT"], {
+      part: { ...part, guard, runner },
+      env: publishEnv,
+    });
+    assert.equal(staged.status, 0, staged.stderr);
+    const release = JSON.parse(readFileSync(path.join(staged.out, "home/release.json")));
+    if (guard !== "passed") {
+      assert.equal(release.home.runner, undefined);
+      assert.equal(release.assets[runnerFile], undefined);
+      continue;
+    }
+    assert.deepEqual(release.home.runner, runner);
+    assert.equal(release.assets[runnerFile], runner.sha256);
+    const env = { INSIDER_TAG: publishEnv.TAG };
+    const taken = run(t, ["promote", "OUT"], { release, env });
+    assert.equal(taken.status, 0, taken.stderr);
+    assert.equal(readFileSync(path.join(taken.out, "home", runnerFile), "utf8"), "runner");
+    release.assets[runnerFile] = digest("other").slice(7);
+    assert.notEqual(run(t, ["promote", "OUT"], { release, env }).status, 0);
+  }
+});
+test("stage checks identity and every archive before logging in", (t) => {
+  for (const change of [
+    { part: { ...part, guard: undefined } },
+    { part: { ...part, sourceSha: "b".repeat(40) } },
+    { part: { ...part, version: "9.9.9" } },
+    { part: { ...part, installerSha256: "c".repeat(64) } },
+    { archive: ["host", "gateway", "other"] },
+    { env: { ...publishEnv, TAG: "v1.2.3-insider" } },
   ]) {
-    const { status, calls } = run(t, ["publish", "OUT"], { release, env: publishEnv });
+    const { status, calls } = run(t, ["stage", "OUT"], { part, env: publishEnv, ...change });
     assert.notEqual(status, 0);
     assert.doesNotMatch(calls, /login|copy/u);
   }
 });
-
-test("publish takes the archives an earlier run on main left, and nobody else's", (t) => {
-  const foreign = {
-    workflow_run: { head_branch: "main", repository_id: 7, head_repository_id: 8 },
-  };
-  const branch = {
-    workflow_run: { head_branch: "other", repository_id: 7, head_repository_id: 7 },
-  };
-  const others = ["x", "y", "z"];
-  const found = run(t, ["publish", "OUT"], {
-    release: published(),
-    env: publishEnv,
-    artifacts: [
-      artifact(1, { holds: others }),
-      artifact(2),
-      artifact(3, { ...foreign, holds: others }),
-      artifact(4, { ...branch, holds: others }),
-      artifact(5, { expired: true, holds: others }),
-    ],
-  });
-  assert.equal(found.status, 0, found.stderr);
-  assert.match(found.calls, /artifacts\?name=home-images-0\.2\.160&/u);
-  assert.match(found.calls, /artifacts\/2\/zip/u);
-
-  const none = run(t, ["publish", "OUT"], { release: published(), env: publishEnv, artifacts: [] });
-  assert.notEqual(none.status, 0);
-  assert.match(none.stderr, /No run left the images/u);
-  assert.doesNotMatch(none.calls, /login|copy/u);
-});
-
-test("publish leaves a release without Home images alone", (t) => {
-  const { status, stderr, calls } = run(t, ["publish", "OUT"], {
-    release: published({ home: undefined }),
-    env: publishEnv,
-  });
-  assert.equal(status, 0, stderr);
-  assert.doesNotMatch(calls, /^gh|skopeo/mu);
-});
-
-test("publish says so when nobody can fetch an image without a login", (t) => {
-  const { status, stderr } = run(t, ["publish", "OUT"], {
-    release: published(),
-    env: publishEnv,
-    readable: false,
-  });
+test("stage fails when nobody can fetch an image without a login", (t) => {
+  const { status, stderr } = run(t, ["stage", "OUT"], { part, env: publishEnv, readable: false });
   assert.notEqual(status, 0);
   assert.match(stderr, /without a login/u);
 });
@@ -253,6 +252,34 @@ test("a Stable takes its insider's images and installer, and none when the insid
     { assets: { "opensteer-home.sh": "0".repeat(64) } },
   ]) {
     const refused = run(t, ["promote", "OUT"], { release: published(change), env });
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.home, undefined);
+  }
+});
+
+test("a desktop Beta takes only the same Home after proof and successful trial", (t) => {
+  const env = { INSIDER_TAG: publishEnv.TAG };
+  const list = published({
+    tag: publishEnv.TAG,
+    channel: "beta",
+    home: { images, guard: "passed" },
+  });
+  const taken = run(t, ["promote", "OUT"], { release: list, env });
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.match(taken.calls, /check-release-proof/);
+  assert.deepEqual(taken.home, {
+    version,
+    sourceSha: sha,
+    images,
+    installerSha256: part.installerSha256,
+  });
+  for (const change of [
+    { env: { ...env, BAD_PROOF: "1" } },
+    { release: { ...list, home: { images, guard: "startup" } } },
+    { release: { ...list, home: { images } } },
+    { release: { ...list, sourceSha: "b".repeat(40) } },
+  ]) {
+    const refused = run(t, ["promote", "OUT"], { release: list, env, ...change });
     assert.notEqual(refused.status, 0);
     assert.equal(refused.home, undefined);
   }

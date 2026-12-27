@@ -449,6 +449,9 @@ export class PersonalResources {
         ...(runner && this.#dependencies.runners.isAgentHomeArriving(runner.runnerId)
           ? { filesArriving: true as const }
           : {}),
+        ...(environment.kind === "main" && this.#dependencies.takingOver?.()
+          ? { takingOver: true as const }
+          : {}),
       };
     });
   }

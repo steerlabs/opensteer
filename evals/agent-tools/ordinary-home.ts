@@ -276,10 +276,13 @@ export class OrdinaryHome {
     );
     // A cursor names its view and the last item read there, and goes on with what is older.
     const limit = typeof args.limit === "number" ? args.limit : 20;
-    const place = args.view === "activity" ? "activity:" : "messages:";
-    const page = (items: typeof newest, from = 0) => {
-      const shown = items.slice(from, from + limit);
-      const hasMore = from + limit < items.length;
+    const { aroundMessageId, cursor, query } = args;
+    // Read around a message, the messages view shows messages alone, on the older pages too.
+    const around = aroundMessageId !== undefined || String(cursor).startsWith("around:");
+    const place = args.view === "activity" ? "activity:" : around ? "around:" : "messages:";
+    const page = (items: typeof newest, from = 0, to = from + limit) => {
+      const shown = items.slice(from, to);
+      const hasMore = to < items.length;
       return {
         task: known.task,
         recentRuns: [],
@@ -292,7 +295,6 @@ export class OrdinaryHome {
     // An item named by its ID is read whatever the view is, as the product reads it.
     if (typeof args.itemId === "string")
       return page(newest.filter(({ itemId }) => itemId === args.itemId));
-    const { aroundMessageId, cursor, query } = args;
     const read = newest.findIndex(({ itemId }) => place + itemId === cursor);
     if (cursor !== undefined && read < 0)
       return { $error: "Cursor is invalid for this history", $code: "bad_request" };
@@ -301,14 +303,14 @@ export class OrdinaryHome {
       .filter((item) =>
         typeof query === "string"
           ? isMessage(item) && !!item.text?.toLowerCase().includes(query.toLowerCase())
-          : args.view === "activity" ||
-            isMessage(item) ||
-            (aroundMessageId === undefined && isSettledQuestion(item)),
+          : args.view === "activity" || isMessage(item) || (!around && isSettledQuestion(item)),
       );
     if (aroundMessageId === undefined) return page(listed);
     const at = listed.findIndex((item) => isMessage(item) && item.itemId === aroundMessageId);
     if (at < 0) return missingMessage;
-    return page(listed, Math.max(0, at - Math.floor(limit / 2)));
+    const from = Math.max(0, at - Math.floor(limit / 2));
+    // Activity is filled up with older items; messages keep a share of their own on each side.
+    return page(listed, from, args.view === "activity" ? undefined : at + Math.ceil(limit / 2));
   }
 
   #taskList(args: Record<string, unknown>) {

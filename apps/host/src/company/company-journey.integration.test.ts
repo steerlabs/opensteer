@@ -230,6 +230,58 @@ const waitMs = 60_000;
     for (const job of [background.data.light, background.data.deep])
       expect(job?.harnessInstanceId).not.toBe(given.id);
 
+    // A message brings a choice of its own and waits behind other work. What the rules say as it
+    // starts counts, not what they said as it was taken in.
+    for (const [text, on, modelId, then] of [
+      ["Mine, too late", mine, both[0]!, rules(both, { limits: { companyOnly: ["accounts"] } })],
+      ["This model, too late", given.id, both[1]!, rules([both[0]!])],
+    ] as const) {
+      await rm(answers);
+      const ahead = await start(`Ahead of: ${text}`, given.id, both[0]);
+      await eventually(async () =>
+        expect(await readFile(capture, "utf8")).toContain(`Ahead of: ${text}`),
+      );
+      const taken = await send({
+        type: "thread.sendMessage",
+        delivery: "queue",
+        threadId: ahead.threadId,
+        idempotencyKey: crypto.randomUUID(),
+        content: [{ type: "text", text }],
+        execution: {
+          harnessInstanceId: on,
+          modelSelection: ModelSelectionSchema.parse({
+            modelId,
+            options: {},
+            providerId: "openai",
+          }),
+        },
+      });
+      expect(taken).toMatchObject({ type: "thread.sendMessage" });
+      apply(then);
+      await writeFile(answers, "");
+      expect(await ended(ahead.runId)).toMatchObject({ status: "completed" });
+      const late = await eventually(async () => {
+        const [row] = await database
+          .selectFrom("runs")
+          .select("id")
+          .where("threadId", "=", ahead.threadId)
+          .where("id", "!=", ahead.runId)
+          .execute();
+        expect(row).toBeDefined();
+        return row!.id;
+      });
+      expect(await ended(late)).toMatchObject({
+        failure: { message: "Not allowed by Acme." },
+        harnessInstanceId: on,
+        status: "failed",
+      });
+      expect(await readFile(capture, "utf8")).not.toMatch(
+        new RegExp(`(?<!Ahead of: )${text}`, "u"),
+      );
+      apply(rules(both));
+      await eventually(async () => expect(await offered(given.id)).toEqual(both));
+    }
+
     // Its key is replaced: the same account goes on, with the new one.
     gateway.keys.clear();
     gateway.keys.add("sk-company-second");

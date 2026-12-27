@@ -15,11 +15,12 @@ import {
   MessageContentSchema,
   messageContentMaxSerializedBytes,
   type ContentPart,
+  type HarnessInstanceId,
   type RunFailure,
   type RunId,
   type RunAttemptId,
 } from "@opensteer/core";
-import { sql, type Transaction } from "kysely";
+import { sql, type Selectable, type Transaction } from "kysely";
 import { isConstraintViolation } from "./connection.js";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import {
@@ -31,7 +32,7 @@ import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
-import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
+import { runMakesWayForMove, runWasStopped, type RevokedRunGrant } from "./run-grants.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import type { FinishIntent } from "./personal-state-schema.js";
 import type { DatabaseSchema, RunRow } from "./schema.js";
@@ -56,14 +57,15 @@ const recoveryLimit = 10;
 const recoveryWindowMs = 30 * 60_000;
 
 /**
- * Whether `attempt` was lost because its Runner was asked to stop (an update, a
- * quit, a restart) rather than to a crash: the Runner records its boot as
- * stopping before it stops any work.
+ * Whether `attempt`, which the Run is still bound to, was lost because it was asked to stop rather
+ * than to a crash: Opensteer switches computers, or its Runner was to stop (an update, a quit, a
+ * restart), which records its boot as stopping before it stops any work.
  */
 async function lostToPlannedStop(
   transaction: Transaction<DatabaseSchema>,
-  attempt: Pick<RunAttemptRow, "runnerBootId" | "runnerId">,
+  attempt: Pick<RunAttemptRow, "runId" | "runnerBootId" | "runnerId">,
 ): Promise<boolean> {
+  if (await runMakesWayForMove(transaction, attempt.runId)) return true;
   if (attempt.runnerId === null || attempt.runnerBootId === null) return false;
   const runner = await transaction
     .selectFrom("runners")
@@ -264,6 +266,8 @@ export async function recoverLostRunTransaction(
     readonly runId: RunId;
     readonly statement?: FinishIntent["statement"];
     readonly restored?: RestoredHome;
+    /** It was stopped in good order so that Opensteer can switch computers. */
+    readonly forMove?: boolean;
   },
 ): Promise<{
   readonly status: "recovered" | "terminal" | "unchanged";
@@ -457,9 +461,11 @@ export async function recoverLostRunTransaction(
             "Your turn was cut off then. Look, go on or ask, as you judge best. This was running at that time:",
           ]
         : [
-            plannedStop || input.failure.code === "runner_restarted"
-              ? "Opensteer restarted while you were working on this, and your turn was cut off."
-              : "The computer running this task stopped responding, and your turn was cut off.",
+            input.forMove
+              ? "Opensteer paused while you were working on this, to switch to another computer, and your turn was cut off. You may be on that computer now: other programs, sign-ins and paths, and nothing you left running."
+              : plannedStop || input.failure.code === "runner_restarted"
+                ? "Opensteer restarted while you were working on this, and your turn was cut off."
+                : "The computer running this task stopped responding, and your turn was cut off.",
             "",
             "Continue the task from where you left off. The end of your conversation may be missing, or all of it.",
             "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
@@ -692,7 +698,7 @@ async function queueReplacementCommand(
     actorPrincipalId: execute.actorPrincipalId,
     authoritySource: jsonValue(execute.authoritySource),
     dispatcherId: null,
-    environmentId: execute.environmentId,
+    environmentId: run.environmentId,
     id: createId("command"),
     idempotencyKey: `${kind}:${successorId}`,
     lastError: null,
@@ -765,6 +771,8 @@ export async function completeRunReplacement(
   now: Date,
 ) {
   const { mode, replaced, current, successorId } = replacement;
+  // Asked while the Run is still bound to the attempt.
+  const afterPlannedStop = mode === "recovery" && (await lostToPlannedStop(tx, replaced));
   await tx
     .updateTable("providerSessions")
     .set((eb) => ({
@@ -841,7 +849,7 @@ export async function completeRunReplacement(
     await tx
       .insertInto("runAttempts")
       .values({
-        afterPlannedStop: await lostToPlannedStop(tx, replaced),
+        afterPlannedStop,
         id: successorId,
         ordinal: current.ordinal + 1,
         reason: "recovery",
@@ -862,6 +870,116 @@ export async function completeRunReplacement(
     transition: "restarted",
   });
   await assignmentActivityEventsForRun(tx, run.id);
+}
+
+/** What a new conversation of this Run begins with; nothing for a Run without its first message. */
+export async function readConversationStart(tx: Transaction<DatabaseSchema>, run: RunRow) {
+  const seed = await tx
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .select(["threadInputs.freshContext", "messages.sequence as seedSequence"])
+    .where("threadInputs.messageId", "=", run.seedInputId)
+    .executeTakeFirst();
+  return (
+    seed && {
+      initialContext: seed.freshContext
+        ? null
+        : await computeFreshSessionInitialContext(tx, {
+            threadId: run.threadId,
+            seedSequence: seed.seedSequence,
+            runOrdinal: run.runOrdinal,
+            boundary: await freshContextBoundary(tx, run),
+          }),
+    }
+  );
+}
+
+/**
+ * A Run that goes on where its engine's conversation can't be reached, because it broke or lies on
+ * another computer: a new one takes its place and begins with the task's history. The caller
+ * holds the Run and its session.
+ */
+export async function beginConversationAnew(
+  tx: Transaction<DatabaseSchema>,
+  run: RunRow,
+  session: Selectable<DatabaseSchema["providerSessions"]>,
+  { initialContext }: NonNullable<Awaited<ReturnType<typeof readConversationStart>>>,
+  to: {
+    readonly bindingGeneration: number;
+    readonly now: Date;
+    /** The account it goes on with, on another computer: this one's conversation stays as it is. */
+    readonly harnessInstanceId?: HarnessInstanceId;
+  },
+): Promise<void> {
+  const { harnessInstanceId, now } = to;
+
+  // Retire the native session and create its fresh replacement.
+  // Start `bindingGeneration` at the Run's current generation so Attempt 2's
+  // `acquireExecutionBinding` increments to a strictly higher generation.
+  await tx
+    .updateTable("providerSessions")
+    .set({
+      active: false,
+      bindingGeneration: sql<number>`binding_generation + 1`,
+      leaseExpiresAt: null,
+      leaseTokenHash: null,
+      runnerBootId: null,
+      runnerId: null,
+      ...(harnessInstanceId ? {} : { status: "broken" as const }),
+      updatedAt: now,
+    })
+    .where("id", "=", session.id)
+    .where("active", "=", true)
+    .executeTakeFirstOrThrow();
+
+  const replacementSessionId = createId("providerSession");
+  await tx
+    .insertInto("providerSessions")
+    .values({
+      active: true,
+      bindingGeneration: Math.max(0, run.bindingGeneration ?? to.bindingGeneration),
+      // On another account the first binding records the identity its engine reports then.
+      continuationIdentity:
+        session.continuationIdentity === null || harnessInstanceId
+          ? null
+          : jsonValue(session.continuationIdentity),
+      createdAt: now,
+      harnessInstanceId: harnessInstanceId ?? run.harnessInstanceId,
+      id: replacementSessionId,
+      leaseExpiresAt: null,
+      leaseTokenHash: null,
+      personLineage: session.personLineage,
+      personalContext: session.personalContext,
+      providerSessionReference: null,
+      runnerBootId: null,
+      runnerId: null,
+      stateLayout: "session",
+      status: "starting",
+      threadId: run.threadId,
+      updatedAt: now,
+    })
+    .executeTakeFirstOrThrow();
+
+  await tx
+    .updateTable("runs")
+    .set({
+      bindingGeneration: null,
+      initialContext: initialContext ? jsonValue(initialContext) : null,
+      providerRetry: null,
+      providerSessionId: replacementSessionId,
+      reportContext: jsonValue({
+        // A change this Run already started with is still what happened to the task.
+        executionChange: {
+          kind: "handoff" as const,
+          from: session.continuationIdentity?.driverKind ?? null,
+          to: session.continuationIdentity?.driverKind ?? null,
+        },
+        ...run.reportContext!,
+      }),
+      status: "queued",
+    })
+    .where("id", "=", run.id)
+    .executeTakeFirstOrThrow();
 }
 
 /**
@@ -937,92 +1055,16 @@ export async function recoverPreStartBrokenSessionTransaction(
   });
   if (children.hasMore) return false;
 
-  const seed = await tx
-    .selectFrom("threadInputs")
-    .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .select(["threadInputs.freshContext", "messages.sequence as seedSequence"])
-    .where("threadInputs.messageId", "=", run.seedInputId)
-    .executeTakeFirst();
-  if (!seed) return false;
-
-  const initialContext = seed.freshContext
-    ? null
-    : await computeFreshSessionInitialContext(tx, {
-        threadId: run.threadId,
-        seedSequence: seed.seedSequence,
-        runOrdinal: run.runOrdinal,
-        boundary: await freshContextBoundary(tx, run),
-      });
-
+  const start = await readConversationStart(tx, run);
+  if (!start) return false;
   const successorId = createId("runAttempt");
   if ((await queueReplacementCommand(tx, run, "session-recovery", successorId)) === "refused")
     return false;
   await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
-
-  // Retire the unreachable native session and create its fresh replacement.
-  // Start `bindingGeneration` at the Run's current generation so Attempt 2's
-  // `acquireExecutionBinding` increments to a strictly higher generation.
-  await tx
-    .updateTable("providerSessions")
-    .set({
-      active: false,
-      bindingGeneration: sql<number>`binding_generation + 1`,
-      leaseExpiresAt: null,
-      leaseTokenHash: null,
-      runnerBootId: null,
-      runnerId: null,
-      status: "broken",
-      updatedAt: now,
-    })
-    .where("id", "=", session.id)
-    .where("active", "=", true)
-    .executeTakeFirstOrThrow();
-
-  const replacementSessionId = createId("providerSession");
-  await tx
-    .insertInto("providerSessions")
-    .values({
-      active: true,
-      bindingGeneration: Math.max(0, run.bindingGeneration ?? input.bindingGeneration),
-      continuationIdentity:
-        session.continuationIdentity === null ? null : jsonValue(session.continuationIdentity),
-      createdAt: now,
-      harnessInstanceId: run.harnessInstanceId,
-      id: replacementSessionId,
-      leaseExpiresAt: null,
-      leaseTokenHash: null,
-      personLineage: session.personLineage,
-      personalContext: session.personalContext,
-      providerSessionReference: null,
-      runnerBootId: null,
-      runnerId: null,
-      stateLayout: "session",
-      status: "starting",
-      threadId: run.threadId,
-      updatedAt: now,
-    })
-    .executeTakeFirstOrThrow();
-
-  await tx
-    .updateTable("runs")
-    .set({
-      bindingGeneration: null,
-      initialContext: initialContext ? jsonValue(initialContext) : null,
-      providerRetry: null,
-      providerSessionId: replacementSessionId,
-      reportContext: jsonValue({
-        // A change this Run already started with is still what happened to the task.
-        executionChange: {
-          kind: "handoff" as const,
-          from: session.continuationIdentity?.driverKind ?? null,
-          to: session.continuationIdentity?.driverKind ?? null,
-        },
-        ...run.reportContext!,
-      }),
-      status: "queued",
-    })
-    .where("id", "=", run.id)
-    .executeTakeFirstOrThrow();
+  await beginConversationAnew(tx, run, session, start, {
+    bindingGeneration: input.bindingGeneration,
+    now,
+  });
 
   await settleFinishChildren(
     tx,

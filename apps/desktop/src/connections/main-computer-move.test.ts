@@ -84,7 +84,7 @@ function world() {
     asked: [] as string[],
     crashAfter: null as null | "claim" | "download" | "adopt" | "start" | "remove-attempt",
     /** While set, the named call waits for it: something else can happen in between. */
-    gates: {} as Partial<Record<"read" | "adopt", Promise<void>>>,
+    gates: {} as Partial<Record<"read" | "adopt" | "receive", Promise<void>>>,
     resumed: 0,
     adoptBegun: 0,
     updateRequired: false,
@@ -289,6 +289,7 @@ function world() {
         expect(offer).toBe(state.offer);
         expect(arrivedPath).toBe(`/private/move/${offer.transferId}/arrived`);
         state.steps.push("receive");
+        if (state.gates.receive) await state.gates.receive;
         const outcome = state.receives.shift() ?? "done";
         if (outcome !== "wait") return outcome;
         await new Promise<void>((resolve) =>
@@ -540,6 +541,26 @@ describe("a Change aimed at this Mac", () => {
       expect(move.view()).toBeNull();
     });
 
+    it("goes on with the next Change when its news came while this one was ending", async () => {
+      const { move, state, elapse, listed } = preparing();
+      const part = Promise.withResolvers<void>();
+      state.gates.receive = part.promise;
+      move.observe(listed());
+      await elapse(2);
+      // Stopped there, and pressed again at once. This computer still waits for what it asked for.
+      state.transfer = { ...state.transfer!, transferId: "dtr_next" };
+      state.offer = { ...offer, transferId: "dtr_next" } as TransferCopyOffer;
+      move.observe(listed());
+      await elapse(2);
+      expect(state.record?.transferId).toBe("dtr_change");
+      delete state.gates.receive;
+      part.resolve();
+      await move.nudge();
+      // Nobody reads the list again for minutes.
+      expect(state.record?.transferId).toBe("dtr_next");
+      expect(state.steps.at(-1)).toBe("receive");
+    });
+
     it("ends with the Change, and leaves nothing behind", async () => {
       const { move, state, elapse, listed } = preparing();
       state.receives = ["wait"];
@@ -599,10 +620,8 @@ describe("a Change aimed at this Mac", () => {
     it("waits for the disk Agent home is on, before anything pauses", async () => {
       const { move, state, elapse, listed } = preparing();
       state.receives = ["away"];
-      move.movedAway("hst_this_mac");
       move.observe(listed());
       await elapse(1);
-      expect(move.notice()).toBeNull();
       expect(move.view()).toMatchObject({ problem: "start" });
       expect(state.steps).not.toContain("claim");
       await elapse(3);
@@ -781,6 +800,60 @@ describe("a Change aimed at this Mac", () => {
     expect(move.notice()).toEqual({ kind: "move-stopped" });
   });
 
+  it("tells the power listener when a move is suspended, released or signed out", async () => {
+    const { move, state, changeHere, listed } = world();
+    const owner = state.account;
+    let awake = false;
+    move.subscribe(() => {
+      awake = move.holdsUpdate;
+    });
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await move.nudge();
+    expect(awake).toBe(true);
+    const release = await move.suspend();
+    const nested = await move.suspend();
+    expect(awake).toBe(false);
+    release();
+    expect(awake).toBe(false);
+    nested();
+    expect(awake).toBe(true);
+    const finish = await move.suspend();
+    state.account = null;
+    finish();
+    await move.nudge();
+    expect(awake).toBe(false);
+    state.account = owner;
+    move.signedIn();
+    expect(awake).toBe(true);
+    move.dispose();
+    expect(awake).toBe(false);
+  });
+
+  it("keeps the Mac awake only for the account the move belongs to", async () => {
+    const { move, state, changeHere, listed } = world();
+    let awake = false;
+    move.subscribe(() => {
+      awake = move.holdsUpdate;
+    });
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await move.nudge();
+    expect(awake).toBe(true);
+    const owner = state.account;
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    move.signedIn();
+    expect(awake).toBe(false);
+    state.account = owner;
+    move.signedIn();
+    expect(awake).toBe(true);
+    state.account = null;
+    move.observe(null);
+    expect(awake).toBe(false);
+  });
+
   it("leaves a move alone while another account is signed in, and carries on after its own", async () => {
     const { move, state, settle, changeHere, listed } = world();
     changeHere();
@@ -817,6 +890,48 @@ describe("a Change aimed at this Mac", () => {
     expect(state.record).toBeNull();
     expect(state.parked).toHaveLength(1);
     expect(move.notice()).toEqual({ kind: "move-stopped" });
+  });
+
+  it("takes a replacement immediately during backoff without retrying unchanged news", async () => {
+    const { move, state, listed, changeHere, elapse, scheduled } = world();
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await elapse(10);
+    expect(scheduled()).toBe(1);
+    const attempts = state.claims;
+    move.observe(listed());
+    await move.nudge();
+    expect(state.claims).toBe(attempts);
+    state.transfer = { ...state.transfer!, transferId: "dtr_next" };
+    move.observe(listed());
+    await move.nudge();
+    expect(state.record?.transferId).toBe("dtr_next");
+    expect(state.claims).toBe(attempts + 1);
+    expect(scheduled()).toBe(1);
+  });
+
+  it("lets the Account finish a move without waiting out a retry", async () => {
+    const { move, state, listed, changeHere, elapse, scheduled } = world();
+    changeHere();
+    state.hostCompletes = false;
+    move.observe(listed());
+    await move.nudge();
+    state.unreachable = true;
+    await elapse(10);
+    expect(scheduled()).toBe(1);
+    state.unreachable = false;
+    state.activeHostInstanceId = state.record!.hostInstanceId;
+    state.transfer = {
+      ...state.transfer!,
+      state: "completed",
+      completedHostInstanceId: state.activeHostInstanceId,
+    };
+    move.observe(listed());
+    await move.nudge();
+    expect(state.opened).toEqual([deploymentId]);
+    expect(scheduled()).toBe(0);
+    expect(move.holdsUpdate).toBe(false);
   });
 
   it("keeps trying while the Account can't be reached, and never decides the move failed", async () => {
@@ -1077,50 +1192,6 @@ describe("a move that can't finish by itself", () => {
     state.startFails = false;
     await settle();
     expect(state.opened).toEqual([deploymentId]);
-  });
-});
-
-describe("Opensteer moved away from here", () => {
-  it("says so no longer once Opensteer has moved back here", async () => {
-    const { move, settle, changeHere, listed } = world();
-    move.movedAway("hin_here_before");
-    expect(move.notice()).toMatchObject({ kind: "moved-away" });
-    changeHere();
-    move.observe(listed());
-    await settle();
-    expect(move.view()).toBeNull();
-    expect(move.notice()).toBeNull();
-  });
-
-  it("names the computer it runs on now, never this Mac from a list read before the move", () => {
-    const { move, state, listed } = world();
-    const here = state.activeHostInstanceId;
-    move.observe(listed());
-    move.movedAway(here);
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
-    // Still the old list: read again, it says nothing new.
-    move.observe(listed());
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
-
-    const changed = vi.fn();
-    move.subscribe(changed);
-    state.activeHostInstanceId = "hin_cloud";
-    move.observe({
-      ...listed(),
-      mainComputer: {
-        kind: "cloud-computer",
-        name: "Cloud Computer",
-        lastSeenAt: "2026-12-01T10:05:00.000Z",
-      },
-    });
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
-    expect(changed).toHaveBeenCalled();
-    // A list that can't be read any more takes nothing back.
-    move.observe(null);
-    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
-    move.dismissNotice();
-    move.observe(listed());
-    expect(move.notice()).toBeNull();
   });
 });
 

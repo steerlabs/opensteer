@@ -7,6 +7,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,7 @@ import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { placeCount, thisComputerLabel } from "./places.js";
 import { notUsedHereTitle } from "../components/places/desktop-first-screen-words.js";
+import { showWindow, StillWindow } from "./still-window.js";
 import { followSwitchToAMac } from "./switch-to-a-mac.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
@@ -668,6 +670,22 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!canSignOut) setSigningOut(false);
   }, [canSignOut]);
 
+  // Only an automatic step may stay behind the old picture. Layout cleanup of the old app
+  // can take that picture in this very commit, even when the account hasn't changed.
+  const canWait =
+    snapshot?.account.status === "signed-in" &&
+    !signingOut &&
+    !snapshot.mainComputer?.move?.problem;
+  const waiting = (view: ReactNode) => ({ waiting: view });
+  const page =
+    snapshot && places && !accessUnreadable && !snapshot.signOutState
+      ? surface(snapshot, places)
+      : null;
+  const automatic = page && "waiting" in page;
+  useLayoutEffect(() => {
+    if (!automatic || !canWait) showWindow();
+  });
+
   if (accessUnreadable) {
     return (
       <StartupFailure
@@ -680,7 +698,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   if (!snapshot || !places) return <DesktopLoadingScreen />;
   if (snapshot.signOutState)
     return <SignOutProgress bridge={bridge} state={snapshot.signOutState} />;
-  const shown = surface(snapshot, places);
+  const shown = automatic ? page.waiting : page;
   return (
     <CloudComputerSessionProvider value={session}>
       <DesktopPlacesProvider value={places}>
@@ -728,7 +746,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ? snapshot.personalSetup.issue.detail
         : null;
     const fresh = startFresh.state;
-    if (fresh.phase === "checking") return <DesktopLoadingScreen />;
+    if (fresh.phase === "checking") return waiting(<DesktopLoadingScreen />);
     if ((fresh.phase === "offer" && !startFreshDeclined) || fresh.phase === "starting") {
       return (
         <Step key="start-fresh">
@@ -756,20 +774,19 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // The account decides first: sign in (required), or this computer added to the account's
     // Opensteer elsewhere.
     const gate = entryGate(snapshot);
-    if (gate?.kind === "sign-in") return <SignInGate gate={gate} places={places} />;
+    // An open app stays through a switch to this computer, the sign-in it asks for included: only
+    // one opened in the middle of it has nothing to show yet.
+    const staysOpen = everReady && Boolean(snapshot.mainComputer?.move);
+    if (gate?.kind === "sign-in" && !staysOpen) return <SignInGate gate={gate} places={places} />;
     if (gate?.kind === "add-this-mac")
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
-    if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
-    if (gate?.kind === "checking") return <CheckingAccount />;
+    if (gate?.kind === "moving" && !staysOpen) return waiting(<MovingHereScreen places={places} />);
+    if (gate?.kind === "checking") return waiting(<CheckingAccount />);
     if (gate?.kind === "handoff")
-      return (
-        <DesktopLoadingScreen
-          error={
-            gate.failed
-              ? "This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again."
-              : null
-          }
-        />
+      return gate.failed ? (
+        <DesktopLoadingScreen error="This computer couldn’t finish joining after the move. Quit and reopen Opensteer to try again." />
+      ) : (
+        waiting(<DesktopLoadingScreen />)
       );
 
     if (selected && removedHere && !choosing) {
@@ -1092,8 +1109,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    if (!hostClient || (!everReady && selectedConnection?.status !== "connected"))
-      return (
+    if (!hostClient || (!everReady && selectedConnection?.status !== "connected")) {
+      const opening = (
         <Step key={`opening:${selected.id}`}>
           {({ error, operate }) => {
             const said = both(failed, error);
@@ -1116,46 +1133,53 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         </Step>
       );
 
+      return !failed && (!hostClient || selectedConnection?.status === "connecting")
+        ? waiting(opening)
+        : opening;
+    }
+
     return signedInApp(selected);
   }
 
   /** One place in the tree, so the app that opened on its saved copy is the one that goes live. */
   function signedInApp(selected: DesktopDeploymentSummary) {
-    if (!opened) return <DesktopLoadingScreen />;
-    return (
+    if (!opened) return waiting(<DesktopLoadingScreen />);
+    return waiting(
       <Suspense
         fallback={settingUpHere ? <SetupOpening deployment={selected} /> : <DesktopLoadingScreen />}
       >
-        <SignedInApp
-          mcpAuthorizationRequestId={
-            mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
-          }
-          onMcpAuthorizationClosed={() => {
-            const requestId = mcpAuthorization?.requestId;
-            setMcpAuthorization((current) => (current?.requestId === requestId ? null : current));
-            if (requestId) void bridge.dismissMcpAuthorization?.(requestId).catch(() => undefined);
-          }}
-          deploymentAccess={snapshot}
-          desktopBridge={bridge}
-          desktopDeployment={selected}
-          hostClient={opened.client}
-          key={opened.key}
-          onNotificationTargetOpened={() => setNotificationTarget(null)}
-          // Handed over only for the Deployment it names, so no foreign id ever
-          // reaches a Host that did not issue it.
-          notificationTarget={
-            notificationTarget?.deploymentId === selected.id ? notificationTarget : null
-          }
-          onSetupOpened={() => setSettingUpHere(false)}
-          // Right after this computer is set up, and on every later launch
-          // until the person finishes the setup they started.
-          openSetup={
-            (settingUpHere || pendingSetupStep(selected.id) !== null) &&
-            selected.kind === "personal" &&
-            selected.onThisComputer
-          }
-        />
-      </Suspense>
+        <StillWindow client={canWait ? opened.client : null} key={opened.key}>
+          <SignedInApp
+            mcpAuthorizationRequestId={
+              mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
+            }
+            onMcpAuthorizationClosed={() => {
+              const requestId = mcpAuthorization?.requestId;
+              setMcpAuthorization((current) => (current?.requestId === requestId ? null : current));
+              if (requestId)
+                void bridge.dismissMcpAuthorization?.(requestId).catch(() => undefined);
+            }}
+            deploymentAccess={snapshot}
+            desktopBridge={bridge}
+            desktopDeployment={selected}
+            hostClient={opened.client}
+            onNotificationTargetOpened={() => setNotificationTarget(null)}
+            // Handed over only for the Deployment it names, so no foreign id ever
+            // reaches a Host that did not issue it.
+            notificationTarget={
+              notificationTarget?.deploymentId === selected.id ? notificationTarget : null
+            }
+            onSetupOpened={() => setSettingUpHere(false)}
+            // Right after this computer is set up, and on every later launch
+            // until the person finishes the setup they started.
+            openSetup={
+              (settingUpHere || pendingSetupStep(selected.id) !== null) &&
+              selected.kind === "personal" &&
+              selected.onThisComputer
+            }
+          />
+        </StillWindow>
+      </Suspense>,
     );
   }
 }

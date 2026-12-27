@@ -41,12 +41,6 @@ import {
   type ExecutionSelection,
   type StoredMessage,
 } from "@opensteer/client/host";
-import {
-  cloudComputerStarting,
-  mainComputerHold,
-  mainComputerWords,
-  waitingCloudComputer,
-} from "@opensteer/client/computers";
 import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -101,9 +95,9 @@ import { AnswerPill } from "../thread/answer-pill.js";
 import {
   ComposerOutcome,
   ComposerNotice,
-  MainComputerHoldNotice,
+  useMainComputerNotice,
 } from "../thread/composer-notice.js";
-import { AppText, Notice } from "../ui/primitives.js";
+import { AppText } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
@@ -281,9 +275,8 @@ function NewTask(
     chosenModel?.modelSelection.modelId ?? null,
     chosenModel ? listedModelName(placements, chosenModel) : undefined,
   );
-  // While Opensteer moves or is paused a new task waits and says so above the field.
-  const hold = mainComputerHold(snapshot.mainComputer);
-  const cloudReady = waitingCloudComputer(snapshot.mainComputer);
+  // While agents can't work a new task waits, and the line above the field says why.
+  const mainComputerLine = useMainComputerNotice(hostClient);
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
@@ -655,36 +648,12 @@ function NewTask(
       resourcesLoaded={snapshot.executionResourcesLoaded}
       resourcesUnreadable={snapshot.executionResourcesUnreadable}
       pinned={
-        sent === null && hold?.held ? (
-          <MainComputerHoldNotice hold={hold} />
-        ) : sent === null && snapshot.companyWaits ? (
-          <CompanyHeldNotice deploymentId={deploymentId} hostClient={hostClient} />
-        ) : sent === null && snapshot.cloudStarting ? (
-          <Notice
-            tone="neutral"
-            detail={mainComputerWords("starting.detail")}
-            title={mainComputerWords("starting.title")}
-          />
-        ) : sent === null && cloudReady && !cloudReady.notNow && deploymentId ? (
-          <ComposerNotice
-            action={{
-              label: mainComputerWords("ready.move"),
-              onPress: () => navigation.navigate("SettingsDevices", { deploymentId }),
-            }}
-            closeLabel={mainComputerWords("ready.later")}
-            onClose={() =>
-              void hostClient
-                .dispatch({
-                  idempotencyKey: mutationIdempotencyKey("main-computer-not-now"),
-                  computerId: cloudReady.computerId,
-                  type: "mainComputer.change.notNow",
-                })
-                .catch(noop)
-            }
-          >
-            {`${mainComputerWords("ready.title")}. ${mainComputerWords("ready.detail")}`}
-          </ComposerNotice>
-        ) : null
+        sent === null
+          ? (mainComputerLine ??
+            (snapshot.companyWaits ? (
+              <CompanyHeldNotice deploymentId={deploymentId} hostClient={hostClient} />
+            ) : null))
+          : null
       }
       scrollRef={root?.scrollRef}
       tabDock={root !== null}
@@ -796,7 +765,6 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
     /** The company may have a line to say here (`useCompanyHeld`): in force or over it has none. */
     companyWaits: snapshot.company?.joined === true && snapshot.company.status !== "active",
     canCreate: snapshot.can?.createTasks === true,
-    cloudStarting: cloudComputerStarting(snapshot),
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
     executionResourcesLoaded:
@@ -809,7 +777,6 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
       ) === true,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
-    mainComputer: snapshot.mainComputer,
   };
 }
 
@@ -822,14 +789,12 @@ function sameNewTaskHost(
     left.accountsOnlyFrom === right.accountsOnlyFrom &&
     left.companyWaits === right.companyWaits &&
     left.canCreate === right.canCreate &&
-    left.cloudStarting === right.cloudStarting &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
     left.executionResourcesLoaded === right.executionResourcesLoaded &&
     left.executionResourcesUnreadable === right.executionResourcesUnreadable &&
     left.harnesses === right.harnesses &&
-    left.machines === right.machines &&
-    left.mainComputer === right.mainComputer
+    left.machines === right.machines
   );
 }
 

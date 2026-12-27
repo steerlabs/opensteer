@@ -78,7 +78,6 @@ async function adopt(
       database,
       {
         deploymentId: deployment.id,
-        archiveCreatedAt: new Date(),
         source: {
           hostInstanceId: deployment.activeHostInstanceId,
           epoch: deployment.epoch,

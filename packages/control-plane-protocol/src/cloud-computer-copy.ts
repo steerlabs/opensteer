@@ -30,7 +30,7 @@ export const cloudComputerCopy = {
   "cloud.personal.installDetail":
     "Your projects, apps and AI sign-ins stay on this computer when it sleeps.",
   "cloud.personal.changes":
-    "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when. Your tasks and automations move along. Those that work in a folder of their own on that computer stay there, and it stays connected. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.consent":
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
@@ -123,7 +123,7 @@ export const cloudComputerCopy = {
   "cloud.notForSaleDetail": "Opensteer isn’t setting up new Cloud Computers right now.",
   "cloud.changes.title": "What changes",
   "cloud.changes.detail":
-    "If Opensteer runs on one of your computers, it stays there until you move it. When your Cloud Computer is ready, you choose when, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+    "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
   "cloud.checkout": "Continue to checkout",
   "cloud.checkoutWeb": "Set up on the web",
   "cloud.checkoutWebDetail":
@@ -155,7 +155,7 @@ export const cloudComputerCopy = {
   "cloud.setup.opensteerCancelled":
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.move.waiting":
-    "It’s ready, and nothing runs on it until you move Opensteer there. Until then, Opensteer goes on running where it is. To move, open Devices, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer.",
+    "It’s ready. Opensteer goes on running where it is until you switch, in Devices.",
   /** On the Account's own pages: a released app still promises a move by itself. */
   "cloud.move.update":
     "If Opensteer on that computer says that the move starts automatically, it’s an earlier version. Move from Devices, or update it.",
@@ -291,8 +291,7 @@ export const cloudComputerCopy = {
     "Your Cloud Computer can’t be reached right now. It may be restarting.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
-  "cloud.next.account-opensteer-exists":
-    "To move it there, open Devices and choose Change… next to Your agents run on.",
+  "cloud.next.account-opensteer-exists": "To move it there, open Devices and press Switch.",
   "cloud.next.no-capacity": "Try again later.",
   "cloud.next.sales-not-open": "Try again later.",
   "cloud.next.checkout-expired": "Start again to get a fresh checkout.",

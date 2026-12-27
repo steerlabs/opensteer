@@ -9,6 +9,16 @@ function dollars(usd: number) {
   return usd > 0 && usd < 0.01 ? "less than $0.01" : `$${usd.toFixed(2)}`;
 }
 
+// An unexpired lease can still be starting or have lost contact.
+function activity({ activeWorkers, workers }: LinuxWorkspace, cost: string | null) {
+  const today = cost ? `${cost} today` : "";
+  if (workers?.length !== activeWorkers) return today;
+  const running = workers.filter((worker) => worker.state === "running").length;
+  if (running) return [`${running} at work now`, today].filter(Boolean).join(" · ");
+  const starting = workers.filter((worker) => worker.state === "starting").length;
+  return starting ? `${starting} starting` : today;
+}
+
 interface WorkersView {
   readonly on: boolean;
   readonly detail: string;
@@ -19,7 +29,10 @@ interface WorkersView {
 }
 
 /** One switch. On, each heavy command gets a temporary computer; off, they take turns on this one. */
-export function workersView(workspace: LinuxWorkspace): WorkersView | undefined {
+export function workersView(
+  workspace: LinuxWorkspace,
+  summary: "given" | "personal" | "linux" = "linux",
+): WorkersView | undefined {
   const { workerAccess: access, activeWorkers, workerLimit, state, workersTodayUsd } = workspace;
   if (!access || (!workerLimit && !access.limit && !activeWorkers)) return undefined;
   const on = access.limit > 0;
@@ -34,15 +47,24 @@ export function workersView(workspace: LinuxWorkspace): WorkersView | undefined 
           durationHours: null,
         } as const)
       : undefined;
+  const cost =
+    summary === "given" || workersTodayUsd === undefined ? null : dollars(workersTodayUsd);
+  const off = "Tests and builds take turns on this computer.";
+  const detail =
+    summary === "linux"
+      ? [
+          on ? "Tests and builds run on temporary computers, so this one stays free." : off,
+          on && activeWorkers ? `${activeWorkers} at work now.` : null,
+          cost ? `Today: ${cost}.` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : on
+        ? activity(workspace, cost)
+        : off;
   return {
     on,
-    detail: [
-      on
-        ? "Tests and builds run on temporary computers, so this one stays free."
-        : "Tests and builds take turns on this computer.",
-      ...(on && activeWorkers ? [`${activeWorkers} at work now.`] : []),
-      ...(workersTodayUsd === undefined ? [] : [`Today: ${dollars(workersTodayUsd)}.`]),
-    ].join(" "),
+    detail,
     ...(change ? { change } : {}),
     ...(on && activeWorkers
       ? {

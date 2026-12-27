@@ -70,7 +70,11 @@ describe("Settings search", () => {
     }
     const linux = { ...available, linux: true };
     expect(searchSettings("Ubuntu", { ...available, personalLinux: true })).toMatchObject([
-      { section: "account", label: "Power and access", suffix: "/cloud-computer#linux-workspace" },
+      {
+        section: "account",
+        label: "Your agents’ computer",
+        suffix: "/cloud-computer#linux-workspace",
+      },
     ]);
     expect(searchSettings("Linux workspace", linux)).toMatchObject([
       { section: "account", suffix: "/cloud-computer#linux-workspace" },

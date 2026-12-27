@@ -17,14 +17,20 @@ import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../packages/acce
 import { HostInstanceIdSchema, type RequestId } from "../packages/core/src/index.js";
 import {
   createDatabase,
+  ensureMainComputerRow,
   OpensteerStore,
   PluginAgentStore,
   IntegrationAuthAttemptStore,
+  recordLeaseRenewed,
+  sealMainComputer,
+  unsealMainComputer,
+  writeCompanyConnection,
 } from "../packages/database/src/index.js";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
+import { withLockOrderMode } from "../packages/database/src/lock-order-checker.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
@@ -48,7 +54,10 @@ import { PluginOAuthService } from "../apps/host/src/plugins/plugin-oauth-servic
 import { PluginOAuthStore } from "../apps/host/src/plugins/plugin-oauth-store.js";
 import { registerPluginOAuthRoutes } from "../apps/host/src/plugins/plugin-oauth-routes.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { installedPluginSources } from "../apps/host/src/plugins/engine-storage.js";
+import {
+  installedPluginSources,
+  pluginRenewalsUnderWay,
+} from "../apps/host/src/plugins/engine-storage.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -1199,52 +1208,188 @@ test("both callers refuse an unexpired token when the link changes during an ear
   expect(await use()).toMatchObject({ ok: true });
 });
 
+async function restartEngine() {
+  // Restart even with work scheduled. It must read its configuration while the link is down.
+  const storage = await import("../apps/host/src/plugins/engine-storage.js");
+  const demand = vi
+    .spyOn(storage, "engineDemand")
+    .mockResolvedValue({ busy: false, dueInMs: null });
+  try {
+    await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
+      timeout: 5000,
+    });
+  } finally {
+    demand.mockRestore();
+  }
+  await service.health({}, ownerContext);
+}
+
+test("a slow answer from before activation cannot undo a concurrent renewal", async () => {
+  const older = await linkExpired();
+  expect(await older.use()).toMatchObject({ ok: true });
+  renewedFor = 0;
+  const { account, use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const reading = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const refreshing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const setState = (state: "activating" | "active") =>
+    database.updateTable("personalRemoteAccountLink").set({ state }).execute();
+  await setState("activating");
+  const configuration = vi.spyOn(oauth, "configuration");
+  const calls: Promise<unknown>[] = [];
+  const order: string[] = [];
+  try {
+    await restartEngine();
+    renewedFor = 3600;
+    const asked = providerRefreshes;
+    const revoked = providerRevocations;
+    const unavailable = await oauth.configuration(true);
+    configuration.mockImplementationOnce(async () => {
+      order.push("reading");
+      reading.resolve();
+      await deadline(answer.promise, "The first client list was never released");
+      order.push("unavailable");
+      return unavailable;
+    });
+    beforeRefresh = async () => {
+      order.push("renewing");
+      refreshing.resolve();
+      await deadline(finish.promise, "The renewal was never released");
+    };
+    const first = older.use();
+    calls.push(first);
+    await deadline(reading.promise, "The first caller did not ask for clients");
+    await setState("active");
+    const second = use();
+    calls.push(second);
+    await deadline(refreshing.promise, "The second caller did not begin renewal");
+    // Let the older, empty answer arrive after the current list but before the fresh tokens.
+    // No subsequent lookup can repair the cache before this renewal commits.
+    configuration.mockRejectedValue(new Error("No further metadata available"));
+    answer.resolve();
+    await first;
+    // Discovery may have shared the lookup, so wait for the reply itself as well.
+    await vi.waitFor(() => expect(order).toEqual(["reading", "renewing", "unavailable"]), {
+      timeout: 5000,
+    });
+    finish.resolve();
+    const renewed = await second;
+    const grant = await sql<{ status: string }>`
+      select status from plugin_engine.plugin_engine_oauth_grants where id = ${account}
+    `.execute(database);
+    expect(grant.rows[0]?.status).toMatch(/^ready_/);
+    expect(renewed).toMatchObject({ ok: true });
+    expect(await use()).toMatchObject({ ok: true });
+    expect(providerRefreshes).toBe(asked + 1);
+    expect(providerRevocations).toBe(revoked);
+  } finally {
+    answer.resolve();
+    finish.resolve();
+    beforeRefresh = undefined;
+    configuration.mockRestore();
+    await setState("active");
+    await Promise.allSettled(calls);
+  }
+});
+
+test("a client missing when renewal returns is not evidence of a scope refusal", async () => {
+  const { connection, redirectUri } = await oauth.prepare(await install("custom"), personal.userId);
+  renewedFor = 0;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  // The engine renews in the background as well. Its token stays short until the list goes
+  // missing, and only requests from then on count.
+  let asked: number | undefined;
+  const revoked = providerRevocations;
+  const configuration = vi.spyOn(oauth, "configuration");
+  beforeRefresh = async () => {
+    if (asked !== undefined) return;
+    asked = providerRefreshes;
+    renewedFor = 3600;
+    configuration.mockResolvedValue({ clients: [] });
+    await service.oauthMethods({ connection, redirectUri, linked: true }, ownerContext);
+  };
+  try {
+    expect(await use()).toMatchObject({
+      ok: false,
+      error: { response: { code: "OAuthRenewalFailed" } },
+    });
+    expect(providerRefreshes).toBe(asked! + 1);
+  } finally {
+    beforeRefresh = undefined;
+    configuration.mockRestore();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked! + 1);
+  expect(providerRevocations).toBe(revoked);
+});
+
 test.each(["activating", "relinked", "starting", "early"] as const)(
   "a renewal while the Account link is interrupted keeps the service signed in (%s)",
   async (during) => {
     renewedFor = during === "early" ? 20 : 0;
     const { account, use } = await linkExpired();
     expect(await use()).toMatchObject({ ok: true });
-    const asked = providerRefreshes;
     const saved = async () =>
       (
-        await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
-        select g.encrypted, a.encrypted_credentials as credentials, g.status like 'ready_%' as ready
+        await sql<{ encrypted: Buffer; credentials: Buffer; status: string }>`
+        select g.encrypted, a.encrypted_credentials as credentials, g.status
         from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
         where g.id = ${account}`.execute(database)
       ).rows[0]!;
-    const before = await saved();
     const setState = (state: "activating" | "active") =>
       database.updateTable("personalRemoteAccountLink").set({ state }).execute();
     if (during === "relinked") await link("r".repeat(43));
     else await setState("activating");
+    // The engine can renew in the background up to the moment the link changes.
+    // Count only requests after that change and compare against the grant it left in place.
+    const asked = providerRefreshes;
     try {
+      const before = await saved();
       if (during === "starting") {
-        // Restart even with work scheduled. It must read its configuration while the link is down.
-        const storage = await import("../apps/host/src/plugins/engine-storage.js");
-        const demand = vi
-          .spyOn(storage, "engineDemand")
-          .mockResolvedValue({ busy: false, dueInMs: null });
-        try {
-          await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
-            timeout: 5000,
-          });
-        } finally {
-          demand.mockRestore();
-        }
-        await service.health({}, ownerContext);
-      } else {
-        expect(await use()).toMatchObject({ ok: false });
-        expect(providerRefreshes).toBe(asked);
-        const after = await saved();
-        expect(after.ready).toBe(true);
-        expect(after.encrypted.equals(before.encrypted)).toBe(true);
-        expect(after.credentials.equals(before.credentials)).toBe(true);
+        await restartEngine();
       }
+      expect(await use()).toMatchObject({
+        ok: false,
+        error: { response: { code: "OAuthRenewalFailed" } },
+      });
+      expect(providerRefreshes).toBe(asked);
+      // A renewal of the engine's own can hold the grant right now. It ends by itself and keeps it.
+      const after = await vi.waitFor(
+        async () => {
+          const now = await saved();
+          expect(now.status).not.toMatch(/^refresh_/u);
+          return now;
+        },
+        { interval: 100, timeout: 20_000 },
+      );
+      expect(after.status).toMatch(/^ready_/u);
+      expect(after.encrypted.equals(before.encrypted)).toBe(true);
+      expect(after.credentials.equals(before.credentials)).toBe(true);
     } finally {
       renewedFor = 3600;
       if (during === "relinked") await link();
       else await setState("active");
+    }
+    if (during === "starting") {
+      const configuration = vi.spyOn(oauth, "configuration");
+      try {
+        configuration.mockRejectedValue(new Error("metadata unavailable"));
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthRenewalFailed" } },
+        });
+        configuration.mockResolvedValue({ clients: [] });
+        expect(await use()).toMatchObject({
+          ok: false,
+          error: { response: { code: "OAuthReconnectRequired" } },
+        });
+        expect(providerRefreshes).toBe(asked);
+      } finally {
+        configuration.mockRestore();
+      }
     }
     expect(await use()).toMatchObject({ ok: true });
     expect(providerRefreshes).toBe(asked + 1);
@@ -1338,17 +1483,32 @@ test("a service linked before a move renews on the computer that has the Openste
   const { isAt, runsAt, another, before } = await computers();
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
-  const { use } = await linkExpired();
+  const { account, use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
+  // The engine also renews by itself. The move is recorded while no such renewal is under way: one
+  // that Account let through before the move would still reach the provider after it. The clock is
+  // set back with it, so that nothing asked for since outlives this part of the test.
+  onTestFinished(() => void vi.useRealTimers());
+  const moveTo = (home: typeof before) =>
+    database.transaction().execute(async (tx) => {
+      // Only this test locks the engine's grant from the Home's connection.
+      const { rows } = await withLockOrderMode("off", () =>
+        sql<{ status: string }>`
+          select status from plugin_engine.plugin_engine_oauth_grants
+          where id = ${account} for update`.execute(tx),
+      );
+      expect(rows[0]!.status).toMatch(/^ready_/u);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+      await isAt(home);
+      return providerRefreshes;
+    });
 
   const [cloud, third] = [another("cloud"), another("third")];
   // There, back, and on to a third one: every sign-in is still the one from the first computer.
   for (const home of [cloud, before, third]) {
-    await isAt(home);
-    const asked = providerRefreshes;
-    // The computer that was left asks once more. Account refuses it and has no result.
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+    const asked = await vi.waitFor(() => moveTo(home), { interval: 100, timeout: 20_000 });
     try {
+      // The computer that was left asks once more. Account refuses it and has no result.
       expect(await use()).toMatchObject({ ok: false });
       runsAt(home);
       // A 403 on the pull cannot tell the new Home whether the provider has answered.
@@ -1359,8 +1519,89 @@ test("a service linked before a move renews on the computer that has the Openste
     }
     // Once the unanswered request expires, the new computer can ask with its own proof.
     expect(await use()).toMatchObject({ ok: true });
-    expect(providerRefreshes).toBe(asked + 1);
+    // Every token has run out when it arrives, so the engine may have renewed once more by itself.
+    expect(providerRefreshes).toBeGreaterThan(asked);
   }
+});
+
+test("only the computer that may work now renews a sign-in, and a move sees one that is under way", async () => {
+  const transferId = `trf_${randomUUID()}`;
+  const seal = () => sealMainComputer(database, { transferId, at: new Date() });
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  onTestFinished(async () => {
+    beforeRefresh = undefined;
+    finish.resolve();
+    await database.deleteFrom("companyConnection").execute();
+    await database.deleteFrom("mainComputer").execute();
+  });
+  // Every token has run out when it arrives, so each use renews.
+  renewedFor = 0;
+  const { account, use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const grant = async () =>
+    (
+      await sql<{ encrypted: Buffer; status: string }>`
+        select encrypted, status from plugin_engine.plugin_engine_oauth_grants
+        where id = ${account}`.execute(database)
+    ).rows[0]!;
+  const ended = () =>
+    vi.waitFor(async () => expect(await pluginRenewalsUnderWay(database)).toBe(0), {
+      interval: 100,
+      timeout: 20_000,
+    });
+
+  // A computer that has just started has no lease yet: Opensteer may run on another one by now.
+  await ensureMainComputerRow(database);
+  await ended();
+  const [asked, saved] = [providerRefreshes, await grant()];
+  const refused = async () => {
+    expect(await use()).toMatchObject({
+      ok: false,
+      error: { response: { code: "OAuthRenewalFailed" } },
+    });
+    expect(providerRefreshes).toBe(asked);
+    // The sign-in is as it was, so it goes on wherever Opensteer runs next.
+    expect(await grant()).toEqual(saved);
+  };
+  expect(saved.status).toMatch(/^ready_/u);
+  await refused();
+  await seal();
+  await recordLeaseRenewed(database, {
+    leaseUntil: new Date(Date.now() + 600_000),
+    renewedAt: new Date(),
+  });
+  await refused();
+  // Nor does it while its company holds all new work, whatever else would let it.
+  await writeCompanyConnection(
+    database,
+    {
+      source: "server",
+      server: "https://acme.example",
+      heldBecause: "Acme has sent no rules yet.",
+    },
+    new Date(),
+  );
+  await unsealMainComputer(database, transferId);
+  await refused();
+
+  beforeRefresh = async () => {
+    entered.resolve();
+    await deadline(finish.promise, "The renewal was never released");
+  };
+  renewedFor = 3600;
+  await writeCompanyConnection(database, null, new Date());
+  const under = use();
+  await deadline(entered.promise, "The renewal did not begin once nothing held it");
+  await seal();
+  expect(await pluginRenewalsUnderWay(database)).toBe(1);
+  finish.resolve();
+  expect(await under).toMatchObject({ ok: true });
+  await ended();
+  expect(providerRefreshes).toBe(asked + 1);
+  // A token that still holds is used while Opensteer moves.
+  expect(await use()).toMatchObject({ ok: true });
+  expect(providerRefreshes).toBe(asked + 1);
 });
 
 test("a saved request gives way only once it is past its time, and is removed only as itself", async () => {

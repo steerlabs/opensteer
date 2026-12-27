@@ -6,6 +6,7 @@ import { addSection } from "./add-section.js";
 import {
   companyRefuses,
   mutationIdempotencyKey,
+  signInsAfterSwitch,
   unwrapRpcResult,
   type HostClient,
   type HostSnapshot,
@@ -43,10 +44,14 @@ import {
   type PhoneHere,
 } from "./devices-model.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { ChangeMainComputer } from "./change-main-computer.js";
 import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
-import { mainComputerWords } from "@opensteer/client/computers";
+import {
+  besideSwitch,
+  mainComputerChangeCommand,
+  mainComputerStopCommand,
+  type MainComputerSwitchView,
+} from "@opensteer/client/computers";
 import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
 
@@ -54,7 +59,6 @@ const machineKinds = ["machine"] as const;
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
-  const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
   const client = useMobileClient();
@@ -109,17 +113,23 @@ export function DevicesSettingsController(): ReactNode {
             idempotencyKey: mutationIdempotencyKey("main-computer-restore-resume"),
           }),
   });
-  const stopMove = useScreenAction(host, "main-computer-change-cancel", {
-    label: "stop moving Opensteer",
-    done: "stopped",
-    happened: "the move stopped",
-    execute: () =>
+  const switchTo = useScreenAction(host, "main-computer-change", {
+    label: "switch",
+    done: "switched",
+    happened: "Opensteer started switching",
+    execute: (target: NonNullable<MainComputerSwitchView["target"]>) =>
       host === null
         ? Promise.reject(new Error("No Opensteer is open."))
-        : host.dispatch({
-            idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
-            type: "mainComputer.change.cancel",
-          }),
+        : host.dispatch(mainComputerChangeCommand(target)),
+  });
+  const stop = useScreenAction(host, "main-computer-change-cancel", {
+    label: "stop",
+    done: "stopped",
+    happened: "it stopped",
+    execute: (stops: NonNullable<MainComputerSwitchView["stops"]>) =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch(mainComputerStopCommand(stops)),
   });
   const deploymentName = rows.find((row) => row.deploymentId === deploymentId)?.name ?? "";
 
@@ -232,17 +242,8 @@ export function DevicesSettingsController(): ReactNode {
 
   const answer =
     failure === null
-      ? settingsFooter(resumeRestore.line ?? signOutDevice.line ?? stopMove.line)
+      ? settingsFooter(resumeRestore.line ?? signOutDevice.line ?? stop.line ?? switchTo.line)
       : { text: failure, tone: "danger" as const };
-  const mainName =
-    snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
-  const stop = (): void =>
-    confirmDestructive({
-      title: mainComputerWords("move.stopTitle"),
-      message: mainComputerWords("move.stopDetail", { name: mainName }),
-      confirm: mainComputerWords("move.stop"),
-      onConfirm: () => void stopMove.run(undefined),
-    });
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
   const unreadableDevices: NativeSettingsSection[] = machinesRead.unreadable
@@ -326,7 +327,7 @@ export function DevicesSettingsController(): ReactNode {
         ]
       : []),
   ];
-  // The main computer's own rows: Change…, or the move or pause in their place.
+  // The main computer's own rows, with the one Opensteer can switch to.
   const shownSections = nativeSections.map((section) =>
     section.key === "main" && section.rows[0]
       ? {
@@ -334,12 +335,14 @@ export function DevicesSettingsController(): ReactNode {
           rows: mainComputerRows({
             status: mainComputer,
             computer: section.rows[0],
-            onChange: live ? () => setChanging(true) : null,
-            onStop: stop,
+            signIns: host && signInsAfterSwitch(host.getSnapshot(), null),
+            live,
+            onSwitch: (target) => void switchTo.run(target),
+            onStop: (stops) => void stop.run(stops),
             onResume: (id) => void resumeRestore.run(id),
           }),
         }
-      : section,
+      : { ...section, rows: besideSwitch(mainComputer, section.rows, (row) => row.label) },
   );
   return (
     <>
@@ -352,27 +355,6 @@ export function DevicesSettingsController(): ReactNode {
           sections={shownSections}
         />
       )}
-      <Sheet
-        open={changing}
-        title={mainComputerWords("change.title")}
-        onClose={() => setChanging(false)}
-      >
-        {changing && host ? (
-          <ChangeMainComputer
-            from={mainName}
-            host={host}
-            mainMachineId={
-              snapshot?.machines.find((machine) => machine.kind === "home")?.id ?? null
-            }
-            onCloudComputer={homeKind.kind === "cloud"}
-            onGetCloudComputer={() => {
-              setChanging(false);
-              navigation.navigate("CloudComputer");
-            }}
-            onStarted={() => setChanging(false)}
-          />
-        ) : null}
-      </Sheet>
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         <AddDeviceGuide
           sections={addDeviceGuideSections({

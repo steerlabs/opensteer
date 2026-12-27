@@ -25,18 +25,19 @@ release_waiting() {
 # release_identity SELECTOR RECIPE_SHA: a release named by its images and its installer.
 release_identity() { { cat "$1"; printf '%s\n' "$2"; } | digest; }
 
-# failed_line RELEASE IDENTITY [went-back]: the line the next update reads.
-failed_line() { printf '%s %s %s%s\n' "${1##*/}" "$2" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${3:+ $3}"; }
+# failed_line RELEASE IDENTITY [REASON] [AT]: the line the next update reads.
+failed_line() { printf '%s %s %s%s\n' "${1##*/}" "$2" "${4:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}" "${3:+ $3}"; }
 
-# remember_failed RELEASE: a release that failed its gate here, or that the operator
+# remember_failed RELEASE [REASON]: a release that failed its gate here, or that the operator
 # rolled back from (went-back), is not tried again by itself, until another release commits. One
-# line each ("ID IDENTITY SINCE [went-back]"): the directory of its first failure stays, with the
+# line each ("ID IDENTITY SINCE [REASON]"): the directory of its first failure stays, with the
 # dump taken before it.
 remember_failed() {
   local memory="$home_dir/update.failed" identity
   identity=$(release_identity "$(release_named "$1")" "$(cat "$1/recipe.sha256" 2>/dev/null)")
   [[ -z $(failed_release "$identity") ]] || return 0
-  { cat "$memory" 2>/dev/null; failed_line "$1" "$identity"; } > "$memory.new" &&
+  { [[ ! -f $memory ]] || cat "$memory"; } > "$memory.new" &&
+    failed_line "$1" "$identity" "${2:-}" "${offered_at:-}" >> "$memory.new" &&
     publish_file "$memory.new" "$memory" ||
     echo 'The failed release could not be remembered: the next check tries it again.' >&2
 }
@@ -53,17 +54,50 @@ main_state() {
   case $state in inactive | failed) echo "$state" ;; *) echo active ;; esac
 }
 
-# settled VERSION: the Home runs the release its feed names; a result left from before (waiting, a
-# failed check, an update whose result was never written) says so now.
+# A matching feed (including a 304) says nothing about the first live start
+# after a migration. Keep its result until the whole Home is healthy. Older
+# updaters left only the dump and the failed result, without the cause.
 settled() {
+  local failure="$from/start.failed" previous='' at='' cause=local
+  if [[ -s $failure ]]; then
+    read -r previous at cause < "$failure" || return 1
+  elif [[ -s $from/database.dump ]]; then
+    read -r previous at < <(jq -r --arg version "$1" '
+      select(.result == "failed" and .toVersion == $version and .fromVersion) |
+      "\(.fromVersion) \(.at)"' "$home_dir/last-update.json" 2>/dev/null) || previous=''
+  fi
+  if [[ -n $previous ]]; then
+    if ! pod_healthy "$(pod_snapshot)"; then
+      record_update_result failed "$previous" "$1" "$at" "$cause"
+      fail "Home $1 is current but has not started cleanly. Its database has been kept."
+    fi
+    rm -f -- "$from/database.dump" "$failure" || return 1
+  fi
   [[ $(jq -r '"\(.result) \(.toVersion)"' "$home_dir/last-update.json" 2>/dev/null) == "updated $1" ]] ||
     record_update_result updated '' "$1"
+}
+
+note_update_check() {
+  printf '%s %s %s\n' "${1##*/}" "$2" "$(update_result_id)" > "$home_dir/update.recorded" ||
+    fail 'The update could not be noted. Nothing was changed.'
+}
+
+confirm_release() {
+  # This build only gets one automatic stop. Give a missing answer one
+  # more chance, but honor a changed or held release immediately.
+  if ! ask_account release-feed "$manifest.check"; then
+    [[ ${1:-} == after-trial ]] && sleep 2 && ask_account release-feed "$manifest.check" || return 1
+  fi
+  jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
+    (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
+  ' "$manifest.check" >/dev/null
 }
 
 # update_home [MANIFEST.json]: the Home's next release, prepared whole in its own directory beside
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
+  local offered_at='' stopped_trial=false
   local feed old_version new_version bundle_version change identity remembered since why first unit pod offline=1 old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
@@ -78,8 +112,11 @@ update_home() (
   to='' prepared=false
   manifest=$(mktemp "$home_dir/releases/.manifest.XXXXXX") ||
     fail 'The update could not start. Nothing was changed.'
-  # A release this run made and did not switch to goes, with the images only it pulled.
-  trap 'rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
+  # Remember where the check started until it has a result. A successful check
+  # with no switch (e.g. a 304) need not write another result.
+  trap 'if (($? == 0)) && ! $prepared; then : > "$home_dir/update.recorded"; fi
+        rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
+  note_update_check "$from" "$old_version"
   if [[ $# == 2 ]]; then
     cp -- "$2" "$manifest" || fail 'The release manifest could not be read. Nothing was changed.'
   elif $pinned; then
@@ -90,7 +127,7 @@ update_home() (
     managed_release "$manifest" "$manifest.recipe" "$tag" || feed_status=$?
     if ((feed_status == 3)); then
       settled "$old_version"
-      return 0
+      return
     fi
     ((feed_status == 0)) ||
       fail 'The Opensteer account named no release for this Home: not updating now; the next check tries again.'
@@ -120,7 +157,7 @@ update_home() (
           start_pod || fail 'The Home could not restart with its updated app host suffix.'
         fi
         echo "Already on this release ($old_version)."
-        settled "$old_version"
+        settled "$old_version" || return 1
         # Only this installed release, once fully checked, can skip the same answer for an hour.
         if [[ -s "$manifest.etag" ]]; then mv -f -- "$manifest.etag" "$from/feed.etag" || :; fi
         return 0
@@ -142,6 +179,16 @@ update_home() (
   source "$release_dir/backup.sh"
   # A release that failed its gate here waits for the next one, or the operator's `update --retry`.
   identity=$(release_identity "$manifest.env" "$(if [[ -s "$manifest.recipe" ]]; then jq -r .sha256 "$manifest.recipe"; else cat "$from/recipe.sha256" 2>/dev/null; fi)")
+  if $pinned && [[ -s $home_dir/update.trial.wait || ${retry_failed:-false} == true ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    if trial_needs_stop "$identity"; then
+      stopped_trial=true
+    elif [[ ${retry_failed:-false} != true ]] && trial_paused "$identity" before-fetch; then
+      echo "Waiting before trying this database copy again. Another release can still be installed."
+      return 0
+    fi
+  fi
   remembered=$(failed_release "$identity")
   if [[ ${retry_failed:-false} != true && -n $remembered ]]; then
     read -r _ _ since why <<< "$remembered"
@@ -150,7 +197,7 @@ update_home() (
     else
       echo "Release $new_version did not start here: waiting for the next one (sudo opensteer-home update --retry tries it again)."
     fi
-    record_update_result not-retried "$old_version" "$new_version" "$since"
+    record_update_result not-retried "$old_version" "$new_version" "$since" "${why:-local}"
     return 0
   fi
   pod=$(pod_state) || fail 'Docker could not say whether this Home runs. Nothing was changed.'
@@ -180,11 +227,33 @@ update_home() (
   # The way back is on this machine before anything stops: every image the running release runs.
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
-  run_release "$to" release-prepare || fail 'The release could not be prepared. Nothing was changed.'
+  local preparation
+  while true; do
+    OPENSTEER_HOME_STOPPED_TRIAL=$stopped_trial OPENSTEER_HOME_OFFERED_AT=$offered_at \
+      OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare && break
+    preparation=$?
+    if [[ $preparation == 77 && $pinned == true ]]; then
+      if [[ ${retry_failed:-false} == true && $stopped_trial == false ]] && trial_needs_stop "$identity" refused; then
+        # The live attempt published "waiting", closing the first record.
+        # A cut during the stopped attempt needs its own result.
+        note_update_check "$from" "$old_version"
+        stopped_trial=true
+        continue
+      fi
+      return 0
+    elif [[ $preparation == 78 && $pinned == true ]]; then
+      remember_failed "$to" release
+      record_update_result failed "$old_version" "$new_version" "$offered_at" release
+    elif [[ $preparation == 75 && $pinned == true ]]; then
+      record_update_result failed "$old_version" "$new_version" "$offered_at" local
+      fail 'The new Home could not be tried here. Nothing was stopped. The next check tries again.'
+    fi
+    fail 'The release could not be prepared. Nothing was changed.'
+  done
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
-  elif [[ $pod == running && -f $home_dir/personal-linux ]]; then
+  elif [[ $pod == running && -f $home_dir/personal-linux && $stopped_trial == false ]]; then
     # Warm the disk cache while the Home can still answer. Only the fresh,
     # durable copy taken after the last writer stops is used for recovery.
     postgres_tool pg_dump --file=/dev/null --lock-wait-timeout=2s || :
@@ -192,11 +261,19 @@ update_home() (
   # A release can be held while its images are being pulled or its database copy is made.
   # Ask again before stopping anything, including for a rebuild of the same version.
   if $pinned; then
-    ask_account release-feed "$manifest.check" &&
-      jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
-        (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
-      ' "$manifest.check" >/dev/null ||
+    confirm_release ||
       fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
+  fi
+  # Pulling the images and ongoing work can spend the space we measured earlier.
+  # An online dump is already in place. Check again before stopping for one.
+  if ((offline)); then
+    room_for_release || fail 'There is not enough room for the database copy. Nothing was stopped.'
+  fi
+  if [[ $pod != running || $offline != 1 ]]; then stopped_trial=false; fi
+  # A Run can start during the pull. Check again just before committing to a stop.
+  if $stopped_trial && [[ ${retry_failed:-false} != true ]] && ! trial_needs_stop "$identity"; then
+    echo 'Waiting for a quiet moment to try this update.'
+    return 0
   fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
@@ -207,8 +284,25 @@ update_home() (
   case $status in
     0 | 4)
       # A rename can succeed but fail to sync. Make the decision durable before serving.
-      if ! sync "$home_dir" || ! own_home "$unit"; then
-        record_update_result failed "$old_version" "$new_version"
+      local start_status=0
+      if sync "$home_dir"; then own_home "$unit" || start_status=$?; else start_status=1; fi
+      if ((start_status)) || [[ $unit == failed ]]; then
+        why=local
+        if [[ $unit != inactive ]]; then
+          if [[ $unit == active && $start_status == 6 ]] && $pinned; then why=unconfirmed; fi
+          since=${offered_at:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}
+          printf '%s %s %s\n' "$old_version" "$since" "$why" > "$to/start.failed.new" &&
+            publish_file "$to/start.failed.new" "$to/start.failed" ||
+            echo 'The failed start could not be noted for the next check.' >&2
+        fi
+        # systemctl --no-block queues the start behind our lock. Leave the
+        # result for maintenance after startup, or the next scheduled check.
+        if ((start_status == 0 && status == 0)); then
+          refresh_units || echo 'The next start will refresh the units.' >&2
+          echo "Home $new_version is current. Waiting for its service to start."
+          return 0
+        fi
+        record_update_result failed "$old_version" "$new_version" "${since:-}" "$why"
         fail "Home $new_version is current but did not start cleanly. It may have taken work. Keep its database and fix this release or install a newer one."
       fi
       echo "Updated Home to $new_version."
@@ -225,10 +319,10 @@ update_home() (
       refresh_units || echo "The new release's units could not be written yet: the next start writes them." >&2
       record_update_result updated "$old_version" "$new_version"
       ;;
-    1 | 5)
-      if ((status == 1)); then
+    1 | 5 | 6)
+      why=''
+      if ((status != 5)); then
         printf '%s\n' "Home $new_version did not pass its check. Restoring $old_version." >&2
-        remember_failed "$to"
       else
         printf '%s\n' "The switch to $new_version failed before it was made. Restoring $old_version." >&2
       fi
@@ -237,13 +331,18 @@ update_home() (
           record_update_result failed "$old_version" "$new_version"
           fail "The update failed and was undone; the next check tries it again."
         fi
-        record_update_result rolled-back "$old_version" "$new_version"
-        read -r first _ < <(failed_release "$identity")
+        # Count the candidate's failure only if the same Home started again.
+        # The remembered reason is also what every later check will send.
+        if ((status == 6)) && [[ $unit == active ]]; then why=unconfirmed; fi
+        remember_failed "$to" "$why"
+        read -r first _ since _ < <(failed_release "$identity") || since=$offered_at
+        record_update_result rolled-back "$old_version" "$new_version" "$since" "${why:-local}"
         if [[ -s "$home_dir/releases/${first:-${to##*/}}/database.dump" ]]; then
           fail "The update was rolled back. This release is not tried again by itself; the database dump taken before its first attempt is kept in $home_dir/releases/${first:-${to##*/}}/database.dump until another release updates this Home."
         fi
         fail 'The update was rolled back. This release is not tried again by itself.'
       fi
+      ((status == 5)) || remember_failed "$to"
       record_update_result failed "$old_version" "$new_version"
       fail "The update failed, and $old_version did not start again (sudo opensteer-home logs host)."
       ;;

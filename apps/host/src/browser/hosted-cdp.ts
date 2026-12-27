@@ -100,6 +100,7 @@ const inventory = z.object({
     .array(
       HostedHintSchema.shape.tabs.element.extend({
         contextId: z.string().default(""),
+        favicon: z.string().nullable().optional(),
         popup: z.boolean().optional(),
         targetId: z.string().min(1).max(512),
       }),
@@ -280,7 +281,7 @@ export class HostedCdp {
     const socket = this.#socket;
     const next = this.#refreshing.then(async () => {
       if (!socket || socket !== this.#socket) throw lost();
-      const all = inventory.parse(await this.#wire("Opensteer.tabs"));
+      const all = inventory.parse(await this.#wire("Opensteer.tabs", { icons: true }));
       const tabs = all.tabs.filter((t) => t.contextId === "");
       if (socket !== this.#socket) throw lost();
       const previous = this.#inventory;
@@ -493,6 +494,10 @@ export class HostedCdp {
           msg.params?.targetInfo
         )
           return;
+        if (!msg.sessionId && msg.method === "Opensteer.tabIconsChanged") {
+          if (!options.isolated) void this.#refresh().catch(() => this.#disconnect(socket));
+          return;
+        }
         if (!msg.sessionId && msg.method.startsWith("Target.target")) {
           const info = msg.params?.targetInfo;
           const id = info?.targetId ?? msg.params?.targetId;

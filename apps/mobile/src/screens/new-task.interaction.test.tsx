@@ -1254,30 +1254,31 @@ describe("NewTaskPane Home suggestions", () => {
     expect(container.querySelector('[data-testid="composer-rest-line"]')).toBeNull();
   });
 
-  it("pins what it always did above a first message, and the company's line only while work waits", async () => {
+  it("pins one line above a first message: the computer's while it rests, else the company's while work waits", async () => {
     const { host, snapshot, render } = await loadHome();
-    const mainComputer = {
+    const moving = {
       backingUp: false,
       change: null,
       lastBackupAt: null,
-      state: "ok" as const,
-      waitingCloudComputer: { computerId: "cmp_cloud" as never, notNow: false },
-    };
+      state: "moving",
+      target: { kind: "cloud-computer" },
+    } as unknown as NonNullable<typeof snapshot.mainComputer>;
     const read = vi.spyOn(host, "getSnapshot");
-    const pinned = async (scene: Parameters<typeof mockCompanyState>[0] | null, ready: boolean) => {
+    const pinned = async (scene: Parameters<typeof mockCompanyState>[0] | null, rests = false) => {
       read.mockReturnValue({
         ...snapshot,
         company: scene && mockCompanyState(scene),
-        mainComputer: ready ? mainComputer : snapshot.mainComputer,
+        mainComputer: rests ? moving : snapshot.mainComputer,
       });
       await render(homeRoot());
-      const shown = harness.composerProps?.pinned as ReactElement<{ children?: string }> | null;
-      return shown && (shown.props.children ?? "the company's line");
+      const shown = harness.composerProps?.pinned as ReactElement<{ title?: string }> | null;
+      return shown && (shown.props.title ?? "the company's line");
     };
-    expect(await pinned(null, false)).toBeNull();
     for (const scene of [null, "joined", "ended"] as const)
-      expect(await pinned(scene, true), String(scene)).toContain("Your Cloud Computer is ready");
-    expect(await pinned("waiting", true)).toBe("the company's line");
+      expect(await pinned(scene), String(scene)).toBeNull();
+    expect(await pinned("waiting")).toBe("the company's line");
+    for (const scene of [null, "waiting"] as const)
+      expect(await pinned(scene, true)).toBe("Switching to your Cloud Computer.");
   });
 
   it.each([

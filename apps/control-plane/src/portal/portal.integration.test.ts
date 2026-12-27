@@ -56,7 +56,7 @@ const publicOrigin = new URL("https://accounts.portal.test.invalid");
 const testDomain = "portal.test.invalid";
 const accountHost = publicOrigin.host;
 const portalSessionCookieName = "__Host-opensteer.portal";
-const portalFlowCookieName = "__Host-opensteer.portal-flow";
+const legacyFlowCookie = "__Host-opensteer.portal-flow";
 const accountId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
 const config: ControlPlaneConfig = {
   adoptionOperationKey: "A".repeat(43),
@@ -225,7 +225,7 @@ integration("Opensteer web portal", () => {
     expect(location(flow.signIn)).toContain("prompt=none");
     expect(flow.callback.statusCode).toBe(303);
     expect(flow.callback.headers.location).toBe("/");
-    expect(cookieFor(flow.callback, portalFlowCookieName)).toContain("Max-Age=0");
+    expect(cookieFor(flow.callback, flowCookieName(flow.signIn))).toContain("Max-Age=0");
 
     const portal = await server.inject({
       headers: portalHeaders({ cookie: sessionCookiePair(flow.callback) }),
@@ -244,6 +244,100 @@ integration("Opensteer web portal", () => {
       .where("clientId", "=", portalOAuthClientId)
       .executeTakeFirstOrThrow();
     expect(Number(tokens.count)).toBe(0);
+  });
+
+  function portalBrowser() {
+    const cookies = new Map<string, string>();
+    const visit = async (url: string, sent = cookies) => {
+      const page = await server.inject({
+        headers: portalHeaders(),
+        cookies: Object.fromEntries(sent),
+        url,
+      });
+      for (const { name, value, maxAge } of page.cookies) {
+        if (maxAge === 0) cookies.delete(name);
+        else cookies.set(name, value);
+      }
+      return page;
+    };
+
+    return { cookies, visit };
+  }
+
+  it.each([2, 5, 20])("finishes silent sign-in in all %i tabs of one browser", async (count) => {
+    const account = await signedSessionCookie(accountId);
+    const { cookies, visit } = portalBrowser();
+    // Every tab leaves before any returns. The first callback sees the cookies of every tab,
+    // and any cookie it clears is gone for the rest of the browser too.
+    const returns: string[] = [];
+    for (let tab = 0; tab < count; tab++) {
+      const start = await visit(`${portalSignInPath}?silent=1`);
+      expect(location(start)).toContain("prompt=none");
+      const { callbackUrl } = await authorizePortal(start, account);
+      returns.push(`${callbackUrl.pathname}${callbackUrl.search}`);
+    }
+
+    // Each redirect leaves immediately with the cookies the browser holds then, but its
+    // GET / may reach the portal only after the next tab has finished signing in.
+    const landings: Map<string, string>[] = [];
+    for (const url of returns) {
+      const callback = await visit(url);
+      expect(callback.statusCode).toBe(303);
+      expect(callback.headers.location).toBe("/");
+      landings.push(new Map(cookies));
+    }
+    expect([...cookies.keys()]).toEqual([portalSessionCookieName]);
+    for (const sent of landings) {
+      const home = await visit("/", sent);
+      expect(
+        home.cookies.some(({ name, maxAge }) => name === portalSessionCookieName && maxAge === 0),
+      ).toBe(false);
+      expect(home.body).toContain("Where should your agents run?");
+    }
+  });
+
+  it("replaces an expired portal sign-in even on the same Account session", async () => {
+    const session = { accountId, accountSessionId: await accountSession(accountId) };
+    const first = await portalSessions.signIn({ ...session, now: new Date(0) });
+    const next = await portalSessions.signIn({ ...session, replacing: first.token });
+    expect(next.token === first.token).toBe(false);
+    expect(await portalSessions.read(first.token)).toBeUndefined();
+    expect((await portalSessions.read(next.token))?.accountId).toBe(accountId);
+  });
+
+  it("finishes a pre-update sign-in even when a newer tab returns an error", async () => {
+    const { cookies, visit } = portalBrowser();
+    const start = await visit(portalSignInPath);
+    const { callbackUrl } = await authorizePortal(start, await signedSessionCookie(accountId));
+    // The previous release stored the same value under one fixed name.
+    cookies.set(legacyFlowCookie, cookies.get(flowCookieName(start))!);
+    cookies.delete(flowCookieName(start));
+
+    const other = await visit(portalSignInPath);
+    const state = new URL(location(other)).searchParams.get("state");
+    expect((await visit("/auth/callback?error=access_denied")).statusCode).toBe(400);
+    expect(cookies.size).toBe(2);
+    const unknown = "x".repeat(43);
+    expect((await visit(`/auth/callback?state=${unknown}&error=access_denied`)).statusCode).toBe(
+      400,
+    );
+    expect(cookies.size).toBe(2);
+    expect((await visit(`/auth/callback?state=${state}&error=access_denied`)).statusCode).toBe(303);
+    expect([...cookies.keys()]).toEqual([legacyFlowCookie]);
+    expect((await visit(`${callbackUrl.pathname}${callbackUrl.search}`)).statusCode).toBe(303);
+    expect([...cookies.keys()]).toEqual([portalSessionCookieName]);
+  });
+
+  it("keeps abandoned sign-ins within the cookie budget and retains the latest one", async () => {
+    const { cookies, visit } = portalBrowser();
+    const url = `${portalSignInPath}?return=/${"a".repeat(500)}`;
+    for (let i = 0; i < 12; i++) await visit(url);
+    const last = await visit(url);
+    expect(cookies.has(flowCookieName(last))).toBe(true);
+    expect(cookies.size).toBeGreaterThan(1);
+    expect(
+      [...cookies].map(([key, value]) => `${key}=${value}`).join("; ").length,
+    ).toBeLessThanOrEqual(6144);
   });
 
   it("signs in many people at once, each from their own place, and still counts one who never stops", async () => {
@@ -495,7 +589,7 @@ integration("Opensteer web portal", () => {
       method: "GET",
       url: portalSignInPath,
     });
-    const flowCookie = cookiePair(signIn, portalFlowCookieName);
+    const flowCookie = cookiePair(signIn, flowCookieName(signIn));
     const state = new URL(location(signIn)).searchParams.get("state");
     expect(state).toBeTruthy();
 
@@ -921,7 +1015,7 @@ integration("Opensteer web portal", () => {
       expect(callbackUrl.origin).toBe(`https://${testDomain}`);
       return server.inject({
         headers: portalHeaders({
-          cookie: `${cookie}; ${cookiePair(signIn, portalFlowCookieName)}`,
+          cookie: `${cookie}; ${cookiePair(signIn, flowCookieName(signIn))}`,
         }),
         method: "GET",
         url: `${callbackUrl.pathname}${callbackUrl.search}`,
@@ -1020,21 +1114,11 @@ integration("Opensteer web portal", () => {
     });
   });
 
-  async function runSignInFlow(
+  async function authorizePortal(
+    signIn: { readonly headers: Record<string, unknown> },
     accountCookie?: string,
-    signInUrl = `${portalSignInPath}?silent=1`,
-    /** The portal sign-in this browser already holds. */
-    portalCookie?: string,
-    /** What the router says of where this browser is. */
     from: Readonly<Record<string, string>> = {},
   ) {
-    const signIn = await server.inject({
-      headers: { ...from, ...portalHeaders() },
-      method: "GET",
-      url: signInUrl,
-    });
-    expect(signIn.statusCode).toBe(302);
-    const flowCookie = cookiePair(signIn, portalFlowCookieName);
     const authorizeUrl = new URL(location(signIn));
     expect(authorizeUrl.origin).toBe(publicOrigin.origin);
     expect(authorizeUrl.searchParams.get("redirect_uri")).toBe(
@@ -1053,6 +1137,25 @@ integration("Opensteer web portal", () => {
     });
     const callbackUrl = new URL(location(authorize));
     expect(callbackUrl.origin).toBe(`https://${testDomain}`);
+    return { authorize, callbackUrl };
+  }
+
+  async function runSignInFlow(
+    accountCookie?: string,
+    signInUrl = `${portalSignInPath}?silent=1`,
+    /** The portal sign-in this browser already holds. */
+    portalCookie?: string,
+    /** What the router says of where this browser is. */
+    from: Readonly<Record<string, string>> = {},
+  ) {
+    const signIn = await server.inject({
+      headers: { ...from, ...portalHeaders() },
+      method: "GET",
+      url: signInUrl,
+    });
+    expect(signIn.statusCode).toBe(302);
+    const flowCookie = cookiePair(signIn, flowCookieName(signIn));
+    const { authorize, callbackUrl } = await authorizePortal(signIn, accountCookie, from);
     const callback = await server.inject({
       headers: {
         ...from,
@@ -1345,6 +1448,10 @@ function cookieFor(response: { readonly headers: Record<string, unknown> }, name
   const cookie = setCookies(response).find((entry) => entry.startsWith(`${name}=`));
   expect(cookie, `expected a ${name} cookie`).toBeTruthy();
   return cookie ?? "";
+}
+
+function flowCookieName(signIn: { readonly headers: Record<string, unknown> }): string {
+  return `${legacyFlowCookie}.${new URL(location(signIn)).searchParams.get("state")}`;
 }
 
 function cookiePair(response: { readonly headers: Record<string, unknown> }, name: string): string {

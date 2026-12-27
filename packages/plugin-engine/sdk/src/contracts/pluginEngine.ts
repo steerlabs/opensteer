@@ -266,6 +266,12 @@ export interface ResourceLifecycle {
   readonly accountCreated: (account: Account) => Effect.Effect<void, StorageError>;
   /** Called after active-work checks, before deleting credentials in the same transaction. */
   readonly accountRemoving: (account: Account) => Effect.Effect<void, StorageError>;
+  /**
+   * Called in the transaction in which a renewal takes hold of an account's grant, before it does.
+   * Returns whether the grant may be renewed now. Where it may not, the service is asked nothing
+   * and the grant stays as it is, so that a later use renews it.
+   */
+  readonly accountRenewing?: (account: Account) => Effect.Effect<boolean, StorageError>;
   /** Purge data derived from a permanently refused grant. The scope closes after settlement. */
   readonly accountAuthorizationLost?: (
     account: Account,

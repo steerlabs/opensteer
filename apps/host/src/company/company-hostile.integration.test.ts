@@ -14,6 +14,7 @@ import { copiedCompanyServer } from "./company-server.test-support.js";
  */
 const ann = "ann@acme.example";
 const minute = 60_000;
+const day = 24 * hour;
 const settings = {
   name: "Acme",
   accounts: { ai: { name: "Acme AI", engine: "codex", source: "openai", secret: "acme-ai" } },
@@ -297,6 +298,53 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       expect(await company.live(ann)).toBe(1);
       // Two copies with one key both say who they are, for the company to see.
       expect(new Set(company.seen.flatMap(({ body }) => body?.instance ?? [])).size).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it("gives back no key that a Home which took over may have, and stays as it is while copied", async ({
+    storeFixture,
+  }) => {
+    const { company, home, close } = await scene(storeFixture, "company-taken-over");
+    const live = () => company.live(ann);
+    try {
+      // The person leaves while nobody can say whether another Home took over.
+      await home.join(company);
+      home.mainComputer = "held";
+      await home.command("company.leave");
+      for (const speaks of ["held", "no"] as const) {
+        home.mainComputer = speaks;
+        await home.wait(day + minute);
+        expect(await home.row()).toMatchObject({ keySealed: expect.anything() });
+        expect(await live()).toBe(1);
+      }
+      home.mainComputer = "yes";
+      await home.wait(minute);
+      expect(await home.row()).toMatchObject({ keySealed: null });
+      expect(await live()).toBe(0);
+      await home.takenBack();
+      expect(await home.row()).toBeUndefined();
+
+      // The administrator's file takes the company's place. While it is copied nothing here moves.
+      await home.join(company);
+      home.sealed = true;
+      home.folder = systemFolder({ name: "Works" });
+      const { looks, requests } = home;
+      await home.wait(minute);
+      expect([home.looks, home.requests]).toEqual([looks, requests]);
+      expect(await home.row()).toMatchObject({ source: "server", server: company.url });
+      home.sealed = false;
+      // IT's rules count without a lease, also after a start. The key waits.
+      home.mainComputer = "held";
+      await home.wait(minute);
+      expect(await home.row()).toMatchObject({ source: "folder", keySealed: null });
+      home.mainComputer = "no";
+      await home.wait(minute);
+      expect(await live()).toBe(1);
+      home.mainComputer = "yes";
+      await home.wait(minute);
+      await expect.poll(live).toBe(0);
     } finally {
       await close();
     }

@@ -2,13 +2,13 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   adoptFailureExitCode,
   deploymentTransferMain,
   writeFileWhole,
 } from "./deployment-transfer-main.js";
-import { DeploymentArchiveNeedsUpdateError } from "./deployment-transfer.js";
+import * as transfer from "./deployment-transfer.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -53,25 +53,46 @@ it("never replaces an existing file", async () => {
 it("tells an archive that didn't authenticate apart from one that needs an update", () => {
   expect(adoptFailureExitCode(new SealedArchiveError("altered"))).toBe(4);
   expect(adoptFailureExitCode(new ArchiveFormatError("not an archive"))).toBe(4);
-  expect(adoptFailureExitCode(new DeploymentArchiveNeedsUpdateError("newer"))).toBe(3);
+  expect(adoptFailureExitCode(new transfer.DeploymentArchiveNeedsUpdateError("newer"))).toBe(3);
   expect(adoptFailureExitCode(new Error("disk"))).toBeNull();
+});
+
+const environment = (): NodeJS.ProcessEnv => ({
+  OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
+  OPENSTEER_DEPLOYMENT_KIND: "personal",
+  OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+  OPENSTEER_PORT: "4310",
+  OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
+  OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
+  OPENSTEER_HOST_DATA_DIR: join(directory, "data"),
+  OPENSTEER_DATABASE_URL: "postgres://localhost:5432/unused",
+  OPENSTEER_POSTGRES_BIN_DIR: directory,
+  OPENSTEER_AGENT_HOME: join(directory, "agent-home"),
+});
+
+it.each([false, true])("reports a rejected migration only if one started (%s)", async (started) => {
+  const check = vi
+    .spyOn(transfer, "checkDeploymentUpdate")
+    .mockImplementation(async (_config, beforeMigration) => {
+      if (started) beforeMigration?.();
+      throw new Error("check failed");
+    });
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  try {
+    await expect(deploymentTransferMain(["check-update"], environment())).rejects.toThrow(
+      "check failed",
+    );
+    expect(stdout.mock.calls.map(([text]) => text)).toEqual(started ? ["migration-failed\n"] : []);
+  } finally {
+    stdout.mockRestore();
+    check.mockRestore();
+  }
 });
 
 it("requires --from-epoch whenever a transfer completion token is provided", async () => {
   const tokenFile = join(directory, "completion.token");
   await writeFile(tokenFile, "otc_test\n", { mode: 0o600 });
-  const env: NodeJS.ProcessEnv = {
-    OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
-    OPENSTEER_DEPLOYMENT_KIND: "personal",
-    OPENSTEER_BIND_ADDRESS: "127.0.0.1",
-    OPENSTEER_PORT: "4310",
-    OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
-    OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
-    OPENSTEER_HOST_DATA_DIR: join(directory, "data"),
-    OPENSTEER_DATABASE_URL: "postgres://localhost:5432/unused",
-    OPENSTEER_POSTGRES_BIN_DIR: directory,
-    OPENSTEER_AGENT_HOME: join(directory, "agent-home"),
-  };
+  const env = environment();
   const originalWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = (() => true) as typeof process.stderr.write;
   try {

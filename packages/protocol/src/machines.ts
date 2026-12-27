@@ -214,6 +214,16 @@ export const MachineSummarySchema = z.object({
    * on a phone, or the computer a phone's screen comes through. Absent while it may come.
    */
   refused: z.string().min(1).max(500).optional(),
+  /**
+   * The Home started a moment ago and this device had no time to come back, so whether it is awake
+   * isn't known: nothing may be said of it. Absent once it connects, or the moment has passed.
+   */
+  unconfirmed: z.literal(true).optional(),
+  /**
+   * The Linux computer of a Cloud Computer that Opensteer left: turned off, and deleted with it
+   * unless Opensteer moves back. Settings, Cloud Computer says until when. Absent while connected.
+   */
+  leftBehind: z.literal(true).optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
 

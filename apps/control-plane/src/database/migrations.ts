@@ -833,6 +833,12 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      "0084_copy_after_purchase": {
+        async up(db) {
+          await sql`alter table public.cloud_computer_checkouts
+            add column copy_ahead boolean not null default false`.execute(db);
+        },
+      },
     };
   },
 };

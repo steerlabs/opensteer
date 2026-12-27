@@ -11,12 +11,14 @@ import {
   SessionExchangeCredentialSchema,
   SessionExchangeRequestSchema,
   SessionExchangeResponseSchema,
+  SessionStandingSchema,
   sessionExchangePath,
   type SessionExchangeCredential,
   type SessionExchangeCredentialKind,
 } from "@opensteer/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { copyResponseHeaders } from "../identity/identity-routes.js";
+import { apiRead } from "@opensteer/shared/browserCookies";
 import type {
   PersonalRemoteAccessService,
   PersonalRemoteSessionExchange,
@@ -57,7 +59,7 @@ export interface SessionExchangeDependencies {
   readonly personalRemoteAccess?:
     | Pick<
         PersonalRemoteAccessService,
-        "accountSessionExchangeEnabled" | "exchangeAccountSessionGrant"
+        "accountSessionExchangeEnabled" | "exchangeAccountSessionGrant" | "signInStands"
       >
     | undefined;
 }
@@ -106,7 +108,15 @@ export function registerSessionExchangeRoute(
   dependencies: SessionExchangeDependencies,
 ): void {
   const arms = availableSessionExchangeArms(dependencies);
-  if (arms.size === 0) return;
+  const personal = dependencies.personalRemoteAccess;
+  if (arms.size === 0 || !personal) return;
+  app.get(sessionExchangePath, apiRead(), async (request, reply) =>
+    reply.header("cache-control", "no-store").send(
+      SessionStandingSchema.parse({
+        stands: await personal.signInStands(request.headers, sessionExchangeClientAddress(request)),
+      }),
+    ),
+  );
   app.post(
     sessionExchangePath,
     {

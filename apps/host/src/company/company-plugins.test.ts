@@ -11,10 +11,11 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  companyInForce,
-  wholeCompanyOf,
   type Company,
+  companyInForce,
+  homeMovingRefusal,
   type InstalledSource,
+  wholeCompanyOf,
 } from "@opensteer/database";
 import { quietDatabase } from "@opensteer/database/test-support/quiet-database";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
@@ -885,6 +886,31 @@ it("removes what the company gives no more, and only empties what was the person
   ]);
   expect(company.report).toHaveBeenLastCalledWith(company.company.current, []);
   expect(home.plugins.map(({ id }) => id)).toEqual(["app_mail"]);
+});
+
+it("leaves its plugins as they are while the Home is copied for a move, and goes on after", async (test) => {
+  const { home, company, reads, open, wake } = await setup(test);
+  const moving = homeMovingRefusal(undefined);
+  const crm = { required: true, accounts: { crm: { token: "crm-key" } } };
+  give(company.company, { plugins: { crm } }, { crm: "one" }, { "crm-key": "a" });
+  const updater = open();
+  await wake(updater);
+  const before = structuredClone(home.plugins);
+  expect(before[0]!.source).toHaveProperty("provided");
+
+  // The change of hands is refused, or the accounts are: neither is a mistake to tell of.
+  give(company.company, { plugins: { crm } }, { crm: "one" }, { "crm-key": "b" });
+  reads.followCompany.mockRejectedValueOnce(moving);
+  await wake(updater);
+  expect(company.provideAccounts).toHaveBeenCalledOnce();
+  company.provideAccounts.mockRejectedValueOnce(moving);
+  await wake(updater);
+  expect(home.plugins).toEqual(before);
+  expect(home.errors).toEqual([]);
+
+  await wake(updater);
+  expect(company.provideAccounts.mock.lastCall).toEqual(["app_crm", { crm: { token: "b" } }]);
+  expect(home.plugins).not.toEqual(before);
 });
 
 it.for([

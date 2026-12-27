@@ -74,13 +74,15 @@ class AccountWaits extends Error {}
  * One pass looks at all of them, each alone. It runs when the rules change, when a computer
  * attaches, when an account's row or readiness changes, and again with a growing delay while
  * something is left to do. Without a company, or while it is suspended, it reads nothing and arms
- * nothing.
+ * nothing. Only the main computer does any of it, and not while it is being copied for a move: the
+ * other one gives and takes back by itself.
  */
 export class CompanyAccounts {
   readonly #options: CompanyAccountsOptions;
   readonly #drain: DeadlineDrain;
   readonly #closing = new AbortController();
   readonly #unsubscribe: () => void;
+  #started = false;
   /** What the last pass said of each account it found or made, to notice a change since. */
   readonly #ready = new Map<HarnessInstanceId, boolean>();
   /** Accounts whose change waits for work under way on them to end. */
@@ -102,13 +104,21 @@ export class CompanyAccounts {
   }
 
   /**
+   * From here on it sets accounts up and takes them back: not before the Home knows whether it still
+   * has its lease, nor on a restored one before its owner resumes it.
+   */
+  start(): void {
+    this.#started = true;
+    this.wake();
+  }
+
+  /**
    * Something an account depends on may have changed. Nothing happens without a company, nor while
-   * it is suspended or a restored Home waits: what it gave stays as it is, here and on the computer.
+   * it is suspended: what it gave stays as it is, here and on the computer.
    */
   wake(): void {
-    const { restorePending, store } = this.#options;
-    const { current } = store.company;
-    if (current && !current.suspended && !restorePending?.()) this.#drain.wake();
+    const { current } = this.#options.store.company;
+    if (this.#started && current && !current.suspended) this.#drain.wake();
   }
 
   /** The Home stored what an account's computer says of it now. */
@@ -138,9 +148,21 @@ export class CompanyAccounts {
   }
 
   async #pass() {
-    const { store, report, mainEnvironment, onError } = this.#options;
+    const { admit, mainComputer, store } = this.#options;
     const inForce = store.company.current;
     if (!inForce || inForce.suspended) return null;
+    // Counted before it asks: a seal is either seen here or waits. Its end, and a lease, wake this.
+    const release = admit();
+    if (!release) return null;
+    try {
+      return (await mainComputer()) === "yes" ? await this.#keep(inForce) : null;
+    } finally {
+      release();
+    }
+  }
+
+  async #keep(inForce: CompanyInForce) {
+    const { store, report, mainEnvironment, onError } = this.#options;
     const given = inForce.rules?.accounts ?? new Map<string, CompanyAccount>();
     const main = await mainEnvironment();
     const rows = await listProvidedAccounts(store.database);
@@ -531,8 +553,9 @@ export interface CompanyAccountsOptions {
   readonly digestKey: Buffer;
   readonly report: (applied: CompanyInForce, accounts: readonly CompanyAccountReport[]) => void;
   readonly wakeExecution: () => void;
-  /** A restored Home waits for its owner: until then no account is set up, taken back or asked. */
-  readonly restorePending?: () => boolean;
+  /** As for the rest of the company (`CompanyServiceOptions`). */
+  readonly mainComputer: () => Promise<"yes" | "held" | "no">;
+  readonly admit: () => (() => void) | undefined;
   readonly onError: (error: unknown) => void;
   readonly clock?: Clock;
 }

@@ -174,7 +174,7 @@ it("keeps the notices of a task in one stack above its question and message box"
     taskList(source.getSnapshot()).open.find(({ tone }) => tone === "asking")!.threadId;
   await mount((source) => `/tasks/${asking(source)}`, {
     hostClient: (source: MockHostClient) => {
-      source.mockMainComputer("moving");
+      source.mockMainComputer("moving-packing");
       return source;
     },
   });

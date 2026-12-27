@@ -180,7 +180,7 @@ describe("Cloud Computer screen", () => {
       computer: {
         transferFrom: mockCloudComputerDeploymentId,
         deploymentId: null,
-        status: { reason: expect.stringContaining("Change… next to Your agents run on") },
+        status: { reason: expect.stringContaining("until you switch, in Devices") },
       },
     });
     expect(schedule.pending).toMatchObject([{ ms: 30_000 }]);
@@ -542,14 +542,14 @@ describe("Cloud Computer Account client", () => {
           code: "conflict",
           status: 409,
           message:
-            "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+            "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
           reason: "account-opensteer-exists",
         }),
       ),
     ).toEqual({
       kind: "refused",
       message:
-        "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
+        "Opensteer already runs on another computer. To move it there, open Devices and press Switch.",
     });
   });
 
@@ -819,5 +819,27 @@ describe("what the Account reports about a Cloud Computer", () => {
     ).toBe(
       "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
     );
+  });
+});
+
+describe("checkout connection loss", () => {
+  it("keeps watching checkout through a lost connection and stops on turning back", async () => {
+    const account = new MockCloudComputerAccount("none");
+    const { store, stop, schedule } = await started(account);
+    const read = vi.spyOn(account, "read");
+    read.mockRejectedValueOnce(new TypeError("offline"));
+    store.checkoutOpened();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("failed"));
+    expect(schedule.pending).toHaveLength(1);
+    await schedule.fire();
+    await vi.waitFor(() =>
+      expect(store.getSnapshot().screen).toMatchObject({ kind: "offer", waiting: true }),
+    );
+    read.mockRejectedValueOnce(new TypeError("offline"));
+    await schedule.fire();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("failed"));
+    store.stopFollowingCheckout();
+    expect(schedule.pending).toHaveLength(0);
+    stop();
   });
 });

@@ -59,6 +59,37 @@ export const BrowserFaviconSchema = z
   .max(64 + Math.ceil(browserFaviconMaxBytes / 3) * 4)
   .regex(/^data:image\/(?:png|x-icon|gif|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/);
 
+/** Cloud frames carry a string, including the empty string for no picture.
+ * Accept only the same bounded raster formats as the local browser. */
+export function hostedFavicon(value: string | undefined): string | null {
+  if (!value || !BrowserFaviconSchema.safeParse(value).success) return null;
+  const [header, body] = value.split(",");
+  if (
+    !body ||
+    body.length % 4 ||
+    (body.length * 3) / 4 - (body.endsWith("==") ? 2 : body.endsWith("=") ? 1 : 0) >
+      browserFaviconMaxBytes
+  )
+    return null;
+  // Signatures, not the declared media type, decide what may be drawn.
+  const bytes = atob(body.slice(0, 16));
+  if (bytes.length < 8) return null;
+  switch (header) {
+    case "data:image/png;base64":
+      return bytes.startsWith("\x89PNG\r\n\x1a\n") ? value : null;
+    case "data:image/gif;base64":
+      return /^GIF8[79]a/.test(bytes) ? value : null;
+    case "data:image/jpeg;base64":
+      return bytes.startsWith("\xff\xd8\xff") ? value : null;
+    case "data:image/webp;base64":
+      return bytes.startsWith("RIFF") && bytes.endsWith("WEBP") ? value : null;
+    case "data:image/x-icon;base64":
+      return bytes.startsWith("\0\0\x01\0") && bytes.slice(4, 6) !== "\0\0" ? value : null;
+    default:
+      return null;
+  }
+}
+
 export const BrowserPlacementSelectorSchema = z.strictObject({
   kind: z.literal("runner"),
   runnerId: RunnerIdSchema,

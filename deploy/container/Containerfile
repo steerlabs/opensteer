@@ -50,7 +50,7 @@ USER root
 # The upstream binary carries cap_net_bind_service for ports below 1024. This
 # gateway listens on 4314, so copy the binary without that unnecessary file
 # capability and keep the runtime container capability-free.
-RUN cp /usr/bin/caddy /caddy && chmod 0555 /caddy
+RUN cp /usr/bin/caddy /caddy && chmod 0555 /caddy && touch -t 197001010000 /caddy
 
 FROM ${NODE_IMAGE} AS opensteer-release-record
 ARG OPENSTEER_RELEASE_VERSION
@@ -201,14 +201,19 @@ RUN pnpm --filter apps build && \
     pnpm exec tsx scripts/plugin-engine/stage-container-host.ts /output/host && \
     find /output/host -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
     chmod -R a+rX,go-w /output/host && \
-    node split-modules.mjs /output/host dist/node_modules /layer
+    node split-modules.mjs /output/host dist/node_modules /layer && \
+    find /output/host -exec touch -h -d @0 {} +
 
 
 FROM sources AS control-plane-build
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/control-plane ./apps/control-plane
 RUN pnpm --filter @opensteer/control-plane build && \
     pnpm --filter @opensteer/control-plane deploy --legacy --prod /output/control-plane && \
-    node scripts/verify-deployed-package.cjs apps/control-plane/package.json /output/control-plane/package.json
+    node scripts/verify-deployed-package.cjs apps/control-plane/package.json /output/control-plane/package.json && \
+    chown -hR 10001:10001 /output/control-plane/node_modules && \
+    node split-modules.mjs /output/control-plane node_modules /layer && \
+    find /output/control-plane -exec touch -h -d @0 {} +
 
 
 FROM sources AS runner-build
@@ -243,7 +248,8 @@ RUN pnpm --filter @opensteer/channel-runtime build && \
     pnpm --filter @opensteer/channel-runtime deploy --legacy --prod /output/channel-runtime && \
     node scripts/verify-deployed-package.cjs apps/channel-runtime/package.json /output/channel-runtime/package.json && \
     chown -hR 10001:10001 /output/channel-runtime/node_modules && \
-    node split-modules.mjs /output/channel-runtime node_modules /layer
+    node split-modules.mjs /output/channel-runtime node_modules /layer && \
+    find /output/channel-runtime -exec touch -h -d @0 {} +
 
 
 # Identity generation reads only source manifests. Depending on a full build
@@ -481,6 +487,7 @@ CMD ["node", "dist/main.js"]
 
 FROM node-runtime AS control-plane
 WORKDIR /app
+COPY --from=control-plane-build /layer/ /
 COPY --from=control-plane-build --chown=10001:10001 /output/control-plane ./
 COPY --from=package-stamps --chown=10001:10001 /output/control-plane/package.json ./package.json
 ARG OPENSTEER_RELEASE_VERSION

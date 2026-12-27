@@ -1,25 +1,24 @@
-import {
-  cantOpenText,
-  CloudComputerIdSchema,
-  type CloudComputerView,
-} from "@opensteer/control-plane-protocol";
+import { cantOpenText } from "@opensteer/control-plane-protocol";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
+import type { HostSnapshot } from "../host/client.js";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
+  besideSwitch,
   cantOpenWords,
   cloudComputerStarting,
-  mainComputerChangeConsequences,
-  mainComputerChoices,
   mainComputerChangeCommand,
   mainComputerCopy,
-  mainComputerHold,
-  mainComputerMovedLine,
+  mainComputerNotice,
+  mainComputerPaused,
+  mainComputerStayedLine,
+  mainComputerStopCommand,
+  mainComputerStopLabel,
+  mainComputerSwitch,
   moveHereProblemLine,
+  runAgentsHere,
 } from "./main-computer.js";
-
-const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
 
 function machine(id: string, patch: Partial<MachineSummary> = {}): MachineSummary {
   return MachineSummarySchema.parse({
@@ -44,10 +43,211 @@ function machine(id: string, patch: Partial<MachineSummary> = {}): MachineSummar
 const status = (scene: Parameters<typeof mockMainComputerStatus>[0]): MainComputerStatus =>
   mockMainComputerStatus(scene);
 
-describe("Opensteer moving or paused", () => {
-  it("runs as usual with nothing to say", () => {
-    expect(mainComputerHold(status("ok"))).toBeNull();
-    expect(mainComputerHold(undefined)).toBeNull();
+/** The row as a person reads it: what it says, and its buttons. */
+const row = (now: MainComputerStatus | undefined) => {
+  const view = mainComputerSwitch(now, "MacBook Pro");
+  return (
+    view && [
+      view.name,
+      view.line,
+      ...(view.stops ? [mainComputerStopLabel(view.stops)] : []),
+      ...(view.target ? ["Switch"] : []),
+    ]
+  );
+};
+
+describe("the computer Opensteer can switch to", () => {
+  const startedAt = "2026-12-26T01:00:00.000Z";
+  const waiting = (cloud: object): MainComputerStatus => ({
+    ...status("ok"),
+    waitingCloudComputer: { computerId: "cc_1", notNow: false, ...cloud },
+  });
+
+  it("is no row where there is none, or Opensteer is gone or paused", () => {
+    for (const scene of ["ok", "paused", "moved"] as const) expect(row(status(scene))).toBeNull();
+    expect(row(undefined)).toBeNull();
+  });
+
+  it("offers Switch from the first moment, whatever is there already", () => {
+    expect(row(waiting({ copied: 0.46 }))).toEqual([
+      "Cloud Computer",
+      "Copying your files",
+      "Stop copying",
+      "Switch",
+    ]);
+    // All there, put off once, never begun or stopped: the same to a person.
+    for (const cloud of [{ copied: 1 }, { copied: 1, notNow: true }, {}])
+      expect(row(waiting(cloud))).toEqual(["Cloud Computer", null, "Switch"]);
+  });
+
+  it("has one row while it is switched to, unless its name says nothing", () => {
+    const names = (scene: Parameters<typeof status>[0], rows: readonly string[]) =>
+      besideSwitch(status(scene), rows, (name) => name);
+    const to = "Alex's MacBook Pro";
+    for (const scene of ["moving", "moving-copying", "moving-packing"] as const) {
+      expect(names(scene, [to, "Studio"])).toEqual(["Studio"]);
+      expect(names(scene, [to, to, "Studio"])).toEqual([to, to, "Studio"]);
+    }
+    for (const scene of ["ok", "cloud-copying", "moved"] as const)
+      expect(names(scene, [to, "Cloud Computer"])).toEqual([to, "Cloud Computer"]);
+  });
+
+  it("can be stopped while the copy waits too, and says what for", () => {
+    for (const [waitingFor, line] of [
+      ["battery", "Paused on battery"],
+      ["network", "Paused on this network"],
+    ] as const)
+      expect(row(waiting({ copied: 0.46, waitingFor }))).toEqual([
+        "Cloud Computer",
+        line,
+        "Stop copying",
+        "Switch",
+      ]);
+  });
+
+  it("sends Switch for that computer, and a Stop that names what it ends", () => {
+    const { stops, target } = mainComputerSwitch(
+      { ...waiting({ copied: 0.46 }), startedAt },
+      "MacBook Pro",
+    )!;
+    expect(mainComputerChangeCommand(target!)).toMatchObject({
+      type: "mainComputer.change.start",
+      target: { kind: "cloud-computer", computerId: "cc_1" },
+    });
+    expect(mainComputerChangeCommand(target!)).not.toHaveProperty("ifReady");
+    expect(mainComputerStopCommand(stops!)).toMatchObject({
+      type: "mainComputer.change.cancel",
+      startedAt,
+    });
+    const pressed = (now: MainComputerStatus) => mainComputerSwitch(now, "MacBook Pro")!.stops!;
+    expect(mainComputerStopCommand(pressed({ ...status("moving"), startedAt }))).toMatchObject({
+      startedAt,
+    });
+    // An older Home names none, and would refuse a word it doesn't know.
+    const { startedAt: _startedAt, ...older } = status("moving");
+    expect(mainComputerStopCommand(pressed(older))).not.toHaveProperty("startedAt");
+  });
+
+  it("says when it switches once that is measured, and that it does only while agents rest", () => {
+    const to = "Alex's MacBook Pro";
+    expect(row(status("moving"))).toEqual([
+      to,
+      "Copying files · You can keep working",
+      "Stop switch",
+    ]);
+    expect(row(status("moving-copying"))).toEqual([
+      to,
+      "Switches in about 20 minutes",
+      "Stop switch",
+    ]);
+    for (const scene of ["moving-packing", "moving-waiting"] as const)
+      expect(row(status(scene))).toEqual([to, "Switching · Agents paused", "Stop switch"]);
+    expect(row(status("stopping"))).toEqual([to, "Stopping…"]);
+    // Agents rest from the seal on, before anything is packed.
+    expect(row({ ...status("moving"), state: "moving" })).toEqual([
+      to,
+      "Switching · Agents paused",
+      "Stop switch",
+    ]);
+    // An earlier Home that copies nothing ahead, and no longer knows where to.
+    expect(row({ ...status("ok"), state: "moving" })).toEqual([
+      "Another computer",
+      "Switching · Agents paused",
+    ]);
+  });
+
+  it("says that the other Mac waits for its person, for as long as it does", () => {
+    const at = (change: object): MainComputerStatus => ({
+      ...status("moving-copying"),
+      change: { step: "backing-up", fraction: 0, whileWorking: true, ...change },
+    });
+    expect(row(at({ waitsForTarget: true }))).toEqual([
+      "Alex's MacBook Pro",
+      "Check Opensteer on Alex's MacBook Pro",
+      "Stop switch",
+    ]);
+    expect(row(at({}))![1]).toBe("Copying files · You can keep working");
+  });
+
+  it("says a time as people do", () => {
+    const said = (minutesLeft: number) =>
+      row({
+        ...status("moving-copying"),
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true, minutesLeft },
+      })![1];
+    expect([1, 5, 60, 120].map(said)).toEqual([
+      "Switches in about a minute",
+      "Switches in about 5 minutes",
+      "Switches in about an hour",
+      "Switches in about 2 hours",
+    ]);
+  });
+
+  it("says that it stayed, with a reason only where the person can do something", () => {
+    expect(row(status("cloud-stayed"))).toEqual([
+      "Cloud Computer",
+      "Couldn’t switch. Free up space on MacBook Pro.",
+      "Switch",
+    ]);
+    for (const reason of ["write-failed", "archive-refused"] as const)
+      expect(
+        mainComputerStayedLine(
+          { ...status("ok"), stayed: { reason, at: "2026-12-26T01:00:00.000Z" } },
+          "MacBook Pro",
+        ),
+      ).toBe("Couldn’t switch. Everything is still on MacBook Pro.");
+    expect(
+      mainComputerStayedLine(
+        {
+          ...status("ok"),
+          stayed: {
+            reason: "write-failed",
+            at: "2026-12-26T01:00:00.000Z",
+            cloudComputerIsOlder: true,
+          },
+        },
+        "MacBook Pro",
+      ),
+    ).toBe(
+      "Everything is still on MacBook Pro. Try switching again after your Cloud Computer updates automatically.",
+    );
+  });
+});
+
+describe("Opensteer resting, starting or paused", () => {
+  const line = (patch: object) =>
+    mainComputerNotice({
+      environments: [],
+      identityConfig: { homeKind: "computer" },
+      loadedResources: ["machine"],
+      machines: [],
+      mainComputer: status("ok"),
+      ...patch,
+    } as unknown as Parameters<typeof mainComputerNotice>[0]);
+
+  const goesOn = "Agents are paused.";
+
+  it("says one line while agents rest, and nothing before: everything still works then", () => {
+    for (const scene of ["ok", "cloud-copying", "cloud-ready", "moving", "moving-copying"] as const)
+      expect(line({ mainComputer: status(scene) })).toBeNull();
+    expect(line({ mainComputer: undefined })).toBeNull();
+    expect(line({ mainComputer: status("moving-packing") })).toEqual({
+      title: "Switching to Alex's MacBook Pro.",
+      detail: goesOn,
+    });
+    expect(
+      line({ mainComputer: { ...status("moving-waiting"), target: { kind: "cloud-computer" } } }),
+    ).toMatchObject({ title: "Switching to your Cloud Computer." });
+  });
+
+  it("goes on with one line until the Cloud Computer's own computer can work", () => {
+    const starting = { title: "Starting your Cloud Computer.", detail: goesOn };
+    const cloud = { identityConfig: { homeKind: "cloud-computer" } };
+    expect(line(cloud)).toEqual(starting);
+    const machines = [machine("own", { kind: "home" })];
+    const environment = { managedWorkspace: true, filesArriving: true };
+    expect(line({ ...cloud, machines, environments: [environment] })).toEqual(starting);
+    expect(line({ ...cloud, machines, environments: [{ managedWorkspace: true }] })).toBeNull();
   });
 
   it("knows a Cloud Computer whose own computer hasn't come yet, and one that only sleeps", () => {
@@ -71,42 +271,13 @@ describe("Opensteer moving or paused", () => {
     expect(cloudComputerStarting(snapshot({ identityConfig: { homeKind: "server" } }))).toBe(false);
   });
 
-  it("says where it moves and the honest step, with Stop while it can stop", () => {
-    expect(mainComputerHold(status("moving"))).toEqual({
-      kind: "moving",
-      title: "Moving to Alex's MacBook Pro…",
-      step: "Getting ready",
-      canStop: true,
-      held: "You may need to send again after the move.",
-    });
-    // The step the Home calls `backing-up` is the copy being written on its own disk.
-    expect(mainComputerHold(status("moving-packing"))).toMatchObject({
-      step: "Packing up · 40%",
-      canStop: true,
-    });
-    // The files travel first: nothing waits for them.
-    expect(mainComputerHold(status("moving-copying"))).toMatchObject({
-      step: "Copying your files while you work · 40%",
-      canStop: true,
-      held: null,
-    });
-    // The other computer copies it from this one, so both stay on until it's done.
-    expect(mainComputerHold(status("moving-waiting"))).toMatchObject({
-      step: "Waiting for Alex's MacBook Pro · keep both on",
-    });
-    expect(mainComputerHold(status("stopping"))).toMatchObject({
-      step: "Stopping…",
-      canStop: false,
-    });
-  });
-
   it("says how old a restored backup is, where the Home knows", () => {
     const restored = { ...status("paused"), restoreId: "2c602f91-4a2f-4f8f-b0f1-bf10bb0606cd" };
-    expect(mainComputerHold(restored)).toMatchObject({
+    expect(mainComputerPaused(restored)).toMatchObject({
       detail: expect.stringMatching(/^Resume starts queued tasks/u),
     });
     expect(
-      mainComputerHold({ ...restored, restoredFrom: "2026-12-24T12:52:45.000Z" }),
+      mainComputerPaused({ ...restored, restoredFrom: "2026-12-24T12:52:45.000Z" }),
     ).toMatchObject({
       detail: expect.stringMatching(
         /^This backup is from about .*24.*:52.*\. Anything newer is missing\. Resume starts/u,
@@ -115,16 +286,14 @@ describe("Opensteer moving or paused", () => {
   });
 
   it("asks to check the date and time when the account refused this computer's clock", () => {
-    expect(mainComputerHold({ ...status("paused"), clockWrong: true })).toMatchObject({
-      kind: "paused",
+    expect(mainComputerPaused({ ...status("paused"), clockWrong: true })).toMatchObject({
       detail:
         "Check this computer’s date and time. Opensteer isn’t starting tasks or automations until they’re right, then it continues by itself.",
     });
   });
 
   it("says a copy of this computer runs Opensteer now, and how to use this one again", () => {
-    expect(mainComputerHold({ ...status("paused"), startedElsewhere: true })).toMatchObject({
-      kind: "paused",
+    expect(mainComputerPaused({ ...status("paused"), startedElsewhere: true })).toMatchObject({
       title: "Opensteer is paused",
       detail:
         "Opensteer was started on a copy of this computer and runs there now, so it isn’t starting tasks or automations here. Restart Opensteer on this computer to use it here instead.",
@@ -132,69 +301,70 @@ describe("Opensteer moving or paused", () => {
   });
 
   it("says it is paused, and offers no button", () => {
-    expect(mainComputerHold(status("paused"))).toEqual({
-      kind: "paused",
+    expect(mainComputerPaused(status("paused"))).toEqual({
       title: "Opensteer is paused",
       detail:
         "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
-      held: "Sends when Opensteer continues",
     });
-  });
-
-  it("says once, on the old main computer, where Opensteer now runs", () => {
-    expect(mainComputerHold(status("moved"))).toBeNull();
-    expect(mainComputerMovedLine(status("moved"))).toBe(
-      "Opensteer now runs on Alex's MacBook Pro. This computer is one of your devices.",
-    );
-    expect(mainComputerMovedLine(status("ok"))).toBeNull();
   });
 });
 
-describe("Change main computer", () => {
+describe("Run your agents here, on a computer's own page", () => {
   const studio = machine("dev_studio", { kind: "home", name: "Studio Mac" });
   const air = machine("dev_air", { name: "MacBook Air" });
-  const asleep = machine("dev_mini", {
-    name: "Mac mini",
-    status: "offline",
-    asleepSince: "2026-12-07T10:00:00.000Z",
-  });
-  const phone = machine("dev_phone", {
-    kind: "agent-phone",
-    name: "Pixel",
-    device: { form: "phone", platform: "android" },
-  });
-  const linux = machine("dev_linux", {
-    name: "Build box",
-    device: { form: "desktop", platform: "linux" },
-  });
-  const windows = machine("dev_windows", {
-    name: "Gaming PC",
-    device: { form: "desktop", platform: "windows" },
-  });
-  const choices = (cloudComputers: readonly CloudComputerView[] | null = null) =>
-    mainComputerChoices({
-      machines: [studio, air, asleep, phone, linux, windows],
-      mainMachineId: studio.id,
-      onCloudComputer: false,
-      cloudComputers,
-      deploymentId,
-    });
+  const page = (
+    of: MachineSummary,
+    scene: Parameters<typeof status>[0] | null = "ok",
+    homeKind: "mac" | "cloud-computer" = "mac",
+    given = false,
+  ) =>
+    runAgentsHere(
+      {
+        identityConfig: { homeKind } as HostSnapshot["identityConfig"],
+        machines: [studio, of],
+        mainComputer: scene ? status(scene) : undefined,
+      },
+      of.id,
+      given,
+    );
 
-  it("uses the Home's target list and reason even when a local device row looks online", () => {
-    const list = mainComputerChoices({
-      machines: [air, linux],
-      devices: [{ deviceId: air.id, state: "update" }],
-      mainMachineId: null,
-      onCloudComputer: true,
-      cloudComputers: null,
-      deploymentId,
-    });
-    expect(list).toMatchObject([
-      { key: air.id, available: false, detail: "Update Opensteer on it to choose it." },
-    ]);
+  it("offers Switch on every computer, and asks nothing where nothing ends", () => {
+    for (const platform of ["macos", "windows", "linux"] as const)
+      expect(page({ ...air, device: { form: "laptop", platform } })).toEqual({
+        line: null,
+        question: null,
+        target: { kind: "device", deviceId: air.id },
+      });
   });
 
-  it("both apps send the selected Home target unchanged with a fresh key", () => {
+  it("says what to do on one that can't be switched to yet", () => {
+    const line = (patch: Partial<MachineSummary>) => page({ ...air, ...patch })!.line;
+    const asleepSince = "2026-12-07T10:00:00.000Z";
+    expect(line({ status: "offline", asleepSince })).toBe("Wake it to switch");
+    expect(line({ status: "offline" })).toBe("Wake it and open Opensteer to switch");
+    expect(line({ status: "needs-update" })).toBe("Update Opensteer on it to switch");
+  });
+
+  it("asks once, when a subscription ends and files go", () => {
+    expect(page(air, "ok", "cloud-computer")!.question).toEqual({
+      title: "Switch to MacBook Air?",
+      detail:
+        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+    });
+    // One that Opensteer gave has no subscription.
+    expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
+      "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
+    );
+  });
+
+  it("is nothing on a phone, on the computer they run on, or while a switch goes on", () => {
+    expect(page({ ...air, device: { form: "phone", platform: "android" } })).toBeNull();
+    expect(page(studio)).toBeNull();
+    for (const scene of [null, "moving", "moving-packing", "stopping", "paused", "moved"] as const)
+      expect(page(air, scene)).toBeNull();
+  });
+
+  it("sends that computer unchanged with a fresh key", () => {
     for (const target of [
       { kind: "device", deviceId: "dev_00000000-0000-4000-8000-000000000001" },
       { kind: "cloud-computer", computerId: "cc_00000000-0000-4000-8000-000000000002" },
@@ -203,77 +373,6 @@ describe("Change main computer", () => {
       expect(command).toMatchObject({ type: "mainComputer.change.start", target });
       expect(command.idempotencyKey).not.toBe(mainComputerChangeCommand(target).idempotencyKey);
     }
-  });
-
-  it("lists the other computers, an asleep one shown but not choosable, and never a phone", () => {
-    const list = choices();
-    expect(list.map(({ title, available }) => [title, available])).toEqual([
-      ["Build box", true],
-      ["Gaming PC", true],
-      ["MacBook Air", true],
-      ["Mac mini", false],
-      ["Get a Cloud Computer", true],
-    ]);
-    expect(list.map(({ detail }) => detail).slice(0, 4)).toEqual([
-      "Linux · Awake",
-      "Windows · Awake",
-      "Mac · Awake",
-      "Asleep. Wake it to choose it.",
-    ]);
-    expect(list[1]!.target).toEqual({ kind: "device", deviceId: "dev_windows" });
-    // The Account records any computer the app runs on as a `mac` main computer.
-    expect(list[0]!.kind).toBe("mac");
-  });
-
-  it("always ends with a Cloud Computer: the one waiting for Opensteer, else Get one", () => {
-    expect(choices().at(-1)).toMatchObject({
-      kind: "get-cloud-computer",
-      detail: "Always on, even when your computer sleeps",
-      target: null,
-    });
-    const waiting = {
-      id: CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-000000000002"),
-      status: "waiting-for-opensteer",
-      adoptsDeploymentId: deploymentId,
-    } as unknown as CloudComputerView;
-    expect(choices([waiting]).at(-1)).toMatchObject({
-      kind: "cloud-computer",
-      title: "Cloud Computer",
-      available: true,
-      target: { kind: "cloud-computer", computerId: waiting.id },
-    });
-  });
-
-  it("says what happens in four lines", () => {
-    expect(
-      mainComputerChangeConsequences({
-        from: "Studio Mac",
-        fromCloudComputer: false,
-        to: "MacBook Air",
-        work: {
-          tasks: 12,
-          automations: 1,
-          staying: { tasks: 2, automations: 0, folders: ["/Users/sam/code", "/Users/sam/site"] },
-        },
-      }),
-    ).toEqual([
-      "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
-      "Moving along: 12 tasks and 1 automation. Each task goes on with its messages so far.",
-      "Staying on Studio Mac: 2 tasks, for the files in /Users/sam/code and /Users/sam/site there.",
-      "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
-      "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on MacBook Air.",
-    ]);
-  });
-
-  it("says what is true of any move until it is counted, and nothing of what there is none of", () => {
-    const lines = (work: Parameters<typeof mainComputerChangeConsequences>[0]["work"]) =>
-      mainComputerChangeConsequences({ from: "Old", fromCloudComputer: false, to: "New", work });
-    expect(lines(null).slice(1, 3)).toEqual([
-      "Your tasks and automations move along and go on with their messages so far.",
-      "Those that work in a folder of their own on Old stay there.",
-    ]);
-    const none = { tasks: 0, automations: 0 };
-    expect(lines({ ...none, staying: { ...none, folders: [] } })).toHaveLength(3);
   });
 });
 
@@ -296,39 +395,25 @@ describe("the words people see", () => {
   });
 });
 
-describe("Opensteer held while moving onto this computer", () => {
+describe("what a switch to this computer waits for", () => {
   it("says each reason apart, with what to do next", () => {
-    expect(moveHereProblemLine("download")).toBe(
-      "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+    const line = (problem: Parameters<typeof moveHereProblemLine>[0]["problem"], needed?: number) =>
+      moveHereProblemLine({ problem, neededBytes: needed });
+    expect(line(null)).toBeNull();
+    expect(line("sign-in")).toBe("Sign in to Opensteer to finish switching");
+    expect(line("download")).toBe(
+      "Your files didn’t arrive intact, even after copying them again.",
     );
-    expect(moveHereProblemLine("space", 2_400_000_000)).toBe(
+    expect(line("space", 2_400_000_000)).toBe(
       "This computer needs at least 2.4 GB free to finish. Free up space and this continues by itself.",
     );
-    expect(moveHereProblemLine("space", 350_200_000)).toContain("at least 351 MB free");
-    expect(moveHereProblemLine("space", null)).toBe(
+    expect(line("space", 350_200_000)).toContain("at least 351 MB free");
+    expect(line("space")).toBe(
       "This computer is out of space. Free up space and this continues by itself.",
     );
-    expect(moveHereProblemLine("start")).toBe(
-      "Opensteer can’t be set up on this computer yet, and keeps trying. If its folder is on another disk, connect that disk. If this doesn’t clear up, restart this computer.",
-    );
-    expect(moveHereProblemLine("account")).toBe(
-      "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
-    );
-  });
-});
-
-describe("what happens to the computer Opensteer leaves", () => {
-  it("says how long a Cloud Computer is kept once Opensteer leaves it", () => {
-    expect(
-      mainComputerChangeConsequences({
-        from: "Cloud Computer",
-        fromCloudComputer: true,
-        to: "Studio Mac",
-        work: null,
-      })[3],
-    ).toBe(
-      "Your Cloud Computer is turned off and its subscription ends. Its browser, its Linux workspace and its files are kept for 30 days, in case you move back. After that they’re deleted for good.",
-    );
+    expect(line("start")).toMatch(/^Opensteer can’t be set up on this computer yet, and keeps/u);
+    expect(line("account")).toMatch(/^Can’t reach the computer Opensteer switches from, or your/u);
+    expect(line("update")).toMatch(/^Update Opensteer on this computer to finish\./u);
   });
 });
 

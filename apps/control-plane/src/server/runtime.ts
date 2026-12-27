@@ -1,6 +1,7 @@
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { followHomeReleases } from "../cloud-computers/home-release-follower.js";
+import { noteConfiguredRelease } from "../cloud-computers/home-releases.js";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
@@ -446,16 +447,18 @@ export async function startControlPlane(
 
     // The Home's updates come from the public list; see home-release-follower.ts.
     let releasePass: Promise<void> | undefined;
+    const started = new Date();
     const runReleasePass = () => {
       if (!cloud?.restoreRead || releasePass) return;
       const { release: configured, restoreRead } = cloud;
-      releasePass = followHomeReleases({ database, configured, restoreRead })
+      releasePass = noteConfiguredRelease(database, configured, started)
+        .then(() => followHomeReleases({ database, configured, restoreRead }))
         .then((news) => {
           if (!news) return;
           const { state, version, why } = news;
           logAccountEvent(
             server.log,
-            `account.home_release.${state}`,
+            state === "named" ? "account.home_release.named" : "account.home_release.refused",
             { version, ...(why ? { message: why } : {}) },
             why ?? `Every Cloud Computer is given ${version} now`,
           );

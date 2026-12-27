@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -52,6 +52,18 @@ it("reads a folder an administrator controls, and none this user can change", as
     icacls(product, "/grant", `${system}:(OI)(CI)F`, "/grant", `${users}:(OI)(CI)RX`);
     expect(await access(directory)).toEqual({ controlled: true, strangers: false });
     expect(await read()).toEqual({ kind: "none" });
+
+    // Copied in, a file takes over the folder's list. Moved in, it keeps the one that it had.
+    const settings = join(directory, "settings.json");
+    const mine = join(product, "mine.json");
+    await writeFile(mine, "{}");
+    icacls(mine, "/grant", `${users}:F`);
+    await copyFile(mine, settings);
+    expect(await read()).toMatchObject({ kind: "files", files: { "settings.json": "{}" } });
+    await rename(mine, settings);
+    expect(await read()).toEqual({ kind: "unusable", problem });
+    icacls(settings, "/reset");
+    expect(await read()).toMatchObject({ kind: "files" });
   } finally {
     await rm(product, { recursive: true });
   }

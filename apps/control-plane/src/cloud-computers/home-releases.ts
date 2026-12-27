@@ -1,6 +1,7 @@
 import {
   CloudComputerBootReleaseSchema,
   CloudComputerReleaseSchema,
+  type CloudComputerId,
 } from "@opensteer/control-plane-protocol";
 import type { Kysely, Transaction } from "kysely";
 import { sql } from "kysely";
@@ -35,12 +36,75 @@ export function beyondRestore(needs: RestoreRead, read: RestoreRead): string | u
   return undefined;
 }
 
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
+/**
+ * The Runner of a Cloud Computer's Linux computer, as its release names it: the archive, and the
+ * Claude Code it was checked with. That one is not ours to pass on, so the computer fetches it from
+ * its maker.
+ */
+export const ReleasedRunnerSchema = z.strictObject({
+  sha256,
+  claude: z.strictObject({
+    version: z.string().regex(/^\d+\.\d+\.\d+$/u),
+    sha512: z.string().regex(/^[0-9a-f]{128}$/u),
+  }),
+});
+export type ReleasedRunner = z.infer<typeof ReleasedRunnerSchema> & {
+  readonly version: string;
+  readonly sourceRevision: string;
+  /**
+   * Since when the archive asked about has been given out. Undefined for one that is held, that is
+   * ahead of the Home, or that this Account never gave out.
+   */
+  readonly givenSince?: Date | undefined;
+};
+
 /**
  * A release taken from the public list, with what bringing a Home of it back needs. The settings
  * can change after it was named, and differ between two copies of this Account while one replaces
  * the other, so each copy compares it with its own whenever it chooses.
  */
-export const FollowedReleaseSchema = HomeReleaseSchema.extend({ restore: RestoreReadSchema });
+export const FollowedReleaseSchema = HomeReleaseSchema.extend({
+  restore: RestoreReadSchema,
+  /** Absent in a release that brings no Runner. */
+  runner: ReleasedRunnerSchema.optional(),
+  /** The first Cloud Computer that failed to update to it. A second one holds it. */
+  wentBack: z.string().optional(),
+});
+
+/**
+ * What a Home says of an update that failed. `release`: that version itself was at fault. `local`:
+ * this computer was, by its disk, its network or an old leftover. `unconfirmed`: that version did
+ * not pass its check, and the one before runs again. Only its word: no one Home stops a release.
+ */
+export const HomeUpdateFailureSchema = z.enum(["release", "local", "unconfirmed"]);
+export type HomeUpdateFailure = z.infer<typeof HomeUpdateFailureSchema>;
+
+/** Why a Home has not yet tried a release on a copy of its database, in words for the operator. */
+const trialWaits = {
+  memory: "it has too little free memory",
+  disk: "its disk has too little room",
+  timeout: "making the copy takes too long",
+} as const;
+export const HomeTrialWaitSchema = z.enum(["memory", "disk", "timeout"]);
+export type HomeTrialWait = z.infer<typeof HomeTrialWaitSchema>;
+
+/** Whether an update that began to wait at `since` has waited a day. Shorter waits end by themselves. */
+export function longUpdateWait(since: string, now: Date): boolean {
+  return now.getTime() - Date.parse(since) >= 24 * 60 * 60_000;
+}
+
+/** What the operator hears of a long wait to try a release on a copy of a Home's database. */
+export function longTrialWait(
+  version: string,
+  since: string,
+  reason: HomeTrialWait,
+  now: Date,
+): string | undefined {
+  if (!longUpdateWait(since, now)) return undefined;
+  const minute = new Date(since).toISOString().slice(0, 16).replace("T", " ");
+  return `A Home has waited since ${minute} UTC to try an update, now ${version}, on a copy of its database: ${trialWaits[reason]}. It keeps running what it has.`;
+}
 
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */
 export function newerVersion(left: string, right: string): boolean {
@@ -81,7 +145,7 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
   for (const row of rows) {
     const found = FollowedReleaseSchema.safeParse(row.release);
     if (!found.success || beyondRestore(found.data.restore, read)) continue;
-    const { restore: _restore, ...release } = found.data;
+    const { restore: _restore, runner: _runner, wentBack: _wentBack, ...release } = found.data;
     return release;
   }
   return undefined;
@@ -114,14 +178,69 @@ export async function currentHomeRelease(
   return release;
 }
 
+/**
+ * The Runner of a computer's Linux machine: that of the newest release its own Home already runs, or
+ * has passed, and nobody holds. So it is never ahead of its Home, whose update may have failed.
+ * Before that Home has said what it runs, it is what the computer was made with: in a move the
+ * Linux machine stands ready before its Opensteer has come. Undefined while this Account follows no
+ * list. With an `archive` that lies there or runs, also since when that one has been given out.
+ */
+export async function releasedRunner(
+  db: Db,
+  { restoreRead }: HomeReleaseSettings,
+  computerId: CloudComputerId,
+  archive?: string,
+): Promise<ReleasedRunner | undefined> {
+  if (!restoreRead) return undefined;
+  const home = await db
+    .selectFrom("cloudComputers")
+    .leftJoin("cloudComputerHealth", "cloudComputerHealth.computerId", "cloudComputers.id")
+    .select(["cloudComputers.release", "cloudComputerHealth.report"])
+    .where("cloudComputers.id", "=", computerId)
+    .executeTakeFirst();
+  if (!home) return undefined;
+  const [runs] = (home.report ?? home.release).version.split("-");
+  const number = sql`string_to_array(version, '.')::integer[]`;
+  const given = db
+    .selectFrom("homeReleases")
+    .where("state", "=", "named")
+    .where(sql<boolean>`release->'runner' is not null`)
+    .where(sql<boolean>`${number} <= string_to_array(${runs}, '.')::integer[]`);
+  const newest = await given
+    .select(["version", "release", "sourceSha"])
+    .orderBy(number, "desc")
+    .limit(1)
+    .executeTakeFirst();
+  const found = FollowedReleaseSchema.safeParse(newest?.release).data?.runner;
+  if (!newest?.sourceSha || !found) return undefined;
+  const asked = archive
+    ? await given
+        .select("namedAt")
+        .where(sql<string>`release->'runner'->>'sha256'`, "=", archive)
+        .orderBy("namedAt")
+        .limit(1)
+        .executeTakeFirst()
+    : undefined;
+  return {
+    ...found,
+    version: newest.version,
+    sourceRevision: newest.sourceSha,
+    ...(archive ? { givenSince: asked?.namedAt ?? undefined } : {}),
+  };
+}
+
 /** What the operator sees: each release looked at, newest first, and why one is not given out. */
-export function listHomeReleases(db: Db) {
-  return db
+export async function listHomeReleases(db: Db) {
+  const rows = await db
     .selectFrom("homeReleases")
     .select(["version", "sourceSha", "state", "why", "lookedAt", "namedAt"])
+    .select(sql<string | null>`release->>'wentBack'`.as("wentBack"))
     .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
     .limit(20)
     .execute();
+  return rows.map((row) =>
+    row.why === inSettings ? { ...row, state: "in-settings" as const } : row,
+  );
 }
 
 /**
@@ -138,15 +257,95 @@ export async function holdHomeRelease(db: Db, version: string, why: string, now:
     .execute();
 }
 
-/** Ends a hold. The release is looked at anew before anybody gets it. */
-export async function endHomeReleaseHold(db: Db, version: string) {
+const inSettings = "Named in the settings.";
+const buildSchema = z.object({
+  installerSha256: z.string(),
+  images: z.object({ host: z.string(), gateway: z.string(), "channel-runtime": z.string() }),
+});
+
+/** What a release is: its installer and the images a Home fetches. Its number can be given again. */
+function buildOf(release: z.infer<typeof buildSchema>): string {
+  const { host, gateway, "channel-runtime": channels } = release.images;
+  return [
+    release.installerSha256,
+    ...[host, gateway, channels].map((image) => image.split("@")[1]),
+  ].join();
+}
+
+const ownRow = (configured: HomeRelease, now: Date) => ({
+  release: JSON.stringify(configured),
+  sourceSha: null,
+  // Not taken from the list. The list can still name it later.
+  state: "refused" as const,
+  why: inSettings,
+  lookedAt: now,
+  namedAt: now,
+});
+
+/**
+ * Writes down the release an Account's settings name, given out `since` this copy of it started.
+ * So a Home's failure holds it like one from the list, and one from before it was named does not.
+ * Another build of the same number is another release and ends a hold of the last one. A release
+ * held before anybody had seen it stays held.
+ * Said again at every look, it changes nothing, unless the row was lost to an earlier Account that
+ * knew no such rows. Of two copies with other settings, the one that started last stays.
+ */
+export async function noteConfiguredRelease(
+  db: Kysely<ControlPlaneDatabaseSchema>,
+  configured: HomeRelease,
+  since: Date,
+) {
+  const { version } = configured;
+  const own = ownRow(configured, since);
+  await db.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("homeReleases")
+      .values({ version, ...own })
+      .onConflict((conflict) => conflict.column("version").doNothing())
+      .execute();
+    const row = await tx
+      .selectFrom("homeReleases")
+      .select(["state", "release", "namedAt"])
+      .where("version", "=", version)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const known = buildSchema.safeParse(row.release).data;
+    // Looked at on the list and refused, and named by hand all the same.
+    const onlyRefused = row.state === "refused" && !row.namedAt;
+    const buildBefore =
+      known && buildOf(known) !== buildOf(configured) && row.namedAt && row.namedAt < since;
+    if (!onlyRefused && !buildBefore) return;
+    await tx.updateTable("homeReleases").set(own).where("version", "=", version).execute();
+  });
+}
+
+/**
+ * Ends a hold. A release of the list is looked at anew before anybody gets it. The one in the
+ * settings is given out again at once, and a failure from before does not hold it a second time.
+ */
+export async function endHomeReleaseHold(
+  db: Db,
+  version: string,
+  configured: HomeRelease,
+  now: Date,
+) {
   requireVersion(version);
-  const { numDeletedRows } = await db
-    .deleteFrom("homeReleases")
-    .where("version", "=", version)
-    .where("state", "=", "held")
-    .executeTakeFirstOrThrow();
-  if (!numDeletedRows) throw new ControlPlaneError("not_found", "Nobody holds that release.");
+  const ended =
+    version === configured.version
+      ? await db
+          .updateTable("homeReleases")
+          .set(ownRow(configured, now))
+          .where("version", "=", version)
+          .where("state", "=", "held")
+          .returning("version")
+          .executeTakeFirst()
+      : await db
+          .deleteFrom("homeReleases")
+          .where("version", "=", version)
+          .where("state", "=", "held")
+          .returning("version")
+          .executeTakeFirst();
+  if (!ended) throw new ControlPlaneError("not_found", "Nobody holds that release.");
 }
 
 function requireVersion(version: string) {

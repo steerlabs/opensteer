@@ -56,7 +56,11 @@ import {
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
-import { companyGateReason, SessionExchangeResponseSchema } from "@opensteer/protocol";
+import {
+  companyGateReason,
+  SessionExchangeResponseSchema,
+  sessionExchangePath,
+} from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   asInput,
@@ -4615,6 +4619,347 @@ describe("MobileClient and this iPhone's apps", () => {
     const row = client.getSnapshot().rows.find((candidate) => candidate.deploymentId === serverId);
     expect(row?.status).toBe("needs-sign-in");
     client.dispose();
+  });
+
+  describe("when Opensteer switches to another computer", () => {
+    /** The same Opensteer, now on a computer with a key of its own. */
+    const home = (authorityKeys?: ReturnType<typeof testHostAuthorityKeys>) =>
+      asInput(
+        testDeploymentConnection({
+          ...(authorityKeys ? { authorityKeys } : {}),
+          deploymentId: serverId,
+          route: { generation: authorityKeys ? 2 : 1, kind: "connect" },
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        }),
+      );
+    const switched = () => home(testHostAuthorityKeys());
+    const signedIn = async (enrolled: boolean) => {
+      const files = new MemoryPrivateFilesystem();
+      const records = createSecureRecordStore({
+        keyPrefix: "test",
+        secureStore: new MemorySecureStore(),
+      });
+      const phone = boundOwner(serverId);
+      /** What the computer at the address says of the sign-in this phone holds; null: nothing. */
+      const answering: {
+        stands: boolean | null | Promise<boolean>;
+        readonly asked: (string | null)[];
+      } = {
+        stands: true,
+        asked: [],
+      };
+      const account = accountFetch();
+      const start = () => {
+        const answers: { verification?: HostEpochAgreement } = {};
+        const port = testPort(
+          Object.assign(answers, { held: false, realCredentials: true } as const),
+        );
+        const { client, opened } = open(port.factory, files, {
+          accountOrigin,
+          fetch: async (input, init) => {
+            if (!String(input).endsWith(sessionExchangePath)) return account(input, init);
+            answering.asked.push(new Headers(init?.headers).get("authorization"));
+            if (answering.stands === null) throw new HostTransportError("unreachable");
+            return Response.json({ stands: await answering.stands });
+          },
+          records,
+          ...(enrolled ? { iphoneApps: phone.owner } : {}),
+        });
+        const establish = vi
+          .spyOn(client.sessionExchange, "establish")
+          .mockResolvedValue(sessionExchangeResponse());
+        return {
+          answering,
+          answers,
+          client,
+          establish,
+          opened,
+          /** The computer that answers there no longer takes this phone's session. */
+          refuse: () => port.refusals.at(-1)!(),
+          status: () => client.getSnapshot().rows[0]?.status,
+        };
+      };
+      const before = start();
+      await before.client.initialize();
+      await signInTestAccount(before.client, before.opened);
+      await settle();
+      await before.client.sessions.save(personalSession());
+      await before.client.catalog.upsert(home());
+      await before.client.select(serverId);
+      await settle();
+      expect(before.status()).toBe("connected");
+      expect(before.establish).not.toHaveBeenCalled();
+      return { ...before, files, phone, start };
+    };
+
+    it.each([true, false])("goes on there by itself, once (a device there: %s)", async (device) => {
+      const { client, establish, files, answering, status } = await signedIn(device);
+      await client.catalog.upsert(switched());
+      await vi.waitFor(() => expect(establish).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      expect(files.text("/private/signed-out.json")).toBeNull();
+      // Any later try at that computer uses the sign-in it has.
+      await client.retrySelection();
+      await settle();
+      expect(establish).toHaveBeenCalledOnce();
+      expect(answering.asked).toEqual([`PersonalRemote ${personalSession().token}`]);
+      client.dispose();
+    });
+
+    it("goes on there by itself when the switch came while the app was closed", async () => {
+      const { client, start } = await signedIn(true);
+      client.dispose();
+      const next = start();
+      await next.client.initialize();
+      await settle();
+      await next.client.catalog.upsert(switched());
+      await vi.waitFor(() => expect(next.establish).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(next.status()).toBe("connected"));
+      next.client.dispose();
+    });
+
+    it.each([true, false])(
+      "goes on there by itself when that computer refused it before the account named it (a device there: %s)",
+      async (device) => {
+        const { answers, client, establish, files, refuse, status } = await signedIn(device);
+        vi.spyOn(client.directoryRefresh, "refreshNow").mockImplementation(async () => {
+          delete answers.verification;
+          await client.catalog.upsert(switched());
+        });
+        answers.verification = "identity-mismatch";
+        refuse();
+        await vi.waitFor(() => expect(establish).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(status()).toBe("connected"));
+        await settle();
+        expect(establish).toHaveBeenCalledOnce();
+        expect(files.text("/private/signed-out.json")).toBeNull();
+        client.dispose();
+      },
+    );
+
+    it.each([true, false])(
+      "asks the person once its sign-in was ended, there or where it was made (a device there: %s)",
+      async (device) => {
+        const { client, establish, files, answering, start, status } = await signedIn(device);
+        answering.stands = false;
+        await client.catalog.upsert(switched());
+        await vi.waitFor(() => expect(status()).toBe("needs-sign-in"));
+        await client.retrySelection();
+        await settle();
+        expect(establish).not.toHaveBeenCalled();
+        expect(files.text("/private/signed-out.json")).toContain(serverId);
+        client.dispose();
+        // Nor does it ask again: this phone is signed out.
+        const asked = answering.asked.length;
+        answering.stands = true;
+        const next = start();
+        await next.client.initialize();
+        await settle();
+        expect(next.establish).not.toHaveBeenCalled();
+        expect(answering.asked).toHaveLength(asked);
+        // The person's own sign-in is as before.
+        await next.client.signIn(serverId);
+        await vi.waitFor(() => expect(next.status()).toBe("connected"));
+        next.client.dispose();
+      },
+    );
+
+    it.each([true, false])(
+      "asks the person when its sign-in ended at the same computer (a device there: %s)",
+      async (device) => {
+        const { client, establish, answering, refuse, status } = await signedIn(device);
+        answering.stands = false;
+        refuse();
+        await vi.waitFor(() => expect(status()).toBe("needs-sign-in"));
+        await client.catalog.upsert(switched());
+        await client.retrySelection();
+        await settle();
+        expect(establish).not.toHaveBeenCalled();
+        expect(status()).toBe("needs-sign-in");
+        client.dispose();
+      },
+    );
+
+    it("signs in nowhere while nobody answers, and goes by the answer once there is one", async () => {
+      for (const stands of [true, false]) {
+        const { client, establish, answering, refuse, status } = await signedIn(true);
+        answering.stands = null;
+        refuse();
+        await client.catalog.upsert(switched());
+        await vi.waitFor(() => expect(answering.asked.length).toBeGreaterThan(0));
+        await settle();
+        expect(establish).not.toHaveBeenCalled();
+        answering.stands = stands;
+        await client.retrySelection();
+        await vi.waitFor(() => expect(status()).toBe(stands ? "connected" : "needs-sign-in"));
+        expect(establish).toHaveBeenCalledTimes(stands ? 1 : 0);
+        client.dispose();
+      }
+    });
+
+    it.each(["signIn", "openDeployment"] as const)(
+      "ignores a refused login's late answer while %s is committing the new choice",
+      async (action) => {
+        const { client, answering, establish, files, status } = await signedIn(true);
+        const answer = deferred<boolean>();
+        answering.stands = answer.promise;
+        await client.catalog.upsert(switched());
+        await vi.waitFor(() => expect(answering.asked).toHaveLength(1));
+
+        // The tap reads the row, then commits it in selection order. The previous
+        // attempt still exists while that second catalog read is outstanding.
+        const load = client.catalog.load.bind(client.catalog);
+        const selecting = deferred<void>();
+        const release = deferred<void>();
+        vi.spyOn(client.catalog, "load")
+          .mockImplementationOnce(load)
+          .mockImplementationOnce(async () => {
+            selecting.resolve();
+            await release.promise;
+            return load();
+          });
+        const signingIn = client[action](serverId);
+        await selecting.promise;
+        answer.resolve(false);
+        await settle();
+        release.resolve();
+        await signingIn;
+        await settle();
+        expect(establish).toHaveBeenCalledOnce();
+        expect(status()).toBe("connected");
+        expect(files.text("/private/signed-out.json") ?? "").not.toContain(serverId);
+        expect(await client.sessions.load(personalSession().deploymentId)).not.toBeNull();
+        client.dispose();
+      },
+    );
+
+    it("finishes clearing the refused login before saving the person's new one", async () => {
+      const { client, answering, establish, status } = await signedIn(true);
+      const clear = client.sessions.clear;
+      const clearing = deferred<void>();
+      const release = deferred<void>();
+      vi.spyOn(client.sessions, "clear").mockImplementationOnce(async (id) => {
+        clearing.resolve();
+        await release.promise;
+        await clear(id);
+      });
+      answering.stands = false;
+      await client.catalog.upsert(switched());
+      await clearing.promise;
+      const signingIn = client.signIn(serverId);
+      await settle();
+      release.resolve();
+      await signingIn;
+      await settle();
+      expect(establish).toHaveBeenCalledOnce();
+      expect(await client.sessions.load(personalSession().deploymentId)).not.toBeNull();
+      expect(status()).toBe("connected");
+      client.dispose();
+    });
+
+    it("keeps the new sign-in when the old refusal's directory refresh finishes", async () => {
+      const { client, refuse, establish, status } = await signedIn(true);
+      const refresh = deferred<void>();
+      vi.spyOn(client.directoryRefresh, "refreshNow").mockReturnValueOnce(refresh.promise);
+      refuse();
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      const signedInClient = client.getSnapshot().selection.hostClient;
+      refresh.resolve();
+      await settle();
+      expect(establish).toHaveBeenCalledOnce();
+      expect(client.getSnapshot().selection.hostClient).toBe(signedInClient);
+      client.dispose();
+    });
+
+    it("asks for sign-in without spending a refused login while automatic sign-in is off", async () => {
+      const { client, answering, establish, files, phone, status } = await signedIn(true);
+      phone.owner.automaticSignInAllowed = () => false;
+      await client.catalog.upsert(switched());
+      await settle();
+      await client.retrySelection();
+      await settle();
+      expect(answering.asked).toEqual([]);
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      expect(files.text("/private/signed-out.json")).toBeNull();
+      phone.owner.automaticSignInAllowed = () => true;
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      expect(establish).toHaveBeenCalledOnce();
+      client.dispose();
+    });
+
+    it("discards the exchange if automatic sign-in switches off before it finishes", async () => {
+      const { client, establish, phone, status } = await signedIn(true);
+      const exchange = deferred<ReturnType<typeof sessionExchangeResponse>>();
+      establish.mockReturnValueOnce(exchange.promise);
+      const id = personalSession().deploymentId;
+      const before = await client.sessions.load(id);
+      await client.catalog.upsert(switched());
+      await vi.waitFor(() => expect(establish).toHaveBeenCalledOnce());
+      phone.owner.automaticSignInAllowed = () => false;
+      exchange.resolve(sessionExchangeResponse());
+      await settle();
+      expect(await client.sessions.load(id)).toEqual(before);
+      expect(status()).toBe("needs-sign-in");
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      client.dispose();
+    });
+
+    it("leaves a removed phone signed out when the person opens its row before Set up again", async () => {
+      const { client, establish, files, phone, status } = await signedIn(true);
+      phone.owner.removedDeploymentId = () => serverId;
+      phone.removedByHost();
+      await settle();
+      await client.openDeployment(serverId);
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      expect(files.text("/private/signed-out.json")).toContain(serverId);
+      phone.owner.removedDeploymentId = () => null;
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      client.dispose();
+    });
+
+    it("stays signed out when the person signs out before the new session is there", async () => {
+      const { client, establish, status } = await signedIn(true);
+      establish.mockRejectedValue(new HostSessionExchangeError("unavailable", "Not yet"));
+      await client.catalog.upsert(switched());
+      await vi.waitFor(() => expect(establish).toHaveBeenCalled());
+      await client.signOut(serverId);
+      const tried = establish.mock.calls.length;
+      await client.retrySelection();
+      await settle();
+      expect(establish).toHaveBeenCalledTimes(tried);
+      expect(status()).toBe("needs-sign-in");
+      client.dispose();
+    });
+
+    it("stays signed out when the person signed out on this phone", async () => {
+      const { client, establish, status } = await signedIn(true);
+      await client.signOut(serverId);
+      await client.catalog.upsert(switched());
+      await client.retrySelection();
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      client.dispose();
+    });
+
+    it("stays signed out when the phone was removed there", async () => {
+      const { client, establish, phone, status } = await signedIn(true);
+      phone.removedByHost();
+      await settle();
+      await client.catalog.upsert(switched());
+      await client.retrySelection();
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      client.dispose();
+    });
   });
 
   it("J2: signs out even when the Host cannot be told, and says so", async () => {

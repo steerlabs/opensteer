@@ -220,7 +220,7 @@ function deviceRowStatus(
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { status: stopped, tone: "waiting" };
-  // "Awake", or "On" for a server, as the footer and Change… say it.
+  // "Awake", or "On" for a server, as the footer says it.
   const status = computerStatus(machine, now);
   // A phone of only its screen is as its screen is; one with the app is as the phone is.
   if (isScreenOnly(machine)) {
@@ -242,7 +242,11 @@ function deviceRowStatus(
   return {
     status: status.label,
     tone:
-      machine.status === "online" ? "online" : machine.status === "offline" ? "offline" : "waiting",
+      machine.status === "online"
+        ? "online"
+        : machine.status === "offline" && !machine.unconfirmed
+          ? "offline"
+          : "waiting",
   };
 }
 
@@ -299,7 +303,7 @@ function mainMachineTone(machine: MachineSummary | null, now: Date): DeviceRowTo
   if (machine.signInRequired) return "attention";
   if (deviceStoppedLabel(machine, now)) return "waiting";
   if (isDeviceAsleep(machine)) return "asleep";
-  if (machine.status === "offline") return "offline";
+  if (machine.status === "offline" && !machine.unconfirmed) return "offline";
   if (machine.status === "online") return "online";
   return "waiting";
 }

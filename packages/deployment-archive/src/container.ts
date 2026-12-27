@@ -1,14 +1,5 @@
 import { constants as fsConstants, existsSync, type BigIntStats } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  readlink,
-  rm,
-  symlink,
-  type FileHandle,
-} from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readlink, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -30,6 +21,7 @@ import {
   type ArchiveManifest,
   type ArchiveTreeRoot,
 } from "./manifest.js";
+import { makeLink } from "./links.js";
 import { openArchive, type SealedArchiveHeader } from "./sealing.js";
 
 const block = 512;
@@ -1102,7 +1094,12 @@ async function createDirectory(
  * refused as the link is made. Where a link points is kept and never followed.
  */
 class ArchivedLinks {
-  readonly #links: { readonly path: string; readonly name: string; readonly target: string }[] = [];
+  readonly #links: {
+    readonly path: string;
+    readonly name: string;
+    readonly target: string;
+    readonly root: string;
+  }[] = [];
 
   add(
     entry: TarEntry,
@@ -1118,12 +1115,13 @@ class ArchivedLinks {
       path: join(placed.root, ...placed.segments),
       name: entry.path,
       target: entry.linkpath!,
+      root: placed.root,
     });
   }
 
   async place(): Promise<void> {
-    for (const { path, name, target } of this.#links)
-      await symlink(target, path).catch((error: unknown) => {
+    for (const { path, name, target, root } of this.#links)
+      await makeLink(target, path, root).catch((error: unknown) => {
         if (errnoCode(error) !== "EEXIST") throw error;
         throw new ArchiveFormatError(`${name} is more than one entry`);
       });

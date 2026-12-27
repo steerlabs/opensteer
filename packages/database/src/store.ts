@@ -2344,7 +2344,7 @@ export class OpensteerStore {
   }
 }
 export { machineIsManagedBy, type MachineOwnershipRecord } from "./machine-ownership.js";
-export { enqueueThreadInputInTransaction } from "./thread-inbox.js";
+export { enqueueThreadInputInTransaction, requireAccountInPlace } from "./thread-inbox.js";
 
 export { threadPathLinks, type ChannelLinks } from "./store-primitives.js";
 export { configuredBootstrapEnrollmentLifetimeMs } from "./runner-store.js";
@@ -2354,7 +2354,7 @@ export type { RevokedRunGrant } from "./run-grants.js";
 export type { CreateThreadInput } from "./thread-store.js";
 export type { ThreadCreationResult } from "./thread-store.js";
 export type { BridgeChatSource, ThreadInputSource } from "./thread-store.js";
-export type { EnqueueThreadInputRequest } from "./thread-store.js";
+export type { AccountInPlace, EnqueueThreadInputRequest } from "./thread-store.js";
 export type { EnqueuedThreadInput } from "./thread-store.js";
 export type { SteerThreadInputRequest } from "./thread-store.js";
 export type { CancelThreadInputRequest } from "./thread-store.js";

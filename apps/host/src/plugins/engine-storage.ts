@@ -76,6 +76,24 @@ export async function engineDemand(
   });
 }
 
+/**
+ * Renewals of saved sign-ins the engine has under way. A move waits for them, so that the snapshot
+ * has what they got. One not confirmed for the engine's `renewalLease` ended with its process.
+ */
+export async function pluginRenewalsUnderWay(database: Kysely<DatabaseSchema>): Promise<number> {
+  const grants = "plugin_engine.plugin_engine_oauth_grants";
+  const exists = await sql<{ present: boolean }>`
+    select to_regclass(${grants}) is not null as present`.execute(database);
+  if (!exists.rows[0]?.present) return 0;
+  const { rows } = await sql<{ count: number }>`
+    select count(*)::int as count from ${sql.table(grants)}
+    where starts_with(status, 'refresh_')
+      and updated_at > (clock_timestamp() at time zone 'UTC') - interval '20 seconds'`.execute(
+    database,
+  );
+  return rows[0]?.count ?? 0;
+}
+
 /** What each active plugin declares as its icons. */
 export async function enginePluginIcons(databaseUrl: string, owner: string): Promise<unknown[]> {
   return readEngineState(databaseUrl, async (client) => {

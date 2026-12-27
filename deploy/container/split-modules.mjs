@@ -15,6 +15,7 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  unlinkSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { parse } from "yaml";
@@ -54,7 +55,7 @@ const settle = (folder) => {
       const name = path.slice(path.lastIndexOf(`node_modules${sep}`) + 13).replaceAll(sep, "/");
       if (!names.has(name))
         throw new Error(`${path} leads nowhere, and ${name} is no package of this workspace.`);
-      rmSync(path);
+      unlinkSync(path);
     } else lutimesSync(path, 0, 0);
   }
   lutimesSync(folder, 0, 0);

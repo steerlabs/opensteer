@@ -10,11 +10,41 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import {
   describeStore,
+  pendingEvent,
   testRunnerDescriptor,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
 import { expect, vi } from "vitest";
 import { FollowingWork } from "./following-work.js";
+
+/** A task whose agent was at work when the change of the main computer stopped it. */
+async function cutOff(f: StoreFixture, suffix: string) {
+  const task = await f.startRunFixture(suffix);
+  await f.store.enqueueRunnerControl({
+    type: "run.interrupt",
+    idempotencyKey: suffix,
+    keepQueueRunning: true,
+    forMove: true,
+    requestedBy: task.userId,
+    runId: task.run.id,
+    threadId: task.threadId,
+  });
+  await f.store.commitRunnerEvent({
+    environmentId: task.environmentId,
+    runnerBootId: task.runnerBootId,
+    runnerId: task.runnerId,
+    event: pendingEvent({
+      environmentId: task.environmentId,
+      bindingGeneration: task.bindingGeneration,
+      runId: task.run.id,
+      threadId: task.threadId,
+      ordinal: 1,
+      type: "run.interrupted",
+      data: { status: "interrupted" },
+    }),
+  });
+  return task;
+}
 
 /** A Home whose main computer was another one before, with an AI account of each owner on both. */
 async function movedHome(f: StoreFixture, suffix: string) {
@@ -75,9 +105,23 @@ async function movedHome(f: StoreFixture, suffix: string) {
   const there = { own: await add(former), company: await add(former, "ai") };
   const here = { own: own.harnessInstance.id, company: await add(own.environmentId, "ai") };
   /** A task of the former main computer on an account, as the change of it leaves one. */
-  const task = async (name: string, account: HarnessInstanceId, picked?: HarnessInstanceId) => {
-    const { threadId, thread, harnessInstance } = await f.createRunFixture(`${suffix}-${name}`);
+  const task = async (
+    name: string,
+    account: HarnessInstanceId,
+    picked?: HarnessInstanceId,
+    /** The account an agent of it was working with when the change cut it off. */
+    cutOffOn?: HarnessInstanceId,
+  ) => {
+    const { threadId, thread, harnessInstance } = cutOffOn
+      ? await cutOff(f, `${suffix}-${name}`)
+      : await f.createRunFixture(`${suffix}-${name}`);
     await commitPersonalMutation(f.database, async (tx) => {
+      if (cutOffOn)
+        await tx
+          .updateTable("runs")
+          .set({ environmentId: former, harnessInstanceId: cutOffOn })
+          .where("threadId", "=", threadId)
+          .execute();
       await tx
         .updateTable("threads")
         .set({ environmentId: former, harnessInstanceId: account, followsMainComputer: true })
@@ -156,6 +200,7 @@ async function movedHome(f: StoreFixture, suffix: string) {
     accountsKnown: known,
     onAccountAdded: added,
     companyAccounts,
+    onTakenOver: () => undefined,
     onError: (error) => errors.push(error),
   });
   const place = async () => {
@@ -276,9 +321,13 @@ describeStore("The work that follows a main computer, under a company", (it) => 
       "waits",
       [there.company],
     ]);
+    expect(work.takingOver).toBe(true);
     // The next round comes by itself.
     await expect.poll(() => home.at(placed), { timeout: 15_000 }).toBe(here.own);
+    // The task is there before the round has ended.
+    await work.idle();
     expect(await home.messages(placed)).toEqual([here.company]);
+    expect(work.takingOver).toBe(false);
 
     // One that comes while it waits for the company's accounts is matched with the rest.
     const waited = await home.task("waited", there.own);
@@ -306,6 +355,35 @@ describeStore("The work that follows a main computer, under a company", (it) => 
       here.company,
       [here.own],
     ]);
+  });
+
+  it("lets an agent that was cut off go on with the account it was working on, or wait for it", async ({
+    storeFixture: f,
+    onTestFinished,
+  }) => {
+    const home = await movedHome(f, "follow-cut-off");
+    onTestFinished(() => home.work.close());
+    const { here, there, userId, work } = home;
+    const runOf = async (task: ThreadId) => {
+      const [, [run]] = await home.everything(task);
+      return (run as { readonly harnessInstanceId: HarnessInstanceId }).harnessInstanceId;
+    };
+    // The person chose another account for the task while the agent was at work.
+    const own = await home.task("own", there.company, undefined, there.own);
+    await removeProvidedAccount(f.database, home.environmentId, here.company);
+    const company = await home.task("company", there.own, undefined, there.company);
+    expect(work.takingOver).toBe(true);
+    await home.place();
+    // Every task had its chance: from here on the person is asked.
+    expect(work.takingOver).toBe(false);
+    expect([await home.at(own), await home.at(company)]).toEqual(["waits", "waits"]);
+    expect([await runOf(own), await runOf(company)]).toEqual([there.own, there.company]);
+    await expect(work.continueTask(userId, company)).rejects.toMatchObject({ code: "conflict" });
+
+    const given = await home.add(home.environmentId, "ai");
+    await home.place();
+    expect([await home.at(own), await runOf(own)]).toEqual([given, here.own]);
+    expect([await home.at(company), await runOf(company)]).toEqual([here.own, given]);
   });
 
   it("never gives a message for the person's own account to the company's", async ({

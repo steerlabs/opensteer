@@ -6,6 +6,7 @@ import {
   MockCloudComputerAccount,
   MockHostClient,
   mockCloudComputerDeploymentId,
+  mockMainComputerStatus,
   type MockMainComputerScene,
   withToolStep,
 } from "@opensteer/client/mock";
@@ -53,6 +54,8 @@ async function render(
     readonly inviting?: boolean;
     /** What the Home says about its main computer: a move, a pause. */
     readonly main?: MockMainComputerScene;
+    /** This is the computer it switches to, and it needs a new sign-in: what its button does. */
+    readonly signInHere?: () => Promise<void>;
   } = {},
 ) {
   host = new MockHostClient({ latencyMs: 0 });
@@ -99,6 +102,15 @@ async function render(
       : { deployments: [] },
   } as unknown as React.ContextType<typeof ShellContext>;
   if (options.inviting && !cloud) (context as { desktopBridge: unknown }).desktopBridge = {};
+  if (options.signInHere)
+    Object.assign(context as object, {
+      desktopBridge: { reauthorize: options.signInHere },
+      deploymentAccess: {
+        account: { available: true, status: "signed-in" },
+        deployments: [],
+        mainComputer: { move: { problem: "sign-in" } },
+      },
+    });
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -264,167 +276,121 @@ describe("Devices: the main computer card", () => {
   const button = (label: string) =>
     [...document.querySelectorAll("button")].find((item) => item.textContent === label);
 
-  it("says where your agents run with Change…, and says nothing about backups", async () => {
+  it("says where your agents run, and says nothing about backups", async () => {
     const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
     await vi.waitFor(() => expect(card(container)?.textContent).toContain("Your agents run on"));
     expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
-    expect(button("Change…")).toBeDefined();
+    // Another computer has Switch on its own page.
+    expect(button("Switch")).toBeUndefined();
   });
 
-  it("offers no Change… where the Home says nothing about its main computer", async () => {
-    const { container } = await render(<DevicesSection />, { onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)).not.toBeNull());
-    expect(button("Change…")).toBeUndefined();
-  });
+  /** The other computer's row, under the main one: its words and its buttons. */
+  const switchRow = (container: HTMLElement) =>
+    card(container)?.closest("ul")?.querySelector(":scope > li + li") ?? null;
+  const both = (
+    <>
+      <MainComputerHeldNotice />
+      <DevicesSection />
+    </>
+  );
 
-  it("lists other Macs, an asleep one not choosable, no phone, and always a Cloud Computer; Move Opensteer sends the Mac chosen", async () => {
-    const since = new Date(Date.now() - 20 * 60_000).toISOString();
-    const mac = (machine: MachineSummary, id: string, name: string, patch = {}) =>
-      ({
-        ...machine,
-        id,
-        name,
-        kind: "computer",
-        phoneDisplay: undefined,
-        device: { ...machine.device, form: "laptop", platform: "macos" },
-        ...patch,
-      }) as MachineSummary;
-    const air = "dev_00000000-0000-4000-8000-0000000000a1";
-    await render(<DevicesSection />, {
-      main: "ok",
-      onThisComputer: true,
-      machines: (machines) => {
-        const first = machines.find((machine) => !hostsDeployment(machine))!;
-        return [
-          ...machines.filter((machine) => hostsDeployment(machine) || machine.phoneDisplay),
-          mac(first, air, "MacBook Air", { status: "online" }),
-          mac(first, "dev_00000000-0000-4000-8000-0000000000a2", "Mac mini", {
-            status: "offline",
-            asleepSince: since,
-          }),
-        ];
-      },
-    });
-    const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Change…")!.click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("Change where your agents run");
-    expect(dialog.textContent).toContain("Where should your agents run?");
-    const radios = [...dialog.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
-    expect(radios.map((radio) => radio.closest("label")?.textContent)).toEqual([
-      expect.stringContaining("MacBook Air"),
-    ]);
-    expect(dialog.textContent).toContain("Mac mini");
-    expect(dialog.textContent).toContain("Asleep. Wake it to choose it.");
-    expect(dialog.textContent).toContain("Get a Cloud Computer");
-    expect(dialog.textContent).toContain("Always on, even when your computer sleeps");
-    expect(dialog.textContent).not.toMatch(/phone/iu);
-    expect(button("Move Opensteer")!.disabled).toBe(true);
-    await act(async () => radios[0]!.click());
-    expect(dialog.textContent).toContain(
-      "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
-    );
-    expect(dialog.querySelectorAll("li")).toHaveLength(4);
-    await act(async () => button("Move Opensteer")!.click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "mainComputer.change.start",
-        target: { kind: "device", deviceId: air },
-      }),
-    );
-  });
-
-  it("says a Cloud Computer is ready, moves only on a press, and keeps the button after Not now", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-ready", onThisComputer: true },
-    );
-    await vi.waitFor(() =>
-      expect(container.querySelector(".composer-notice")?.textContent).toContain(
-        "Your Cloud Computer is ready",
-      ),
-    );
-    expect(container.querySelectorAll(".devices-main .main-hold")).toHaveLength(1);
-    expect(container.textContent).toContain("Nothing runs on it until you move Opensteer there.");
-    const dispatch = vi.spyOn(host!, "dispatch");
-    // It opens the one dialog, with the Cloud Computer chosen and what moves counted.
-    await act(async () => button("Move Opensteer…")!.click());
-    expect(dispatch).not.toHaveBeenCalled();
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
-      "cc_mock_ready",
-    );
-    await vi.waitFor(() => expect(dialog.textContent).toMatch(/Moving along: \d+ tasks/u));
-    expect(button("Move Opensteer")!.disabled).toBe(false);
-    const later = [...dialog.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent === "Not now",
-    )!;
-    await act(async () => later.click());
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.notNow", computerId: "cc_mock_ready" }),
-    );
-  });
-
-  it("goes on saying on Devices what a Cloud Computer put off waits for, and moves to it on a press", async () => {
-    const { container } = await render(
-      <>
-        <MainComputerHeldNotice />
-        <DevicesSection />
-      </>,
-      { main: "cloud-put-off", onThisComputer: true },
-    );
-    await vi.waitFor(() =>
-      expect(container.querySelector(".devices-main .main-hold")).not.toBeNull(),
-    );
+  it.each([
+    // The mock's tasks use Codex, and a sign-in stays where it was made.
+    [
+      "cloud-copying",
+      "Cloud ComputerCopying your files · Sign in to Codex after switchingStop copyingSwitch",
+    ],
+    ["cloud-ready", "Cloud ComputerSign in to Codex after switchingSwitch"],
+    [
+      "cloud-stayed",
+      /^Cloud ComputerCouldn’t switch\. Free up space on .+\. Sign in to Codex after switchingSwitch$/u,
+    ],
+  ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
+    const { container } = await render(both, { main, onThisComputer: true });
+    await vi.waitFor(() => expect(switchRow(container)?.textContent).toMatch(words));
     expect(container.querySelector(".composer-notice")).toBeNull();
+    // The computer agents run on keeps its own row.
+    expect(card(container)?.textContent).toContain("Your agents run on");
+  });
+
+  it("switches on one press, with no question first", async () => {
+    await render(both, { main: "cloud-copying", onThisComputer: true });
+    await vi.waitFor(() => expect(button("Switch")).toBeDefined());
     const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Move Opensteer…")!.click());
-    await act(async () => button("Move Opensteer")!.click());
-    expect(dispatch).toHaveBeenLastCalledWith(
+    await act(async () => button("Switch")!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      idempotencyKey: expect.any(String),
+      type: "mainComputer.change.start",
+      target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
+    });
+    expect(host!.getSnapshot().mainComputer?.change).toEqual({ step: "preparing" });
+  });
+
+  it("stops files that go ahead without a question", async () => {
+    await render(both, { main: "cloud-copying", onThisComputer: true });
+    await vi.waitFor(() => expect(button("Stop copying")).toBeDefined());
+    expect(button("Stop copying")!.getAttribute("aria-label")).toMatch(
+      /^Stop copying\. Your agents stay on /u,
+    );
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Stop copying")!.click());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        type: "mainComputer.change.start",
-        target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
+        type: "mainComputer.change.cancel",
+        startedAt: mockMainComputerStatus("cloud-copying").startedAt,
       }),
     );
   });
 
   it.each([
-    ["moving", "Getting ready"],
-    ["moving-copying", "Copying your files while you work · 40%"],
-    ["moving-packing", "Packing up · 40%"],
-    ["moving-waiting", "Waiting for Alex's MacBook Pro · keep both on"],
+    ["moving", "Copying files · You can keep working", false],
+    ["moving-copying", "Switches in about 20 minutes", false],
+    ["moving-packing", "Switching · Agents paused", true],
+    ["moving-waiting", "Switching · Agents paused", true],
   ] as const)(
-    "says where Opensteer moves in the %s step, and Stop asks once",
-    async (scene, step) => {
-      const { container } = await render(<DevicesSection />, { main: scene, onThisComputer: true });
+    "%s: the row says when, the message box only that agents rest, and Stop stops at once",
+    async (main, words, rests) => {
+      const { container } = await render(both, { main, onThisComputer: true });
       await vi.waitFor(() =>
-        expect(container.textContent).toContain("Moving to Alex's MacBook Pro…"),
+        expect(switchRow(container)?.textContent).toBe(`Alex's MacBook Pro${words}Stop switch`),
       );
-      expect(container.textContent).toContain(step);
-      expect(button("Change…")).toBeUndefined();
+      // One computer, one row.
+      expect(container.textContent!.split("Alex's MacBook Pro")).toHaveLength(rests ? 3 : 2);
+      expect(container.querySelector(".composer-notice")?.textContent).toBe(
+        rests ? "Switching to Alex's MacBook Pro.Agents are paused." : undefined,
+      );
       const dispatch = vi.spyOn(host!, "dispatch");
-      await act(async () => button("Stop")!.click());
-      expect(document.body.textContent).toContain("Stop moving Opensteer?");
-      const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
-        (item) => item.textContent === "Stop",
-      ) as HTMLButtonElement;
-      await act(async () => confirm.click());
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "mainComputer.change.cancel" }),
-      );
+      await act(async () => button("Stop switch")!.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+        idempotencyKey: expect.any(String),
+        type: "mainComputer.change.cancel",
+        // Never one that began after this row was drawn.
+        startedAt: mockMainComputerStatus(main).startedAt,
+      });
     },
   );
 
-  it("offers no Stop once the move is stopping", async () => {
+  it("on the computer it switches to, says what that waits for and signs in from the row", async () => {
+    const signIn = vi.fn(async () => undefined);
+    const { container } = await render(<DevicesSection />, { main: "moving", signInHere: signIn });
+    await vi.waitFor(() =>
+      expect(switchRow(container)?.textContent).toBe(
+        "Alex's MacBook ProSign in to Opensteer to finish switchingStop switchSign in",
+      ),
+    );
+    await act(async () => button("Sign in")!.click());
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("offers no Stop once it is stopping", async () => {
     const { container } = await render(<DevicesSection />, {
       main: "stopping",
       onThisComputer: true,
     });
     await vi.waitFor(() => expect(container.textContent).toContain("Stopping…"));
-    expect(button("Stop")).toBeUndefined();
+    expect(button("Stop switch")).toBeUndefined();
   });
 
   it("says Opensteer is paused in the exact words, with no button", async () => {
@@ -433,20 +399,11 @@ describe("Devices: the main computer card", () => {
       onThisComputer: true,
     });
     await vi.waitFor(() => expect(container.textContent).toContain("Opensteer is paused"));
-    const status = container.querySelector('[data-hold="paused"]')!;
+    const status = container.querySelector(".main-hold")!;
     expect(status.textContent).toContain(
       "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
     );
     expect(status.querySelector("button")).toBeNull();
-  });
-
-  it("says once, on the Mac Opensteer left, where it runs now", async () => {
-    const { container } = await render(<DevicesSection />, { main: "moved", onThisComputer: true });
-    await vi.waitFor(() =>
-      expect(container.textContent).toContain(
-        "Opensteer now runs on Alex's MacBook Pro. This computer is one of your devices.",
-      ),
-    );
   });
 });
 

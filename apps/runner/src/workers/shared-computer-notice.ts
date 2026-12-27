@@ -11,20 +11,24 @@ export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
   existsSync(join(tools, "pcc_run.py"));
 
 const comesBack =
-  "Project changes come back from that computer. Other files, such as in /tmp, do not. It cannot reach servers or databases running here.";
+  "Project changes come back. Other files, such as in /tmp, do not. The copy cannot reach local servers or databases.";
+const knownMemory =
+  "For at least 32 GiB, use `pcc run --memory-gib 32 -- <command>` (see `pcc run --help`). Check `pcc status` and tell the person the size. If offered, 8 GiB suits light serial work.";
 // One command for heavy work, whether or not the person lets it use other computers.
 const heavyElsewhere = [
-  'Other tasks run on this computer at the same time, and heavy commands (a test suite, a large typecheck or build) side by side miss test time limits or run out of memory ("Killed", exit code 137).',
-  "Use `pcc run -- <command>`. If extra computers are off, it waits its turn here. Otherwise it runs on a separate computer, on a copy of this project with its installed packages.",
+  'Use `pcc run -- <command>` for a large typecheck, build or suite to avoid "Killed" (exit code 137).',
+  "If extra computers are off, it waits its turn here. Otherwise it runs on a copy of this project with its installed packages.",
   comesBack,
+  knownMemory,
   "If a whole-repo check fills 16 GB, try one package at a time (`pnpm -r --workspace-concurrency=1 typecheck`).",
 ].join(" ");
 // Asked for heavy commands, agents kept the type check of one package here: 1 to 11 GB each, and with
 // forty agents that was what filled the computer. So where others are to be had, name the small ones.
 const heavyAway = [
-  'Dozens of tasks can share this computer. A type check, a build, a wide lint and more than three test files belong on one of their own, small as they look: side by side they fill it, miss test time limits or end with "Killed" (exit code 137).',
-  "`pcc run -- <command>` runs one there, on a copy of this project with its installed packages, after 5 to 40 s. Several run at once.",
+  'A type check, a build, a wide lint or more than three test files can crowd out other tasks ("Killed", exit code 137).',
+  "`pcc run -- <command>` uses a remote project copy with its installed packages. Several run at once.",
   comesBack,
+  knownMemory,
 ].join(" ");
 // `-o` keeps a daemon the command leaves behind from holding the lock.
 const heavyInTurn =

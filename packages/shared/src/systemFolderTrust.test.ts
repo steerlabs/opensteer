@@ -118,6 +118,47 @@ it("asks for both directories at once, and again only when one of them changed",
   expect(await place.access(parent, folder)).toEqual({ controlled: false, strangers: true });
 });
 
+it("judges everything in the folder by its own access list, and asks again only after a change", async () => {
+  answers = [[{ sddl: administrators }, { sddl: administrators }]];
+  const place = windowsPlace(supervisor);
+  const [file, other] = [entry("settings.json"), entry("AGENTS.md")];
+  expect(await place.controlled!([file, other])).toBe(true);
+  expect(await place.controlled!([file, other])).toBe(true);
+  expect(asked()).toEqual([["folder-access", "settings.json", "AGENTS.md"]]);
+  // Moved here, it kept the list of the folder it was in, or its owner.
+  for (const sddl of [open, strangers]) {
+    answers = [[{ sddl: administrators }, { sddl }]];
+    const moved = entry("AGENTS.md", BigInt(sddl.length));
+    expect(await place.controlled!([file, moved])).toBe(false);
+  }
+  // What Windows doesn't tell is no yes.
+  answers = [[{ sddl: administrators }, { error: 31 }]];
+  await expect(place.controlled!([file, entry("AGENTS.md", 9n)])).rejects.toMatchObject({
+    message: systemFolderProblem.unchecked,
+  });
+});
+
+it("asks in as many starts as the longest command line of Windows needs", async () => {
+  vi.mocked(execFile).mockImplementation(((
+    _file: string,
+    [, ...paths]: string[],
+    _options: object,
+    done: (error: Error | null, stdout: string) => void,
+  ) =>
+    done(
+      null,
+      JSON.stringify({ programData, folders: paths.map(() => ({ sddl: administrators })) }),
+    )) as never);
+  const entries = Array.from({ length: 2_000 }, (_, index) =>
+    entry(win32.join(programData, "Opensteer", "system", "plugins", "p".repeat(60), `${index}`)),
+  );
+  expect(await windowsPlace(supervisor).controlled!(entries)).toBe(true);
+  const starts = asked().map((args) => args ?? []);
+  expect(starts.flatMap(([, ...paths]) => paths)).toEqual(entries.map(({ path }) => path));
+  for (const args of starts)
+    expect([supervisor, ...args].map((arg) => `"${arg}" `).join("").length).toBeLessThan(32_767);
+});
+
 it.each([
   ["it can't be asked", new Error("It timed out"), "unchecked"],
   ["it says something else", "{}", "unchecked"],

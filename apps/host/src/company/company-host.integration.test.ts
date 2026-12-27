@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { homeWorkWaiting } from "@opensteer/database";
+import { HarnessIdSchema } from "@opensteer/core";
+import { hostLeasePath, HostLeaseRequestSchema } from "@opensteer/control-plane-protocol";
+import { homeWorkWaiting, sealMainComputer, unsealMainComputer } from "@opensteer/database";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { systemClock } from "@opensteer/shared/clock";
 import { computerName } from "@opensteer/shared/computerName";
@@ -9,6 +11,8 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { commandHome } from "../commands/command-home.test-support.js";
+import { FollowingWork } from "../main-computer/following-work.js";
+import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import {
   acceptCallerRun,
   createCallerThread,
@@ -427,4 +431,114 @@ it("keeps a locked Home in the Account it joined with, and lets it go before and
   expect(await state()).toMatchObject({ status: "ended", locked: true });
   expect(await command("personal.accountLink.unlink")).toMatchObject({ status: 200 });
   expect(await link()).toBeUndefined();
+}, 300_000);
+
+it("changes and asks nothing for its company while it moves to another computer, nor ever after", async ({
+  onTestFinished,
+}) => {
+  const close: (() => Promise<unknown>)[] = [];
+  onTestFinished(async () => {
+    for (const step of close) await step().catch(() => undefined);
+  });
+  const company = await copiedCompanyServer();
+  close.unshift(() => company.close());
+  await company.rules(settings);
+  await company.secret(ann, "acme-ai", "sk-1");
+  let folder: SystemFolderContent = { kind: "none" };
+  const looked = vi.fn(async () => folder);
+  let requests = 0;
+  let account: "away" | "leases" | "moved" = "away";
+  const keepers = vi.spyOn(MainComputerLeaseKeeper.prototype, "start");
+  const loads = vi.spyOn(CompanyService.prototype, "load");
+  const reports = vi.spyOn(CompanyService.prototype, "reportAccounts");
+  onTestFinished(() => [keepers, loads, reports].forEach((spy) => spy.mockRestore()));
+  const work = workAccount();
+  const home = await commandHome(close, {
+    start: {
+      ...work.options,
+      mainComputer: "mac",
+      accountControlFetch: async (input, init) => {
+        if (account === "away" || new URL(String(input)).pathname !== hostLeasePath)
+          return new Response(null, { status: 503 });
+        const { epoch, leaseGeneration } = HostLeaseRequestSchema.parse(
+          JSON.parse(String(init?.body)),
+        );
+        return Response.json(
+          account === "moved"
+            ? { status: "superseded", epoch: epoch + 1 }
+            : {
+                status: "current",
+                epoch,
+                leaseGeneration: leaseGeneration ?? 1,
+                leaseSeconds: 3600,
+                transfer: null,
+              },
+        );
+      },
+      company: {
+        folder: { read: looked },
+        fetch: (input, init) => {
+          requests += 1;
+          return fetch(input, init);
+        },
+      },
+    },
+  });
+  const { state, join } = person(home);
+  const { sealedHome, store } = home.host.runtime;
+  const keeper = keepers.mock.contexts.at(-1) as MainComputerLeaseKeeper;
+  const service = loads.mock.contexts.at(-1) as CompanyService;
+  /** What the minute does: its looks at the folder and its questions since the last time. */
+  const minute = async () => {
+    const before = [looked.mock.calls.length, requests] as const;
+    service.start();
+    await service.settled();
+    return [looked.mock.calls.length - before[0], requests - before[1]];
+  };
+
+  // While its Account is away nobody knows whether this is still the main computer: the company
+  // answers, and its AI account waits.
+  await work.link(store.database);
+  await keeper.renewNow();
+  expect(await join(company)).toContain("Joined Acme");
+  await vi.waitFor(async () => expect(await state()).toMatchObject({ status: "active" }));
+  expect(await minute()).toEqual([1, 1]);
+  expect(reports).not.toHaveBeenCalled();
+  account = "leases";
+  await keeper.renewNow();
+  await vi.waitFor(() => expect(reports).toHaveBeenCalled(), 10_000);
+
+  // What follows this main computer is looked at again for an account it has only now, also for one
+  // that is turned off and never answers.
+  const placed = vi.spyOn(FollowingWork.prototype, "wake");
+  onTestFinished(() => placed.mockRestore());
+  await store.createHarnessInstance({
+    config: {},
+    driverKind: HarnessIdSchema.parse("codex"),
+    enabled: false,
+    environmentId: home.machine.environmentId,
+    name: "Acme AI",
+    providedBy: "ai",
+    sourceId: "openai",
+    stateKind: "isolated",
+  });
+  await vi.waitFor(() => expect(placed).toHaveBeenCalled());
+
+  // While it is copied for a move.
+  await sealMainComputer(store.database, { transferId: "trf_company", at: new Date() });
+  sealedHome.fence(true);
+  folder = systemFolder({ name: "Works" });
+  expect(await minute()).toEqual([0, 0]);
+  await unsealMainComputer(store.database, "trf_company");
+  sealedHome.fence(false);
+  folder = { kind: "none" };
+  expect(await minute()).toEqual([1, 1]);
+
+  // It moved. The key is the other computer's now, whatever happens to this one's folder.
+  account = "moved";
+  await keeper.renewNow();
+  expect(keeper.superseded).toBe(true);
+  folder = systemFolder({ name: "Works" });
+  expect(await minute()).toEqual([0, 0]);
+  expect(await company.live(ann)).toBe(1);
 }, 300_000);

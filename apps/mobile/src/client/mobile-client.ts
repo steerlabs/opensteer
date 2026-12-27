@@ -41,6 +41,7 @@ import {
   HostSessionExchange,
   HostSessionExchangeError,
   NativeOAuthManager,
+  askSignInStands,
   type HostSessionExchangeFailure,
   type HostOAuthState,
   type NativeOAuthIdentity,
@@ -332,6 +333,7 @@ export class MobileClient {
   #cacheIdentityFailureAttempt: number | null = null;
   readonly #authStore: ProtectedAuthStore;
   readonly #fence: HostAttachmentFence;
+  readonly #fetch: HostFetch;
   readonly #host: MobileHostPort;
   readonly #denials: ReturnType<typeof checkpointDenials> | undefined;
   readonly #desktopUpdates = new Map<DeploymentId, DesktopUpdates>();
@@ -349,6 +351,12 @@ export class MobileClient {
   readonly #sessionFailures = new Map<string, HostSessionExchangeFailure>();
   /** Explicit sign-out suppresses silent Connect re-entry until a person clears it. */
   readonly #signedOut = new Set<string>();
+  /**
+   * Opensteers whose computer refused the sign-in this phone holds, or is another one than it was
+   * made at. Until that computer says that nobody ended it, this phone signs in there only when the
+   * person does (`askSignInStands`).
+   */
+  readonly #refused = new Set<string>();
   /** What a live verification of each Deployment's resolved route found. */
   readonly #verification = new Map<string, HostVerification>();
   readonly #detach: (() => void)[] = [];
@@ -650,10 +658,10 @@ export class MobileClient {
         this.accountDirectory.accountOrigin !== null &&
         (await this.oauth.state()).account.status === "signed-in",
     });
+    this.#fetch = (input, init) => options.fetch(input, init);
     this.#host = options.hostPort({
       oauth: this.oauth,
       sessions: this.sessions,
-      sessionExchange: this.sessionExchange,
       // The account's list names the computer Opensteer moved to; the catalog follows it.
       onMoved: () => void this.directoryRefresh.request("host-moved").catch(() => undefined),
     });
@@ -1013,13 +1021,13 @@ export class MobileClient {
     this.cancelOpenComputer();
     this.#requireConnection(id, await this.catalog.load());
     const row = this.#state.rows.find((candidate) => candidate.deploymentId === id);
-    await this.#clearSignOutSuppression(id);
     const force =
+      this.#refused.has(id) ||
       this.#attachedDeploymentId !== id ||
       row === undefined ||
       (row.status !== "connected" && row.status !== "connecting" && row.status !== "reconnecting");
     const outcome = await this.#startSelection(id, force, {
-      establishPersonal: row?.signIn === "account-grant",
+      establishPersonal: row?.signIn === "account-grant" || this.#refused.has(id),
     });
     if (outcome.kind === "session-failed") throw outcome.error;
   }
@@ -1056,14 +1064,13 @@ export class MobileClient {
     const id = DeploymentIdSchema.parse(deploymentId);
     const connection = this.#requireConnection(id, await this.catalog.load());
     if (usesHostNativeOAuth(connection)) {
-      await this.#clearSignOutSuppression(id);
+      await this.#operations.run(() => this.#clearSignOutSuppressionNow(id));
       this.#sessionFailures.delete(id);
       await this.oauth.signInHome(connection);
       return;
     }
     const verification = this.#verification.get(id);
     if (verification !== undefined) throw new Error(verificationFailureDetail(verification));
-    await this.#clearSignOutSuppression(id);
     this.#sessionFailures.delete(id);
     const resolved = resolveConnection(connection, null, { authorization: null });
     if (resolved.access !== "connect" || !this.sessionExchange.supports(resolved)) {
@@ -1112,7 +1119,7 @@ export class MobileClient {
   markRemoved(deploymentId: DeploymentId | string): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
-    this.#signedOut.add(id);
+    this.#markSignedOut(id);
     const previewCleanup = this.#notificationPreviews?.clear(id);
     const invalidation = this.#clearPrivateState(id);
     return this.#operations.run(async () => {
@@ -1729,10 +1736,16 @@ export class MobileClient {
   async #startSelection(
     id: DeploymentId,
     force: boolean,
-    options: AttachmentOptions = {},
+    explicitOpen?: AttachmentOptions,
   ): Promise<AttachmentOutcome> {
-    const attempt = await this.#operations.run(() => this.#selectLocallyNow(id, force));
-    if (attempt !== null) return this.#attachSelection(id, attempt, options);
+    const attempt = await this.#operations.run(async () => {
+      // A tap clears sign-out and retires the old attempt in one turn. Only
+      // Set up again clears the phone's removal before it asks to sign in.
+      if (explicitOpen && this.#iphoneApps?.removedDeploymentId?.() !== id)
+        await this.#clearSignOutSuppressionNow(id);
+      return this.#selectLocallyNow(id, force);
+    });
+    if (attempt !== null) return this.#attachSelection(id, attempt, explicitOpen);
     if (this.#attachedDeploymentId !== id) return { kind: "superseded" };
     if (this.#hostClient !== null) return { kind: "attached" };
     return { kind: "unroutable" };
@@ -2031,10 +2044,9 @@ export class MobileClient {
         this.#credentialsHeld.get(id) === true &&
         sameAccount() &&
         (!accountOwned || !this.oauth.credentialStorageFailure()) &&
-        !this.#signedOut.has(id) &&
+        this.#sessionAllowed(id, "use") &&
         !this.#changingLogins.has(id) &&
-        !this.#verification.has(id) &&
-        this.#iphoneApps?.removedDeploymentId?.() !== id
+        !this.#verification.has(id)
       ) {
         if (!(await install(selectedRoute, null))) continue;
         if (!current()) return { kind: "superseded" };
@@ -2112,30 +2124,62 @@ export class MobileClient {
         }
         if (!sameAccount()) continue;
       }
-      let authorization = await this.#authorizationFor(resolution.selected.connection);
-      if (!current()) return { kind: "superseded" };
-      if (
-        !sameAccount() ||
-        generation !== this.#fence.generation ||
-        credentialRevision !== this.#credentialRevision
-      )
-        continue;
+      const epoch = this.#authorizationEpoch;
+      const sameSelection = () =>
+        current() &&
+        sameAccount() &&
+        epoch === this.#authorizationEpoch &&
+        generation === this.#fence.generation;
+      const sameLogin = () => sameSelection() && credentialRevision === this.#credentialRevision;
+      let establishPersonal = options.establishPersonal === true;
+      const refused = this.#refused.has(id);
+      if (refused && !establishPersonal) {
+        // Only the standing check may present this login again. Asking can
+        // shorten its lifetime, so wait until the phone can actually sign in.
+        if (!this.#sessionAllowed(id, "establish")) {
+          this.#sessionFailures.delete(id);
+          await this.#republish();
+          return { attempt, generation, kind: "needs-credential" };
+        }
+        const previous = await this.#host.credentials.authorization(connection);
+        if (!sameLogin() || !this.#sessionAllowed(id, "establish")) continue;
+        const stands =
+          previous !== null &&
+          (await askSignInStands({
+            authorization: previous,
+            fetch: this.#fetch,
+            origin: resolution.selected.resolved.origin,
+            signal,
+          }));
+        if (!sameLogin()) continue;
+        if (stands === null) return { kind: "unroutable" };
+        establishPersonal = stands;
+      }
+      let authorization = refused ? null : await this.#authorizationFor(connection);
+      if (!sameLogin()) continue;
       if (
         authorization === null &&
-        this.#iphoneApps?.enrolledDeploymentId() === id &&
-        options.establishPersonal !== true
+        !establishPersonal &&
+        !this.#signedOut.has(id) &&
+        (refused || this.#iphoneApps?.enrolledDeploymentId() === id)
       ) {
-        this.#signedOut.add(id);
-        await this.#signedOutFile.write(this.#signedOutIds());
+        await this.#operations.run(async () => {
+          if (!sameLogin()) return;
+          this.#authorizationEpoch += 1;
+          this.#markSignedOut(id);
+          await this.#signedOutFile.write(this.#signedOutIds());
+          if (refused) {
+            await this.sessions.clear(id);
+            this.#credentialsGeneration += 1;
+          }
+        });
+        continue;
       }
-      if (!current()) return { kind: "superseded" };
       resolution = await this.#resolve(id);
       if (!current()) return { kind: "superseded" };
       if (
-        generation !== this.#fence.generation ||
-        credentialRevision !== this.#credentialRevision ||
+        !sameLogin() ||
         resolution.kind === "superseded" ||
-        !sameAccount() ||
         (resolution.kind === "resolved" &&
           !sameConnectionSource(source, resolution.selected.connection.source))
       )
@@ -2145,9 +2189,8 @@ export class MobileClient {
       const shouldEstablishPersonalSession =
         selected.resolved.access === "connect" &&
         this.sessionExchange.supports(selected.resolved) &&
-        !this.#signedOut.has(id) &&
-        this.#iphoneApps?.automaticSignInAllowed?.() !== false &&
-        (authorization === null || options.establishPersonal === true);
+        this.#sessionAllowed(id, "establish") &&
+        (authorization === null || establishPersonal);
       if (this.#hostClient && (shouldEstablishPersonalSession || authorization === null)) {
         this.#disposeHostClient();
         this.#attachmentGeneration = generation;
@@ -2156,10 +2199,8 @@ export class MobileClient {
         try {
           const established = await this.#establishPersonalSession(
             selected,
-            id,
-            attempt,
-            generation,
-            this.#authorizationEpoch,
+            sameSelection,
+            credentialRevision,
             signal,
           );
           if (!established) {
@@ -2474,7 +2515,7 @@ export class MobileClient {
       await this.#republish();
       throw error;
     }
-    this.#signedOut.add(id);
+    this.#markSignedOut(id);
     await this.#signedOutFile.write(this.#signedOutIds());
     this.#sessionFailures.delete(id);
     if (this.#attachedDeploymentId === id) {
@@ -2626,10 +2667,13 @@ export class MobileClient {
     await this.#replaceCredentialAttachment(id);
   }
 
-  async #replaceCredentialAttachment(id: DeploymentId): Promise<void> {
+  async #replaceCredentialAttachment(
+    id: DeploymentId,
+    previous = this.#attachmentAttempt,
+  ): Promise<void> {
     try {
       const attempt = await this.#operations.run(async () => {
-        if (this.#disposed || id !== this.#attachedDeploymentId) return null;
+        if (!this.#isCurrentSelection(id, previous)) return null;
         return this.#selectLocallyNow(id, true);
       });
       if (attempt !== null) await this.#attachSelection(id, attempt);
@@ -2665,10 +2709,6 @@ export class MobileClient {
     return this.#state.catalog.deployments
       .filter(({ source }) => source.kind === "account")
       .map(({ authority }) => authority.document.deploymentId);
-  }
-
-  #clearSignOutSuppression(id: DeploymentId): Promise<void> {
-    return this.#operations.run(() => this.#clearSignOutSuppressionNow(id));
   }
 
   async #clearSignOutSuppressionNow(id: DeploymentId): Promise<void> {
@@ -2722,17 +2762,11 @@ export class MobileClient {
     );
   }
 
-  #isCurrentAuthorization(
-    id: DeploymentId,
-    attempt: number,
-    generation: number,
-    authorizationEpoch: number,
-  ): boolean {
-    return (
-      authorizationEpoch === this.#authorizationEpoch &&
-      generation === this.#fence.generation &&
-      this.#isCurrentSelection(id, attempt)
-    );
+  #sessionAllowed(id: DeploymentId, action: "use" | "establish"): boolean {
+    if (this.#signedOut.has(id) || this.#iphoneApps?.removedDeploymentId?.() === id) return false;
+    return action === "use"
+      ? !this.#refused.has(id)
+      : this.#iphoneApps?.automaticSignInAllowed?.() !== false;
   }
 
   /**
@@ -2758,11 +2792,17 @@ export class MobileClient {
     if (refused && !this.#attachmentRefused && this.#attachedDeploymentId !== null) {
       const id = this.#attachedDeploymentId;
       void this.#clearPrivateState(id);
+      const route = this.#route;
+      const throughAccount =
+        route?.selected?.resolved.access === "connect" &&
+        route.connection.source.kind === "account" &&
+        route.selected;
+      if (throughAccount) void this.#refusedThroughAccount(id, throughAccount).catch(noop);
       // A session bound to this phone ends with removal and with expiry alike;
       // neither may sign back in on its own. Removal then arrives as 4010.
-      if (this.#iphoneApps?.enrolledDeploymentId() === id && !this.#signedOut.has(id)) {
+      else if (this.#iphoneApps?.enrolledDeploymentId() === id && !this.#signedOut.has(id)) {
         this.#authorizationEpoch += 1;
-        this.#signedOut.add(id);
+        this.#markSignedOut(id);
         void this.#operations
           .run(() => this.#signedOutFile.write(this.#signedOutIds()))
           .catch(noop);
@@ -2772,6 +2812,28 @@ export class MobileClient {
     this.#attachmentState = state;
     this.#attachmentRefused = refused;
     return true;
+  }
+
+  /**
+   * The address stays when Opensteer switches computers, so the one that refused this phone's
+   * sign-in may be another one, which the account names. Attached anew, this phone asks it.
+   */
+  async #refusedThroughAccount(id: DeploymentId, refused: SelectedAttachment): Promise<void> {
+    if (this.#signedOut.has(id)) return;
+    const attempt = this.#attachmentAttempt;
+    this.#refused.add(id);
+    await this.directoryRefresh.refreshNow("host-moved").catch(noop);
+    const known = this.#state.catalog.deployments.find(
+      ({ authority }) => authority.document.deploymentId === id,
+    );
+    // Another one's address attaches by itself.
+    if (known && isSameHost(refused.connection.authority, known.authority))
+      await this.#replaceCredentialAttachment(id, attempt);
+  }
+
+  #markSignedOut(id: DeploymentId): void {
+    this.#signedOut.add(id);
+    this.#refused.delete(id);
   }
 
   async #viewLoginId(connection: DeploymentConnection): Promise<string | undefined> {
@@ -2860,40 +2922,27 @@ export class MobileClient {
     });
   }
 
-  /**
-   * Turns this phone's Account grant into the Host session a Personal Connect
-   * Deployment accepts. Answers false when this Deployment has no arm this
-   * phone can present — a private route wants a pairing code, which is the
-   * other door.
-   */
   async #establishPersonalSession(
     selected: SelectedAttachment,
-    deploymentId: DeploymentId,
-    attempt: number,
-    generation: number,
-    authorizationEpoch: number,
+    sameSelection: () => boolean,
+    credentialRevision: number,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    if (
-      selected.resolved.access !== "connect" ||
-      !this.sessionExchange.supports(selected.resolved)
-    ) {
-      return false;
-    }
+    const id = selected.resolved.deploymentId;
+    const current = () => sameSelection() && this.#sessionAllowed(id, "establish");
     const established = await this.sessionExchange.establish(
       selected.resolved,
       signal ? { signal } : undefined,
     );
-    const session = personalSessionFrom(selected.resolved.deploymentId, established);
+    const session = personalSessionFrom(id, established);
     return this.#operations.run(async () => {
-      if (!this.#isCurrentAuthorization(deploymentId, attempt, generation, authorizationEpoch)) {
-        return false;
-      }
+      if (!current() || credentialRevision !== this.#credentialRevision) return false;
       await this.sessions.save(session);
-      if (this.#isCurrentAuthorization(deploymentId, attempt, generation, authorizationEpoch)) {
+      if (current()) {
+        this.#refused.delete(id);
         return true;
       }
-      await this.sessions.clear(deploymentId);
+      await this.sessions.clear(id);
       this.#credentialsGeneration += 1;
       return false;
     });
@@ -3015,7 +3064,11 @@ export class MobileClient {
   desktopUpdates(deploymentId: DeploymentId): DesktopUpdates {
     const existing = this.#desktopUpdates.get(deploymentId);
     if (existing) return existing;
-    const created = this.#host.desktopUpdates({ catalog: this.catalog, deploymentId });
+    const created = this.#host.desktopUpdates({
+      catalog: this.catalog,
+      deploymentId,
+      authorizationHeader: (connection) => this.#authorizationFor(connection),
+    });
     this.#desktopUpdates.set(deploymentId, created);
     return created;
   }
@@ -3037,13 +3090,10 @@ export class MobileClient {
     expectedLoginId?: string,
   ): Promise<string | null> {
     const deploymentId = connection.authority.document.deploymentId;
-    if (
-      this.#iphoneApps?.removedDeploymentId?.() === deploymentId ||
-      this.#signedOut.has(deploymentId)
-    )
-      return null;
+    if (!this.#sessionAllowed(deploymentId, "use")) return null;
     try {
       const value = await this.#host.credentials.authorization(connection, expectedLoginId);
+      if (!this.#sessionAllowed(deploymentId, "use")) return null;
       if (
         expectedLoginId === undefined &&
         this.#credentialsHeld.has(deploymentId) &&
@@ -3193,12 +3243,12 @@ export class MobileClient {
           const current = catalog.deployments.find(
             ({ authority }) => authority.document.deploymentId === id,
           );
-          if (
-            (!current ||
-              !isSameHost(previous.authority, current.authority) ||
-              !sameConnectionSource(previous.source, current.source)) &&
-            !this.#changingLogins.has(id)
-          )
+          const sameSource = current && sameConnectionSource(previous.source, current.source);
+          const sameHost = current && isSameHost(previous.authority, current.authority);
+          if (!sameSource) this.#refused.delete(id);
+          else if (!sameHost && !this.#signedOut.has(id) && this.#credentialsHeld.get(id) === true)
+            this.#refused.add(id);
+          if (!(sameSource && sameHost) && !this.#changingLogins.has(id))
             void this.#clearPrivateState(id);
         }
       }
@@ -3252,7 +3302,10 @@ export class MobileClient {
       const held = this.#credentialsHeld.get(deploymentId);
       const candidate = describeDeploymentRow(connection, {
         attachment: attached ? this.#attachmentState : null,
-        credentialed: held === true && !(this.#attachmentRefused && attached),
+        credentialed:
+          held === true &&
+          this.#sessionAllowed(deploymentId, "use") &&
+          !(this.#attachmentRefused && attached),
         sessionFailure:
           held === null
             ? "unavailable"

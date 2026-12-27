@@ -1,4 +1,6 @@
 import { observePageVisibility, pageVisible } from "../../../page-visibility.js";
+import { usePageVisible } from "../../../ui-utils.js";
+import { hostedPlaces } from "@opensteer/client/host";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -24,6 +26,7 @@ import {
   useCloudComputer,
   useCloudComputerDirectory,
   useCloudComputerSettings,
+  useProblemReport,
 } from "@opensteer/client/react";
 import { LinuxWorkspaceSettings } from "./linux-workspace.js";
 import type {
@@ -34,11 +37,16 @@ import { useShell } from "../../app-shell.js";
 import { CopyBlock } from "../../copy-block.js";
 import { Dialog } from "../../dialog.js";
 import { Icon } from "../../icon.js";
-import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
+import {
+  SectionHeader,
+  SettingsDisclosure,
+  SettingsError,
+  SettingsGroup,
+  SettingsRow,
+} from "../primitives.js";
 import { useHomeKind } from "../../devices/home-facts.js";
 import { devicesRoute } from "../../devices/device-routes.js";
 import { Notice, InlineFailure } from "../../notice.js";
-import { MoveToCloudComputer } from "../../devices/main-computer-card.js";
 
 export const cloudComputerPath = "/settings/account/cloud-computer";
 
@@ -161,6 +169,14 @@ export function CloudComputerPage() {
     screen.kind === "offer"
       ? Boolean(screen.plan?.personalLinux)
       : "computer" in screen && Boolean(screen.computer.personalLinux);
+  // A switch can keep the deployment id while the old Mac still serves this window.
+  const here =
+    screen.kind === "computer" &&
+    !!screen.computer.address &&
+    shell.snapshot.identityConfig?.homeKind === "cloud-computer" &&
+    screen.computer.deploymentId !== null &&
+    screen.computer.deploymentId === shell.snapshot.deploymentId &&
+    !!listedCloudHome(shell.deploymentAccess, screen.computer.deploymentId);
   // One Account has one Opensteer: one listed elsewhere means checkout would be refused.
   const elsewhere = accountOpensteerElsewhere(
     shell.deploymentAccess?.deployments ?? [],
@@ -176,10 +192,12 @@ export function CloudComputerPage() {
   return (
     <>
       {back}
-      <SectionHeader
-        title={cloudWords("cloud.title")}
-        lead={cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead")}
-      />
+      {!here && (
+        <SectionHeader
+          title={cloudWords("cloud.title")}
+          lead={cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead")}
+        />
+      )}
       {screen.kind === "loading" ? <p role="status">{cloudWords("cloud.loading")}</p> : null}
       {screen.kind === "failed" ? (
         <AccountFailure
@@ -287,6 +305,7 @@ export function CloudComputerPage() {
           key={screen.computer.id}
           actionFailure={cloud.actionFailure}
           computer={screen.computer}
+          here={here}
           onAct={(input) => {
             setWorkspaceAction(input.action === "workspace");
             void cloud.act?.(input);
@@ -371,9 +390,45 @@ function dotTone(tone: CloudComputerTone): string {
   return tone === "good" ? "ok" : tone === "neutral" ? "idle" : "warn";
 }
 
+const diskRange = {
+  "under-70": "Under 70% full",
+  "70-85": "70–85% full",
+  "85-95": "85–95% full",
+  "over-95": "At least 95% full",
+};
+
+function CloudProfiles() {
+  const { snapshot } = useShell();
+  const names = new Map(snapshot.browserProfiles.map((profile) => [profile.id, profile.name]));
+  const profiles = snapshot.unreadableResources?.includes("browser-profile")
+    ? []
+    : hostedPlaces(snapshot.browserPlacements).flatMap(
+        ({ profileId }) => names.get(profileId) ?? [],
+      );
+  return (
+    <SettingsRow
+      title="Browser profiles"
+      detail={
+        profiles.slice(0, 3).join(", ") +
+        (profiles.length > 3 ? ` and ${profiles.length - 3} more` : "")
+      }
+      action={
+        <Link
+          className="btn btn--small"
+          aria-label="Manage browser profiles"
+          to="/settings/sign-ins/browsers"
+        >
+          Manage
+        </Link>
+      }
+    />
+  );
+}
+
 function ComputerStatus({
   actionFailure,
   computer,
+  here,
   onAct,
   onBilling,
   onRefresh,
@@ -383,6 +438,7 @@ function ComputerStatus({
 }: {
   readonly actionFailure: string | null;
   readonly computer: CloudComputerDetail;
+  readonly here: boolean;
   readonly onAct: (input: DesktopCloudComputerActInput) => void;
   readonly onBilling: (() => void) | null;
   readonly onRefresh: () => void;
@@ -392,22 +448,52 @@ function ComputerStatus({
 }) {
   const [confirming, setConfirming] = useState<"suspend" | "delete" | null>(null);
   const [typed, setTyped] = useState("");
-  const { snapshot } = useShell();
+  const { snapshot, hostClient } = useShell();
+  const { cloudVersion, cloudDisk, workspaceLow } = useProblemReport(
+    here ? hostClient : null,
+    usePageVisible(),
+  );
+  const space =
+    cloudDisk === "85-95" || cloudDisk === "over-95"
+      ? "Space is low. Clear unused files from Agent home."
+      : null;
+  // Personal Ubuntu already names its state beside its own power control.
+  const workspace =
+    computer.personalLinux && computer.workspace?.state === "available" ? null : computer.workspace;
+  const showStatus =
+    !here || !computer.personalLinux || !workspace || computer.silent || computer.lapse;
   const busy = pending !== null;
   const remove = cloudComputerDeleteInput(computer.id, typed);
   const workspaceFailure = computer.workspace && workspaceAction && actionFailure;
-  return (
+  const details = (
     <>
       {computer.address ? (
-        <ReadyActions
-          address={computer.address}
-          deploymentId={computer.deploymentId}
-          onRefresh={onRefresh}
-          personalLinux={Boolean(computer.personalLinux)}
-          ready={computer.status.tone === "good"}
-        />
+        <div className="card__form">
+          <CopyBlock label={cloudWords("cloud.address")} value={computer.address} />
+        </div>
       ) : null}
-      <SettingsGroup heading={cloudWords("cloud.status.title")} headingId="cloud-computer-status">
+      <SettingsRow
+        mark={
+          <span
+            aria-hidden
+            className={`status-dot status-dot--${dotTone(computer.browserIp.tone)}`}
+          />
+        }
+        title={`${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`}
+        detail={computer.browserIp.detail}
+      />
+      {!here && computer.region ? (
+        <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />
+      ) : null}
+      {cloudDisk && <SettingsRow title="Home disk" detail={diskRange[cloudDisk]} />}
+    </>
+  );
+  const status = (
+    <SettingsGroup
+      heading={here ? null : cloudWords("cloud.status.title")}
+      headingId="cloud-computer-status"
+    >
+      {showStatus && (
         <div className="card__row">
           <span aria-hidden className={`status-dot status-dot--${dotTone(computer.status.tone)}`} />
           <span className="card__row-body">
@@ -424,7 +510,9 @@ function ComputerStatus({
           (computer.personalLinux && computer.address && computer.status.tone !== "good") ? (
             <span className="card__row-actions">
               {computer.transferFrom === snapshot.deploymentId ? (
-                <MoveToCloudComputer className="btn btn--small" computerId={computer.id} />
+                <Link className="btn btn--small" to={devicesRoute}>
+                  Devices
+                </Link>
               ) : null}
               <button className="btn btn--small" disabled={busy} onClick={onRefresh} type="button">
                 Check status
@@ -432,33 +520,39 @@ function ComputerStatus({
             </span>
           ) : null}
         </div>
-        {computer.address ? (
-          <div className="card__form">
-            <CopyBlock label={cloudWords("cloud.address")} value={computer.address} />
-          </div>
-        ) : null}
-        <div className="card__row">
-          <span
-            aria-hidden
-            className={`status-dot status-dot--${dotTone(computer.browserIp.tone)}`}
-          />
-          <span className="card__row-body">
-            <span className="card__row-title">
-              {cloudWords("cloud.ip.title")} · {computer.browserIp.label}
-            </span>
-            <span className="card__row-detail">{computer.browserIp.detail}</span>
-          </span>
-        </div>
-        {computer.region ? (
-          <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />
-        ) : null}
-      </SettingsGroup>
-      {computer.workspace &&
-      !(computer.personalLinux && computer.workspace.state === "available") ? (
+      )}
+      {here ? <CloudProfiles /> : details}
+    </SettingsGroup>
+  );
+  return (
+    <>
+      {here ? (
+        <SectionHeader
+          title={cloudVersion?.title ?? cloudWords("cloud.shortTitle")}
+          lead={[
+            cloudVersion?.detail,
+            space,
+            workspaceLow ? "Ubuntu is almost full. Ask an agent what you can clear." : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        />
+      ) : computer.address ? (
+        <ReadyActions
+          address={computer.address}
+          deploymentId={computer.deploymentId}
+          onRefresh={onRefresh}
+          personalLinux={Boolean(computer.personalLinux)}
+          ready={computer.status.tone === "good"}
+        />
+      ) : null}
+      {status}
+      {workspace ? (
         <LinuxWorkspaceSettings
-          key={`${computer.id}:${computer.workspace.revision}`}
+          key={`${computer.id}:${workspace.revision}`}
           computerId={computer.id}
-          workspace={computer.workspace}
+          workspace={workspace}
+          given={!!computer.given}
           personalLinux={Boolean(computer.personalLinux)}
           pending={busy}
           submit={(request) => onAct({ action: "workspace", id: computer.id, request })}
@@ -472,29 +566,51 @@ function ComputerStatus({
           </button>
         </div>
       ) : null}
-      <SettingsGroup heading={cloudWords("cloud.plan.title")} headingId="cloud-computer-plan">
-        <SettingsRow
-          detail={
-            computer.canResubscribe
-              ? cloudWords("cloud.plan.restartDetail")
-              : (computer.renews ?? undefined)
-          }
-          title={planLine}
-          action={
-            onBilling ? (
-              <button className="btn btn--small" onClick={onBilling} type="button">
-                {cloudWords(computer.canResubscribe ? "cloud.plan.restart" : "cloud.plan.manage")}
-              </button>
-            ) : undefined
-          }
-        />
-      </SettingsGroup>
+      {(here || !computer.given) && (
+        <SettingsGroup
+          heading={here ? null : cloudWords("cloud.plan.title")}
+          headingId="cloud-computer-plan"
+        >
+          {!computer.given && (
+            <SettingsRow
+              detail={
+                computer.canResubscribe
+                  ? cloudWords("cloud.plan.restartDetail")
+                  : (computer.renews ?? undefined)
+              }
+              title={planLine}
+              action={
+                onBilling ? (
+                  <button className="btn btn--small" onClick={onBilling} type="button">
+                    {cloudWords(
+                      computer.canResubscribe ? "cloud.plan.restart" : "cloud.plan.manage",
+                    )}
+                  </button>
+                ) : undefined
+              }
+            />
+          )}
+          {here && (
+            <SettingsDisclosure
+              id="cloud-details"
+              title="Connection details"
+              icon="globe"
+              status={computer.region}
+              attention={computer.browserIp.tone !== "good"}
+            >
+              {details}
+            </SettingsDisclosure>
+          )}
+        </SettingsGroup>
+      )}
       <SettingsGroup heading={null} headingId="cloud-computer-power">
         {computer.canSuspend ? (
           <SettingsRow
             title={cloudWords("cloud.suspend")}
             detail={cloudWords(
-              computer.personalLinux ? "cloud.personal.suspend" : "cloud.suspend.detail",
+              computer.personalLinux && workspace
+                ? "cloud.personal.suspend"
+                : "cloud.suspend.detail",
             )}
             action={
               <button
@@ -565,9 +681,9 @@ function ComputerStatus({
           }
         >
           <p>
-            {cloudWords(
-              computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body",
-            )}
+            {computer.personalLinux
+              ? "This stops running work, closes sessions and erases the extra computers. Saved files and installed apps stay on disk. You can lose unsaved work. Connected agents lose access until you resume."
+              : cloudWords("cloud.suspend.body")}
           </p>
         </Dialog>
       ) : null}
@@ -597,8 +713,9 @@ function ComputerStatus({
         >
           <p>
             {computer.personalLinux
-              ? `${cloudWords("cloud.personal.delete")} ${cloudWords("cloud.delete.details")}`
-              : cloudWords("cloud.delete.body")}
+              ? "Your Ubuntu computer, installed apps, files and extra computers will be deleted. Save any work you need to another computer first."
+              : cloudWords("cloud.delete.linux")}{" "}
+            {cloudWords(computer.given ? "cloud.delete.app" : "cloud.delete.details")}
           </p>
           <label className="field">
             <span className="field__label">{cloudWords("cloud.delete.typeToConfirm")}</span>

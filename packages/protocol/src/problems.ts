@@ -40,8 +40,8 @@ export const BackupFailureSchema = z.enum([
   "report-refused",
 ]);
 /**
- * How a Home's last update check ended. `waiting`: the release's two halves (its installer and its
- * images) have named different releases at more than one check since the result's time.
+ * How a Home's last update check ended. `waiting` covers an incomplete release and a Home
+ * waiting for enough room or time to try a database change.
  * `not-retried`: the release offered failed its check on this Home at the result's time, and is not
  * tried again until another release is offered or the operator retries it.
  */
@@ -284,13 +284,13 @@ export type Problem = z.infer<typeof ProblemSchema>;
 
 /**
  * How an update that did not install ended, where the table's one sentence for `update.failed`
- * would not be true: the release is still being published (Opensteer tries again by itself), or
+ * would not be true: the update is waiting (Opensteer tries again by itself), or
  * it did not start on this Home (Opensteer waits for another release, or an operator's retry).
  */
 export const updateResultText = {
   waiting: {
-    words: "An update is waiting: its release is not fully published yet.",
-    next: "Nothing changed. Opensteer tries again by itself once the release is complete.",
+    words: "This Home is waiting to install an update.",
+    next: "Opensteer keeps the current version and tries again by itself.",
   },
   "not-retried": {
     words: "An update did not start on this Home. Opensteer kept the version it had.",

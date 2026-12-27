@@ -182,6 +182,7 @@ function service(
     local?: Local;
     phase?: MenuBarInput["stop"]["phase"];
     keepAwake?: (on: boolean) => void;
+    hostedRead?: (change: unknown) => void;
   } = {},
 ) {
   const local: Local = input.local ?? { apps: [], tabs: [] };
@@ -194,6 +195,7 @@ function service(
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
     openAtLogin: async () => ({ on: true, available: true }),
     onPowerStateObserved: (state) => input.keepAwake?.(state.keepAwakeWhilePluggedIn),
+    onHostedRead: (read) => input.hostedRead?.(read && read.mainComputer?.change),
     log: vi.fn(),
   });
 }
@@ -716,4 +718,27 @@ describe("menu bar item", () => {
       1440 - menuBarPopoverSize.width - 8,
     );
   });
+});
+
+it("hands on what this Mac's own Opensteer says of a switch, each time it is read", async () => {
+  const { host } = fakeHost();
+  let change: object | null = { step: "backing-up", fraction: 0.4, whileWorking: true };
+  const shell = vi.fn(async () => ({
+    ok: true as const,
+    data: { mainComputer: { state: "ok", change }, tasks: [] },
+  }));
+  const hostedRead = vi.fn();
+  const menuBar = service(
+    { ...host, "personal.shell.get": shell as unknown as HomeHost["personal.shell.get"] },
+    { hostedRead },
+  );
+  await menuBar.refresh();
+  expect(hostedRead).toHaveBeenLastCalledWith(change);
+  change = null;
+  await menuBar.refresh();
+  expect(hostedRead).toHaveBeenLastCalledWith(null);
+  shell.mockRejectedValueOnce(new Error("Host unreachable"));
+  hostedRead.mockClear();
+  await menuBar.refresh();
+  expect(hostedRead).toHaveBeenLastCalledWith(null);
 });

@@ -115,6 +115,7 @@ import { PluginService, PluginServiceError } from "../plugins/plugin-service.js"
 import {
   hasUnfinishedPluginWorkflows,
   pluginAccountRecords,
+  pluginRenewalsUnderWay,
   skipRestoredPluginSchedules,
 } from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
@@ -261,6 +262,7 @@ import {
   acquireDeploymentAuthorityLease,
   buildMessageSearchIndex,
   readHomeDatabaseBytes,
+  moveStopKey,
   readHomeWorkInFlight,
   readMainComputer,
   resumeAfterRestore,
@@ -419,6 +421,7 @@ import {
   requireReadyMoveDevice,
 } from "../main-computer/main-computer-change.js";
 import { MoveCopies, localCopy } from "../main-computer/move-copies.js";
+import { copyPauseMonitor } from "../main-computer/spare-network.js";
 import { agentHomeCopy } from "../transfer/agent-home-copy.js";
 import {
   removeTransferArchive,
@@ -1038,6 +1041,8 @@ export async function createHostRuntime(
         if (notice.resourceKinds.has("harness")) {
           void commandRequestsForTools?.actions.observeAccounts().catch(reportMutationFailure);
           companyAccounts?.wake();
+          // One the person had turned off never answers, and what waits for it goes on all the same.
+          followingWork?.wake();
         }
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
@@ -2329,6 +2334,12 @@ export async function createHostRuntime(
       store: new IntegrationAuthAttemptStore(database),
       vault: integrationVault,
     });
+    const speaksForComputer = async () => {
+      const row = await readMainComputer(database);
+      const standing = mainComputerStanding(row, new Date());
+      if (standing === "ok") return "yes";
+      return standing === "waiting-to-confirm" && !row?.pendingCompletionTransferId ? "held" : "no";
+    };
     const company = new CompanyService({
       database,
       folder: options.company?.folder ?? new SystemFolder(),
@@ -2349,14 +2360,7 @@ export async function createHostRuntime(
         email: (transaction) => store.ownerProfile.accountEmail(transaction),
         refresh: () => ownerProfile.refresh(),
       },
-      mainComputer: async () => {
-        const row = await readMainComputer(database);
-        const standing = mainComputerStanding(row, new Date());
-        if (standing === "ok") return "yes";
-        return standing === "waiting-to-confirm" && !row?.pendingCompletionTransferId
-          ? "held"
-          : "no";
-      },
+      mainComputer: speaksForComputer,
       admit: () => sealedHome.admit("the company's rules"),
       // The apps read `company` with the settings.
       changed: () => announceResources("settings"),
@@ -4310,7 +4314,11 @@ export async function createHostRuntime(
                   reportHarnessCatalogConvergenceError(error);
                   return;
                 }
-                if (current()) catalogResetCompleted.add(identity.connectionId);
+                if (current()) {
+                  catalogResetCompleted.add(identity.connectionId);
+                  // Also after a first try that failed: nothing else says so where no AI is enabled.
+                  followingWork?.wake();
+                }
                 // Rejoin a sign-in that could have finished during the outage.
                 // Registration and catalog capture can continue in parallel.
                 for (const environmentId of identity.environmentIds) {
@@ -5162,6 +5170,7 @@ export async function createHostRuntime(
           runners.identityForEnvironment(environmentId)?.connectionId ?? "",
         ),
       onAccountAdded: (environmentId) => administrationCatalogs?.schedule(environmentId),
+      onTakenOver: () => resourceRevisions.bump("environment"),
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
@@ -5310,13 +5319,13 @@ export async function createHostRuntime(
       // As for the company's plugins: in development its services stand on this computer.
       leadsHere: async (url) => config.mode !== "development" && (await leadsToThisComputer(url)),
       report: (applied, accounts) => company.reportAccounts(applied, accounts),
-      restorePending,
+      mainComputer: speaksForComputer,
+      admit: () => sealedHome.admit("the company's AI accounts"),
       wakeExecution: () => wakeExecutionCoordinator(),
       onError: reportMutationFailure,
       ...(options.executionClock ? { clock: options.executionClock } : {}),
     });
     const setUpAccounts = companyAccounts;
-    void afterRestore(async () => setUpAccounts.wake());
     store.company.subscribe(() => {
       // Which accounts, models, modes and devices may be used is read with the limits.
       announceResources("harness", "harness-catalog", "environment", "machine");
@@ -5491,11 +5500,18 @@ export async function createHostRuntime(
       leadsHere: (url) => config.mode !== "development" && isThisComputer(url),
       digest: (value) =>
         createHmac("sha256", commandSecretDigestKey).update(`company\0${value}`).digest("hex"),
-      provideAccounts: (plugin, accounts) =>
-        pluginService!.provideAccounts(
-          { plugin, accounts },
-          { caller: "personal", mode: "automatic" },
-        ),
+      provideAccounts: async (plugin, accounts) => {
+        const release = sealedHome.admit("the accounts of a company's plugin");
+        if (!release) throw await sealedHome.refusal();
+        try {
+          return await pluginService!.provideAccounts(
+            { plugin, accounts },
+            { caller: "personal", mode: "automatic" },
+          );
+        } finally {
+          release();
+        }
+      },
       report: (applied, plugins) => company.reportPlugins(applied, plugins),
     });
     const pluginTools = new PluginToolHandlers({
@@ -5966,7 +5982,9 @@ export async function createHostRuntime(
       runnerRegistry
         ?.identityForRunner(id as RunnerId)
         ?.capabilities.includes(agentHomeCopyCapability) === true;
+    const copyPause = copyPauseMonitor();
     const moveCopies = new MoveCopies({
+      spareNetwork: async () => (await copyPause()) !== null,
       open: async (offer, name) =>
         name === "agent-home" && agentHomeApart
           ? agentHomeCopy({
@@ -6021,6 +6039,8 @@ export async function createHostRuntime(
             }
           : {}),
         continueOnMainComputer: (...task) => movedWork.continueTask(...task),
+        followingWork: movedWork,
+        takingOver: () => movedWork.takingOver,
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -6045,7 +6065,8 @@ export async function createHostRuntime(
               mainComputer: {
                 startChange: (target, press) =>
                   mainComputerReady(mainComputerChange).start(target, press),
-                cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                cancelChange: (startedAt) =>
+                  mainComputerReady(mainComputerChange).cancel(startedAt),
                 notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
                 renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
@@ -6388,6 +6409,7 @@ export async function createHostRuntime(
     // Work that waited for the lease, a seal or the company goes on by itself.
     wakeMainComputerWork = () => {
       coordinator.wake();
+      setUpAccounts.wake();
       followSharedApps();
       pluginUpdates?.check();
       browserProfileSeeder?.wake();
@@ -6404,6 +6426,7 @@ export async function createHostRuntime(
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
       changesRunning: () => sealedHome.holders(),
+      renewalsUnderWay: () => pluginRenewalsUnderWay(database),
       fence: (sealed) => sealedHome.fence(sealed),
       // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
@@ -6411,12 +6434,14 @@ export async function createHostRuntime(
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
       },
-      stopRun: async (run, idempotencyKey) => {
+      stopRun: async (run, transferId) => {
         try {
           await commands.sendControl({
             type: "run.interrupt",
-            idempotencyKey,
+            idempotencyKey: moveStopKey(transferId, run),
             keepQueueRunning: true,
+            // An older Opensteer cannot go on with a Run that was cut off: there it ends here.
+            ...(moveCopies.continuesRuns(transferId) ? { forMove: true as const } : {}),
             requestedBy: run.requestedBy,
             runId: run.runId,
             threadId: run.threadId,
@@ -6462,11 +6487,12 @@ export async function createHostRuntime(
                   }),
               }),
             remove: async (transferId) => {
-              await moveCopies.close();
+              await moveCopies.close(transferId);
               await removeTransferArchive(dataDirectory, transferId);
             },
           },
           copies: moveCopies,
+          copyPause,
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           resolveTarget: async (target) => {
@@ -6540,8 +6566,8 @@ export async function createHostRuntime(
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onWaitingCloudComputer: (computer) => {
-            void mainComputerState
-              .recordWaitingCloudComputer(computer?.computerId ?? null)
+            void mainComputerChange
+              ?.offer(computer)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
@@ -6550,7 +6576,11 @@ export async function createHostRuntime(
     await leaseKeeper?.start();
     // A restored Home asks its company nothing before its owner resumes it. What the company said
     // last is in force all the time (`company.load`).
-    await afterRestore(async () => company.start());
+    if (!leaseKeeper?.superseded)
+      await afterRestore(async () => {
+        company.start();
+        setUpAccounts.start();
+      });
     // Resuming can start a new publish for a shared app. Discard any lease
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
@@ -6705,6 +6735,8 @@ export async function createHostRuntime(
         idleCompactionService?.close(),
         usageLimitRecoveryService?.close(),
         hostAuthorityPublisher?.close(),
+        company.close(),
+        setUpAccounts.close(),
       ]);
     };
     if (leaseKeeper?.superseded) {

@@ -153,7 +153,16 @@ export async function deploymentTransferMain(
     return 0;
   }
   if (command === "check-update" && rest.length === 0) {
-    process.stdout.write(`${await checkDeploymentUpdate(parseHostConfig(environment))}\n`);
+    // The installer can tell that the candidate ran a migration even after
+    // Compose has removed this one-off container.
+    let migrating = false;
+    const result = await checkDeploymentUpdate(parseHostConfig(environment), () => {
+      migrating = true;
+    }).catch((error: unknown) => {
+      if (migrating) process.stdout.write("migration-failed\n");
+      throw error;
+    });
+    process.stdout.write(`${result}\n`);
     return 0;
   }
   if (command === "restored") {

@@ -259,6 +259,11 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 256
+       },
+       "previousDocumentId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
        }
       },
       "required": [
@@ -266,6 +271,63 @@
        "title",
        "id",
        "openerId"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "icons": {
+     "maxItems": 500,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "favicon": {
+        "anyOf": [
+         {
+          "type": "string",
+          "maxLength": 21912,
+          "pattern": "^data:image\\/(?:png|x-icon|gif|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "tabs": {
+        "minItems": 1,
+        "maxItems": 500,
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "previous": {
+           "anyOf": [
+            {
+             "type": "string",
+             "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "id",
+          "previous"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "favicon",
+       "tabs"
       ],
       "additionalProperties": false
      }
@@ -12511,6 +12573,11 @@
     "type": {
      "type": "string",
      "const": "mainComputer.change.cancel"
+    },
+    "startedAt": {
+     "type": "string",
+     "format": "date-time",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
     }
    },
    "required": [
@@ -51674,6 +51741,10 @@
         "type": "string",
         "format": "date-time",
         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+       },
+       "leftBehind": {
+        "type": "boolean",
+        "const": true
        }
       },
       "required": [
@@ -58257,6 +58328,15 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
+            },
+            "waitsForTarget": {
+             "type": "boolean",
+             "const": true
             }
            },
            "required": [
@@ -58294,6 +58374,11 @@
          "type": "null"
         }
        ]
+      },
+      "startedAt": {
+       "type": "string",
+       "format": "date-time",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
       },
       "target": {
        "anyOf": [
@@ -58346,6 +58431,18 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -58368,6 +58465,10 @@
          "type": "string",
          "format": "date-time",
          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "cloudComputerIsOlder": {
+         "type": "boolean",
+         "const": true
         }
        },
        "required": [
@@ -98171,6 +98272,10 @@
            "filesArriving": {
             "type": "boolean",
             "const": true
+           },
+           "takingOver": {
+            "type": "boolean",
+            "const": true
            }
           },
           "required": [
@@ -100505,6 +100610,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+           },
+           "unconfirmed": {
+            "type": "boolean",
+            "const": true
+           },
+           "leftBehind": {
+            "type": "boolean",
+            "const": true
            }
           },
           "required": [
@@ -103499,6 +103612,10 @@
            "filesArriving": {
             "type": "boolean",
             "const": true
+           },
+           "takingOver": {
+            "type": "boolean",
+            "const": true
            }
           },
           "required": [
@@ -104350,6 +104467,10 @@
               "profileId"
              ]
             }
+           },
+           "hostedIcons": {
+            "type": "boolean",
+            "const": true
            },
            "hostedRoom": {
             "type": "integer",
@@ -107517,6 +107638,14 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 500
+       },
+       "unconfirmed": {
+        "type": "boolean",
+        "const": true
+       },
+       "leftBehind": {
+        "type": "boolean",
+        "const": true
        },
        "pinnedThreads": {
         "type": "integer",
@@ -132849,6 +132978,15 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
+            },
+            "waitsForTarget": {
+             "type": "boolean",
+             "const": true
             }
            },
            "required": [
@@ -132886,6 +133024,11 @@
          "type": "null"
         }
        ]
+      },
+      "startedAt": {
+       "type": "string",
+       "format": "date-time",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
       },
       "target": {
        "anyOf": [
@@ -132938,6 +133081,18 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -132960,6 +133115,10 @@
          "type": "string",
          "format": "date-time",
          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "cloudComputerIsOlder": {
+         "type": "boolean",
+         "const": true
         }
        },
        "required": [
@@ -133062,6 +133221,15 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
+            },
+            "waitsForTarget": {
+             "type": "boolean",
+             "const": true
             }
            },
            "required": [
@@ -133099,6 +133267,11 @@
          "type": "null"
         }
        ]
+      },
+      "startedAt": {
+       "type": "string",
+       "format": "date-time",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
       },
       "target": {
        "anyOf": [
@@ -133151,6 +133324,18 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -133173,6 +133358,10 @@
          "type": "string",
          "format": "date-time",
          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "cloudComputerIsOlder": {
+         "type": "boolean",
+         "const": true
         }
        },
        "required": [
@@ -133275,6 +133464,15 @@
             "whileWorking": {
              "type": "boolean",
              "const": true
+            },
+            "minutesLeft": {
+             "type": "integer",
+             "exclusiveMinimum": 0,
+             "maximum": 9007199254740991
+            },
+            "waitsForTarget": {
+             "type": "boolean",
+             "const": true
             }
            },
            "required": [
@@ -133312,6 +133510,11 @@
          "type": "null"
         }
        ]
+      },
+      "startedAt": {
+       "type": "string",
+       "format": "date-time",
+       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
       },
       "target": {
        "anyOf": [
@@ -133364,6 +133567,18 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "waitingFor": {
+         "type": "string",
+         "enum": [
+          "battery",
+          "network"
+         ]
         }
        },
        "required": [
@@ -133386,6 +133601,10 @@
          "type": "string",
          "format": "date-time",
          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "cloudComputerIsOlder": {
+         "type": "boolean",
+         "const": true
         }
        },
        "required": [
@@ -143907,6 +144126,15 @@
                 "whileWorking": {
                  "type": "boolean",
                  "const": true
+                },
+                "minutesLeft": {
+                 "type": "integer",
+                 "exclusiveMinimum": 0,
+                 "maximum": 9007199254740991
+                },
+                "waitsForTarget": {
+                 "type": "boolean",
+                 "const": true
                 }
                },
                "required": [
@@ -143944,6 +144172,11 @@
              "type": "null"
             }
            ]
+          },
+          "startedAt": {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
           "target": {
            "anyOf": [
@@ -143996,6 +144229,18 @@
             },
             "notNow": {
              "type": "boolean"
+            },
+            "copied": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 1
+            },
+            "waitingFor": {
+             "type": "string",
+             "enum": [
+              "battery",
+              "network"
+             ]
             }
            },
            "required": [
@@ -144018,6 +144263,10 @@
              "type": "string",
              "format": "date-time",
              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "cloudComputerIsOlder": {
+             "type": "boolean",
+             "const": true
             }
            },
            "required": [
@@ -159854,6 +160103,15 @@
                  "whileWorking": {
                   "type": "boolean",
                   "const": true
+                 },
+                 "minutesLeft": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                 },
+                 "waitsForTarget": {
+                  "type": "boolean",
+                  "const": true
                  }
                 },
                 "required": [
@@ -159891,6 +160149,11 @@
               "type": "null"
              }
             ]
+           },
+           "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
            },
            "target": {
             "anyOf": [
@@ -159943,6 +160206,18 @@
              },
              "notNow": {
               "type": "boolean"
+             },
+             "copied": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+             },
+             "waitingFor": {
+              "type": "string",
+              "enum": [
+               "battery",
+               "network"
+              ]
              }
             },
             "required": [
@@ -159965,6 +160240,10 @@
               "type": "string",
               "format": "date-time",
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+             },
+             "cloudComputerIsOlder": {
+              "type": "boolean",
+              "const": true
              }
             },
             "required": [

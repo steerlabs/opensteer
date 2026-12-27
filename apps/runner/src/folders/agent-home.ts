@@ -1,6 +1,6 @@
 import { isNetworkPath } from "@opensteer/shared/fileHref";
-import { mkdir, realpath, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { lstat, mkdir, readlink, realpath, rm, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
@@ -15,6 +15,81 @@ export const runInstructionsDirectoryName = "run-instructions";
 
 export function isOutsideRoot(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
+}
+
+/** Where the link at `path` leads; null for anything else there, undefined where nothing is. */
+async function linkAt(path: string): Promise<string | null | undefined> {
+  try {
+    return (await lstat(path)).isSymbolicLink() ? await readlink(path) : null;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
+const drivePath = /^[A-Za-z]:[\\/]/u;
+/** What Windows itself may write before a drive in a link. */
+const drivePrefix = /^\\(?:\\\?|\?\?)\\(?=[A-Za-z]:[\\/])/u;
+const pathNames = (path: string) =>
+  path.split(/[\\/]/u).filter((name) => name !== "" && name !== ".");
+
+/**
+ * Whether `path`, link by link, is a place on this computer, as a task's folder is. Only Windows
+ * has paths that name another one. Agent home itself may be anywhere its owner put it: from a
+ * `root` elsewhere, what lies in it counts as here too.
+ *
+ * Each step is looked at before the next is taken, and nothing is folded together first. A path
+ * that can be read in two ways, as one that steps back over a name, isn't taken.
+ */
+export async function isOnThisComputer(
+  path: string,
+  root: string | null,
+  look = linkAt,
+  windows = process.platform === "win32",
+): Promise<boolean> {
+  if (!windows) return true;
+  if (pathNames(path).includes("..")) return false;
+  let base = path.slice(0, 2);
+  let ahead = pathNames(path.slice(3));
+  let elsewhere = !drivePath.test(path);
+  if (elsewhere) {
+    if (root === null || !isNetworkPath(root)) return false;
+    base = win32.resolve(root).replace(/[\\/]+$/u, "");
+    const inside = win32.relative(base, path);
+    if (win32.isAbsolute(inside)) return false;
+    ahead = pathNames(inside);
+    if (ahead.includes("..")) return false;
+  }
+  let names: string[] = [];
+  for (let links = 0; ahead.length > 0;) {
+    const name = ahead.shift()!;
+    if (name === "..") {
+      if (names.length === 0 && elsewhere) return false;
+      names.pop();
+      continue;
+    }
+    const link = await look([base, ...names, name].join("\\"));
+    if (link === undefined) return true;
+    if (link === null) {
+      names.push(name);
+      continue;
+    }
+    links += 1;
+    const target = link.replace(drivePrefix, "");
+    const absolute = drivePath.test(target);
+    if (links > 40 || (!absolute && /^(?:[\\/]|[A-Za-z]:)/u.test(target))) return false;
+    const leads = pathNames(absolute ? target.slice(3) : target);
+    const named = leads.findIndex((step) => step !== "..");
+    if (named !== -1 && leads.includes("..", named)) return false;
+    if (absolute) {
+      base = target.slice(0, 2);
+      elsewhere = false;
+      names = [];
+    }
+    ahead.unshift(...leads);
+  }
+  return true;
 }
 
 /** Removes orphaned per-session instructions files left behind by an earlier crashed Runner boot. */
@@ -268,6 +343,8 @@ export class AgentHomeManager implements AgentHomeAccess {
   ): Promise<string> {
     if (options?.sourceOnTarget) return this.#directory(folder);
     const home = await this.#home(agentHome);
+    if (!(await isOnThisComputer(folder.path, home)))
+      throw new Error(`${folder.path} resolves outside Agent home`);
     const path = await this.#directory(folder);
     const inside = relative(home, path);
     if (isOutsideRoot(inside)) throw new Error(`${folder.path} resolves outside Agent home`);
@@ -314,6 +391,9 @@ export async function resolveTaskFolder(
   if (!absolute && !home)
     throw new Error("A folder given by a relative path works only on the main computer");
   const candidate = absolute ? normalized : join(home!, normalized);
+  if (!(await isOnThisComputer(candidate, home)))
+    throw new Error(`Task folder ${taskFolder} is not on this computer`);
+  signal.throwIfAborted();
   if (home && (!absolute || !isOutsideRoot(relative(home, candidate)))) {
     if (options.createMissing) {
       await assertExistingAncestorInside(home, candidate);
@@ -380,7 +460,10 @@ async function readInstructions(
   root: string,
   label: "Agent home" | "Task folder" = "Agent home",
 ): Promise<AgentInstructions | null> {
-  const source = await realpath(join(root, "AGENTS.md")).catch((error: NodeJS.ErrnoException) => {
+  const file = join(root, "AGENTS.md");
+  if (!(await isOnThisComputer(file, root)))
+    throw new AgentInstructionsError("unusable", `${label} instructions must be a regular file`);
+  const source = await realpath(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });

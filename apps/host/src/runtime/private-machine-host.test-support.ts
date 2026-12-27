@@ -124,11 +124,14 @@ export async function startPrivateMachineHost(
     | "temporaryComputerGraceMs"
     | "agentOperationHoldMs"
     | "company"
+    | "accountControlFetch"
     | "accountDirectoryFetch"
     | "personalAccountGrantFetch"
   > & {
     /** The Opensteer Account this Home may be linked to; omitted, there is none. */
     readonly personalAccountIssuer?: URL;
+    /** It works by the lease of that Account; omitted, it needs none. */
+    readonly mainComputer?: HostConfig["mainComputer"];
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;
     /** Points the built plugin engine elsewhere, such as at a fixture npm registry and catalog. */
@@ -152,6 +155,7 @@ export async function startPrivateMachineHost(
     ...(options.personalAccountIssuer
       ? { personalAccountIssuer: options.personalAccountIssuer }
       : {}),
+    ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
   };
   await mkdir(config.personal!.agentHome, { recursive: true });
   let runtime: PersonalHostRuntime | undefined;

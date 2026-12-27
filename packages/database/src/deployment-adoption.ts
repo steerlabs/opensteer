@@ -10,7 +10,6 @@ import {
   type HostInstanceId,
   type RunnerId,
   type ThreadId,
-  type TriggerId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -197,7 +196,6 @@ async function discardAdoptedObjects(transaction: Transaction<DatabaseSchema>): 
 
 export interface DeploymentAdoptionInput {
   readonly deploymentId: DeploymentId;
-  readonly archiveCreatedAt: Date;
   readonly source: {
     readonly hostInstanceId: HostInstanceId;
     readonly epoch: number;
@@ -243,7 +241,6 @@ export interface DeploymentAdoptionReport {
   readonly operationsSettledUnknown: number;
   readonly commandAttemptsSettledUnknown: number;
   readonly shellSessionsEnded: number;
-  readonly automationsSkipped: readonly TriggerId[];
 }
 
 const movedMessage =
@@ -887,7 +884,13 @@ export async function holdAfterRestore(
       main?.sealedAt ||
       main?.supersededEpoch ||
       main?.pendingCompletionTransferId ||
-      main?.change
+      (main?.change &&
+        !(
+          (main.change.step === "waiting" || main.change.step === "cancelling") &&
+          (main.change.ahead === "beginning" ||
+            main.change.ahead === "copying" ||
+            main.change.ahead === "copied")
+        ))
     )
       throw new Error(
         "This backup belongs to a Home in a move. Resolve the move before restoring.",
@@ -896,6 +899,8 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
+      // Restoring a backup never restarts a copy to the cloud.
+      change: null,
       stayed: null,
       updatedAt: now,
     };
@@ -903,7 +908,7 @@ export async function holdAfterRestore(
     else
       await tx
         .insertInto("mainComputer")
-        .values({ ...hold, singletonKey: "primary", change: null, restoreStandalone: true })
+        .values({ ...hold, singletonKey: "primary", restoreStandalone: true })
         .execute();
     await tx
       .updateTable("clientSyncState")
@@ -1053,7 +1058,7 @@ export async function resumeAfterRestore(
         message: "This restore is no longer waiting for confirmation.",
       });
     const now = new Date();
-    await skipMissedSchedules((work) => work(tx), undefined, now);
+    await skipMissedSchedules(tx, now);
     await skipPluginSchedules?.(tx, now);
     if (row.restoreStandalone)
       await tx.deleteFrom("mainComputer").where("restoreId", "=", restoreId).execute();
@@ -1295,8 +1300,6 @@ async function settleInFlightWork(
     settleOrphanedAgentOperations(transaction, input.liveOperationIds),
   );
 
-  // A schedule does not fire here what was due before the archive was written.
-  const automationsSkipped = adoption ? await skipMissedSchedules(step, adoption, now) : [];
   const commandAttemptsSettledUnknown = (await step(recoverCommandAttempts)).recovered;
   const shellSessionsEnded = await step((transaction) =>
     endAllOpenShellSessions(transaction, "host-shutdown"),
@@ -1309,7 +1312,6 @@ async function settleInFlightWork(
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
     shellSessionsEnded,
-    automationsSkipped,
   };
 }
 
@@ -1385,49 +1387,39 @@ async function retireDeploymentServices(
 }
 
 /**
- * A moved schedule does not catch up: each one due before the archive was written continues from
- * its next occurrence, and says once that it skipped what it missed.
+ * A restored schedule does not catch up: each one that is due continues from its next occurrence,
+ * and says once that it skipped what it missed. A moved one does, once, as after this computer
+ * slept: what came due while the Home was sealed had not begun anywhere.
  */
 async function skipMissedSchedules(
-  step: ReturnType<typeof settlementStep>,
-  input: Pick<DeploymentAdoptionInput, "archiveCreatedAt"> | undefined,
+  transaction: Transaction<DatabaseSchema>,
   now: Date,
-): Promise<TriggerId[]> {
-  const skipped: TriggerId[] = [];
-  const since = input?.archiveCreatedAt ?? now;
-  const due = await step((transaction) =>
-    transaction
-      .selectFrom("triggers")
-      .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
-      .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
-      .where("triggers.kind", "=", "schedule")
-      .where("triggers.status", "=", "active")
-      .where("triggers.nextFireAt", input ? "<" : "<=", since)
-      .orderBy("triggers.id")
-      .execute(),
-  );
+): Promise<void> {
+  const due = await transaction
+    .selectFrom("triggers")
+    .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+    .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
+    .where("triggers.kind", "=", "schedule")
+    .where("triggers.status", "=", "active")
+    .where("triggers.nextFireAt", "<=", now)
+    .orderBy("triggers.id")
+    .execute();
   for (const trigger of due) {
     const source = TriggerSourceSchema.parse(trigger.source);
     if (source.kind !== "schedule") continue;
     const next = resumedScheduleFireAt(source.schedule, now);
-    await step(async (transaction) => {
-      await transaction
-        .updateTable("triggers")
-        .set({ nextFireAt: next, updatedAt: now })
-        .where("id", "=", trigger.id)
-        .execute();
-      const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
-      await recordAutomationFailure(transaction, {
-        detail: !input
-          ? `Opensteer was restored from a backup. The run due at ${trigger.nextFireAt!.toISOString()} was skipped. ${then}.`
-          : `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
-        reason: input ? "skipped-after-move" : "skipped-after-restore",
-        triggerId: trigger.id,
-      });
+    await transaction
+      .updateTable("triggers")
+      .set({ nextFireAt: next, updatedAt: now })
+      .where("id", "=", trigger.id)
+      .execute();
+    const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
+    await recordAutomationFailure(transaction, {
+      detail: `Opensteer was restored from a backup. The run due at ${trigger.nextFireAt!.toISOString()} was skipped. ${then}.`,
+      reason: "skipped-after-restore",
+      triggerId: trigger.id,
     });
-    skipped.push(trigger.id);
   }
-  return skipped;
 }
 
 /**
@@ -1508,15 +1500,13 @@ async function keepComputerChoices(
 }
 
 /**
- * The Linux machine a Cloud Computer's Home had as its main computer when Opensteer last ran
- * there: one of the owner's devices since it moved away, unless they removed it.
+ * The Linux machines a Cloud Computer's Home had as its main computer: devices of the owner's since
+ * Opensteer moved away, unless they removed them.
  */
-async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId: UserId) {
-  return transaction
+function formerLinuxMains(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
     .selectFrom("runnerEnrollments")
     .innerJoin("runners", "runners.id", "runnerEnrollments.runnerId")
-    .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
-    .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
     .where("runnerEnrollments.runnerKind", "=", "main")
     .where("runnerEnrollments.idempotencyKey", "like", `${managedWorkspaceEnrollmentPrefix}%`)
     .where("runnerEnrollments.consumedAt", "is not", null)
@@ -1524,10 +1514,16 @@ async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId
     .where("runners.ownerKind", "=", "user")
     .where("runners.ownerUserId", "=", ownerId)
     .where("runners.revokedAt", "is", null)
-    .where("runners.ephemeral", "=", false)
-    .orderBy("runnerEnrollments.consumedAt", "desc")
-    .limit(1)
-    .executeTakeFirst();
+    .where("runners.ephemeral", "=", false);
+}
+
+/** The computers of `ownerId` that Opensteer left in the cloud. */
+export async function leftCloudComputers(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<ReadonlySet<RunnerId>> {
+  const rows = await formerLinuxMains(database, ownerId).select("runners.id").execute();
+  return new Set(rows.map(({ id }) => id));
 }
 
 /**
@@ -1591,7 +1587,15 @@ async function rebindMainComputer(
       .execute();
 
   const returning =
-    input.linuxMain && settings ? await formerLinuxMain(transaction, settings.ownerId) : undefined;
+    input.linuxMain && settings
+      ? // Where Opensteer last ran.
+        await formerLinuxMains(transaction, settings.ownerId)
+          .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
+          .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
+          .orderBy("runnerEnrollments.consumedAt", "desc")
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
   const promoteRunnerId = input.promoteRunnerId ?? returning?.runnerId;
   const runners = await transaction
     .selectFrom("runners")

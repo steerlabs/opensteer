@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { TreeCopyReceiver } from "@opensteer/deployment-archive";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { ServedCopy, TreeCopyReceiver } from "@opensteer/deployment-archive";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentHomeCopy, type AgentHomeCopyRequest } from "./agent-home-copy.js";
 import type { AgentHomePackUpload } from "./agent-home-handover.js";
 
@@ -121,4 +121,30 @@ it("keeps one move's copy, never an earlier one's", async () => {
   const archiveId = "arc_0192f4a1-2222-4000-8000-000000000002";
   await part({ archiveId });
   expect(await readdir(join(root, "data", "agent-home-copy"))).toEqual([archiveId]);
+});
+
+it("keeps ownership through a second close and a new request for the same folder", async () => {
+  await part();
+  const finish = Promise.withResolvers<void>();
+  const close = ServedCopy.prototype.close;
+  const closing = vi.spyOn(ServedCopy.prototype, "close").mockImplementationOnce(async function (
+    this: ServedCopy,
+  ) {
+    await finish.promise;
+    await close.call(this);
+  });
+  const order: string[] = [];
+  const first = copy.close().then(() => order.push("closed"));
+  const second = copy.close().then(() => order.push("closed again"));
+  const resumed = part().then(() => order.push("resumed"));
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(closing).toHaveBeenCalledOnce();
+    expect(order).toEqual([]);
+  } finally {
+    finish.resolve();
+    await Promise.all([first, second, resumed]);
+    closing.mockRestore();
+  }
+  expect(order).toEqual(["closed", "closed again", "resumed"]);
 });

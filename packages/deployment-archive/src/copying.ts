@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, rename, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -29,6 +29,7 @@ import {
   type TarEntry,
   type TreeLook,
 } from "./container.js";
+import { makeLink } from "./links.js";
 import { type ArchiveTreeRoot } from "./manifest.js";
 import { SealedArchiveError, openArchive, sealArchive } from "./sealing.js";
 
@@ -160,6 +161,8 @@ interface Part {
   readonly sizeBytes: number;
   readonly files: number;
   readonly lines: readonly SentLine[];
+  /** By how much it changes the bytes of the files the target has. */
+  readonly bytes: number;
 }
 
 export type NextPart =
@@ -207,6 +210,12 @@ export interface TreeCopySenderOptions extends CopyIdentity {
  */
 export const restAfterLook = (lookMs: number) => Math.min(60_000, Math.max(5_000, 4 * lookMs));
 
+interface CopyState {
+  readonly seal: string | null;
+  /** Only a background copy can take the full rest between scans. */
+  readonly ahead?: true;
+}
+
 /** The source's side of a copy. */
 export class TreeCopySender {
   readonly #options: TreeCopySenderOptions;
@@ -223,8 +232,9 @@ export class TreeCopySender {
   /** The last look that reached the end: how long it took and how much it sent. */
   lastLook: { readonly milliseconds: number; readonly bytes: number } | undefined;
   #looks = 0;
-  #restUntil = 0;
+  #restUntil = { ahead: 0, waiting: 0 };
   #sentBytes = 0;
+  #heldBytes = 0;
 
   private constructor(options: TreeCopySenderOptions) {
     this.#options = options;
@@ -268,13 +278,18 @@ export class TreeCopySender {
     return this.#sentBytes;
   }
 
+  /** The bytes of the files the target has said are whole on its disk. */
+  get heldBytes(): number {
+    return this.#heldBytes;
+  }
+
   /**
    * What the target at `position` needs next. Asking from a new position says that the part before
    * it is whole and on the target's disk. `seal` names the seal under which nothing here changes any
    * more; null while the trees are in use.
    */
-  next(position: CopyPosition, state: { readonly seal: string | null }): Promise<NextPart> {
-    return this.#exclusive(() => this.#next(position, state.seal));
+  next(position: CopyPosition, state: CopyState): Promise<NextPart> {
+    return this.#exclusive(() => this.#next(position, state));
   }
 
   /** Ends what is being read. The copy goes on from its folder when it is opened again. */
@@ -301,7 +316,7 @@ export class TreeCopySender {
     return run;
   }
 
-  async #next(position: CopyPosition, seal: string | null): Promise<NextPart> {
+  async #next(position: CopyPosition, { seal, ahead: preparing }: CopyState): Promise<NextPart> {
     try {
       if (this.#pending && same(position, this.#pending.position)) await this.#hold(this.#pending);
       else if (!same(position, this.#held)) {
@@ -313,7 +328,9 @@ export class TreeCopySender {
         const ahead = this.#ahead;
         this.#ahead = undefined;
         let part = await ahead;
-        if (!part && (seal !== null || this.#look || Date.now() >= this.#restUntil))
+        // Switch can arrive during a long rest. Use the current request, even on an open copy.
+        const restUntil = preparing ? this.#restUntil.ahead : this.#restUntil.waiting;
+        if (!part && (seal !== null || this.#look || Date.now() >= restUntil))
           part = await this.#make(this.#held, seal);
         if (!part) return { kind: "unchanged" };
         await writeDurable(`${this.#file(part.position.part)}.json`, JSON.stringify(part));
@@ -351,6 +368,7 @@ export class TreeCopySender {
     const held: HeldLine = { ...part.position, endsSeal: part.endsSeal };
     await appendDurable(this.#log, `${lines}${JSON.stringify(held)}\n`);
     this.#held = part.position;
+    this.#heldBytes += part.bytes;
     this.#completed = part.endsSeal;
     this.#pending = undefined;
     await this.#drop(part.position.part);
@@ -392,6 +410,7 @@ export class TreeCopySender {
         whole = read;
       } else lines.push(value);
     }
+    this.#heldBytes = this.#sentBytes;
     if (whole < read) {
       const handle = await open(this.#log, "r+");
       try {
@@ -408,8 +427,10 @@ export class TreeCopySender {
         await rm(join(this.#options.stateDirectory, name), { force: true });
     const pending = await readOptional(`${this.#file(next)}.json`);
     if (pending !== null) {
-      this.#pending = JSON.parse(pending) as Part;
-      this.#remember(this.#pending.lines);
+      const part = JSON.parse(pending) as Part;
+      this.#remember(part.lines);
+      // One made by an earlier release doesn't say its own.
+      this.#pending = { ...part, bytes: this.#sentBytes - this.#heldBytes };
     }
   }
 
@@ -433,6 +454,7 @@ export class TreeCopySender {
     if (this.#look && this.#look.seal !== seal) await this.#endLook();
     const lines: SentLine[] = [];
     const filesBefore = this.#report.files;
+    const bytesBefore = this.#sentBytes;
     let ended = false;
     let empty = true;
     let final = false;
@@ -485,7 +507,9 @@ export class TreeCopySender {
       const milliseconds = Date.now() - look.startedAt;
       this.lastLook = { milliseconds, bytes: look.bytes };
       this.#looks += 1;
-      this.#restUntil = Date.now() + (this.#options.restMs ?? restAfterLook)(milliseconds);
+      const rest = (this.#options.restMs ?? restAfterLook)(milliseconds);
+      const now = Date.now();
+      this.#restUntil = { ahead: now + rest, waiting: now + Math.min(rest, 5_000) };
       if (look.seal !== null && look.missed) {
         // Something still changes what should stand still: its name goes with the refusal.
         if ((this.#sealedLooks += 1) >= sealedLooks) throw look.missed;
@@ -517,6 +541,7 @@ export class TreeCopySender {
       sizeBytes,
       files: this.#report.files - filesBefore,
       lines,
+      bytes: this.#sentBytes - bytesBefore,
     };
   }
 
@@ -847,7 +872,7 @@ export class TreeCopyReceiver {
   async #place(reader: BlockReader): Promise<PlacedPart> {
     const folders = new Set<string>();
     const touched = new Set<string>();
-    const links: { readonly path: string; readonly target: string; readonly name: string }[] = [];
+    const links: { readonly path: string; readonly target: string; readonly tree: string }[] = [];
     const modes: ArchiveDirectoryMode[] = [];
     const writing = new Set<Promise<void>>();
     let failed: unknown;
@@ -890,7 +915,7 @@ export class TreeCopyReceiver {
         if (segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
         if (entry.type === "SymbolicLink") {
           if (root !== linkedTree) throw new ArchiveFormatError(`${entry.path} is a link`);
-          links.push({ path, target: entry.linkpath!, name: entry.path });
+          links.push({ path, target: entry.linkpath!, tree: directory });
           continue;
         }
         if (entry.size > inMemoryFileBytes) {
@@ -914,9 +939,9 @@ export class TreeCopyReceiver {
       await Promise.allSettled(writing);
     }
     // Links last: nothing in a part is written through one it brought.
-    for (const { path, target } of links) {
+    for (const { path, target, tree } of links) {
       const arriving = join(this.#arriving, randomUUID());
-      await symlink(target, arriving);
+      await makeLink(target, arriving, tree, path);
       await rename(arriving, path);
     }
     for (const folder of touched) await syncDirectory(folder);
@@ -1049,6 +1074,8 @@ export interface CopyProgress {
   /** The seal the target has everything under. */
   readonly completed: string | null;
   readonly sentBytes: number;
+  /** The bytes the target confirmed to hold; absent from a source of an earlier release. */
+  readonly heldBytes?: number | undefined;
   /** The bytes of all the files the copy brings, once counted. */
   readonly totalBytes: number | null;
 }
@@ -1083,15 +1110,12 @@ export class ServedCopy {
   }
 
   get progress(): CopyProgress {
-    const { caughtUp, completed, looks, sentBytes } = this.#sender;
-    return { caughtUp, completed, looks, sentBytes, totalBytes: this.#totalBytes };
+    const { caughtUp, completed, heldBytes, looks, sentBytes } = this.#sender;
+    return { caughtUp, completed, heldBytes, looks, sentBytes, totalBytes: this.#totalBytes };
   }
 
-  async next(
-    position: CopyPosition,
-    state: { readonly seal: string | null },
-  ): Promise<NextPart | "making"> {
-    const asked = `${position.part} ${position.chain} ${state.seal}`;
+  async next(position: CopyPosition, state: CopyState): Promise<NextPart | "making"> {
+    const asked = `${position.part} ${position.chain} ${state.seal} ${state.ahead === true}`;
     let answer = this.#answers.get(asked);
     if (!answer) {
       answer = this.#sender.next(position, state);

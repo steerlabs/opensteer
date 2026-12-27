@@ -70,11 +70,15 @@ recover_home() {
 }
 
 case "${1:-}" in
-  release-prepare|release-gate)
+  release-prepare|release-gate|release-trial)
     # A step of a switch to this release, run under the lock of the update (or installer) switching.
     [[ $# == 1 && ${OPENSTEER_HOME_SWITCHING:-} == "${release_dir##*/}" ]] ||
       fail "Usage: opensteer-home $1 (only from a switch to this release)"
-    if [[ $1 == release-prepare ]]; then prepare_release; else gate_release; fi
+    case $1 in
+      release-prepare) prepare_release ;;
+      release-trial) trial_release ;;
+      release-gate) gate_release ;;
+    esac
     ;;
   release-own)
     # This release, current after a switch (or one undone), owns the Home as the main unit had it,
@@ -190,7 +194,9 @@ case "${1:-}" in
     rm -f -- "$home_dir/update.recorded"
     update_status=0
     update_home "$@" || update_status=$?
-    if ((update_status != 0)) && [[ ! -f "$home_dir/update.recorded" ]]; then record_update_result failed; fi
+    if ((update_status != 0)) && [[ ! -f "$home_dir/update.recorded" || -s "$home_dir/update.recorded" ]]; then
+      record_update_result failed
+    fi
     exit "$update_status"
     ;;
   rollback)
@@ -235,6 +241,11 @@ case "${1:-}" in
       systemctl disable --now "$unit.service"
     fi
     lock_home
+    if [[ -e "$home_dir/update.trial" ]]; then
+      # shellcheck source=deploy/home/update-trial.sh
+      source "$release_dir/update-trial.sh"
+      remove_update_trial || fail 'The temporary database could not be removed.'
+    fi
     if [[ $# == 2 ]]; then
       echo 'Removing Home configuration, database, keys, agent work, and browser profiles.'
       if [[ -f "$home_dir/config.env" ]]; then compose_down_home --volumes; fi

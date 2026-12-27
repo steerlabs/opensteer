@@ -16,6 +16,7 @@ export {
   type ArchiveWriteInput,
   type ArchiveWriteReport,
 } from "./container.js";
+export { makeLink } from "./links.js";
 export {
   SealedArchiveError,
   defaultSealedChunkBytes,
@@ -58,6 +59,7 @@ export {
   CopyEndedError,
   CopyNoRoomError,
   copyAnswerHeader,
+  copyContinuesRunsHeader,
   copyMigrationHeader,
   receiveCopy,
   type CopyAnswer,
