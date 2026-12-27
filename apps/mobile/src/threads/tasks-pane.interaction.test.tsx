@@ -129,6 +129,39 @@ it("keeps search pagination available without claiming unread pages have no matc
   }
 });
 
+it("offers older Done rows without calling a partial list empty", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  vi.spyOn(client, "getSnapshot").mockReturnValue({
+    ...client.getSnapshot(),
+    doneTasks: {
+      [mainDoneTasks]: {
+        entries: [],
+        window: { byteCount: 0, itemCount: 0, totalItems: 4, hasMore: true, nextBefore: "more" },
+      },
+    },
+  });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(
+        <TasksPane
+          deploymentId="test"
+          done
+          hostClient={client}
+          onOpenTask={() => undefined}
+          query=""
+        />,
+      ),
+    );
+    expect(node.textContent).toContain("Show more");
+    expect(node.textContent).not.toContain("Nothing in Done yet.");
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+  }
+});
+
 it("moves a task only when a person asks it for something", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   const base = client.getSnapshot();

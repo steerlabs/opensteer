@@ -425,7 +425,7 @@ export class HttpHostClient {
   #groupedPages: readonly TaskEntry[] = [];
   #newGroupRows: readonly TaskEntry[] = [];
   #legacyGroups = false;
-  /** Done as the Host counted it, read to `#doneDepth`, stamped with what it was read against. */
+  /** Done rows read to `#doneDepth`, stamped with what it was read against. */
   #donePages:
     | {
         readonly stamp: string;
@@ -436,16 +436,6 @@ export class HttpHostClient {
   /** Settled open rows the person has asked to see; and Done rows (0 until Done opens). */
   #openDepth: number = personalShellSettledTasks;
   #doneDepth = 0;
-  /** Counts pushes that may move Done membership: a Done read from before one is read again. */
-  #doneCountTimer: ReturnType<typeof setTimeout> | undefined;
-  /**
-   * Done's count, with the Host sequence it was read at. One rule sets it: a count from the Host
-   * (a first page or the count-only read) replaces the held one when it was read at the same or
-   * a later sequence. Nothing else can set it, so no arrival order can put an older count back.
-   */
-  #doneCount: { readonly count: number; readonly asOf: bigint } | undefined;
-  /** The latest sequence at which a pushed change may have moved Done's membership. */
-  #doneChangedAt = -1n;
   /** The held open and active lists, as last built, and what they were built from. */
   #openCache:
     | {
@@ -2111,9 +2101,7 @@ export class HttpHostClient {
     this.#browserUsageAllStaleAt = ++this.#browserUsageEpoch;
     this.#browserUses.clear();
     this.#deniedAssignments.clear();
-    for (const key of ["open", "active", "groups", "done", "done-count"]) this.#taskReads.stop(key);
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
-    this.#doneCountTimer = undefined;
+    for (const key of ["open", "active", "groups", "done"]) this.#taskReads.stop(key);
     this.#openPages = undefined;
     this.#activePages = [];
     this.#activeCursor = null;
@@ -2122,8 +2110,6 @@ export class HttpHostClient {
     this.#newGroupRows = [];
     this.#legacyGroups = false;
     this.#donePages = undefined;
-    this.#doneCount = undefined;
-    this.#doneChangedAt = -1n;
     this.#openDepth = personalShellSettledTasks;
     this.#doneDepth = 0;
     this.#removedTasks.clear();
@@ -2434,14 +2420,6 @@ export class HttpHostClient {
             )
           : [];
     }
-    if ((replaced || attached) && this.#doneCount) {
-      // A new cut (an attach, a repair, a history reset) may stand on a different history: the
-      // held count keeps showing, but its horizon goes, so the Host's next count is always taken,
-      // and that count is asked for now.
-      this.#doneCount = { count: this.#doneCount.count, asOf: -1n };
-      this.#doneChangedAt = state.through === null ? 0n : BigInt(state.through);
-      this.#countDoneSoon();
-    }
     const tasksChanged = replaced || old?.tasks !== state.tasks;
     const visitsChanged = old?.visits !== state.visits;
     const taskChanges = state.taskChanges.length > 0 && old?.taskChanges !== state.taskChanges;
@@ -2526,7 +2504,7 @@ export class HttpHostClient {
           );
       }
     }
-    if (doneMoves.length) this.#moveDone(doneMoves, state.through);
+    if (doneMoves.length) this.#moveDone(doneMoves);
     // Native avatar views fetch this URL directly, outside the Host transport.
     const user =
       this.#stream.showingSavedStart && session?.user.image
@@ -4630,7 +4608,6 @@ export class HttpHostClient {
     this.#activeThreadId = null;
     this.#observedThreads.clear();
     this.#resetHandshakeDiagnostic();
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
     // Their retries are gated on observation already; this also lets their timers go now.
     this.#taskReads.dispose();
     this.#assignmentReads.dispose();
@@ -4846,9 +4823,6 @@ export class HttpHostClient {
       !this.#taskReads.busy("done")
     )
       void this.#requestDone().catch(() => undefined);
-    // A count left stale (its read came while out of sight) is asked for again.
-    else if (this.#doneCountStale() && this.#donePages && !this.#taskReads.busy("done-count"))
-      this.#countDoneSoon();
   }
 
   #requestOpen() {
@@ -4860,18 +4834,12 @@ export class HttpHostClient {
   /**
    * Follows pushed moves in and out of Done. The loaded Done rows move at once where the client
    * can place the task (it knew it, the held list is the whole of Done, or its `doneAt` is newer
-   * than every held one). The count does not: any push that can change Done's membership marks it
-   * stale, and the count shown stays the Host's last answer until the count is read again, once
-   * the pushes rest.
+   * than every held one).
    */
-  #moveDone(moves: readonly DoneMove[], through: string | null) {
+  #moveDone(moves: readonly DoneMove[]) {
     // Pushes that can touch Done: into it, out of it, or a task this client cannot place.
     const touching = moves.filter(({ was, now }) => now || was !== false);
     if (!touching.length) return;
-    // The count is never worked out here: it is the Host's last answer. A change at this sequence
-    // leaves it stale until a count read at or after it, asked for once the pushes rest.
-    if (through !== null && BigInt(through) > this.#doneChangedAt)
-      this.#doneChangedAt = BigInt(through);
     // A Done read in flight from before them is read again.
     if (this.#taskReads.busy("done")) this.#taskReads.changed("done");
     const pages = this.#donePages;
@@ -4895,42 +4863,6 @@ export class HttpHostClient {
         ...pages,
         entries: [...entries].sort((left, right) => compareDoneOrder(left.thread, right.thread)),
       };
-    this.#countDoneSoon();
-  }
-
-  /** Reads Done's count again once pushes have rested, so a burst of them costs one read. */
-  #countDoneSoon() {
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
-    this.#doneCountTimer = setTimeout(() => {
-      this.#doneCountTimer = undefined;
-      if (!this.#donePages) return;
-      void this.#taskReads
-        .request("done-count", (read) => this.#readDoneCount(read), {
-          observed: this.#tasksObserved,
-        })
-        .catch(() => undefined);
-    }, doneCountRestMs);
-  }
-
-  async #readDoneCount(read: FencedRead) {
-    const page = unwrapRpcResult(
-      await this.rpc["tasks.page"]({ done: true, limit: 1 }, { signal: read.signal }),
-    );
-    if (!read.current() || page.window.totalItems === undefined) return;
-    if (this.#offerDoneCount(page.window.totalItems, page.asOfSequence)) this.#publishTasks();
-  }
-
-  /** Takes a count from the Host if it was read at the held count's sequence or later. */
-  #offerDoneCount(count: number, asOfSequence: string) {
-    const asOf = BigInt(asOfSequence);
-    if (this.#doneCount && asOf < this.#doneCount.asOf) return false;
-    this.#doneCount = { count, asOf };
-    return true;
-  }
-
-  /** Stale while a pushed change is newer than the count the Host last gave. */
-  #doneCountStale() {
-    return this.#doneChangedAt > (this.#doneCount?.asOf ?? -1n);
   }
 
   #requestDone() {
@@ -5068,12 +5000,8 @@ export class HttpHostClient {
         entries: mergeTaskEntries(held?.entries ?? [], page.entries).sort((left, right) =>
           compareDoneOrder(left.thread, right.thread),
         ),
-        // The count shown is `#doneCount`, never a page's.
-        window: { ...page.window, totalItems: 0 },
+        window: { ...page.window, totalItems: held?.window.totalItems ?? page.window.totalItems },
       };
-      // A page that counts (only a first page does) offers its count, by its own sequence.
-      if (page.window.totalItems !== undefined)
-        this.#offerDoneCount(page.window.totalItems, page.asOfSequence);
       this.#donePages = held;
       this.#publishTasks();
     }
@@ -5114,8 +5042,7 @@ export class HttpHostClient {
     }
     const page = unwrapRpcResult(reply);
     // A page from a cut since replaced touches nothing, the shared thread state included.
-    if (!read.current())
-      return { entries: [], window: page.window, asOfSequence: page.asOfSequence };
+    if (!read.current()) return { entries: [], window: page.window };
     const rows = this.#stream.shell.getSnapshot().tasks;
     const asOf = BigInt(page.asOfSequence);
     const entries = page.tasks.flatMap((entry): TaskEntry[] => {
@@ -5154,7 +5081,7 @@ export class HttpHostClient {
         },
       ];
     });
-    return { entries, window: page.window, asOfSequence: page.asOfSequence };
+    return { entries, window: page.window };
   }
 
   #publishTasks() {
@@ -5165,9 +5092,7 @@ export class HttpHostClient {
 
   /**
    * The task lists: the shell's keyed rows, then the rows pages read past it. A row the shell
-   * holds speaks for itself; a task the shell removed is gone. Done is what the Host counted at
-   * its last read, less tasks a push has since reopened or removed; a push that may add one
-   * reads Done again.
+   * holds speaks for itself. A task the shell removed or reopened leaves Done.
    */
   #taskLists(
     state: ReturnType<PersonalShellStore["getSnapshot"]>,
@@ -5195,7 +5120,7 @@ export class HttpHostClient {
       doneTasks: done
         ? {
             [mainDoneTasks]: {
-              window: { ...done.window, totalItems: this.#doneCount?.count ?? 0 },
+              window: done.window,
               entries: done.entries.flatMap((entry) => {
                 if (this.#removedTasks.has(entry.thread.id)) return [];
                 // A held row takes a pushed change through the thread state.
@@ -7046,9 +6971,6 @@ function remove(list: TaskEntry[], entry: TaskEntry) {
   const at = taskIndex(list, entry);
   if (list[at]?.thread.id === entry.thread.id) list.splice(at, 1);
 }
-
-/** How long pushes must rest before Done's count is read again for moves the client cannot see. */
-const doneCountRestMs = 1_000;
 
 interface DoneMove {
   readonly row: ReturnType<PersonalShellStore["getSnapshot"]>["taskChanges"][number];
