@@ -1,5 +1,9 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createId, idleTaskWork, SequenceSchema } from "@opensteer/core";
+import { MockHostClient } from "../mock/mock-host-client.js";
+import { reviewHostAction } from "./action-review.js";
+import { withThreadState } from "./optimistic-command-patches.js";
+import { heldThread, taskDoneQuestion } from "./task-list.js";
 import type { ThreadSummary } from "./client.js";
 import { ThreadStateProjection } from "./thread-state.js";
 
@@ -186,4 +190,59 @@ it("preserves previously known icon and color when a pre-mark compact shell row 
     icon: "calendar",
     color: "teal",
   });
+});
+
+it("warns on Mac Done after the phone turns a previously opened task into a chat", async () => {
+  const mac = new MockHostClient({ latencyMs: 0 });
+  try {
+    const base = mac.getSnapshot();
+    const state = new ThreadStateProjection();
+    const parked = state.reconcile(
+      {
+        ...base.threads[0]!,
+        id: createId("thread"),
+        title: "Plan a trip",
+        purpose: "task",
+        status: "idle",
+        pendingRequests: 0,
+        chat: false,
+        doneAt: null,
+        work: idleTaskWork,
+      },
+      SequenceSchema.parse("1"),
+    );
+    let snapshot = { ...base, connection: "connected" as const, threads: [parked] };
+    vi.spyOn(mac, "getSnapshot").mockImplementation(() => snapshot);
+    const action = { kind: "task-done", threadId: parked.id, done: true } as const;
+    const perform = vi.fn(async () => true);
+    const oldReview = reviewHostAction(mac, action, perform)!;
+    expect(oldReview?.current()).toBe(true);
+    const question = () => taskDoneQuestion(heldThread(snapshot, parked.id)!);
+    expect(question()).toBeNull();
+    const fromPhone = (chat: boolean, revision: string) => {
+      const row = state.reconcile(
+        { ...parked, chat, revision },
+        SequenceSchema.parse(revision),
+        undefined,
+        {},
+      );
+      const entry = { thread: row, lastReply: null, failure: null };
+      snapshot = withThreadState(
+        { ...snapshot, tasks: { entries: [entry], window: base.tasks!.window } },
+        (thread) => state.view(thread),
+      );
+      expect(snapshot.tasks!.entries[0]!.thread.chat).toBe(chat);
+    };
+    fromPhone(true, "2");
+    expect(question()?.detail).toMatch(/automations pause/i);
+    expect(await oldReview.confirm()).toBe(false);
+    const chatReview = reviewHostAction(mac, action, perform)!;
+    expect(chatReview.current()).toBe(true);
+    fromPhone(false, "3");
+    expect(question()).toBeNull();
+    expect(await chatReview.confirm()).toBe(false);
+    expect(perform).not.toHaveBeenCalled();
+  } finally {
+    mac.dispose();
+  }
 });
