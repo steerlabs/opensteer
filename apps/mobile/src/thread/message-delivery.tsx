@@ -162,10 +162,11 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
     >
       <Animated.View style={[props.style, look]}>{props.children}</Animated.View>
       {status === null && links.length === 0 ? null : (
+        // One row for each phase: when only its words change, it keeps its buttons and the focus.
         <Animated.View
           entering={appear}
           exiting={exit}
-          key={status ?? "actions"}
+          key={status === null ? "actions" : props.phase}
           style={styles.status}
         >
           {status === null ? null : props.phase === "rejected" ? (
