@@ -361,6 +361,27 @@ it("explains the uncertain stop of a watch before pausing or archiving it", asyn
   expect(dialog.textContent).not.toMatch(/queued runs/i);
 });
 
+it("keeps an unknown outcome reported by the reminder distinct from losing contact", async () => {
+  const { node, trigger } = await mount("overdue");
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  Object.defineProperty(client.rpc, "triggers.get", {
+    value: async () => ({
+      ok: true,
+      data: {
+        ...detail,
+        occurrences: [{ ...detail.occurrences[0]!, status: "unknown", exitCode: 3, error: null }],
+      },
+    }),
+  });
+  await act(async () => {
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(node.querySelector(".automation-problem__what")?.textContent).toBe(
+    "It ended without saying whether its effect happened (exit 3).",
+  );
+  expect(node.textContent).not.toContain("lost contact");
+});
+
 it("keeps an unconfirmed watch stop visible on the archived page", async () => {
   const { node, trigger } = await mount("watch");
   const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
