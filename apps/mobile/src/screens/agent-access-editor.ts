@@ -140,17 +140,46 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
       },
     ];
     if (model.scope === "selected") {
+      const newProfile = (homeRunnerId: string | null, value: boolean): Row => ({
+        kind: "toggle",
+        key: "new",
+        label: agentWords("consent.browser.newProfile"),
+        detail: agentWords("consent.browser.newProfile.detail"),
+        value,
+        disabled,
+        onChange: (on) => onChange({ ...draft, newProfile: on ? { homeRunnerId } : null }),
+      });
+      // Chosen before the Home said where profiles can live, it goes where one goes by itself.
+      const newHome = draft.newProfile
+        ? (draft.newProfile.homeRunnerId ?? browser.defaultHome)
+        : undefined;
+      let offersDefault = false;
+      let showsNew = false;
       const devices = model.devices.flatMap((device): Row[] => {
         const key = "device:" + device.deviceId;
         const machine = snapshot.machines.find((m) => m.id === device.deviceId);
+        const runner = machine?.selfRunnerId ?? machine?.id;
+        const holdsNew =
+          model.newProfile &&
+          !!runner &&
+          (browser.homes === null
+            ? machine?.kind === "home"
+            : browser.homes.some((h) => h.runnerId === runner));
+        const homeRunnerId = browser.homes === null ? null : (runner ?? null);
+        const makesNew = holdsNew && newHome === homeRunnerId;
+        offersDefault ||= holdsNew && homeRunnerId === browser.defaultHome;
+        showsNew ||= makesNew;
+        // Closed, a device still says what the agent gets there, a profile to be made included.
+        const given = [
+          ...(device.rows.some(({ on }) => on) ? [device.summary] : []),
+          ...(makesNew ? [agentWords("consent.browser.newProfile")] : []),
+        ];
         const row: Row = {
           key,
           kind: "button",
           label: device.title,
           ...(machine ? { symbol: deviceSymbol(machine) } : {}),
-          ...(device.rows.some(({ on }) => on)
-            ? { detail: device.summary }
-            : { value: device.summary }),
+          ...(given.length ? { detail: given.join(", ") } : { value: device.summary }),
           expanded: expanded === key,
           onPress: flip(key),
         };
@@ -173,31 +202,17 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
             );
           if (open && thing.link) rows.push(accessLink(thing.link, open));
         }
-        const runner = machine?.selfRunnerId ?? machine?.id;
-        if (
-          model.newProfile &&
-          runner &&
-          (browser.homes === null
-            ? machine?.kind === "home"
-            : browser.homes.some((h) => h.runnerId === runner))
-        ) {
-          const homeRunnerId = browser.homes === null ? null : runner;
-          rows.push({
-            kind: "toggle",
-            key: "new",
-            label: agentWords("consent.browser.newProfile"),
-            detail: agentWords("consent.browser.newProfile.detail"),
-            value: draft.newProfile?.homeRunnerId === homeRunnerId,
-            disabled,
-            onChange: (on) => onChange({ ...draft, newProfile: on ? { homeRunnerId } : null }),
-          });
-        }
+        if (holdsNew) rows.push(newProfile(homeRunnerId, makesNew));
         // Every device is in one card, so what is inside each is told apart by its device.
         return [row, ...rows.map((each) => ({ ...each, inside: true, key: `${key}/${each.key}` }))];
       });
       if (devices.length) result.push({ key: "devices", title: words.devices, rows: devices });
-      if (model.profiles.length)
-        result.push({ key: "profiles", title: words.profiles, rows: model.profiles.map(toggle) });
+      const profiles = model.profiles.map(toggle);
+      // No device listed here holds it: it has a switch all the same, as it is made and given.
+      const canCreate = browser.homes === null || browser.homes.length > 0;
+      if (model.newProfile && (draft.newProfile ? !showsNew : canCreate && !offersDefault))
+        profiles.push(newProfile(browser.defaultHome, !!draft.newProfile));
+      if (profiles.length) result.push({ key: "profiles", title: words.profiles, rows: profiles });
       const shared = draftSharedProfiles(draft, { profiles: snapshot.browserProfiles });
       if (shared.length)
         result.push(
@@ -379,6 +394,16 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
   }
   return {
     sections,
+    /** Its browser profiles, and where a new one can live. */
+    browser,
+    /**
+     * The draft as it is shown, for what is sent: a new profile chosen before the Home said where
+     * one can live names the device the page says it goes to.
+     */
+    placed: (draft: AgentGrantDraft): AgentGrantDraft =>
+      draft.newProfile && draft.newProfile.homeRunnerId === null
+        ? { ...draft, newProfile: { homeRunnerId: browser.defaultHome } }
+        : draft,
     /** Nothing of what it may use was read yet, nor why not. */
     loading: !view && !failed,
     valid: (draft: AgentGrantDraft, mode: ThreadAccessMode, chat?: ChatRules) =>

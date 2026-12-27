@@ -19,6 +19,7 @@ import {
   consentVerificationChanged,
   createDedicatedProfile,
   grantFromDraft,
+  startingAgentDraft,
   unwrapRpcResult,
   type AgentGrantDraft,
   type HostClient,
@@ -129,12 +130,7 @@ function AgentAuthorization(props: {
     return () => controller.abort();
   }, [attempt, host, requestId]);
 
-  const chosen: AgentGrantDraft = draft ?? {
-    scope: "everything",
-    tasks: false,
-    resources: [],
-    newProfile: null,
-  };
+  const chosen = editor.placed(draft ?? startingAgentDraft(editor.browser));
   // Approved here: once the agent finishes signing in where it started, its page is next.
   const before = answered?.approved ? answered.before : null;
   const arrived =

@@ -350,7 +350,7 @@ export function agentAccessView(
           devices.filter((d) => d.rows.some((r) => r.on)).length,
           plugins.filter((p) => p.on).length,
           draft.tasks && !chat,
-          profiles.filter((p) => p.on).length,
+          profiles.filter((p) => p.on).length + (draft.newProfile ? 1 : 0),
           other.length,
         )
       : words.scope[0].label,
