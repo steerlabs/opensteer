@@ -67,6 +67,7 @@ import { taskMark, threadMark } from "@opensteer/client/host";
 import {
   Fragment,
   createContext,
+  createRef,
   memo,
   useContext,
   useCallback,
@@ -747,6 +748,12 @@ export const AgentTranscript = memo(function AgentTranscript({
     if (element) slots.current.set(key, element);
     else slots.current.delete(key);
   };
+  // Paging across a steer can give the selected turn another key. A manual
+  // choice belongs to this particular jump, independent of that key.
+  const reveal = useMemo(
+    () => revealMessage && { id: revealMessage.id, choice: createRef<boolean>() },
+    [revealMessage],
+  );
   const renderRowAt = (index: number) => {
     const { group, key } = rows[index]!;
     return (
@@ -756,7 +763,7 @@ export const AgentTranscript = memo(function AgentTranscript({
         joined={places?.[index]?.joined === true}
         key={key}
         renderTask={taskView}
-        reveal={revealMessage}
+        reveal={reveal}
         rowKey={key}
         time={places?.[index]?.time ?? null}
         viewerUserId={viewerUserId}
@@ -853,7 +860,7 @@ interface TranscriptRowProps {
   readonly group: TranscriptGroup;
   readonly joined: boolean;
   readonly renderTask: TaskRenderer | undefined;
-  readonly reveal: { readonly id: string } | null;
+  readonly reveal: { readonly id: string; readonly choice: RefObject<boolean | null> } | null;
   readonly rowKey: string;
   readonly time: string | null;
   readonly viewerUserId: string | null;
@@ -941,7 +948,7 @@ function TurnView({
 }: {
   turn: Turn;
   turnKey: string;
-  reveal: { readonly id: string } | null;
+  reveal: TranscriptRowProps["reveal"];
 }) {
   const live = useContext(TranscriptLive);
   const conversation = useContext(ConversationMode);
@@ -955,9 +962,14 @@ function TurnView({
   const hiddenTarget = targetInWork && !turnWords(turn).some((entry) => entry.id === reveal.id);
   useLayoutEffect(() => {
     if (conversation || !targetInWork || handledReveal.current === reveal) return;
+    // A later page can turn the apparent reply into a folded step. Reveal it
+    // then, unless the reader has since chosen how to leave this turn.
+    const kept = reveal.choice.current;
+    if (!hiddenTarget && chosen === null && kept === null) return;
     handledReveal.current = reveal;
-    if (hiddenTarget) setChosen(true);
-  }, [conversation, reveal, hiddenTarget, targetInWork]);
+    if (kept !== null) setChosen(kept);
+    else if (hiddenTarget) setChosen(true);
+  }, [conversation, reveal, hiddenTarget, targetInWork, chosen]);
   if (
     turn.run?.compaction &&
     (turn.run.compaction.reason === "idle" || turn.run.compaction.reason === "before-send")
@@ -984,7 +996,17 @@ function TurnView({
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       <ReplyUsed value={placesInReply ? places : null}>
         <TurnContent
-          fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
+          fold={
+            turnFolds(turn)
+              ? {
+                  open,
+                  onToggle: () => {
+                    if (targetInWork) reveal.choice.current = !open;
+                    setChosen(!open);
+                  },
+                }
+              : undefined
+          }
           turn={turn}
           reveal={reveal?.id ?? null}
           live={live}
@@ -1775,6 +1797,7 @@ export const ConversationActivity = memo(function ConversationActivity({
   chat = false,
   browserSessions = noTabs,
   browserUses = noBrowserUses,
+  earlier,
   entries,
   hostClient = null,
   id,
@@ -1793,6 +1816,7 @@ export const ConversationActivity = memo(function ConversationActivity({
   chat?: boolean;
   browserSessions?: TranscriptTabSource;
   browserUses?: readonly BrowserSessionUseSummary[];
+  earlier?: React.ReactNode;
   /** The conversation as it is drawn. */
   entries: readonly TranscriptEntry[];
   hostClient?: HostClient | null;
@@ -1852,6 +1876,7 @@ export const ConversationActivity = memo(function ConversationActivity({
                   <TranscriptBrowserUses value={browserUses}>
                     <TranscriptBrowsers value={browserSessions}>
                       <div className="activity__body" ref={bodyRef}>
+                        {earlier}
                         {activity !== null &&
                         (activity.steps.length > 0 ||
                           (activity.turn.deferredWork?.length ?? 0) > 0) ? (
