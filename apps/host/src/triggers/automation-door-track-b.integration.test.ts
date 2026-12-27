@@ -201,13 +201,14 @@ describeStore("Track B: automation commands through the one door (brief section 
     expect(approvedCreate.status).toBe("done");
     const createdTriggers = await database
       .selectFrom("triggers")
-      .select(["id", "currentRevisionId", "originConnectionId"])
+      .select(["id", "currentRevisionId", "originConnectionId", "anchorThreadId"])
       .where("createdBy", "=", f.userId)
       .execute();
     expect(createdTriggers).toHaveLength(1);
     const triggerId = createdTriggers[0]!.id as TriggerId;
     const revisionId = createdTriggers[0]!.currentRevisionId!;
     expect(createdTriggers[0]!.originConnectionId).toBeNull();
+    expect(createdTriggers[0]!.anchorThreadId).toBe(f.threadId);
 
     // 2. Supervised script update -> pending Request with T4 script-place sentence, revision unchanged.
     const updateResult = await handlers.write({
@@ -298,6 +299,39 @@ describeStore("Track B: automation commands through the one door (brief section 
     });
     const archivedRow = await triggerStore.getForOwner(triggerId, f.userId, 5);
     expect(archivedRow?.trigger.status).toBe("archived");
+  });
+
+  it("approves a monitor in its own linked task only once", async ({ storeFixture }) => {
+    const { f, database, store, handlers, runCaller, approveRequest } = await setup(
+      storeFixture,
+      "approval-required",
+    );
+    const ask = await handlers.write({
+      caller: runCaller,
+      input: {
+        taskId: f.threadId,
+        name: "Monitor",
+        ownTask: true,
+        script: scriptInput,
+        source: scheduleSource,
+      },
+      operationKey: "monitor-own-task",
+    });
+    expect(ask).toMatchObject({ status: "pending" });
+    const { requestId } = ask as { requestId: RequestId };
+    expect((await store.requests.get(requestId))?.command?.gives).toBe(
+      "Its script runs on your Mac, as you. The automation runs in a new task linked under the selected task.",
+    );
+    expect((await approveRequest(requestId)).status).toBe("done");
+    expect((await approveRequest(requestId)).status).toBe("done");
+    const created = await database
+      .selectFrom("triggers")
+      .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
+      .select(["triggers.anchorThreadId", "threads.parentThreadId"])
+      .where("triggers.createdBy", "=", f.userId)
+      .execute();
+    expect(created).toMatchObject([{ parentThreadId: f.threadId }]);
+    expect(created[0]!.anchorThreadId).not.toBe(f.threadId);
   });
 
   it("returns not_found for invisible anchors, asks outside lineage for every caller (T1), and preserves proposing connection lineage on approval", async ({
@@ -468,6 +502,7 @@ describeStore("Track B: automation commands through the one door (brief section 
       input: {
         taskId: f.threadId,
         name: "Proposed by connected agent",
+        ownTask: true,
         script: scriptInput,
         source: scheduleSource,
       },
@@ -483,10 +518,11 @@ describeStore("Track B: automation commands through the one door (brief section 
     expect(approved.status).toBe("done");
     const createdRow = await database
       .selectFrom("triggers")
-      .select(["id", "originConnectionId"])
+      .select(["id", "anchorThreadId", "originConnectionId"])
       .where("name", "=", "Proposed by connected agent")
       .executeTakeFirstOrThrow();
     expect(createdRow.originConnectionId).toBe(everything.id);
+    expect(createdRow.anchorThreadId).not.toBe(f.threadId);
 
     // The automation belongs to the person. Disconnect only the proposer, after approval
     // has committed and before the store starts its own write transaction.

@@ -3,8 +3,13 @@ import { opensteer_automation_control } from "@opensteer/agent-tools/tools";
 import type { AgentCaller, RunCaller } from "../mcp/agent-caller.js";
 import { idempotencyKey, operationId } from "../mcp/operations.js";
 import { createId } from "@opensteer/core";
-import { commandSubject, type TriggerStore } from "@opensteer/database";
-import { TriggerRevisionSchema, TriggerSchema } from "@opensteer/triggers";
+import { commandSubject, storedProposal, type TriggerStore } from "@opensteer/database";
+import { commandGives } from "@opensteer/protocol/command-words";
+import {
+  CreateTriggerHttpBodySchema,
+  TriggerRevisionSchema,
+  TriggerSchema,
+} from "@opensteer/triggers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TriggerScheduleLoop, TriggerService } from "./trigger-service.js";
 describe("TriggerService", () => {
@@ -98,6 +103,85 @@ describe("TriggerService", () => {
       }
     },
   );
+  it.each([true, undefined] as const)(
+    "keeps the same destination on approval and immediate creation (ownTask %s)",
+    async (ownTask) => {
+      const caller = {
+        kind: "run",
+        key: "run:monitor",
+        userId: createId("user"),
+        thread: { id: createId("thread") },
+      } as RunCaller;
+      const manage = vi.fn(async () => ({}));
+      const requested = ownTask ? { ownTask: true as const } : {};
+      const input = {
+        name: "Monitor",
+        taskId: caller.thread.id,
+        source: { kind: "webhook" as const },
+        script: { text: "console.log('ok')" },
+        ...requested,
+      };
+      const destination = { anchorThreadId: caller.thread.id, ...requested };
+      let answer: "now" | "ask" = "ask";
+      const handlers = new TriggerToolHandlers(
+        { manage },
+        { triggerOrigins: async () => new Map() },
+        {
+          door: (_caller, registry) => ({
+            registry,
+            secretDigestKey: Buffer.alloc(32),
+            scope: async () => ({ scope: null, grant: null, mode: "full-access" }),
+            admit: async (actor) => ({
+              answer,
+              face: 0,
+              execution: { subject: commandSubject(actor.key) } as never,
+            }),
+            propose: async (_actor, command) => {
+              if (command.type !== "trigger.create") throw new Error("Expected creation");
+              const restored = storedProposal({
+                type: command.type,
+                command: JSON.parse(JSON.stringify({ input: command.input })),
+              });
+              if (restored?.type !== "trigger.create") throw new Error("Expected stored creation");
+              const saved = restored.input;
+              expect(saved).toMatchObject(destination);
+              if (!ownTask) expect(saved).not.toHaveProperty("ownTask");
+              expect(
+                CreateTriggerHttpBodySchema.safeParse({ ...saved, ownTask: false }).success,
+              ).toBe(false);
+              expect(
+                commandGives(restored, 0, { where: "on your Mac", name: null, as: "you" }),
+              ).toBe(
+                ownTask
+                  ? "Its script runs on your Mac, as you. The automation runs in a new task linked under the selected task."
+                  : "Its script runs on your Mac, as you.",
+              );
+              return {
+                status: "pending",
+                requestId: createId("request"),
+                existing: false,
+                waitingFor: "approval",
+                onPending: "return",
+              };
+            },
+          }),
+        },
+      );
+      expect(await handlers.write({ caller, input, operationKey: "ask" })).toMatchObject({
+        status: "pending",
+      });
+      expect(manage).not.toHaveBeenCalled();
+      answer = "now";
+      await handlers.write({ caller, input, operationKey: "now" });
+      expect(manage).toHaveBeenCalledWith(
+        caller.userId,
+        expect.objectContaining({ operation: "create", ...destination }),
+        caller.thread.id,
+        expect.anything(),
+      );
+    },
+  );
+
   it("carries MCP retry identity into manual Trigger admission", async () => {
     const enqueueManual = vi.fn(async () => ({
       event: {

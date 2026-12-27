@@ -16864,6 +16864,10 @@
        "minLength": 1,
        "maxLength": 160
       },
+      "ownTask": {
+       "type": "boolean",
+       "const": true
+      },
       "script": {
        "type": "object",
        "properties": {

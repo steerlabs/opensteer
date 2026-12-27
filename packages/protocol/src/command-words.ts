@@ -599,6 +599,8 @@ export function commandGives(
       // Only a face that puts a program on the computer (its script, or when it runs).
       if (!shape.lineage || !place) return null;
       const base = `Its script runs ${place.where}${place.name ? ` ${place.name}` : ""}, as ${place.as}.`;
+      if (command.type === "trigger.create" && command.input.ownTask)
+        return `${base} The automation runs in a new task linked under the selected task.`;
       const changingScript =
         command.type === "trigger.update" &&
         typeof input.input === "object" &&

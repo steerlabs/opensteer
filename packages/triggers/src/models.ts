@@ -383,6 +383,7 @@ export type TriggerControlInput = z.infer<typeof TriggerControlInputSchema>;
 export const CreateTriggerHttpBodySchema = z.strictObject({
   anchorThreadId: ThreadIdSchema,
   name: z.string().trim().min(1).max(160),
+  ownTask: TriggerOwnTaskInputSchema.optional(),
   script: AutomationScriptSchema,
   source: TriggerSourceSchema,
 });

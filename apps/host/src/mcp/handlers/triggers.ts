@@ -166,13 +166,13 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     actor: AgentCaller,
     command: TriggerCommand,
     authority: CommandAuthority,
-    options?: { readonly operationKey?: string; readonly ownTask?: true },
+    operationKey = command.idempotencyKey,
   ): Promise<unknown> {
     const actorThreadId = actor.kind === "connection" ? null : callerThread(actor).id;
     const lineage = callerLineage(actor);
     const context = {
       commandIdentity: authority.identity,
-      operationKey: options?.operationKey ?? command.idempotencyKey,
+      operationKey,
       ...(lineage ? { agentConnectionId: lineage.agentConnectionId } : {}),
     };
     let control: TriggerControlInput;
@@ -180,12 +180,8 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       case "trigger.create":
         control = {
           operation: "create",
-          anchorThreadId: command.input.anchorThreadId,
+          ...command.input,
           idempotencyKey: command.idempotencyKey,
-          name: command.input.name,
-          script: command.input.script,
-          source: command.input.source,
-          ...(options?.ownTask ? { ownTask: true } : {}),
         };
         break;
       case "trigger.update":
@@ -259,7 +255,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     return result;
   }
 
-  #registry(writeKey: string, ownTask?: true): CommandRegistry {
+  #registry(writeKey: string): CommandRegistry {
     return Object.fromEntries(
       (Object.keys(commandTable) as CommandType[]).map((type) => [
         type,
@@ -277,7 +273,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
                   actor as AgentCaller,
                   command as TriggerCommand,
                   extra.authority,
-                  { operationKey: writeKey, ...(ownTask ? { ownTask } : {}) },
+                  writeKey,
                 );
               },
             }
@@ -421,15 +417,14 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     );
     const writeKey = idempotencyKey(caller, requestId, "trigger.write");
     let command: HostApiCommand;
-    let ownTask: true | undefined;
     if (!("automationId" in input)) {
       const anchor = taskTargetId(caller, input.taskId);
-      ownTask = input.ownTask ? true : undefined;
       command = {
         type: "trigger.create",
         idempotencyKey: idempotencyKey(caller, requestId, "trigger.create"),
         input: {
           anchorThreadId: anchor,
+          ...(input.ownTask ? { ownTask: true } : {}),
           name: input.name,
           script: { interpreter: input.script.interpreter ?? null, text: input.script.text },
           source: triggerSourceFromInput(input.source),
@@ -504,7 +499,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     const outcome = await dispatchCommand(
       caller,
       command,
-      this.#door(caller, this.#registry(writeKey, ownTask)),
+      this.#door(caller, this.#registry(writeKey)),
     );
     const action = !("automationId" in input)
       ? "create"

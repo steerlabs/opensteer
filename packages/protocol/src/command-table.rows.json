@@ -4828,6 +4828,7 @@
     "browser.password-sign-in.respond decision.remember": "same class as approve: remembering is the person's choice on the approve face",
     "browser.password-sign-in.respond decision.permissionVersion": "same class",
     "browser.history.remove url": "same class",
+    "trigger.create input.ownTask": "same class, runs in a new task linked under the selected task when true, in the selected task when omitted",
     "trigger.create input.script.interpreter": "same class; omitted: default Node.js interpreter",
     "trigger.create input.source.kind": "same class (widen-self, Full access): a webhook's address and secret go to the agent that made it, as today (lead decision D1)",
     "trigger.create input.source.schedule.kind": "same class",
