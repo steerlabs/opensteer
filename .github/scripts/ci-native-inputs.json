@@ -703,6 +703,7 @@
     "apps/runner/src/folders/agent-home-copy.ts",
     "apps/runner/src/folders/agent-home-handover.ts",
     "apps/runner/src/folders/agent-home.ts",
+    "apps/runner/src/folders/agent-home.windows.test.ts",
     "apps/runner/src/folders/agent-instructions-report.ts",
     "apps/runner/src/folders/brought-files.ts",
     "apps/runner/src/folders/file-search.ts",
