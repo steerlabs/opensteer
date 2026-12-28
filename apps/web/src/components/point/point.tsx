@@ -173,7 +173,16 @@ export function PointProvider({ children }: { children: ReactNode }) {
       if (!scope || key !== clientScopeKey(hostClient.connection.getSnapshot().scope)) return;
       // A second pick can arrive before the router paints the task just opened.
       // Hold the intended task while it loads instead of quietly starting another.
-      const threadId = inWorkspace && dock.open ? taskAt(address().pathname) : null;
+      const candidate = inWorkspace && dock.open ? taskAt(address().pathname) : null;
+      const currentSnapshot = candidate ? hostClient.getSnapshot() : null;
+      const loaded = currentSnapshot && candidate ? heldThread(currentSnapshot, candidate) : null;
+      const threadId =
+        candidate &&
+        (!loaded ||
+          (loaded.status !== "archived" &&
+            pointTasks(taskList(currentSnapshot!)).some((row) => row.threadId === candidate)))
+          ? candidate
+          : null;
       const popup = name && !heldSession.current ? panelWindow(name) : null;
       if (name && !popup) showWorkspace?.();
       setSession((held) => {
@@ -964,19 +973,19 @@ function PointDestination({
       row.title.toLocaleLowerCase().includes(needle) ||
       row.line.toLocaleLowerCase().includes(needle) ||
       (group !== null && group.name.toLocaleLowerCase().includes(needle)));
+  const listed = (rows: typeof list.chats) =>
+    rows
+      .filter((candidate) => matches(candidate))
+      .map((candidate): TaskListItem => ({
+        kind: "task",
+        id: candidate.threadId,
+        row: candidate,
+      }));
   const sections = [
-    {
-      title: "Chats",
-      items: list.chats
-        .filter((candidate) => matches(candidate))
-        .map((candidate): TaskListItem => ({
-          kind: "task",
-          id: candidate.threadId,
-          row: candidate,
-        })),
-    },
+    { title: "Chats", items: listed(list.chats) },
     { title: "Pinned", items: pickableItems(list.pinned, matches) },
     { title: "Tasks", items: pickableItems(list.items, matches) },
+    { title: "Snoozed", items: listed(list.snoozed) },
   ].filter(({ items }) => items.length > 0);
   const dismiss = () => {
     setOpen(false);

@@ -49,6 +49,7 @@ export function withPublishedReplies<T extends ReplyProjection>(
 export function trackThreadVisits(
   client: Pick<HostClient, "subscribe" | "getSnapshot" | "visitThread">,
   threadId: string,
+  firstMarkRef?: { current: string | null | undefined },
 ): () => void {
   let active = true;
   let scheduled: ReturnType<typeof setTimeout> | null = null;
@@ -61,7 +62,7 @@ export function trackThreadVisits(
   let reply: string | undefined;
   let visit: string | null | undefined;
   let target: string | null = null;
-  let firstMark: string | null | undefined;
+  let firstMark: string | null | undefined = firstMarkRef?.current;
   // Token deltas change none of these inputs, so they stop at the comparisons.
   const presentedVisitTime = (): string | null => {
     const snapshot = client.getSnapshot();
@@ -70,7 +71,10 @@ export function trackThreadVisits(
       thread = threads.find((candidate) => candidate.id === threadId);
     }
     // A task marked unread while already on screen stays unread until a new visit.
-    if (thread && firstMark === undefined) firstMark = thread.markedUnreadAt ?? null;
+    if (thread && firstMark === undefined) {
+      firstMark = thread.markedUnreadAt ?? null;
+      if (firstMarkRef) firstMarkRef.current = firstMark;
+    }
     const nextCompletion = latestThreadNewsAt(
       thread?.markedUnreadAt && thread.markedUnreadAt !== firstMark
         ? { ...thread, markedUnreadAt: null }

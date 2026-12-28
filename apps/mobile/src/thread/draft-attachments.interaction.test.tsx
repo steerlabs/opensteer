@@ -246,3 +246,135 @@ it("is not settled until the last chosen file is here, so none is sent without t
   expect(strip.current!.settled).toBe(true);
   await act(async () => root.unmount());
 });
+
+it("renews an expired draft file with a fresh reservation key before sending", async () => {
+  const uploads = controlledUploads();
+  const { root, strip } = await mountStrip(fakeConnection());
+  const now = Date.now;
+  let clock = now();
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    await act(async () => strip.current!.paste(photo));
+    expect(uploads).toHaveLength(1);
+    const firstKey = vi.mocked(stageAttachment).mock.calls[0]![1].reservationKey;
+    const firstExpiry = new Date(clock + 24 * 60 * 60_000).toISOString();
+    await act(async () =>
+      uploads[0]!.resolve({ ...uploaded, messageId: null, expiresAt: firstExpiry }),
+    );
+    expect(strip.current!.items[0]).toMatchObject({ attachmentId: uploaded.id, status: "ready" });
+    expect(strip.current!.renew()).toBe(false);
+
+    // Past the 24-hour reservation window, renew re-uploads from the local copy under a new key.
+    clock += 24 * 60 * 60_000 + 1_000;
+    let renewing = false;
+    await act(async () => {
+      renewing = strip.current!.renew();
+    });
+    expect(renewing).toBe(true);
+    await vi.waitFor(() => expect(uploads).toHaveLength(2));
+    const secondCall = vi.mocked(stageAttachment).mock.calls[1]![1];
+    expect(secondCall.attachmentId).toBeNull();
+    expect(secondCall.reservationKey).not.toBe(firstKey);
+
+    const replacementId = "att_0192f4a1-4444-4000-8000-000000000004";
+    await act(async () =>
+      uploads[1]!.resolve({
+        ...uploaded,
+        id: replacementId,
+        messageId: null,
+        expiresAt: new Date(clock + 24 * 60 * 60_000).toISOString(),
+      }),
+    );
+    expect(strip.current!.items[0]).toMatchObject({ attachmentId: replacementId, status: "ready" });
+    expect(strip.current!.renew()).toBe(false);
+  } finally {
+    spy.mockRestore();
+    await act(async () => root.unmount());
+  }
+});
+
+it("marks an expired Host-only draft file unavailable with a clear message and keeps bound files reusable", async () => {
+  const connection = fakeConnection();
+  const drafts = createThreadDraftStore({
+    filePath: "/private/drafts.json",
+    now: () => new Date("2026-11-14T12:00:00.000Z"),
+    privateFiles: new MemoryPrivateFilesystem(),
+  });
+  await drafts.load();
+  const now = Date.now;
+  let clock = now();
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const boundId = "att_0192f4a1-5555-4000-8000-000000000005";
+  const unboundId = "att_0192f4a1-6666-4000-8000-000000000006";
+  const getAttachment = vi.fn(async (id: string) => ({
+    ...uploaded,
+    id,
+    state: "ready",
+    messageId: id === boundId ? "msg_0192f4a1-7777-4000-8000-000000000007" : null,
+    expiresAt: new Date(clock + 24 * 60 * 60_000).toISOString(),
+  }));
+  const client = { connection, getAttachment } as unknown as HostClient;
+  const strip: { current: DraftAttachments | null } = { current: null };
+  function Harness() {
+    strip.current = useDraftAttachments({
+      client,
+      draftKey: threadId,
+      drafts,
+      files: { deploymentId, threadId, userId },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<Harness />));
+    await act(async () =>
+      strip.current!.restore([
+        {
+          localUri: null,
+          part: {
+            artifactId: boundId,
+            mediaType: "image/png",
+            name: "bound.png",
+            sizeBytes: 1_024,
+            type: "artifact",
+          },
+        },
+        {
+          localUri: null,
+          part: {
+            artifactId: unboundId,
+            mediaType: "image/png",
+            name: "expired.png",
+            sizeBytes: 1_024,
+            type: "artifact",
+          },
+        },
+      ]),
+    );
+    await vi.waitFor(() =>
+      expect(strip.current!.items).toMatchObject([
+        { attachmentId: boundId, status: "ready" },
+        { attachmentId: unboundId, status: "ready" },
+      ]),
+    );
+
+    clock += 24 * 60 * 60_000 + 1_000;
+    let renewing = false;
+    await act(async () => {
+      renewing = strip.current!.renew();
+    });
+    expect(renewing).toBe(true);
+    expect(strip.current!.items).toMatchObject([
+      { attachmentId: boundId, status: "ready" },
+      {
+        attachmentId: unboundId,
+        error: "This file is no longer available. Remove it and attach it again.",
+        retryable: false,
+        status: "error",
+      },
+    ]);
+  } finally {
+    spy.mockRestore();
+    await act(async () => root.unmount());
+  }
+});

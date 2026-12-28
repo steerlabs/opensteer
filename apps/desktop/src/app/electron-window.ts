@@ -347,7 +347,8 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       () => settle("finished"),
       (error: unknown) => {
         settle("failed");
-        if (!window.isDestroyed()) window.destroy();
+        if (window.isDestroyed()) return;
+        window.destroy();
         throw new Error("The desktop window could not load its bundled application.", {
           cause: error,
         });

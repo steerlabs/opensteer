@@ -121,8 +121,14 @@ export function takesPoint(row: TaskRow): boolean {
 }
 
 /** Whoever the person texts, then their tasks. */
-export function pointTasks({ chats, open }: Pick<TaskList, "chats" | "open">): TaskRow[] {
-  return [...chats, ...open].filter(takesPoint);
+export function pointTasks({
+  chats,
+  open,
+  snoozed = [],
+}: Pick<TaskList, "chats" | "open"> & {
+  readonly snoozed?: readonly TaskRow[] | undefined;
+}): TaskRow[] {
+  return [...chats, ...open, ...snoozed].filter(takesPoint);
 }
 
 export interface PointPosition {

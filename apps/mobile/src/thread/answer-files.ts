@@ -1,5 +1,11 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
-import { mutationIdempotencyKey, stageAttachment, type HostClient } from "@opensteer/client/host";
+import {
+  attachmentReservationExpiry,
+  isAttachmentReservationStale,
+  mutationIdempotencyKey,
+  stageAttachment,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { ArtifactContentPart } from "@opensteer/core";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
@@ -71,9 +77,6 @@ interface FileRecord {
   /** When the Host stops holding the finished upload for an answer; null until it has it. */
   expiresAt: number | null;
 }
-
-/** A finished upload this close to its expiry goes up again before the answer is sent. */
-const expiryMarginMs = 10 * 60_000;
 
 interface TrayState {
   readonly items: readonly AnswerFile[];
@@ -214,7 +217,7 @@ class AnswerFileTray {
         });
         if (controller.signal.aborted) return;
         record.attachmentId = attachment.id;
-        record.expiresAt = Date.parse(attachment.expiresAt);
+        record.expiresAt = attachmentReservationExpiry(attachment);
         this.#patch(key, {
           part: {
             artifactId: attachment.id,
@@ -248,14 +251,13 @@ class AnswerFileTray {
   };
 
   readonly refresh = (): boolean => {
-    const stale = Date.now() + expiryMarginMs;
+    const now = Date.now();
     let refreshing = false;
     for (const item of this.#state.items) {
       const record = this.#records.get(item.key);
       if (!record) continue;
       if (item.status === "uploading") refreshing = true;
-      if (item.status !== "ready" || record.expiresAt === null || record.expiresAt > stale)
-        continue;
+      if (item.status !== "ready" || !isAttachmentReservationStale(record.expiresAt, now)) continue;
       // The old reservation is the Host's to expire; this phone still has the bytes.
       record.attachmentId = null;
       record.expiresAt = null;

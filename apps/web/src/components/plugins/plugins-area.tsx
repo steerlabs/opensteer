@@ -2,7 +2,7 @@ import { companyRefuses, fromCompany } from "@opensteer/client/host";
 import { accessCopy } from "@opensteer/client/access";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { act, failureWords, readWords } from "../use-action.js";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import {
   computersOff,
@@ -396,15 +396,25 @@ function InstallCatalogEntry({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const close = () => {
+    if (!pending) onClose();
+  };
   return (
     <Dialog
       labelledBy={titleId}
       narrow
-      onClose={onClose}
+      onClose={close}
       title={<span id={titleId}>{view.title}</span>}
       footer={
         <>
-          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
+          <button className="btn btn--ghost" disabled={pending} onClick={close} type="button">
             Cancel
           </button>
           <button
@@ -423,8 +433,9 @@ function InstallCatalogEntry({
                 () => installPlugin(hostClient, { kind: "catalog", catalogId: entry.id }, place),
               )
                 .then((result) => {
-                  if (result.status === "installed") onInstalled(result);
-                  else setError(result.message);
+                  if (result.status === "installed") {
+                    if (open.current) onInstalled(result);
+                  } else setError(result.message);
                 })
                 .catch((reason: unknown) => setError(failureWords(reason)))
                 .finally(() => setPending(false));
@@ -497,15 +508,25 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const close = () => {
+    if (!pending) onClose();
+  };
   const valid = /^https?:\/\/\S+$/u.test(url.trim()) && name.trim().length > 0;
   return (
     <Dialog
       labelledBy={titleId}
-      onClose={onClose}
+      onClose={close}
       title={<span id={titleId}>Add by address</span>}
       footer={
         <>
-          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
+          <button className="btn btn--ghost" disabled={pending} onClick={close} type="button">
             Cancel
           </button>
           <button
@@ -524,8 +545,9 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
                 () => installPlugin(hostClient, { kind, url: url.trim(), name: name.trim() }),
               )
                 .then((result) => {
-                  if (result.status === "installed") openInstalled(result);
-                  else setError(`It didn't build: ${result.message}`);
+                  if (result.status === "installed") {
+                    if (open.current) openInstalled(result);
+                  } else setError(`It didn't build: ${result.message}`);
                 })
                 .catch((reason: unknown) => setError(failureWords(reason)))
                 .finally(() => setPending(false));
@@ -549,6 +571,7 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
           <input
             autoComplete="off"
             className="text-input"
+            disabled={pending}
             inputMode="url"
             onChange={(event) => setUrl(event.currentTarget.value)}
             placeholder={
@@ -563,6 +586,7 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
           <span>Name</span>
           <input
             className="text-input"
+            disabled={pending}
             maxLength={120}
             onChange={(event) => setName(event.currentTarget.value)}
             placeholder="What your agents will call it"

@@ -2559,6 +2559,119 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     await f.adapter.close();
   });
 
+  it("keeps timed-out queued steers unknown and preserves conflict refusals", async () => {
+    const f = await setup("replay");
+    let nextError: OpensteerError = new OpensteerError({
+      code: "timeout",
+      message: "ACP _session/steer timed out",
+      retryable: true,
+    });
+    const first = new Deferred<{ readonly stopReason: string }>();
+    let calls = 0;
+    const adapter = new AcpHarnessAdapter(
+      f.context.harnessInstanceId,
+      {
+        capabilities: {
+          approvals: true,
+          attachments: true,
+          interruption: true,
+          mcpImageContent: false,
+          resume: true,
+          steering: true,
+          toolCalls: true,
+          userInput: true,
+        },
+        engineLabel: "Queued Steer ACP",
+        hooks: {
+          classifyError: (error) =>
+            error instanceof OpensteerError
+              ? error
+              : new OpensteerError({ code: "harness_error", message: String(error) }),
+          permissionChoices: () => [],
+          queueSteer: async () => {
+            throw nextError;
+          },
+        },
+        launch: ({ context: launchContext }) => ({
+          args: ["-e", "process.stdin.resume()"],
+          cwd: launchContext.workspacePath,
+          environment: launchContext.environment,
+          executable: process.execPath,
+        }),
+        policy: {
+          accessModeIds: {
+            "approval-required": "default",
+            "auto-accept-edits": "default",
+            auto: "auto",
+            "full-access": "default",
+          },
+          clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+          clientInfo: { name: "opensteer_test", version: "0.0.0" },
+          eagerAuthentication: false,
+          initializeDeadlineMs: 100,
+          model: { type: "set-model" },
+          protocolVersion: 1,
+          resume: { method: "resume", suppressReplay: false },
+        },
+      },
+      {
+        createClient: ((input: { readonly handlers: AcpProtocolHandlers }) => {
+          const base = fakeClient(
+            "replay",
+            input.handlers,
+            () => undefined,
+            {
+              child: {} as SupervisedProcess["child"],
+              exited: new Promise(() => undefined),
+              stderr: (async function* () {})(),
+              stdout: (async function* () {})(),
+              terminate: async () => undefined,
+            },
+            () => undefined,
+            [],
+          );
+          return {
+            ...base,
+            newSession: async () => ({ configOptions: [], metadata: {}, sessionId: "new-session" }),
+            prompt: async () => {
+              calls += 1;
+              return first.promise;
+            },
+          };
+        }) as typeof import("./protocol.js").createAcpProtocolClient,
+      },
+    );
+    const session = await adapter.startSession(f.context);
+    const observed = observe(session.events);
+    const executing = session.execute(f.turn("initial"));
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    const timedOut = await session.steer!({ input: f.turn("follow up").inputs[0]! }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(timedOut).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+
+    nextError = new OpensteerError({
+      code: "conflict",
+      message: "Kiro did not queue this message.",
+    });
+    const refused = await session.steer!({ input: f.turn("another").inputs[0]! }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(OpensteerError);
+    expect(refused).not.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+    expect(refused).toMatchObject({ code: "conflict" });
+
+    first.resolve({ stopReason: "end_turn" });
+    await executing;
+    await session.stop();
+    await observed.done;
+    await adapter.close();
+    await f.adapter.close();
+  });
+
   it("redacts context, launch, and tool secrets from watchPromptOutcome failures, steer refusals, and stderr (T2)", async () => {
     const f = await setup("replay");
     const envSecret = "synthetic-value-8A4Z";

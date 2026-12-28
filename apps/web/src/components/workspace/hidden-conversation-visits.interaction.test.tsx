@@ -175,3 +175,25 @@ it("keeps an incoming report unread while the narrow phone sheet is folded under
     expect(visitSpy).toHaveBeenCalledWith(threadId, reportAt);
   });
 });
+
+it("keeps an incoming report unread while a subagent is open over the conversation", async () => {
+  const { deliverReport, threadId, visitSpy } = await openConversation({ withPlace: true });
+  await act(
+    async () =>
+      void goTo!(`/tasks/${threadId}${tabSearch(pageTab())}&subagent=${createId("executionNode")}`),
+  );
+  await until("The subagent pane never opened over the conversation", () => {
+    expect(document.querySelector(".thread--pushed")).not.toBeNull();
+    expect(document.querySelector(".subagent-pane__back")).not.toBeNull();
+  });
+
+  const reportAt = "2099-01-01T08:00:00.000Z";
+  await deliverReport(reportAt, "Weekday report: all clear");
+
+  expect(visitSpy).not.toHaveBeenCalled();
+
+  await click(element<HTMLButtonElement>(".subagent-pane__back"));
+  await until("Returning from the subagent never marked the report read", () => {
+    expect(visitSpy).toHaveBeenCalledWith(threadId, reportAt);
+  });
+});

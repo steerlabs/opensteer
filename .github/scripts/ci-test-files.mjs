@@ -97,6 +97,7 @@ export const fileBoundIntegrationTests = [
   "apps/runner/src/runtime/sign-in-renewal.integration.test.ts",
   "apps/runner/src/skills/plugin-cache.integration.test.ts",
   "packages/agent-plugins/src/loader.integration.test.ts",
+  "packages/database/src/load-order.integration.test.ts",
   "packages/plugin-engine/sdk/src/implementation/idle-engine.integration.test.ts",
 ];
 // Real Windows behaviour (the supervisor's Job, cmd, junctions, a non-administrator token).

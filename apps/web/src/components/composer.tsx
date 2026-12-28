@@ -654,6 +654,7 @@ export function Composer({
     const carried = staged.items;
     if (disabled || readOnly || submittingRef.current || !canSend) return;
     if (!body && carried.length === 0 && !explicitPlaces) return;
+    if (staged.renew()) return;
     // Words never go on without the files meant to travel with them.
     const parts = carried.flatMap((item) => (item.part ? [item.part] : []));
     // A file too large to attach is in the task's folder: the words name it there.

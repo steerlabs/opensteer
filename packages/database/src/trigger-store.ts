@@ -1359,6 +1359,7 @@ export class TriggerStore {
     return undefined;
   }
   async reconcileWatchesForRunner(input: {
+    readonly agentsStopped?: boolean;
     readonly earlierBootsContained?: boolean;
     readonly environmentId: EnvironmentId;
     readonly unavailableReason?: string;
@@ -1370,6 +1371,7 @@ export class TriggerStore {
     readonly activations: readonly WatchActivationContext[];
     readonly halted?: true;
     readonly reconcileGeneration: number;
+    readonly stopped?: true;
     readonly unavailable?: true;
   }> {
     return commitPersonalMutation(
@@ -1413,6 +1415,37 @@ export class TriggerStore {
           }
         }
         if (input.earlierBootsContained) await confirmFollowingWatchesEnded(transaction, input);
+        let stopped = false;
+        if (input.earlierBootsContained && input.agentsStopped) {
+          const ended = await transaction
+            .selectFrom("triggerWatchActivations")
+            .select("id")
+            .where("runnerId", "=", input.runnerId)
+            .where("runnerBootId", "is distinct from", input.runnerBootId)
+            .where(watchEndUnconfirmed())
+            .orderBy("id", "asc")
+            .forNoKeyUpdate()
+            .execute();
+          stopped = ended.length > 0;
+          if (stopped) {
+            const now = new Date();
+            await transaction
+              .updateTable("triggerWatchActivations")
+              .set({
+                healthySince: null,
+                leaseExpiresAt: null,
+                observed: "stopped",
+                terminalEvidenceAt: now,
+                updatedAt: now,
+              })
+              .where(
+                "id",
+                "in",
+                ended.map(({ id }) => id),
+              )
+              .execute();
+          }
+        }
         const rows = await transaction
           .selectFrom("triggerWatchActivations")
           .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
@@ -1500,7 +1533,7 @@ export class TriggerStore {
               .execute();
             continue;
           }
-          if (agentsOff || homeHeld) continue;
+          if (agentsOff || homeHeld || input.agentsStopped) continue;
           if (row.observed === "halted") {
             continue;
           }
@@ -1668,6 +1701,7 @@ export class TriggerStore {
           activations,
           ...(halted ? { halted: true } : {}),
           reconcileGeneration,
+          ...(stopped ? { stopped: true } : {}),
           ...(unavailable ? { unavailable: true } : {}),
         };
       },

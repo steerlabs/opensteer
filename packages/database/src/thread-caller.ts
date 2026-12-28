@@ -60,6 +60,11 @@ export type ThreadCallerAuthority = {
   | {
       readonly kind: "connection";
       readonly connectionId: string;
+      readonly approved?: {
+        readonly threadId: string | null | undefined;
+        readonly accessMode: ThreadAccessMode | undefined;
+        readonly idempotencyKey: string;
+      };
       /**
        * A chat's message: who wrote it and the bridge's revision it was admitted under. Every
        * task tool it reaches asks again whether this sender may speak, at the moment it acts.
@@ -272,12 +277,20 @@ export async function assertThreadCaller(
   }
   // A task in this caller's lineage runs at most at the connection's mode, whatever its own says.
   const targetMode =
-    thread && lineage && target?.enqueue
-      ? minThreadAccessMode(thread.accessMode, accessMode)
-      : thread && lineage && thread.originConnectionId === lineage.agentConnectionId
-        ? minThreadAccessMode(thread.accessMode, lineage.accessMode)
-        : minThreadAccessMode(thread?.accessMode ?? target?.accessMode ?? accessMode, ceiling);
-  if (!target?.readOnly && !threadAccessModeAtMost(targetMode, accessMode))
+    target?.accessMode !== undefined
+      ? minThreadAccessMode(target.accessMode, ceiling)
+      : thread && lineage && target?.enqueue
+        ? minThreadAccessMode(thread.accessMode, accessMode)
+        : thread && lineage && thread.originConnectionId === lineage.agentConnectionId
+          ? minThreadAccessMode(thread.accessMode, lineage.accessMode)
+          : minThreadAccessMode(thread?.accessMode ?? accessMode, ceiling);
+  const approved = caller.kind === "connection" && caller.admit ? caller.approved : undefined;
+  const reviewed =
+    approved &&
+    target?.threadId !== undefined &&
+    approved.threadId === target.threadId &&
+    (target.accessMode === undefined || approved.accessMode === target.accessMode);
+  if (!target?.readOnly && !reviewed && !threadAccessModeAtMost(targetMode, accessMode))
     throw forbidden("Target task has a stronger access mode than this caller");
 }
 function forbidden(message: string) {

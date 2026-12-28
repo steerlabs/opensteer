@@ -49,7 +49,11 @@ import {
 import type { HostApiCommand } from "@opensteer/protocol";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import { threadCallerAuthority, messageSource } from "../mcp/operations.js";
-import { isCommandAuthority, type CommandAuthority } from "../commands/dispatch.js";
+import {
+  approvedTaskCommand,
+  isCommandAuthority,
+  type CommandAuthority,
+} from "../commands/dispatch.js";
 import { write as assertThreadAccess } from "../mcp/tool-access.js";
 import type { PlaceContextService } from "../computer-use/place-context-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
@@ -144,7 +148,16 @@ export class ThreadService {
         code: "not_found",
         message: "Task not found",
       });
-    if (actor.kind !== "person") assertThreadAccess(actor, [thread]);
+    if (actor.kind !== "person") {
+      const command = approvedTaskCommand(actor);
+      const target =
+        command?.type === "thread.start"
+          ? command.parentThreadId
+          : command && "threadId" in command
+            ? command.threadId
+            : undefined;
+      if (target !== threadId) assertThreadAccess(actor, [thread]);
+    }
     return thread;
   }
   async start(
@@ -366,12 +379,18 @@ export class ThreadService {
           selection.accessMode ??
           (await store.getExecutionPreferences(actor.userId)).accessMode)
         : actor.accessMode);
-    if (actor.kind !== "person" && !threadAccessModeAtMost(accessMode, actor.accessMode))
+    const approved = actor.kind !== "person" ? approvedTaskCommand(actor) : undefined;
+    const start = approved?.type === "thread.start" ? approved : undefined;
+    if (
+      actor.kind !== "person" &&
+      start?.execution?.accessMode !== accessMode &&
+      !threadAccessModeAtMost(accessMode, actor.accessMode)
+    )
       throw new OpensteerError({
         code: "forbidden",
         message: "New work must not exceed the caller’s approved access mode",
       });
-    assertTaskFolderAccess(actor, command.folder);
+    if (start?.folder !== command.folder) assertTaskFolderAccess(actor, command.folder);
     const account = harness ?? (await store.getHarnessInstance(selection.harnessInstanceId));
     if (!account?.enabled || account.environmentId !== environmentId)
       throw new OpensteerError({
@@ -930,6 +949,7 @@ export class ThreadService {
       ...command,
       requestedBy: actor.userId,
       subject: door?.subject ?? { kind: "person" },
+      ...(door?.approved ? { readmit: door.approved } : {}),
       authoritySource: door?.identity.authoritySource ?? {
         kind: "user-session",
         userId: actor.userId,
@@ -1041,7 +1061,7 @@ export function assertModelSelectionAvailable(
  * An agent's task write is a command the door admitted (rule 2, A3): it carries the door's
  * authority, whose last admission runs in the write's own transaction. Without it, it is refused.
  */
-function doorAuthority(actor: AgentCaller, door: CommandAuthority | undefined) {
+export function doorAuthority(actor: AgentCaller, door: CommandAuthority | undefined) {
   if (!door || !isCommandAuthority(door))
     throw new OpensteerError({
       code: "internal",
@@ -1054,8 +1074,24 @@ function doorAuthority(actor: AgentCaller, door: CommandAuthority | undefined) {
   const admit = door.identity.admit;
   if (!admit || !callerLineage(actor)) return threadCallerAuthority(actor);
   const admitted = new WeakSet<object>();
+  const authority = threadCallerAuthority(actor);
+  const command = door.approved && door.caller === actor ? approvedTaskCommand(actor) : undefined;
+  const approved =
+    authority.kind === "connection" && command
+      ? {
+          threadId: "threadId" in command ? command.threadId : undefined,
+          accessMode:
+            command.type === "thread.start" || command.type === "thread.sendMessage"
+              ? command.execution?.accessMode
+              : command.type === "thread.access.update"
+                ? command.accessMode
+                : undefined,
+          idempotencyKey: door.identity.idempotencyKey,
+        }
+      : undefined;
   return {
-    ...threadCallerAuthority(actor),
+    ...authority,
+    ...(approved ? { approved } : {}),
     admit: async (transaction: Parameters<typeof admit>[0]) => {
       if (admitted.has(transaction)) return;
       admitted.add(transaction);

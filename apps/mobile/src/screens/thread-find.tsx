@@ -12,6 +12,7 @@ import {
   View,
   type ListRenderItemInfo,
 } from "react-native";
+import { threadReturn } from "../navigation-state.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
@@ -107,14 +108,18 @@ function ThreadFind(props: {
     (messageId: string): void => {
       if (opening.current) return;
       opening.current = true;
-      // Back to the task this sheet was opened over, never a second copy of it.
-      navigation.dispatch(
-        StackActions.popTo("Thread", {
-          deploymentId: props.deploymentId,
-          messageId,
-          threadId: props.threadId,
-        }),
-      );
+      const destination = {
+        deploymentId: props.deploymentId,
+        messageId,
+        threadId: props.threadId,
+      };
+      if (threadReturn(navigation.getState()?.routes ?? [], destination) === "pop-to") {
+        // Back to the task this sheet was opened over, never a second copy of it.
+        navigation.dispatch(StackActions.popTo("Thread", destination));
+        return;
+      }
+      navigation.goBack();
+      navigation.dispatch(StackActions.push("Thread", destination));
     },
     [navigation, props.deploymentId, props.threadId],
   );

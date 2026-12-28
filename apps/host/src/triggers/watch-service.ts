@@ -41,7 +41,10 @@ export interface WatchServiceOptions {
   ) => Promise<number | undefined>;
   readonly onChanged: () => void;
   readonly onError: (error: unknown, environmentId: EnvironmentId) => void;
-  readonly runners: Pick<RunnerRegistry, "identityForEnvironment" | "reconcileWatches">;
+  readonly runners: Pick<
+    RunnerRegistry,
+    "areAgentsStopped" | "identityForEnvironment" | "reconcileWatches"
+  >;
   readonly store: WatchStore;
   readonly runnerStore: AutomationScriptRunnerStore;
   readonly watchBrowserTokens: Pick<WatchBrowserTokenService, "issue">;
@@ -204,11 +207,13 @@ export class WatchService {
       }
       return;
     }
+    const agentsStopped = this.#runners.areAgentsStopped(environmentId);
     const leaseExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1_000);
     const unavailableReason =
       runnerAgentToolsFailure(identity.capabilities) ??
       (await automationScriptCompatibilityReason(this.#runnerStore, environmentId));
     const snapshot = await this.#store.reconcileWatchesForRunner({
+      ...(agentsStopped ? { agentsStopped: true } : {}),
       ...(unavailableReason !== null ? { unavailableReason } : {}),
       earlierBootsContained: identity.capabilities.includes("earlier-boots-contained-v1"),
       environmentId,
@@ -217,6 +222,10 @@ export class WatchService {
       runnerConnectionGeneration: identity.connectionGeneration,
       runnerId: identity.runnerId,
     });
+    if (agentsStopped) {
+      if (snapshot.stopped) this.#onChanged();
+      return;
+    }
     const desired: WatchReconcileActivation[] = [];
     const toVerify: WatchCapabilityScope[] = [];
     for (const context of snapshot.activations) {

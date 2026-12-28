@@ -718,11 +718,14 @@ export class CopilotHarnessSession implements HarnessSession {
       // Copilot can read a message and be gone before it says that it took it.
       if (!turn.steers.delete(id)) return;
       const failure = copilotError(error, "GitHub Copilot did not take the message");
-      // Once it is sent, only an answer from Copilot proves that it does not have the message.
+      // Once it is sent, only a refusal from Copilot proves that it does not have the message.
+      const unclear = steer.sent && !isRefusal(error);
+      // Copilot can still answer it, in a turn of no one's.
+      if (unclear) this.#reusable = false;
       steer.read.resolve(
-        !steer.sent || answered(error)
-          ? failure
-          : new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure }),
+        unclear
+          ? new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure })
+          : failure,
       );
       this.#reconsider(turn);
     });
@@ -1291,9 +1294,11 @@ export class CopilotHarnessSession implements HarnessSession {
       // Copilot can still answer a message it has not read, in a turn of no one's.
       if (sent) this.#reusable = false;
       read.resolve(
-        // A process that is gone may have read it first.
-        sent && this.#publisher.unusable
-          ? new HarnessSteerDeliveryUnknownError(this.#publisher.unusable.message)
+        sent
+          ? new HarnessSteerDeliveryUnknownError(
+              this.#publisher.unusable?.message ??
+                "GitHub Copilot ended its turn before it confirmed the message",
+            )
           : notSteerable(),
       );
     }
@@ -1427,15 +1432,9 @@ async function expandCommand(native: CopilotSession, text: string): Promise<stri
 
 const realPath = (path: string) => realpath(path).catch(() => path);
 
-/**
- * Whether `error` is Copilot's own answer. The connection reports its own
- * failures, such as a write that broke off, under -32099 to -32096.
- */
-const answered = (error: unknown) =>
-  isRecord(error) &&
-  typeof error.code === "number" &&
-  error.code < 0 &&
-  (error.code < -32_099 || error.code > -32_096);
+/** These come before Copilot looks at a message. Any other error can come after it took it. */
+const refusalCodes: ReadonlySet<unknown> = new Set([-32_700, -32_600, -32_601, -32_602]);
+const isRefusal = (error: unknown) => isRecord(error) && refusalCodes.has(error.code);
 
 const refusesSandbox = (error: unknown) =>
   /sandbox configuration update violates managed policy|managed_sandbox_policy_conflict/iu.test(

@@ -2,10 +2,11 @@ import { type EnvironmentId, type RunnerId, type ThreadId, type UserId } from "@
 import type { KeptService } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
-import { agentLost, signedOutByRestore } from "./background-work-store.js";
+import { agentLost } from "./background-work-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import type { DatabaseSchema } from "./schema.js";
+import { signedOutByRestore } from "./signed-out-by-restore.js";
 
 /** An order to one computer to end one service. */
 export interface KeptServiceStop {

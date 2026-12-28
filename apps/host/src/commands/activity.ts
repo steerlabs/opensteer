@@ -106,6 +106,8 @@ export async function commandActivity(
     .select(["commands.id", "commands.type", "commands.payload", "commands.status"])
     .select(["commands.createdAt", callerKey.as("callerKey")])
     .where("commands.requestedBy", "=", input.userId)
+    // What the person approved stands here as their answer to its request.
+    .where("commands.idempotencyKey", "not like", "command-request:%")
     .where(sql<string>`commands.authority_source->>'kind'`, "=", "mcp");
   ledger = input.connectionId
     ? ledger.where(callerKey, "=", `connection:${input.connectionId}`)

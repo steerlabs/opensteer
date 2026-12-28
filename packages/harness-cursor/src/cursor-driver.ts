@@ -32,6 +32,7 @@ import {
 import {
   Deferred,
   HarnessSessionRegistry,
+  HarnessSteerDeliveryUnknownError,
   SubagentNodes,
   TurnPublisher,
   assertFreshProviderSessionContext,
@@ -1377,9 +1378,21 @@ class CursorHarnessSession implements HarnessSession {
         message: "Cursor steer input cannot be empty",
       });
     }
+    if (!this.#sdkSession.isAlive()) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Cursor SDK worker is not running",
+      });
+    }
     active.answerPasses = 0;
     active.stepAnswered = false;
-    const outcome = await active.run.steer(text);
+    let outcome: unknown;
+    try {
+      outcome = await active.run.steer(text);
+    } catch (error) {
+      const failure = toHarnessError(error, "Failed to steer the Cursor turn");
+      throw new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure });
+    }
     const normalized = normalizeSteerOutcome(outcome);
     if (normalized === "delivered" || normalized === "queued") return;
     throw new OpensteerError({

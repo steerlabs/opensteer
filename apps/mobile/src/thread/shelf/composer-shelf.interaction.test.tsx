@@ -344,6 +344,7 @@ function stagedFiles(items: readonly ComposerAttachment[], patch: Partial<DraftA
     pick: vi.fn(),
     release: vi.fn(),
     remove: vi.fn(),
+    renew: vi.fn(() => false),
     restore: vi.fn(),
     retry: vi.fn(),
     take: vi.fn(),

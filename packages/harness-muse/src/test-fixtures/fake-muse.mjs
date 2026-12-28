@@ -807,6 +807,7 @@ function serve() {
         }
         if (
           scenario === "steer" ||
+          scenario.startsWith("steer-") ||
           scenario === "hang-interrupt" ||
           scenario === "hang-interrupt-unconfirmed"
         ) {
@@ -1204,6 +1205,57 @@ function serve() {
       return;
     }
     if (method === "turn/steer") {
+      if (scenario === "steer-timeout") {
+        return;
+      }
+      if (scenario === "steer-exit") {
+        process.exit(1);
+      }
+      if (scenario === "steer-other-turn") {
+        response(id, {
+          commandId: params.commandId,
+          status: "accepted",
+          turnId: "019a9999-9999-7999-8999-999999999999",
+        });
+        queueMicrotask(finishTurn);
+        return;
+      }
+      if (scenario === "steer-invalid-result") {
+        response(id, { unexpected: true });
+        queueMicrotask(finishTurn);
+        return;
+      }
+      if (scenario === "steer-refused") {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32030,
+            data: {
+              commandId: params.commandId,
+              kind: "commandRejected",
+              reason: "expectedTurnId is not running",
+              retryable: false,
+            },
+            message: "turn is no longer running",
+          },
+        });
+        queueMicrotask(finishTurn);
+        return;
+      }
+      if (scenario === "steer-internal") {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32603,
+            data: { kind: "internal", retryable: false },
+            message: "internal host error",
+          },
+        });
+        queueMicrotask(finishTurn);
+        return;
+      }
       response(id, {
         commandId: params.commandId,
         status: "accepted",

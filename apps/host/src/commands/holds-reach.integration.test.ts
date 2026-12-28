@@ -253,6 +253,26 @@ describeStore("command reach (G2)", (test) => {
         .execute();
       return id;
     };
+    /** A message of the connection's own that waits in its task. */
+    const waiting = async (connectionId: string, threadId: ThreadId) => {
+      const { message } = await f.store.enqueueThreadInput({
+        idempotencyKey: `holds-reach-waiting-${threadId}`,
+        threadId,
+        requestedBy: owner,
+        source: { kind: "human" },
+        policy: "queue",
+        content: [{ type: "text", text: "Waits" }],
+      });
+      await database
+        .updateTable("threadInputs")
+        .set({
+          connectionId: connectionId as never,
+          authoritySource: JSON.stringify({ kind: "connection", connectionId }) as never,
+        })
+        .where("messageId", "=", message.id)
+        .execute();
+      return message.id as string;
+    };
     const delegation = async (task: Awaited<ReturnType<typeof lineageTask>>, title: string) => {
       const made = await f.store.delegateThread({
         accessMode: task.thread.accessMode,
@@ -409,6 +429,9 @@ describeStore("command reach (G2)", (test) => {
             : connection?.id === each.id
               ? selectedPlugin
               : reservation.appId,
+        ...(connection && tasks
+          ? { run: task.run.id, message: await waiting(connection.id, task.threadId) }
+          : {}),
       } as Record<string, string>;
     };
     const callers: readonly (readonly [string, AgentCaller, Record<string, string>])[] = [
@@ -471,6 +494,16 @@ describeStore("command reach (G2)", (test) => {
         swap(resource.id, things[resource.kind]);
         for (const id of resource.ids ?? []) swap(id, things[resource.kind]);
         swap(resource.task, things.task);
+      }
+      // A connection steers and stops only in a Run of its own, and steers only its own message.
+      if (type === "node.stop" || type === "thread.input.steer") {
+        const named = sample as {
+          readonly runId?: string;
+          readonly expectedRunId?: string;
+          readonly messageId?: string;
+        };
+        swap(named.runId ?? named.expectedRunId, things.run);
+        swap(named.messageId, things.message);
       }
       return JSON.parse(text) as Record<string, unknown>;
     };

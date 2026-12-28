@@ -289,7 +289,9 @@ export function TasksPane(props: {
             <Pressable
               accessibilityRole="button"
               style={styles.empty}
-              onPress={() => onOpenTask(item.threadId, item.messageId)}
+              onPress={() =>
+                item.byTitle ? onOpenTask(item.threadId) : onOpenTask(item.threadId, item.messageId)
+              }
             >
               <AppText numberOfLines={1}>{item.title}</AppText>
               <AppText role="secondary" tone="muted">

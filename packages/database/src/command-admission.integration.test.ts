@@ -390,7 +390,71 @@ describeStore("one admission for Home commands", (it) => {
     ).toBe("now");
   });
 
-  it("lets a Supervised connection queue into a Full access task, and asks before it picks its AI or steers", async ({
+  it("asks a connection about each change to the person's task, keeping its own tasks in reach", async ({
+    storeFixture,
+  }) => {
+    const { f, database, setMode, connect, workFor } = await setup(storeFixture);
+    await setMode("approval-required");
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    const auto = await connect({ scope: "everything" }, "auto");
+    const full = await connect({ scope: "everything" });
+    const selected = await connect({ scope: "selected", tasks: true, resources: [] });
+    const noTasks = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "browser-profile", profileId }],
+    });
+    const base = () => ({ idempotencyKey: randomUUID(), threadId: f.threadId });
+    const commands: Command[] = [
+      {
+        ...base(),
+        type: "thread.sendMessage",
+        content: [{ type: "text", text: "Continue" }],
+        delivery: "queue",
+      },
+      { ...base(), type: "thread.stop" },
+      { ...base(), type: "thread.done.set", done: true },
+      { ...base(), type: "thread.done.set", done: false },
+      { ...base(), type: "thread.rename", title: "Updated" },
+      { ...base(), type: "thread.group.set", groupId: null },
+      { ...base(), type: "run.interrupt", runId: f.run.id },
+    ];
+    const check = async (key: string, expected: "ask" | "now" | "not_found") => {
+      for (const command of commands) {
+        const admission = await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(key),
+          command,
+        });
+        expect(admission.answer, command.type).toBe(expected);
+      }
+    };
+    await check(`connection:${agent.id}`, "ask");
+    await check(`connection:${auto.id}`, "ask");
+    await check(`connection:${full.id}`, "now");
+    await check(`connection:${selected.id}`, "not_found");
+    await check(`connection:${noTasks.id}`, "not_found");
+    await check(`run:${f.run.id}`, "now");
+    await workFor(agent.id);
+    for (const command of commands) {
+      const admission = await admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: commandSubject(`run:${f.run.id}`),
+        command,
+      });
+      expect(admission.answer, command.type).toBe(command.type === "run.interrupt" ? "now" : "ask");
+    }
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", f.threadId)
+      .execute();
+    await check(`connection:${agent.id}`, "now");
+    await check(`connection:${auto.id}`, "not_found");
+    await check(`connection:${full.id}`, "not_found");
+  });
+
+  it("lets a Supervised connection queue into its own Full access task, and asks before it picks its AI or steers", async ({
     storeFixture,
   }) => {
     const { f, database, setMode, connect } = await setup(storeFixture);
@@ -408,6 +472,15 @@ describeStore("one admission for Home commands", (it) => {
       harnessInstanceId: createId("harnessInstance"),
       modelSelection: { modelId: "m", providerId: "openai", options: {} },
     };
+    expect(await send({ delivery: "queue", execution: undefined })).toBe("ask");
+    expect(await send({ delivery: "auto", execution: undefined })).toBe("ask");
+    expect(await send({ delivery: "steer", execution: undefined })).toBe("ask");
+    expect(await send({ delivery: "queue", execution })).toBe("ask");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", f.threadId)
+      .execute();
     expect(await send({ delivery: "queue", execution: undefined })).toBe("now");
     expect(await send({ delivery: "auto", execution: undefined })).toBe("now");
     expect(await send({ delivery: "auto", execution })).toBe("ask");
@@ -465,8 +538,13 @@ describeStore("one admission for Home commands", (it) => {
         const inReach = await admission(key, onTask(inside));
         const outOfReach = await admission(key, onTask(outside));
         const absent = await admission(key, onTask(missing));
-        // The person's view, and for a selected grant their identity, is not there even inside.
-        if (personViewOnly(type) || (connection === selected && identityOnly(type)))
+        // These samples name neither a real Run nor a waiting message.
+        if (
+          type === "thread.input.steer" ||
+          type === "node.stop" ||
+          personViewOnly(type) ||
+          (connection === selected && identityOnly(type))
+        )
           expect(inReach.answer, type).toBe("not_found");
         else expect(inReach.answer, `${type} inside`).not.toBe("not_found");
         expect(outOfReach, `${type} outside`).toEqual(nf);
@@ -730,6 +808,267 @@ describeStore("one admission for Home commands", (it) => {
     );
   });
 
+  it("checks Guest and named starts like page opens and closes by opener in every mode", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect, setMode, workFor } = await setup(storeFixture);
+    const { profile, browserSession } = await browserFixtures(storeFixture, f);
+    const sessionId = await browserSession(f.threadId);
+    const url = "https://bank.example/";
+    const answer = async (command: Record<string, unknown>) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(`run:${f.run.id}`),
+          command: { idempotencyKey: randomUUID(), ...command } as Command,
+        })
+      ).answer;
+    const start = {
+      type: "browser.session.start",
+      input: { threadId: f.threadId, reuseExisting: true, initialUrl: url },
+    };
+    const named = { ...start, input: { ...start.input, profileId: profile.id } };
+    const guest = { ...start, input: { ...start.input, fresh: true } };
+    const page = { type: "tab.open", target: { kind: "page", profileId: profile.id, url } };
+    const close = { type: "browser.session.close", sessionId };
+    await setMode("approval-required");
+    expect(await answer(named)).toBe("now");
+    for (const mode of ["approval-required", "auto", "full-access"] as const) {
+      const agent = await connect({ scope: "everything" }, mode);
+      await setMode(mode);
+      await workFor(agent.id);
+      await database
+        .updateTable("threads")
+        .set({ originConnectionId: agent.id })
+        .where("id", "=", f.threadId)
+        .execute();
+      for (const [command, id] of [
+        [guest, null],
+        [named, profile.id],
+      ] as const) {
+        expect(await answer(command), mode).toBe(await answer(page));
+        await expect(
+          answer({ ...command, input: { ...command.input, initialUrl: "file:///private" } }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+        await database
+          .updateTable("browserSessions")
+          .set({ profileId: id, opener: jsonValue({ kind: "person", userId: f.userId }) })
+          .where("id", "=", sessionId as never)
+          .execute();
+        expect(await answer(close), mode).toBe(mode === "full-access" ? "now" : "ask");
+        await database
+          .updateTable("browserSessions")
+          .set({ opener: jsonValue({ kind: "task", threadId: f.threadId, runId: f.run.id }) })
+          .where("id", "=", sessionId as never)
+          .execute();
+        expect(await answer(close), mode).toBe("now");
+        await database
+          .updateTable("browserSessions")
+          .set({ opener: jsonValue({ kind: "agent", connectionId: agent.id }) })
+          .where("id", "=", sessionId as never)
+          .execute();
+        expect(await answer(close), mode).toBe("now");
+      }
+    }
+  });
+
+  it("keeps a Home question out of reach on every connected response face", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" });
+    const created = await storeFixture.store.requests.create({
+      callId: `direct-${randomUUID()}`,
+      kind: "person.question",
+      mode: "durable",
+      originatingHomeKey: randomUUID(),
+      originatingThreadId: null,
+      payload: { kind: "person.question" },
+      presentation: {
+        kind: "form",
+        title: "Which one?",
+        fields: [{ id: "a", prompt: "Which?", custom: true, multiSelect: false, secret: false }],
+      },
+      requestedBy: f.userId,
+      requiredActor: "requester",
+    });
+    const respond = async (callerKey: string) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(callerKey),
+          command: {
+            type: "request.respond",
+            idempotencyKey: randomUUID(),
+            requestId: created.request.id,
+            response: { kind: "external", value: { decision: "declined" } },
+          } as never,
+        })
+      ).answer;
+    expect(await respond(`connection:${agent.id}`)).toBe("not_found");
+    expect(await respond(`run:${f.run.id}`)).toBe("not_found");
+    for (const response of [
+      { type: "request.respond", response: { kind: "external", value: { decision: "allowed" } } },
+      {
+        type: "browser.sign-in.respond",
+        decision: { decision: "allow", sourceId: `bsr_${randomUUID()}` },
+      },
+      { type: "browser.sign-in.respond", decision: { decision: "decline" } },
+      { type: "browser.password-sign-in.respond", decision: { kind: "decline" } },
+      {
+        type: "browser.password-sign-in.respond",
+        decision: {
+          kind: "approve",
+          loginId: randomUUID(),
+          revision: 1,
+          remember: false,
+          permissionVersion: 6,
+        },
+      },
+    ]) {
+      const answer = async (requestId: RequestId) => {
+        const { answer, reason, face } = await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(`connection:${agent.id}`),
+          command: { ...response, requestId, idempotencyKey: randomUUID() } as never,
+        });
+        return { answer, reason, face };
+      };
+      const actual = await answer(created.request.id);
+      expect(actual.answer, response.type).toBe("not_found");
+      expect(actual).toEqual(await answer(createId("request")));
+    }
+  });
+
+  it("distinguishes a connection's Run from the task that received it", async ({
+    storeFixture,
+  }) => {
+    const { f, database, setMode, connect, workFor } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    await setMode("approval-required");
+    await workFor(agent.id);
+    const answer = async (command: Record<string, unknown>) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(`run:${f.run.id}`),
+          command: { idempotencyKey: randomUUID(), threadId: f.threadId, ...command } as Command,
+        })
+      ).answer;
+    const changes = [
+      { type: "thread.rename", title: "Updated" },
+      { type: "thread.stop" },
+      { type: "thread.done.set", done: true },
+    ];
+    for (const command of changes) expect(await answer(command), command.type).toBe("ask");
+    expect(await answer({ type: "run.interrupt", runId: f.run.id })).toBe("now");
+    expect(await answer({ type: "thread.start", parentThreadId: f.threadId })).toBe("now");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", f.threadId)
+      .execute();
+    for (const command of changes) expect(await answer(command), command.type).toBe("now");
+  });
+
+  it("distinguishes its Run's subagent and its own delegation from another's", async ({
+    storeFixture,
+  }) => {
+    const { f, database, setMode, connect, workFor } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    await setMode("approval-required");
+    const delegate = (title: string) =>
+      storeFixture.store.delegateThread({
+        accessMode: "approval-required",
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harnessInstance.id,
+        idempotencyKey: randomUUID(),
+        modelSelection: testModelSelection,
+        origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+        task: [{ type: "text", text: title }],
+        title,
+      });
+    const previous = await delegate("First");
+    const child = await delegate("Second");
+    await workFor(agent.id);
+    await database
+      .updateTable("runs")
+      .set({ connectionId: agent.id })
+      .where("id", "=", child.run.id)
+      .execute();
+    const direct = `connection:${agent.id}`;
+    const answer = async (command: Command, key = `run:${f.run.id}`) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(key),
+          command,
+        })
+      ).answer;
+    const stop = { ...sample("node.stop"), threadId: f.threadId, runId: f.run.id };
+    expect(await answer(stop)).toBe("now");
+    const previousNode = { ...stop, threadId: previous.thread.id, runId: previous.run.id };
+    expect(await answer(previousNode)).toBe("ask");
+    const other = await connect({ scope: "everything" });
+    await database
+      .updateTable("runs")
+      .set({ connectionId: other.id })
+      .where("id", "=", previous.run.id)
+      .execute();
+    expect(await answer(previousNode)).toBe("not_found");
+    expect(await answer(previousNode, direct)).toBe("not_found");
+    const cancel = { ...sample("assignment.cancel"), assignmentId: child.assignment.id };
+    expect(await answer(cancel)).toBe("now");
+    expect(await answer(cancel, direct)).toBe("now");
+    expect(await answer({ ...cancel, assignmentId: previous.assignment.id }, direct)).toBe("ask");
+  });
+
+  it("readmits an approved stop and leaves another connection's child running", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect } = await setup(storeFixture);
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    const other = await connect({ scope: "everything" });
+    const child = await storeFixture.store.delegateThread({
+      accessMode: f.thread.accessMode,
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: randomUUID(),
+      modelSelection: testModelSelection,
+      origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+      task: [{ type: "text", text: "Review" }],
+      title: "Review",
+    });
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: other.id })
+      .where("id", "=", child.thread.id)
+      .execute();
+    const stop = {
+      type: "thread.stop",
+      idempotencyKey: randomUUID(),
+      threadId: f.threadId,
+      requestedBy: f.userId,
+      subject: commandSubject(`connection:${agent.id}`),
+      authoritySource: { kind: "mcp" },
+      readmit: vi.fn(async () => {}),
+    } as const;
+    const scope = await storeFixture.store.taskStopScope(stop);
+    expect(scope.threadIds).toEqual([f.threadId]);
+    const status = () =>
+      database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", child.run.id)
+        .executeTakeFirst();
+    const before = await status();
+    await storeFixture.store.stopTask(stop, new Set(scope.threadIds));
+    expect(stop.readmit).toHaveBeenCalled();
+    expect(await status()).toEqual(before);
+  });
+
   it("lets an Auto connection close a tab its own direct work opened, and asks about the person's (G2d)", async ({
     storeFixture,
   }) => {
@@ -794,6 +1133,12 @@ describeStore("one admission for Home commands", (it) => {
       await admit(key, { type: "tab.organize", tabIds: [persons], group: { kind: "none" } }),
     ).toBe("ask");
     expect(await admit(key, { type: "browser.session.close", sessionId: session })).toBe("ask");
+    const everything = await connect({ scope: "everything" }, "approval-required");
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: everything.id });
+    expect(await admit(work.bindingId, { type: "tab.reopen", tabId: persons })).toBe("ask");
+    expect(await admit(work.bindingId, { type: "browser.session.close", sessionId: session })).toBe(
+      "ask",
+    );
     // Your own agent, Supervised: a full-access task's tab is not its own work; a missing group
     // and a missing setup are not there at all; a full-access task's setup is not its own work.
     await setMode("approval-required");
@@ -813,6 +1158,58 @@ describeStore("one admission for Home commands", (it) => {
     expect(
       await admit(run, { type: "tab.group.update", groupId: "tgr_missing", name: "Bank" }),
     ).toBe("not_found");
+  });
+
+  it("asks a connection before reopening an unnamed tab and checks the opener of a named tab", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect, setMode, workFor } = await setup(storeFixture);
+    const { tab } = await browserFixtures(storeFixture, f);
+    const persons = await tab("person");
+    const reopen = { type: "tab.reopen", idempotencyKey: randomUUID() } as const;
+    const open: Command<"tab.open"> = {
+      type: "tab.open",
+      idempotencyKey: randomUUID(),
+      target: { kind: "page", guest: true, url: "https://a.example" },
+    };
+    const answer = async (key: string, command: Command) =>
+      (
+        await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(key),
+          command,
+        })
+      ).answer;
+    for (const mode of ["approval-required", "auto", "full-access"] as const) {
+      const agent = await connect({ scope: "everything" }, mode);
+      const work = await openAgentWork(database, { userId: f.userId, connectionId: agent.id });
+      const own = await tab({ connectionId: agent.id });
+      const expected = mode === "full-access" ? "now" : "ask";
+      expect(await answer(work.bindingId, reopen), mode).toBe(expected);
+      expect(await answer(work.bindingId, { ...reopen, tabId: own }), mode).toBe("now");
+      expect(await answer(work.bindingId, { ...reopen, tabId: persons }), mode).toBe(expected);
+      expect(await answer(work.bindingId, open), mode).toBe(
+        mode === "approval-required" ? "ask" : "now",
+      );
+    }
+    const selected = await connect({ scope: "selected", tasks: true, resources: [] });
+    expect(await answer(`connection:${selected.id}`, reopen)).toBe("not_found");
+    await expect(
+      admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: { kind: "person" },
+        command: reopen,
+      }),
+    ).resolves.toMatchObject({ answer: "now" });
+    await setMode("auto");
+    const run = `run:${f.run.id}`;
+    expect(await answer(run, reopen)).toBe("now");
+    const agent = await connect({ scope: "everything" }, "auto");
+    await workFor(agent.id);
+    expect(await answer(run, reopen)).toBe("ask");
+    expect(await answer(run, { ...reopen, tabId: await tab({ taskId: f.threadId }) })).toBe("now");
+    expect(await answer(run, { ...reopen, tabId: persons })).toBe("ask");
+    expect(await answer(run, open)).toBe("now");
   });
 
   it("reads an existing thing out of reach exactly like a missing one", async ({
@@ -1936,7 +2333,7 @@ describeStore("one admission for Home commands", (it) => {
   it("asks a connection before it runs, or changes what runs in, an automation not its own (X11)", async ({
     storeFixture,
   }) => {
-    const { f, database, connect } = await setup(storeFixture);
+    const { f, database, connect, setMode, workFor } = await setup(storeFixture);
     const connection = await connect({ scope: "everything" });
     const make = async (originConnectionId: string | null) => {
       const created = await storeFixture.triggers.create({
@@ -1962,11 +2359,11 @@ describeStore("one admission for Home commands", (it) => {
         .execute();
       return created.trigger.id;
     };
-    const admit = async (command: Record<string, unknown>) =>
+    const admit = async (command: Record<string, unknown>, key = `connection:${connection.id}`) =>
       (
         await admitCommand(database, {
           ownerUserId: f.userId,
-          subject: commandSubject(`connection:${connection.id}`),
+          subject: commandSubject(key),
           command: { idempotencyKey: randomUUID(), ...command } as Command,
         })
       ).answer;
@@ -1976,6 +2373,8 @@ describeStore("one admission for Home commands", (it) => {
       program: { type: "trigger.update", triggerId, input: { script } },
       rename: { type: "trigger.update", triggerId, input: { name: "Renamed" } },
       pause: { type: "trigger.status.set", triggerId, status: "paused" },
+      archive: { type: "trigger.status.set", triggerId, status: "archived" },
+      cancel: { type: "trigger.cancel", triggerId },
     });
     // The person's daily automation: what it starts is the person's, outside this Disconnect.
     const persons = commands(await make(null));
@@ -1983,10 +2382,24 @@ describeStore("one admission for Home commands", (it) => {
     expect(await admit(persons.program)).toBe("ask");
     expect(await admit(persons.rename)).toBe("now");
     expect(await admit(persons.pause)).toBe("now");
+    expect(await admit(persons.archive)).toBe("now");
+    expect(await admit(persons.cancel)).toBe("now");
     // Its own automation: what it starts is in its own Disconnect set.
     const own = commands(await make(connection.id));
     for (const command of Object.values(own))
       expect(await admit(command), command.type).toBe("now");
+
+    await setMode("approval-required");
+    const agent = await connect({ scope: "everything" }, "approval-required");
+    const agents = commands(await make(agent.id));
+    await workFor(agent.id);
+    for (const action of ["rename", "pause", "archive", "cancel"] as const) {
+      const key = `connection:${agent.id}`;
+      expect(await admit(persons[action], key), action).toBe("ask");
+      expect(await admit(agents[action], key), action).toBe("now");
+      expect(await admit(own[action], key), action).toBe("not_found");
+      expect(await admit(persons[action], `run:${f.run.id}`), action).toBe("ask");
+    }
   });
 
   it("asks one of the person's own agents before it runs, or puts a program in, another lineage's automation (T1)", async ({

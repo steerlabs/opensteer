@@ -87,7 +87,17 @@ export class ThreadStateProjection {
       const values = !source
         ? summary
         : "thread" in source
-          ? { ...summary, color: source.thread.color }
+          ? {
+              ...summary,
+              color: source.thread.color,
+              // Task pages omit null optional timestamps to stay within the page budget.
+              ...("lastReply" in source
+                ? {
+                    markedUnreadAt: summary.markedUnreadAt ?? null,
+                    snoozedUntil: summary.snoozedUntil ?? null,
+                  }
+                : {}),
+            }
           : {
               ...summary,
               icon: source.icon,

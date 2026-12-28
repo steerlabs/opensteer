@@ -36,6 +36,7 @@ import {
 import {
   Deferred,
   HarnessSessionRegistry,
+  HarnessSteerDeliveryUnknownError,
   SubagentNodes,
   TurnPublisher,
   assertFreshProviderSessionContext,
@@ -1120,15 +1121,29 @@ class MuseHarnessSession implements HarnessSession {
     if (!active?.turnId || active.terminal) {
       throw new OpensteerError({ code: "conflict", message: "Muse Code has no steerable turn" });
     }
-    const result = parseMuseTurnSteer(
-      await this.#callHostCommand("turn/steer", {
-        expectedTurnId: active.turnId,
-        input: await museTurnInput([input.input], input.attachments),
-        ...active.effort,
-        sessionId: this.providerSessionReference,
-      }),
-    );
-    if (result.turnId !== active.turnId) throw new Error("Muse Code steered a different turn");
+    const turnInput = await museTurnInput([input.input], input.attachments);
+    this.#assertUsable();
+    if (this.#active !== active || !active.turnId || active.terminal) {
+      throw new OpensteerError({ code: "conflict", message: "Muse Code has no steerable turn" });
+    }
+    this.#requireHost();
+    const expectedTurnId = active.turnId;
+    let result: ReturnType<typeof parseMuseTurnSteer>;
+    try {
+      result = parseMuseTurnSteer(
+        await this.#callHostCommand("turn/steer", {
+          expectedTurnId,
+          input: turnInput,
+          ...active.effort,
+          sessionId: this.providerSessionReference,
+        }),
+      );
+    } catch (error) {
+      throw toMuseSteerError(error);
+    }
+    if (result.turnId !== expectedTurnId) {
+      throw new HarnessSteerDeliveryUnknownError("Muse Code steered a different turn");
+    }
   }
 
   async stopNode(nodeId: ExecutionNodeId): Promise<void> {
@@ -3202,6 +3217,45 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
     message:
       "Muse Code could not resume the native session; its stored state is missing or belongs to another profile",
     ...(error instanceof Error ? { cause: error } : {}),
+  });
+}
+
+const museSteerRefusalCodes = new Set([
+  -32700, -32600, -32601, -32602, -32010, -32011, -32030, -32032,
+]);
+
+const museSteerRefusalKinds = new Set([
+  "parseError",
+  "invalidRequest",
+  "notInitialized",
+  "methodNotFound",
+  "experimentalRequired",
+  "invalidParams",
+  "inputTooLarge",
+  "capabilityRequired",
+  "notFound",
+  "sessionNotFound",
+  "sessionInUse",
+  "sessionNotLoaded",
+  "commandRejected",
+  "backpressured",
+  "skillNotFound",
+]);
+
+function isMuseSteerRefusal(error: unknown): boolean {
+  if (!isMuseMspError(error)) return false;
+  return museSteerRefusalCodes.has(error.code) || museSteerRefusalKinds.has(error.kind);
+}
+
+function toMuseSteerError(error: unknown): OpensteerError | HarnessSteerDeliveryUnknownError {
+  const failure = toHarnessError(error, "Failed to steer the Muse Code turn");
+  if (!isMuseSteerRefusal(error)) {
+    return new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure });
+  }
+  return new OpensteerError({
+    cause: failure,
+    code: "conflict",
+    message: failure.message,
   });
 }
 

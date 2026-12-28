@@ -1,7 +1,7 @@
 import type { AuthenticatedSession, UserId } from "@opensteer/core";
 import type { AuthoritySubject, DatabaseSchema } from "@opensteer/database";
 import type { Kysely } from "kysely";
-import type { HostApiServerContext } from "@opensteer/protocol";
+import type { BrowserSessionOpenerRecord, HostApiServerContext } from "@opensteer/protocol";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { requireSession } from "../server/rpc-context.js";
 
@@ -21,6 +21,7 @@ export interface CommandProposal {
   readonly compared?: string;
   /** Standing of the execution that proposed a delegation, also used to apply its grant. */
   readonly subject?: AuthoritySubject;
+  readonly browserOpener?: BrowserSessionOpenerRecord;
   /**
    * The proposer's admission, run again in the transaction that makes the change, where the store
    * takes one (a tab group's close, rename or delete): it refuses when the proposer could no

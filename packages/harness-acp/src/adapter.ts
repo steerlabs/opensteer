@@ -953,9 +953,15 @@ class AcpHarnessSession implements HarnessSession {
           this.#resetReplies(active);
         }
       } catch (error) {
-        if (isExplicitAcpSteerRefusal(error) || error instanceof OpensteerError) throw error;
+        if (
+          isExplicitAcpSteerRefusal(error) ||
+          (error instanceof OpensteerError && error.code === "conflict")
+        ) {
+          throw error;
+        }
         throw new HarnessSteerDeliveryUnknownError(
           "The agent did not confirm delivery of the queued message.",
+          { cause: error },
         );
       } finally {
         controller.abort();

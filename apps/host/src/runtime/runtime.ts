@@ -3687,6 +3687,7 @@ export async function createHostRuntime(
               );
               if (stoppedSince === null) administrationCatalogs?.schedule(environmentId);
             }
+            watchService?.changed(environmentId);
           }
           catalogConvergence?.wake();
         },

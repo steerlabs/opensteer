@@ -39,6 +39,7 @@ import { automationLineageStands } from "./command-proposal-reach.js";
 import { issueRunGrant } from "./run-grants.js";
 import { jsonValue } from "./store-primitives.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
+// Needs the PostgreSQL of the database tests.
 const integration = databaseUrl ? describe : describe.skip;
 const modelSelection = ModelSelectionSchema.parse({
   modelId: "gpt-5.6-sol",
@@ -5008,6 +5009,101 @@ integration.sequential("Trigger failure auto-pause", () => {
     await cleanUp();
     expect(stopped).toEqual([]);
     expect((await watches()).map(({ id }) => id)).toEqual([again!.id]);
+  });
+
+  it("settles prior-boot watches while agents are stopped, confirms pause, and resumes active watches afterwards", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, database, triggers } = storeFixture;
+    const fixture = await createFixture("watch-agents-stopped");
+    const createWatch = (name: string) =>
+      triggers.create({
+        actorThreadId: null,
+        anchorThreadId: fixture.threadId,
+        createdBy: fixture.userId,
+        idempotencyKey: name,
+        name,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: { kind: "watch" },
+      });
+    const stayedActive = await createWatch("Active watch");
+    const paused = await createWatch("Paused watch");
+    const leaseExpiresAt = new Date(Date.now() + 60_000);
+
+    const first = await triggers.reconcileWatchesForRunner({
+      earlierBootsContained: true,
+      environmentId: fixture.environmentId,
+      leaseExpiresAt,
+      runnerBootId: "boot-before-stop",
+      runnerConnectionGeneration: 1,
+      runnerId: fixture.runnerId,
+    });
+    expect(first.activations.map(({ activation }) => activation.triggerId).sort()).toEqual(
+      [stayedActive.trigger.id, paused.trigger.id].sort(),
+    );
+
+    // Pausing before the stopped boot registers leaves an unconfirmed prior-boot watch.
+    await triggers.setStatus({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      status: "paused",
+      triggerId: paused.trigger.id,
+    });
+
+    const whileStopped = await triggers.reconcileWatchesForRunner({
+      agentsStopped: true,
+      earlierBootsContained: true,
+      environmentId: fixture.environmentId,
+      leaseExpiresAt,
+      runnerBootId: "boot-while-stopped",
+      runnerConnectionGeneration: 2,
+      runnerId: fixture.runnerId,
+    });
+    expect(whileStopped.activations).toEqual([]);
+    expect(whileStopped.stopped).toBe(true);
+
+    const readRow = (triggerId: typeof stayedActive.trigger.id) =>
+      database
+        .selectFrom("triggerWatchActivations")
+        .select([
+          "desired",
+          "observed",
+          "terminalEvidenceAt",
+          "leaseExpiresAt",
+          "executionGeneration",
+        ])
+        .where("triggerId", "=", triggerId)
+        .executeTakeFirstOrThrow();
+
+    const activeRowWhileStopped = await readRow(stayedActive.trigger.id);
+    expect(activeRowWhileStopped.desired).toBe("active");
+    expect(activeRowWhileStopped.observed).toBe("stopped");
+    expect(activeRowWhileStopped.terminalEvidenceAt).not.toBeNull();
+    expect(activeRowWhileStopped.leaseExpiresAt).toBeNull();
+
+    const pausedRowWhileStopped = await readRow(paused.trigger.id);
+    expect(pausedRowWhileStopped.desired).toBe("stopped");
+    expect(pausedRowWhileStopped.observed).toBe("stopped");
+    expect(pausedRowWhileStopped.terminalEvidenceAt).not.toBeNull();
+
+    // Resuming restarts only the watch that stayed active, with a fresh generation.
+    const resumed = await triggers.reconcileWatchesForRunner({
+      earlierBootsContained: true,
+      environmentId: fixture.environmentId,
+      leaseExpiresAt,
+      runnerBootId: "boot-after-resume",
+      runnerConnectionGeneration: 3,
+      runnerId: fixture.runnerId,
+    });
+    expect(resumed.activations.map(({ activation }) => activation.triggerId)).toEqual([
+      stayedActive.trigger.id,
+    ]);
+    const resumedRow = await readRow(stayedActive.trigger.id);
+    expect(resumedRow.observed).toBe("starting");
+    expect(resumedRow.terminalEvidenceAt).toBeNull();
+    expect(Number(resumedRow.executionGeneration)).toBe(
+      Number(activeRowWhileStopped.executionGeneration) + 1,
+    );
   });
 
   /**

@@ -13,7 +13,8 @@ import {
 import { accessView } from "./access/access-view.js";
 import type { AccessCommand } from "./commands/registry.js";
 import { commandAttempts } from "./commands/command-effect.js";
-import { assertCallerStanding } from "./commands/dispatch.js";
+import { approvedTaskAuthority, assertCallerStanding } from "./commands/dispatch.js";
+import { threadCommand } from "./commands/agent-door.js";
 import { TabIdSchema } from "@opensteer/core";
 import {
   browserExitCapability,
@@ -113,7 +114,11 @@ import {
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
-import { ThreadService, assertAccessModeEnforceable } from "./threads/thread-service.js";
+import {
+  ThreadService,
+  assertAccessModeEnforceable,
+  doorAuthority,
+} from "./threads/thread-service.js";
 import {
   AdministrationService,
   isAdministrationCommand,
@@ -2498,6 +2503,8 @@ export async function createHostServer(
       readonly userId: UserId;
       readonly sessionId: AuthSessionId | null;
       readonly afterResponse?: ((effect: () => void) => void) | undefined;
+      readonly task?: { readonly authority: ReturnType<typeof doorAuthority> };
+      readonly opener?: CommandProposal["browserOpener"];
       /** What the person said yes to, where they allowed an agent's change. */
       readonly compared?: string | undefined;
     },
@@ -2524,6 +2531,7 @@ export async function createHostServer(
         if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
         return {
           ...(await dependencies.commands.setThreadIcon({
+            ...owner.task,
             idempotencyKey: command.idempotencyKey,
             requestedBy: userId,
             threadId: command.threadId,
@@ -2537,6 +2545,7 @@ export async function createHostServer(
         if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
         return {
           ...(await dependencies.commands.setThreadChat({
+            ...owner.task,
             idempotencyKey: command.idempotencyKey,
             requestedBy: userId,
             threadId: command.threadId,
@@ -2550,6 +2559,7 @@ export async function createHostServer(
         if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
         return {
           ...(await dependencies.commands.setThreadGroup({
+            ...owner.task,
             idempotencyKey: command.idempotencyKey,
             requestedBy: userId,
             threadId: command.threadId,
@@ -2572,6 +2582,7 @@ export async function createHostServer(
           );
         }
         const result = await dependencies.commands.updateThreadAccessMode({
+          ...owner.task,
           ...(owner.sessionId ? { person: true } : {}),
           accessMode: command.accessMode,
           compared: owner.compared,
@@ -2904,20 +2915,27 @@ export async function createHostServer(
           }
         }
         const start = {
+          ...(owner.opener
+            ? {
+                opener: owner.opener,
+                origin:
+                  owner.opener.kind === "automation" ? ("trigger" as const) : ("agent" as const),
+              }
+            : {}),
           ...(command.input.threadId ? { threadId: command.input.threadId } : {}),
           ...(command.input.initialUrl === undefined
             ? {}
             : { initialUrl: command.input.initialUrl }),
           ownerId: userId,
           ...(command.input.placement === undefined ? {} : { placement: command.input.placement }),
-          reuseExisting: command.input.reuseExisting,
+          reuseExisting: owner.opener ? false : command.input.reuseExisting,
           ...(command.input.viewport === undefined ? {} : { viewport: command.input.viewport }),
         };
         const result = await dependencies.browser.start(
           "profileId" in command.input
             ? { ...start, profileId: command.input.profileId }
             : { ...start, fresh: true },
-          { typed: false },
+          owner.opener ? undefined : { typed: false },
         );
         dependencies.personalTelemetry?.emitFeature("browser");
         return { ...result, type: command.type };
@@ -2977,6 +2995,29 @@ export async function createHostServer(
     }
     const session = requireRpcSession(context);
     const userId = session.user.id;
+    if (
+      proposal?.proposedBy.connectionId !== undefined &&
+      (command.type.startsWith("thread.") || command.type === "run.interrupt")
+    ) {
+      const door = await approvedTaskAuthority(
+        dependencies.store.database,
+        userId,
+        command,
+        proposal,
+        dependencies.secretDigestKey,
+      );
+      if (isOwnerCoreCommand(command))
+        return ownerCoreCommand(
+          {
+            userId,
+            sessionId: null,
+            compared: proposal.compared,
+            task: { authority: doorAuthority(door.caller, door) },
+          },
+          command,
+        );
+      return threadCommand(threadService, door.caller, command, door);
+    }
     if (isAdministrationCommand(command))
       return administration.execute(
         {
@@ -2995,6 +3036,7 @@ export async function createHostServer(
           sessionId: session.id,
           afterResponse: context.afterResponse,
           compared: proposal?.compared,
+          opener: proposal?.browserOpener,
         },
         command,
       );
@@ -3946,8 +3988,18 @@ export async function createHostServer(
     const owner = { userId, sessionId: null };
     const output = await (async (): Promise<HostApiCommandOutput> => {
       switch (command.kind) {
-        case "core":
-          return ownerCoreCommand(owner, command.command);
+        case "core": {
+          const caller = authority?.caller;
+          if (command.command.type !== "browser.session.start" || !caller?.agentConnection)
+            return ownerCoreCommand(owner, command.command);
+          const opener: CommandProposal["browserOpener"] =
+            caller.kind === "connection"
+              ? { kind: "agent", connectionId: caller.connectionId }
+              : caller.kind === "run"
+                ? { kind: "task", threadId: caller.claims.threadId, runId: caller.claims.runId }
+                : { kind: "automation" };
+          return ownerCoreCommand({ ...owner, opener }, command.command);
+        }
         case "connection": {
           if (!dependencies.connections)
             throw new OpensteerError({

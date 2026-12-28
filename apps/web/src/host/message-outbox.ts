@@ -154,6 +154,7 @@ export function restoreComposerDraft(
       files: [...files, ...(held?.files ?? [])],
       places: [...places, ...(held?.places ?? [])],
       editId: held?.editId,
+      workspaceTarget: held?.workspaceTarget,
       quote,
       pick,
       updatedAt: Date.now(),

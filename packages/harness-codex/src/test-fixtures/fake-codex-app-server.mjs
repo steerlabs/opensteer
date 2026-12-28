@@ -3688,6 +3688,14 @@ function handleTurnSteer(message) {
     });
     return;
   }
+  if (scenario === "steer-rejected") {
+    send({ id: message.id, error: { code: -32602, message: "steer refused" } });
+    return;
+  }
+  if (scenario === "steer-overloaded") {
+    send({ id: message.id, error: { code: -32001, message: "steer overloaded" } });
+    return;
+  }
   if (scenario === "steer-failure") {
     send({ id: message.id, error: { code: -32603, message: "steer exploded" } });
     return;

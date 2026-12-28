@@ -230,6 +230,13 @@ const codexThreadCloseMaxMs = 10_000;
 // owns: no active turn, an expectedTurnId mismatch, and a review or compact
 // turn that cannot accept injected input.
 const codexInvalidRequestCode = -32_600;
+// These come before Codex looks at the message. Any other error can come after it took it.
+const codexSteerRefusalCodes: ReadonlySet<unknown> = new Set([
+  -32_700,
+  codexInvalidRequestCode,
+  -32_601,
+  -32_602,
+]);
 
 /** Notifications a Run cannot go on without reading; any other unreadable one is dropped. */
 const codexRunEndingNotifications: ReadonlySet<string> = new Set([
@@ -7924,10 +7931,10 @@ function steerConflict(): OpensteerError {
 function toSteerError(error: unknown): OpensteerError | HarnessSteerDeliveryUnknownError {
   const failure = toHarnessError(error, "Failed to steer the Codex turn");
   const details = failure.details;
-  if (typeof details?.rpcCode !== "number") {
+  if (!codexSteerRefusalCodes.has(details?.rpcCode)) {
     return new HarnessSteerDeliveryUnknownError(failure.message, { cause: failure });
   }
-  if (details.rpcCode !== codexInvalidRequestCode) return failure;
+  if (details?.rpcCode !== codexInvalidRequestCode) return failure;
   return new OpensteerError({
     cause: failure,
     code: "conflict",

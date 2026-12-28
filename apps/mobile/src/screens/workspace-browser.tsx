@@ -1466,6 +1466,7 @@ function BrowserTab(props: {
   readonly tabId: TabId;
 }): ReactNode {
   const { hostClient, tabId } = props;
+  const closing = useTabClose(hostClient, tabId);
   const phoneManager = usePhoneBrowserManager();
   const selectAdmission = useCallback(
     () => phoneManager?.localPresentation(props.deploymentId, tabId) ?? null,
@@ -1645,7 +1646,12 @@ function BrowserTab(props: {
         {props.notices}
         <TabStatus
           action={{ label: "Open again", onPress: props.onReactivate }}
-          detail={session.state === "failed" ? session.error : null}
+          also={
+            session.state === "failed"
+              ? { label: closing.closing ? "Closing…" : "Close tab", onPress: closing.close }
+              : undefined
+          }
+          detail={session.state === "failed" ? (closing.failure ?? session.error) : null}
           title={session.state === "failed" ? "This page stopped working" : "This page is asleep"}
         />
       </InsetView>

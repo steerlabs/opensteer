@@ -217,10 +217,21 @@ import {
 } from "./assignment-store.js";
 import {
   assertThreadCaller,
+  callerAuthoritySource,
   lockThreadCaller,
+  threadCallerLineageId,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
 import { runLiveAssignment } from "./work-predicates.js";
+
+function queueEditSource(
+  request: SteerThreadInputRequest | MoveThreadInputRequest | CancelThreadInputRequest,
+  row: Pick<Selectable<ThreadInputTable>, "authoritySource">,
+) {
+  return request.authority?.kind === "connection" && request.authority.approved
+    ? jsonValue(callerAuthoritySource(request.authority, request.requestedBy))
+    : row.authoritySource;
+}
 
 function canManageQueuedInput(
   row: {
@@ -336,14 +347,15 @@ export async function readThreadInputQueue(
   const head = runs[0];
   const active =
     head && steerableRunStatuses.some((status) => status === head.status) ? head : undefined;
-  const steerable =
+  const steerTarget =
     !thread.inputQueuePaused &&
     thread.status !== "archived" &&
     active !== undefined &&
     active.requestedBy === request.requestedBy &&
     active.environmentId === thread.environmentId &&
-    (await resolveSteerTarget(transaction, active)) !== null &&
-    (await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy));
+    (await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy))
+      ? await resolveSteerTarget(transaction, active)
+      : null;
   const rows = await waitingThreadInputs(transaction, thread.id);
   const messages = rows.length
     ? await transaction
@@ -467,9 +479,13 @@ export async function readThreadInputQueue(
       canCancel: own && thread.status !== "archived",
       canMove: own && thread.status !== "archived",
       canSteer: Boolean(
-        steerable &&
+        steerTarget !== null &&
+        active !== undefined &&
         own &&
         !row.freshContext &&
+        (message.richParts.length === 0 ||
+          steerContentFailure(steerTarget, ContentPartSchema.array().parse(message.richParts)) ===
+            null) &&
         canSteerInput(transaction, active, thread, row, pick),
       ),
     };
@@ -480,7 +496,7 @@ export async function readThreadInputQueue(
     threadId: thread.id,
     revision: thread.inputQueueRevision,
     paused: thread.inputQueuePaused,
-    steerRunId: steerable ? active.id : null,
+    steerRunId: steerTarget !== null && active !== undefined ? active.id : null,
     items,
   };
 }
@@ -1194,6 +1210,21 @@ function hasImage(content: readonly ContentPart[]): boolean {
   return content.some((part) => part.type === "artifact" && part.mediaType.startsWith("image/"));
 }
 
+/** Why a message's content cannot steer into `target` right now, or null when it can. */
+function steerContentFailure(
+  target: ResolvedSteerTarget,
+  content: readonly ContentPart[],
+): string | null {
+  return (
+    placeInputFailure(content, target.holder.capabilities) ??
+    (target.route === "native" &&
+    target.holder.driver.messageAttachments?.nativeImages?.steering !== true &&
+    hasImage(content)
+      ? "The selected AI engine does not support steering with images"
+      : null)
+  );
+}
+
 /**
  * Hands the person's waiting messages to the conversation Run answering them,
  * oldest first, the moment it can take them: as they arrive, when its engine
@@ -1334,11 +1365,7 @@ export async function deliverConversationInputsInTransaction(
     // A picture the engine cannot take mid-turn waits for the next Run's
     // start, and so does everything after it. So does a page for a Runner
     // that cannot read one: that Run's dispatch asks for the update.
-    holds: (content) =>
-      placeInputFailure(content, holder.capabilities) !== null ||
-      (route === "native" &&
-        holder.driver.messageAttachments?.nativeImages?.steering !== true &&
-        hasImage(content)),
+    holds: (content) => steerContentFailure(target, content) !== null,
     // A native hand-off is one command per message, bounded only by the
     // inbox; a restart's replacement starts with all of them in one dispatch.
     limit:
@@ -1621,7 +1648,17 @@ export async function steerThreadInputInTransaction(
     .where("threadId", "=", thread.id)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (!row || !canManageQueuedInput(row, request))
+  const lineage = request.authority
+    ? await threadCallerLineageId(transaction, request.authority)
+    : null;
+  if (
+    !row ||
+    !canManageQueuedInput(row, request) ||
+    (lineage !== null &&
+      (run.connectionId !== lineage ||
+        row.connectionId !== lineage ||
+        row.authoritySource.kind === "user-session"))
+  )
     throw new OpensteerError({
       code: "forbidden",
       message: "Only your own queued messages can be steered",
@@ -1671,14 +1708,14 @@ export async function steerThreadInputInTransaction(
     .select("content")
     .where("id", "=", row.messageId)
     .executeTakeFirstOrThrow();
-  const placeFailure = placeInputFailure(
+  const contentFailure = steerContentFailure(
+    target,
     ContentPartSchema.array().parse(pendingMessage.content),
-    target.holder.capabilities,
   );
-  if (placeFailure)
+  if (contentFailure)
     throw new OpensteerError({
       code: "conflict",
-      message: placeFailure,
+      message: contentFailure,
     });
   const reserved = await transaction
     .selectFrom("runs")
@@ -1696,7 +1733,7 @@ export async function steerThreadInputInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId: row.actorPrincipalId,
-      authoritySource: row.authoritySource,
+      authoritySource: queueEditSource(request, row),
       dispatcherId: null,
       environmentId: run.environmentId,
       id: createId("command"),
@@ -1824,7 +1861,7 @@ export async function moveThreadInputInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId: row.actorPrincipalId,
-      authoritySource: row.authoritySource,
+      authoritySource: queueEditSource(request, row),
       dispatcherId: null,
       environmentId: thread.environmentId,
       id: createId("command"),
@@ -1943,7 +1980,7 @@ export async function cancelThreadInputInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId: row.actorPrincipalId,
-      authoritySource: row.authoritySource,
+      authoritySource: queueEditSource(request, row),
       dispatcherId: null,
       environmentId: thread.environmentId,
       id: createId("command"),
@@ -2508,12 +2545,13 @@ export async function settleSteer(
     .where("id", "=", commandId)
     .forNoKeyUpdate()
     .executeTakeFirst();
+  const runEnded = !nonTerminalRunStatuses.some((status) => status === run.status);
+  const settlesUnknown = outcome === "unknown" || (!pendingOnly && runEnded);
   const acceptableStatus =
     command !== undefined &&
     (command.status === "pending" ||
       (!pendingOnly &&
-        (command.status === "dispatched" ||
-          (outcome === "unknown" && command.status === "unknown"))));
+        (command.status === "dispatched" || (command.status === "unknown" && settlesUnknown))));
   if (!acceptableStatus) return;
   const now = new Date();
   // A refusal proves the message never reached a reply the person stopped.
@@ -2546,17 +2584,11 @@ export async function settleSteer(
         : outcome === "failed"
           ? // A message for a Run that has ended (as one held for a paused chat may find it)
             // goes back to its task's queue, to start the next Run.
-            observed.policy === "queue" ||
-            reasonCode === "request-pending" ||
-            !nonTerminalRunStatuses.some((status) => status === run.status)
+            observed.policy === "queue" || reasonCode === "request-pending" || runEnded
             ? {
                 cancelReason: null,
                 state: "pending",
-                policy:
-                  reasonCode === "request-pending" ||
-                  !nonTerminalRunStatuses.some((status) => status === run.status)
-                    ? "queue"
-                    : observed.policy,
+                policy: reasonCode === "request-pending" || runEnded ? "queue" : observed.policy,
                 runId: null,
                 steerCommandId: null,
                 updatedAt: now,
@@ -2573,7 +2605,7 @@ export async function settleSteer(
             },
     )
     .where("messageId", "=", observed.messageId)
-    .where("state", "in", outcome === "unknown" ? ["claimed", "unknown"] : ["claimed"])
+    .where("state", "in", settlesUnknown ? ["claimed", "unknown"] : ["claimed"])
     .returningAll()
     .executeTakeFirst();
   if (!inputRow) return;
@@ -2594,6 +2626,14 @@ export async function settleSteer(
     (await conversationalReply(transaction, observed, run.replyTarget))
   )
     await returnHandOffsBehind(transaction, commandId, run, observed);
+  if (inputRow.state === "pending" && runEnded) {
+    const thread = await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", observed.threadId)
+      .executeTakeFirst();
+    if (thread) await ensureQueuedRun(transaction, thread, { parentsLocked: true });
+  }
 }
 
 /**
@@ -3318,6 +3358,13 @@ export async function enqueueThreadInputInTransaction(
     if (
       request.authority &&
       execution.accessMode &&
+      !(
+        request.authority.kind === "connection" &&
+        request.authority.admit &&
+        request.authority.approved?.idempotencyKey === request.idempotencyKey &&
+        request.authority.approved.accessMode === mode &&
+        (request.startsTask || request.authority.approved.threadId === request.threadId)
+      ) &&
       !threadAccessModeAtMost(mode, request.authority.accessMode)
     )
       throw new OpensteerError({
@@ -3836,7 +3883,10 @@ export async function enqueueThreadInputInTransaction(
       : null;
   const route = steerTarget?.route ?? null;
   const steerRun =
-    steerTarget !== null && activeRun && (policy === "steer" || route === "native")
+    steerTarget !== null &&
+    activeRun &&
+    (policy === "steer" ||
+      (route === "native" && steerContentFailure(steerTarget, content) === null))
       ? activeRun
       : null;
   const steer = steerRun !== null;
@@ -3854,7 +3904,7 @@ export async function enqueueThreadInputInTransaction(
     await validateAttachmentRoute(
       transaction,
       steerRun ?? selectedChoice,
-      route === "native",
+      steer && route === "native",
       request.validateNewAttachmentInput,
     );
   }

@@ -201,7 +201,7 @@ export function agentCommandRegistry(families: AgentCommandFamilies): CommandReg
 }
 
 /** A task command as the agent: the thread's store admits it again with the door's authority. */
-async function threadCommand(
+export async function threadCommand(
   threads: AgentThreads,
   agent: AgentCaller,
   command: HostApiCommand,

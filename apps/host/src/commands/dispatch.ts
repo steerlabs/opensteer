@@ -1,4 +1,9 @@
-import { commandAgentReceipt, hiddenTarget, OpensteerError } from "@opensteer/core";
+import {
+  AgentConnectionIdSchema,
+  commandAgentReceipt,
+  hiddenTarget,
+  OpensteerError,
+} from "@opensteer/core";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   runCommandEffect,
@@ -51,7 +56,7 @@ import type { Kysely } from "kysely";
 import { companyGateCommands } from "../company/company-gate.js";
 import type { CompanyService } from "../company/company-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
-import { isPersonActor, type Actor, type PersonActor } from "./actor.js";
+import { isPersonActor, type Actor, type CommandProposal, type PersonActor } from "./actor.js";
 import type { CommandHandler, CommandRegistry } from "./registry.js";
 import type { CommandProposed } from "./requests.js";
 
@@ -613,6 +618,7 @@ async function dispatchAdmittedAgentCommand(
 
 /** What a handler written for agents is given: the identity its store admits at commit. */
 export interface CommandAuthority {
+  readonly approved?: NonNullable<CommandProposal["readmit"]>;
   readonly caller: AgentCaller;
   /** The subject the door admitted this command as: every later admission reads it again. */
   readonly subject: AuthoritySubject;
@@ -620,6 +626,74 @@ export interface CommandAuthority {
   readonly registerReceipt?: RegisterCommandReceipt | undefined;
 }
 const authorities = new WeakSet<object>();
+const approvedTasks = new WeakMap<AgentCaller, HostApiCommand>();
+
+export function approvedTaskCommand(caller: AgentCaller) {
+  return approvedTasks.get(caller);
+}
+
+/** An approved task command uses the standing connection, including an originating task's limit. */
+export async function approvedTaskAuthority(
+  database: Kysely<DatabaseSchema>,
+  userId: AgentCaller["userId"],
+  command: HostApiCommand,
+  proposal: CommandProposal,
+  secretDigestKey: Buffer,
+): Promise<CommandAuthority> {
+  const { subject, readmit } = proposal;
+  if (
+    !readmit ||
+    subject?.kind !== "connection" ||
+    subject.agentConnectionId !== proposal.proposedBy.connectionId
+  )
+    throw notFound();
+  const { execution, answer } = await admitCommand(database, {
+    ownerUserId: userId,
+    subject,
+    command,
+  });
+  const connection = execution?.agentConnection;
+  if (!execution || !connection || answer === "not_found") throw notFound();
+  const connectionId = AgentConnectionIdSchema.parse(connection.agentConnectionId);
+  const door = commandAuthority(
+    {
+      kind: "connection",
+      userId,
+      connectionId,
+      key: `connection:${connectionId}`,
+      agentConnection: connection,
+      accessMode: execution.mode,
+      grant: connection.grant,
+      grantRevision: connection.grantRevision,
+    },
+    subject,
+    command,
+    commandRow(command.type) as CommandRow,
+    secretDigestKey,
+    undefined,
+    async (transaction) => {
+      await readmit(transaction);
+      if (command.type === "run.interrupt" || command.type === "thread.input.steer") {
+        const runId = command.type === "run.interrupt" ? command.runId : command.expectedRunId;
+        const run = await transaction
+          .selectFrom("runs")
+          .select("connectionId")
+          .where("threadId", "=", command.threadId)
+          .where("id", "=", runId)
+          .executeTakeFirst();
+        if (
+          !run ||
+          (command.type === "thread.input.steer"
+            ? run.connectionId !== connectionId
+            : run.connectionId !== null && run.connectionId !== connectionId)
+        )
+          throw notFound();
+      }
+    },
+  );
+  approvedTasks.set(door.caller, command);
+  return door;
+}
 
 function commandAuthority(
   caller: AgentCaller,
@@ -628,6 +702,7 @@ function commandAuthority(
   row: CommandRow,
   secretDigestKey: Buffer,
   registerReceipt?: RegisterCommandReceipt,
+  approved?: CommandProposal["readmit"],
 ): CommandAuthority {
   const { type, idempotencyKey, ...request } = command as HostApiCommand & {
     readonly idempotencyKey?: string;
@@ -646,6 +721,7 @@ function commandAuthority(
     caller,
     subject,
     ...(registerReceipt ? { registerReceipt } : {}),
+    ...(approved ? { approved } : {}),
     identity: {
       requestedBy: caller.userId,
       idempotencyKey,
@@ -658,8 +734,11 @@ function commandAuthority(
         ...(caller.kind === "connection" && caller.chat?.occurredAt
           ? { chat: { occurredAt: caller.chat.occurredAt } }
           : {}),
+        ...(approved && caller.kind === "connection" ? { connectionId: caller.connectionId } : {}),
       },
-      ...commandAdmission({ ownerUserId: caller.userId, subject, command }),
+      ...(approved
+        ? { admit: approved }
+        : commandAdmission({ ownerUserId: caller.userId, subject, command })),
     },
   });
   authorities.add(authority);

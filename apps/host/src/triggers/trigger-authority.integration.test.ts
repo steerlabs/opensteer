@@ -78,6 +78,7 @@ import type { WatchControlScope, WatchControlTokenService } from "./watch-capabi
 import { WatchToolsTestClient } from "../mcp/product-tools.test-support.js";
 import { WatchService, type WatchServiceOptions } from "./watch-service.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
+// Needs the PostgreSQL of the database tests.
 const integration = databaseUrl ? describe : describe.skip;
 const evidenceRoot = join(tmpdir(), "opensteer-trigger-authority", randomUUID());
 const applicationName = "opensteer-trigger-authority-integration-test";
@@ -2255,6 +2256,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
       runnerStore: store,
       store: triggerStore,
       runners: {
+        areAgentsStopped: () => false,
         identityForEnvironment: () => identity,
         reconcileWatches,
       },

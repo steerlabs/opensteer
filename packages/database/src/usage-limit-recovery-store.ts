@@ -34,6 +34,7 @@ import {
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
   assertThreadCaller,
+  callerAuthoritySource,
   lockThreadCaller,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
@@ -366,7 +367,14 @@ export async function setThreadLimitRecovery(
         .insertInto("commands")
         .values({
           actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
-          authoritySource: jsonValue({ kind: "user-session", userId: input.requestedBy }),
+          authoritySource: jsonValue(
+            callerAuthoritySource(
+              input.authority?.kind === "connection" && input.authority.approved
+                ? input.authority
+                : undefined,
+              input.requestedBy,
+            ),
+          ),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),

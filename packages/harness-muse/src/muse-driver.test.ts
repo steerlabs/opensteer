@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ModelSelectionSchema,
+  OpensteerError,
   createId,
   type HarnessInstanceId,
   backgroundWakeCause,
 } from "@opensteer/core";
 import {
+  HarnessSteerDeliveryUnknownError,
   spawnSupervised,
   type HarnessEvent,
   type HarnessInput,
@@ -865,6 +867,103 @@ describe("Muse Code sessions", () => {
     )?.message;
     expect(steer?.params?.expectedTurnId).toBe("019a2222-2222-7222-8222-222222222222");
     await session.stop();
+    await adapter.close();
+  });
+
+  it("keeps unclear turn/steer outcomes unknown and preserves refusals", async () => {
+    for (const scenario of [
+      "steer-timeout",
+      "steer-exit",
+      "steer-other-turn",
+      "steer-invalid-result",
+      "steer-internal",
+      "steer-refused",
+    ] as const) {
+      const fixture = await setup(
+        scenario,
+        {},
+        scenario === "steer-timeout" ? { requestTimeoutMs: 250 } : {},
+      );
+      const adapter = await fixture.driver.create({
+        config: {},
+        instanceId: fixture.context.harnessInstanceId,
+        sourceId: "meta",
+      });
+      const session = await adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      const executing = session.execute(fixture.turn("begin"));
+      await observer.waitFor("run.started");
+      const rejection = await session.steer!({ input: humanInput("new direction") }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      if (scenario === "steer-refused") {
+        expect(rejection).toBeInstanceOf(OpensteerError);
+        expect(rejection).not.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+        expect(rejection).toMatchObject({ code: "conflict" });
+      } else {
+        expect(rejection).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+      }
+      await executing;
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+
+    const fixture = await setup("steer");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const executing = session.execute(fixture.turn("begin"));
+    await observer.waitFor("run.started");
+    const picture = {
+      id: createId("attachment"),
+      kind: "image" as const,
+      mediaType: "image/png",
+      name: "missing.png",
+      sha256: "0".repeat(64),
+      sizeBytes: 10,
+    };
+    const inputError = await session.steer!({
+      attachments: new Map([
+        [picture.id, { attachment: picture, path: join(fixture.directory, "missing.png") }],
+      ]),
+      input: {
+        ...humanInput("look"),
+        content: [
+          {
+            artifactId: picture.id,
+            mediaType: picture.mediaType,
+            name: picture.name,
+            sizeBytes: picture.sizeBytes,
+            type: "artifact",
+          },
+        ],
+      },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(inputError).toBeInstanceOf(Error);
+    expect(inputError).not.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+    expect((await fixture.messages()).some((entry) => entry.message?.method === "turn/steer")).toBe(
+      false,
+    );
+    await session.steer!({ input: humanInput("new direction") });
+    await executing;
+    const noTurn = await session.steer!({ input: humanInput("after completion") }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(noTurn).toBeInstanceOf(OpensteerError);
+    expect(noTurn).not.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+    expect(noTurn).toMatchObject({ code: "conflict" });
+    await session.stop();
+    await observer.done;
     await adapter.close();
   });
 

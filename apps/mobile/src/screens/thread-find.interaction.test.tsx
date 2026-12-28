@@ -75,7 +75,18 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: {
     popTo: (name: string, params: object) => ({ payload: { name, params }, type: "POP_TO" }),
   },
-  useNavigation: () => ({ dispatch: harness.dispatch, goBack: harness.goBack }),
+  useNavigation: () => ({
+    dispatch: harness.dispatch,
+    getState: () => ({
+      index: 2,
+      routes: [
+        { name: "Home", params: { deploymentId: "dep" } },
+        { name: "Thread", params: { deploymentId: "dep", threadId: "thr" } },
+        { name: "ThreadFind", params: { deploymentId: "dep", threadId: "thr" } },
+      ],
+    }),
+    goBack: harness.goBack,
+  }),
 }));
 vi.mock("./deployment-gate.js", async () =>
   (await import("../../test-support/gate-mocks.js")).deploymentGate(

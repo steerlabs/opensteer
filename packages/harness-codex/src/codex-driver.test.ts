@@ -3582,11 +3582,28 @@ describe("Codex app-server harness", () => {
   });
 
   it.each([
-    ["a non-steerable turn", "steer-not-steerable", "conflict", "cannot steer a review turn"],
-    ["a rejected steer request", "steer-failure", "harness_error", "steer exploded"],
+    [
+      "a non-steerable turn",
+      "steer-not-steerable",
+      { code: "conflict" },
+      "cannot steer a review turn",
+    ],
+    ["a rejected steer request", "steer-rejected", { code: "harness_error" }, "steer refused"],
+    [
+      "an internal error",
+      "steer-failure",
+      { name: "HarnessSteerDeliveryUnknownError" },
+      "steer exploded",
+    ],
+    [
+      "an overloaded server",
+      "steer-overloaded",
+      { name: "HarnessSteerDeliveryUnknownError" },
+      "steer overloaded",
+    ],
   ] as const)(
     "reports %s as a failed injection instead of resolving",
-    async (_label, scenario, code, message) => {
+    async (_label, scenario, expected, message) => {
       const fixture = await setup(scenario);
       const session = await fixture.adapter.startSession(fixture.context);
       const steer = steerOf(session);
@@ -3598,7 +3615,7 @@ describe("Codex app-server harness", () => {
         steer({
           input: agentInput("Check the lockfile"),
         }),
-      ).rejects.toMatchObject({ code, message: expect.stringContaining(message) });
+      ).rejects.toMatchObject({ ...expected, message: expect.stringContaining(message) });
       await session.interrupt();
       await execution;
       await session.stop();

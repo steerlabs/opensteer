@@ -88,7 +88,6 @@ import {
   type RunnerId,
   type Sequence,
   type Thread,
-  type ThreadAccessMode,
   type ThreadExecutionBinding,
   type TabId,
   type ThreadId,
@@ -1863,13 +1862,9 @@ export class OpensteerStore {
   ): ReturnType<typeof threadStore.applyGeneratedThreadName> {
     return threadStore.applyGeneratedThreadName(this.#database, input);
   }
-  async updateThreadAccessMode(input: {
-    readonly person?: true;
-    readonly accessMode: ThreadAccessMode;
-    readonly compared?: string | undefined;
-    readonly requestedBy: UserId;
-    readonly threadId: ThreadId;
-  }): Promise<ThreadUpdateResult> {
+  async updateThreadAccessMode(
+    input: Parameters<typeof threadStore.updateThreadAccessMode>[1],
+  ): Promise<ThreadUpdateResult> {
     return threadStore.updateThreadAccessMode(this.#database, input);
   }
   async findThreadCreationByIdempotency(

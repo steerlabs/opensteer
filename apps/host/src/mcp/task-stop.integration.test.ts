@@ -481,6 +481,12 @@ integration("Task Stop", () => {
       .where("id", "=", f.threadId)
       .execute();
     const caller = await connect(f, { scope: "everything" }, "approval-required");
+    // The task is the agent's own. The worker stays the person's, at its stronger mode.
+    await fixture.database
+      .updateTable("threads")
+      .set({ originConnectionId: caller.connectionId })
+      .where("id", "=", f.threadId)
+      .execute();
 
     expect(
       await commands.stopTask({

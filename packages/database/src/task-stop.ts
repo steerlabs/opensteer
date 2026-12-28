@@ -43,6 +43,7 @@ import { projectThreadState, publishThreadSummary } from "./thread-status.js";
 export interface TaskStopInput extends Command<"thread.stop"> {
   readonly requestedBy: UserId;
   readonly subject: AuthoritySubject;
+  readonly readmit?: (database: Kysely<DatabaseSchema>) => Promise<void>;
   readonly authoritySource: Readonly<Record<string, unknown>>;
 }
 
@@ -64,7 +65,9 @@ async function admitRoot(database: Kysely<DatabaseSchema>, input: TaskStopInput)
     subject: input.subject,
     command: input,
   });
-  if (admission.answer !== "now")
+  const approved = input.subject.kind === "connection" && input.readmit;
+  if (approved && database.isTransaction) await approved(database);
+  if (admission.answer !== "now" && !(approved && admission.answer === "ask"))
     throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
   return admission.execution;
 }
@@ -80,6 +83,7 @@ async function admittedTree(
     input.requestedBy,
     [...new Set([input.threadId, ...edges.map((edge) => edge.childThreadId)])],
     execution,
+    !!input.readmit && input.subject.kind === "connection",
   );
   if (!admitted.has(input.threadId))
     throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
@@ -107,7 +111,7 @@ async function scopeRuns(
 ) {
   const runs = await database
     .selectFrom("runs")
-    .select(["id", "threadId", "finishIntent", "maintenance", "status"])
+    .select(["id", "threadId", "finishIntent", "maintenance", "status", "connectionId"])
     .where("threadId", "in", threadIds)
     .where("status", "in", nonTerminalRunStatuses)
     .orderBy("runOrdinal")
@@ -167,6 +171,11 @@ export function stopTask(
       const scope = await discoverTaskStopScope(tx, input, execution);
       if (scope.threadIds.some((id) => !admittedThreadIds.has(id))) return null;
       const runs = await scopeRuns(tx, scope.threadIds, input.threadId);
+      if (input.readmit && input.subject.kind === "connection") {
+        const id = input.subject.agentConnectionId;
+        if (runs.some(({ connectionId }) => connectionId !== null && connectionId !== id))
+          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+      }
       const runIds = runs.map(({ id }) => id);
       const lockedRunIds = [...new Set(execution?.runId ? [...runIds, execution.runId] : runIds)];
       if (lockedRunIds.length)

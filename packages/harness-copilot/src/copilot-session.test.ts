@@ -80,7 +80,7 @@ describe("a GitHub Copilot turn", () => {
     ]);
   });
 
-  it("waits for a message that came too late, and refuses one never read", async () => {
+  it("waits for a message that came too late, and calls one never read unclear", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const copilot = new FakeCopilot();
     const ids: string[] = [];
@@ -105,7 +105,7 @@ describe("a GitHub Copilot turn", () => {
     copilot.emit("assistant.idle", {});
     await vi.advanceTimersByTimeAsync(10_000);
     await running;
-    expect(await lost).toMatchObject({ code: "conflict" });
+    expect(await lost).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
     expect(seen.said()).toEqual(["Both done"]);
     // Copilot may still answer that message, which must not reach the next Run.
     expect(await session.releaseForReuse!()).toBe(false);
@@ -119,7 +119,7 @@ describe("a GitHub Copilot turn", () => {
     const running = session.execute(runInput([humanInput("hi")]));
     await vi.waitFor(() => expect(copilot.called("tasks")).toHaveLength(1));
     copilot.refuse = (call) =>
-      call === "send" ? Object.assign(new Error("Too large"), { code: -32_603 }) : undefined;
+      call === "send" ? Object.assign(new Error("Too large"), { code: -32_602 }) : undefined;
     await expect(session.steer!({ input: humanInput("more") })).rejects.toMatchObject({
       code: "harness_error",
       message: expect.stringContaining("Too large"),
@@ -129,6 +129,27 @@ describe("a GitHub Copilot turn", () => {
     await settle();
     expect(seen.all("run.completed")).toHaveLength(1);
     expect(await session.releaseForReuse!()).toBe(true);
+  });
+
+  it.each([
+    ["an internal error", -32_603],
+    ["an error of the server", -32_000],
+  ])("calls a message unclear after %s", async (_label, code) => {
+    const copilot = new FakeCopilot();
+    const listing = Promise.withResolvers<void>();
+    copilot.listing = listing.promise;
+    const { session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("hi")]));
+    await vi.waitFor(() => expect(copilot.called("tasks")).toHaveLength(1));
+    copilot.refuse = (call) =>
+      call === "send" ? Object.assign(new Error("It broke"), { code }) : undefined;
+    await expect(session.steer!({ input: humanInput("more") })).rejects.toBeInstanceOf(
+      HarnessSteerDeliveryUnknownError,
+    );
+    listing.resolve();
+    await running;
+    // Copilot may still answer that message, which must not reach the next Run.
+    expect(await session.releaseForReuse!()).toBe(false);
   });
 
   it("answers a message sent as it was ending in the same Run", async () => {
@@ -653,7 +674,7 @@ describe("a turn with subagents", () => {
     expect(seen.all("run.completed")).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_000);
     await running;
-    expect(await steering).toMatchObject({ code: "conflict" });
+    expect(await steering).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
   });
 
   it("goes on for one that begins as the Run was ending", async () => {
