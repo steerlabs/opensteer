@@ -194,7 +194,6 @@ export interface TaskListOptions {
 
 interface DrawnRow {
   readonly entry: TaskEntry;
-  readonly held: ThreadSummary;
   readonly placement: TaskPlacement | undefined;
   readonly visited: string | undefined;
   readonly row: TaskRow;
@@ -220,10 +219,8 @@ function rowsFor(
   const rows = new Map<string, DrawnRow>();
   shown[list] = { assignments, places, taskGroups, rows };
   taskRows.set(tabs, shown);
-  const heldById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
   return (entry: TaskEntry, asks: readonly WaitingRequest[]) => {
     const id = entry.thread.id;
-    const held = heldById.get(id) ?? entry.thread;
     const placement = snapshot.taskPlacements?.get(id);
     const visited = snapshot.threadVisits[id];
     const prior = previous?.rows.get(id);
@@ -231,7 +228,6 @@ function rowsFor(
     if (
       prior &&
       prior.entry === entry &&
-      prior.held === held &&
       prior.placement === placement &&
       prior.visited === visited &&
       previous?.taskGroups === taskGroups &&
@@ -244,9 +240,9 @@ function rowsFor(
       rows.set(id, prior);
       return prior.row;
     }
-    const next = rowOf(snapshot, entry, held, asks, groups);
+    const next = rowOf(snapshot, entry, asks, groups);
     const row = prior && sameTaskRow(prior.row, next) ? prior.row : next;
-    rows.set(id, { entry, held, placement, visited, row });
+    rows.set(id, { entry, placement, visited, row });
     return row;
   };
 }
@@ -702,14 +698,13 @@ function attributedRequests(
 function rowOf(
   snapshot: TaskListSource,
   entry: TaskEntry,
-  held: ThreadSummary,
   asks: readonly WaitingRequest[],
   groups: Pick<ReadonlySet<string>, "has">,
 ): TaskRow {
   const { thread } = entry;
   const pending = snapshot.taskPlacements?.get(thread.id);
   const groupId = (pending?.groupId === undefined ? thread.groupId : pending.groupId) ?? null;
-  const originConnectionId = thread.originConnectionId ?? held.originConnectionId;
+  const { originConnectionId } = thread;
   const work = taskWorkView(thread);
   const rawFailureCode = entry.failureCode ?? thread.failureCode ?? null;
   const lastVisitedAt = snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt;
@@ -764,9 +759,9 @@ function rowOf(
     threadId: thread.id,
     ...(thread.snoozedUntil ? { snoozedUntil: thread.snoozedUntil } : {}),
     ...(originConnectionId ? { originConnectionId } : {}),
-    title: held.title,
-    icon: held.icon,
-    color: held.color,
+    title: thread.title,
+    icon: thread.icon,
+    color: thread.color,
     tone,
     ...(failureCode ? { failureCode } : {}),
     ...(tone === "failed" && !usageLimit && !unseenFailure ? { failureSeen: true } : {}),
