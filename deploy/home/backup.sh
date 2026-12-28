@@ -398,7 +398,10 @@ finish_interrupted_backup() {
         echo "The backup was interrupted. It may already have been saved. Check with sudo opensteer-home snapshots." >&2
       fi
     fi
-    rm -rf -- "$home_dir/$directory"
+    # The live worker still owns its files and reports cleanup below.
+    if [[ $# == 0 ]]; then
+      rm -rf -- "$home_dir/$directory" || echo 'Could not remove the unfinished files.' >&2
+    fi
   fi
 }
 
@@ -409,7 +412,6 @@ cleanup_backup() {
   if [[ -n ${backup_signal:-} ]]; then echo "The operation was stopped by $backup_signal." >&2; fi
   if $resume_after_backup; then
     finish_interrupted_backup "${backup_signal:-failed}"
-    staging=
   fi
   if $cleanup_restore; then
     restore_rollback || echo 'Restore recovery is pending. The journal was retained.' >&2

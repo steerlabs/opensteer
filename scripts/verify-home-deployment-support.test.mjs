@@ -880,6 +880,10 @@ await test("recovery removes only this Home's uploads before restarting after a 
         *) return 1 ;;
       esac
     }
+    rm() {
+      if [[ $mode == readonly && $* == "-rf -- $home_dir/backup.abc123" ]]; then return 1; fi
+      command rm "$@"
+    }
     restore_rollback() { echo rollback; test ! -e "$home_dir/upload"; }
     recover_switch() { echo switch; }
     start_pod() { echo start; test ! -e "$home_dir/upload"; }
@@ -902,6 +906,15 @@ await test("recovery removes only this Home's uploads before restarting after a 
   assert.equal(existsSync(marker), false);
   assert.equal(existsSync(stage), false);
   assert.ok(existsSync(other));
+
+  mkdirSync(stage);
+  writeFileSync(marker, "backup.abc123\n");
+  const leftover = recover("readonly");
+  assert.equal(leftover.status, 0, leftover.stderr);
+  assert.match(leftover.stderr, /Could not remove the unfinished files/u);
+  assert.equal(leftover.stdout, "rollback\nswitch\nstart\n");
+  assert.equal(existsSync(marker), false);
+  assert.ok(existsSync(stage));
 });
 
 await test("A backup interrupted before launch leaves the Home running", (t) => {
