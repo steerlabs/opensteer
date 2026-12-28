@@ -2,6 +2,7 @@ import { Extension, type Editor } from "@tiptap/core";
 import { closeHistory, history, redo, undo } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import {
+  AllSelection,
   NodeSelection,
   Plugin,
   TextSelection,
@@ -387,7 +388,14 @@ function composerBehavior(imeKey: () => boolean) {
       const step = (direction: -1 | 1) => {
         const { state } = view();
         const { selection } = state;
-        if (selection instanceof NodeSelection) return false;
+        // Select All includes the paragraph itself. Move the editor's
+        // selection before the next keystroke, even in the same frame.
+        if (selection instanceof AllSelection && !imeKey()) {
+          const edge =
+            direction < 0 ? TextSelection.atStart(state.doc) : TextSelection.atEnd(state.doc);
+          view().dispatch(state.tr.setSelection(edge).scrollIntoView());
+          return true;
+        }
         if (!selection.empty) return false;
         const node = direction < 0 ? selection.$from.nodeBefore : selection.$from.nodeAfter;
         if (node?.type.name !== referenceNodeName) return false;

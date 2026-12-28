@@ -1804,6 +1804,44 @@ it("takes the database copy only once the old Home has stopped writing", () => {
   expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
 });
 
+it("tells the running Home that it stops for an update, right before it does", () => {
+  pinned(release("B"));
+  // One that can't be told is updated all the same.
+  const result = update(
+    newer,
+    undefined,
+    undefined,
+    `eval "docker_told() $(declare -f docker | tail -n +2)"
+     docker() { docker_told "$@"; [[ $1 != kill ]]; }`,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said().trim().split("\n");
+  const told = steps.indexOf("docker kill --signal SIGUSR2 pg");
+  expect(told).toBeGreaterThan(-1);
+  expect(steps[told + 1]).toBe(`compose down (${running})`);
+  expect(steps.filter((step) => step.startsWith("docker kill"))).toHaveLength(1);
+});
+
+it.each([
+  ["another release's Host", '"$home_dir/elsewhere"', "1"],
+  ["a stop that is no update", '"$release_dir"', ""],
+])("never signals %s", (_name, from, updating) => {
+  mkdirSync(join(home, "elsewhere"));
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `source "$1/common.sh"; source "$2"; release_dir=$1; OPENSTEER_HOME_UPDATING=${updating} say_updating ${from}`,
+      "update",
+      join(home, "current"),
+      standIns(),
+    ],
+    { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(said()).not.toContain("docker kill");
+});
+
 it("keeps PostgreSQL running alone for the Cloud Computer's stopped copy", () => {
   writeFileSync(join(home, "personal-linux"), "");
   pinned(release("B"));

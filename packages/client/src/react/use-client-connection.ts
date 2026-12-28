@@ -1,3 +1,4 @@
+import { leavingText } from "@opensteer/control-plane-protocol";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type {
   ClientConnection,
@@ -45,11 +46,18 @@ export function useMainComputerAway(
   const read = useCallback(() => {
     const state = connection?.getSnapshot();
     if (!state || !mainComputerAwayFor(state)) return null;
+    const why = state.issue?.reason;
+    if (why === "updating" || why === "switching") return why;
     return `${state.signedOut ? "1" : "0"}:${state.name ?? ""}`;
   }, [connection]);
   const key = useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
   return useMemo(
-    () => (key === null ? null : mainComputerAwayWords(key.slice(2), key.startsWith("1:"))),
+    () =>
+      key === null
+        ? null
+        : key === "updating" || key === "switching"
+          ? leavingText[key]
+          : mainComputerAwayWords(key.slice(2), key.startsWith("1:")),
     [key],
   );
 }

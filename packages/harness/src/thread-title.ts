@@ -49,8 +49,11 @@ export function threadTitlePrompt(
 }
 
 /** A label the naming model put before the title, or this file's own "Line 1" said back. */
-const titlePrefix = /^(?:(?:line 1|title line|title|task|name)\s*[:：-]\s*)+/iu;
-const wrappingPairs: readonly (readonly [string, string])[] = [
+const titlePrefix = /^(?:#+\s*)?(?:line 1|title line|title|task|name)\s*[:：-]\s*/iu;
+/** A word, glob or identifier such as Task-based, task-*.ts or task::spawn. */
+const literalPrefix = /^(?:#+\s*)?(?:title|task|name)(?:-(?=[^\s"'`“‘«「])|::)/iu;
+
+const wrappers = new Map([
   ['"', '"'],
   ["'", "'"],
   ["`", "`"],
@@ -60,39 +63,34 @@ const wrappingPairs: readonly (readonly [string, string])[] = [
   ["「", "」"],
   ["*", "*"],
   ["_", "_"],
-];
+]);
 
-/**
- * An engine's reply as a title, or null when nothing in it is one. Engines
- * often add a label, quotes, Markdown or a closing period despite the prompt.
- */
+/** Ignore model formatting only to decide whether there's a title at all. */
+function isBlankTitle(content: string, literal: boolean): boolean {
+  let title = content.replace(/^#+\s*/u, "");
+  while (title.length > 2 && wrappers.get(title[0]!) === title.at(-1)) {
+    title = title.slice(1, -1).trim();
+  }
+  // A wildcard suffix in a filename like task-?? is meaningful on its own.
+  if (literal && /^[*?]+$/u.test(content)) return false;
+  return !title.replace(/\*\*|__/gu, "").replace(/[\s.,;:!?。！？、，；：]+$/u, "");
+}
+
+/** Keep literal punctuation. Fold whitespace as Home does before applying the length limit. */
 export function sanitizeGeneratedTitle(reply: string): string | null {
-  let title =
+  const line =
     reply
       .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0) ?? "";
-  title = title.replace(/^#+\s*/u, "").replace(titlePrefix, "");
-  for (let changed = true; changed;) {
-    changed = false;
-    title = title.trim();
-    for (const [open, close] of wrappingPairs) {
-      if (
-        title.length > open.length + close.length &&
-        title.startsWith(open) &&
-        title.endsWith(close)
-      ) {
-        title = title.slice(open.length, title.length - close.length);
-        changed = true;
-      }
-    }
+      .map((part) => part.trim())
+      .find((part) => part.length > 0) ?? "";
+  let title = line.replace(/\s+/gu, " ");
+  for (;;) {
+    const content = title.replace(titlePrefix, "");
+    const literal = literalPrefix.test(title);
+    if (isBlankTitle(content, literal)) return null;
+    if (content === title || literal) break;
+    title = content;
   }
-  title = title
-    .replace(/\*\*|__/gu, "")
-    .replace(/\s+/gu, " ")
-    .replace(/[\s.,;:!?。！？、，；：]+$/u, "")
-    .trim();
-  if (!title) return null;
   if (title.length <= generatedThreadTitleMaxLength) return title;
   const cut = surrogateSafeCut(title, generatedThreadTitleMaxLength - 1);
   return `${title.slice(0, cut).trimEnd()}…`;

@@ -53,6 +53,7 @@ export interface PersonalAccountGrantVerifier {
 /** Pinned Account-JWKS trust boundary for an unmanaged Personal Host. The
  * issuer is Desktop release configuration, never a value read from a token. */
 export class RemotePersonalAccountGrantVerifier implements PersonalAccountGrantVerifier {
+  readonly #signal: AbortSignal | undefined;
   readonly #audience: string;
   readonly #fetch: typeof globalThis.fetch;
   readonly #issuer: string;
@@ -63,11 +64,13 @@ export class RemotePersonalAccountGrantVerifier implements PersonalAccountGrantV
 
   constructor(options: {
     readonly audience: string;
+    readonly signal?: AbortSignal;
     readonly fetch?: typeof globalThis.fetch;
     readonly issuer: URL;
   }) {
     this.#issuer = publicHttpsOrigin(options.issuer).origin;
     this.#audience = options.audience;
+    this.#signal = options.signal;
     this.#jwksUrl = new URL("/api/auth/jwks", this.#issuer);
     this.#fetch =
       options.fetch ??
@@ -154,12 +157,13 @@ export class RemotePersonalAccountGrantVerifier implements PersonalAccountGrantV
   }
 
   async #fetchJwks(): Promise<CachedJwks> {
+    const timeout = AbortSignal.timeout(10_000);
     const response = await this.#fetch(this.#jwksUrl, {
       credentials: "omit",
       headers: { accept: "application/json" },
       method: "GET",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: this.#signal ? AbortSignal.any([this.#signal, timeout]) : timeout,
     });
     if (!response.ok) {
       await response.body?.cancel();

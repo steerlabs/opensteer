@@ -153,7 +153,8 @@ try {
     await settled(page, { waiting: 1 });
     await button(page, "Stop the task").click();
     await settled(page, { paused: true, runs: 0, waiting: 1 });
-    await button(page, "Resume").waitFor();
+    // Resume answers a moment after it took Stop's place, so a second press on Stop can't reach it.
+    await page.locator(".composer__resume:enabled").waitFor();
     await field(page).click();
     await page.keyboard.press("Enter");
     await settled(page, { paused: false, runs: 1, waiting: 0 });

@@ -29,6 +29,10 @@ vi.mock("../app-shell.js", () => ({
     openMobileNavigation: () => {},
   }),
 }));
+vi.mock(import("../workspace/workspace-context.js"), async (original) => ({
+  ...(await original()),
+  useWorkspace: () => ({ nav: { openConversation: vi.fn() } }) as never,
+}));
 vi.mock("../start-task.js", () => ({ useStartTask: () => vi.fn() }));
 vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ done: harness.done, failed: vi.fn() }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

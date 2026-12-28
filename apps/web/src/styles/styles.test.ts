@@ -70,6 +70,12 @@ test("no control or list is left to the browser's own look by a class no stylesh
   expect(unstyled).toEqual([]);
 });
 
+test("wrapped conversation matches keep their height in the scrolling results list", () => {
+  const css = readFileSync(fileURLToPath(new URL("thread.css", import.meta.url)), "utf8");
+  const row = /\.thread-find__result \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(row).toMatch(/flex-shrink:\s*0/u);
+});
+
 /**
  * A Messaging account's sentences (its paused note, what its connection reports) are read
  * whole: the rule for its rows never cuts a line short.
@@ -181,21 +187,26 @@ test("only a button a company turned off looks off, and only its list cuts a lon
   expect(list).not.toContain("grid-template-columns");
 });
 
-test("copy sign-in pickers truncate long names with ellipsis and Settings popovers inherit light mode", () => {
+test("copy sign-in pickers truncate long names with ellipsis", () => {
   const settings = readFileSync(fileURLToPath(new URL("settings.css", import.meta.url)), "utf8");
   const valueRule =
     /\.browser-profile-settings__copy-select-value\s*\{([^}]*)\}/u.exec(settings)?.[1] ?? "";
   expect(valueRule).toMatch(/overflow:\s*hidden/u);
   expect(valueRule).toMatch(/text-overflow:\s*ellipsis/u);
   expect(valueRule).toMatch(/white-space:\s*nowrap/u);
+});
 
-  const accessRules = readFileSync(
-    fileURLToPath(new URL("../components/access/rules.css", import.meta.url)),
-    "utf8",
-  );
-  expect(accessRules).toMatch(
-    /body:has\(\.dialog--large \.settings-layout,\s*\.settings--alone,\s*\.setup-frame\)\s*>\s*\.popover/u,
-  );
+test("the workspace, Settings and dialogs inherit one system palette", () => {
+  const tokens = readFileSync(fileURLToPath(new URL("tokens.css", import.meta.url)), "utf8");
+  const light = /@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([^}]*)\}/u.exec(
+    tokens,
+  )?.[1];
+  expect(light).toContain("color-scheme: light");
+  expect(light).toContain("--bg: #f8f7f5");
+  expect(light).toContain("--text: #24211f");
+  expect(tokens).toContain("color-scheme: dark");
+  const html = readFileSync(fileURLToPath(new URL("../../index.html", import.meta.url)), "utf8");
+  expect(html).toContain('name="color-scheme" content="light dark"');
 });
 
 test("Chrome extension popup shared-sites list never overflows horizontally", () => {

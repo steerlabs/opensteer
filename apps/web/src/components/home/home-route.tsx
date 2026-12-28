@@ -147,7 +147,7 @@ interface HomeDraftProps {
   /** Starts it in another folder (null: Agent home) or another group of the person's (null: none). */
   readonly onPlace: (place: {
     /** Null: the new task itself, not a draft kept apart from it. */
-    readonly draft?: null;
+    readonly draft?: string | null;
     readonly folder?: string | null;
     readonly group?: string | null;
   }) => void;
@@ -374,7 +374,10 @@ function NewTaskComposer({
 
   // A manager is set up once: Back goes past where it was, not to another.
   const openTask = (threadId: string) =>
-    nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
+    nav.openConversation(nav.threadPath(threadId), {
+      replace: manager,
+      focusReply: document.activeElement === inputRef.current,
+    });
   // A task that had to wait, or whose id its Home picks (one without `task-id-v1`), opens once the
   // Home has made it, unless the person is writing another.
   const [sentKey, setSentKey] = useState<string | null>(null);
@@ -539,6 +542,21 @@ function NewTaskComposer({
           }
           inputRef={inputRef}
           key={editorVersion}
+          onSaveApart={
+            manager || !draftKey
+              ? undefined
+              : (contents, current) => {
+                  const draftId = globalThis.crypto.randomUUID();
+                  const to = composerDraftKeyFor(deploymentId, userId, { kind: "task", draftId });
+                  return composerDrafts.transaction((store) => {
+                    if (!to || !here.current || !current()) return false;
+                    if (!store.update(to, { ...contents, pick: pick.pick })) return false;
+                    setAsideStagedFiles(draftKey).forget();
+                    onPlace({ draft: draftId });
+                    return true;
+                  });
+                }
+          }
           onReloadDraft={() => {
             releaseWorkspace();
             if (draftKey) setAsideStagedFiles(draftKey).forget();

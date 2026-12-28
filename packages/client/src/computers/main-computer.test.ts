@@ -1,4 +1,9 @@
-import { cantOpenText } from "@opensteer/control-plane-protocol";
+import {
+  cantOpenText,
+  CloudComputerViewSchema,
+  type CloudComputerView,
+  type LinuxWorkspace,
+} from "@opensteer/control-plane-protocol";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
@@ -346,7 +351,7 @@ describe("Run your agents here, on a computer's own page", () => {
     of: MachineSummary,
     scene: Parameters<typeof status>[0] | null = "ok",
     homeKind: "mac" | "cloud-computer" = "mac",
-    given = false,
+    cloud: CloudComputerView | null = null,
   ) =>
     runAgentsHere(
       {
@@ -355,8 +360,18 @@ describe("Run your agents here, on a computer's own page", () => {
         mainComputer: scene ? status(scene) : undefined,
       },
       of.id,
-      given,
+      cloud,
     );
+
+  /** As the Account sends it while Opensteer runs there. */
+  const cloud = (fields: object) =>
+    CloudComputerViewSchema.parse({
+      id: "cc_00000000-0000-4000-8000-000000000002",
+      status: "ready",
+      egress: "assigned",
+      address: "https://ada.home.test",
+      ...fields,
+    });
 
   it("offers Switch on every computer, and asks nothing where nothing ends", () => {
     for (const platform of ["macos", "windows", "linux"] as const)
@@ -379,11 +394,42 @@ describe("Run your agents here, on a computer's own page", () => {
     expect(page(air, "ok", "cloud-computer")!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
-        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+        "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
     });
     // One that Opensteer gave has no subscription.
-    expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
+    expect(page(air, "ok", "cloud-computer", cloud({ given: true }))!.question!.detail).toBe(
       "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",
+    );
+  });
+
+  it("says which programs end with the Cloud Computer, and only where there can be any", () => {
+    const linux = (patch: Partial<LinuxWorkspace>, personalLinux?: true) => {
+      const workspace = {
+        revision: 1,
+        state: "running",
+        alwaysOn: false,
+        keys: [],
+        activeWorkers: 0,
+        workerLimit: 0,
+        ...patch,
+      };
+      const left = cloud({ workspace, ...(personalLinux ? { personalLinux } : {}) });
+      const { detail } = page(air, "ok", "cloud-computer", left)!.question!;
+      return /Your Cloud Computer turns off[^.]*\./u.exec(detail)![0];
+    };
+    // Never started, turned off by hand, or nobody knows.
+    for (const state of ["available", "stopped", "failed"] as const)
+      expect(linux({ state }), state).toBe("Your Cloud Computer turns off.");
+    const ends = "Your Cloud Computer turns off, and programs still running on it end.";
+    expect(linux({})).toBe(ends);
+    // Asleep, what was open is only frozen.
+    expect(linux({ state: "stopped", autoWake: true })).toBe(ends);
+    expect(linux({ alwaysOn: true, activeWorkers: 1 })).toBe(
+      "Your Cloud Computer turns off, even with Keep Linux running on, and programs still running on it and on 1 extra computer end.",
+    );
+    // The setting by the name it has there.
+    expect(linux({ alwaysOn: true, activeWorkers: 2 }, true)).toBe(
+      "Your Cloud Computer turns off, even with Keep computer running on, and programs still running on it and on 2 extra computers end.",
     );
   });
 

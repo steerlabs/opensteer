@@ -199,7 +199,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const start = useTaskStart(hostMessageOutbox(hostClient), row ? null : threadId);
   const { phase } = useClientConnection(hostClient.connection);
   const thread = useMemo(
-    () => row ?? (start && startingThread(start, { environments, harnesses })),
+    () => row ?? (start ? startingThread(start, { environments, harnesses }) : null),
     [environments, harnesses, row, start],
   );
   const selectLookup = useCallback(
@@ -215,7 +215,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     ),
   );
   // Refused, or never sent, it stands on New task, set to where it was to start.
-  const heldBack = start !== null && startHeldBack(start, phase);
+  const heldBack = start ? startHeldBack(start, phase) : false;
   const backToNewTask = useEffectEvent(() => {
     const place = new URLSearchParams({
       ...(thread?.chat ? { draft: managerDraftId } : {}),
@@ -227,7 +227,8 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   useEffect(() => {
     if (heldBack) backToNewTask();
   }, [heldBack]);
-  const missing = thread === null && threadId !== null && lookup === "missing";
+  // One this device still sends isn't missing, though it can't be drawn before the computers are read.
+  const missing = thread === null && start === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
     hostClient.activateThread(threadId);
@@ -1979,6 +1980,7 @@ const ThreadView = memo(function ThreadView({
 
               <div
                 className="thread__body"
+                data-follow-tail={(atTail && phoneStage) || undefined}
                 onScroll={handleScroll}
                 onWheel={abandonEarlier}
                 onTouchStart={abandonEarlier}
@@ -1994,7 +1996,12 @@ const ThreadView = memo(function ThreadView({
                 ref={bodyRef}
               >
                 <div className="thread__conversation">
-                  <div className="transcript-scroll" onScroll={handleScroll} ref={scrollRef}>
+                  <div
+                    className="transcript-scroll"
+                    data-follow-tail={(atTail && !phoneStage) || undefined}
+                    onScroll={handleScroll}
+                    ref={scrollRef}
+                  >
                     <div
                       aria-live="polite"
                       className={
@@ -2285,6 +2292,7 @@ const ThreadView = memo(function ThreadView({
                 ) : (
                   <InputSurface
                     autoContext={false}
+                    autoFocus={!phone && nav.shouldFocusReply(nav.threadPath(thread.id))}
                     commands={
                       placementForSelection(executionPlacements, execution.selection)?.commands
                     }

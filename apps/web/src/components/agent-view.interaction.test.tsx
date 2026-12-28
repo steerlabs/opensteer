@@ -123,7 +123,9 @@ describe("a connected agent's view", () => {
     expect(earlier()).toBeNull();
   });
 
-  it("offers Watch and Stop while it works, Resume once stopped, and Stop again once resumed", async () => {
+  it("stops once on a double press, then allows Resume and another Stop", async ({
+    onTestFinished,
+  }) => {
     await mount(agentView(chatgpt), { mock: seededAgents });
     await vi.waitFor(() => expect(bar()?.textContent).toMatch(/ChatGPT.? is idle/u));
     // Idle, it can already be stopped: Stop refuses its every call until Resume.
@@ -140,7 +142,11 @@ describe("a connected agent's view", () => {
     expect(dock()!.querySelector(".agent-dock__dot--working")).not.toBeNull();
     expect(button("Watch ChatGPT", dock()!)?.textContent).toBe("Watch");
     const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => button("Stop ChatGPT", dock()!)!.click());
+    const stop = button("Stop ChatGPT", dock()!)!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    stop.focus();
+    await act(async () => stop.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.stop", connectionId: chatgpt }),
     );
@@ -153,12 +159,24 @@ describe("a connected agent's view", () => {
     expect(headState()).toBe("Stopped");
     // What it did stays in its view.
     expect(stepsOf(log())).toContain("Opened a tab in Shopping");
-    await act(async () => button("Resume ChatGPT", dock()!)!.click());
+    const resume = button("Resume ChatGPT", dock()!)!;
+    await act(async () => resume.click());
+    expect(dispatch.mock.calls.filter(([action]) => action.type === "agent.stop")).toHaveLength(1);
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "agent.resume" }));
+    expect(resume).not.toBe(stop);
+    expect(resume.disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+    expect(resume.disabled).toBe(false);
+    vi.useRealTimers();
+    // Holding Enter or releasing Space must not activate the replacement.
+    expect(document.activeElement).not.toBe(resume);
+    await act(async () => resume.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.resume", connectionId: chatgpt }),
     );
     await vi.waitFor(() => expect(button("Resume ChatGPT")).toBeUndefined());
     expect(button("Stop ChatGPT", dock()!)).toBeDefined();
+    expect(button("Stop ChatGPT", dock()!)).not.toBe(resume);
     expect(bar()!.textContent).not.toContain("Stopped by you");
     expect(headState()).toBeNull();
   });

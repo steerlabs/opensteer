@@ -6,8 +6,12 @@ import {
   type ConnectionLease,
 } from "./connection-controller.js";
 import { connectionNotice } from "./connection-notice.js";
-import { classifyClientFailure, ClientOperationError } from "./operation-error.js";
-import { HostTransportError } from "./host-transport-error.js";
+import {
+  classifyClientFailure,
+  ClientOperationError,
+  type ClientFailure,
+} from "./operation-error.js";
+import { homeLeavingReasons, HostTransportError } from "./host-transport-error.js";
 import type {
   ClientLifecycle,
   ClientLifecycleSnapshot,
@@ -948,6 +952,79 @@ it("carries route and stays reconnecting past the 5 s hold while an initial atte
   });
   connection.dispose();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+describe("a Home that went away to update", () => {
+  const updating = classifyClientFailure(
+    new HostTransportError("unreachable", { reason: homeLeavingReasons.updating }),
+  );
+  const unreachable = classifyClientFailure(new HostTransportError("unreachable"));
+
+  function opened() {
+    vi.useFakeTimers();
+    const attempts: { closed: (failure: ClientFailure) => void; admit: () => void }[] = [];
+    const connection = createConnectionController({
+      random: () => 1,
+      driver: {
+        connect() {
+          const closed = Promise.withResolvers<ClientFailure>();
+          const lease = Promise.withResolvers<ConnectionLease>();
+          attempts.push({
+            closed: (failure) => {
+              closed.resolve(failure);
+              lease.reject(new HostTransportError("unreachable"));
+            },
+            admit: () => lease.resolve({ closed: closed.promise, close() {} } as ConnectionLease),
+          });
+          return lease.promise;
+        },
+      },
+    });
+    connection.start();
+    return { attempts, connection, reason: () => connection.getSnapshot().issue?.reason };
+  }
+
+  it("says so for up to a minute, also while its tries fail, and then what is true of any other", async () => {
+    const { attempts, connection, reason } = opened();
+    try {
+      attempts[0]!.admit();
+      await vi.advanceTimersByTimeAsync(0);
+      attempts[0]!.closed(updating);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reason()).toBe("updating");
+      expect(connection.getSnapshot().showInterruption).toBe(false);
+      for (let second = 0; second < 59; second++) {
+        attempts.at(-1)!.closed(unreachable);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(connection.getSnapshot()).toMatchObject({ showInterruption: true });
+      expect(reason()).toBe("updating");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(reason()).toBe("unreachable");
+    } finally {
+      connection.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgets it once the Home is back", async () => {
+    const { attempts, connection, reason } = opened();
+    try {
+      attempts[0]!.admit();
+      await vi.advanceTimersByTimeAsync(0);
+      attempts[0]!.closed(updating);
+      await vi.advanceTimersByTimeAsync(1_000);
+      attempts.at(-1)!.admit();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connection.getSnapshot()).toMatchObject({ phase: "ready", issue: null });
+      attempts.at(-1)!.closed(unreachable);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reason()).toBe("unreachable");
+    } finally {
+      connection.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("clears explicit asleep on ready without turning web's omitted asleep into false", async () => {
