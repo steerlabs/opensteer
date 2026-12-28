@@ -1478,7 +1478,7 @@ export class OpensteerMcpService {
         identity.keyed?.(key);
         resume = row;
         if (row.state === "refused")
-          throw new AgentOperationFailure(agentOperationRefusal(row.decision, row.ending, true), {
+          throw new AgentOperationFailure(agentOperationRefusal(row.decision, row.ending), {
             operationId: row.id,
             status: "refused",
             ...(row.ending ? { ending: row.ending } : {}),

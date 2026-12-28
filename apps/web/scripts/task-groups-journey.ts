@@ -976,7 +976,8 @@ try {
     const list = page.locator(listSelector);
     const draft = page.locator(`${listSelector} > [data-motion-key="tasks:draft"]`);
     // A group at the list's foot, made where its last task stands.
-    const last = page.locator(`${listSelector} > .side-task:not([data-motion-key="tasks:draft"])`);
+    // The Done line below them is no task.
+    const last = page.locator(`${listSelector} > .side-task[data-thread-id]`);
     const key = (await last.last().getAttribute("data-motion-key"))!;
     await row(page, key).scrollIntoViewIfNeeded();
     await menu(page, "task", key);

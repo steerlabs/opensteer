@@ -453,7 +453,7 @@ async function isVersionRefusal(response: Response, signal: AbortSignal): Promis
  * Whether the Host itself keeps this device out. A 404 without the Host's own words comes from the
  * way to it, as while its computer is still starting, and says nothing about this device.
  */
-async function isHostsNo(response: Response, signal: AbortSignal): Promise<boolean> {
+export async function isHostsNo(response: Response, signal: AbortSignal): Promise<boolean> {
   if (response.status === 403) {
     await response.body?.cancel();
     return true;

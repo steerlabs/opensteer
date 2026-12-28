@@ -172,17 +172,32 @@ export const ImagePiece = memo(function ImagePiece({
 /** A file: a document marked with its kind, its name, and where its upload stands. */
 export const FilePiece = memo(function FilePiece({
   disabled,
+  onPreview,
   onRemove,
   onRetry,
   piece,
 }: {
   readonly disabled: boolean;
+  readonly onPreview: ((key: string) => void) | null;
   readonly onRemove: (key: string) => void;
   readonly onRetry: (keys: readonly string[]) => void;
   readonly piece: ShelfFilePiece<StagedAttachment>;
 }) {
   const failed = piece.transfer === "failed";
   const sending = piece.transfer === "sending";
+  const preview = piece.transfer === "ready" && piece.source.part ? onPreview : null;
+  const tile = (
+    <>
+      <span aria-hidden className="shelf-piece__well">
+        <DocumentBadge kind={piece.badge} />
+        <TransferVeil transfer={piece.transfer} />
+      </span>
+      <span aria-hidden className="shelf-piece__text">
+        <span className="shelf-piece__title">{piece.name}</span>
+        <span className="shelf-piece__subtitle">{piece.detail}</span>
+      </span>
+    </>
+  );
   return (
     <li
       aria-busy={busy(piece.transfer) || sending || undefined}
@@ -198,14 +213,19 @@ export const FilePiece = memo(function FilePiece({
       data-shelf-piece={piece.key}
       title={piece.name}
     >
-      <span aria-hidden className="shelf-piece__well">
-        <DocumentBadge kind={piece.badge} />
-        <TransferVeil transfer={piece.transfer} />
-      </span>
-      <span aria-hidden className="shelf-piece__text">
-        <span className="shelf-piece__title">{piece.name}</span>
-        <span className="shelf-piece__subtitle">{piece.detail}</span>
-      </span>
+      {preview ? (
+        <button
+          aria-label={"Preview " + piece.name}
+          className="shelf-piece__open"
+          data-shelf-focus=""
+          onClick={() => preview(piece.key)}
+          type="button"
+        >
+          {tile}
+        </button>
+      ) : (
+        tile
+      )}
       {failed && piece.retryable ? (
         <button
           aria-label={piece.retryLabel}
@@ -222,7 +242,7 @@ export const FilePiece = memo(function FilePiece({
         <button
           aria-label={piece.removeLabel}
           className="shelf-piece__action"
-          data-shelf-focus=""
+          data-shelf-focus={preview ? undefined : ""}
           onClick={() => onRemove(piece.key)}
           title="Remove"
           type="button"

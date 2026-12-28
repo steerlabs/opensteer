@@ -355,9 +355,7 @@ function TaskCardRow(props: {
           line={stopLine}
           noun={props.noun === true}
           onAccessibilityAction={onAccessibilityAction}
-          // The row's Pressable takes the touch on Android, so its hold opens this menu, which
-          // owns the row's long press over the subagent Stop menu inside it. iOS lifts the row
-          // into the menu from the hold itself.
+          // The row's Pressable takes the touch on Android. iOS opens the menu itself.
           {...(Platform.OS === "android" ? { onLongPress: () => menu.current?.show() } : {})}
           owner={taskOwner(assignment)}
         />

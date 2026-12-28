@@ -47,6 +47,12 @@ const computer = (
     stateKind: "ambient",
   })),
 });
+const thread = (harnessInstanceId: string, doneAt: string | null = null) => ({
+  doneAt,
+  harnessInstanceId,
+  status: "idle",
+});
+const task = (harnessInstanceId: string) => ({ thread: thread(harnessInstanceId) });
 const said = (
   there: ReturnType<typeof computer> | null,
   tasks: readonly string[] = ["old:claude", "old:codex"],
@@ -61,10 +67,14 @@ const said = (
       environments: all.map(({ environment }) => environment),
       harnesses: all.flatMap(({ harnesses }) => harnesses),
       machines: [
-        { id: "dev_new", selfRunnerId: "rnr_new" },
+        { id: "dev_new", name: "Studio", selfRunnerId: "rnr_new" },
         ...(left ? [{ id: "dev_left", leftBehind: true }] : []),
       ],
-      threads: tasks.map((harnessInstanceId) => ({ harnessInstanceId, status: "idle" })),
+      // As a window has them that opened none: the running ones apart, the others in the list.
+      activeTasks: tasks.slice(0, 1).map(task),
+      tasks: { entries: tasks.slice(1).map(task) },
+      // Opened here once, and done since.
+      threads: ["old:claude", "old:codex"].map((id) => thread(id, "2026-12-26T02:00:00.000Z")),
     } as unknown as HostSnapshot,
     there ? "dev_new" : null,
   );
@@ -73,12 +83,14 @@ const said = (
 it("names the AI that tasks use and the other computer is not signed in to", () => {
   expect(
     said(computer("new", "local", { claude: "authentication-required", codex: "ready" })),
-  ).toBe("Sign in to Claude Code after switching");
+  ).toBe("Claude Code isn’t signed in on Studio. Tasks that use it wait until you sign in there.");
   // It has no account of either yet.
   expect(said(computer("new", "local", {}))).toBe(
-    "Sign in to Codex and Claude Code after switching",
+    "Codex and Claude Code aren’t signed in on Studio. Tasks that use them wait until you sign in there.",
   );
-  expect(said(null, ["old:codex"])).toBe("Sign in to Codex after switching");
+  expect(said(null, ["old:codex"])).toBe(
+    "Codex isn’t signed in on your Cloud Computer. Tasks that use it wait until you sign in there.",
+  );
 });
 
 it("says nothing where nothing is missing, and nothing it doesn't know", () => {

@@ -56,6 +56,8 @@ import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
 
 const machineKinds = ["machine"] as const;
+/** For the Cloud Computer that waits. */
+const selectSignInsAfterSwitch = (snapshot: HostSnapshot) => signInsAfterSwitch(snapshot, null);
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
@@ -100,6 +102,7 @@ export function DevicesSettingsController(): ReactNode {
   });
   const homeKind = home.kind;
   const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const signIns = useHostValue(host, selectSignInsAfterSwitch, null);
   const resumeRestore = useScreenAction(host, "main-computer-restore-resume", {
     label: "resume Opensteer",
     done: "resumed",
@@ -335,7 +338,7 @@ export function DevicesSettingsController(): ReactNode {
           rows: mainComputerRows({
             status: mainComputer,
             computer: section.rows[0],
-            signIns: host && signInsAfterSwitch(host.getSnapshot(), null),
+            signIns,
             live,
             onSwitch: (target) => void switchTo.run(target),
             onStop: (stops) => void stop.run(stops),

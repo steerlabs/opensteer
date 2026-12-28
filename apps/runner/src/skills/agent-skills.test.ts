@@ -77,6 +77,15 @@ describe("Runner Agent Skills", () => {
     for (const name of new Set(references)) expect(runTools.has(name), name).toBe(true);
   });
 
+  it("coordinates shared edits while leaving task filing to the person and agent", async () => {
+    const bundle = await loadAgentSkillBundle(bundleDirectory);
+    const code = await readFile(join(bundle.paths["opensteer:code"], "SKILL.md"), "utf8");
+    expect(code).toContain("opensteer_task_list");
+    expect(code).toContain("git worktree");
+    expect(code).toContain("commit their own work");
+    expect(code).not.toMatch(/thread\.group\.set|pull request|tick .* off|mark .* done/iu);
+  });
+
   it("routes app UI work to computer_use in the skill catalog and bodies", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
     const read = (name: OpensteerAgentSkillName) =>

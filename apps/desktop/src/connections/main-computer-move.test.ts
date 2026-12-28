@@ -125,6 +125,8 @@ function world() {
         : null,
   });
   let timers: (() => void)[] = [];
+  /** How long the newest of them waits. */
+  let waits: number | null = null;
   const move = new MainComputerMove({
     account: {
       identity: () => state.account,
@@ -344,8 +346,9 @@ function world() {
     now: () => Date.parse(lastSeenAt) + state.unseenForMs,
     opened: (id) => state.opened.push(id),
     startedNew: (id) => state.startedNew.push(id),
-    setTimer: (run) => {
+    setTimer: (run, ms) => {
       timers.push(run);
+      waits = ms;
       return () => {
         timers = timers.filter((timer) => timer !== run);
       };
@@ -390,7 +393,8 @@ function world() {
     };
   };
   const scheduled = () => timers.length;
-  return { move, state, settle, elapse, relaunch, changeHere, listed, scheduled };
+  const waiting = () => waits;
+  return { move, state, settle, elapse, relaunch, changeHere, listed, scheduled, waiting };
 }
 
 /** A gate: the call it holds waits until `open`. */
@@ -509,6 +513,28 @@ describe("a Change aimed at this Mac", () => {
       expect(state.opened).toEqual([deploymentId]);
       // Agent home may still wait beside its place for the Runner: only an ended move clears it.
       expect(state.steps).not.toContain("forget-arrived");
+    });
+
+    it("looks every second once everybody rests, but only for a minute if nothing goes on", async () => {
+      const { move, state, elapse, listed, waiting } = preparing();
+      state.receives = ["ended"];
+      move.observe(listed());
+      await vi.waitFor(() => expect(waiting()).toBe(5_000));
+      // Everything of the resting Home is here: the last of it comes in a moment.
+      await elapse(1);
+      await vi.waitFor(() => expect(waiting()).toBe(1_000));
+      expect(state.steps.filter((step) => step === "receive")).toHaveLength(2);
+      await elapse(59);
+      expect(waiting()).toBe(1_000);
+      // The computer it comes from is gone, perhaps.
+      await elapse(1);
+      expect(waiting()).toBe(5_000);
+      // It is back, and the Account hasn't named this computer yet.
+      state.transfer!.state = "ready";
+      state.hostCompletes = false;
+      await elapse(12);
+      expect(state.started.size).toBe(1);
+      expect(waiting()).toBe(1_000);
     });
 
     it("asks for a sign-in before anything pauses, and goes on after it", async () => {

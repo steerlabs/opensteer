@@ -199,6 +199,36 @@ describe("HostSession", () => {
     expect(fixture.exchange.establish).toHaveBeenCalledTimes(2);
   });
 
+  it("asks soon again where nobody answered, ever more slowly, and only after the whole pause at a no", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fixture = hostSessionFixture(remotePersonalConnection("connect", 7));
+      const { establish } = fixture.exchange;
+      const asksAfter = async (ms: number) => {
+        const before = establish.mock.calls.length;
+        vi.setSystemTime(Date.now() + ms);
+        await fixture.sessions.recoverUnauthorized(fixture.attachment);
+        return establish.mock.calls.length > before;
+      };
+      establish.mockRejectedValue(new Error("The computer is still starting"));
+      expect(await asksAfter(0)).toBe(true);
+      for (const pause of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+        expect(await asksAfter(pause - 1)).toBe(false);
+        expect(await asksAfter(1)).toBe(true);
+      }
+      establish.mockRejectedValue(new HostSessionExchangeError("blocked", "Not this device."));
+      expect(await asksAfter(30_000)).toBe(true);
+      expect(await asksAfter(29_999)).toBe(false);
+      expect(await asksAfter(1)).toBe(true);
+      // One answer in between, and the next silence begins small again.
+      establish.mockRejectedValue(new Error("The computer is still starting"));
+      expect(await asksAfter(30_000)).toBe(true);
+      expect(await asksAfter(2_000)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("redeems a Connect grant only after a 401 and keeps network failure unavailable", async () => {
     const connection = remotePersonalConnection("connect", 7);
     const fixture = hostSessionFixture(connection);

@@ -87,6 +87,8 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   );
   const stopper = hostStopper(runtime);
   for (const signal of shutdownSignals) process.once(signal, () => stopper.signal(signal));
+  // Sent by this release's own update script right before it stops this Host (deploy/home/common.sh).
+  if (process.platform !== "win32") process.on("SIGUSR2", () => runtime.leaveToUpdate());
   // Only a Host that fences its database with the lifetime lock can lose it.
   if ("authorityLost" in runtime)
     void runtime.authorityLost.then((error) => stopper.authorityLost(error));

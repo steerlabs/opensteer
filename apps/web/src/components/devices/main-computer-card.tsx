@@ -13,9 +13,13 @@ import {
   type MainComputerPausedView,
   type MainComputerView,
 } from "@opensteer/client/computers";
-import { mutationIdempotencyKey, signInsAfterSwitch } from "@opensteer/client/host";
-import { useCloudComputer } from "@opensteer/client/react";
-import { useId, useState } from "react";
+import {
+  mutationIdempotencyKey,
+  signInsAfterSwitch,
+  type HostSnapshot,
+} from "@opensteer/client/host";
+import { useCloudComputer, useHostSelector } from "@opensteer/client/react";
+import { useCallback, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
 import { DeviceRowContents } from "./device-row-contents.js";
@@ -86,7 +90,7 @@ export function MainComputerSwitchRow() {
   const here = useSwitchHere(desktopBridge, deploymentAccess);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const signIns = signInsAfterSwitch(snapshot, null);
+  const signIns = useSignInsAfterSwitch(null);
   const view = mainComputerSwitch(snapshot.mainComputer, computer, signIns);
   if (!view) return null;
   const { cloud, name, now, stops, target } = view;
@@ -252,6 +256,16 @@ export function MainComputerHeldNotice() {
   ) : null;
 }
 
+/** The shell's own snapshot leaves the task list out, and what tasks use is the question here. */
+function useSignInsAfterSwitch(machineId: string | null): string | null {
+  const { hostClient } = useShell();
+  const read = useCallback(
+    (snapshot: HostSnapshot) => signInsAfterSwitch(snapshot, machineId),
+    [machineId],
+  );
+  return useHostSelector(hostClient, read);
+}
+
 /** On another computer's own page: the agents can run there, with a question only when leaving the cloud. */
 export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const { hostClient, snapshot } = useShell();
@@ -261,11 +275,12 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cloud = useCloudComputer(useCloudComputerAccount()).views;
-  const given = cloud !== null && currentCloudComputer(cloud.computers)?.given === true;
-  const view = runAgentsHere(snapshot, machineId, given);
+  const leaves = cloud && currentCloudComputer(cloud.computers);
+  const view = runAgentsHere(snapshot, machineId, leaves);
+  const signIns = useSignInsAfterSwitch(machineId);
   if (!view) return null;
   const { line, question, target } = view;
-  const detail = line ?? signInsAfterSwitch(snapshot, machineId);
+  const detail = line ?? signIns;
   const start = () => {
     setPending(true);
     setError(null);
@@ -322,6 +337,7 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
           title={<span id={titleId}>{question.title}</span>}
         >
           <p>{question.detail}</p>
+          {signIns ? <p>{signIns}</p> : null}
         </Dialog>
       ) : null}
     </>

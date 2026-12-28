@@ -62,7 +62,6 @@ import type {
   ComputerView,
   ComputerViewTarget,
   DeviceConnectedNotice,
-  DurableWindow,
   FilePutAnswer,
   FilePutInput,
   FileSearchAnswer,
@@ -76,6 +75,7 @@ import type {
   WorkspaceReturn,
   MachineSummary,
   TaskList,
+  TaskPage,
   OwnerWindowInfo,
   RemovedDeviceSummary,
   ShellSessionHistoryEntry,
@@ -420,7 +420,7 @@ export const mainDoneTasks = "*";
 export interface TaskListState {
   readonly hasMoreGroups?: boolean;
   readonly entries: readonly TaskEntry[];
-  readonly window: DurableWindow;
+  readonly window: TaskPage["window"];
 }
 
 export interface RunQueueEntry {

@@ -2,6 +2,7 @@ import { discoverOAuthServerInfo } from "@modelcontextprotocol/sdk/client/auth.j
 import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,6 +36,7 @@ import {
   hostLeasePath,
   HostLeaseRequestSchema,
 } from "@opensteer/control-plane-protocol/main-computer";
+import { hostTransferCompletePath } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
 import {
@@ -54,6 +56,7 @@ import {
 } from "@opensteer/database/test-support/store";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
+  homeLeavingCloseCode,
   runEventsCapability,
   runExecuteRequiredCapabilities,
   RunnerDescriptorSchema,
@@ -61,6 +64,7 @@ import {
   sessionExchangePath,
 } from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
 import { managedWorkspaceComputer } from "../identity/managed-workspace.js";
 import {
@@ -1177,7 +1181,10 @@ require("node:fs").readFileSync(process.argv[process.argv.indexOf("--token-file"
 require("node:http")
   .createServer((request, response) => response.writeHead(request.url === "/ready" ? 200 : 404).end())
   .listen(Number(at[1]), at[0]);
-process.on("SIGTERM", () => process.exit(0));
+process.on("SIGTERM", () => setTimeout(() => {
+  require("node:fs").writeFileSync(__dirname + "/connector-gone", "");
+  process.exit(0);
+}, 200));
 `;
 
 function connectMain(config: HostConfig, mainToken: string) {
@@ -1996,8 +2003,17 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
         state: body.state,
       });
     }
+    if (url === accountOrigin + hostTransferCompletePath(transferId)) {
+      await confirmed.promise;
+      return Response.json({
+        deploymentCredential: `osc_${randomBytes(32).toString("base64url")}`,
+        epoch: 2,
+      });
+    }
     return Response.json({ error: { code: "not_found" } }, { status: 404 });
   };
+  const transferId = `dtr_${crypto.randomUUID()}`;
+  const confirmed = Promise.withResolvers<void>();
   const claiming = claimingAccount();
   let identity = { deploymentId: "", hostInstanceId: "", hostKeyFingerprint: "" };
   const start = async () =>
@@ -2250,7 +2266,25 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     await closed(main.socket);
     main = undefined;
     const before = projections.length;
+    // Told that it stops for an update, it says so to every app while the way to them is open.
+    const app = new WebSocket(`ws://127.0.0.1:${config.port}/v1/realtime`, {
+      headers: { ...atRoute, cookie, origin: stable, ...apiVersionHeaders() },
+      handshakeTimeout: 10_000,
+    });
+    await once(app, "open");
+    const heard = once(app, "close").then(([code, why]) => ({
+      code: Number(code),
+      why: String(why),
+      connectorGone: existsSync(join(directory, "connector-gone")),
+    }));
+    host.leaveToUpdate();
     await host.close();
+    await expect(heard).resolves.toEqual({
+      code: homeLeavingCloseCode,
+      why: "updating",
+      connectorGone: false,
+    });
+    expect(existsSync(join(directory, "connector-gone"))).toBe(true);
     host = await start();
     await expect.poll(() => projections.length, { timeout: 60_000 }).toBeGreaterThan(before);
     await expect(access()).resolves.toEqual({
@@ -2261,6 +2295,35 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     expect((await signedIn()).json()).toMatchObject({
       session: { user: { email: "pat@example.test" } },
     });
+
+    // As a Home that has just moved here starts (`awaitAccountConfirmation`). The Account confirms
+    // the move once the way to the former computer is gone, and the Host doesn't wait for that.
+    const { database: rows } = host.store;
+    await rows.updateTable("deployments").set({ epoch: 2 }).execute();
+    await rows
+      .updateTable("mainComputer")
+      .set({
+        pendingCompletionTransferId: transferId,
+        pendingCompletionToken: `otc_${randomBytes(32).toString("base64url")}`,
+      })
+      .executeTakeFirstOrThrow();
+    await rows
+      .updateTable("personalRemoteAccountLink")
+      .set({ hostCredential: "", state: "activating" })
+      .execute();
+    await host.close();
+    const asked = provisions.length;
+    const ready = () => projections.filter(({ state }) => state === "ready").length;
+    const told = ready();
+    const asks = vi.spyOn(PersonalRemoteAccessService.prototype, "ensureManagedConnect");
+    host = await start();
+    // Its connector has asked, and in vain.
+    await vi.waitFor(async () => expect(await asks.mock.results[0]?.value).toBeNull());
+    expect(provisions).toHaveLength(asked);
+    confirmed.resolve();
+    // At once, though its next look is a minute away, and only one connector.
+    await expect.poll(ready, { timeout: 15_000 }).toBeGreaterThan(told);
+    expect(provisions).toHaveLength(asked + 1);
     await host.close();
   } finally {
     main?.socket.close();

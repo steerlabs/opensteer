@@ -289,10 +289,14 @@ describe("This Mac", () => {
 
 describe("Stop everything", () => {
   it("stops with no question, then says when and offers Resume", async () => {
-    const value = bridge(menuBarStates.localHome);
+    // When the activity rows go away, Resume can move under the pointer.
+    const value = bridge(menuBarStates.active);
     const view = await render(value);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await act(async () => view.button("Stop everything on this Mac")!.click());
+      const stop = view.button("Stop everything on this Mac")!;
+      stop.focus();
+      await act(async () => stop.click());
       expect(value.stop).toHaveBeenCalledOnce();
       await act(async () => value.push(menuBarStates.stopped));
       expect(view.text()).toMatch(/Stopped everything on this Mac at .+\./);
@@ -302,9 +306,20 @@ describe("Stop everything", () => {
         "Agents can’t use this Mac until you resume. Your own tabs keep working, and you can still watch this Mac from your phone.",
       );
       expect(view.text()).not.toMatch(/can’t watch|tabs (?:stop|close)/u);
-      await act(async () => view.button("Resume")!.click());
+      const resume = view.button("Resume")!;
+      await act(async () => resume.click());
+      expect(value.stop).toHaveBeenCalledOnce();
+      expect(value.resume).not.toHaveBeenCalled();
+      expect(resume).not.toBe(stop);
+      act(() => void vi.advanceTimersByTime(599));
+      expect(resume.disabled).toBe(true);
+      act(() => void vi.advanceTimersByTime(1));
+      expect(resume.disabled).toBe(false);
+      expect(document.activeElement).not.toBe(resume);
+      await act(async () => resume.click());
       expect(value.resume).toHaveBeenCalledOnce();
     } finally {
+      vi.useRealTimers();
       await view.close();
     }
   });

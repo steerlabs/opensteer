@@ -31,7 +31,7 @@ import {
   type OutboxCommand,
   type StoredCommand,
 } from "./pending-send.js";
-import type { UserId } from "@opensteer/core";
+import { opensteerMovedReason, type UserId } from "@opensteer/core";
 import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
@@ -111,16 +111,18 @@ export interface MessageOutboxStorage {
   /**
    * What this device still keeps for the same person in the same Opensteer under another key, the
    * one that Opensteer had before it moved. `waits`: this same sign-in kept it before the key was
-   * known, so nothing has happened to it.
+   * known, so nothing has happened to it. `again`: it came along with a move already, to a sign-in
+   * at the same Opensteer that another one has followed.
    */
   beforeMove?(scope: ClientScope): Promise<readonly KeptElsewhere[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
 }
-interface KeptElsewhere {
+export interface KeptElsewhere {
   readonly place: ClientScope;
   readonly entry: StoredMessage;
   readonly waits: boolean;
+  readonly again: boolean;
 }
 /**
  * Puts a taken-back message in the durable draft it was written in, above any words
@@ -136,6 +138,7 @@ export interface MessageDraftRecovery {
 /** What Edit came to: back in the draft, no room in the draft, or already on its way. */
 export type MessageTakeBack = "restored" | "occupied" | "sent";
 export interface MessageOutboxSnapshot {
+  /** Whether it may hold more than `messages`: it is read whole once the Home said who this is. */
   readonly loading: boolean;
   readonly issue: ClientIssue | null;
   readonly messages: readonly StoredMessage[];
@@ -288,7 +291,7 @@ function withMessagesBeforeMove({
 >): MessageOutboxOptions["legacy"] {
   if (!storage.beforeMove) return legacy;
   const own = new Set<string>();
-  const left = new Map<string, Omit<KeptElsewhere, "waits">>();
+  const left = new Map<string, Pick<KeptElsewhere, "entry" | "place">>();
   let place: string | null = null;
   /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
   let looked = false;
@@ -312,16 +315,15 @@ function withMessagesBeforeMove({
             await storage.beforeMove!(scope).catch(() => null)
           : null;
       const kept = found?.length ? await signInsKept?.().catch(() => null) : null;
-      for (const { place, entry, waits } of found ?? [])
-        if (!own.has(entry.localId))
-          left.set(entry.localId, {
-            place,
-            entry: waits
-              ? entry
-              : kept?.has(entry.signIn ?? place.loginId)
-                ? stillWaiting(entry)
-                : unconfirmed(entry),
-          });
+      for (const { place, entry, waits, again } of found ?? []) {
+        if (own.has(entry.localId)) continue;
+        // The sign-in it was written under goes with it: this computer may sign in there once more.
+        const signIn = entry.signIn ?? place.loginId;
+        // Nor by itself where the one it came to was ended, here by signing out or from elsewhere.
+        const stands = kept?.has(signIn) && (!again || kept.has(place.loginId));
+        const comes = stands ? stillWaiting(entry) : unconfirmed(entry);
+        left.set(entry.localId, { place, entry: waits ? entry : { ...comes, signIn } });
+      }
       looked ||= found?.length === 0;
       known = looked || found !== null;
       return [...held, ...[...left.values()].map(({ entry }) => entry)];
@@ -460,7 +462,8 @@ class SessionMessageOutbox implements MessageOutbox {
     } else if (
       state.scope &&
       ((state.visibility === "foreground" && previous?.visibility === "background") ||
-        (state.phase === "ready" && state.readyRevision !== previous?.readyRevision))
+        (state.phase === "ready" &&
+          (previous?.phase !== "ready" || state.readyRevision !== previous.readyRevision)))
     ) {
       this.#loaded = this.#reload();
       return;
@@ -482,6 +485,7 @@ class SessionMessageOutbox implements MessageOutbox {
 
   async #load(scope: ClientScope, generation: number, migrate = true): Promise<void> {
     if (!this.#current(scope, generation)) return;
+    const confirmed = this.#options.session.connection.getSnapshot().phase === "ready";
     try {
       const legacy = this.#legacy;
       let remaining = this.#legacyPending;
@@ -556,7 +560,8 @@ class SessionMessageOutbox implements MessageOutbox {
         this.#storageRetry = null;
         this.#storageAttempt = 0;
       }
-      this.#publishRows(entries, { loading: false, issue: null });
+      // Read whole once, it stays so for this sign-in, also while the connection is lost.
+      this.#publishRows(entries, { loading: this.#state.loading && !confirmed, issue: null });
       this.#drain();
     } catch {
       if (this.#current(scope, generation)) {
@@ -902,7 +907,9 @@ class SessionMessageOutbox implements MessageOutbox {
       acknowledgement = await this.#options.dispatch(entry.command, scope);
     } catch (error) {
       const failure = classifyClientFailure(error);
-      const notStarted = failure.reason === "session-changed";
+      // A Home that Opensteer moved away from takes nothing: the message waits for the new one.
+      const notStarted =
+        failure.reason === "session-changed" || failure.reason === opensteerMovedReason;
       const rejected = !notStarted && failure.kind === "rejection" && !failure.retryable;
       if (!rejected && this.#current(scope, generation) && !this.#confirmed.has(entry.localId))
         this.#pause(entry.localId);
