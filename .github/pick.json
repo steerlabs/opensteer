@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["pnpm exec tsx --test scripts/verify-home-deployment-support.test.mjs scripts/verify-home-boot-contract.test.mjs", "rm -f .github/pick.json .github/workflows/picked-tests.yml; pnpm format:check"], "types": [], "lint": []}
