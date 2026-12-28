@@ -1,0 +1,109 @@
+name: Mac by hand (trial)
+on:
+  push:
+    branches: ["ci-win/hand/**"]
+permissions:
+  contents: read
+concurrency:
+  group: hand-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  hand:
+    name: menu bar, leaving, clipboard
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Take the native programs of the newest Beta
+        id: programs
+        background: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 30 \
+            --json tagName --jq '[.[].tagName | select(test("^v[0-9.]+-insider$"))][0]')
+          echo "Native programs of ${tag:?no published Beta}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/beta" \
+            --pattern Opensteer-mac-arm64.zip
+          resources=Opensteer.app/Contents/Resources
+          unzip -q "$RUNNER_TEMP/beta/Opensteer-mac-arm64.zip" \
+            "$resources/personal-runtime/*" "$resources/process-supervisor/*" -d "$RUNNER_TEMP/beta"
+          rm "$RUNNER_TEMP/beta/Opensteer-mac-arm64.zip"
+      - uses: ./.github/actions/ci-setup
+      - name: Build the app and what drives it
+        run: |
+          pnpm --filter @opensteer/desktop build
+          (cd apps/desktop && pnpm exec tsup --config scripts/tsup.electron-smoke.config.ts)
+          (cd apps/desktop && node node_modules/electron/install.js)
+      - name: Wait for the native programs
+        wait: programs
+      - name: Put this commit's Home and Runner around the native programs
+        run: |
+          pnpm exec tsx apps/desktop/scripts/electron-native-browser-resources.ts \
+            "$RUNNER_TEMP/beta/Opensteer.app/Contents/Resources" "$RUNNER_TEMP/resources"
+      # The same step the journeys' own virtual Mac takes: a keychain with a password of its own, and
+      # an account address that resolves to this Mac. It refuses anywhere but on a marked virtual one.
+      - name: Make the test keychain and the account's address
+        run: |
+          mkdir -p "$HOME/opensteer-job"
+          printf '%s' "$RUNNER_NAME" > "$HOME/opensteer-job/guest-job"
+          # The mark of a Mac that may be thrown away: a first start replaces and ends helpers of the app.
+          touch "$HOME/.opensteer-test-guest"
+          cp scripts/test-vm/fixture-authority-files.sh "$HOME/opensteer-job/"
+          bash scripts/test-vm/fixture-keychain.sh begin "$RUNNER_NAME"
+          # PostgreSQL's socket path may have 104 bytes at most.
+          mkdir -m 700 /private/tmp/journey
+          echo "TMPDIR=/private/tmp/journey/" >> "$GITHUB_ENV"
+          echo "OPENSTEER_PERSONAL_E2E_RESOURCES=$RUNNER_TEMP/resources" >> "$GITHUB_ENV"
+      - name: Ready
+        id: ready
+        run: mkdir -p "$RUNNER_TEMP/hand/menu" "$RUNNER_TEMP/hand/leave" "$RUNNER_TEMP/hand/viewer"
+      - name: Leaving a Home
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: apps/desktop
+        env:
+          OPENSTEER_LEAVE_HOME_E2E_ARTIFACT_DIR: ${{ runner.temp }}/hand/leave
+        run: pnpm test:electron-leave-home:run
+      - name: Viewer clipboard
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: apps/desktop
+        env:
+          OPENSTEER_JOURNEY_OUT: ${{ runner.temp }}/hand/viewer
+        # Its native keys work only from this folder's name, the mark of a Mac that may be thrown away.
+        run: |
+          cp -Rc "$GITHUB_WORKSPACE" "$HOME/opensteer-job/src"
+          cd "$HOME/opensteer-job/src/apps/desktop" && bash scripts/test-viewer-clipboard.sh --all
+      - name: Menu bar
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 45
+        working-directory: apps/desktop
+        env:
+          OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR: ${{ runner.temp }}/hand/menu
+        run: pnpm test:electron-menu-bar:run
+      - name: Menu bar, Stop and Resume counted
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: apps/desktop
+        run: |
+          for i in 1 2 3 4 5; do
+            export OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR="$RUNNER_TEMP/count/$i"; mkdir -p "$OPENSTEER_MENU_BAR_E2E_ARTIFACT_DIR"
+            if pnpm test:electron-menu-bar:run popover-phases > "$RUNNER_TEMP/count/$i.log" 2>&1; then echo "COUNT $i pass"
+            else echo "COUNT $i FAIL"; grep -hoE "Timed out waiting for [a-z ]+" -r "$RUNNER_TEMP/count/$i" "$RUNNER_TEMP/count/$i.log" | sort -u | head -2; fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hand-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/hand/**/menu-bar.json
+            ${{ runner.temp }}/hand/**/leave-home.json
+            ${{ runner.temp }}/hand/**/result.json
+            ${{ runner.temp }}/hand/**/output.log
+            ${{ runner.temp }}/hand/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
