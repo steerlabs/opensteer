@@ -34,7 +34,10 @@ export const mainComputerCopy = {
   "switch.unmeasured": "Copying files · You can keep working",
   "switch.measured": "Switches in about {time}",
   "switch.signIn": "Check Opensteer on {computer}",
-  "switch.thenSignIn": "Sign in to {engines} after switching",
+  "switch.waitsForSignIn":
+    "{engines} isn’t signed in on {computer}. Tasks that use it wait until you sign in there.",
+  "switch.waitForSignIns":
+    "{engines} aren’t signed in on {computer}. Tasks that use them wait until you sign in there.",
   "switch.now": "Switching · Agents paused",
   "switch.stopping": "Stopping…",
   "switch.full": "Couldn’t switch. Free up space on {computer}.",
@@ -210,8 +213,8 @@ function spokenTime(minutes: number): string {
 }
 
 /**
- * `computer` is the name of the one the agents run on now. `signIns` is what to sign in to after the
- * switch (`signInsAfterSwitch`), said for as long as Switch can be pressed.
+ * `computer` is the name of the one the agents run on now. `signIns` is which AI isn't signed
+ * in on the other one (`signInsAfterSwitch`), said for as long as Switch can be pressed.
  */
 export function mainComputerSwitch(
   status: MainComputerStatus | null | undefined,
