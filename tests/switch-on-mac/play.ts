@@ -400,6 +400,34 @@ class WebPage {
     );
     say(this.name, "is in Opensteer");
   }
+  /** As after a switch a moment ago: this tab has just left to be signed in. */
+  async leftJustNow(): Promise<void> {
+    await this.shown.evaluate(() =>
+      sessionStorage.setItem("opensteer.left-to-sign-in", JSON.stringify([Date.now() + 90_000, ""])),
+    );
+  }
+  moved: string | null = null;
+  /** The page that says Opensteer moved: pictures of it, then its button. */
+  async goOn(): Promise<void> {
+    const text = await this.text();
+    if (this.moved || !text.includes("Opensteer moved to another computer")) return;
+    this.moved = text;
+    say(this.name, "says:", text.slice(0, 300));
+    for (const [name, size, colorScheme] of [
+      ["wide", { height: 820, width: 1180 }, "light"],
+      ["wide-dark", { height: 820, width: 1180 }, "dark"],
+      ["phone", { height: 780, width: 390 }, "light"],
+    ] as const) {
+      await this.shown.setViewportSize(size);
+      await this.shown.emulateMedia({ colorScheme });
+      await pause(700);
+      await this.picture(`moved-${name}`);
+    }
+    await this.shown.setViewportSize({ height: 820, width: 1180 });
+    await this.shown.emulateMedia({ colorScheme: "light" });
+    await this.shown.getByRole("button", { name: "Continue", exact: true }).click();
+    say(this.name, "pressed Continue");
+  }
   page(): Promise<Page> {
     return Promise.resolve(this.shown);
   }
@@ -821,6 +849,7 @@ async function switchWatched(
         await who.text(),
       );
     const began = await until(`${who.name} is in Opensteer again`, 240_000, async () => {
+      if (who instanceof WebPage) await who.goOn();
       if (!(await fine())) return false;
       await pause(3_000);
       return (await fine()) && Date.now() - 3_000;
@@ -984,10 +1013,10 @@ try {
     await web.start();
     for (const one of [a, b, c, web]) await one.picture("0-ready");
     const stop = [a, b, c, web].map((one) => watch(one));
-    await switchWatched("refused", a, b, 30);
+    await switchWatched("refused", a, b, 0);
     // A page in a browser signs itself in again once a minute at most (`oncePerMs` in
     // sign-in-stands.ts), then it asks the person. The way back asks about the switch, not that.
-    await pause(60_000);
+    await web.leftJustNow();
     await switchWatched("ordinary", b, a, 0);
     for (const end of stop) end();
     throw new SceneOver();
@@ -1073,6 +1102,7 @@ try {
     );
 }
 verdict.wrongPages = wrongPages();
+verdict.moved = web.moved;
 /** How often a computer signed in at each Home, and bound that sign-in to its device. */
 verdict.signIns = Object.fromEntries(
   ["A", "B"].map((letter) => {

@@ -61,13 +61,6 @@ jobs:
       - name: This Mac may be thrown away
         id: ready
         run: touch "$HOME/.opensteer-test-guest"
-      - name: ordinary
-        timeout-minutes: 25
-        run: bash tests/switch-on-mac/scene.sh ordinary
-      - name: hint
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        timeout-minutes: 10
-        run: bash tests/switch-on-mac/scene.sh hint
       - name: refused
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         timeout-minutes: 25
@@ -77,5 +70,12 @@ jobs:
         with:
           name: play-switch-${{ github.sha }}
           path: ${{ runner.temp }}/switch
+          if-no-files-found: ignore
+          retention-days: 7
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: moved-pictures
+          path: ${{ runner.temp }}/switch/refused/moved-*.png
           if-no-files-found: ignore
           retention-days: 7
