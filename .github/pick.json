@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["apps/host/src/mcp/handlers/command-search.test.ts"], "integration": ["apps/host/src/commands/command-tools.integration.test.ts"], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": ["all"]}
