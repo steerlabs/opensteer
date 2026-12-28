@@ -679,6 +679,7 @@ case "$*" in
     echo '{"message_type":"status","percent_done":0.5,"files_done":3,"total_files":6}'
     case $RESTIC_REPOSITORY in
       slow) sleep 5; echo "upload returned" >&2 ;;
+      killed) exit 137 ;;
       failing) echo 'Fatal: unable to save snapshot: connection reset by peer' >&2; exit 1 ;;
     esac
     echo '{"message_type":"summary","snapshot_id":"1234abcd"}' ;;
@@ -845,12 +846,21 @@ await test("a backup shows its progress and starts the Home again after a late f
   assert.match(failed.stdout, /compose stop .*\n.*started\n$/su, failed.stderr);
   assert.match(
     failed.stderr,
-    /connection reset by peer\nIts unfinished files were removed\.\nStarting Home services again\.\nHome services were started again\.\n/u,
+    /connection reset by peer\nThe backup failed\.\nIts unfinished files were removed\.\nStarting Home services again\.\nHome services were started again\.\n/u,
   );
   assert.deepEqual(
     readdirSync(home).filter((name) => name.startsWith("backup.")),
     [],
   );
+});
+
+await test("a killed uploader reports failure even when recovery succeeds", (t) => {
+  const { run } = backupHome(t);
+  const result = run("killed");
+  assert.equal(result.status, 137, result.stderr);
+  assert.match(result.stderr, /The backup failed\./u);
+  assert.match(result.stderr, /Home services were started again\./u);
+  assert.doesNotMatch(result.stdout, /snapshot .* saved/u);
 });
 
 await test("recovery removes only this Home's uploads before restarting after a hard kill", (t) => {
@@ -929,12 +939,13 @@ await test("A backup interrupted before launch leaves the Home running", (t) => 
   );
 });
 
-for (const [stage, repository, signalAt] of [
-  ["upload", "slow", "Uploaded 50%"],
-  ["restart", "restart", "restarting"],
+for (const [stage, repository, signalAt, requested] of [
+  ["upload", "slow", "Uploaded 50%", "SIGTERM"],
+  ["upload", "slow", "Uploaded 50%", "SIGINT"],
+  ["restart", "restart", "restarting", "SIGTERM"],
 ]) {
   await test(
-    "A backup interrupted during " + stage + " completes recovery before returning",
+    `A backup interrupted by ${requested} during ${stage} recovers before returning`,
     async (t) => {
       const { home, start } = backupHome(t);
       const sibling = spawn("sleep", ["30"]);
@@ -952,7 +963,7 @@ for (const [stage, repository, signalAt] of [
         stdout += chunk;
         if (signals.length && stdout.includes(signals[0])) {
           signals.shift();
-          delivered.push(child.kill("SIGTERM"));
+          delivered.push(child.kill(requested));
         }
       });
       child.stderr.on("data", (chunk) => {
@@ -979,10 +990,8 @@ for (const [stage, repository, signalAt] of [
       assert.equal(existsSync(resolve(home, "upload")), false);
       assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
       assert.equal(stdout.match(/^started$/gmu)?.length, 1);
-      assert.match(
-        stderr,
-        /The operation was stopped by SIGTERM\.\n.*Starting Home services again\.\nHome services were started again\.\n/su,
-      );
+      assert.deepEqual(stderr.match(/stopped by SIG[A-Z]+/gu), [`stopped by ${requested}`]);
+      assert.match(stderr, /Starting Home services again\.\nHome services were started again\.\n/u);
       assert.deepEqual(
         readdirSync(home).filter((name) => name.startsWith("backup.")),
         [],

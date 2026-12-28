@@ -409,8 +409,8 @@ cleanup_backup() {
   local result=$?
   trap '' INT TERM HUP
   trap - EXIT
-  if [[ -n ${backup_signal:-} ]]; then echo "The operation was stopped by $backup_signal." >&2; fi
   if $resume_after_backup; then
+    if [[ -z ${backup_signal:-} ]]; then echo 'The backup failed.' >&2; fi
     finish_interrupted_backup "${backup_signal:-failed}"
   fi
   if $cleanup_restore; then
@@ -463,6 +463,8 @@ backup_operation() {
 }
 
 interrupt_backup() {
+  # Report what the caller sent, before forwarding TERM to the worker.
+  if ! $interrupted; then echo "The operation was stopped by $1." >&2; fi
   interrupted=true
   if [[ -n $operation ]] && ! $forwarded; then
     trap '' INT TERM HUP
@@ -509,7 +511,9 @@ backup_command() {
   # Give the operation and its pipelines a private job. Keep the operation
   # lock through cleanup, even when the parent is interrupted repeatedly.
   local operation= status=0 interrupted=false forwarded=false shell_flags=$-
-  trap interrupt_backup INT TERM HUP
+  trap 'interrupt_backup SIGINT' INT
+  trap 'interrupt_backup SIGTERM' TERM
+  trap 'interrupt_backup SIGHUP' HUP
   set -m
   backup_operation "$@" </dev/null &
   operation=$!
