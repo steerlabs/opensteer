@@ -6,6 +6,7 @@ import {
   restartHostedApp,
   unwrapRpcResult,
 } from "@opensteer/client/host";
+import { pluginCloudView } from "@opensteer/client/plugins";
 import { AppHostedEnvKeySchema, type AppHostedEnvPatch, type AppHostedView } from "@opensteer/core";
 import type { InstalledPluginView } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
@@ -94,7 +95,7 @@ function CloudCopy({
 }) {
   const actions = useCloudActions(data, hosted, reload);
   const [showLogs, setShowLogs] = useState(false);
-  const server = hosted.kind ? hosted.kind === "server" : data.plugin.server?.kind === "start";
+  const cloud = pluginCloudView(data.plugin, hosted);
   // One the Home refuses is only taken away, like one that is archived.
   const archived = hosted.status === "archived" || data.plugin.refused !== undefined;
   const current = hosted.releases?.current;
@@ -108,7 +109,7 @@ function CloudCopy({
             <span className="plugin-sharing__version">v{current.sourceVersion}</span>
           ) : null}
         </h3>
-        {server && current && !hosted.operation && !archived ? (
+        {cloud.server && current && !hosted.operation && !archived ? (
           <button
             className="btn btn--ghost btn--small"
             disabled={actions.busy}
@@ -119,7 +120,7 @@ function CloudCopy({
             Restart
           </button>
         ) : null}
-        {server && !archived ? (
+        {cloud.server && !archived ? (
           <button
             aria-expanded={showLogs}
             className="btn btn--ghost btn--small"
@@ -135,7 +136,7 @@ function CloudCopy({
       {showLogs ? (
         <CloudLogs deploying={Boolean(hosted.operation)} pluginId={data.plugin.id} />
       ) : null}
-      <CloudSettings actions={actions} archived={archived} hosted={hosted} server={server} />
+      <CloudSettings actions={actions} archived={archived} hosted={hosted} cloud={cloud} />
     </div>
   );
 }
@@ -144,18 +145,17 @@ function CloudSettings({
   actions,
   archived,
   hosted,
-  server,
+  cloud: { server, saved, storage },
 }: {
   readonly actions: CloudActions;
   readonly archived: boolean;
   readonly hosted: AppHostedView;
-  readonly server: boolean;
+  readonly cloud: ReturnType<typeof pluginCloudView>;
 }) {
   const [adding, setAdding] = useState(false);
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
-  const saved = Boolean(hosted.releases?.hasVolume) || hosted.persistentData;
   const deploying = actions.busy || hosted.operation !== null;
   const keyCheck = AppHostedEnvKeySchema.safeParse(key);
   const validKey = keyCheck.success;
@@ -241,16 +241,10 @@ function CloudSettings({
           )}
         </section>
       ) : null}
-      {server || saved ? (
+      {storage ? (
         <section className="plugin-sharing__section">
           <h3 className="plugin-sharing__heading">Saved data</h3>
-          <p className="plugin-sharing__note">
-            {hosted.persistentData
-              ? "What people save in this plugin, like accounts and uploads, stays when you update it."
-              : saved
-                ? "The saved disk is detached and may still incur storage charges. Publishing with persistent storage reconnects it."
-                : "What people save in this plugin is cleared each time you update it."}
-          </p>
+          <p className="plugin-sharing__note">{storage}</p>
         </section>
       ) : null}
       {confirming ? (

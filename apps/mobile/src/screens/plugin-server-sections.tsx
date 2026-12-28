@@ -139,7 +139,12 @@ export function usePluginServerSections(input: {
                   destructive: true,
                   disabled: busy,
                   onPress: () => {
-                    const removal = pluginComputerRemoval(name, row.place);
+                    const removal = pluginComputerRemoval(
+                      name,
+                      row.place,
+                      machines,
+                      plugin.server?.kind,
+                    );
                     confirmDestructive({
                       title: removal.title,
                       message: removal.lines.join(" "),
