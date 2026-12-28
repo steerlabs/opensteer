@@ -176,6 +176,7 @@ class EngineClipboardCoordinator {
   #active: {
     scope: EngineClipboardScope;
     valid: boolean;
+    owner?: string | undefined;
     page: BrowserPage;
     publish: (items: readonly EngineClipboardItem[]) => Promise<void>;
     timer: ReturnType<typeof setTimeout>;
@@ -220,8 +221,14 @@ class EngineClipboardCoordinator {
   #open(page: BrowserPage, input: readonly EngineClipboardItem[] | null) {
     return this.#bounded(this.#engine.open(page, input), (scope) => scope.close());
   }
-  finish(): Promise<void> {
-    return this.#mutex.run(() => this.#finish());
+  finish(keepOwner?: string, keepPage?: BrowserPage): Promise<void> {
+    return this.#mutex.run(() =>
+      keepOwner !== undefined &&
+      this.#active?.owner === keepOwner &&
+      this.#active?.page === keepPage
+        ? Promise.resolve()
+        : this.#finish(),
+    );
   }
   async #finish(): Promise<void> {
     const active = this.#active;
@@ -238,6 +245,7 @@ class EngineClipboardCoordinator {
   begin(
     page: BrowserPage,
     publish: (items: readonly EngineClipboardItem[]) => Promise<void>,
+    owner?: string,
   ): Promise<void> {
     return this.#mutex.run(async () => {
       await this.#finish();
@@ -246,7 +254,7 @@ class EngineClipboardCoordinator {
       if (!scope) return;
       const timer = setTimeout(() => void this.finish().catch(() => undefined), 500);
       timer.unref();
-      this.#active = { scope, valid: this.#agents === 0, page, publish, timer };
+      this.#active = { scope, valid: this.#agents === 0, owner, page, publish, timer };
     });
   }
   run<T>(

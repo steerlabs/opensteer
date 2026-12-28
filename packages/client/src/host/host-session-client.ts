@@ -486,7 +486,7 @@ export class HttpHostClient {
   /** When each assignment was last pushed, by a counter a read notes as it begins. */
   readonly #assignmentPushes = new Map<string, number>();
   #assignmentPushCount = 0;
-  readonly #automationReads = new Map<string, { again: boolean }>();
+  readonly #automationReads = new FencedReads({ epoch: () => String(this.#viewerGeneration) });
   /**
    * Per currently shown conversation whose browser usage has been freshly read
    * and not since invalidated, the Runs that read covered. Cleared whenever the
@@ -2037,7 +2037,7 @@ export class HttpHostClient {
         // Side notices have their own revisions. Revalidate after synchronization even when
         // this cut resumed at the same cursor, keeping the old answers visible until then.
         this.#assignmentReads.stop(`assignments:${threadId}`);
-        this.#automationReads.delete(threadId);
+        this.#automationReads.stop(threadId);
         this.#browserUsageReads.delete(threadId);
         this.#browserUsageRead.delete(threadId);
         this.#ensureAssignments(threadId);
@@ -2100,7 +2100,7 @@ export class HttpHostClient {
 
   #clearDetailReads(threadId: string, dropBrowserUsage = false) {
     this.#assignmentReads.stop(`assignments:${threadId}`);
-    this.#automationReads.delete(threadId);
+    this.#automationReads.stop(threadId);
     this.#browserUsageRead.delete(threadId);
     this.#browserUsageReads.delete(threadId);
     this.#browserUsageRunSources.delete(threadId);
@@ -2136,7 +2136,7 @@ export class HttpHostClient {
     // Every task's read stops, those still in flight as well as those that installed.
     this.#assignmentReads.stopAll();
     this.#assignmentPushes.clear();
-    this.#automationReads.clear();
+    this.#automationReads.stopAll();
     this.#browserUsageRead.clear();
     this.#browserUsageReads.clear();
     this.#browserUsageRunSources.clear();
@@ -3253,29 +3253,17 @@ export class HttpHostClient {
 
   #ensureAutomations(threadId: string): void {
     if (this.#disposed || this.#snapshot.session !== "authenticated") return;
-    const signal = this.#detailReadSignal(threadId);
-    if (!signal) return;
-    const pending = this.#automationReads.get(threadId);
-    if (pending) {
-      pending.again = true;
-      return;
-    }
-    const read = { again: false };
-    this.#automationReads.set(threadId, read);
-    void this.#loadAutomations(threadId, read, signal)
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.#automationReads.get(threadId) !== read) return;
-        this.#automationReads.delete(threadId);
-        if (read.again) this.#ensureAutomations(threadId);
-      });
+    void this.#automationReads
+      .request(threadId, (read) => this.#loadAutomations(threadId, read), {
+        observed: () => this.#detailReadSignal(threadId) !== undefined,
+      })
+      .catch(() => undefined);
   }
 
-  async #loadAutomations(
-    threadId: string,
-    read: { again: boolean },
-    signal: AbortSignal,
-  ): Promise<void> {
+  async #loadAutomations(threadId: string, read: FencedRead): Promise<void> {
+    const detailSignal = this.#detailReadSignal(threadId);
+    if (!detailSignal) return;
+    const signal = AbortSignal.any([detailSignal, read.signal]);
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
@@ -3283,7 +3271,7 @@ export class HttpHostClient {
         listAutomations(this, threadId, signal),
       );
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
-      if (this.#automationReads.get(threadId) !== read) return;
+      if (!read.current()) return;
       const automations = familyAutomations(response, threadId);
       // None is an answer too: until it is held, nobody knows whether the task has one.
       const held = this.#snapshot.threadAutomations[threadId];
@@ -3295,7 +3283,7 @@ export class HttpHostClient {
     } catch (error) {
       if (
         this.#viewerStillCurrent(generation, userId) &&
-        this.#automationReads.get(threadId) === read &&
+        read.current() &&
         error instanceof HostClientRequestError &&
         (error.status === 403 || error.status === 404)
       ) {
@@ -4703,6 +4691,7 @@ export class HttpHostClient {
     // Their retries are gated on observation already; this also lets their timers go now.
     this.#taskReads.dispose();
     this.#assignmentReads.dispose();
+    this.#automationReads.dispose();
     this.#waitingRequestReads.dispose();
     disposeMessageOutbox(this);
     if (this.#ownsConnection) this.connection.dispose();

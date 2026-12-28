@@ -135,6 +135,8 @@ const decided: Readonly<Record<string, string>> = {
     "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.move / selected-covering":
     "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
+  "thread.input.steer / everything":
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.steer / selected-covering":
     "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.inputQueue.resume / selected-covering":

@@ -29,6 +29,7 @@ import { getThreadNamingInput } from "./execution-store.js";
 import { environmentIsAvailableToUser } from "./environment-store.js";
 import {
   assertThreadCaller,
+  callerAuthoritySource,
   callerThreadId,
   lockLineageConnection,
   lockThreadCaller,
@@ -1591,10 +1592,12 @@ export async function createThreadInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId,
-      authoritySource: jsonValue({
-        kind: "user-session",
-        userId: input.createdBy,
-      }),
+      authoritySource: jsonValue(
+        callerAuthoritySource(
+          input.authority?.kind === "connection" ? input.authority : undefined,
+          input.createdBy,
+        ),
+      ),
       dispatcherId: null,
       environmentId: input.environmentId,
       id: createId("command"),
@@ -2043,10 +2046,12 @@ export async function updateThreadExecutionSelection(
         .insertInto("commands")
         .values({
           actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
-          authoritySource: jsonValue({
-            kind: "user-session",
-            userId: input.requestedBy,
-          }),
+          authoritySource: jsonValue(
+            callerAuthoritySource(
+              input.authority?.kind === "connection" ? input.authority : undefined,
+              input.requestedBy,
+            ),
+          ),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),
@@ -2322,10 +2327,12 @@ export async function resumeThreadInputQueue(
         .insertInto("commands")
         .values({
           actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
-          authoritySource: jsonValue({
-            kind: "user-session",
-            userId: input.requestedBy,
-          }),
+          authoritySource: jsonValue(
+            callerAuthoritySource(
+              input.authority?.kind === "connection" ? input.authority : undefined,
+              input.requestedBy,
+            ),
+          ),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),
@@ -2461,10 +2468,12 @@ async function editThread(
         .insertInto("commands")
         .values({
           actorPrincipalId,
-          authoritySource: jsonValue({
-            kind: "user-session",
-            userId: input.requestedBy,
-          }),
+          authoritySource: jsonValue(
+            callerAuthoritySource(
+              input.authority?.kind === "connection" ? input.authority : undefined,
+              input.requestedBy,
+            ),
+          ),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),
@@ -2696,6 +2705,7 @@ export async function applyGeneratedThreadName(
 export async function updateThreadAccessMode(
   database: Kysely<DatabaseSchema>,
   input: {
+    readonly authority?: ThreadCallerAuthority;
     readonly person?: true;
     readonly accessMode: ThreadAccessMode;
     /** The mode it had when the person read and said yes to this one (`comparedDigest`). */
@@ -2706,6 +2716,13 @@ export async function updateThreadAccessMode(
 ): Promise<ThreadUpdateResult> {
   const accessMode = ThreadAccessModeSchema.parse(input.accessMode);
   return commitPersonalMutation(database, async (transaction) => {
+    if (input.authority) {
+      await lockThreadCaller(transaction, input.authority);
+      await assertThreadCaller(transaction, input.authority, {
+        threadId: input.threadId,
+        accessMode,
+      });
+    }
     if (input.person)
       await transaction
         .selectFrom("personalSettings")

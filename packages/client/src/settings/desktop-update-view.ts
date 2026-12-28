@@ -360,6 +360,7 @@ function settledOrActiveView(input: DesktopUpdateViewInput): DesktopUpdateView {
       headline: "Not running",
       detail: `Opensteer isn't running on ${name}. Open it there to update.`,
     };
+  if (state.preparing) return { ...base, headline: "Getting ready to restart…" };
   const copy = {
     ...settledCopy(state, name),
     ...(result?.tone === "success" && state.status === "idle" ? { headline: "Updated" } : {}),

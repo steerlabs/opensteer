@@ -1,6 +1,26 @@
 import type { Attachment } from "@opensteer/core";
 import { HostClientRequestError, type HostClient } from "./client.js";
 
+/** A finished unbound upload this close to its expiry is renewed before sending. */
+export const attachmentExpiryMarginMs = 10 * 60_000;
+
+/** When an unbound upload's reservation expires; a file already on a message never expires. */
+export function attachmentReservationExpiry(
+  attachment: Pick<Attachment, "expiresAt" | "messageId">,
+): number | null {
+  if (attachment.messageId) return null;
+  const at = Date.parse(attachment.expiresAt);
+  return Number.isFinite(at) ? at : null;
+}
+
+/** Whether an unbound upload reservation is expired or too close to expiry to send. */
+export function isAttachmentReservationStale(
+  expiresAt: number | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  return expiresAt != null && expiresAt <= now + attachmentExpiryMarginMs;
+}
+
 export interface StageAttachmentInput {
   readonly attachmentId: string | null;
   readonly mediaType: string;
@@ -28,7 +48,11 @@ export async function stageAttachment(
       const known = await client.getAttachment(attachmentId);
       input.signal.throwIfAborted();
       assertReservation(known, input, attachmentId);
-      if (known.state === "ready") return known;
+      if (known.state === "ready") {
+        if (!isAttachmentReservationStale(attachmentReservationExpiry(known))) return known;
+        attachmentId = null;
+        reservationKey = `attachment:replace:${input.attachmentId}`;
+      }
     } catch (error) {
       if (!(error instanceof HostClientRequestError && error.status === 404)) throw error;
       attachmentId = null;

@@ -1,13 +1,6 @@
 import type { PersonMessageInput, PersonMessageResult } from "@opensteer/database";
 import { OpensteerError } from "@opensteer/core";
-import type {
-  Sequence,
-  EnvironmentId,
-  ThreadAccessMode,
-  Thread,
-  ThreadId,
-  UserId,
-} from "@opensteer/core";
+import type { Sequence, EnvironmentId, Thread, ThreadId, UserId } from "@opensteer/core";
 import type {
   OpensteerStore,
   CommandRow,
@@ -141,13 +134,7 @@ export class CommandService {
       this.#store.placeThread(input),
     );
   }
-  updateThreadAccessMode(input: {
-    readonly person?: true;
-    readonly accessMode: ThreadAccessMode;
-    readonly compared?: string | undefined;
-    readonly requestedBy: UserId;
-    readonly threadId: ThreadId;
-  }): Promise<{
+  updateThreadAccessMode(input: Parameters<OpensteerStore["updateThreadAccessMode"]>[0]): Promise<{
     readonly asOfSequence: Sequence;
     readonly thread: Thread;
   }> {

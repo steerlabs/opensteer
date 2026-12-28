@@ -2828,12 +2828,14 @@ export async function admitCommand(
   const connection = execution.agentConnection;
   if (input.command.type === "plugins.publish" && !reach.reach)
     return { answer: "not_found", face: undefined, execution };
-  // Connected agents (and Runs in a connected agent's lineage) never open non-HTTP(S) pages as tabs.
   if (
     connection &&
-    input.command.type === "tab.open" &&
-    input.command.target.kind === "page" &&
-    !isAllowedConnectionPageUrl(input.command.target.url)
+    ((input.command.type === "tab.open" &&
+      input.command.target.kind === "page" &&
+      !isAllowedConnectionPageUrl(input.command.target.url)) ||
+      (input.command.type === "browser.session.start" &&
+        input.command.input.initialUrl !== undefined &&
+        !isAllowedConnectionPageUrl(input.command.input.initialUrl)))
   )
     throw forbidden("Use about:blank or an HTTP(S) URL without credentials.");
   // A connected agent's lineage never takes a task to a mode the agent may not hold
@@ -3116,6 +3118,7 @@ export async function admittedTaskStopThreads(
   ownerId: UserId,
   threadIds: readonly ThreadId[],
   execution: ExecutionAuthority | null,
+  approved = false,
 ): Promise<ReadonlySet<ThreadId>> {
   const threads = await commandTaskFacts(database)
     .where("id", "in", threadIds)
@@ -3126,8 +3129,13 @@ export async function admittedTaskStopThreads(
     threads
       .filter((thread) => {
         if (!execution) return true;
-        const reach = commandTaskReach(execution, thread, "thread.stop");
-        return reach.reach && reach.ownWork;
+        const reach = commandTaskReach(execution, thread, { type: "thread.stop" });
+        return (
+          reach.reach &&
+          (approved
+            ? sendEligible(execution.agentConnection, thread.originConnectionId)
+            : reach.ownWork)
+        );
       })
       .map(({ id }) => id),
   );
@@ -3221,25 +3229,44 @@ function commandTaskReach(
     ThreadRow,
     "id" | "createdBy" | "accessMode" | "originConnectionId" | "environmentId"
   >,
-  type: Command["type"],
+  command: Command | { readonly type: "thread.stop" },
   origin?: string | null,
 ): CommandReach {
   if (thread.createdBy !== execution.ownerUserId) return outOfReach;
   const connection = execution.agentConnection;
   const lineage = origin === undefined ? thread.originConnectionId : origin;
-  // The task the work runs in is its own, even without Tasks in the grant.
+  // Working in a task gives reach to it. Ownership follows its origin.
   if (connection && thread.id !== execution.threadId) {
     if (!agentGrantAllowsTasks(connection.grant) || !sendEligible(connection, lineage))
       return outOfReach;
   }
+  const ownLineage = lineage === (connection ? connection.agentConnectionId : null);
+  // An automation has its own origin, even when anchored to the task this work runs in.
+  const ownTask =
+    !connection ||
+    execution.mode === "full-access" ||
+    (ownLineage && command.type !== "node.stop") ||
+    command.type === "assignment.cancel" ||
+    (origin === undefined &&
+      thread.id === execution.threadId &&
+      (command.type === "thread.start" ||
+        command.type === "request.respond" ||
+        ((command.type === "run.interrupt" || command.type === "node.stop") &&
+          command.runId === execution.runId)));
   const mode =
-    type === "thread.stop" && connection && lineage === connection.agentConnectionId
+    command.type === "thread.stop" && connection && ownLineage
       ? minThreadAccessMode(thread.accessMode, connection.accessMode)
       : minThreadAccessMode(thread.accessMode, execution.ceiling);
+  // Queued work runs at the connection's mode or lower. This only relaxes the mode check.
+  const queued =
+    connection &&
+    command.type === "thread.sendMessage" &&
+    command.delivery !== "steer" &&
+    command.execution === undefined;
   return {
     reach: true,
-    ownWork: threadAccessModeAtMost(mode, execution.mode),
-    ownLineage: lineage === (connection ? connection.agentConnectionId : null),
+    ownWork: ownTask && (queued || threadAccessModeAtMost(mode, execution.mode)),
+    ownLineage,
     taskMode: thread.accessMode,
     environmentId: thread.environmentId,
   };
@@ -3250,7 +3277,7 @@ function commandTaskReach(
  * task is its own work. A task is reached in its lineage (a connection's own, or the person's
  * with `everything`) and only with Tasks in the grant; its mode decides own work. A Request, a
  * delegation and an automation are reached through the task they belong to; a Request of no task
- * through the connection that opened it, or, the person's own, the whole Home.
+ * through the connection that opened it. A Home question belongs to no connection.
  * A selected grant reaches a nameable thing only when the input names it the way the grant does;
  * one the Home cannot name from the input (a device app, a device-data grant, a plugin account,
  * a tab without a profile) is outside until its family's store resolves it. Agents only: the
@@ -3542,7 +3569,7 @@ async function commandReach(
     const thread = await commandTaskFacts(database)
       .where("id", "=", threadId as ThreadId)
       .executeTakeFirst();
-    return thread ? commandTaskReach(execution, thread, command.type, origin) : outOfReach;
+    return thread ? commandTaskReach(execution, thread, command, origin) : outOfReach;
   };
   const both = (left: CommandReach, right: CommandReach): CommandReach => ({
     reach: left.reach && right.reach,
@@ -3689,6 +3716,27 @@ async function commandReach(
   }
   if (row.scope === "home") return inReach;
   if (row.scope === "other-connection") return connection ? outOfReach : inReach;
+  if (connection && (command.type === "thread.input.steer" || command.type === "node.stop")) {
+    const id = connection.agentConnectionId;
+    const run = await database
+      .selectFrom("runs")
+      .select("connectionId")
+      .where("threadId", "=", command.threadId)
+      .where("id", "=", command.type === "node.stop" ? command.runId : command.expectedRunId)
+      .executeTakeFirst();
+    if (!run || (run.connectionId !== null && run.connectionId !== id)) return outOfReach;
+    if (command.type === "thread.input.steer") {
+      if (run.connectionId !== id) return outOfReach;
+      const waiting = await database
+        .selectFrom("threadInputs")
+        .select(["authoritySource", "connectionId"])
+        .where("threadId", "=", command.threadId)
+        .where("messageId", "=", command.messageId)
+        .executeTakeFirst();
+      if (waiting?.connectionId !== id || waiting.authoritySource.kind === "user-session")
+        return outOfReach;
+    }
+  }
   switch (resource.kind) {
     case "task": {
       const requested: CommandReach = {
@@ -3697,22 +3745,13 @@ async function commandReach(
       };
       if (resource.id === null)
         return connection && !agentGrantAllowsTasks(connection.grant) ? outOfReach : requested;
-      const reached = both(await task(resource.id), requested);
-      // What a connection queues into a task runs at most at the connection's own mode, whatever
-      // the task's: it is its own work at that mode. A steer acts in the Run already going, and an
-      // AI choice becomes the task's own.
-      const message = command as { readonly delivery?: string; readonly execution?: unknown };
-      const queued =
-        connection &&
-        command.type === "thread.sendMessage" &&
-        message.delivery !== "steer" &&
-        message.execution === undefined;
-      return queued && reached.reach ? { ...reached, ownWork: requested.ownWork } : reached;
+      return both(await task(resource.id), requested);
     }
     case "request": {
       const request = await database
         .selectFrom("requests")
         .select([
+          "originatingRunId",
           "originatingThreadId",
           "originatingConnectionId",
           "requestedBy",
@@ -3731,10 +3770,18 @@ async function commandReach(
               !connection || request.originatingConnectionId === connection.agentConnectionId
               ? { ...inReach, ownLineage: connection !== null }
               : outOfReach
-            : // The person's own, of no task: reached as the whole Home is.
-              !connection || connection.grant.scope === "everything"
-              ? { ...inReach, ownLineage: connection === null }
+            : !connection && answerFace(request, command) !== 2
+              ? { ...inReach, ownLineage: true }
               : outOfReach;
+      if (
+        connection &&
+        request.originatingThreadId !== null &&
+        request.originatingThreadId === execution.threadId &&
+        !reach.ownLineage &&
+        request.originatingConnectionId !== connection.agentConnectionId &&
+        (execution.runId === null || request.originatingRunId !== execution.runId)
+      )
+        return outOfReach;
       // The face is read from the Request only once it is in reach: outside reads like missing.
       return reach.reach && command.type === "request.respond"
         ? { ...reach, face: answerFace(request, command) }
@@ -3743,10 +3790,17 @@ async function commandReach(
     case "assignment": {
       const assignment = await database
         .selectFrom("delegations")
-        .select("parentThreadId")
-        .where("id", "=", resource.id as never)
+        .innerJoin("runs as child", "child.id", "delegations.childRunId")
+        .select(["delegations.parentThreadId", "delegations.parentRunId", "child.connectionId"])
+        .where("delegations.id", "=", resource.id as never)
         .executeTakeFirst();
-      return assignment ? task(assignment.parentThreadId) : outOfReach;
+      if (!assignment) return outOfReach;
+      const parent = await task(assignment.parentThreadId);
+      if (!connection || !parent.reach) return parent;
+      const delegated =
+        (execution.runId !== null && assignment.parentRunId === execution.runId) ||
+        assignment.connectionId === connection.agentConnectionId;
+      return { ...parent, ownWork: delegated && parent.ownWork };
     }
     case "automation": {
       const trigger = await database
@@ -3761,11 +3815,10 @@ async function commandReach(
       return !connection || resource.id === connection.agentConnectionId ? inReach : outOfReach;
     case "tabs": {
       const ids = resource.ids ?? [];
-      // Opening a tab with no profile (a Guest page, a window, an app): no selected grant names
-      // it; it is the caller's own work only from a task of its own, or an agent's own work.
-      if (ids.length === 0)
-        return { reach: !selected, ownWork: !selected && (ownTask !== null || ownAgent !== null) };
-      return tabsReach(ids);
+      if (ids.length > 0) return tabsReach(ids);
+      // A connection must name the tab to establish who opened it.
+      if (connection && command.type === "tab.reopen") return { reach: !selected, ownWork: false };
+      return { reach: !selected, ownWork: !selected && (ownTask !== null || ownAgent !== null) };
     }
     case "tab-group": {
       // A group is reached only when every tab in it is: none of its tabs is in an archived
@@ -3819,6 +3872,7 @@ async function commandReach(
         )
         .select([
           "browserSessions.profileId",
+          "browserSessions.opener",
           "browserProfiles.ownerId as profileOwnerId",
           "browserProfiles.archivedAt as profileArchivedAt",
         ])
@@ -3836,6 +3890,22 @@ async function commandReach(
           !granted({ kind: "browser-profile", profileId: session.profileId }))
       )
         return outOfReach;
+      if (connection) {
+        const by = session.opener;
+        const opened =
+          (by?.kind === "agent" && by.connectionId === connection.agentConnectionId) ||
+          (by?.kind === "task" &&
+            by.threadId === ownTask &&
+            (
+              await database
+                .selectFrom("runs")
+                .select("connectionId")
+                .where("id", "=", by.runId)
+                .where("threadId", "=", by.threadId)
+                .executeTakeFirst()
+            )?.connectionId === connection.agentConnectionId);
+        return { reach: true, ownWork: opened };
+      }
       const used =
         (ownTask !== null || ownAgent !== null) &&
         (await database
@@ -3853,7 +3923,14 @@ async function commandReach(
       if (row.scope === "new" && resource.id === null) return inReach;
       const reach = resource.id === null ? !selected : await profile(resource.id);
       if (!reach) return outOfReach;
-      if (resource.task !== undefined) return task(resource.task);
+      if (resource.task !== undefined) {
+        const target = await task(resource.task);
+        if (connection && command.type === "browser.session.start") {
+          const opens = execution.mode === "auto" && (ownTask !== null || ownAgent !== null);
+          return { ...target, ownWork: target.ownWork && opens };
+        }
+        return target;
+      }
       // A tab its own task, or the agent itself, opens is its own work; a browser not started
       // for either is not.
       return {

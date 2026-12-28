@@ -934,6 +934,7 @@ export class BrowserController {
       void this.send({ event, type: "cdp.event" }).catch(() => undefined);
     });
     this.unsubscribeAgentCommand = this.ledger.onAgentCommand((surfaceId) => {
+      this.clipboard?.invalidate();
       this.clipboardWrites?.invalidate();
       this.withdrawPersonOffer(surfaceId);
       this.agentActedOnSave(surfaceId);
@@ -1013,6 +1014,7 @@ export class BrowserController {
       send: async (command) => {
         const targetId = command.sessionId ? client.attachedTargetId(command.sessionId) : null;
         if (targetId) this.ledger.recordAgentCommand(targetId);
+        const finish = this.clipboard?.agentStarted();
         const finishWrites = this.clipboardWrites?.agentStarted();
         const send = () => client.send(command, (id) => this.#passkeys?.record(id, "agent"));
         // As every command the Home relays: the tab is held for the command's whole duration,
@@ -1021,6 +1023,7 @@ export class BrowserController {
         try {
           return await (surfaceId ? this.ledger.use(surfaceId, send) : send());
         } finally {
+          finish?.();
           finishWrites?.();
         }
       },
@@ -1704,6 +1707,21 @@ export class BrowserController {
     return this.send(result);
   }
 
+  private beginPageClipboard(
+    active: { readonly page: BrowserPage; readonly surface: { readonly id: BrowserSurfaceId } },
+    consumerToken: string,
+    owner: string,
+  ): Promise<void> | undefined {
+    return this.clipboard?.begin(
+      active.page,
+      (items) =>
+        publishClipboardItems(pageClipboardWrite(active.surface.id, consumerToken), items, (m) =>
+          this.send(m),
+        ),
+      owner,
+    );
+  }
+
   private refuseClipboard(
     message: BrowserClientMessage,
     outcome: "refused" | "stale" = "refused",
@@ -2079,7 +2097,14 @@ export class BrowserController {
     message: BrowserClientMessage,
     admittedSurface: BrowserSurfaceId | null,
   ): Promise<void> {
-    await this.clipboard?.finish();
+    const keepPage =
+      admittedSurface &&
+      ((message.type === "input.pointer" &&
+        (message.action === "move" || message.action === "leave")) ||
+        (message.type === "input.key" && message.action === "up"))
+        ? this.ledger.binding(admittedSurface)?.page
+        : undefined;
+    await this.clipboard?.finish(keepPage ? inputProducer(message) : undefined, keepPage);
     if (admittedSurface) {
       const owner = this.menuConsumers.get(admittedSurface);
       if (owner && !preservesMenuConsumer(message, owner))
@@ -2449,13 +2474,7 @@ export class BrowserController {
       }
       if (message.type === "input.command") {
         if (message.consumerToken && !this.scriptRuns.has(active.surface.id))
-          await this.clipboard?.begin(active.page, (items) =>
-            publishClipboardItems(
-              pageClipboardWrite(active.surface.id, message.consumerToken!),
-              items,
-              (m) => this.send(m),
-            ),
-          );
+          await this.beginPageClipboard(active, message.consumerToken, inputProducer(message));
         const applied = await observer.command(
           message.contextId,
           message.command,
@@ -2571,13 +2590,7 @@ export class BrowserController {
       if (message.consumerToken && !this.scriptRuns.has(active.surface.id)) {
         const consumerToken = message.consumerToken;
         if (this.clipboard) {
-          await this.clipboard.begin(active.page, (items) =>
-            publishClipboardItems(
-              pageClipboardWrite(active.surface.id, consumerToken),
-              items,
-              (m) => this.send(m),
-            ),
-          );
+          await this.beginPageClipboard(active, consumerToken, inputProducer(message));
         } else if (
           this.clipboardWrites &&
           ((message.type === "input.pointer" && message.button === "left") ||

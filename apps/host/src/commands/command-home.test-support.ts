@@ -21,6 +21,7 @@ import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 
 export interface CommandHomeOptions {
   readonly engine?: Parameters<typeof connectCallerMachine>[1]["engine"];
+  readonly steers?: boolean;
   readonly webDistribution?: HostConfig["webDistribution"];
   readonly homeFilesTransport?: HomeFilesTransport;
   /** More of what the Host starts with. */
@@ -29,7 +30,7 @@ export interface CommandHomeOptions {
 
 export async function commandHome(
   close: (() => Promise<unknown>)[],
-  { engine, webDistribution, homeFilesTransport, start }: CommandHomeOptions = {},
+  { engine, steers, webDistribution, homeFilesTransport, start }: CommandHomeOptions = {},
 ) {
   const database = await cloneTestDatabase("host");
   close.unshift(async () => database.drop?.());
@@ -43,6 +44,7 @@ export async function commandHome(
   const machine = await connectCallerMachine(host, {
     name: "Commands computer",
     ...(engine ? { engine } : {}),
+    ...(steers ? { steers } : {}),
     token: host.hostingRunnerEnrollmentToken,
   });
   close.unshift(() => machine.close());

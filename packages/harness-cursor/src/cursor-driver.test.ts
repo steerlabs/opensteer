@@ -8,6 +8,7 @@ import {
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
+  OpensteerError,
   attachmentImageMaxPixels,
   attachmentMaxBytes,
   createId,
@@ -17,6 +18,7 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  HarnessSteerDeliveryUnknownError,
   type HarnessEvent,
   type HarnessInput,
   type HarnessInspectionContext,
@@ -1579,6 +1581,118 @@ process.exit(42);
     });
     expect(events.some((e) => e.type === "run.interrupted")).toBe(true);
     await adapter.close();
+  });
+
+  it("keeps unclear steer outcomes unknown and follow-up declines refused", async () => {
+    for (const mode of ["sdk-error", "exit", "timeout", "refused"] as const) {
+      const root = await makeRoot();
+      const fakeWorkerPath = join(root, `fake-cursor-steer-${mode}.mjs`);
+      await writeFile(
+        fakeWorkerPath,
+        `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const mode = ${JSON.stringify(mode)};
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let activeSendId = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.type === "open") {
+    write({ type: "response", id: req.id, ok: true, result: { agentId: "agent-steer-ipc" } });
+    return;
+  }
+  if (req.type === "send") {
+    activeSendId = req.id;
+    write({
+      type: "response",
+      id: req.id,
+      ok: true,
+      result: { agentId: "agent-steer-ipc", runId: "run-steer-ipc" },
+    });
+    write({
+      type: "delta",
+      sendId: req.id,
+      update: { type: "thinking-delta", text: "Working..." },
+    });
+    return;
+  }
+  if (req.type === "steer") {
+    if (mode === "timeout") return;
+    if (mode === "exit") process.exit(1);
+    if (mode === "sdk-error") {
+      write({
+        type: "response",
+        id: req.id,
+        ok: false,
+        error: { method: "run.steer", cause: { name: "Error", message: "stream dropped" } },
+      });
+      return;
+    }
+    write({ type: "response", id: req.id, ok: true, result: "revert_to_followup" });
+    return;
+  }
+  if (req.type === "cancel") {
+    write({ type: "response", id: req.id, ok: true, result: null });
+    if (activeSendId === req.sendId) {
+      activeSendId = null;
+      write({ type: "runDone", sendId: req.sendId, ok: true, result: { status: "cancelled" } });
+    }
+    return;
+  }
+  if (req.type === "closeSession") {
+    write({ type: "response", id: req.id, ok: true, result: null });
+    return;
+  }
+  if (req.type === "close") {
+    write({ type: "response", id: req.id, ok: true, result: null });
+    process.exit(0);
+  }
+});
+`,
+      );
+      await chmod(fakeWorkerPath, 0o700);
+      const driver = new CursorHarnessDriver({
+        nodeExecutable: process.execPath,
+        sdkRunner: new CursorSdkProcessRunner({
+          controlRpcTimeoutMs: 120,
+          nodeExecutable: process.execPath,
+          workerScriptPath: fakeWorkerPath,
+        }),
+      });
+      const adapter = await driver.create({
+        config: {},
+        instanceId: createId("harnessInstance"),
+        sourceId: "cursor",
+      });
+      const session = await adapter.startSession(makeSessionContext(root));
+      try {
+        await collectSessionEvents(session, async () => {
+          const working = new Deferred<void>();
+          const turn = session.execute(
+            makeRunInput("Long running task", { onWorking: () => working.resolve() }),
+          );
+          await working.promise;
+          const rejection = await session.steer!({
+            input: makeTextInput("Change direction"),
+          }).then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+          if (mode === "refused") {
+            expect(rejection).toBeInstanceOf(OpensteerError);
+            expect(rejection).not.toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+            expect(rejection).toMatchObject({ code: "conflict" });
+          } else {
+            expect(rejection).toBeInstanceOf(HarnessSteerDeliveryUnknownError);
+          }
+          if (mode !== "exit") await session.interrupt();
+          await turn;
+        });
+      } finally {
+        await adapter.close();
+      }
+    }
   });
 
   it("honors dependencies typing cleanly", () => {

@@ -487,6 +487,7 @@ export class CursorSdkWorkerProcess {
 }
 
 export interface CursorSdkProcessRunnerOptions {
+  readonly controlRpcTimeoutMs?: number;
   readonly nodeExecutable: string;
   readonly runtimeCacheDirectory?: string;
   /** Injectable worker entry script path for unit tests verifying real NDJSON worker IPC. */
@@ -549,6 +550,7 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
     input.protocolLogger?.logIncoming("agent.opened", { agentId: opened.agentId });
 
     let closed = false;
+    const rpcTimeoutMs = this.#options.controlRpcTimeoutMs ?? controlRpcTimeoutMs;
     return {
       agentId: opened.agentId,
       exited: worker.exited,
@@ -609,7 +611,7 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
             const outcome = await worker.request<SteerAckOutcome>(
               { id: worker.nextId(), sendId, text, type: "steer" },
               "run.steer",
-              controlRpcTimeoutMs,
+              rpcTimeoutMs,
             );
             input.protocolLogger?.logIncoming("run.steered", { outcome, runId: started.runId });
             return outcome;
@@ -619,7 +621,7 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
             await worker.request(
               { id: worker.nextId(), sendId, type: "cancel" },
               "run.cancel",
-              controlRpcTimeoutMs,
+              rpcTimeoutMs,
             );
           },
         };
@@ -628,20 +630,20 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
         await worker.request(
           { id: worker.nextId(), sessionId, shellId, type: "stopBackgroundShell" },
           "backgroundShell.stop",
-          controlRpcTimeoutMs,
+          rpcTimeoutMs,
         );
       },
       listMessages: async () =>
         worker.request<readonly AgentMessage[]>(
           { id: worker.nextId(), sessionId, type: "listMessages" },
           "agent.messages.list",
-          controlRpcTimeoutMs,
+          rpcTimeoutMs,
         ),
       readContextUsage: async () => {
         const result = await worker.request<CursorContextUsage | null>(
           { id: worker.nextId(), sessionId, type: "readContextUsage" },
           "agent.checkpoint.load",
-          controlRpcTimeoutMs,
+          rpcTimeoutMs,
         );
         return result ?? undefined;
       },
@@ -654,13 +656,13 @@ export class CursorSdkProcessRunner implements CursorSdkRunner {
             type: "runCheckpointed",
           },
           "agent.run.get",
-          controlRpcTimeoutMs,
+          rpcTimeoutMs,
         ),
       rewindAfterRun: async (runId) => {
         await worker.request(
           { id: worker.nextId(), runId, sessionId, type: "rewindAfterRun" },
           "agent.rewind",
-          controlRpcTimeoutMs,
+          rpcTimeoutMs,
         );
       },
       close: async () => {

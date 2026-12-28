@@ -476,6 +476,7 @@ export const Composer = memo(function Composer(props: {
       (sourceText.trim() === "" && staged.items.length === 0 && places.chosen === 0)
     )
       return;
+    if (staged.renew()) return;
     // Every file is on the Host, or Send is not offered: words never go on
     // without the files meant to travel with them.
     const carried = staged.items;

@@ -428,6 +428,17 @@ export function taskDoneQuestion(
   };
 }
 
+/**
+ * Whether a Done row still waits in the open Tasks list: ordinary tasks wait while unread or
+ * while the person is still reading one already held there; turned-off chats go straight to Done.
+ */
+function doneWaitsInOpen(
+  task: { readonly chat: boolean; readonly id: string; readonly unread: boolean },
+  heldDoneId: string | null = null,
+): boolean {
+  return !task.chat && (task.unread || task.id === heldDoneId);
+}
+
 function arrange(
   snapshot: TaskListSource,
   tasks: TaskListState | null,
@@ -441,13 +452,18 @@ function arrange(
       ? options.openThreadId
       : null;
   // An unread Done task keeps its place, though only a Done list may hold it, and stays while open.
-  const keptDone = doneEntries.filter(
-    ({ thread }) =>
-      thread.id === heldDoneId ||
-      isThreadUnread({
-        ...thread,
-        lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
-      }),
+  const keptDone = doneEntries.filter(({ thread }) =>
+    doneWaitsInOpen(
+      {
+        chat: thread.chat === true,
+        id: thread.id,
+        unread: isThreadUnread({
+          ...thread,
+          lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
+        }),
+      },
+      heldDoneId,
+    ),
   );
   const groups = new Map<string, TaskListItem[]>();
   for (const { id } of snapshot.taskGroups ?? []) groups.set(id, []);
@@ -467,8 +483,8 @@ function arrange(
   let running = 0;
   for (const entry of entries) {
     const row = draw(entry, asks.get(entry.thread.id) ?? []);
-    if (entry.thread.chat && !row.done) {
-      chats.push(row);
+    if (entry.thread.chat) {
+      (row.done ? done : chats).push(row);
       continue;
     }
     if (row.snoozedUntil && !row.done) {
@@ -476,7 +492,10 @@ function arrange(
       continue;
     }
     if (row.tone === "working") running++;
-    if (row.done && !row.unread && row.threadId !== heldDoneId) {
+    if (
+      row.done &&
+      !doneWaitsInOpen({ chat: false, id: row.threadId, unread: row.unread }, heldDoneId)
+    ) {
       done.push(row);
       continue;
     }
@@ -710,6 +729,18 @@ function attributedRequests(
   return byThread;
 }
 
+function taskFailureCode({ failureCode, thread }: TaskEntry) {
+  // Task pages omit failureCode but populate usage-limit fields only for a usage-limit failure.
+  return (
+    failureCode ??
+    thread.failureCode ??
+    (thread.status === "failed" &&
+    (thread.usageLimitResetAt || thread.limitRecovery || thread.failureProviderCode)
+      ? harnessUsageLimitFailureCode
+      : null)
+  );
+}
+
 function rowOf(
   snapshot: TaskListSource,
   entry: TaskEntry,
@@ -721,7 +752,7 @@ function rowOf(
   const groupId = (pending?.groupId === undefined ? thread.groupId : pending.groupId) ?? null;
   const { originConnectionId } = thread;
   const work = taskWorkView(thread);
-  const rawFailureCode = entry.failureCode ?? thread.failureCode ?? null;
+  const rawFailureCode = taskFailureCode(entry);
   const lastVisitedAt = snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt;
   const unread = isThreadUnread({ ...thread, lastVisitedAt });
   const unprovenStop = thread.status === "failed" && rawFailureCode === runTerminationUnprovenCode;
@@ -905,7 +936,7 @@ function taskLine(
     case "idle":
       return "Idle";
     case "failed": {
-      const code = entry.failureCode ?? entry.thread.failureCode;
+      const code = taskFailureCode(entry);
       if (code === harnessUsageLimitFailureCode) return "Limited";
       return entry.failure ?? "Couldn’t finish";
     }
@@ -1208,7 +1239,11 @@ export function doneTaskList(snapshot: TaskListSource, deploymentId?: string): D
   const rows = list.entries
     .filter(({ thread }) => thread.listed && thread.doneAt !== null)
     .map((entry) => draw(entry, []))
-    .filter((row) => row.done && !row.unread)
+    .filter(
+      (row) =>
+        row.done &&
+        !doneWaitsInOpen({ chat: row.chat !== undefined, id: row.threadId, unread: row.unread }),
+    )
     // Pages merge in asked order; Done reads newest Done first.
     .sort(
       (left, right) =>

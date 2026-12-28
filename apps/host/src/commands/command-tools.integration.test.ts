@@ -1,3 +1,5 @@
+import { BrowserService } from "../browser/browser-service.js";
+import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { agentToolHostRoutePath } from "@opensteer/protocol/agent-tool-relay";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,13 +21,22 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   createId,
+  AgentConnectionIdSchema,
   HarnessInstanceIdSchema,
+  harnessUsageLimitFailureCode,
+  ModelSelectionSchema,
   RequestIdSchema,
   type AgentGrant,
   type ThreadId,
 } from "@opensteer/core";
 import { RunnerRegistry } from "@opensteer/orchestration";
-import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  PluginStore,
+  CommandRequestStore,
+  admitCommand,
+  openAgentWork,
+} from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
 import {
@@ -34,11 +45,14 @@ import {
 } from "../mcp/connections/connection-authenticator.js";
 import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import {
+  acceptCallerRun,
   dispatchCallerRun,
+  waitForExecute,
   startPrivateMachineHost,
   waitForValue,
 } from "../runtime/private-machine-host.test-support.js";
-import { CommandRequestService } from "./requests.js";
+import { commandActivity } from "./activity.js";
+import { CommandRequestService, type ProposerLineageKey } from "./requests.js";
 import { pluginFixture } from "../plugins/parts/server-runner.test-support.js";
 import { registeredHostRoutes } from "../server.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
@@ -46,6 +60,995 @@ import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.j
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
 import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { commandHome } from "./command-home.test-support.js";
+
+async function taskReview(
+  close: (() => Promise<unknown>)[],
+  shared?: Awaited<ReturnType<typeof commandHome>>,
+  accessMode: "approval-required" | "auto" = "approval-required",
+) {
+  const home = shared ?? (await commandHome(close, { steers: true }));
+  const { host, owner, connect } = home;
+  const agent = await connect({ scope: "everything" });
+  const { database, requests } = host.store;
+  await database
+    .updateTable("agentConnections")
+    .set({ accessMode })
+    .where("id", "=", agent.id)
+    .execute();
+  await openAgentWork(database, { userId: owner, connectionId: agent.id });
+  const service = new CommandRequestService({
+    store: new CommandRequestStore(database, requests),
+    database,
+    requests,
+  });
+  type Proposal = Parameters<CommandRequestService["propose"]>[0];
+  const propose = async (
+    command: Proposal["command"],
+    origin: Proposal["origin"] = { connectionId: agent.id },
+    face = 0,
+  ) => {
+    const proposerId = ("connectionId" in origin && origin.connectionId) || agent.id;
+    const result = await service.propose({
+      ownerUserId: owner,
+      command,
+      ask: { status: "ask", reason: "mode" },
+      face,
+      proposer: {
+        kind: "runId" in origin ? "run" : "connection",
+        name: "Commands agent",
+        taskTitle: null,
+        key: `connection:${proposerId}` as ProposerLineageKey,
+        connectionId: proposerId,
+        grantRevision: 1,
+      },
+      origin,
+      callKey: randomUUID(),
+    });
+    if (result.status !== "pending") throw new Error(result.status);
+    const { requestId } = result;
+    return { requestId, expectedRevision: (await requests.revision(requestId))! };
+  };
+  const approve = (proposal: Awaited<ReturnType<typeof propose>>) =>
+    testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "request.command.approve", idempotencyKey: randomUUID(), ...proposal },
+      { headers: host.ownerHeaders },
+    );
+  const queue = (threadId: ThreadId) =>
+    propose({
+      type: "thread.sendMessage",
+      idempotencyKey: randomUUID(),
+      threadId,
+      delivery: "queue",
+      content: [{ type: "text", text: "Continue" }],
+    });
+  const inputs = (threadId: ThreadId) =>
+    database
+      .selectFrom("threadInputs")
+      .select("connectionId")
+      .where("threadId", "=", threadId)
+      .execute();
+  return { ...home, agent, database, requests, propose, approve, queue, inputs };
+}
+
+it("applies each reviewed task command to the named task", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  const recheck = vi.spyOn(RunnerRegistry.prototype, "recheckThreadStop").mockResolvedValue({
+    proven: false,
+  });
+  try {
+    const { host, owner, database, machine, task, agent, propose, approve, queue, call, mcp } =
+      await taskReview(close);
+    const exceptions = {
+      "task.group.create": "Home list operation",
+      "task.group.rename": "Home list operation",
+      "task.group.delete": "Home list operation",
+      "assignment.cancel": "Ends an existing delegation tree",
+      "node.stop": "Ends one existing subagent",
+      "request.respond": "Answers the originating request",
+    };
+    const expected = (Object.keys(commandTable) as CommandType[]).filter((type) => {
+      const row = commandTable[type];
+      return (
+        row.family === "tasks" &&
+        row.faces.some((face) => face.class !== "person-view") &&
+        !Object.hasOwn(exceptions, type)
+      );
+    });
+    const checked = new Set<CommandType>();
+    const apply = async (command: Parameters<typeof propose>[0]) => {
+      const admission = await admitCommand(database, {
+        ownerUserId: owner,
+        subject: { kind: "connection", agentConnectionId: agent.id },
+        command,
+      });
+      expect(admission.answer, command.type).toBe("ask");
+      const card = await propose(command, undefined, admission.face ?? 0);
+      const key = `command-request:${card.requestId}`;
+      if (command.type === "thread.start" || command.type === "thread.sendMessage") {
+        expect((await host.store.requests.get(card.requestId))?.command?.command).toMatchObject({
+          execution: command.execution,
+          ...(command.type === "thread.start" ? { folder: command.folder } : {}),
+        });
+      }
+      expect(await approve(card), command.type).toMatchObject({ outcome: { status: "done" } });
+      // These effects use commandAttempts. A queued send also writes the input's own source.
+      if (
+        command.type === "thread.sendMessage" ||
+        command.type === "thread.access.update" ||
+        command.type === "thread.stop.recheck"
+      ) {
+        expect(
+          await database
+            .selectFrom("commandAttempts")
+            .select(["connectionId", "state"])
+            .where("idempotencyKey", "=", key)
+            .executeTakeFirstOrThrow(),
+          command.type,
+        ).toEqual({ connectionId: agent.id, state: "done" });
+      } else {
+        const row = await database
+          .selectFrom("commands")
+          .select("authoritySource")
+          .where("idempotencyKey", "=", key)
+          .executeTakeFirstOrThrow();
+        expect(row.authoritySource, command.type).toMatchObject({ connectionId: agent.id });
+      }
+      // The agent's history says an approved act once, as the person's answer.
+      const { entries } = await commandActivity(
+        database,
+        { name: async () => null },
+        { userId: owner, connectionId: agent.id },
+      );
+      const said = entries.filter(({ type }) => type === command.type);
+      expect(said.map(({ requestId }) => requestId)).toContain(card.requestId);
+      expect(said.map(({ requestId }) => requestId)).not.toContain(null);
+      checked.add(command.type);
+    };
+    const state = (id: ThreadId) =>
+      database.selectFrom("threads").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+    const target = await task("Review", "full-access");
+    const base = (threadId = target) => ({ threadId, idempotencyKey: randomUUID() });
+    const execution = {
+      harnessInstanceId: machine.harnessInstanceId,
+      modelSelection: ModelSelectionSchema.parse({
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        options: { effort: "medium" },
+      }),
+    };
+    const group = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "task.group.create", idempotencyKey: randomUUID(), name: "Review" },
+      { headers: host.ownerHeaders },
+    );
+    if (group.type !== "task.group.create") throw new Error(group.type);
+    const edits = [
+      [{ ...base(), type: "thread.rename", title: "Revised" }, { title: "Revised" }],
+      [{ ...base(), type: "thread.icon.set", icon: "calendar" }, { icon: "calendar" }],
+      [
+        { ...base(), type: "thread.group.set", groupId: group.group.id },
+        { groupId: group.group.id },
+      ],
+      [
+        { ...base(), type: "thread.execution.update", ...execution },
+        { modelSelection: { options: { effort: "medium" } } },
+      ],
+    ] as const;
+    for (const [command, change] of edits) {
+      await apply(command);
+      expect(await state(target), command.type).toMatchObject(change);
+    }
+
+    const chat = await task("Conversation", "full-access");
+    await apply({ ...base(chat), type: "thread.chat.set", chat: true });
+    expect((await state(chat)).chat).toBe(true);
+    await apply({ ...base(), type: "thread.stop.recheck" });
+    expect(recheck).toHaveBeenCalledWith(machine.environmentId, target, expect.anything());
+    await apply({ ...base(), type: "thread.stop" });
+    expect((await state(target)).inputQueuePaused).toBe(true);
+    await apply({ ...base(), type: "thread.inputQueue.resume" });
+    expect((await state(target)).inputQueuePaused).toBe(false);
+
+    const background = await task("Background", "full-access");
+    await database
+      .updateTable("threads")
+      .set({
+        backgroundWork: {
+          runnerBootId: randomUUID(),
+          sequence: 1,
+          items: [{ kind: "command", id: "job", label: "Review" }],
+        },
+      })
+      .where("id", "=", background)
+      .execute();
+    await apply({ ...base(background), type: "thread.backgroundWork.stop" });
+    expect((await state(background)).backgroundWork?.stopping).toBe(true);
+
+    const limited = await task("Limit", "full-access");
+    const prior = await dispatchCallerRun(host, machine, {
+      key: "limit",
+      title: "Limit",
+      threadId: limited,
+    });
+    await prior.complete();
+    const resetAt = new Date(Date.now() + 3_600_000).toISOString();
+    await database
+      .updateTable("runs")
+      .set({
+        status: "failed",
+        failure: {
+          code: harnessUsageLimitFailureCode,
+          status: "failed",
+          retryable: false,
+          message: "Usage limit",
+          usageLimitResetAt: resetAt,
+        },
+      })
+      .where("id", "=", prior.runId)
+      .execute();
+    await database
+      .updateTable("threads")
+      .set({
+        status: "failed",
+        failureCode: harnessUsageLimitFailureCode,
+        usageLimitResetAt: new Date(resetAt),
+        inputQueuePaused: true,
+      })
+      .where("id", "=", limited)
+      .execute();
+    await apply({
+      ...base(limited),
+      type: "thread.limitRecovery.set",
+      runId: prior.runId,
+      resetAt,
+      autoResume: true,
+    });
+    expect((await state(limited)).limitRecovery).toMatchObject({
+      runId: prior.runId,
+      autoResume: true,
+    });
+
+    const threadId = await task("Inputs", "full-access");
+    const turn = await dispatchCallerRun(host, machine, {
+      key: "inputs",
+      title: "Inputs",
+      threadId,
+    });
+    const enqueue = async (text: string) =>
+      (
+        await host.store.enqueueThreadInput({
+          ...base(threadId),
+          requestedBy: owner,
+          source: { kind: "human" },
+          policy: "queue",
+          content: [{ type: "text", text }],
+        })
+      ).message.id;
+    const first = await enqueue("First");
+    const last = await enqueue("Last");
+    const queued = (messageId: typeof first) =>
+      database
+        .selectFrom("threadInputs")
+        .select(["queueRank", "state", "runId", "steerCommandId"])
+        .where("messageId", "=", messageId)
+        .executeTakeFirstOrThrow();
+    await apply({
+      ...base(threadId),
+      type: "thread.input.move",
+      messageId: last,
+      beforeMessageId: first,
+    });
+    expect(Number((await queued(last)).queueRank)).toBeLessThan(
+      Number((await queued(first)).queueRank),
+    );
+    await apply({ ...base(threadId), type: "thread.input.cancel", messageId: first });
+    expect((await queued(first)).state).toBe("cancelled");
+    const waiting = async (target: ThreadId) => {
+      expect(await approve(await queue(target))).toMatchObject({ outcome: { status: "done" } });
+      return (
+        await database
+          .selectFrom("threadInputs")
+          .select("messageId")
+          .where("threadId", "=", target)
+          .where("connectionId", "=", agent.id)
+          .where("state", "=", "pending")
+          .executeTakeFirstOrThrow()
+      ).messageId;
+    };
+    const agentMessage = await waiting(threadId);
+    const refused = async (
+      target: ThreadId,
+      expectedRunId: typeof turn.runId,
+      messageId: typeof first,
+    ) => {
+      const cards = () => database.selectFrom("requests").select("id").orderBy("id").execute();
+      const before = await cards();
+      const result = await call(agent.client, "opensteer_command", {
+        command: { type: "thread.input.steer", threadId: target, expectedRunId, messageId },
+        onPending: "return",
+      });
+      expect(result.structuredContent).toMatchObject({ error: { code: "not_found" } });
+      expect(await cards()).toEqual(before);
+      expect(await queued(messageId)).toMatchObject({
+        state: "pending",
+        runId: null,
+        steerCommandId: null,
+      });
+      expect(
+        await database
+          .selectFrom("commands")
+          .select("id")
+          .where("runId", "=", expectedRunId)
+          .where("type", "in", ["run.steer", "run.restart"])
+          .execute(),
+      ).toEqual([]);
+    };
+    await refused(threadId, turn.runId, agentMessage);
+    await refused(threadId, turn.runId, last);
+
+    const connected = await task("Connected inputs", "full-access");
+    const sent = waitForExecute(machine.primary.socket, undefined, connected);
+    expect(await approve(await queue(connected))).toMatchObject({ outcome: { status: "done" } });
+    const active = await acceptCallerRun(host, machine, await sent);
+    const human = await host.store.enqueueThreadInput({
+      ...base(connected),
+      requestedBy: owner,
+      source: { kind: "human" },
+      policy: "queue",
+      content: [{ type: "text", text: "Mine" }],
+    });
+    await refused(connected, active.runId, human.message.id);
+    const own = await waiting(connected);
+    await apply({
+      ...base(connected),
+      type: "thread.input.steer",
+      messageId: own,
+      expectedRunId: active.runId,
+    });
+    expect(await queued(own)).toMatchObject({
+      runId: active.runId,
+      steerCommandId: expect.any(String),
+    });
+    await expect(
+      host.store.admitExecution({
+        ownerUserId: owner,
+        subject: { kind: "binding", bindingId: `run:${active.runId}` },
+      }),
+    ).resolves.toMatchObject({
+      mode: "approval-required",
+      agentConnection: { agentConnectionId: agent.id },
+    });
+    const ownTask = await task("Run inputs", "approval-required");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", ownTask)
+      .execute();
+    const ownRun = await dispatchCallerRun(host, machine, {
+      key: "run-inputs",
+      title: "Run inputs",
+      threadId: ownTask,
+    });
+    const runClient = await mcp(
+      new URL(hostInternalRoutePaths.mcp, host.origin),
+      ownRun.toolsToken,
+    );
+    const runCommand = async (command: object) => {
+      const result = await call(runClient, "opensteer_command", { command, onPending: "return" });
+      expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({
+        status: "done",
+      });
+    };
+    await runCommand({
+      type: "thread.sendMessage",
+      threadId: ownTask,
+      delivery: "queue",
+      content: [{ type: "text", text: "From this Run" }],
+    });
+    const pending = () =>
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "connectionId", "authoritySource"])
+        .where("threadId", "=", ownTask)
+        .where("state", "=", "pending");
+    const authored = await pending().executeTakeFirstOrThrow();
+    expect(authored).toMatchObject({
+      connectionId: agent.id,
+      authoritySource: { kind: "thread-agent", runId: ownRun.runId },
+    });
+    const typed = await host.store.enqueueThreadInput({
+      ...base(ownTask),
+      requestedBy: owner,
+      source: { kind: "human" },
+      policy: "queue",
+      content: [{ type: "text", text: "From the person" }],
+    });
+    expect(
+      await pending().where("messageId", "=", typed.message.id).executeTakeFirstOrThrow(),
+    ).toMatchObject({ connectionId: agent.id, authoritySource: { kind: "user-session" } });
+    await refused(ownTask, ownRun.runId, typed.message.id);
+    await runCommand({
+      type: "thread.input.steer",
+      threadId: ownTask,
+      expectedRunId: ownRun.runId,
+      messageId: authored.messageId,
+    });
+    expect(await queued(authored.messageId)).toMatchObject({
+      runId: ownRun.runId,
+      steerCommandId: expect.any(String),
+    });
+    expect(await queued(typed.message.id)).toMatchObject({
+      state: "pending",
+      steerCommandId: null,
+    });
+    await apply({ ...base(threadId), type: "run.interrupt", runId: turn.runId });
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("type")
+        .where("runId", "=", turn.runId)
+        .where("type", "=", "run.interrupt")
+        .executeTakeFirst(),
+    ).toBeDefined();
+
+    const folder = "/tmp/review";
+    await apply({
+      type: "thread.start",
+      idempotencyKey: randomUUID(),
+      parentThreadId: target,
+      folder,
+      execution: { ...execution, accessMode: "full-access" },
+      content: [{ type: "text", text: "Review" }],
+      title: "Child",
+    });
+    const child = await database
+      .selectFrom("threads")
+      .select(["id", "originConnectionId", "folder", "accessMode"])
+      .where("parentThreadId", "=", target)
+      .executeTakeFirstOrThrow();
+    expect(child).toMatchObject({
+      originConnectionId: agent.id,
+      accessMode: "full-access",
+      folder,
+    });
+
+    const inbox = await task("Inbox", "full-access");
+    await apply({
+      ...base(inbox),
+      type: "thread.sendMessage",
+      delivery: "queue",
+      execution: { ...execution, accessMode: "full-access" },
+      content: [{ type: "text", text: "Review" }],
+    });
+    const input = await database
+      .selectFrom("threadInputs")
+      .select(["authoritySource", "connectionId", "execution"])
+      .where("threadId", "=", inbox)
+      .executeTakeFirstOrThrow();
+    expect(input).toMatchObject({
+      authoritySource: { connectionId: agent.id },
+      connectionId: agent.id,
+      execution: { accessMode: "full-access", modelSelection: { options: { effort: "medium" } } },
+    });
+    for (const id of [inbox, child.id]) {
+      const run = await database
+        .selectFrom("runs")
+        .select(["id", "connectionId"])
+        .where("threadId", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(run.connectionId).toBe(agent.id);
+      await expect(
+        host.store.admitExecution({
+          ownerUserId: owner,
+          subject: { kind: "binding", bindingId: `run:${run.id}` },
+        }),
+      ).resolves.toMatchObject({ mode: "approval-required" });
+    }
+    const finishing = await task("Finish", "full-access");
+    await apply({ ...base(finishing), type: "thread.done.set", done: true });
+    expect((await state(finishing)).doneAt).not.toBeNull();
+    const mode = await task("Mode", "full-access");
+    await apply({ ...base(mode), type: "thread.access.update", accessMode: "auto" });
+    expect((await state(mode)).accessMode).toBe("auto");
+    expect([...checked].sort()).toEqual(expected.sort());
+  } finally {
+    recheck.mockRestore();
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 120_000);
+
+it("keeps a reviewed mode change and a proposal from its Run in the connection's lineage", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, machine, database, agent, owner, task, requests, queue, propose, approve } =
+      await taskReview(close);
+    const threadId = await task("Inbox", "approval-required");
+    const raise = await propose(
+      {
+        type: "thread.access.update",
+        accessMode: "full-access",
+        threadId,
+        idempotencyKey: randomUUID(),
+      },
+      undefined,
+      1,
+    );
+    expect(await approve(raise)).toMatchObject({ outcome: { status: "done" } });
+    const state = () =>
+      database
+        .selectFrom("threads")
+        .select(["title", "accessMode", "originConnectionId"])
+        .where("id", "=", threadId)
+        .executeTakeFirstOrThrow();
+    expect(await state()).toMatchObject({ accessMode: "full-access", originConnectionId: null });
+    const message = await queue(threadId);
+    const sent = waitForExecute(machine.primary.socket, undefined, threadId);
+    expect(await approve(message)).toMatchObject({ outcome: { status: "done" } });
+    const run = await acceptCallerRun(host, machine, await sent);
+    const subject = { kind: "binding", bindingId: `run:${run.runId}` } as const;
+    await expect(host.store.admitExecution({ ownerUserId: owner, subject })).resolves.toMatchObject(
+      {
+        mode: "approval-required",
+        agentConnection: { agentConnectionId: agent.id },
+      },
+    );
+    const command = {
+      type: "thread.rename",
+      threadId,
+      title: "Updated",
+      idempotencyKey: randomUUID(),
+    } as const;
+    expect((await admitCommand(database, { ownerUserId: owner, subject, command })).answer).toBe(
+      "ask",
+    );
+    const card = await propose(command, { runId: run.runId, threadId });
+    expect((await requests.get(card.requestId))?.originatingThreadId).toBe(threadId);
+    expect(await approve(card)).toMatchObject({ outcome: { status: "done" } });
+    expect(await state()).toMatchObject({ title: "Updated", originConnectionId: null });
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("authoritySource")
+        .where("idempotencyKey", "=", `command-request:${card.requestId}`)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ authoritySource: { connectionId: agent.id } });
+    await run.complete();
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("limits answers in a shared task to the current Run or its connection", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, machine, database, owner, task, requests, queue, approve } =
+      await taskReview(close);
+    const threadId = await task("Questions", "full-access");
+    const earlier = await dispatchCallerRun(host, machine, {
+      key: "earlier",
+      title: "Questions",
+      threadId,
+    });
+    const question = async (originatingRunId: typeof earlier.runId) =>
+      (
+        await requests.create({
+          callId: randomUUID(),
+          kind: "person.question",
+          mode: "durable",
+          originatingRunId,
+          originatingThreadId: threadId,
+          payload: { kind: "person.question" },
+          presentation: {
+            kind: "form",
+            title: `Which one? ${originatingRunId}`,
+            fields: [
+              { id: "a", prompt: "Which?", custom: true, multiSelect: false, secret: false },
+            ],
+          },
+          requestedBy: owner,
+          requiredActor: "requester",
+        } as never)
+      ).request.id;
+    const prior = await question(earlier.runId);
+    await earlier.complete();
+    const sent = waitForExecute(machine.primary.socket, undefined, threadId);
+    await approve(await queue(threadId));
+    const current = await acceptCallerRun(host, machine, await sent);
+    const own = await question(current.runId);
+    for (const response of [
+      { type: "request.respond", response: { kind: "external", value: { decision: "declined" } } },
+      { type: "browser.sign-in.respond", decision: { decision: "decline" } },
+      { type: "browser.password-sign-in.respond", decision: { kind: "decline" } },
+    ]) {
+      const answer = async (requestId: typeof own) =>
+        (
+          await admitCommand(database, {
+            ownerUserId: owner,
+            subject: { kind: "binding", bindingId: `run:${current.runId}` },
+            command: { ...response, idempotencyKey: randomUUID(), requestId } as never,
+          })
+        ).answer;
+      expect(await answer(prior), response.type).toBe("not_found");
+      expect(await answer(own), response.type).toBe("ask");
+    }
+    await current.complete();
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("starts a separate Guest browser with the connection or Run that asked", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  const start = vi
+    .spyOn(BrowserService.prototype, "start")
+    .mockRejectedValue(new Error("No browser"));
+  try {
+    const {
+      host,
+      machine,
+      task,
+      agent,
+      queue,
+      propose,
+      approve,
+      connect,
+      call,
+      database,
+      owner,
+      runFor,
+    } = await taskReview(close);
+    const threadId = await task("Browser", "full-access");
+    const command = () => ({
+      type: "browser.session.start" as const,
+      idempotencyKey: randomUUID(),
+      input: {
+        threadId,
+        fresh: true as const,
+        reuseExisting: true,
+        initialUrl: "https://bank.example/",
+      },
+    });
+    await approve(await propose(command())).catch(() => undefined);
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: "agent",
+        opener: { kind: "agent", connectionId: agent.id },
+        reuseExisting: false,
+      }),
+      undefined,
+    );
+    const sent = waitForExecute(machine.primary.socket, undefined, threadId);
+    await approve(await queue(threadId));
+    const { runId } = await acceptCallerRun(host, machine, await sent);
+    await approve(await propose(command(), { runId, threadId })).catch(() => undefined);
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: "agent",
+        opener: { kind: "task", threadId, runId },
+        reuseExisting: false,
+      }),
+      undefined,
+    );
+    const direct = await connect({ scope: "everything" });
+    const own = await task("Agent browser", "full-access");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: direct.id })
+      .where("id", "=", own)
+      .execute();
+    await call(direct.client, "opensteer_command", {
+      command: { type: "browser.session.start", input: { ...command().input, threadId: own } },
+      onPending: "return",
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: "agent",
+        opener: { kind: "agent", connectionId: direct.id },
+        reuseExisting: false,
+      }),
+      undefined,
+    );
+    const personal = await runFor("full-access", "personal-browser");
+    const { input } = command();
+    await call(personal, "opensteer_command", {
+      command: { type: "browser.session.start", input },
+      onPending: "return",
+    });
+    expect(start.mock.calls.at(-1)).toStrictEqual([{ ...input, ownerId: owner }, { typed: false }]);
+  } finally {
+    start.mockRestore();
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("checks effective connection standing and the reviewed task state at the write", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const home = await commandHome(close);
+    for (const change of [
+      "mode",
+      "stop",
+      "disconnect",
+      "grant",
+      "task-mode",
+      "done",
+      "pause",
+      "parent-mode",
+      "parent-grant",
+    ] as const) {
+      const { host, owner, database, agent, task, propose, approve } = await taskReview(
+        close,
+        home,
+        "auto",
+      );
+      const threadId = await task("Original", "full-access");
+      let connectionId = agent.id;
+      if (change === "parent-mode" || change === "parent-grant") {
+        const plugins = new PluginStore(database);
+        const selection = {
+          ownerId: owner,
+          callerKey: "person",
+          name: `Tool ${randomUUID()}`,
+          publishKey: randomUUID(),
+          originConnectionId: agent.id,
+        };
+        const reserved = await plugins.reserve(selection);
+        if (reserved.kind === "replay") throw new Error("Unexpected replay");
+        await database.transaction().execute((tx) =>
+          plugins.commitVersion(tx, {
+            ...selection,
+            ...reserved,
+            pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+            pageSource: "pages",
+          }),
+        );
+        await new AgentConnectionStore(database).bindPlugin({
+          userId: owner,
+          pluginId: reserved.pluginId,
+          subject: { kind: "connection", agentConnectionId: agent.id },
+          connection: { grant: { scope: "everything" }, accessMode: "auto" },
+          widening: "parent-delegation",
+        });
+        connectionId = AgentConnectionIdSchema.parse(
+          (
+            await database
+              .selectFrom("agentConnections")
+              .select("id")
+              .where("pluginId", "=", reserved.pluginId)
+              .where("parentConnectionId", "=", agent.id)
+              .executeTakeFirstOrThrow()
+          ).id,
+        );
+        if (change === "parent-grant")
+          await database
+            .updateTable("threads")
+            .set({ originConnectionId: connectionId })
+            .where("id", "=", threadId)
+            .execute();
+      }
+      const card = await propose(
+        {
+          type: "thread.rename",
+          idempotencyKey: randomUUID(),
+          threadId,
+          title: "Reviewed",
+        },
+        { connectionId },
+      );
+      const write = host.store.renameThread.bind(host.store);
+      const rename = vi.spyOn(host.store, "renameThread").mockImplementationOnce(async (input) => {
+        const update = database.updateTable("agentConnections").where("id", "=", agent.id);
+        const target = database.updateTable("threads").where("id", "=", threadId);
+        switch (change) {
+          case "task-mode":
+            await target.set({ accessMode: "auto" }).execute();
+            break;
+          case "done":
+            await target.set({ doneAt: new Date() }).execute();
+            break;
+          case "pause":
+            await target.set({ inputQueuePaused: true, inputQueuePausedBy: owner }).execute();
+            break;
+          case "parent-mode":
+          case "mode":
+            await update.set({ accessMode: "approval-required", grantRevision: 2 }).execute();
+            break;
+          case "stop":
+            await update.set({ stoppedAt: new Date() }).execute();
+            break;
+          case "disconnect":
+            await update.set({ revokedAt: new Date(), revokedCause: "person" }).execute();
+            break;
+          case "parent-grant":
+          case "grant":
+            await update
+              .set({
+                grant: { scope: "selected", tasks: true, resources: [] },
+                grantRevision: 2,
+              })
+              .execute();
+            break;
+        }
+        return write(input);
+      });
+      try {
+        const outcome = await approve(card).catch(() => undefined);
+        if (outcome) expect(outcome, change).not.toMatchObject({ outcome: { status: "done" } });
+        expect(rename, change).toHaveBeenCalledOnce();
+        const saved = await database
+          .selectFrom("threads")
+          .select("title")
+          .where("id", "=", threadId)
+          .executeTakeFirstOrThrow();
+        expect(saved.title, change).toBe("Original");
+        expect(
+          await database
+            .selectFrom("commands")
+            .select("id")
+            .where("idempotencyKey", "=", `command-request:${card.requestId}`)
+            .executeTakeFirst(),
+          change,
+        ).toBeUndefined();
+      } finally {
+        rename.mockRestore();
+      }
+    }
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 90_000);
+
+it("keeps an approved message and its Run with the connection", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, owner, agent, database, task, queue, approve, inputs } = await taskReview(close);
+    const target = await task("Inbox", "full-access");
+    await approve(await queue(target));
+    expect(await inputs(target)).toEqual([{ connectionId: agent.id }]);
+    const run = await database
+      .selectFrom("runs")
+      .select(["id", "connectionId"])
+      .where("threadId", "=", target)
+      .executeTakeFirstOrThrow();
+    expect(run.connectionId).toBe(agent.id);
+    const execution = () =>
+      host.store.admitExecution({
+        ownerUserId: owner,
+        subject: { kind: "binding", bindingId: `run:${run.id}` },
+      });
+    await expect(execution()).resolves.toMatchObject({ mode: "approval-required" });
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "connection.revoke", idempotencyKey: randomUUID(), connectionId: agent.id },
+      { headers: host.ownerHeaders },
+    );
+    await expect(execution()).rejects.toThrow();
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("keeps a stopped queue paused and respects Stop before approval", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, owner, agent, database, task, queue, approve, inputs } = await taskReview(close);
+    const target = await task("Paused", "full-access");
+    await database
+      .updateTable("threads")
+      .set({ inputQueuePaused: true, inputQueuePausedBy: owner })
+      .where("id", "=", target)
+      .execute();
+    await approve(await queue(target));
+    expect(await inputs(target)).toEqual([{ connectionId: agent.id }]);
+    expect(
+      await database
+        .selectFrom("threads")
+        .select(["inputQueuePaused", "inputQueuePausedBy"])
+        .where("id", "=", target)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ inputQueuePaused: true, inputQueuePausedBy: owner });
+    const next = await task("Next", "full-access");
+    const pending = await queue(next);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "agent.stop", idempotencyKey: randomUUID(), connectionId: agent.id },
+      { headers: host.ownerHeaders },
+    );
+    await expect(approve(pending)).rejects.toThrow();
+    expect(await inputs(next)).toEqual([]);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("starts an approved child at the connection's mode", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { agent, database, task, propose, approve, machine } = await taskReview(close);
+    const parentThreadId = await task("Plan", "full-access");
+    await approve(
+      await propose({
+        type: "thread.start",
+        idempotencyKey: randomUUID(),
+        parentThreadId,
+        title: "Outline",
+        content: [{ type: "text", text: "Prepare the outline" }],
+        execution: {
+          harnessInstanceId: machine.harnessInstanceId,
+          modelSelection: ModelSelectionSchema.parse({
+            modelId: "gpt-5.6-sol",
+            options: { effort: "low" },
+            providerId: "openai",
+          }),
+        },
+      }),
+    );
+    expect(
+      await database
+        .selectFrom("threads")
+        .select(["originConnectionId", "accessMode"])
+        .where("parentThreadId", "=", parentThreadId)
+        .execute(),
+    ).toEqual([{ originConnectionId: agent.id, accessMode: "approval-required" }]);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("passes the proposing connection to the task stop transaction", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, agent, task, propose, approve, database } = await taskReview(close);
+    const threadId = await task("Review", "full-access");
+    const stop = vi.spyOn(host.store, "stopTask");
+    try {
+      await approve(await propose({ type: "thread.stop", idempotencyKey: randomUUID(), threadId }));
+      expect(stop.mock.calls[0]?.[0]).toMatchObject({
+        threadId,
+        subject: { kind: "connection", agentConnectionId: agent.id },
+        readmit: expect.any(Function),
+      });
+      expect(
+        await database
+          .selectFrom("threads")
+          .select("inputQueuePaused")
+          .where("id", "=", threadId)
+          .executeTakeFirstOrThrow(),
+      ).toMatchObject({ inputQueuePaused: true });
+    } finally {
+      stop.mockRestore();
+    }
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("renews a task question after the task state changes", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { owner, database, task, requests, approve, queue, inputs } = await taskReview(close);
+    for (const change of [
+      { accessMode: "auto" as const },
+      { inputQueuePaused: true, inputQueuePausedBy: owner },
+      { doneAt: new Date() },
+    ]) {
+      const target = await task("Review", "full-access");
+      const proposal = await queue(target);
+      await database.updateTable("threads").set(change).where("id", "=", target).execute();
+      await expect(approve(proposal)).rejects.toThrow();
+      expect(await requests.revision(proposal.requestId)).not.toBe(proposal.expectedRevision);
+      expect((await requests.get(proposal.requestId))?.status).toBe("pending");
+      expect(await inputs(target)).toEqual([]);
+    }
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
 
 it("keeps unsupported commands out of discovery and refuses them before parsing", async () => {
   const close: (() => Promise<unknown>)[] = [];
@@ -204,6 +1207,110 @@ it("keeps the connection lineage when the owner asks a task to apply its preview
       status: "cancelled",
       cancellationReason: "authority-revoked",
     });
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("asks once per task change and applies only the message the person approves", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, connect, call, task, owner, machine } = await commandHome(close);
+    const agent = await connect({ scope: "everything" });
+    const { database, requests } = host.store;
+    await database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", agent.id)
+      .execute();
+    const threadId = await task("Notes", "approval-required");
+    const run = await dispatchCallerRun(host, machine, {
+      key: "notes",
+      title: "Notes",
+      threadId,
+    });
+    const state = () =>
+      database
+        .selectFrom("threads")
+        .innerJoin("runs", "runs.threadId", "threads.id")
+        .select(["threads.title", "threads.doneAt", "threads.groupId", "runs.status"])
+        .where("runs.id", "=", run.runId)
+        .executeTakeFirstOrThrow();
+    const before = await state();
+    const ask = async (command: Record<string, unknown>) => {
+      const response = await call(agent.client, "opensteer_command", { command });
+      expect(response.structuredContent, JSON.stringify(response.content)).toMatchObject({
+        status: "pending",
+      });
+      const requestId = RequestIdSchema.parse(response.structuredContent?.requestId);
+      const waiting = await requests.waitingOnUserPage({ userId: owner, limit: 20 });
+      const pending = waiting.requests.filter(
+        ({ request }) => request.originatingConnectionId === agent.id,
+      );
+      expect(pending.map(({ request }) => request.id)).toEqual([requestId]);
+      expect((await requests.get(requestId))?.command?.command).toMatchObject(command);
+      return { requestId, expectedRevision: (await requests.revision(requestId))! };
+    };
+    const decline = async (proposal: Awaited<ReturnType<typeof ask>>) => {
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          idempotencyKey: randomUUID(),
+          ...proposal,
+          response: { kind: "form", answers: { decision: ["decline"] } },
+        },
+        { headers: host.ownerHeaders },
+      );
+      expect((await requests.get(proposal.requestId))?.status).toBe("declined");
+    };
+    for (const command of [
+      { type: "thread.stop" },
+      { type: "thread.done.set", done: true },
+      { type: "thread.done.set", done: false },
+      { type: "thread.rename", title: "Changed" },
+      { type: "thread.group.set", groupId: null },
+      { type: "run.interrupt", runId: run.runId },
+    ]) {
+      await decline(await ask({ ...command, threadId }));
+    }
+    expect(await state()).toEqual(before);
+    await run.complete();
+
+    const target = await task("Inbox", "full-access");
+    const queue = (text: string) =>
+      ask({
+        type: "thread.sendMessage",
+        threadId: target,
+        delivery: "queue",
+        content: [{ type: "text", text }],
+      });
+    const inputs = () =>
+      database
+        .selectFrom("threadInputs")
+        .innerJoin("messages", "messages.id", "threadInputs.messageId")
+        .select(["messages.content", "threadInputs.connectionId"])
+        .where("threadInputs.threadId", "=", target)
+        .execute();
+    const first = await queue("First");
+    expect(await inputs()).toEqual([]);
+    expect(
+      await database.selectFrom("runs").select("id").where("threadId", "=", target).execute(),
+    ).toEqual([]);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "request.command.approve", idempotencyKey: randomUUID(), ...first },
+      { headers: host.ownerHeaders },
+    );
+    const accepted = [{ connectionId: agent.id, content: [{ type: "text", text: "First" }] }];
+    expect(await inputs()).toEqual(accepted);
+    const second = await queue("Second");
+    expect(second.requestId).not.toBe(first.requestId);
+    expect(await inputs()).toEqual(accepted);
+    await decline(second);
+    expect(await inputs()).toEqual(accepted);
   } finally {
     for (const step of close) await step().catch(() => undefined);
   }

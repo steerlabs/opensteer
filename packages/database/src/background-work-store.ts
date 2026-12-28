@@ -18,6 +18,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { executionEnvironmentAdmitted, homeWorkWaiting } from "./resource-access.js";
+import { signedOutByRestore } from "./signed-out-by-restore.js";
 import { jsonValue, lockThreadRow } from "./store-primitives.js";
 import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
 import type { EnqueueThreadInputRequest } from "./thread-store.js";
@@ -176,14 +177,6 @@ export async function endUnfoundedBackgroundWork(database: Kysely<DatabaseSchema
     });
   }
 }
-
-/**
- * Whether a restore signed agent `f` out, or the agent whose plugin it is. Nobody asked for an end
- * then, so what it set up goes on.
- */
-export const signedOutByRestore = sql<boolean>`exists (
-    select 1 from agent_connections c left join agent_connections p on p.id = c.parent_connection_id
-    where c.id = f.id and 'restored' in (c.revoked_cause, p.revoked_cause))`;
 
 /**
  * Whether what task `t` has running can be agent `f`'s, who made it or worked in it and lost some

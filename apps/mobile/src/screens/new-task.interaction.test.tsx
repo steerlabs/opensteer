@@ -255,7 +255,12 @@ vi.mock("../thread/draft-attachments.js", () => ({
   draftAttachmentPart: () => null,
   forgetDraftFiles: harness.forgetDraftFiles,
   sameDraftAttachmentKeys: () => true,
-  useDraftAttachments: () => ({ items: [], release: () => undefined, settled: true }),
+  useDraftAttachments: () => ({
+    items: [],
+    release: () => undefined,
+    renew: () => false,
+    settled: true,
+  }),
 }));
 vi.mock("../thread/shelf/use-composer-shelf.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../thread/shelf/use-composer-shelf.js")>();

@@ -188,7 +188,7 @@ export function parseUsageLimitResetAt(
   if (relativeMatch?.[1]) {
     let totalMs = 0;
     const unitPattern =
-      /(\d+)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)\b/giu;
+      /(\d+)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?=\b|\d)/giu;
     for (const part of relativeMatch[1].matchAll(unitPattern)) {
       const amount = Number.parseInt(part[1]!, 10);
       const unit = part[2]!.toLowerCase();
@@ -201,14 +201,18 @@ export function parseUsageLimitResetAt(
     if (totalMs > 0) return new Date(referenceMs + totalMs).toISOString();
   }
 
-  // 4. Time-of-day only: "try again at 5:28 PM", "resets at 3 PM UTC"
+  // 4. Time-of-day only: "try again at 5:28 PM", "resets at 3 PM UTC", "resets at 14:00 UTC"
   const timeOnlyMatch =
-    /\b(?:try again|retry|resets?|available)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(AM|PM)(?:\s*(UTC|GMT))?\b/iu.exec(
+    /\b(?:try again|retry|resets?|available)\s+(?:at\s+)?(\d{1,2})(?::(\d{2})\s*(AM|PM)?|\s*(AM|PM))(?:\s*(UTC|GMT))?\b/iu.exec(
       trimmed,
     );
   if (timeOnlyMatch) {
-    const hm = parseHourMinute(timeOnlyMatch[1]!, timeOnlyMatch[2], timeOnlyMatch[3]);
-    const utc = timeOnlyMatch[4] !== undefined;
+    const hm = parseHourMinute(
+      timeOnlyMatch[1]!,
+      timeOnlyMatch[2],
+      timeOnlyMatch[3] ?? timeOnlyMatch[4],
+    );
+    const utc = timeOnlyMatch[5] !== undefined;
     if (hm !== null) {
       const ref = new Date(referenceMs);
       const year = utc ? ref.getUTCFullYear() : ref.getFullYear();

@@ -61,6 +61,7 @@ const DraftAttachmentsSchema = z
     z
       .strictObject({
         attachmentId: z.string().min(1).max(200).nullable(),
+        expiresAt: z.number().int().nonnegative().nullable().optional(),
         localUri: z.string().min(1).max(2_048).nullable(),
         mediaType: z.string().min(1).max(255),
         name: z.string().min(1).max(255),

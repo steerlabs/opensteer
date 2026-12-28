@@ -1427,11 +1427,7 @@ export function BrowserPage(props: {
       ...(props.pinChoice ? [props.pinChoice] : []),
       {
         destructive: true,
-        disabled: props.hosted
-          ? !props.connected
-          : !local &&
-            (!props.connected ||
-              !(listed?.state === "unavailable" || (session?.state === "ready" && tab))),
+        disabled: (props.hosted || !local) && !props.connected,
         icon: "xmark.circle",
         id: "close",
         label: "Close tab",

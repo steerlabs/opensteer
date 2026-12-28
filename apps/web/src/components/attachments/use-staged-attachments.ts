@@ -20,6 +20,8 @@ import {
   FileNotTaken,
   fileNotTakenText,
   mutationIdempotencyKey,
+  attachmentReservationExpiry,
+  isAttachmentReservationStale,
   stageAttachment,
   type FileSearchPlace,
   type HostClient,
@@ -121,8 +123,6 @@ interface State {
 const noItems: readonly StagedAttachment[] = [];
 const noState: State = { items: noItems, notice: null };
 const fallbackMediaType = "application/octet-stream";
-/** A finished upload this close to its expiry goes up again before it is sent. */
-const expiryMarginMs = 10 * 60_000;
 const addAgain = "This file has to be added again.";
 
 /** Whether two saved file lists carry the same files, regardless of object key order. */
@@ -457,7 +457,7 @@ class StagedFiles {
         (attachment) => {
           if (controller.signal.aborted) return;
           record.controller = null;
-          record.expiresAt = Date.parse(attachment.expiresAt);
+          record.expiresAt = attachmentReservationExpiry(attachment);
           record.part = artifactPart(attachment);
           this.#patch(localId, { part: record.part, status: "ready" });
         },
@@ -534,7 +534,7 @@ class StagedFiles {
           return;
         }
         record.controller = null;
-        record.expiresAt = Date.parse(attachment.expiresAt);
+        record.expiresAt = attachmentReservationExpiry(attachment);
         record.previewUrl = previewUrl;
         record.part = artifactPart(attachment);
         this.#patch(localId, { part: record.part, previewUrl, status: "ready" });
@@ -675,14 +675,13 @@ class StagedFiles {
   readonly dismissNotice = (): void => this.#set({ ...this.#state, notice: null });
 
   readonly renew = (): boolean => {
-    const stale = Date.now() + expiryMarginMs;
+    const now = Date.now();
     let renewing = false;
     for (const item of this.#state.items) {
       const record = this.#records.get(item.localId);
       if (!record) continue;
       if (item.status !== "ready" && item.status !== "failed") renewing = true;
-      if (item.status !== "ready" || record.expiresAt === null || record.expiresAt > stale)
-        continue;
+      if (item.status !== "ready" || !isAttachmentReservationStale(record.expiresAt, now)) continue;
       renewing = true;
       record.expiresAt = null;
       record.part = null;

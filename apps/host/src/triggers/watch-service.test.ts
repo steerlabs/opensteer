@@ -450,6 +450,7 @@ function options(
   fixture: ReturnType<typeof watchFixture>,
   overrides: Partial<WatchServiceOptions> & {
     readonly applyWatchStatus?: WatchServiceOptions["store"]["applyWatchStatus"];
+    readonly areAgentsStopped?: WatchServiceOptions["runners"]["areAgentsStopped"];
     readonly identityForEnvironment?: WatchServiceOptions["runners"]["identityForEnvironment"];
     readonly onChanged?: WatchServiceOptions["onChanged"];
     readonly onError?: WatchServiceOptions["onError"];
@@ -475,6 +476,7 @@ function options(
     onChanged: overrides.onChanged ?? (() => undefined),
     onError: overrides.onError ?? (() => undefined),
     runners: {
+      areAgentsStopped: overrides.areAgentsStopped ?? (() => false),
       identityForEnvironment: overrides.identityForEnvironment ?? (() => fixture.identity),
       reconcileWatches: overrides.reconcileWatches ?? (async () => undefined),
     },

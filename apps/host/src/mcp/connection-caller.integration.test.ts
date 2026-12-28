@@ -248,18 +248,14 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
         }),
       ),
     ).toContain("stronger access mode");
+    // The person's own task: a message asks the person first, and nothing waits or runs before.
     const sent = await send(cautious, fullAccess.id, "queue-capped-work");
-    expect(sent.isError, JSON.stringify(sent.content)).not.toBe(true);
-    const queued = await queuedRun(storeFixture, fullAccess.id);
-    expect(
-      await storeFixture.store.admitExecution({
-        ownerUserId: f.userId,
-        subject: { kind: "binding", bindingId: `run:${queued.id}` },
-      }),
-    ).toMatchObject({
-      mode: "approval-required",
-      agentConnection: { agentConnectionId: cautious.id },
-    });
+    expect(errorText(sent)).toContain("This needs the person in Opensteer.");
+    const { database } = storeFixture;
+    const inputs = database.selectFrom("threadInputs").select("messageId");
+    expect(await inputs.where("threadId", "=", fullAccess.id).execute()).toEqual([]);
+    const runs = database.selectFrom("runs").select("id");
+    expect(await runs.where("threadId", "=", fullAccess.id).execute()).toEqual([]);
     expect((await storeFixture.store.getThreadForOwner(fullAccess.id, f.userId))?.title).toBe(
       "Full access",
     );
@@ -2478,7 +2474,11 @@ describeStore("connection grants and lineage", (it) => {
         getEnvironment: store.getEnvironment.bind(store),
         runnerCapabilities: async () => identity.capabilities,
       },
-      runners: { identityForEnvironment: () => identity, reconcileWatches },
+      runners: {
+        areAgentsStopped: () => false,
+        identityForEnvironment: () => identity,
+        reconcileWatches,
+      },
       browser: { hasBrowserProfiles: async () => false },
       controlTokens: { issue },
       watchBrowserTokens: { issue },

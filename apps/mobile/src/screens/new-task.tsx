@@ -339,6 +339,7 @@ function NewTask(
       if (flushed === null || flushed.composing) return;
       words = flushed.text.trim();
     }
+    if (staged.renew()) return;
     const carriedPlaces = places.carried();
     const carried = staged.items;
     const source = await drafts.readSavedDraft(deploymentId, userId, draftKey);

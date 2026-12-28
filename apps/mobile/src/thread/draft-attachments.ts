@@ -1,7 +1,13 @@
 import { useDraftVersion } from "./use-draft-version.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import { type ArtifactContentPart, type Attachment } from "@opensteer/core";
-import { stageAttachment, type HostClient } from "@opensteer/client/host";
+import {
+  attachmentReservationExpiry,
+  isAttachmentReservationStale,
+  mutationIdempotencyKey,
+  stageAttachment,
+  type HostClient,
+} from "@opensteer/client/host";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import {
@@ -67,6 +73,11 @@ export interface DraftAttachments {
    */
   restore(returned: readonly RestoredAttachment[]): void;
   retry(key: string): void;
+  /**
+   * Renews any finished upload whose Host reservation is expired or about to expire;
+   * true while any file is uploading or being renewed, so sending waits.
+   */
+  renew(): boolean;
 }
 
 export interface RestoredAttachment {
@@ -288,6 +299,7 @@ export function useDraftAttachments(options: {
   const localRevision = useRef(0);
   const pendingWrites = useRef(0);
   const controllers = useRef(new Map<string, AbortController>());
+  const reservationKeys = useRef(new Map<string, string>());
   // Files the connection interrupted, by the ready revision they failed under:
   // they go again by themselves once the connection is back, not on a tap.
   const interrupted = useRef(new Map<string, number>());
@@ -318,11 +330,19 @@ export function useDraftAttachments(options: {
         releaseUpload(drafts, ownerKey(key), controller, false);
       }
     }
-    const next = stored.map((item) => ({
-      ...item,
-      error: item.status === "error" ? "This file did not finish uploading." : null,
-      retryable: true,
-    }));
+    const prior = new Map(saved.current.map((item) => [attachmentKey(item), item]));
+    const next = stored.map((item) => {
+      const held = item.status === "error" ? prior.get(attachmentKey(item)) : undefined;
+      const sameError = held?.status === "error" ? held : null;
+      return {
+        ...item,
+        error:
+          item.status === "error"
+            ? (sameError?.error ?? "This file did not finish uploading.")
+            : null,
+        retryable: sameError?.retryable ?? true,
+      };
+    });
     saved.current = next;
     latest.current = next;
     setItems(next);
@@ -357,15 +377,20 @@ export function useDraftAttachments(options: {
           if (mounted.current) setNotice("These attachments could not be saved on this phone.");
         });
       };
-      void stage(client, files, item, controller.signal, (attachmentId) => {
+      const reservationKey =
+        reservationKeys.current.get(key) ??
+        (item.localUri ? `attachment:${draftFileId(item.localUri)}` : "");
+      void stage(client, files, item, reservationKey, controller.signal, (attachmentId) => {
         if (controller.signal.aborted) return;
         remember({ attachmentId });
         update(key, { attachmentId });
       }).then(
         (attachment) => {
           if (controller.signal.aborted) return;
+          const expiresAt = attachmentReservationExpiry(attachment);
           const ready = {
             attachmentId: attachment.id,
+            ...(expiresAt === null ? {} : { expiresAt }),
             mediaType: attachment.mediaType,
             name: attachment.name,
             sizeBytes: attachment.sizeBytes,
@@ -392,7 +417,7 @@ export function useDraftAttachments(options: {
             error:
               failureWords(error, uploadWords, "This file could not be uploaded.") ??
               "This file could not be uploaded.",
-            retryable: retryable(error),
+            retryable: item.localUri !== null && retryable(error),
             status: "error",
           });
         },
@@ -401,8 +426,56 @@ export function useDraftAttachments(options: {
     [client, deploymentId, draftKey, drafts, files, ownerKey, update, userId],
   );
 
+  const renew = useCallback((): boolean => {
+    const now = Date.now();
+    let renewing = false;
+    for (const item of latest.current) {
+      if (item.status !== "ready" && item.status !== "error") renewing = true;
+      if (item.status !== "ready" || !isAttachmentReservationStale(item.expiresAt, now)) continue;
+      renewing = true;
+      const key = attachmentKey(item);
+      if (item.localUri === null) {
+        const expired: Partial<ComposerAttachment> = {
+          error: "This file is no longer available. Remove it and attach it again.",
+          expiresAt: null,
+          retryable: false,
+          status: "error",
+        };
+        latest.current = latest.current.map((candidate) =>
+          attachmentKey(candidate) === key ? { ...candidate, ...expired } : candidate,
+        );
+        update(key, expired);
+        continue;
+      }
+      // The old reservation is the Host's to expire; this phone still has the bytes.
+      reservationKeys.current.set(key, mutationIdempotencyKey("attachment"));
+      const renewed: ComposerAttachment = {
+        ...item,
+        attachmentId: null,
+        error: null,
+        expiresAt: null,
+        retryable: true,
+        status: "staged",
+      };
+      latest.current = latest.current.map((candidate) =>
+        attachmentKey(candidate) === key ? renewed : candidate,
+      );
+      update(key, renewed);
+      upload(renewed);
+    }
+    return renewing;
+  }, [update, upload]);
+
   const resume = useCallback(() => {
     if (!mounted.current || !client) return;
+    const now = Date.now();
+    if (
+      latest.current.some(
+        (item) => item.status === "ready" && isAttachmentReservationStale(item.expiresAt, now),
+      )
+    ) {
+      renew();
+    }
     const revision = client.connection.getSnapshot().readyRevision;
     for (const item of latest.current) {
       const failedUnder = interrupted.current.get(attachmentKey(item));
@@ -413,7 +486,7 @@ export function useDraftAttachments(options: {
       )
         upload(item);
     }
-  }, [client, upload]);
+  }, [client, renew, upload]);
 
   // What the strip holds is saved with the draft, so a relaunch shows it again.
   useEffect(() => {
@@ -523,6 +596,7 @@ export function useDraftAttachments(options: {
     const controller = controllers.current.get(key);
     controller?.abort();
     controllers.current.delete(key);
+    reservationKeys.current.delete(key);
     if (controller !== undefined) releaseUpload(drafts, ownerKey(key), controller, false);
     localDirty.current = true;
     localRevision.current += 1;
@@ -541,6 +615,7 @@ export function useDraftAttachments(options: {
 
   const release = (keys: readonly string[]): void => {
     const leaving = new Set(keys);
+    for (const key of leaving) reservationKeys.current.delete(key);
     localDirty.current = true;
     localRevision.current += 1;
     setItems((current) => current.filter((item) => !leaving.has(attachmentKey(item))));
@@ -576,6 +651,7 @@ export function useDraftAttachments(options: {
     take: (photo) => attach((target) => addAttachments(target, [photo])),
     release,
     remove,
+    renew,
     restore,
     retry,
     settled: !adding && items.every((item) => draftAttachmentPart(item) !== null),
@@ -608,6 +684,7 @@ async function stage(
   client: HostClient,
   scope: LocalAttachmentDraftScope,
   item: DraftAttachment,
+  reservationKey: string,
   signal: AbortSignal,
   onReserved: (attachmentId: string) => void,
 ): Promise<Attachment> {
@@ -617,7 +694,10 @@ async function stage(
     // reference, so it can only be confirmed, never uploaded again.
     if (attachmentId === null) throw new Error("This file is missing. Remove it.");
     const known = await client.getAttachment(attachmentId);
-    if (known.state !== "ready") {
+    if (
+      known.state !== "ready" ||
+      isAttachmentReservationStale(attachmentReservationExpiry(known))
+    ) {
       throw new Error("This file is no longer available. Remove it and attach it again.");
     }
     return known;
@@ -628,9 +708,9 @@ async function stage(
     mediaType: item.mediaType,
     name: item.name,
     onReserved,
-    // Named after the private copy, so a relaunch asks for the same
+    // Named after the private copy until renewed, so a relaunch asks for the same
     // reservation rather than a second one for the same file.
-    reservationKey: `attachment:${draftFileId(item.localUri)}`,
+    reservationKey,
     signal,
     sizeBytes: item.sizeBytes,
     source: openChatDraftFile(scope, item.localUri),

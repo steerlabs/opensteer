@@ -563,9 +563,18 @@ function WaitingRow({
   const trigger = useRef<HTMLButtonElement | null>(null);
   const edit = useInPlaceEdit(client, input, gone, onOpenChange, trigger);
   const id = input?.messageId ?? message.id;
-  const otherDevice = input?.lease.kind === "other" ? input.lease.deviceLabel : null;
+  const [releasedMine, setReleasedMine] = useState(false);
+  if (edit.draft !== null && !releasedMine) setReleasedMine(true);
+  else if (releasedMine && edit.draft === null && input?.lease.kind !== "mine")
+    setReleasedMine(false);
+  const heldElsewhere =
+    input?.lease.kind === "other"
+      ? `Being edited on ${input.lease.deviceLabel}`
+      : input?.lease.kind === "mine" && edit.draft === null && !releasedMine
+        ? "Being edited in another window"
+        : null;
   const editable =
-    input?.canEdit && otherDevice === null && !disabled && !gone && edit.draft === null;
+    input?.canEdit && heldElsewhere === null && !disabled && !gone && edit.draft === null;
 
   const startEditing = () => {
     if (editable && !blocked) edit.open();
@@ -659,10 +668,10 @@ function WaitingRow({
         </div>
       ) : null}
       {input === null || edit.draft ? null : (
-        <div className={otherDevice ? "queued__row" : "queued__row queued__row--reveal"}>
-          {otherDevice ? (
+        <div className={heldElsewhere ? "queued__row" : "queued__row queued__row--reveal"}>
+          {heldElsewhere ? (
             <>
-              <span className="queued__status">Being edited on {otherDevice}</span>
+              <span className="queued__status">{heldElsewhere}</span>
               <ReleaseAction
                 disabled={blocked}
                 onRelease={() => act(id, () => client.releaseWaitingMessage(input.threadId, id))}

@@ -3,6 +3,7 @@ import { accessRuleChange, accessSubject, companyOf } from "@opensteer/database"
 import { installedPluginSources } from "../plugins/engine-storage.js";
 import { createHash } from "node:crypto";
 import {
+  AgentConnectionIdSchema,
   agentConnectionWidened,
   agentGrantNarrowed,
   AgentGrantSchema,
@@ -31,6 +32,7 @@ import { commandAttempts, laterBy, runCommandEffect, type LaterWork } from "./co
 import { homeOffersCommand } from "./owner-commands.js";
 import {
   admitCommand,
+  readConnectionRowStanding,
   commandNotFoundMessage,
   AgentConnectionStore,
   comparedDigest,
@@ -620,7 +622,7 @@ export class CommandRequestService {
    * here; it is done on its own screen. In the approval's own transaction, under the Request's
    * lock, its proposer must still be able to ask for it as it asked, and the Home's words must
    * still read as the person reviewed them; the proposer is admitted once more where the
-   * effect's attempt is recorded. It runs as the person through `run`, the door. The answer is
+   * effect's attempt is recorded. The door receives the approval and the proposer. The answer is
    * recorded before it runs and its outcome after; an outcome lost in between is read back from
    * the attempt, and nothing runs it again.
    */
@@ -672,6 +674,13 @@ export class CommandRequestService {
       0,
       row.faces.findIndex((shape) => shape.class === stored.command!.face),
     );
+    const taskConnection =
+      command.type.startsWith("thread.") || command.type === "run.interrupt"
+        ? stored.command.proposer.connectionId
+        : undefined;
+    const standingAt = async (transaction: Kysely<DatabaseSchema>, id: string) =>
+      (await readConnectionRowStanding(transaction, actor.userId, id, true, { acting: false })).row;
+    let reviewed: Awaited<ReturnType<typeof standingAt>>;
     const stillAsks = (transaction: Kysely<DatabaseSchema>) =>
       this.#proposerStillAsks(transaction, actor.userId, stored, command);
     this.#enter(input.requestId);
@@ -685,6 +694,7 @@ export class CommandRequestService {
         // as the person reviewed them, or were made by comparing with something else, the card is
         // written anew and nothing is approved.
         checkWords: async (transaction, part) => {
+          if (taskConnection) reviewed = await standingAt(transaction, taskConnection);
           const words = await this.#words(
             command,
             askedFace,
@@ -741,16 +751,73 @@ export class CommandRequestService {
         standing?.kind === "connection" && stored.originatingThreadId
           ? { ...standing, threadId: stored.originatingThreadId }
           : standing;
-      // The proposer once more, where the store makes the change in a transaction it shares (a
-      // tab group's): a group that gained a tab it does not hold since is refused, nothing changes.
+      const target = (row.governs as (c: HostApiCommand) => CommandResource)(command);
+      const checked = new WeakSet<object>();
       const readmit = async (transaction: Kysely<DatabaseSchema>) => {
         if (!(await stillAsks(transaction))) throw raisedBeforeEffect(proposerGone());
+        if (taskConnection) {
+          const now = await standingAt(transaction, taskConnection);
+          if (
+            !reviewed ||
+            reviewed.stoppedAt ||
+            !now ||
+            now.stoppedAt ||
+            agentGrantNarrowed(reviewed.grant, now.grant) ||
+            !threadAccessModeAtMost(reviewed.accessMode, now.accessMode)
+          )
+            throw raisedBeforeEffect(proposerGone());
+          if (
+            compared !== undefined &&
+            command.type !== "thread.access.update" &&
+            target.kind === "task" &&
+            target.id !== null &&
+            !checked.has(transaction)
+          ) {
+            const current = await taskCompared(transaction, actor.userId, target.id);
+            if (current !== compared) {
+              const key = `command-request:${input.requestId}`;
+              const replay =
+                command.type === "thread.sendMessage"
+                  ? await transaction
+                      .selectFrom("threadInputs")
+                      .select("messageId")
+                      .where("requestedBy", "=", actor.userId)
+                      .where("idempotencyKey", "=", key)
+                      .executeTakeFirst()
+                  : await transaction
+                      .selectFrom("commands")
+                      .select("id")
+                      .where("requestedBy", "=", actor.userId)
+                      .where("idempotencyKey", "=", key)
+                      .executeTakeFirst();
+              if (!replay) throw raisedBeforeEffect(proposerGone());
+            }
+            if (transaction.isTransaction) checked.add(transaction);
+          }
+        }
       };
       const approver = person({
         requestId: input.requestId,
         revision: input.expectedRevision,
         proposedBy: { ...stored.command.proposer },
         ...(subject ? { subject } : {}),
+        ...(command.type === "browser.session.start" && connectionId
+          ? {
+              browserOpener:
+                stored.originatingRunId && stored.originatingThreadId
+                  ? {
+                      kind: "task" as const,
+                      threadId: stored.originatingThreadId,
+                      runId: stored.originatingRunId,
+                    }
+                  : stored.originatingConnectionId
+                    ? {
+                        kind: "agent" as const,
+                        connectionId: AgentConnectionIdSchema.parse(stored.originatingConnectionId),
+                      }
+                    : { kind: "automation" as const },
+            }
+          : {}),
         // The change runs in a transaction of its own, which compares again.
         ...(compared === undefined ? {} : { compared }),
         readmit,
@@ -929,6 +996,14 @@ export class CommandRequestService {
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const names = await this.name(governs, owner, database);
+    const task =
+      proposer.connectionId &&
+      governs.kind === "task" &&
+      governs.id !== null &&
+      command.type !== "thread.access.update" &&
+      (command.type.startsWith("thread.") || command.type === "run.interrupt")
+        ? await taskCompared(database, owner, governs.id)
+        : undefined;
     // A new proposal must be possible. A pending card still needs a fresh comparison
     // and a settled outcome, including cards written by an earlier Home.
     const access = await this.#accessWords(
@@ -1017,7 +1092,7 @@ export class CommandRequestService {
       gives: held ? [gives, held].filter(Boolean).join(" ") : gives,
       notes,
       alsoCovers: access?.alsoCovers,
-      compared: access?.compared,
+      compared: access?.compared ?? task,
     };
   }
 
@@ -1872,6 +1947,16 @@ function pendingProposal(
         : "notify",
     waitingFor: request.command ? commandWaitingFor(request.command) : "approval",
   };
+}
+
+async function taskCompared(database: Kysely<DatabaseSchema>, owner: UserId, threadId: string) {
+  const task = await database
+    .selectFrom("threads")
+    .select(["accessMode", "doneAt", "inputQueuePaused"])
+    .where("id", "=", threadId as ThreadId)
+    .where("createdBy", "=", owner)
+    .executeTakeFirst();
+  return task && comparedDigest({ ...task, doneAt: task.doneAt?.toISOString() ?? null });
 }
 
 function proposerGone(): OpensteerError {
