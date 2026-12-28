@@ -1,3 +1,4 @@
+import { firingMayRun } from "./firing-policy.js";
 import { accessCeiling } from "./access-ceiling.js";
 import { accessSubject, reachesAccessTarget } from "./access-target.js";
 import { accessChangeTarget } from "@opensteer/protocol";
@@ -1396,7 +1397,8 @@ async function bindingFacts(
           sql<boolean>`(
             trigger_occurrences.status in ('pending', 'running')
             and trigger_occurrences.terminal_evidence_at is null
-            and triggers.status = 'active'
+            and (triggers.status = 'active' or trigger_occurrences.status = 'running')
+            and ${firingMayRun}
             and threads.status <> 'archived'
             and threads.done_at is null
             and threads.removed_at is null

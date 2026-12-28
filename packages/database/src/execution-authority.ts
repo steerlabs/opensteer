@@ -322,6 +322,7 @@ export async function lineageExecutionStanding(
   options?: {
     /** Lock the anchor `threads` row (`FOR SHARE`) in the same statement as the standing read. */
     readonly lockAnchor?: boolean;
+    readonly requireOpenTask?: boolean;
   },
 ): Promise<
   | { readonly kind: "admitted"; readonly environmentId: EnvironmentId }
@@ -350,6 +351,12 @@ export async function lineageExecutionStanding(
     .select(["threads.environmentId", "threads.unconfirmedStopRunId"])
     .where("threads.id", "=", input.threadId)
     .where(threadExecutionAdmitted(input.userId));
+  if (options?.requireOpenTask) {
+    query = query
+      .where("threads.doneAt", "is", null)
+      .where("threads.removedAt", "is", null)
+      .where("threads.status", "!=", "archived");
+  }
   if (options?.lockAnchor) query = query.forShare();
   const row = await query.executeTakeFirst();
   if (!row) return { kind: "lost" };
