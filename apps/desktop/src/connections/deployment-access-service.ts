@@ -634,7 +634,11 @@ export class DeploymentAccessService {
     const found = mainComputerStanding(this.#mainComputerFacts());
     const elsewhereId = found.elsewhere?.deploymentId ?? null;
     const destination = this.#selectedDeployment()?.id ?? elsewhereId;
-    const carry = destination ? this.#handoffs.get(destination) : undefined;
+    // Between the list that named this Mac and the one that names the other computer there is no
+    // place to go by, and what leaves is still on its way.
+    const carry = destination
+      ? this.#handoffs.get(destination)
+      : [...this.#handoffs.values()].find((one) => one !== "failed");
     const standing: MainComputerStanding = {
       ...found,
       ...(elsewhereId && this.#joined.has(elsewhereId) ? { joined: true } : {}),
