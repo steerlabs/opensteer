@@ -459,6 +459,58 @@ describeStore("a card hides nothing of what is stored", (it) => {
     }
   });
 
+  it("names a newly covered profile beside another device, and counts a new computer once", async ({
+    storeFixture,
+  }) => {
+    const { connections, createConnection, database, f, homeDeviceId } = await setup(storeFixture);
+    const { deviceId } = await addMac(database, f.runnerId, "Phone");
+    await database
+      .updateTable("devices")
+      .set({ kind: "phone", platform: "android" })
+      .where("id", "=", deviceId)
+      .execute();
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        id: createId("browserProfile"),
+        ownerId: f.userId,
+        name: "Personal",
+        homeRunnerId: f.runnerId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .execute();
+    const screen = { kind: "device-thing", thing: "screen", deviceId, access: "read-write" };
+    const computer = { kind: "device", deviceId: homeDeviceId };
+    const update = async (before: AgentGrant) => {
+      const connection = await createConnection("Helper", before);
+      await connections.update(f.userId, {
+        connectionId: connection.id,
+        expectedRevision: 1,
+        grant: selected([computer, screen]),
+      });
+      return database
+        .selectFrom("agentAccessNotices")
+        .select("body")
+        .where("agentConnectionId", "=", connection.id)
+        .orderBy("occurredAt", "desc")
+        .executeTakeFirstOrThrow();
+    };
+    expect(
+      await update(
+        selected([
+          { kind: "device-apps", deviceId: homeDeviceId },
+          { kind: "guest-browser", deviceId: homeDeviceId },
+          { ...screen, access: "read" },
+        ]),
+      ),
+    ).toEqual({ body: "“Helper” can now use “Personal” and “Phone”" });
+    expect(await update(selected([screen]))).toEqual({ body: "“Helper” can now use “Home Mac”" });
+    expect(await update(selected([computer, { ...screen, tools: ["observe"] }]))).toEqual({
+      body: "“Helper” can now use “Phone”",
+    });
+  });
+
   it("says a whole device as all of it, now and later, and not by what is on it today", async ({
     storeFixture,
   }) => {
@@ -469,7 +521,11 @@ describeStore("a card hides nothing of what is stored", (it) => {
     const proposed = await askGrant(conn.id, device);
     expect(proposed.view).toMatchObject({
       gives: "It could also use everything on “Home Mac”.",
-      lines: ["It keeps nothing else.", "“Everything” includes things added later."],
+      lines: [
+        "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
+        "It keeps nothing else.",
+        "“Everything” includes things added later.",
+      ],
       rows: [],
     });
     expect(await approve(proposed.requestId)).toMatchObject({ status: "done" });

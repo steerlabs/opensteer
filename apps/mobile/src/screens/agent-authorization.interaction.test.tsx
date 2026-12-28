@@ -209,6 +209,21 @@ describe("agent consent on the phone", () => {
     expect(section("mode").footer?.text).toContain("It can never do more than you allow.");
     // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
     expect(ready().finePrint).toContain("open your saved passwords or cards");
+    await press(row("scope", "everything"));
+    expect(section("scope").footer?.text).toBe(
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
+    );
+  });
+
+  it("keeps the warning visible when the person folds the Mac's choices", async () => {
+    await open(consentHost());
+    await pickOnMac();
+    const apps = section("devices").rows.find((item) => item.label === "Computer Use")!;
+    await turn(apps, true);
+    await press(row("devices", `device:${macMini}`));
+    expect(section("scope").footer?.text).toContain(
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
+    );
   });
 
   it("chooses things device by device in place, and warns about shared sign-ins", async () => {

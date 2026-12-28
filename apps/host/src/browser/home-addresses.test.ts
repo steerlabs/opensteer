@@ -109,6 +109,17 @@ describe("HomeAddressBook", () => {
     ).toEqual(["https://home.example.com", "https://route.test"]);
   });
 
+  it("copies no sign-in to the Account the Home belongs to, and every other site's", async () => {
+    const refuses = signInSiteRefusal({
+      canonicalOrigin: "http://localhost:4310",
+      currentRoute: async () => null,
+      accountOrigins: ["https://accounts.example.com", "https://portal.example.net"],
+    });
+    expect(await refuses("https://example.com")).toBe(true);
+    expect(await refuses("https://example.net")).toBe(true);
+    expect(await refuses("https://web.test")).toBe(false);
+  });
+
   it("refuses a sign-in to any site that holds a networked Home's apps, as it refuses the Home's own", async () => {
     const { browserSiteFromUrl } = await import("@opensteer/browser-profile/source-state");
     const refuses = signInSiteRefusal({

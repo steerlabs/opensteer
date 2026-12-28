@@ -177,6 +177,8 @@ export const BrowserHomeAddressesSchema = z.strictObject({
   loopbackPorts: z.array(z.number().int().min(1).max(65_535)).max(8),
   /** A networked Home's app host suffix: every name under it is the Home's app gateway's. */
   appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
+  /** The Account's origins. Sent only to a runtime advertising `ownPages`. */
+  accountOrigins: z.array(z.string().min(1).max(2_048)).max(8).optional(),
 });
 export type BrowserHomeAddresses = z.infer<typeof BrowserHomeAddressesSchema>;
 

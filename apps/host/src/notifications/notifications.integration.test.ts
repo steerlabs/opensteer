@@ -684,6 +684,39 @@ integration("Notifications", () => {
     ]);
     await record("interrupted acknowledgement retry", since);
   }, 120_000);
+  it("tells the person and publishes once when an agent gets a token, including on replay", async () => {
+    const since = received.length;
+    const command = {
+      type: "connection.token.create",
+      idempotencyKey: randomUUID(),
+      label: "Helper",
+      accessMode: "approval-required",
+      grant: { scope: "everything" },
+    } as const;
+    const created = await stack.api["commands.dispatch"](command);
+    if (!created.ok || created.data.type !== command.type) throw new Error("No connection");
+    const agentConnectionId = created.data.connection.id;
+    expect((await stack.api["commands.dispatch"](command)).ok).toBe(true);
+    const alert = await waitForNotification(
+      received,
+      since,
+      (entry) => entry.agentConnectionId === agentConnectionId,
+      "agent access",
+    );
+    await settle();
+    expect(received.slice(since)).toEqual([alert]);
+    expect(alert).toMatchObject({
+      kind: "agent-access",
+      body: "“Helper” can now use everything you allow",
+    });
+    const sent = publications.filter((entry) => entry.agentConnectionId === agentConnectionId);
+    expect(sent).toMatchObject([
+      { kind: "agent-access", notificationId: alert.id, threadId: null },
+    ]);
+    expect(sent[0]).not.toHaveProperty("excludeInstallationIds");
+    expect(JSON.stringify(sent)).not.toContain("Helper");
+    await record("agent access", since);
+  });
   it("H12 closes the real Host promptly while the Account acknowledgement never arrives", async () => {
     graceFinished = Promise.withResolvers<void>();
     heldPublication = {

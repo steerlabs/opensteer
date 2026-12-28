@@ -21,6 +21,7 @@ import {
   isAgentWorkBinding,
   type DeviceThingSubject,
 } from "@opensteer/database";
+import { actTool } from "@opensteer/protocol";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import { computerUseHolderKey } from "../computer-use/computer-use-service.js";
 import {
@@ -55,7 +56,7 @@ export type DeviceRequester = {
 );
 
 export const observeTool: RuledTool = { name: "observe", readOnly: true };
-export const actTool: RuledTool = { name: "act", readOnly: false };
+export { actTool };
 
 /** What an app or a phone comes to for one caller: how much of it, or why not. */
 export async function gatherComputerAccess(

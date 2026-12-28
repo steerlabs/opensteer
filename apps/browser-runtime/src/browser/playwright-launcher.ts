@@ -12,6 +12,8 @@ import {
   type BrowserCdpBackend,
   type CdpChannel,
   type CdpParameters,
+  ownDocumentPatterns,
+  type LeaveToPerson,
 } from "@opensteer/browser-core";
 import { type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import {
@@ -816,6 +818,8 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
         // Chrome for Testing enables TrackEmptyRendererProcessesForReuse and holds closed
         // tab renderers alive past TabSleeper's settle window.
         "--disable-field-trial-config",
+        // Left pages are not kept.
+        "--disable-back-forward-cache",
         // Load only Opensteer's minimal internal tab-lifecycle helper (zero host permissions)
         // for native profiles; every other extension stays disabled.
         `--disable-extensions-except=${lifecycleExtensionDir}`,
@@ -1375,6 +1379,32 @@ async function lookupTargetId(
   }
 }
 
+/**
+ * Freezes or thaws a page. The browser answers for it at once; only the page's own answer says
+ * that it did so and handed over its state (scroll, form controls), so it is waited for, briefly.
+ */
+async function setPageLifecycle(
+  context: PlaywrightBrowserContext,
+  page: Page,
+  state: "frozen" | "active",
+): Promise<void> {
+  const session = await withTimeout(context.newCDPSession(page), 1_000, {
+    timeoutError: () => new Error("Freeze CDP attach timed out."),
+  });
+  try {
+    await withTimeout(session.send("Page.setWebLifecycleState", { state }), 1_000, {
+      timeoutError: () => new Error("Freeze timed out."),
+    });
+    await withTimeout(session.send("Runtime.runIfWaitingForDebugger"), 500, {
+      timeoutError: () => new Error("The page did not answer."),
+    }).catch(() => undefined);
+  } finally {
+    await withTimeout(session.detach(), 500, {
+      timeoutError: () => new Error("Freeze detach timed out."),
+    }).catch(() => undefined);
+  }
+}
+
 type Named =
   | { readonly kind: "none" }
   | { readonly kind: "one"; readonly row: ChromiumTabEntry }
@@ -1497,7 +1527,10 @@ function armWake(): ArmedWake {
 class PlaywrightContextHandle implements BrowserContext {
   private closed = false;
   /** This Home's addresses, as the Home last told this browser (G1). */
-  readonly home = { current: new ThisHomeAddressSet(noHomeAddresses) };
+  readonly home: { current: ThisHomeAddressSet; leave: LeaveToPerson } = {
+    current: new ThisHomeAddressSet(noHomeAddresses),
+    leave: async () => undefined,
+  };
 
   /**
    * G1: no address of this Home loads in this browser, the person's page or an agent's: one rule
@@ -1517,8 +1550,18 @@ class PlaywrightContextHandle implements BrowserContext {
       };
       const send = (method: string, parameters: Record<string, unknown>) =>
         void browserCdp.send(method as never, parameters as never).catch(() => undefined);
-      if (!this.home.current.includesReported(paused.request.url))
-        return send("Fetch.continueRequest", { requestId: paused.requestId });
+      if (!this.home.current.includesReported(paused.request.url)) {
+        // The Account's pages are the person's to use here: no agent is on the page any more.
+        const proceed = () => send("Fetch.continueRequest", { requestId: paused.requestId });
+        if (!paused.frameId || !this.home.current.isPersons(paused.request.url)) return proceed();
+        void this.home.leave(paused.frameId).then(proceed, () =>
+          send("Fetch.failRequest", {
+            requestId: paused.requestId,
+            errorReason: "BlockedByClient",
+          }),
+        );
+        return;
+      }
       if (paused.resourceType === "Document")
         return send("Fetch.fulfillRequest", {
           requestId: paused.requestId,
@@ -1543,18 +1586,19 @@ class PlaywrightContextHandle implements BrowserContext {
     const home = this.home.current;
     // The browser pauses requests whose address contains one of the set's own substrings, every
     // spelling of the Home included; the handler asks the set itself, and lets the rest go on.
-    const patterns = home.reportedNeedles.map((needle) => `*${needle}*`);
+    const patterns = [
+      ...home.reportedNeedles.map((needle) => ({
+        urlPattern: `*${needle}*`,
+        requestStage: "Request",
+      })),
+      ...ownDocumentPatterns(home),
+    ];
     if (patterns.length === 0) {
       if (this.#homeRuleOn) await cdp.send("Fetch.disable" as never).catch(() => undefined);
       this.#homeRuleOn = false;
       return;
     }
-    await cdp.send(
-      "Fetch.enable" as never,
-      {
-        patterns: patterns.map((urlPattern) => ({ urlPattern, requestStage: "Request" })),
-      } as never,
-    );
+    await cdp.send("Fetch.enable" as never, { patterns } as never);
     // The first time the browser knows its Home: a session cookie of the Home's from before goes.
     if (!this.#homeRuleOn) await this.context.clearCookies({ name: homeSessionCookieNamePattern });
     this.#homeRuleOn = true;
@@ -2155,22 +2199,7 @@ class PlaywrightContextHandle implements BrowserContext {
    * discard. Best effort: the discard still goes on, so no page stays running unowned.
    */
   private async freezeBeforeDiscard(page: Page): Promise<void> {
-    let session: PlaywrightCdpSession | undefined;
-    try {
-      session = await withTimeout(this.context.newCDPSession(page), 1_000, {
-        timeoutError: () => new Error("Freeze CDP attach timed out."),
-      });
-      await withTimeout(session.send("Page.setWebLifecycleState", { state: "frozen" }), 1_000, {
-        timeoutError: () => new Error("Freeze timed out."),
-      });
-    } catch {
-      // Best-effort flush.
-    } finally {
-      if (session)
-        await withTimeout(session.detach(), 500, {
-          timeoutError: () => new Error("Freeze detach timed out."),
-        }).catch(() => undefined);
-    }
+    await setPageLifecycle(this.context, page, "frozen").catch(() => undefined);
   }
 
   /**
@@ -3023,22 +3052,8 @@ class PlaywrightPageHandle implements BrowserPage {
     // V1: a sleep reads the page's protections on a frozen page; one that does not go ahead thaws
     // it. A page that could not be frozen reads as not known.
     this.freeze = async () => {
-      const lifecycle = async (state: "frozen" | "active") => {
-        const session = await withTimeout(this.context.newCDPSession(this.page), 1_000, {
-          timeoutError: () => new Error("Freeze CDP attach timed out."),
-        });
-        try {
-          await withTimeout(session.send("Page.setWebLifecycleState", { state }), 1_000, {
-            timeoutError: () => new Error("Freeze timed out."),
-          });
-        } finally {
-          await withTimeout(session.detach(), 500, {
-            timeoutError: () => new Error("Freeze detach timed out."),
-          }).catch(() => undefined);
-        }
-      };
-      await lifecycle("frozen");
-      return () => lifecycle("active");
+      await setPageLifecycle(this.context, this.page, "frozen");
+      return () => setPageLifecycle(this.context, this.page, "active");
     };
     page.on("request", (request) => {
       if (!["GET", "HEAD"].includes(request.method())) this.uploads.add(request);
@@ -3804,6 +3819,7 @@ type PrepareCommand = (
 
 class PlaywrightCdpHandle implements CdpSession {
   protected detached = false;
+  private remote = Promise.resolve();
   readonly eventRelay: PlaywrightCdpEventRelay;
   private readonly session: PlaywrightCdpSession;
   private readonly prepareCommand: PrepareCommand | undefined;
@@ -3831,11 +3847,15 @@ class PlaywrightCdpHandle implements CdpSession {
       for (const listener of listeners.values()) untypedCdp(this.session).off(event, listener);
     }
     this.subscriptions.clear();
-    // Playwright first sends Runtime.runIfWaitingForDebugger to the page;
-    // a modal or unresponsive renderer can withhold its answer indefinitely.
-    // Retire this channel locally; detaching remotely is best effort, and
+    // Our patch of Playwright has the browser end it at once, with all it prepared for the next
+    // document; before, a modal, an unresponsive renderer or a navigation under way withheld the
+    // page's answer that Playwright waited for first. Retire this channel locally all the same:
     // ending the owning browser never depends on that answer.
-    void this.session.detach().catch(() => undefined);
+    this.remote = this.session.detach().catch(() => undefined);
+  }
+
+  gone(): Promise<void> {
+    return this.remote;
   }
 
   onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void {
@@ -3985,8 +4005,9 @@ class PlaywrightBrowserCdpBackend implements BrowserCdpBackend {
   private readonly handle: PlaywrightCdpHandle;
   private readonly hiddenTargetIds = new Set<string>();
 
-  setHomeAddresses(home: ThisHomeAddressSet): Promise<void> {
+  setHomeAddresses(home: ThisHomeAddressSet, leave: LeaveToPerson): Promise<void> {
     this.context.home.current = home;
+    this.context.home.leave = leave;
     return this.context.applyHomeAddresses();
   }
 

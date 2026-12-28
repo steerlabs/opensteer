@@ -1,9 +1,16 @@
 import { setKeepAwake } from "../computers/device-setup.js";
 import { deviceChoice, devicesView } from "../computers/devices.js";
 import { mockRuleRequest } from "./mock-access.js";
-import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
+import { mockMacBookDeviceId, mockMainDeviceId, mockComputerUseApps } from "./mock-device-ids.js";
 import { expect, it } from "vitest";
-import { DeviceIdSchema, RunnerIdSchema, createId } from "@opensteer/core";
+import {
+  BrowserProfileIdSchema,
+  DeviceIdSchema,
+  RunnerIdSchema,
+  createId,
+  deviceThingKey,
+  type AgentGrantResource,
+} from "@opensteer/core";
 import { mockAgentPhoneAccessRequest, MockHostClient } from "./mock-host-client.js";
 
 const machine = (client: MockHostClient, id: string) =>
@@ -12,6 +19,69 @@ const screenRule = async (client: MockHostClient, id: string) =>
   (await client.getAccess()).devices
     .find(({ deviceId }) => deviceId === id)
     ?.features.find(({ kind }) => kind === "screen")?.decision;
+
+async function connectAgent(client: MockHostClient, ...resources: AgentGrantResource[]) {
+  const created = await client.dispatch({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "auto",
+    grant: { scope: "selected", resources, tasks: false },
+    idempotencyKey: "new-agent",
+  });
+  if (created.type !== "connection.token.create") throw new Error("Missing connection");
+  return (expectedRevision: number, ...next: AgentGrantResource[]) =>
+    client.dispatch({
+      type: "connection.update",
+      connectionId: created.connection.id,
+      expectedRevision,
+      grant: { scope: "selected", resources: next, tasks: false },
+      idempotencyKey: `update-${expectedRevision}`,
+    });
+}
+
+it("keeps the same notice when an update adds only a missing or already covered profile", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const runner = machine(client, mockMacBookDeviceId).selfRunnerId!;
+    const profile = client.getSnapshot().browserProfiles[0]!;
+    client.setBrowserProfileHomes([runner], { [profile.name]: runner });
+    const device = { kind: "device", deviceId: mockMacBookDeviceId } as const;
+    const update = await connectAgent(client, device);
+    const first = client.getSnapshot().agentAccessNotices;
+    expect(first).toHaveLength(1);
+    await update(
+      1,
+      device,
+      { kind: "browser-profile", profileId: BrowserProfileIdSchema.parse(profile.id) },
+      { kind: "browser-profile", profileId: createId("browserProfile") },
+    );
+    expect(client.getSnapshot().agentAccessNotices).toEqual(first);
+  } finally {
+    client.dispose();
+  }
+});
+
+it("for an app already held, gives a notice only when the agent can start acting", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const app = mockComputerUseApps.notes;
+    const target = {
+      kind: "device-thing",
+      deviceId: mockMainDeviceId,
+      app,
+      thing: deviceThingKey(app),
+    } as const;
+    const update = await connectAgent(client, { ...target, access: "read", tools: ["observe"] });
+    const first = client.getSnapshot().agentAccessNotices;
+    await update(1, { ...target, access: "read-write", tools: ["observe"] });
+    expect(client.getSnapshot().agentAccessNotices).toEqual(first);
+    await update(2, { ...target, access: "read-write", tools: ["observe", "act"] });
+    expect(client.getSnapshot().agentAccessNotices).toHaveLength(2);
+  } finally {
+    client.dispose();
+  }
+});
+
 it("lists each seeded device once, and an older phone app's session under Also signed in", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {

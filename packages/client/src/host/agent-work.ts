@@ -7,7 +7,7 @@ import type {
   Request,
   ThreadAccessMode,
 } from "@opensteer/core";
-import type { AgentConnection } from "@opensteer/protocol";
+import { connectedAgentDisplayName, type AgentConnection } from "@opensteer/protocol";
 import { agentWho, type AgentWho } from "./agent-identity.js";
 import { workSentence, workWords } from "./agent-work-copy.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
@@ -93,9 +93,8 @@ export function namedAgent(
     identityAtConsent: connection.identityAtConsent,
     withdrawnAt: connection.verificationWithdrawnAt ?? withdrawnAt,
   });
-  const name = who.providerId
-    ? who.heading
-    : connection.label.trim() || connection.clientName.trim() || unknownAgent.name;
+  const name =
+    connectedAgentDisplayName(connection, who.verified ? who.heading : null) || unknownAgent.name;
   return {
     name,
     initial: Array.from(name)[0]?.toUpperCase() ?? "A",

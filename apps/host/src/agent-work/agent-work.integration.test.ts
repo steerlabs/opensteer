@@ -1054,11 +1054,11 @@ describeStore("a connected agent's direct work", (it) => {
     expect(request.presentation).toMatchObject({
       title: "Run a script in Work?",
       detailFormat: "plain",
-      detail: `Work · Mac\n“\u2068Test agent\u2069” wants to run a script in Work.\n\nWhat it will run:\n${code}`,
+      detail: `Work · Mac\n“Test agent” wants to run a script in Work.\n\nWhat it will run:\n${code}`,
       fields: [{ choices: [{ label: "Allow once" }, { label: "Don't allow" }] }],
     });
     expect(request.agentOperation).toMatchObject({
-      summary: "Work · Mac\n“\u2068Test agent\u2069” wants to run a script in Work.",
+      summary: "Work · Mac\n“Test agent” wants to run a script in Work.",
     });
     // A repeat before the answer is still pending, and a different call cannot take its key.
     expect(await s.ok("browser_use", reviewedScript)).toMatchObject({
@@ -1148,12 +1148,11 @@ describeStore("a connected agent's direct work", (it) => {
       .executeTakeFirstOrThrow();
     expect(request.presentation).toMatchObject({
       title: "Act on Work?",
-      detail:
-        "“\u2068Test agent\u2069” wants to act on Work.\n\nWhat it will run:\nApply the change",
+      detail: "“Test agent” wants to act on Work.\n\nWhat it will run:\nApply the change",
       detailFormat: "plain",
     });
     expect(request.agentOperation).toMatchObject({
-      summary: "“\u2068Test agent\u2069” wants to act on Work.",
+      summary: "“Test agent” wants to act on Work.",
     });
   });
 
@@ -1185,7 +1184,7 @@ describeStore("a connected agent's direct work", (it) => {
           name: "com.example.editor",
           grant: macAppTarget(device.id, "com.example.editor"),
         },
-        question: "Let “\u2068Test agent\u2069” use com.example.editor on Studio Mac?",
+        question: "Let “Test agent” use com.example.editor on Studio Mac?",
         line: "The app calls itself",
       },
     ];

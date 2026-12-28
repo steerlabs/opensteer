@@ -257,7 +257,11 @@ integration("The service owner's native browser apps", () => {
     expect(supported.location.pathname).toBe("/sign-in");
     await signIn(account, local(50321));
     await signIn(account, local(51002));
+    // Allowed before, it is asked again all the same: whoever waits there has no address of its own.
+    for (const asked of [scope, "offline_access"])
+      expect((await authorize(account, local(51002), asked)).location.pathname).toBe("/consent");
     await signIn(account, computerApp);
+    expect((await authorize(account, computerApp)).location.pathname).not.toBe("/consent");
     const unchanged = await allow(account, local(53007));
     await ensureBrowserApps(db, publicOrigin, apps);
     expect((await unchanged.redeem()).statusCode).toBe(200);

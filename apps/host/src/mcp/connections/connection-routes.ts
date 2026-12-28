@@ -647,7 +647,9 @@ export async function connectionCommand(
   switch (command.type) {
     case "connection.revoke":
       // Authority ends when this commits; a retry still finishes stopping the lineage.
-      await oauth.store.revoke(session.user.id, command.connectionId);
+      await oauth.store.revoke(session.user.id, command.connectionId, {
+        dismissNotices: owner.sessionId !== null,
+      });
       await effects.stopLineage?.(session.user.id, command.connectionId, "disconnect");
       return { type: "connection.revoke" as const };
     case "connection.update": {

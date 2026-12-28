@@ -9,7 +9,8 @@ object BrowserDescriptor {
             qualified["platform"] == JsonPrimitive("android"), "unsupported")
         val browser = linkedMapOf<String, JsonElement>("runtimeId" to qualified.getValue("runtimeId"), "wireVersion" to JsonPrimitive(2),
             "localProfileStorage" to Wire.fields("storageInstanceId" to qualified.getValue("storageInstanceId"), "engine" to JsonPrimitive("android-webview")))
-        for (key in listOf("navigationVersion", "navigationAttributionVersion", "tabRestoreVersion", "popupFollowVersion", "sharedControl", "basicInput", "surfaceState", "tabPreview", "actorClaim", "personTransportReattach")) browser[key] = JsonPrimitive(1)
+        // `ownPages` holds here: JavaScript runs every agent command, and hears the Home's list first.
+        for (key in listOf("navigationVersion", "navigationAttributionVersion", "tabRestoreVersion", "popupFollowVersion", "sharedControl", "basicInput", "surfaceState", "tabPreview", "actorClaim", "ownPages", "personTransportReattach")) browser[key] = JsonPrimitive(1)
         if (qualified["cdpBoundary"] == JsonPrimitive(true)) browser["cdpBoundary"] = JsonPrimitive(1)
         if (qualified["fileStaging"] == JsonPrimitive(true)) browser["fileStaging"] = JsonPrimitive(true)
         return JsonObject(browser)

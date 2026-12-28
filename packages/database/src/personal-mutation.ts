@@ -10,6 +10,7 @@ import {
   type HarnessInstanceId,
   type ExecutionNodeId,
   type MessageId,
+  type NotificationId,
   type RequestId,
   type RunAttemptId,
   type RunId,
@@ -154,6 +155,11 @@ export type PersonalCommitReaction =
   | { readonly type: "agentGrantChanged" }
   /** A plugin's active page declaration settled: its record and served page changed. */
   | { readonly type: "pluginPageChanged"; readonly ownerUserId: UserId; readonly pluginId: string }
+  | {
+      readonly type: "agentAccess";
+      readonly noticeId: NotificationId;
+      readonly ownerUserId: UserId;
+    }
   | {
       readonly type: "deviceConnected";
       readonly deviceId: DeviceId;

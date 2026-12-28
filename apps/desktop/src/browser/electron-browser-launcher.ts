@@ -7,6 +7,7 @@ import {
   isExtensionUrl,
   opensteerProductToken,
   type CdpProfileRefusal,
+  type LeaveToPerson,
   ExecutionContextInventory,
   type BrowserCdpBackend,
   type CdpChannel,
@@ -245,8 +246,12 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly #clipboardWrites: ElectronClipboardWrites;
   readonly #downloads: ElectronBrowserLauncherOptions["downloads"];
   readonly #configuredSessions = new WeakSet<Session>();
+  /** Sessions the Home has said where it is to, once each. */
+  readonly #toldSessions = new WeakSet<Session>();
   /** This Home's addresses: no page of any browser profile here loads one (G1). */
   #home = new ThisHomeAddressSet(noHomeAddresses);
+  /** How the agents leave a tab, for each context whose router can end their sessions there. */
+  readonly #leave = new Map<ElectronBrowserContext, LeaveToPerson>();
   readonly #pagePolicyPreloadPath: string;
   readonly #browserProductToken: string;
   readonly #views: ElectronBrowserViewPool;
@@ -649,7 +654,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     localProfile?: ElectronLocalProfile,
     onPageTiming?: PageOpenTiming,
   ): ElectronBrowserContext {
-    return new ElectronBrowserContext({
+    const context: ElectronBrowserContext = new ElectronBrowserContext({
       wakeSeeds: this.#wakeSeeds,
       pageBridge: this.#pageBridge,
       mediaCapture: this.#mediaCapture,
@@ -663,8 +668,13 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
         if (controlled) this.#connectionWebContents.add(id);
         else this.#connectionWebContents.delete(id);
       },
-      setHomeAddresses: (home) => {
+      setHomeAddresses: async (home, leave) => {
         this.#home = home;
+        this.#leave.set(context, leave);
+        // A page opened before the Home first said where it is may have signed in to it here.
+        if (home.empty || this.#toldSessions.has(profileSession)) return;
+        this.#toldSessions.add(profileSession);
+        await forgetHomeSessionCookies(profileSession).catch(() => undefined);
       },
       profileSession,
       adopt: async (surfaceId) => {
@@ -685,6 +695,25 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       ...(localProfile ? { localProfile } : {}),
       ...(onPageTiming ? { onPageTiming } : {}),
     });
+    context.onClose(() => this.#leave.delete(context));
+    return context;
+  }
+
+  /**
+   * Every agent leaves the tab, in each context that has it: two can share a borrowed one. The
+   * debugger goes with them, at once, so the page waits for nothing an agent could hold up.
+   */
+  #leaveToPerson(webContentsId: number): void {
+    let page: ElectronBrowserPage | undefined;
+    for (const [context, leave] of this.#leave) {
+      const held = context.pageOf(webContentsId);
+      if (!held) continue;
+      page = held;
+      // An agent is on it only by its target, which its attach has read.
+      const left = held.knownTargetId ? leave(held.knownTargetId) : held.targetId().then(leave);
+      void left.catch(() => undefined);
+    }
+    page?.endAgentWork();
   }
 
   #configureSession(
@@ -703,6 +732,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       isConnectionWebContents: (id) => this.#connectionWebContents.has(id),
       onClipboardWriteRequest: (id) => this.#clipboardWrites.prepareWriteRequest(id),
       homeAddresses: () => this.#home,
+      onOwnPage: (id) => this.#leaveToPerson(id),
       onMainFrameRequest: (id, method) => {
         if (this.#methods.has(id)) this.#methods.set(id, method);
       },
@@ -1153,7 +1183,7 @@ interface ElectronBrowserContextOptions {
    * profile session it configures (G1). Required: no context of a browser the Home owns exists
    * without it, a Guest's or a saved profile's.
    */
-  readonly setHomeAddresses: (home: ThisHomeAddressSet) => void;
+  readonly setHomeAddresses: (home: ThisHomeAddressSet, leave: LeaveToPerson) => Promise<void>;
   readonly profileSession: Session;
   readonly localProfile?: ElectronLocalProfile;
   readonly adopt?: (
@@ -1204,8 +1234,15 @@ class ElectronBrowserContext implements BrowserContext {
     screen.on("display-removed", this.#displayChanged);
   }
   /** This Home's addresses, from its ticket or a route change (G1). */
-  setHomeAddresses(home: ThisHomeAddressSet): void {
-    this.#options.setHomeAddresses(home);
+  setHomeAddresses(home: ThisHomeAddressSet, leave: LeaveToPerson): Promise<void> {
+    return this.#options.setHomeAddresses(home, leave);
+  }
+
+  /** A tab of this context, by its WebContents. */
+  pageOf(webContentsId: number): ElectronBrowserPage | undefined {
+    return [...this.#pages].find(
+      (page) => !page.isClosed() && page.webContentsId === webContentsId,
+    );
   }
 
   pages(): BrowserPage[] {
@@ -3815,6 +3852,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return Promise.resolve(this.#opener);
   }
 
+  /** Its target, once anyone has asked for it. */
+  knownTargetId: string | undefined;
+
   targetId(): Promise<string> {
     if (!this.#targetIdPromise) {
       const nativeTargetId = this.#webContents.isDestroyed()
@@ -3828,6 +3868,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         nativeTargetId.length <= 512
       ) {
         this.#targetIdPromise = Promise.resolve(nativeTargetId);
+        this.knownTargetId = nativeTargetId;
       } else {
         this.#targetIdPromise = this.#hub.open("platform").then(async (channel) => {
           try {
@@ -3842,6 +3883,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           }
         });
       }
+      this.#targetIdPromise.then(
+        (targetId) => (this.knownTargetId = targetId),
+        () => undefined,
+      );
     }
     return this.#targetIdPromise;
   }
@@ -3867,6 +3912,15 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   url(): string {
     return this.#webContents.getURL() || "about:blank";
+  }
+
+  get webContentsId(): number {
+    return this.#webContents.id;
+  }
+
+  /** All that agents had under way or prepared here ends. */
+  endAgentWork(): void {
+    this.#hub.endAgentWork();
   }
 
   isConnectionControlled(): boolean {
@@ -4125,13 +4179,7 @@ class ElectronDebuggerHub {
       this.#targetOrPageEvent(method, record);
     });
     this.#debugger.on("detach", (_event, reason) => {
-      // Every session it held is gone with it, the hub's own among them, and every cast.
-      this.#deviceMetricsOwners.clear();
-      this.#focusEmulationOwners.clear();
-      this.#castsEnded("detached");
-      this.#debuggerSessionEnded();
-      this.#interrupt(new Error(`Electron CDP debugger detached: ${reason}.`));
-      this.#forgetContexts();
+      this.#sessionGone(new Error(`Electron CDP debugger detached: ${reason}.`));
       this.#events.emit("detach", reason);
     });
     webContents.on("render-process-gone", (_event, details) => {
@@ -4756,6 +4804,35 @@ class ElectronDebuggerHub {
       return attached.sessionId;
     })();
     return this.#command(method, parameters, await channel.targetConnection);
+  }
+
+  /**
+   * Nothing an agent sent or prepared is left for the document that is coming: Chromium keeps both
+   * in the page's one debugger session until that document is there. The person's own tab needs no
+   * debugger; what theirs has on starts again (an opt-in passkey provider's bridge does not).
+   */
+  endAgentWork(): void {
+    if (!this.#isAttached()) return;
+    this.#detachDebugger();
+    this.#sessionGone(new Error("The page is the person's own now."));
+    // What the person's own side had on starts again in a session that holds nothing else.
+    for (const [domain, owners] of this.#domainOwners) {
+      for (const channel of owners) if (!this.#channels.has(channel)) owners.delete(channel);
+      // Only an agent follows a page's frames as targets.
+      if (owners.size === 0 || domain === "Target") this.#domainOwners.delete(domain);
+      else if (domain === "Runtime") void this.#enableRuntime().catch(() => undefined);
+      else void this.#command(`${domain}.enable`).catch(() => undefined);
+    }
+  }
+
+  /** Every session the debugger held is gone with it, the hub's own among them, and every cast. */
+  #sessionGone(error: Error): void {
+    this.#deviceMetricsOwners.clear();
+    this.#focusEmulationOwners.clear();
+    this.#castsEnded("detached");
+    this.#debuggerSessionEnded();
+    this.#interrupt(error);
+    this.#forgetContexts();
   }
 
   async release(channel: ElectronCdpChannel): Promise<void> {
@@ -6056,8 +6133,8 @@ class ElectronBrowserCdpBackend implements BrowserCdpBackend {
     });
   }
 
-  setHomeAddresses(home: ThisHomeAddressSet): void {
-    this.#context.setHomeAddresses(home);
+  setHomeAddresses(home: ThisHomeAddressSet, leave: LeaveToPerson): Promise<void> {
+    return this.#context.setHomeAddresses(home, leave);
   }
 
   async attach(targetId: string): Promise<CdpChannel> {

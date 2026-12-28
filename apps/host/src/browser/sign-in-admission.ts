@@ -10,7 +10,8 @@ import { thisHomeAddresses } from "./home-addresses.js";
  * are not scoped by port, so on a Personal Deployment every loopback site holds this Host's own
  * session cookie (and every local dev server's), not only the ports the Home listens on; the
  * sites of the Deployment's canonical origin and remote route hold it everywhere else. An agent
- * signed in there could approve its own Requests. So are the sites that hold a networked Home's
+ * signed in there could approve its own Requests. So is the site of the Account it belongs to.
+ * So are the sites that hold a networked Home's
  * apps (the site of every name under its app host suffix): each app's cookie lets a browser
  * open that app as the person.
  */
@@ -18,6 +19,7 @@ export function signInSiteRefusal(options: {
   readonly canonicalOrigin: string;
   readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
   readonly appHostSuffix?: string | undefined;
+  readonly accountOrigins?: readonly string[] | undefined;
 }): (site: string) => Promise<boolean> {
   const apps = options.appHostSuffix;
   return async (site) => {
@@ -35,7 +37,9 @@ export function signInSiteRefusal(options: {
       routeOrigin: route?.document.route.origin,
       loopbackPorts: [],
     });
-    return home.origins.some((origin) => ownSiteHost(origin) === host);
+    return [...home.origins, ...(options.accountOrigins ?? [])].some(
+      (origin) => ownSiteHost(origin) === host,
+    );
   };
 }
 

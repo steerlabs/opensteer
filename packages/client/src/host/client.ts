@@ -4,7 +4,7 @@ import { failureProvenance } from "../connections/operation-error.js";
 import type { AnswerRevision, ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
-import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
+import type { AgentAccessNotice, AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
 import type { GivenByCompany, PluginEngineStateView } from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
@@ -1132,6 +1132,7 @@ export interface HostSnapshot {
   machines: MachineSummary[];
   /** Active "new device connected" notices, ordered newest first. */
   deviceConnectedNotices?: readonly DeviceConnectedNotice[];
+  agentAccessNotices?: readonly AgentAccessNotice[];
   /** Removed devices' names for historical tasks/runs, never listed under Devices. */
   removedDevices?: readonly RemovedDeviceSummary[];
   /** Bumped when a machine's access sessions change, so readers refetch. */
@@ -1846,6 +1847,7 @@ export const resourceBackedFields = {
   environments: ["environment", "harness-catalog"],
   machines: ["machine"],
   deviceConnectedNotices: ["machine"],
+  agentAccessNotices: ["machine"],
   removedDevices: ["machine"],
   machineRevision: ["machine"],
   harnesses: ["harness"],

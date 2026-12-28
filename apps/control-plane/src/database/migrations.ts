@@ -857,6 +857,45 @@ const migrationProvider = {
           end $$`.execute(db);
         },
       },
+      "0086_agent_access_notifications": {
+        async up(db) {
+          // Every notification waits behind this while it waits for the tables. As in 0082 it steps
+          // back soon, from both at once, lets them through and tries again.
+          // Clearing old deliveries takes the two in the other order, so a deadlock is one more try.
+          // NOT VALID: no scan while the tables are locked. Every row met the rules these widen;
+          // `validateDeferredConstraints` confirms it after.
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                alter table public.notification_publications
+                  drop constraint notification_publications_kind_check,
+                  add constraint notification_publications_kind_check check(kind in ('reply-published','request-opened','run-failed','device-connected','agent-access','report-published','run-completed','run-interrupted','team-message','team-agent-needs-you','team-agent-completed','team-notice','team-ready')) not valid,
+                  drop constraint notification_publications_target_check,
+                  add constraint notification_publications_target_check check(
+                    (kind like 'team-%' and thread_id is null and team_target is not null)
+                    or (kind in ('device-connected','agent-access','request-opened') and thread_id is null and team_target is null)
+                    or (kind not like 'team-%' and kind not in ('device-connected','agent-access') and thread_id is not null and team_target is null)) not valid;
+                alter table public.notification_deliveries
+                  drop constraint notification_deliveries_kind_check,
+                  add constraint notification_deliveries_kind_check check(kind in ('reply-published','request-opened','run-failed','device-connected','agent-access','report-published','run-completed','run-interrupted','team-message','team-agent-needs-you','team-agent-completed','team-notice','team-ready')) not valid,
+                  drop constraint notification_deliveries_target_check,
+                  add constraint notification_deliveries_target_check check(
+                    (kind like 'team-%' and thread_id is null and team_target is not null)
+                    or (kind in ('device-connected','agent-access','request-opened') and thread_id is null and team_target is null)
+                    or (kind not like 'team-%' and kind not in ('device-connected','agent-access') and thread_id is not null and team_target is null)) not valid,
+                  add column agent_connection_id text,
+                  add constraint notification_deliveries_agent_check
+                    check ((kind = 'agent-access') = (agent_connection_id is not null)) not valid;
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
     };
   },
 };
@@ -895,6 +934,11 @@ async function validateDeferredConstraints(
 const deferredConstraints = [
   ["oauth_refresh_token", "oauth_refresh_token_session_id_fkey"],
   ["users", "users_company_id_fkey"],
+  ["notification_publications", "notification_publications_kind_check"],
+  ["notification_publications", "notification_publications_target_check"],
+  ["notification_deliveries", "notification_deliveries_kind_check"],
+  ["notification_deliveries", "notification_deliveries_target_check"],
+  ["notification_deliveries", "notification_deliveries_agent_check"],
 ] as const;
 
 /** Migrates to exactly `target`, the name of one migration, as a stack at that release is. */

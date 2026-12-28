@@ -20,6 +20,7 @@ import {
   pluginPartsContractMigrationName,
 } from "./plugin-parts-contract-migration.js";
 import {
+  agentAccessNoticesMigrationName,
   directMessagesMigrationName,
   harnessAuthRefusalMigrationName,
   scriptReviewMigrationName,
@@ -243,7 +244,26 @@ const fixtureSchemaMigrations = new Set<string>([
   chatTasksMigrationName,
   retainedChangeBytesMigrationName,
   companyConnectionMigrationName,
+  agentAccessNoticesMigrationName,
 ]);
+
+/**
+ * Today's connection store also tells the person about a new agent. A database from before that
+ * migration has no table for it, so this lends it one while `run` writes. The migration itself
+ * makes it later, in its own place.
+ */
+export async function withAgentAccessNotices<T>(
+  database: Kysely<DatabaseSchema>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const migrations = await migrationProvider().getMigrations();
+  await migrations[agentAccessNoticesMigrationName]!.up(database);
+  try {
+    return await run();
+  } finally {
+    await sql`drop table agent_access_notices`.execute(database);
+  }
+}
 
 export async function initializePluginHistory(
   database: Kysely<DatabaseSchema>,

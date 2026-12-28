@@ -210,6 +210,7 @@ const quotedName = (value: string | null | undefined) => (value ? quoted(value) 
 /** A thing of the person's as a card names it, with every id a command may name it by. */
 interface ThingName {
   readonly ids: readonly string[];
+  readonly platform?: string | null;
   readonly name: string;
   /** Said with the name: a plugin that isn't from the catalog must not pass for one that is. */
   readonly made?: string;
@@ -1292,6 +1293,7 @@ export class CommandRequestService {
       const plain = isPlainName(own.name);
       return {
         name: thingName(own),
+        ...(own.platform ? { platform: own.platform } : {}),
         plain,
         tells: alone && plain,
         ...(alone || !own.since ? {} : { since: own.since }),
@@ -1343,13 +1345,14 @@ export class CommandRequestService {
       case "device": {
         const rows = await database
           .selectFrom("devices")
-          .select(["id", "name", "createdAt"])
+          .select(["id", "name", "platform", "createdAt"])
           .where((eb) => eb.or([eb("ownerUserId", "=", owner), eb("ownerKind", "=", "deployment")]))
           .where("removedAt", "is", null)
           .execute();
-        return rows.map(({ createdAt, id, name }) => ({
+        return rows.map(({ createdAt, id, name, platform }) => ({
           ids: [id],
           name,
+          platform,
           ...since("added", createdAt),
         }));
       }

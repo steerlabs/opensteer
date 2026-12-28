@@ -1,6 +1,8 @@
 import { AccountSignInProviderSchema, type AccountSignInProvider } from "./identity.js";
 import { TabIdSchema, type TabId } from "./ids.js";
 import {
+  AgentConnectionIdSchema,
+  type AgentConnectionId,
   DeploymentIdSchema,
   MessageIdSchema,
   RequestIdSchema,
@@ -215,6 +217,24 @@ export function parseMobileAskDeepLink(
   } catch {
     return null;
   }
+}
+
+export function buildMobileAgentDeepLink(
+  deploymentId: DeploymentId,
+  connectionId: AgentConnectionId,
+): string {
+  return `${mobileDeepLinkScheme}:/deployments/${DeploymentIdSchema.parse(deploymentId)}/agents/${AgentConnectionIdSchema.parse(connectionId)}`;
+}
+
+export function parseMobileAgentDeepLink(value: string) {
+  const route = mobileRoute(value).split("/");
+  if (route.length !== 5 || route[0] || route[1] !== "deployments" || route[3] !== "agents")
+    return null;
+  const deploymentId = DeploymentIdSchema.safeParse(route[2]);
+  const connectionId = AgentConnectionIdSchema.safeParse(route[4]);
+  return deploymentId.success && connectionId.success
+    ? { deploymentId: deploymentId.data, connectionId: connectionId.data }
+    : null;
 }
 
 export function buildMobileDevicesDeepLink(deploymentId: DeploymentId): string {

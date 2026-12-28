@@ -29,12 +29,25 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
     receive({ method: "Target.targetDestroyed", params: { targetId: "page" } });
   };
   const held: number[] = [];
+  const sent: { method: string; params?: Record<string, unknown>; sessionId?: string }[] = [];
+  let attached = 0;
   const wire = Object.assign(socket, {
     readyState: WebSocket.OPEN,
     bufferedAmount: 0,
     terminate: () => {},
     send(frame: string) {
-      const { id, method } = JSON.parse(frame);
+      const { id, method, params, sessionId } = JSON.parse(frame);
+      sent.push({ method, params, sessionId });
+      if (method === "Target.attachToTarget") {
+        // The agent's, and then the Home's own on the same page.
+        const next = attached++ === 0 ? "wire" : "own";
+        receive({ id, result: { sessionId: next } });
+        return;
+      }
+      if (sessionId === "own" && method === "Page.getFrameTree") {
+        receive({ id, result: { frameTree: { frame: { id: "page", url: page.url } } } });
+        return;
+      }
       if (method === "Target.getTargetInfo") {
         receive({ id, result: { targetInfo: { ...page, type: "page", attached: false } } });
         return;
@@ -47,12 +60,7 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
         held.push(id);
         return;
       }
-      const result =
-        method === "Opensteer.tabs"
-          ? { tabs }
-          : method === "Target.attachToTarget"
-            ? { sessionId: "wire" }
-            : {};
+      const result = method === "Opensteer.tabs" ? { tabs } : {};
       receive({ id, result });
     },
   });
@@ -72,6 +80,11 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
     lost,
     grant: async () => "ws://example.test",
     authorize: async () => {},
+    homeAddresses: () => ({
+      origins: ["https://home.example"],
+      loopbackPorts: [4310],
+      accountOrigins: ["https://accounts.example"],
+    }),
     connect: () => wire as unknown as WebSocket,
     onEvent: (event) => {
       // browser_use closes its relay as soon as the script's root ends.
@@ -83,6 +96,8 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
     method: "Target.attachToTarget",
     parameters: { targetId: "page", flatten: true },
   })) as { sessionId: string };
+  // The first command that works in a tab is what the Home's own session there comes with.
+  await cdp.request({ method: "DOM.getDocument", sessionId });
   const send = (method = "Input.dispatchMouseEvent") =>
     cdp.dispatch({ method, sessionId, parameters: { type: "mousePressed", x: 3, y: 4 } });
   const frame = (method: string, parentId = "page") =>
@@ -93,8 +108,52 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
           ? { targetInfo: { type: "iframe", targetId: "frame", parentId } }
           : { targetId: "frame" },
     });
-  return { cdp, send, frame, receive, held, sessionId, socket, retire };
+  return { cdp, send, frame, receive, held, sent, sessionId, socket, retire };
 }
+
+it("keeps Opensteer's own pages with the person in a cloud browser as well", async () => {
+  const f = await fixture();
+  try {
+    const go = (url: string) =>
+      f.cdp.request({ method: "Page.navigate", sessionId: f.sessionId, parameters: { url } });
+    for (const url of ["https://accounts.example/consent", "https://home.example/settings"])
+      await expect(go(url)).rejects.toMatchObject({ code: "not_found" });
+    // What answers on the cloud browser's own loopback is somebody's work, not the Home.
+    await expect(go("http://localhost:4310/")).resolves.toBeDefined();
+    f.receive({
+      method: "Target.targetInfoChanged",
+      params: {
+        targetInfo: { type: "page", targetId: "page", url: "https://accounts.example/sign-in" },
+      },
+    });
+    await expect(go("https://example.test/")).rejects.toMatchObject({ code: "not_found" });
+  } finally {
+    f.cdp.close();
+  }
+});
+
+it("leaves a cloud browser's page before it loads one of the person's own", async () => {
+  const f = await fixture();
+  try {
+    // On a session of the Home's own, beside the agent's: the browser's root takes no Fetch.
+    const enabled = f.sent.filter(({ method }) => method.startsWith("Fetch."));
+    expect(enabled).toMatchObject([{ method: "Fetch.enable", sessionId: "own" }]);
+    f.receive({
+      method: "Fetch.requestPaused",
+      sessionId: "own",
+      params: { requestId: "one", request: { url: "https://accounts.example/consent" } },
+    });
+    await vi.waitFor(() =>
+      expect(f.sent.slice(-2)).toMatchObject([
+        { method: "Target.detachFromTarget", params: { sessionId: "wire" } },
+        // With its own session the Home lets go of the page.
+        { method: "Target.detachFromTarget", params: { sessionId: "own" } },
+      ]),
+    );
+  } finally {
+    f.cdp.close();
+  }
+});
 
 it.each([false, true])(
   "answers a pending tab call when its target and stable tab are both gone (confirmed %s)",

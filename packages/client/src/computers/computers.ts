@@ -1,3 +1,4 @@
+import { personalNoticeLifetimeMs } from "@opensteer/core";
 import type { EnvironmentSummary } from "../host/client.js";
 import { machineSelfRunnerId, deviceReasonLabel } from "../host/device-projection.js";
 import type {
@@ -234,7 +235,7 @@ export function phoneRemovalWithProfiles(
   };
 }
 
-export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+export const deviceConnectedNoticeLifetimeMs = personalNoticeLifetimeMs;
 
 /**
  * Connected-device notices visible on this device: excludes the newly connected

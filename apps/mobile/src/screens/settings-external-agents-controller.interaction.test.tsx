@@ -146,7 +146,7 @@ describe("Connected agents on the phone", () => {
       ["Grok", "Asks before changes · 1 device"],
       ["Claude", "Doesn’t ask before changes · Everything I’ve allowed"],
       ["Trip planner", "Auto · Tasks"],
-      ["Errand", "Asks before changes · Nothing yet"],
+      ["AgentPay", "Asks before changes · Nothing yet"],
       ["Claude Code", "Auto · Tasks"],
       ["ChatGPT", "Asks before changes · Nothing yet"],
     ]);

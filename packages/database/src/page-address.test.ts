@@ -5,6 +5,7 @@ import { authorizePageAddress, authorizePlaceSite } from "./resource-access.js";
 const home = new ThisHomeAddressSet({
   origins: ["https://home.example.com"],
   loopbackPorts: [4310],
+  accountOrigins: ["https://accounts.example.com"],
 });
 const connection = { agentConnection: {}, actor: "agent" } as const;
 const ownAgent = { agentConnection: null, actor: "native" } as const;
@@ -20,6 +21,8 @@ describe("authorizePageAddress (rule 1's page rule)", () => {
     ["this Home on another loopback name", "http://localhost:4310/", false, false, true],
     ["this Home's canonical origin", "https://home.example.com/settings", false, false, true],
     ["this Home inside view-source:", "view-source:https://home.example.com/", false, false, true],
+    ["the Account's", "https://accounts.example.com/consent?client_id=a", false, false, true],
+    ["another page of the Account's domain", "https://example.com/docs", true, true, true],
     ["an extension's page", extension, false, true, true],
   ];
   for (const [name, url, byConnection, byOwnAgent, byPerson] of rows)

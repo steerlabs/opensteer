@@ -196,6 +196,7 @@ export class NotificationDeliveryWorker {
                 }
               : {}),
             kind: delivery.kind,
+            agentConnectionId: delivery.agentConnectionId ?? null,
             messageId: delivery.messageId ?? null,
             requestId: delivery.requestId,
             threadId: delivery.threadId,

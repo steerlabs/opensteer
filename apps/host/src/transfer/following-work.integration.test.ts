@@ -126,6 +126,7 @@ function managedLinuxConfig(
     OPENSTEER_MANAGED_HOME_ID: cloudComputerId,
     OPENSTEER_MANAGED_HOME_GENERATION: String(generation),
     OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: accountOrigin,
+    OPENSTEER_PORTAL_ORIGIN: "https://portal.example.test",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: "occ_0192f4a1-1111-4000-8000-000000000001",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: `ocs_${randomBytes(32).toString("base64url")}`,
     OPENSTEER_POSTGRES_BIN_DIR: bin,

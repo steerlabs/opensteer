@@ -222,7 +222,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
       "Reads a failed Run's provider message only to parse a legacy reset time or classify a ChatGPT plan limit; never drawn on screen.",
   },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
-  "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },
+  "packages/client/src/mock/mock-host-client.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-tabs.ts": { count: 1, reason: reasons.mock },
 };
 

@@ -13,7 +13,13 @@ import {
   PortableDesktopAppIdentityViewSchema,
   ToolScopeSchema,
   ToolScopeViewSchema,
+  agentGrantAccess,
+  coversTool,
   desktopAppKey,
+  type AgentGrant,
+  type AgentGrantTarget,
+  type ToolScope,
+  type DesktopAppIdentity,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import { z } from "zod";
@@ -42,6 +48,44 @@ export const accessNames = {
     refuse: "Don’t allow",
   },
 } as const;
+
+/** The same action the computer checks before it lets an agent click, type or tap. */
+export const actTool = { name: "act", readOnly: false } as const;
+
+export const toolLimitWords = {
+  selected: "only these of its tools: ",
+  none: "none of its tools",
+} as const;
+
+const apps =
+  "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.";
+const screen = "sees the whole screen and taps as you, in every app.";
+export const controlWords = {
+  readOnly: ", only to look at",
+  apps,
+  screen: `It ${screen}`,
+  everything: `${apps} On a phone, it ${screen}`,
+} as const;
+
+export function gainsControl(before: AgentGrant, after: AgentGrant, target: AgentGrantTarget) {
+  return (
+    target.kind === "device-thing" &&
+    (!!target.app || target.thing === "screen") &&
+    agentGrantAccess(after, target, actTool) === "read-write" &&
+    agentGrantAccess(before, target, actTool) !== "read-write"
+  );
+}
+
+export function controlWarning(
+  target: { kind: string; thing?: string; app?: DesktopAppIdentity | undefined },
+  tools: readonly ToolScope[] = [],
+) {
+  if (!tools.every((scope) => coversTool(scope, actTool))) return null;
+  const kind = target.kind === "device-thing" ? (target.app ? "app" : target.thing) : target.kind;
+  if (kind === "screen") return controlWords.screen;
+  if (kind === "app" || kind === "apps" || kind === "device-apps") return controlWords.apps;
+  return null;
+}
 
 /** How much a task may do without asking. */
 export const taskModeNames: Readonly<Record<ThreadAccessMode, string>> = {

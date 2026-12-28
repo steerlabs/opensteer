@@ -87,11 +87,18 @@ function referencesAnyRuntimeId(params: unknown, depth = 0): boolean {
 export type ExtensionEventOutcome =
   | { readonly action: "compromised" }
   | { readonly action: "drop" }
+  /** A frame it knew went to one of Opensteer's own pages: told as gone, so nothing waits for it. */
+  | { readonly action: "frame-gone"; readonly frameId: string }
   | { readonly action: "forward"; readonly params: CdpParameters };
 
 export interface ConnectionExtensionIsolationOptions {
   readonly targetId?: string;
   readonly isWorker?: boolean;
+  /**
+   * Other addresses kept from a connection as an extension's are: a page of Opensteer's own, where
+   * the person acts as themselves (`OwnPages`). "Extension" below reads as either.
+   */
+  readonly hides?: (url: unknown) => boolean;
 }
 
 /**
@@ -109,18 +116,25 @@ export interface ConnectionExtensionIsolationOptions {
 export class ConnectionExtensionIsolation {
   readonly #worldPrefix: string;
   readonly #isWorker: boolean;
+  readonly #hides: (url: unknown) => boolean;
+  readonly #own: ((url: unknown) => boolean) | undefined;
   readonly #allowedContextIds = new Set<number>();
   readonly #allowedUniqueIds = new Set<string>();
   readonly #allowedContexts = new Map<number, CdpParameters>();
   /** Maps allowed scriptId -> executionContextId so scripts expire with their context (N3). */
   readonly #allowedScripts = new Map<string, number>();
   readonly #extensionFrameIds = new Set<string>();
+  /** Frames of the page this connection was told of, that are not its main frame. */
+  readonly #toldFrameIds = new Set<string>();
   #mainFrameId: string | undefined;
   #compromised = false;
 
   constructor(worldPrefix: string, options: ConnectionExtensionIsolationOptions = {}) {
     this.#worldPrefix = worldPrefix;
     this.#isWorker = options.isWorker === true;
+    const own = options.hides;
+    this.#own = own;
+    this.#hides = own ? (url) => isExtensionUrl(url) || own(url) : isExtensionUrl;
     if (!this.#isWorker && options.targetId) this.#mainFrameId = options.targetId;
   }
 
@@ -182,8 +196,36 @@ export class ConnectionExtensionIsolation {
    * - Target children: the router's projection.
    */
   observeEvent(method: string, params: CdpParameters): ExtensionEventOutcome {
-    const outcome = this.#observeEventByMethod(method, params);
-    return outcome.action === "forward" ? this.#confineForwarded(method, outcome.params) : outcome;
+    const observed = this.#observeEventByMethod(method, params);
+    const outcome =
+      observed.action === "forward" ? this.#confineForwarded(method, observed.params) : observed;
+    return this.#own ? this.#partWithFrame(method, params, outcome) : outcome;
+  }
+
+  /**
+   * A frame this connection was told of, on its way to one of Opensteer's own pages: whichever
+   * event says so first, the connection hears once that the frame is gone, so nothing of its waits
+   * for it to load, and then nothing more.
+   */
+  #partWithFrame(
+    method: string,
+    params: CdpParameters,
+    outcome: ExtensionEventOutcome,
+  ): ExtensionEventOutcome {
+    if (method === "Page.frameAttached" && outcome.action === "forward")
+      this.#toldFrameIds.add(String(params.frameId));
+    if (method === "Page.frameDetached") this.#toldFrameIds.delete(String(params.frameId));
+    if (outcome.action !== "drop") return outcome;
+    const frame = asRecord(params.frame);
+    const frameId = params.frameId ?? frame.id;
+    if (
+      typeof frameId !== "string" ||
+      ![params.url, frame.url, frame.unreachableUrl].some((url) => this.#own?.(url)) ||
+      !this.#toldFrameIds.delete(frameId)
+    )
+      return outcome;
+    this.#extensionFrameIds.add(frameId);
+    return { action: "frame-gone", frameId };
   }
 
   #confineForwarded(method: string, params: CdpParameters): ExtensionEventOutcome {
@@ -240,7 +282,9 @@ export class ConnectionExtensionIsolation {
    */
   #namesExtension(value: unknown, depth: number): boolean {
     if (typeof value === "string")
-      return containsExtensionUrl(value) || this.#extensionFrameIds.has(value);
+      return (
+        containsExtensionUrl(value) || this.#hides(value) || this.#extensionFrameIds.has(value)
+      );
     if (depth > 32 || !value || typeof value !== "object") return false;
     if (Array.isArray(value)) return value.some((item) => this.#namesExtension(item, depth + 1));
     for (const field of Object.values(value as Record<string, unknown>))
@@ -288,7 +332,9 @@ export class ConnectionExtensionIsolation {
       const frameId = typeof frame.id === "string" ? frame.id : undefined;
       const isMain =
         frame.parentId === undefined || frame.parentId === null || frame.parentId === "";
-      const isExt = isExtensionUrl(frame.url) || isExtensionUrl(frame.securityOrigin);
+      // A page that refuses to be framed leaves an error page that names it.
+      const own = this.#own?.(frame.url) || this.#own?.(frame.unreachableUrl);
+      const isExt = own || this.#hides(frame.url) || this.#hides(frame.securityOrigin);
       if (isMain) {
         if (frameId) this.#mainFrameId = frameId;
         if (isExt) {
@@ -304,7 +350,7 @@ export class ConnectionExtensionIsolation {
       return { action: "forward", params };
     }
     if (method === "Page.navigatedWithinDocument") {
-      if (isExtensionUrl(params.url)) {
+      if (this.#hides(params.url)) {
         const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
         if (frameId === undefined || frameId === this.#mainFrameId) {
           this.#compromised = true;
@@ -324,7 +370,7 @@ export class ConnectionExtensionIsolation {
     ) {
       const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
       if (
-        isExtensionUrl(params.url) ||
+        this.#hides(params.url) ||
         (frameId !== undefined && this.#extensionFrameIds.has(frameId))
       ) {
         if (frameId) this.#extensionFrameIds.add(frameId);
@@ -338,9 +384,9 @@ export class ConnectionExtensionIsolation {
       const frameId = typeof aux.frameId === "string" ? aux.frameId : undefined;
       const rawName = typeof context.name === "string" ? context.name : "";
       const isExtOrigin =
-        isExtensionUrl(context.origin) ||
-        isExtensionUrl(aux.origin) ||
-        isExtensionUrl(aux.url) ||
+        this.#hides(context.origin) ||
+        this.#hides(aux.origin) ||
+        this.#hides(aux.url) ||
         (frameId !== undefined && this.#extensionFrameIds.has(frameId));
       if (isExtOrigin) {
         // S-g: only a default-world extension context in the MAIN frame (known from targetId /
@@ -406,8 +452,8 @@ export class ConnectionExtensionIsolation {
       const ctxId =
         typeof params.executionContextId === "number" ? params.executionContextId : null;
       if (
-        isExtensionUrl(params.url) ||
-        isExtensionUrl(params.sourceMapURL) ||
+        this.#hides(params.url) ||
+        this.#hides(params.sourceMapURL) ||
         ctxId === null ||
         !this.#allowedContextIds.has(ctxId)
       ) {
@@ -422,7 +468,7 @@ export class ConnectionExtensionIsolation {
         const record = asRecord(frame);
         const location = asRecord(record.location);
         if (
-          isExtensionUrl(record.url) ||
+          this.#hides(record.url) ||
           typeof location.scriptId !== "string" ||
           !this.#allowedScripts.has(location.scriptId)
         )
@@ -448,7 +494,7 @@ export class ConnectionExtensionIsolation {
       if (
         (details.executionContextId !== undefined &&
           !this.#isAllowedContextId(details.executionContextId)) ||
-        isExtensionUrl(details.url) ||
+        this.#hides(details.url) ||
         (details.scriptId !== undefined && !this.#isAllowedScriptId(details.scriptId)) ||
         this.#stackOriginatedOutsideAllowed(details.stackTrace) ||
         this.#hasDisallowedReference(details.exception, true)
@@ -462,7 +508,7 @@ export class ConnectionExtensionIsolation {
     if (method === "Console.messageAdded") {
       const message = asRecord(params.message);
       if (
-        isExtensionUrl(message.url) ||
+        this.#hides(message.url) ||
         containsExtensionUrl(message.text) ||
         this.#stackOriginatedOutsideAllowed(message.stackTrace)
       )
@@ -472,7 +518,7 @@ export class ConnectionExtensionIsolation {
     if (method === "Log.entryAdded") {
       const entry = asRecord(params.entry);
       if (
-        isExtensionUrl(entry.url) ||
+        this.#hides(entry.url) ||
         containsExtensionUrl(entry.text) ||
         this.#stackOriginatedOutsideAllowed(entry.stackTrace) ||
         this.#hasDisallowedReference(entry.args, true)
@@ -484,15 +530,15 @@ export class ConnectionExtensionIsolation {
       const request = asRecord(params.request);
       const response = asRecord(params.response);
       if (
-        isExtensionUrl(request.url) ||
-        isExtensionUrl(response.url) ||
-        isExtensionUrl(params.documentURL) ||
+        this.#hides(request.url) ||
+        this.#hides(response.url) ||
+        this.#hides(params.documentURL) ||
         this.#isExtensionFrameId(params.frameId)
       )
         return { action: "drop" };
       if (params.initiator && typeof params.initiator === "object") {
         const initiator = asRecord(params.initiator);
-        if (isExtensionUrl(initiator.url)) return { action: "drop" };
+        if (this.#hides(initiator.url)) return { action: "drop" };
         if (initiator.stack) {
           return {
             action: "forward",
@@ -507,9 +553,9 @@ export class ConnectionExtensionIsolation {
     }
     // Catch-all (S2): drop any event referencing an extension URL, extension frame, or unallowed context/script.
     if (
-      isExtensionUrl(params.url) ||
-      isExtensionUrl(params.sourceURL) ||
-      isExtensionUrl(params.documentURL) ||
+      this.#hides(params.url) ||
+      this.#hides(params.sourceURL) ||
+      this.#hides(params.documentURL) ||
       this.#isExtensionFrameId(params.frameId) ||
       this.#hasDisallowedReference(params, true)
     )
@@ -538,7 +584,7 @@ export class ConnectionExtensionIsolation {
       )
         throw new SessionCdpRouterError("forbidden", "Breakpoint target is not available.");
     }
-    if (method === "Page.getResourceContent" && isExtensionUrl(params.url))
+    if (method === "Page.getResourceContent" && this.#hides(params.url))
       throw new SessionCdpRouterError("not_found", "Resource is not available.");
     if (this.#isExtensionFrameId(params.frameId))
       throw new SessionCdpRouterError("not_found", "Frame is not available.");
@@ -609,7 +655,7 @@ export class ConnectionExtensionIsolation {
     if (method === "Page.getNavigationHistory" && Array.isArray(record.entries))
       return {
         ...record,
-        entries: record.entries.filter((entry) => !isExtensionUrl(asRecord(entry).url)),
+        entries: record.entries.filter((entry) => !this.#hides(asRecord(entry).url)),
       };
     if (record.exceptionDetails && typeof record.exceptionDetails === "object") {
       const details = asRecord(record.exceptionDetails);
@@ -617,7 +663,7 @@ export class ConnectionExtensionIsolation {
         (details.executionContextId !== undefined &&
           this.#allowedContextIds.size > 0 &&
           !this.#isAllowedContextId(details.executionContextId)) ||
-        isExtensionUrl(details.url) ||
+        this.#hides(details.url) ||
         (details.scriptId !== undefined &&
           this.#allowedScripts.size > 0 &&
           !this.#isAllowedScriptId(details.scriptId)) ||
@@ -652,7 +698,7 @@ export class ConnectionExtensionIsolation {
     if (!Array.isArray(frames) || frames.length === 0) return false;
     return frames.every((frame) => {
       const record = asRecord(frame);
-      if (isExtensionUrl(record.url)) return true;
+      if (this.#hides(record.url)) return true;
       if (
         this.#allowedScripts.size > 0 &&
         typeof record.scriptId === "string" &&
@@ -670,7 +716,7 @@ export class ConnectionExtensionIsolation {
     if (Array.isArray(record.callFrames)) {
       next.callFrames = record.callFrames.filter((frame) => {
         const entry = asRecord(frame);
-        if (isExtensionUrl(entry.url)) return false;
+        if (this.#hides(entry.url)) return false;
         if (
           this.#allowedScripts.size > 0 &&
           typeof entry.scriptId === "string" &&
@@ -720,7 +766,7 @@ export class ConnectionExtensionIsolation {
     for (const child of children) {
       const entry = asRecord(child);
       const frame = asRecord(entry.frame);
-      if (isExtensionUrl(frame.url) || isExtensionUrl(frame.securityOrigin)) {
+      if (this.#hides(frame.url) || this.#hides(frame.securityOrigin)) {
         if (typeof frame.id === "string") this.#extensionFrameIds.add(frame.id);
         continue;
       }
@@ -733,14 +779,14 @@ export class ConnectionExtensionIsolation {
     if (depth > 32) return node;
     const next: Record<string, unknown> = { ...node };
     if (Array.isArray(node.resources)) {
-      next.resources = node.resources.filter((resource) => !isExtensionUrl(asRecord(resource).url));
+      next.resources = node.resources.filter((resource) => !this.#hides(asRecord(resource).url));
     }
     if (Array.isArray(node.childFrames)) {
       const kept: Record<string, unknown>[] = [];
       for (const child of node.childFrames) {
         const entry = asRecord(child);
         const frame = asRecord(entry.frame);
-        if (isExtensionUrl(frame.url) || isExtensionUrl(frame.securityOrigin)) {
+        if (this.#hides(frame.url) || this.#hides(frame.securityOrigin)) {
           if (typeof frame.id === "string") this.#extensionFrameIds.add(frame.id);
           continue;
         }

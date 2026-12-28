@@ -731,6 +731,47 @@ integration("control-plane notification boundary", () => {
     ).resolves.toBe("install-outcomes01");
   });
 
+  it("delivers each access notice to every enabled phone of its owner with a link to the agent", async () => {
+    await registerPhone({ accountId: ownerId, approvalsEnabled: false });
+    await registerPhone({ accountId: ownerId, runOutcomesEnabled: false });
+    await registerPhone({ accountId: outsiderId });
+    const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+    const agentConnectionId = createId("agentConnection");
+    const access = publication({
+      kind: "agent-access",
+      agentConnectionId,
+      requestId: null,
+      threadId: null,
+    });
+    for (const patch of [
+      { agentConnectionId: undefined },
+      { threadId: createId("thread") },
+      { requestId: createId("request") },
+      { excludeInstallationIds: ["install-existing-01"] },
+    ])
+      expect(HostNotificationPublicationSchema.safeParse({ ...access, ...patch }).success).toBe(
+        false,
+      );
+    expect(
+      HostNotificationPublicationSchema.safeParse({ ...publication(), agentConnectionId }).success,
+    ).toBe(false);
+    for (const event of [access, access, { ...access, notificationId: createId("notification") }])
+      await expect(notifications.ingest(authority, event)).resolves.toEqual({ deliveries: 2 });
+    const sent = await sendDue();
+    expect(sent).toHaveLength(4);
+    expect(new Set(sent.map((row) => row.collapseKey)).size).toBe(2);
+    for (const { message } of sent)
+      expect(message).toEqual({
+        title: "Opensteer",
+        body: "An agent got access",
+        data: {
+          deploymentId,
+          kind: "agent-access",
+          deepLink: `com.opensteer.mobile:/deployments/${deploymentId}/agents/${agentConnectionId}`,
+        },
+      });
+  });
+
   it("delivers device-connected push alerts to other phones and excludes the newly connected installation", async () => {
     await registerPhone({
       accountId: ownerId,

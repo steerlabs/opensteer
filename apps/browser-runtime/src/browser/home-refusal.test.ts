@@ -12,17 +12,22 @@ async function listen(
     status?: number;
     location?: string;
   },
+  delay = 0,
 ) {
   const hits: string[] = [];
   const server: Server = createServer((request, response) => {
     hits.push(request.url ?? "");
     const answer = handle(request);
-    response.writeHead(answer.status ?? 200, {
-      "content-type": answer.type ?? "text/html",
-      ...(answer.location ? { location: answer.location } : {}),
-      "cache-control": "no-store",
-    });
-    response.end(answer.body);
+    const send = () => {
+      response.writeHead(answer.status ?? 200, {
+        "content-type": answer.type ?? "text/html",
+        ...(answer.location ? { location: answer.location } : {}),
+        "cache-control": "no-store",
+      });
+      response.end(answer.body);
+    };
+    if (delay) setTimeout(send, delay);
+    else send();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
@@ -124,10 +129,9 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
       flatten: true,
     })) as { sessionId?: string } | undefined;
     expect(attached?.sessionId).toBeTypeOf("string");
-    await session
-      .agent("Page.navigate", { url: homeUrl }, attached!.sessionId)
-      .catch(() => undefined);
-    await showsWhereTheHomeOpens();
+    await expect(
+      session.agent("Page.navigate", { url: homeUrl }, attached!.sessionId),
+    ).rejects.toThrow("That page is not available here.");
     // Not one request of all of these reached the Home.
     expect(home.hits).toEqual([]);
     // Another site, a dev server on another loopback port, still opens as before.
@@ -192,8 +196,9 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
       targetId: await session.browser.context.pages()[0]!.targetId(),
       flatten: true,
     })) as { sessionId?: string } | undefined;
-    await session.agent("Page.navigate", { url: app }, attached!.sessionId).catch(() => undefined);
-    await refused();
+    await expect(session.agent("Page.navigate", { url: app }, attached!.sessionId)).rejects.toThrow(
+      "That page is not available here.",
+    );
     expect(gateway.hits).toEqual([]);
     // A server app's own loopback address, on its own port, is as reachable as any site.
     await go(`${site.origin}/`);
@@ -232,4 +237,94 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
     }
     expect(home.hits).toEqual([]);
   }, 60_000);
+});
+
+describe("a page of the person's own Account", () => {
+  // Playwright's `detach` waits for the page unless patched, and a page under way does not answer:
+  // an update without that line shows here, where the script below runs or the page never loads.
+  it("loads for the person once the agent has left, with nothing the agent prepared", async () => {
+    const account = await listen((request) => ({
+      body: `<title>${request.url}</title><p>Let it in?</p>`,
+    }));
+    closing.push(account.close);
+    const site = await listen((request) =>
+      request.url === "/go"
+        ? { status: 302, location: `${account.origin}/consent`, body: "" }
+        : { body: "<p>A site</p>" },
+    );
+    closing.push(site.close);
+    const session = await startFollowSession({
+      claims: {
+        homeAddresses: { origins: [], loopbackPorts: [], accountOrigins: [account.origin] },
+      },
+    });
+    const root = session.rootSurfaceId;
+    const at = (url: string) =>
+      vi.waitFor(async () => expect(String(await session.read(root, "location.href"))).toBe(url), {
+        timeout: 15_000,
+      });
+    await session.read(root, `location.href = "${site.origin}/"; true`).catch(() => undefined);
+    await at(`${site.origin}/`);
+    const targetId = await session.browser.context.pages()[0]!.targetId();
+    const attach = async () =>
+      (
+        (await session.agent("Target.attachToTarget", { targetId, flatten: true })) as {
+          sessionId: string;
+        }
+      ).sessionId;
+    const [sessionId, second] = [await attach(), await attach()];
+    const press = `if (location.port === "${account.port}") fetch("/pressed", { method: "POST" })`;
+    await session.agent("Page.enable", {}, sessionId);
+    for (const id of [sessionId, second]) {
+      await session.agent("Page.addScriptToEvaluateOnNewDocument", { source: press }, id);
+      await session.agent("Page.setBypassCSP", { enabled: true }, id);
+    }
+    await session
+      .agent("Runtime.evaluate", { expression: `location.href = "/go"; 1` }, sessionId)
+      .catch(() => undefined);
+    await at(`${account.origin}/consent`);
+    // Asked by the page itself after everything that was prepared for it would have run.
+    await session.read(root, `fetch("/after").then(() => true)`);
+    expect(account.hits.filter((hit) => hit !== "/favicon.ico")).toEqual(["/consent", "/after"]);
+    for (const id of [sessionId, second])
+      await expect(session.agent("Runtime.evaluate", { expression: press }, id)).rejects.toThrow();
+  });
+
+  // What the whole wait stands on: a page under way says nothing until it is there, although it
+  // still shows the page before. A browser that answered at once would let an agent back in here.
+  it("lets no agent back on the tab while the page is slowly on its way", async () => {
+    const account = await listen(() => ({ body: "<title>Let it in?</title>" }), 1_200);
+    closing.push(account.close);
+    const site = await listen(() => ({ body: "<p>A site</p>" }));
+    closing.push(site.close);
+    const session = await startFollowSession({
+      claims: {
+        homeAddresses: { origins: [], loopbackPorts: [], accountOrigins: [account.origin] },
+      },
+    });
+    const root = session.rootSurfaceId;
+    const page = session.browser.context.pages()[0]!;
+    const targetId = await page.targetId();
+    const goes = (url: string) =>
+      session.read(root, `location.href = ${JSON.stringify(url)}; true`).catch(() => undefined);
+    await goes(`${site.origin}/`);
+    await vi.waitFor(() => expect(page.url()).toBe(`${site.origin}/`), { timeout: 15_000 });
+    await goes(`${account.origin}/consent`);
+    await vi.waitFor(() => expect(account.hits).toContain("/consent"), { timeout: 15_000 });
+    expect(page.url()).toBe(`${site.origin}/`);
+    const attach = () =>
+      session.agent("Target.attachToTarget", { targetId, flatten: true }) as Promise<{
+        sessionId: string;
+      }>;
+    await expect(attach()).rejects.toThrow("no longer available");
+    await vi.waitFor(() => expect(page.url()).toBe(`${account.origin}/consent`), {
+      timeout: 15_000,
+    });
+    await expect(attach()).rejects.toThrow("no longer available");
+    // The person leaves, and the tab is there for agents again.
+    await goes(`${site.origin}/`);
+    await vi.waitFor(async () => expect((await attach()).sessionId).toBeTypeOf("string"), {
+      timeout: 15_000,
+    });
+  });
 });

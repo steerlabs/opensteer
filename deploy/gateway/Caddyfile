@@ -27,7 +27,7 @@
 		# Ignored by browsers on plain-HTTP transports (RFC 6797 §8.1), so this
 		# is inert for local serving and effective once the edge terminates TLS.
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=()"
+		Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=(), unload=(self)"
 		Referrer-Policy "no-referrer"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"

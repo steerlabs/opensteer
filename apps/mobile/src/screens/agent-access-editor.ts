@@ -136,7 +136,11 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
         key: "scope",
         title: words.scopeHeading,
         rows: choices(model.choices, model.scope, disabled, (c) => onChange(c.draft)),
-        ...(model.scope === "selected" ? { footer: { text: model.summary } } : {}),
+        footer: {
+          text: [model.scope === "selected" ? model.summary : null, model.warning]
+            .filter(Boolean)
+            .join("\n"),
+        },
       },
     ];
     if (model.scope === "selected") {

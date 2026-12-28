@@ -352,6 +352,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       popupFollowVersion: browser.popupFollowVersion === 1,
       actorClaim: browser.actorClaim === 1,
       homeAddresses: browser.actorClaim === 1 && stream.identity.device?.form !== "phone",
+      ownPages: browser.ownPages === 1,
       personTransportReattach: browser.personTransportReattach === 1,
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,

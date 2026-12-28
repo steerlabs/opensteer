@@ -10,6 +10,10 @@ import {
   AccessSetCommandSchema,
   accessTargetKey,
   accessChangeTarget,
+  controlWarning,
+  controlWords,
+  actTool,
+  toolLimitWords,
   type AccessTarget,
   type AccessView,
 } from "@opensteer/protocol";
@@ -19,6 +23,7 @@ import {
   homeWords,
   outsideName,
   outsideProse,
+  quotedName,
 } from "@opensteer/protocol/command-review";
 import { commandCardLines } from "../host/command-request.js";
 import { appRow } from "./computer-use.js";
@@ -194,13 +199,31 @@ export function accessRequestView(request: AccessRequest, view: AccessView | nul
   const allowed = words.nowSet(what, words.rule.allow, files);
   const result = accessResult(request, part, status, allowed, refused);
   const pending = status === "pending";
+  const lines = (part.words?.lines ?? []).map(homeWords);
+  // Older Homes sent the same question without the line about control.
+  const scope =
+    proposal.change.kind === "screen"
+      ? (proposal.change.tools ??
+        info?.device?.features.find((feature) => feature.kind === "screen")?.tools)
+      : undefined;
+  // A named limit in an older question can differ from the device's current setting.
+  const selected =
+    target.kind === "screen"
+      ? part.sentence?.split(`, with ${toolLimitWords.selected}`).at(-1)
+      : undefined;
+  const limited =
+    part.sentence?.endsWith(controlWords.readOnly) ||
+    part.sentence?.endsWith(`, with ${toolLimitWords.none}`) ||
+    (selected?.startsWith("“") && !selected.includes(quotedName(actTool.name)));
+  const warning = pending && !limited && controlWarning(target, scope ? [scope] : []);
+  if (warning && !lines.includes(warning)) lines.unshift(warning);
   return {
     target,
     destination: accessDestination(target),
     title: `${homeWords(part.sentence!)}?`,
     why: part.agentReason ? outsideProse(part.agentReason) : null,
     /** What else would change, as the Home wrote it. */
-    lines: commandCardLines({ lines: (part.words?.lines ?? []).map(homeWords) }),
+    lines: commandCardLines({ lines }),
     alsoCovers: others,
     note: words.requestNote(others),
     approve: pending ? words.always : null,

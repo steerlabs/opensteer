@@ -278,7 +278,13 @@ function PopUpCard({
     >
       <Icon name={icon ?? toneIcons[tone]} />
       <div className="pop-up__words">
-        <p className="pop-up__title">{title}</p>
+        {card.onOpen ? (
+          <button className="pop-up__title" type="button" onClick={card.onOpen}>
+            {title}
+          </button>
+        ) : (
+          <p className="pop-up__title">{title}</p>
+        )}
         {detail ? <p className="pop-up__detail">{detail}</p> : null}
       </div>
       {action ? (

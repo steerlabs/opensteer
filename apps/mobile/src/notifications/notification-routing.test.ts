@@ -1,4 +1,6 @@
 import {
+  AgentConnectionIdSchema,
+  buildMobileAgentDeepLink,
   buildMobileThreadDeepLink,
   buildMobileAskDeepLink,
   DeploymentIdSchema,
@@ -105,6 +107,15 @@ describe("notificationThread", () => {
 describe("shouldPresentNotification", () => {
   it("stays quiet about the thread already on screen at its latest activity", () => {
     expect(shouldPresentNotification(push({ deepLink }), task(), true)).toBe(false);
+  });
+
+  it("shows an access alert unless the open Home is already telling the person", () => {
+    const payload = push({
+      deepLink: buildMobileAgentDeepLink(deploymentId, AgentConnectionIdSchema.parse(agentId)),
+    });
+    expect(shouldPresentNotification(payload, null, true)).toBe(true);
+    expect(shouldPresentNotification(payload, null, true, otherDeploymentId)).toBe(true);
+    expect(shouldPresentNotification(payload, null, true, deploymentId)).toBe(false);
   });
 
   it("presents everything else", () => {

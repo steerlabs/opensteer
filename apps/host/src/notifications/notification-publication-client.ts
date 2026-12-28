@@ -10,6 +10,7 @@ import type { NotificationPublication } from "@opensteer/database";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import { z } from "zod";
 import {
+  buildMobileAgentDeepLink,
   buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
   buildMobileAskDeepLink,
@@ -96,19 +97,21 @@ export class NotificationPublicationClient {
       };
     input.signal.throwIfAborted();
     const deepLink =
-      entry.kind === "device-connected"
-        ? buildMobileDevicesDeepLink(this.#deploymentId)
-        : entry.threadId === null
-          ? buildMobileAskDeepLink(
-              this.#deploymentId,
-              entry.kind === "request-opened" ? entry.requestId : null,
-            )
-          : buildMobileThreadDeepLink({
-              deploymentId: this.#deploymentId,
-              threadId: entry.threadId,
-              messageId: entry.kind === "reply-published" ? entry.messageId : null,
-              requestId: entry.kind === "request-opened" ? entry.requestId : null,
-            });
+      entry.kind === "agent-access" && entry.agentConnectionId
+        ? buildMobileAgentDeepLink(this.#deploymentId, entry.agentConnectionId)
+        : entry.kind === "device-connected"
+          ? buildMobileDevicesDeepLink(this.#deploymentId)
+          : entry.threadId === null
+            ? buildMobileAskDeepLink(
+                this.#deploymentId,
+                entry.kind === "request-opened" ? entry.requestId : null,
+              )
+            : buildMobileThreadDeepLink({
+                deploymentId: this.#deploymentId,
+                threadId: entry.threadId,
+                messageId: entry.kind === "reply-published" ? entry.messageId : null,
+                requestId: entry.kind === "request-opened" ? entry.requestId : null,
+              });
     const excludeInstallationIds =
       entry.kind === "device-connected" && entry.deviceId
         ? ((await this.#previews?.deviceInstallationIds?.(entry.userId, entry.deviceId)) ?? [])
@@ -125,7 +128,10 @@ export class NotificationPublicationClient {
         plaintext: {
           version: 1,
           title: plainTextExcerpt(entry.title, notificationTitleMaxCharacters) ?? "Opensteer",
-          body: plainTextExcerpt(entry.body, notificationBodyMaxCharacters) ?? "Input needed",
+          body:
+            entry.kind === "agent-access"
+              ? entry.body
+              : (plainTextExcerpt(entry.body, notificationBodyMaxCharacters) ?? "Input needed"),
         },
         context: {
           deploymentId: this.#deploymentId,
@@ -146,6 +152,7 @@ export class NotificationPublicationClient {
       expiresAt: entry.expiresAt.toISOString(),
       hostInstanceId: this.#hostInstanceId,
       kind: entry.kind,
+      ...(entry.agentConnectionId ? { agentConnectionId: entry.agentConnectionId } : {}),
       ...(entry.messageId
         ? {
             messageId: entry.messageId,

@@ -6,6 +6,7 @@ import {
   deviceThingKey,
   scopedPluginGrant,
   type AgentGrant,
+  type DeviceId,
   type ThreadAccessMode,
   type ToolScope,
 } from "@opensteer/core";
@@ -17,8 +18,13 @@ import { CardWords, Sent, type FoundThing, type NamedThing } from "./card-words.
 import { changedValues } from "./changed-values.test-support.js";
 import { accessChangeWords, connectionWords, grantBesideWords } from "./grant-words.js";
 
+const appsWarning =
+  "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.";
+const everythingWarning =
+  "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.";
 const mac = createId("device");
 const phone = createId("device");
+const desktop = createId("device");
 const work = createId("browserProfile");
 const gone = createId("device");
 const twin = createId("device");
@@ -52,7 +58,8 @@ const tells = (name: string, terms: object = {}): FoundThing => ({
 /** What the Home can name. Of two with one name, that does not tell which one it is. */
 const names: Partial<Record<string, FoundThing>> = {
   [mac]: tells("“Studio Mac”"),
-  [phone]: tells("“iPhone”"),
+  [phone]: tells("“iPhone”", { platform: "ios" }),
+  [desktop]: tells("“Mac”", { platform: "macos" }),
   [work]: tells("“Work”"),
   [twin]: tells("“MacBook”", {
     tells: false,
@@ -214,6 +221,7 @@ describe("a card as a person reads it", () => {
 • Every app you allow on “Studio Mac”
 • “Mailboxes”, account “Personal”: all tools
 From now on it makes changes without asking you.
+${appsWarning}
 It would lose
 • Your tasks
 • “Mailboxes”, account “Work”: it can only read from now on
@@ -316,6 +324,7 @@ It could use nothing else.`,
       ),
     ).toBe(
       `It could also use “Notes” (com.apple.Notes, no team ID) on “Studio Mac”.
+${appsWarning}
 It keeps nothing else.`,
     );
   });
@@ -462,6 +471,8 @@ it("says every thing that is sent, also what another one of them covers", async 
         "“Mailboxes” on “Studio Mac”: can only read",
       ],
       [],
+      [],
+      [everythingWarning],
     ),
   );
   // Stored anew, though the device it holds whole already gave it.
@@ -519,7 +530,7 @@ it("says all of a first connection, and how it works", async () => {
   });
   expect(await first({ scope: "everything" })).toEqual({
     gives: "It could use everything you allow.",
-    lines: [how],
+    lines: [everythingWarning, how],
     later: ["“Everything” includes things added later."],
     rows: [],
   });
@@ -617,7 +628,7 @@ it("says how it works on a line of its own, and as the sentence where that is al
   const kept = ["It keeps “Mailboxes”, every account: can only read.", "It keeps nothing else."];
   expect(await change(some, { scope: "everything" }, "full-access")).toEqual({
     gives: "It could also use everything you allow.",
-    lines: [how],
+    lines: [how, everythingWarning],
   });
   expect(await change(some, some, "full-access")).toEqual({ gives: how, lines: kept });
   expect(await change(some, some, "auto")).toEqual({
@@ -677,6 +688,8 @@ it("names a Mac app with what tells it from another, and shows that of any other
         "“Slack 2” (com.tinyspeck.slackmacgap, no team ID) on “Studio Mac”",
       ],
       [],
+      [],
+      [appsWarning],
     ),
   );
   const { gives, rows } = await connection(
@@ -865,6 +878,74 @@ const rule = async (...asked: Parameters<typeof ruled>) => {
   const { lines, rows } = await ruled(...asked);
   return { lines, rows };
 };
+
+it("explains a device with no known platform and does not repeat control already held", async () => {
+  const apps = (deviceId: DeviceId) => grant([{ kind: "device-apps", deviceId }]);
+  const whole = (deviceId: DeviceId) => grant([{ kind: "device", deviceId }]);
+  expect((await change(nothing, apps(mac))).lines).toContain(appsWarning);
+  expect((await change(nothing, whole(mac))).lines).toContain(everythingWarning);
+  expect((await change(apps(desktop), whole(desktop))).lines).not.toContain(appsWarning);
+  // A plugin that was given it already gets to use it where its new agent holds more.
+  const freed = await connection("plugin", { grant: apps(mac) }, nothing, null, apps(mac));
+  expect(freed).toMatchObject({ gives: null });
+  expect(freed.lines).toContain(appsWarning);
+});
+
+it("explains control in the full review and the short question", async () => {
+  const screen = { kind: "screen", deviceId: phone } as const;
+  const app = { bundleId: "com.apple.Safari", displayName: "Browser", teamId: null };
+  const browser = { kind: "app", deviceId: mac, app } as const;
+  const apps = { kind: "apps", deviceId: mac } as const;
+  const taps = "It sees the whole screen and taps as you, in every app.";
+  for (const [target, warning] of [
+    [screen, taps],
+    [browser, appsWarning],
+    [apps, appsWarning],
+  ] as const) {
+    const sent = { ...target, rule: "allow" } as const;
+    const result = await ruled(sent, finds([target, ["ask"], ["allow"]]));
+    expect(result.lines).toContain(warning);
+    expect(result.besides).toEqual([warning]);
+    expect(
+      (await ruled(sent, finds([target, ["ask"], ["allow", readOnlyTools]]))).besides,
+    ).not.toContain(warning);
+  }
+  const acting = { kind: "device-thing", thing: "screen", deviceId: phone, access: "read-write" };
+  const looking = { ...acting, access: "read" };
+  const wholePhone = { kind: "device", deviceId: phone };
+  expect((await change(nothing, grant([wholePhone]))).lines).toContain(taps);
+  expect((await change(nothing, grant([wholePhone, looking]))).lines).not.toContain(taps);
+  expect((await change(nothing, grant([looking]))).lines).not.toContain(taps);
+  expect((await change(grant([looking]), grant([acting]))).lines).toContain(taps);
+  expect(
+    (await change(nothing, grant([{ ...appEntry(app), access: "read-write" }]))).lines,
+  ).toContain(appsWarning);
+  expect((await change(nothing, grant([{ kind: "device", deviceId: desktop }]))).lines).toContain(
+    appsWarning,
+  );
+  for (const names of [["observe"], ["act"], ["observe", "act"], []]) {
+    const tools = { kind: "selected", names } as const;
+    const command = await ruled(
+      { ...screen, rule: "allow" },
+      finds([screen, ["ask"], ["allow", tools]]),
+    );
+    expect(command.besides.includes(taps)).toBe(names.includes("act"));
+    const card = await connection(
+      "connected agent",
+      { grant: grant([{ ...acting, tools: names }]) },
+      nothing,
+    );
+    expect(card.lines.includes(taps)).toBe(names.includes("act"));
+  }
+  for (const access of ["read", "read-write"]) {
+    const card = await connection(
+      "connected agent",
+      { grant: grant([{ ...appEntry(windowsApp), access }]) },
+      nothing,
+    );
+    expect(card.lines.includes(appsWarning)).toBe(access === "read-write");
+  }
+});
 
 it("says a rule in the words it is chosen by", async () => {
   const deviceId = mac;
@@ -1187,7 +1268,13 @@ it("describes generated selections when added to or removed from a connection", 
         const before = grant([], fields);
         const after = grant([resource], fields);
         const kept = [...(tasks ? ["your tasks"] : []), ...(some.length ? [files] : [])];
-        expect(await change(before, after)).toEqual(said(items, kept));
+        const warnings =
+          resource.kind === "device"
+            ? [everythingWarning]
+            : resource.kind === "device-apps"
+              ? [appsWarning]
+              : [];
+        expect(await change(before, after)).toEqual(said(items, kept, [], warnings));
         expect(await change(after, before)).toEqual(
           said(
             [],

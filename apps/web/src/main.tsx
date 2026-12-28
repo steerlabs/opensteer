@@ -528,6 +528,9 @@ void renderOpensteer().catch((error: unknown) => {
   );
 });
 
+// With this and the Home's `Permissions-Policy`, the page is not kept once left.
+window.addEventListener("unload", () => undefined);
+
 /** The page's local storage, or undefined where reaching it throws (blocked site data). */
 function safeLocalStorage(): Storage | undefined {
   try {
