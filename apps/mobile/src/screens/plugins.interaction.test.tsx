@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
-import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
+import { HostClientRequestError, shareApp, type HostClient } from "@opensteer/client/host";
 import type { InstalledPluginView } from "@opensteer/protocol";
 import { homeOff } from "./home-off.test-support.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
@@ -71,13 +71,13 @@ vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error ? error.message : fallback,
 }));
-vi.mock("./confirm.js", () => ({
-  confirm: ({ onConfirm, ...words }: { readonly onConfirm: () => void }) => {
+vi.mock("./confirm.js", () => {
+  const confirm = ({ onConfirm, ...words }: { readonly onConfirm: () => void }) => {
     state.confirmed = words;
     onConfirm();
-  },
-  confirmDestructive: (input: { readonly onConfirm: () => void }) => input.onConfirm(),
-}));
+  };
+  return { confirm, confirmDestructive: confirm };
+});
 vi.mock("../thread/app-frame.js", () => ({ AppFrame: () => null }));
 vi.mock("../thread/conversation-links.js", () => ({
   ConversationLinksProvider: (props: { children?: unknown }) => props.children,
@@ -104,6 +104,7 @@ afterEach(() => {
   state.pages = [];
   state.gate = false;
   state.host = null;
+  state.confirmed = null;
   state.navigate.mockClear();
   state.setOptions.mockClear();
 });
@@ -624,6 +625,42 @@ it("says what keeps an app from sharing", async () => {
   expect(dispatch).not.toHaveBeenCalled();
 });
 
+it("warns if a private page becomes shared while the phone alert is open", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!;
+  await render(detail(plugin.id));
+  await until(() => has(undefined, "Only you"), "the private page loaded");
+  const older = row(page(), ({ label }) => label.startsWith("Version 1"))!;
+  await press(undefined, older.label);
+  expect(state.confirmed).toMatchObject({
+    title: "Use this version?",
+    message: expect.stringMatching(
+      /if sharing is on when you switch.*publish.*anyone with the link/iu,
+    ),
+  });
+});
+
+it("warns about a shared server's temporary data in Cloud copy and before switching versions", async () => {
+  const client = await host();
+  const pluginId = client.enginePlugins.plugins.find(({ name }) => name === "Ferry tracker")!.id;
+  await shareApp(client, pluginId);
+  await render(detail(pluginId));
+  await until(() => has(undefined, "Copy link"), "the shared page loaded");
+  const cloud = page().sections.find(({ key }) => key === "hosted")!;
+  expect
+    .soft(cloud.rows.map(({ label }) => label))
+    .toContain("An update can clear files saved on this cloud server.");
+  const older = row(page(), ({ label }) => label.startsWith("Version 1"))!;
+  await press(undefined, older.label);
+  expect.soft(state.confirmed).toMatchObject({
+    title: "Use this version?",
+    message: expect.stringMatching(
+      /automatically publish shareable pages to anyone with the link/iu,
+    ),
+  });
+  expect(state.confirmed).toMatchObject({ message: expect.stringMatching(/clear|deleted/iu) });
+});
+
 it("manages one plugin's name, sharing, cloud copy and versions, and offers no approval mode", async () => {
   const client = await host();
   const get = client.rpc["plugins.get"];
@@ -959,6 +996,48 @@ it.each([
     expect(page().sections.some(({ key }) => key === "versions")).toBe(false);
     // Only one it requires stays whatever the person does.
     expect(rows(page()).some(({ key }) => key === "remove")).toBe(!required);
+  },
+);
+
+it.each(["Remove Notes search", "Remove from Alex's MacBook Pro"])(
+  "warns before %s when the stopped copy is on an offline computer",
+  async (label) => {
+    const pluginId = "plg_notes_search";
+    const client = await patched(pluginId, (data) => {
+      const server = data.plugin.server!;
+      // A stopped copy still reads as stopped on an offline computer.
+      const stopped = {
+        ...server.installations[0]!,
+        deviceId: macBookPro,
+        name: "Alex's MacBook Pro",
+        state: "stopped" as const,
+        desiredState: "stopped" as const,
+      };
+      return {
+        ...data,
+        plugin: {
+          ...data.plugin,
+          server: { ...server, installations: [...server.installations, stopped] },
+        },
+      };
+    });
+    client.setMachineStatus(macBookPro, "offline");
+    vi.spyOn(client, "dispatch").mockResolvedValue({ type: "ok" } as never);
+    await render(detail(pluginId));
+    await until(() => has(undefined, label), "the removal option appeared");
+    await press(undefined, label);
+    expect.soft(state.confirmed).toMatchObject({
+      title:
+        label === "Remove Notes search"
+          ? "Remove Notes search from every computer?"
+          : "Remove Notes search from Alex's MacBook Pro?",
+      message: expect.stringContaining("Opensteer tries to delete the plugin data it manages."),
+    });
+    expect(state.confirmed).toMatchObject({
+      message: expect.stringContaining(
+        "Files on Alex's MacBook Pro may remain even after it reconnects.",
+      ),
+    });
   },
 );
 
