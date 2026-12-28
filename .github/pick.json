@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/client", "packages/control-plane-protocol"], "integration": [], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": ["all"]}
