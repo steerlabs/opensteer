@@ -202,6 +202,8 @@ const TriggerOccurrenceStatusSchema = z.enum([
 ]);
 
 export const TriggerOccurrenceSchema = z.strictObject({
+  /** This run's own revision permits an individual Stop. */
+  canStop: z.literal(true).optional(),
   commandId: CommandIdSchema,
   completedAt: IsoDateTimeSchema.nullable(),
   contactLostAt: IsoDateTimeSchema.nullable().optional(),
@@ -375,6 +377,7 @@ export const TriggerControlInputSchema = z.discriminatedUnion("operation", [
   z.strictObject({
     occurrenceId: TriggerOccurrenceIdSchema.optional(),
     operation: z.literal("cancel"),
+    stopRunning: z.literal(true).optional(),
     triggerId: TriggerIdSchema,
   }),
 ]);

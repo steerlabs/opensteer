@@ -222,6 +222,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       case "trigger.cancel":
         control = {
           operation: "cancel",
+          ...(command.stopRunning ? { stopRunning: command.stopRunning } : {}),
           triggerId: command.triggerId,
           ...(command.occurrenceId === undefined ? {} : { occurrenceId: command.occurrenceId }),
         };

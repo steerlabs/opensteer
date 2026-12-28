@@ -204,8 +204,8 @@ it("saves a new reminder time without resuming it", async () => {
   });
 });
 
-it.each(["at", "overdue"] as const)(
-  "keeps the reason for a system pause visible on a reminder (%s)",
+it.each(["cron", "at", "overdue"] as const)(
+  "keeps the reason for a system pause visible without offering Run now (%s)",
   async (kind) => {
     const { node, trigger } = await mount(kind);
     await act(async () => {
@@ -230,6 +230,7 @@ it.each(["at", "overdue"] as const)(
       await schedulesClient(client).detail(trigger.id).refresh();
     });
     expect(node.textContent).toContain("Its computer was removed.");
+    expect(button(node, "Run now")).toBeUndefined();
     const status = node.querySelector(".page__description")?.textContent;
     expect.soft(status).toContain("Paused by Opensteer");
     if (kind === "overdue") {
@@ -318,6 +319,18 @@ it("describes only automatic runs as paused when a manual run still works", asyn
   expect(description).toMatch(/won’t run automatically/i);
 });
 
+it("keeps the same control focused when a schedule changes state", async () => {
+  const { node } = await mount();
+  const pause = button(node, "Pause");
+  pause.focus();
+  await act(async () => pause.click());
+  await vi.waitFor(() => expect(button(node, "Resume")).toBeDefined());
+  expect(button(node, "Resume")).toBe(pause);
+  expect(document.activeElement).toBe(pause);
+  await act(async () => pause.dispatchEvent(new MouseEvent("click", { detail: 2, bubbles: true })));
+  expect(button(node, "Resume")).toBe(pause);
+});
+
 it("explains what Pause does to queued and running work before the click", async () => {
   const { node } = await mount();
   await act(async () => button(node, "Run now").click());
@@ -325,9 +338,9 @@ it("explains what Pause does to queued and running work before the click", async
   const pause = button(node, "Pause");
   expect(pause.disabled).toBe(false);
   const notice = document.getElementById(pause.getAttribute("aria-describedby")!);
-  expect(notice?.textContent).toMatch(/cancels queued runs/i);
-  expect(notice?.textContent).toMatch(/asks .* to stop/i);
-  expect(notice?.textContent).toMatch(/closes .*pending approval requests/i);
+  expect(notice?.textContent).toBe(
+    "Pausing stops everything it's doing now. You can still run it once yourself.",
+  );
 });
 
 it("reports a queued run while the computer has yet to start it", async () => {
@@ -336,6 +349,7 @@ it("reports a queued run while the computer has yet to start it", async () => {
   await vi.waitFor(() => expect(harness.done).toHaveBeenCalled());
   const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
   expect(detail.occurrences[0]).toMatchObject({ status: "pending", startedAt: null });
+  expect.soft(button(node, "Run now").disabled).toBe(true);
   expect.soft(harness.done).toHaveBeenCalledWith("Queued");
   expect.soft(node.querySelector(".page__description")?.textContent).toBe("Queued.");
   expect.soft(node.querySelector(".automation-run__source")?.textContent).toBe("Manual run");
