@@ -6,6 +6,7 @@ import {
   assertHomeMayStartWork,
   assertPersonsOwnAccount,
   dismissSignInCopy,
+  dismissAgentAccessNotice,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -3557,6 +3558,9 @@ export async function createHostServer(
       case "browser.sign-in.copy.dismiss":
         await dismissSignInCopy(dependencies.store.database, userId, command.attemptId);
         return { type: command.type };
+      case "connection.notice.dismiss":
+        await dismissAgentAccessNotice(dependencies.store.database, userId, command.noticeId);
+        return { type: command.type };
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -4518,6 +4522,7 @@ export function advertisedCapabilities(
     "file-pieces-v1",
     "reply-folders-v1",
     "chat-tasks-v1",
+    "agent-access-v1",
     "company-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-sign-in-copy-status-v1",

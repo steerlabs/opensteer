@@ -141,16 +141,27 @@ export function applicationLinkState(
   const state =
     outcome.kind === "authorize-agent"
       ? agentAuthorizationRoot(deploymentId, outcome.requestId)
-      : outcome.kind === "devices"
-        ? devicesRoot(deploymentId)
-        : outcome.kind === "ask"
-          ? askRoot(deploymentId, outcome.requestId)
-          : threadRoot({
-              deploymentId,
-              threadId: outcome.threadId,
-              ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
-              ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
-            });
+      : outcome.kind === "agent-access"
+        ? {
+            index: 1,
+            routes: [
+              { name: "Home", params: { deploymentId } },
+              {
+                name: "ConnectedAgent",
+                params: { deploymentId, connectionId: outcome.connectionId },
+              },
+            ],
+          }
+        : outcome.kind === "devices"
+          ? devicesRoot(deploymentId)
+          : outcome.kind === "ask"
+            ? askRoot(deploymentId, outcome.requestId)
+            : threadRoot({
+                deploymentId,
+                threadId: outcome.threadId,
+                ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
+                ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
+              });
   // The destination's gate shows connection failures; a dead Host cannot delay navigation.
   void ports.select(deploymentId).catch(() => undefined);
   return state;

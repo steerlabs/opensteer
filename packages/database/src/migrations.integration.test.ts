@@ -3099,7 +3099,6 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const owner = await seedPersonalFixture(database, "/fixture/agent-home");
   const { userId, deploymentId } = owner;
   const sources = new BrowserSourceStore(database);
-  const connections = new AgentConnectionStore(database);
   const requests = new RequestStore(database);
   const origin = "http://127.0.0.1:4315";
   const liveSource = createId("browserSource");
@@ -3111,16 +3110,16 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const chrome = { kind: "chrome-tabs", sourceId: liveSource };
   const selected = { scope: "selected", tasks: true, resources: [chrome, profile] };
   const chromeOnly = { scope: "selected", tasks: false, resources: [chrome] };
+  // These connections predate access notices. Seed them in the schema that still has shared tabs.
   const connection = async (label: string) => {
-    const { connection: row } = await connections.createToken({
-      connectionId: `mcn_${crypto.randomUUID()}`,
-      tokenHash: crypto.randomUUID(),
-      userId,
-      label,
-      grant: { scope: "everything" },
-      accessMode: "full-access",
-    });
-    return row;
+    const id = createId("agentConnection");
+    await sql`insert into agent_connections
+      (id, user_id, label, client_name, access_mode, credential, resource, connected_at, expires_at, "grant", consent_version)
+      values (${id}, ${userId}, ${label}, ${label}, 'full-access', 'token', 'opensteer:mcp/any',
+        now(), now() + interval '90 days', '{"scope":"everything"}', 2)`.execute(database);
+    await sql`insert into agent_connection_tokens (token_hash, connection_id, kind, created_at)
+      values (${crypto.randomUUID()}, ${id}, 'direct', now())`.execute(database);
+    return { id, label };
   };
   const mixed = await connection("Mixed grant");
   const stopping = await connection("Stopping Chrome");

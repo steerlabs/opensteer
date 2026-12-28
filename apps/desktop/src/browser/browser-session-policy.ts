@@ -70,6 +70,11 @@ export interface BrowserSessionPolicyOptions {
   ) => Promise<() => void> | (() => void) | undefined;
   /** This Home's addresses, as the Home last told this browser (G1). */
   readonly homeAddresses?: () => ThisHomeAddressSet;
+  /**
+   * Called before a tab loads a page where the person acts as themselves (`isPersons`): when it
+   * returns, no agent is on the tab, nor anything one prepared there.
+   */
+  readonly onOwnPage?: (webContentsId: number) => void;
   readonly acceptLanguages?: string;
   readonly system?: BrowserSystemIdentity;
   /** Sanitized `Opensteer/<version>` token appended on Chromium-derivative auth origins (e.g. `accounts.google.com`). */
@@ -140,6 +145,8 @@ export function configureElectronBrowserCommandLine(
     : [];
   if (!features.includes("FedCm")) features.push("FedCm");
   commandLine.appendSwitch("disable-features", features.join(","));
+  // Left pages are not kept.
+  commandLine.appendSwitch("disable-back-forward-cache");
 }
 
 const requestGates = new WeakMap<Session, BrowserSessionRequestGate>();
@@ -180,6 +187,12 @@ export function applyBrowserSessionPolicy(
       callback({ cancel: true });
       return;
     }
+    if (
+      details.resourceType === "mainFrame" &&
+      details.webContentsId !== undefined &&
+      options.homeAddresses?.().isPersons(details.url) === true
+    )
+      options.onOwnPage?.(details.webContentsId);
     if (details.webContentsId !== undefined && !["GET", "HEAD"].includes(details.method))
       options.onUploadRequest?.(details.webContentsId, details.id);
     if (details.resourceType === "mainFrame" && details.webContentsId !== undefined)

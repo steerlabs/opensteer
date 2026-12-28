@@ -9,6 +9,7 @@
     "./macPluginApps": "./src/macPluginApps.ts",
     "./mentionHandles": "./src/mentionHandles.ts",
     "./homeRelativePath": "./src/homeRelativePath.ts",
+    "./loadedAhead": "./src/loadedAhead.ts",
     "./outsideName": "./src/outsideName.ts",
     "./requestGuidance": "./src/requestGuidance.ts",
     "./sessionDevice": "./src/sessionDevice.ts",

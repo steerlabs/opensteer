@@ -37,6 +37,7 @@ import {
   AgentGrantSchema,
   AgentCommandActivitySchema,
   AgentConnectionIdSchema,
+  NotificationIdSchema,
   AgentOperationViewSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
@@ -1275,6 +1276,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   DeviceMachineRenameCommandSchema,
   DeviceMachineNoticeDismissCommandSchema,
   z.strictObject({
+    type: z.literal("connection.notice.dismiss"),
+    idempotencyKey: idempotencyKeySchema,
+    noticeId: NotificationIdSchema,
+  }),
+  z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     machineId: RunnerIdSchema,
     proof: DeviceSessionBindingProofSchema,
@@ -1750,6 +1756,18 @@ const commandInputSchema = z.union([
 /** Every group of a person, in their order, as of the change that a command made to them. */
 const taskGroupsChanged = { asOfSequence: SequenceSchema, taskGroups: TaskGroupListSchema };
 
+/** Only the person's direct command can tell this window which access notice it caused.
+ * Approving an agent's proposal is a different command, even on the screen that approved it. */
+export function canGiveAgentAccess(command: HostApiCommandInput) {
+  return (
+    command.type === "connection.token.create" ||
+    command.type === "channel.chat.create" ||
+    (command.type === "connection.authorize" && command.decision.kind === "approve") ||
+    (command.type === "connection.update" && command.grant !== undefined)
+  );
+}
+const accessNoticeId = NotificationIdSchema.optional();
+
 const commandOutputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachResultSchema,
   IphoneScreenDetachResultSchema,
@@ -1950,6 +1968,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
   z.object({ type: z.literal("machine.notice.dismiss") }),
+  z.object({ type: z.literal("connection.notice.dismiss") }),
   z.object({ type: z.literal("machine.session.bind") }),
   z.object({ type: z.literal("machine.keepAwake.set") }),
   z.object({ ended: z.boolean(), type: z.literal("machine.access.session.stop") }),
@@ -1985,7 +2004,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mainComputer.restore.resume") }),
   z.object({ type: z.literal("thread.continueOnMainComputer") }),
   z.object({ type: z.literal("connection.revoke") }),
-  z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
+  z.object({
+    type: z.literal("connection.update"),
+    connection: AgentConnectionSchema,
+    accessNoticeId,
+  }),
   z.object({ type: z.literal("connection.remove") }),
   z.object({ type: z.literal("connection.uncertain.acknowledge") }),
   /** `stopped`: this command stopped it; false when it was already stopped. */
@@ -1994,6 +2017,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ resumed: z.boolean(), type: z.literal("agent.resume") }),
   z.object({
     type: z.literal("connection.authorize"),
+    accessNoticeId,
     completionPath: z.string().startsWith("/oauth/mcp/complete?"),
   }),
   z.object({
@@ -2002,6 +2026,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("connection.token.create"),
+    accessNoticeId,
     connection: AgentConnectionSchema,
     token: z.string().regex(/^ost_mcp_[A-Za-z0-9_-]{43}$/),
   }),
@@ -2042,7 +2067,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     connection: IntegrationConnectionViewSchema,
     type: z.literal("channel.connection.computer.create"),
   }),
-  z.object({ connection: AgentConnectionSchema, type: z.literal("channel.chat.create") }),
+  z.object({
+    connection: AgentConnectionSchema,
+    type: z.literal("channel.chat.create"),
+    accessNoticeId,
+  }),
   z.object({
     code: z.string().min(8).max(32),
     expiresAt: z.iso.datetime({ offset: true }),
@@ -2944,6 +2973,7 @@ export const hostFeatureCapabilities: Readonly<
   >
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
+  "command connection.notice.dismiss": "agent-access-v1",
   "rpc company.get": "company-v1",
   "command company.join": "company-v1",
   "command company.cancel": "company-v1",

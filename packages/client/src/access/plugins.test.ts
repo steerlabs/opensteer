@@ -407,6 +407,50 @@ describe("Connected agents", () => {
           .sources[index]!.set(true),
       draft,
     );
+  it("explains only the controls the selected grant gives, even with every device folded", () => {
+    const warning = (draft: AgentGrantDraft) =>
+      agentAccessView(view, draft, "approval-required", options).warning;
+    const computer = { kind: "device", deviceId: mac.deviceId } as const;
+    const phone = named("Work iPhone");
+    const screen = {
+      kind: "device-thing",
+      thing: "screen",
+      deviceId: phone.deviceId,
+      access: "read-write",
+    } as const;
+    const app = { bundleId: "com.apple.Safari", displayName: "Browser", teamId: null };
+    const browser = { ...screen, deviceId: mac.deviceId, thing: deviceThingKey(app), app };
+    expect(warning(empty)).toBeNull();
+    expect(warning({ ...empty, files: [mac.deviceId] })).toBeNull();
+    expect(
+      warning({
+        ...empty,
+        resources: [
+          { ...screen, access: "read" },
+          { ...browser, access: "read" },
+        ],
+      }),
+    ).toBeNull();
+    expect(warning({ ...empty, resources: [{ ...screen, tools: ["observe"] }] })).toBeNull();
+    expect(warning({ ...empty, resources: [{ ...screen, tools: ["act"] }] })).toBe(
+      "It sees the whole screen and taps as you, in every app.",
+    );
+    expect(warning({ ...empty, resources: [computer] })).toBe(
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
+    );
+    expect(warning({ ...empty, resources: [browser] })).toBe(
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
+    );
+    expect(
+      warning({
+        ...empty,
+        resources: [
+          { kind: "device", deviceId: phone.deviceId },
+          { ...screen, access: "read" },
+        ],
+      }),
+    ).toBeNull();
+  });
   it("edits devices independently and never promotes a files choice to a whole device", () => {
     const editor = agentAccessView(view, empty, "approval-required", options);
     const rows = editor.devices[0]!.rows;

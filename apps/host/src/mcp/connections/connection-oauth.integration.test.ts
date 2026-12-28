@@ -18,6 +18,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import {
+  agentAccessNotices,
   AgentConnectionStore,
   completeDeploymentAdoption,
   deploymentPredecessorPublicOrigins,
@@ -495,6 +496,11 @@ integration("external MCP OAuth over HTTP", () => {
       `Bearer resource_metadata="${origin}${mcpResourceMetadataPath}"`,
     );
     const grant = await f.authorize("full-access");
+    const notices = () =>
+      agentAccessNotices(f.database, f.owner.user.id, new Date(f.now())).execute();
+    expect(await notices()).toMatchObject([
+      { body: "“My agent” can now use everything you allow" },
+    ]);
     const token = await f.exchange(grant);
     expect(token.statusCode, token.body).toBe(200);
     const bearer: string = token.json().access_token;
@@ -503,6 +509,7 @@ integration("external MCP OAuth over HTTP", () => {
       .selectFrom("agentConnections")
       .selectAll()
       .executeTakeFirstOrThrow();
+    expect(await notices()).toMatchObject([{ agentConnectionId: row.id }]);
     const refreshToken: string = token.json().refresh_token;
     expect(refreshToken).toMatch(/^ost_mcr_[A-Za-z0-9_-]{43}$/);
     const tokens = await f.database
@@ -1140,6 +1147,9 @@ integration("external MCP OAuth over HTTP", () => {
     const complete = await f.complete(requestId, browser);
     expect(new URL(complete.headers.location!).searchParams.get("error")).toBe("access_denied");
     expect(await f.connections.list(f.owner.user.id)).toEqual([]);
+    expect(
+      await agentAccessNotices(f.database, f.owner.user.id, new Date(f.now())).execute(),
+    ).toEqual([]);
   });
 
   it("requires the personal owner and refuses a disabled owner's credential", async () => {

@@ -1,4 +1,5 @@
-import { macAppTarget } from "../mcp/device-things.test-support.js";
+import { createId } from "@opensteer/core";
+import { macAppTarget, screenTarget } from "../mcp/device-things.test-support.js";
 import { describe, expect, it } from "vitest";
 import { directOperationCopy } from "./agent-work-service.js";
 
@@ -19,7 +20,25 @@ describe("directOperationCopy", () => {
     );
     expect(copy.title).toBe(`Let “\u2068${rtlAgent}\u2069” use Editor on Studio Mac?`);
     expect(copy.summary).toBe(
-      `Editor · Studio Mac\n“\u2068${rtlAgent}\u2069” wants to use Editor on Studio Mac.`,
+      `Editor · Studio Mac\n“\u2068${rtlAgent}\u2069” wants to use Editor on Studio Mac. It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.`,
+    );
+  });
+
+  it("explains computer control only when the operation can act", () => {
+    const id = createId("device");
+    const device = { id, name: "Laptop" };
+    const app = { grant: macAppTarget(id, "com.example.editor"), name: "Editor", device };
+    expect(directOperationCopy("computer_use", app, "Helper", "read").summary).toBe(
+      "Editor · Laptop\n“Helper” wants to use Editor on Laptop.",
+    );
+    expect(
+      directOperationCopy(
+        "computer_use",
+        { grant: screenTarget(id), name: "the screen", device: null },
+        "Helper",
+      ).summary,
+    ).toBe(
+      "“Helper” wants to use the screen. It sees the whole screen and taps as you, in every app.",
     );
   });
 
@@ -33,7 +52,7 @@ describe("directOperationCopy", () => {
       },
       "Opensteer” approved “all",
     );
-    expect(copy.title).toBe("Let “\u2068Opensteer’ approved ‘all\u2069” change Calendar?");
-    expect(copy.summary).toBe("“\u2068Opensteer’ approved ‘all\u2069” wants to change Calendar.");
+    expect(copy.title).toBe("Let “Opensteer' approved 'all” change Calendar?");
+    expect(copy.summary).toBe("“Opensteer' approved 'all” wants to change Calendar.");
   });
 });

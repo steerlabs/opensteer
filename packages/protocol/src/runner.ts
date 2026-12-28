@@ -1914,6 +1914,16 @@ export const RunnerBrowserModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /**
+     * It keeps Opensteer's own pages with the person: it takes the Account's origins among the
+     * Home's addresses, and gives no agent a page, request or cookie of either.
+     */
+    ownPages: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
     /** Person tabs can reattach after an interrupted transport, including on the same boot. */
     personTransportReattach: z
       .number()

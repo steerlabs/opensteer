@@ -46,10 +46,15 @@ const browserAppSchema = z.strictObject({
 });
 export type BrowserApp = z.infer<typeof browserAppSchema>;
 
+const loopbackPath = "/oauth/account-callback";
+
 function redirectUris(app: BrowserApp) {
-  return app.loopback
-    ? [app.redirectUri, "http://127.0.0.1/oauth/account-callback"]
-    : [app.redirectUri];
+  return app.loopback ? [app.redirectUri, `http://127.0.0.1${loopbackPath}`] : [app.redirectUri];
+}
+
+/** Whether an app would take its answer on the person's computer, on whichever port. */
+export function answersOnLoopback(redirectUri: string): boolean {
+  return /^\s*http:/iu.test(redirectUri) && redirectUri.includes(loopbackPath);
 }
 
 /** A redirect scheme belongs to one installed app, so no two clients may share one. */

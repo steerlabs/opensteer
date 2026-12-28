@@ -43,7 +43,7 @@ import {
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
-import { browserAppScope } from "../cloud-computers/browser-app.js";
+import { answersOnLoopback, browserAppScope } from "../cloud-computers/browser-app.js";
 import {
   companyCallbackPath,
   companySignInErrors,
@@ -51,6 +51,7 @@ import {
 } from "../companies/company-sign-in.js";
 import type { CompanyStore } from "../companies/company-store.js";
 import { brandMark, escapeHtml, frame, type BrowserPageFonts } from "@opensteer/shared/browserPage";
+import { isLoadedAhead } from "@opensteer/shared/loadedAhead";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
 import { loadPageFonts } from "../portal/page-fonts.js";
@@ -304,6 +305,11 @@ export async function createControlPlaneServer(
         store: dependencies.store,
       })
     : undefined;
+  // A page here loads when it is opened, never ahead of that.
+  app.addHook("onRequest", async (request, reply) => {
+    if (isLoadedAhead(request.headers))
+      return reply.code(503).header("cache-control", "no-store").send();
+  });
   // Here, where every response leaves, so that no route can send a browser to the desktop app
   // and leave its tab on the page before.
   app.addHook("onSend", async (_request, reply, payload) => {
@@ -1261,20 +1267,28 @@ function assertAuthorizeRequestSecurity(request: FastifyRequest, publicOrigin: U
 function recentSignInRequest(request: FastifyRequest, url: URL): URL | undefined {
   const { body } = request;
   const post = request.method === "POST";
-  const query = url.searchParams.getAll("scope");
+  const inUrl = (name: string) => url.searchParams.getAll(name);
+  const query = inUrl("scope");
   // Each of them, whichever the sign-in server goes by. A body it cannot read here names none.
-  const form =
-    post && (typeof body === "string" || Buffer.isBuffer(body))
-      ? new URLSearchParams(body.toString()).getAll("scope")
-      : [];
+  const fields = new URLSearchParams(
+    post && (typeof body === "string" || Buffer.isBuffer(body)) ? body.toString() : "",
+  );
+  const form = fields.getAll("scope");
+  const here = [...inUrl("redirect_uri"), ...fields.getAll("redirect_uri")].some(answersOnLoopback);
   const own = (scope: string) => !scope.trim() || scope.split(/\s+/u).includes(browserAppScope);
-  if ((post ? form : query).length > 0 && ![...query, ...form].some(own)) return;
+  if (!here && (post ? form : query).length > 0 && ![...query, ...form].some(own)) return;
   if (post) throw new ControlPlaneError("bad_request", "Open this sign-in in a browser");
   const limit = freshAccountSessionMilliseconds / 1_000;
   const asked = url.searchParams.get("max_age") ?? "";
   const shorter = /^(?:0|[1-9]\d*)$/u.test(asked) && Number(asked) <= limit;
   const recent = new URL(url);
   recent.searchParams.set("max_age", shorter ? asked : String(limit));
+  // An app that waits on this computer has no address of its own: the person says each time that
+  // it is theirs (RFC 8252 §8.6).
+  if (here) {
+    const login = /\blogin\b/u.test(inUrl("prompt").join(" "));
+    recent.searchParams.set("prompt", login ? "login consent" : "consent");
+  }
   return recent;
 }
 

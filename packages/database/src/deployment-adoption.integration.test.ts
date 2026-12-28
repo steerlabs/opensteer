@@ -1510,15 +1510,26 @@ describeStore("restoring a backup", (test) => {
     await f.enablePersonalRemoteAccess();
     const connections = new AgentConnectionStore(f.database);
     const tokenHash = "sha256:agent-change";
-    await connections.createToken({
+    const { connection } = await connections.createToken({
       userId: task.userId,
       connectionId: `mcn_${randomUUID()}`,
       label: "Script",
       accessMode: "approval-required",
-      grant: { scope: "everything" },
+      grant: { scope: "selected", tasks: false, resources: [] },
       tokenHash,
     });
+    await connections.update(task.userId, {
+      connectionId: connection.id,
+      expectedRevision: 1,
+      grant: { scope: "everything" },
+    });
     expect(await connections.authenticate(tokenHash)).not.toBeNull();
+    const index =
+      await sql`select indexname from pg_indexes where tablename = 'agent_access_notices'
+      and indexdef like '%(agent_connection_id)%'`.execute(f.database);
+    expect(index.rows).toHaveLength(1);
+    const notices = () => f.database.selectFrom("agentAccessNotices").select("id").execute();
+    expect(await notices()).toHaveLength(2);
     const personSession = await session(f, task.userId);
     const device = await ownersDevice(f, task.userId);
 
@@ -1531,6 +1542,7 @@ describeStore("restoring a backup", (test) => {
     await renew();
     const id = await restore(f);
     expect(await renew()).toBeUndefined();
+    expect(await notices()).toEqual([]);
     expect(await connections.authenticate(tokenHash)).toBeNull();
     expect(
       await f.database

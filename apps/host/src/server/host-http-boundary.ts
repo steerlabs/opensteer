@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
+import { isLoadedAhead } from "@opensteer/shared/loadedAhead";
 import { rejectDuplicateCredentialHeaders } from "../identity/request-credential-headers.js";
 import { normalizeHostError } from "./http-errors.js";
 
@@ -30,6 +31,11 @@ export function installHostHttpBoundary(app: FastifyInstance): void {
     upgradeSockets.set(request, socket);
   });
 
+  // A page of the Home loads when it is opened, never ahead of that.
+  app.addHook("onRequest", async (request, reply) => {
+    if (isLoadedAhead(request.headers))
+      return reply.code(503).header("cache-control", "no-store").send();
+  });
   app.addHook("onRequest", async (request) => {
     if (!request.url.startsWith("/v1/rpc/")) await rejectDuplicateCredentialHeaders(request);
   });
@@ -48,9 +54,15 @@ export function installHostHttpBoundary(app: FastifyInstance): void {
         ? ""
         : String(declared);
     if (/frame-ancestors/iu.test(policy)) return payload;
+    // Opened as a page, an answer meant for a program is a page of no origin, and no place to act
+    // as the person from.
+    const data = !policy && /^application\/json/iu.test(String(reply.getHeader("content-type")));
     void reply.header(
       "content-security-policy",
-      policy ? `${policy}; frame-ancestors 'none'` : "frame-ancestors 'none'",
+      [
+        ...(policy ? [policy] : data ? ["sandbox; default-src 'none'"] : []),
+        "frame-ancestors 'none'",
+      ].join("; "),
     );
     if (!reply.hasHeader("x-frame-options")) void reply.header("x-frame-options", "DENY");
     return payload;

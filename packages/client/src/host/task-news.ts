@@ -66,6 +66,7 @@ export function taskNews(notification: NotificationView, snapshot: HostSnapshot)
         tone: "done",
         over: read,
       };
+    case "agent-access":
     case "device-connected":
       return null;
   }

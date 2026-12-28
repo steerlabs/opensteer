@@ -31,6 +31,8 @@ export interface PopUp<Icon extends string = string> {
   readonly action?: PopUpAction | null | undefined;
   /** Whether it waits to be closed; a failure and a question do unless this says otherwise. */
   readonly stays?: boolean;
+  /** Open the place the sentence names. */
+  readonly onOpen?: () => void;
   /** The person closed it, which some of what it says has to be told. */
   readonly onClose?: () => void;
 }

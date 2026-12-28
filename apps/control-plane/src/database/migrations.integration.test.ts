@@ -1030,6 +1030,7 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0083_home_releases",
       "0084_copy_after_purchase",
       "0085_given_taken_back",
+      "0086_agent_access_notifications",
     ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
@@ -1933,6 +1934,72 @@ integration("a given Cloud Computer taken back from 0084 (0085_given_taken_back)
       await sql`select taken_back_at from public.cloud_computers`.execute(reader);
     } finally {
       for (const each of [reader, holder, database]) await each.destroy();
+      await maintenance.query(`drop database if exists ${name}`);
+      await maintenance.end();
+    }
+  });
+});
+
+integration("agent access notices from 0085 (0086_agent_access_notifications)", () => {
+  it("lets notifications through while something holds one of the tables, and checks the rows after", async () => {
+    const name = `opensteer_notices_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const url = new URL(databaseUrl!);
+    url.pathname = "/postgres";
+    const maintenance = new Pool({ connectionString: url.toString() });
+    url.pathname = `/${name}`;
+    const open = (maxConnections = 1) =>
+      createControlPlaneDatabase({ connectionString: url.toString(), maxConnections });
+    const [database, holder, writer] = [open(), open(), open()];
+    const rules = async () =>
+      (
+        await sql<{ conname: string; convalidated: boolean }>`
+          select conname, convalidated from pg_constraint
+            where conrelid in ('public.notification_publications'::regclass,
+              'public.notification_deliveries'::regclass)
+              and conname ~ '_(kind|target|agent)_check$' order by conname
+        `.execute(database)
+      ).rows.map(({ conname, convalidated }) => [
+        conname.replace("notification_", ""),
+        convalidated,
+      ]);
+    try {
+      await maintenance.query(`create database ${name}`);
+      await migrateControlPlaneTo(database, "0085_given_taken_back");
+      let migrated: ReturnType<typeof migrateControlPlaneTo> | undefined;
+      await holder.transaction().execute(async (long) => {
+        // Only the second table is held: the first must not stay locked with it.
+        await sql`lock table public.notification_deliveries in row exclusive mode`.execute(long);
+        migrated = migrateControlPlaneTo(database, "0086_agent_access_notifications");
+        for (const table of ["notification_publications", "notification_deliveries"]) {
+          await vi.waitFor(
+            async () => {
+              const waits = await maintenance.query(
+                `select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'`,
+                [name],
+              );
+              expect(waits.rowCount).toBe(1);
+            },
+            { interval: 20, timeout: 10_000 },
+          );
+          const asked = performance.now();
+          await sql`update ${sql.table(`public.${table}`)} set kind = kind`.execute(writer);
+          expect(performance.now() - asked).toBeLessThan(900);
+        }
+      });
+      const { results } = await migrated!;
+      expect(results).toMatchObject([{ status: "Success" }]);
+      const all = [
+        "deliveries_agent_check",
+        "deliveries_kind_check",
+        "deliveries_target_check",
+        "publications_kind_check",
+        "publications_target_check",
+      ];
+      expect(await rules()).toEqual(all.map((rule) => [rule, false]));
+      await migrateControlPlaneToLatest(database);
+      expect(await rules()).toEqual(all.map((rule) => [rule, true]));
+    } finally {
+      for (const each of [writer, holder, database]) await each.destroy();
       await maintenance.query(`drop database if exists ${name}`);
       await maintenance.end();
     }

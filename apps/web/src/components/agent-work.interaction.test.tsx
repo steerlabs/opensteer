@@ -276,8 +276,10 @@ describe("who a connected agent is", () => {
   }
 
   it("names a verified agent, a self-given name as self-given, and an app on this computer", async () => {
-    expect((await agentPage(6)).querySelector(".agent-who--verified")?.textContent).toContain(
-      "Verified: “AgentPay”",
+    const verified = await agentPage(6);
+    expect(verified.querySelector(".connected-agent__name")?.textContent).toBe("AgentPay · Errand");
+    expect(verified.querySelector(".agent-who--verified .agent-who__name")?.textContent).toBe(
+      "Verified",
     );
     act(() => page?.unmount());
     const grok = await agentPage(1);

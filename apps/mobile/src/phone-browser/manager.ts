@@ -5,6 +5,7 @@ import {
 } from "@opensteer/browser-core/attach-ticket-policy";
 import { SessionCdpRouterError } from "@opensteer/browser-core/session-cdp-router";
 import { BrowserSurfaceIdSchema, createLocalTabId, type TabId } from "@opensteer/core";
+import { noHomeAddresses, ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import type { LocalTabDescriptor } from "@opensteer/protocol/tabs";
 import {
   BrowserActionResultSchema,
@@ -165,6 +166,8 @@ export class PhoneBrowserManager {
   #readyProfileIds: ReadonlySet<string> = new Set();
   readonly #attachments = new Map<string, AgentAttachment>();
   readonly #cdp = new Map<string, Promise<PhoneCdpSession>>();
+  /** Where the person acts as themselves, as the Home last told this phone (`home.addresses`). */
+  #homeAddresses = new ThisHomeAddressSet(noHomeAddresses);
   readonly #local = new LocalTabViews();
   readonly #lanes = new Map<string, Promise<unknown>>();
   readonly #tabWork = new Map<string, Set<Promise<unknown>>>();
@@ -1585,6 +1588,13 @@ export class PhoneBrowserManager {
     authorityHandle?: string,
   ): Promise<void> {
     const session = channel.session;
+    if (message.type === "home.addresses") {
+      // What answers on the phone's own loopback is no page of the Home's.
+      this.#homeAddresses = new ThisHomeAddressSet({ ...message.homeAddresses, loopbackPorts: [] });
+      for (const cdp of this.#cdp.values())
+        void cdp.then((held) => held.setHomeAddresses(this.#homeAddresses)).catch(() => undefined);
+      return;
+    }
     if (message.type === "tabs.resync") {
       channel.stream.publisher.reset();
       await this.#publishChannel(channel);
@@ -2088,11 +2098,15 @@ export class PhoneBrowserManager {
         ].includes(action.type)
       )
         throw new PhoneBrowserError("forbidden", "Control access is required.");
+      // A tab the person is on one of Opensteer's own pages with is not there for an agent.
+      const closed = () => new PhoneBrowserError("target-closed", "The tab is closed.");
+      const own = (tab: PhoneTab) => this.#homeAddresses.isPersons(tab.metadata.url);
+      if ("url" in action && this.#homeAddresses.isPersons(action.url)) throw closed();
       let result: BrowserActionResult;
       if (action.type === "session.tabs") {
         const records = function* () {
           for (const tab of session.tabs.values())
-            yield { order: tab.order, tab: actionBinding(tab) };
+            if (!own(tab)) yield { order: tab.order, tab: actionBinding(tab) };
         };
         result = {
           type: "session.tabs",
@@ -2125,6 +2139,7 @@ export class PhoneBrowserManager {
         result = { type: "surface.open", binding: actionBinding(opened) };
       } else {
         const tab = this.#requireTab(session, request.surfaceId);
+        if (own(tab)) throw closed();
         if (action.type !== "surface.resume" && action.type !== "surface.close")
           this.#assertLive(tab);
         if (request.documentId && request.documentId !== tab.metadata.documentId)
@@ -2197,6 +2212,7 @@ export class PhoneBrowserManager {
                 }),
               { independent, timeout: request.timeoutMs },
             );
+            if (own(tab)) throw closed();
             if (nativeResult.type === "delivered") {
               if (action.type !== "page.capture")
                 throw new PhoneBrowserError(
@@ -2281,6 +2297,7 @@ export class PhoneBrowserManager {
           epoch: channel.epoch,
           ...permit,
           uuid: this.#uuid,
+          homeAddresses: this.#homeAddresses,
           tabs: () => [...channel.session.tabs.values()],
           ref: (tab) => this.#ref(tab),
           resume: (tab) => this.#claimCovered(tab, { channel, attachmentId: permit.attachmentId }),

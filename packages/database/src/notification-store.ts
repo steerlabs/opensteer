@@ -1,3 +1,4 @@
+import { agentAccessNotices } from "./agent-access-notices.js";
 import { quietChatRun } from "./personal-attention-store.js";
 import { personalOwner } from "./personal-settings-store.js";
 import { personalDeploymentOwner } from "./machine-store.js";
@@ -20,6 +21,7 @@ import {
   OpensteerError,
   requestTitleText,
   runTerminationUnprovenCode,
+  type AgentConnectionId,
   type ContentPart,
   type DeviceId,
   type EventId,
@@ -47,6 +49,8 @@ import { outstandingDelegation } from "./work-predicates.js";
 export interface NotificationPublication {
   readonly title: string;
   readonly body: string;
+  /** The subject of a person's access notice. It is never the caller of the publication. */
+  readonly agentConnectionId?: AgentConnectionId | undefined;
   readonly deviceId?: DeviceId | null | undefined;
   readonly eventId: EventId;
   readonly expiresAt: Date;
@@ -100,7 +104,10 @@ export function requestNotificationAudience(input: {
 }
 
 export type NotificationTransition =
-  | Extract<PersonalCommitReaction, { type: "requestChanged" | "runFinished" | "deviceConnected" }>
+  | Extract<
+      PersonalCommitReaction,
+      { type: "requestChanged" | "runFinished" | "deviceConnected" | "agentAccess" }
+    >
   | {
       readonly type: "replyPublished";
       readonly runId: RunId | null;
@@ -125,38 +132,14 @@ export class NotificationStore {
     change: NotificationTransition,
   ): Promise<readonly (DecidedNotification & { sequence: string; connectionId: string | null })[]> {
     if (!mayNotify(change)) return [];
+    const now = this.#now();
     return withPersonalReadTransaction(this.#database, async (transaction) =>
-      (await candidatesFor(transaction, change))
+      (await candidatesFor(transaction, change, now))
         .filter(
           (candidate) =>
-            Date.parse(candidate.occurredAt) + notificationPushWindowMilliseconds >
-            this.#now().getTime(),
+            Date.parse(candidate.occurredAt) + notificationPushWindowMilliseconds > now.getTime(),
         )
         .map((candidate) => {
-          const subjectId =
-            candidate.kind === "reply-published"
-              ? candidate.messageId
-              : candidate.kind === "request-opened"
-                ? candidate.requestId
-                : candidate.kind === "device-connected"
-                  ? candidate.deviceId
-                  : candidate.runId;
-          if (!subjectId)
-            throw new OpensteerError({
-              code: "internal",
-              message: "Notification lacks a subject",
-            });
-          const digest = createHash("sha256")
-            .update(`${candidate.userId}|${candidate.kind}|${subjectId}`)
-            .digest();
-          // RFC 9562 version 8 reserves the version and variant bits for this
-          // application-defined hash; subjects shared by events retain one id.
-          digest[6] = (digest[6]! & 0x0f) | 0x80;
-          digest[8] = (digest[8]! & 0x3f) | 0x80;
-          const hex = digest.subarray(0, 16).toString("hex");
-          const id = NotificationIdSchema.parse(
-            `ntf_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
-          );
           const { connectionId, deviceId, ...view } = candidate;
           return {
             userId: candidate.userId,
@@ -165,8 +148,8 @@ export class NotificationStore {
             view: NotificationViewSchema.parse({
               ...view,
               ...(deviceId ? { deviceId } : {}),
-              id,
-              threadId: change.type === "deviceConnected" ? null : change.threadId,
+              id: notificationIdFor(candidate),
+              threadId: "threadId" in change ? change.threadId : null,
             }),
           };
         }),
@@ -245,6 +228,12 @@ export class NotificationStore {
           return "Run was stopped before publication";
         }
         return run.seen ? "Failure was read before publication" : null;
+      }
+      case "agent-access": {
+        const active = await agentAccessNotices(this.#database, entry.userId, this.#now())
+          .where("agentAccessNotices.id", "=", entry.id)
+          .executeTakeFirst();
+        return active ? null : "Agent access notice is no longer active";
       }
       case "device-connected": {
         if (!entry.deviceId) return "Notification names no device";
@@ -359,6 +348,8 @@ export class NotificationStore {
   }
 }
 interface NotificationCandidate {
+  readonly id?: NotificationId;
+  readonly agentConnectionId?: AgentConnectionId;
   readonly connectionId: string | null;
   readonly deviceId?: DeviceId | null;
   readonly occurredAt: string;
@@ -372,11 +363,63 @@ interface NotificationCandidate {
   readonly userId: UserId;
 }
 
+function notificationIdFor(candidate: NotificationCandidate) {
+  if (candidate.id) return candidate.id;
+  const subjectId =
+    candidate.kind === "reply-published"
+      ? candidate.messageId
+      : candidate.kind === "request-opened"
+        ? candidate.requestId
+        : candidate.kind === "device-connected"
+          ? candidate.deviceId
+          : candidate.runId;
+  if (!subjectId)
+    throw new OpensteerError({
+      code: "internal",
+      message: "Notification lacks a subject",
+    });
+  const digest = createHash("sha256")
+    .update(`${candidate.userId}|${candidate.kind}|${subjectId}`)
+    .digest();
+  // RFC 9562 version 8 reserves the version and variant bits for this
+  // application-defined hash; subjects shared by events retain one id.
+  digest[6] = (digest[6]! & 0x0f) | 0x80;
+  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString("hex");
+  return NotificationIdSchema.parse(
+    `ntf_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+  );
+}
+
 /** The people one event notifies, and what each is told. */
 async function candidatesFor(
   transaction: Transaction<DatabaseSchema>,
   change: NotificationTransition,
+  now: Date,
 ): Promise<readonly NotificationCandidate[]> {
+  if (change.type === "agentAccess") {
+    const notice = await agentAccessNotices(transaction, change.ownerUserId, now)
+      .innerJoin("users", "users.id", "agentConnections.userId")
+      .where("users.id", "=", personalOwner)
+      .where("users.disabledAt", "is", null)
+      .where("agentAccessNotices.id", "=", change.noticeId)
+      .executeTakeFirst();
+    if (!notice) return [];
+    return [
+      {
+        ...notice,
+        userId: change.ownerUserId,
+        sequence: "0",
+        connectionId: null,
+        occurredAt: notice.occurredAt.toISOString(),
+        kind: "agent-access",
+        title: "Opensteer",
+        messageId: null,
+        requestId: null,
+        runId: null,
+      },
+    ];
+  }
   if (change.type === "deviceConnected") return deviceConnectedCandidates(transaction, change);
   if (change.type === "requestChanged") return requestCandidates(transaction, change);
   if (change.type === "replyPublished")

@@ -99,6 +99,13 @@ function readingRows(wire: PersonalWire, kinds: ReadonlySet<string>): PersonalWi
   return copy;
 }
 
+function notificationKinds(wire: PersonalWire) {
+  const frame = wire.output["host frame host.notification"] as {
+    properties: { notification: { properties: { kind: { enum: string[] } } } };
+  };
+  return frame.properties.notification.properties.kind;
+}
+
 function personalWire(): PersonalWire {
   const commandOptions = (union: z.ZodType, surface: "input" | "output") => {
     const byType = new Map<string, z.ZodType[]>();
@@ -172,6 +179,11 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   // A new kind of `host.changes` row is no break: every app since API 80 leaves out a row of a
   // kind it does not know and keeps its session (`readScopedHostMessage`).
   const read = readingRows(current, rowKinds(baseline));
+  // The apps parse host.notification separately with safeParse and ignore an unfamiliar kind.
+  // Keep checking every kind the older app knows, and all the fields of the frame.
+  const known = notificationKinds(baseline).enum;
+  const kinds = notificationKinds(read);
+  kinds.enum = kinds.enum.filter((kind) => known.includes(kind));
   for (const surface of ["input", "output"] as const) {
     for (const [name, schema] of Object.entries(baseline[surface])) {
       const next: JsonSchema | undefined = read[surface][name];
@@ -341,6 +353,15 @@ describe("personal wire compatibility", () => {
     ]);
     expect(windowBreaks(strip(baseline, "input", "command tab.reopen"), baseline)).toEqual([]);
     expect(same(windowBreaks(baseline, baseline), [])).toBe(true);
+  });
+
+  it("lets an app skip a new notification kind and keeps all its old ones", () => {
+    const current = personalWire();
+    const earlier = personalWire();
+    const kinds = notificationKinds(earlier);
+    kinds.enum = kinds.enum.filter((kind) => kind !== "agent-access");
+    expect(windowBreaks(earlier, current)).toEqual([]);
+    expect(windowBreaks(current, earlier).join("\n")).toContain("kind/enum changed");
   });
 
   it("lets the shell gain a kind of row that apps leave out, and never lose one", () => {

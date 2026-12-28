@@ -113,6 +113,8 @@ export const databaseLockOrder = [
   "agent_connections",
   // A connection's tokens change only under its row.
   "agent_connection_tokens",
+  // Disconnect and restore clear notices after tokens, before work or runner enrollment.
+  "agent_access_notices",
   // An agent's direct work and its operations are admitted under their connection, before any Run.
   "agent_work",
   "agent_operations",

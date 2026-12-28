@@ -1,6 +1,7 @@
 import { inventoryChangesMaxRows } from "./inventory-history.js";
 import { BrowserExitViewSchema } from "@opensteer/control-plane-protocol/browser-exit";
 import {
+  AgentAccessNoticeSchema,
   BrowserSessionIdSchema,
   ExecutionPreferencesViewSchema,
   QuietTaskDaysSchema,
@@ -105,6 +106,7 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("machine"),
     machines: PersonalMachinesViewSchema,
     notices: z.array(DeviceConnectedNoticeSchema).max(100).optional(),
+    agentAccessNotices: z.array(AgentAccessNoticeSchema).max(100).optional(),
     removedDevices: z.array(RemovedDeviceSummarySchema).max(400).optional(),
   }),
   z.object({ kind: z.literal("harness"), harnesses: PersonalHarnessesViewSchema }),

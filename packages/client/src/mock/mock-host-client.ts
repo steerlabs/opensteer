@@ -1,4 +1,12 @@
-import type { AccessDeviceView, ApprovedComputerApp } from "@opensteer/protocol";
+import { forgetAccessNotices, sendWithAccessNotice } from "../host/agent-access-notices.js";
+import {
+  agentAccessNames,
+  agentAccessPlaces,
+  agentAccessSentence,
+  type AgentConnection,
+  type AccessDeviceView,
+  type ApprovedComputerApp,
+} from "@opensteer/protocol";
 import {
   defaultUsageLimitRecoveryPolicy,
   deviceThingId,
@@ -3697,6 +3705,9 @@ async function executeMockCommand(
       return rpcSuccess({ type: command.type });
     case "browser.sign-in.copy.dismiss":
       return rpcSuccess({ type: command.type });
+    case "connection.notice.dismiss":
+      client.dismissAgentAccessNotice(command.noticeId);
+      return rpcSuccess({ type: command.type });
     case "machine.notice.dismiss":
       await client.dismissDeviceConnectedNotice(command.machineId);
       return rpcSuccess({ type: command.type });
@@ -3775,9 +3786,9 @@ async function executeMockCommand(
       return rpcSuccess(result);
     }
     case "connection.update": {
-      const connection = client.updateConnection(command);
+      const result = client.updateConnection(command);
       for (const listener of client.connectionsListeners) listener();
-      return rpcSuccess({ type: command.type, connection });
+      return rpcSuccess({ type: command.type, ...result });
     }
     case "agent.stop": {
       const stopped = client.stopAgent(command.connectionId);
@@ -3848,9 +3859,9 @@ async function executeMockCommand(
         .then((created) => rpcSuccess({ ...created, type: command.type }), mockRefusal);
     case "channel.chat.create":
       try {
-        const connection = client.createChat(command);
+        const result = client.createChat(command);
         for (const listener of client.connectionsListeners) listener();
-        return rpcSuccess({ connection, type: command.type });
+        return rpcSuccess({ ...result, type: command.type });
       } catch (error) {
         return mockRefusal(error);
       }
@@ -6327,19 +6338,13 @@ export class MockHostClient implements HostClient {
     const parsed = clientCommandSchema.parse(
       browserProfileHomeCommand(command, this.#state.getSnapshot().browserProfileHomes),
     );
-    const result = await this.rpc["commands.dispatch"](parsed);
-    if (result.ok) return result.data;
-    // The same typed refusal the real client raises, so a surface branches on
-    // the code here exactly as it would against a Host.
-    throw new HostClientRequestError({
-      code: result.error.code,
-      message: result.error.message,
-      ...(result.error.reason === undefined ? {} : { reason: result.error.reason }),
-      status: rpcErrorStatus(result.error.code),
-    });
+    return sendWithAccessNotice(this, parsed, async () =>
+      unwrapRpcResult(await this.rpc["commands.dispatch"](parsed)),
+    );
   }
 
   dispose(): void {
+    forgetAccessNotices(this);
     for (const { store, release } of this.#transcriptTexts.values()) {
       release();
       store.clear();
@@ -7028,7 +7033,7 @@ class MockHostState {
     this.connections.push(connection);
     const created = { connection, token };
     this.#tokens.set(command.idempotencyKey, created);
-    return created;
+    return { ...created, ...this.recordAgentAccess(connection) };
   }
 
   /** Simulates a connection's first (or later) authenticated MCP call, notifying on first use. */
@@ -7208,13 +7213,15 @@ class MockHostState {
         });
       }
     }
+    let notice;
     if (this.connectionDecision?.requestId === command.requestId) {
       if (this.connectionDecision.fingerprint !== fingerprint)
         throw mockConflict("This connection request has already been answered.");
     } else {
       if (command.decision.kind === "approve") {
         throwModeRefusal(connectionModeRefusal("agent", command.decision.accessMode));
-        this.connections.push({
+        const connection: AgentConnection = {
+          ...(consent.identityAtConsent ? { identityAtConsent: consent.identityAtConsent } : {}),
           id: AgentConnectionIdSchema.parse(`mcn_${crypto.randomUUID()}`),
           stoppedAt: null,
           userId: this.snapshot.user!.id,
@@ -7234,12 +7241,15 @@ class MockHostState {
           lastUsedAt: null,
           // Its idle deadline: 90 days unused.
           expiresAt: new Date(this.now().getTime() + 90 * 24 * 60 * 60_000).toISOString(),
-        });
+        };
+        this.connections.push(connection);
+        notice = this.recordAgentAccess(connection);
       }
       this.connectionDecision = { requestId: command.requestId, fingerprint };
     }
     return {
       type: "connection.authorize" as const,
+      ...notice,
       completionPath: `/oauth/mcp/complete?request=${command.requestId}`,
     };
   }
@@ -7362,6 +7372,11 @@ class MockHostState {
       return { ...ended, bridge: { ...bridge, endedBy } };
     });
     if (endedOrigin === null) return;
+    this.update({
+      ...this.snapshot,
+      agentAccessNotices:
+        this.snapshot.agentAccessNotices?.filter((row) => row.agentConnectionId !== id) ?? [],
+    });
     // As the Home: a disconnected agent's work ends, and its asks close.
     this.#endAgentWork(id, "disconnected");
     // A chat's tasks, and the tasks an agent started.
@@ -7428,7 +7443,9 @@ class MockHostState {
       JSON.stringify(next.grant) !== JSON.stringify(current.grant);
     if (changed) next.grantRevision = (current.grantRevision ?? 1) + 1;
     this.connections = this.connections.map((row) => (row.id === current.id ? next : row));
-    return next;
+    const notice =
+      command.grant && changed ? this.recordAgentAccess(next, current.grant) : undefined;
+    return { connection: next, ...notice };
   }
   acknowledgeUncertainConnection(id: string) {
     this.connections = this.connections.map((row) =>
@@ -11848,6 +11865,55 @@ class MockHostState {
     });
   }
 
+  private recordAgentAccess(connection: AgentConnection, before?: AgentConnection["grant"]) {
+    if (connection.plugin) return;
+    const places = agentAccessPlaces(connection.grant, before);
+    if (!places) return;
+    const names = agentAccessNames(
+      connection.grant,
+      places.profiles.flatMap((id) => {
+        const profile = this.snapshot.browserProfiles.find((row) => row.id === id);
+        if (!profile) return [];
+        // A profile the agent already had through the computer it lives on adds nothing.
+        const home =
+          profile.homeRunnerId &&
+          this.snapshot.machines.find(
+            (machine) => mockDeviceMachine(machine).selfRunnerId === profile.homeRunnerId,
+          );
+        if (
+          home &&
+          before?.scope === "selected" &&
+          before.resources.some((row) => row.kind === "device" && row.deviceId === home.id)
+        )
+          return [];
+        return [{ name: profile.name, deviceId: home ? home.id : null }];
+      }),
+      places.devices.flatMap((id) => this.snapshot.machines.find((row) => row.id === id) ?? []),
+    );
+    if (before && !names.length && !places.tasks && connection.grant.scope !== "everything") return;
+    const id = createId("notification");
+    this.update({
+      ...this.snapshot,
+      agentAccessNotices: [
+        {
+          id,
+          agentConnectionId: connection.id,
+          body: agentAccessSentence(connection, names),
+          occurredAt: this.now().toISOString(),
+        },
+        ...(this.snapshot.agentAccessNotices ?? []),
+      ],
+    });
+    return { accessNoticeId: id };
+  }
+
+  dismissAgentAccessNotice(id: string) {
+    this.update({
+      ...this.snapshot,
+      agentAccessNotices: this.snapshot.agentAccessNotices?.filter((row) => row.id !== id) ?? [],
+    });
+  }
+
   async dismissDeviceConnectedNotice(machineId: string): Promise<void> {
     this.update({
       ...this.snapshot,
@@ -12821,7 +12887,7 @@ class MockHostState {
     readonly senders: "owner" | "anyone";
     readonly accessMode: import("@opensteer/core").ThreadAccessMode;
     readonly grant: import("@opensteer/core").AgentGrant;
-  }): import("@opensteer/protocol").AgentConnection {
+  }) {
     const refusal = chatConsentRefusal(input.senders, input.conversation !== null, input.grant);
     if (refusal)
       throw new HostClientRequestError({
@@ -12914,7 +12980,7 @@ class MockHostState {
       },
     };
     this.connections = [...this.connections, chat];
-    return chat;
+    return { connection: chat, ...this.recordAgentAccess(chat) };
   }
 
   /**
@@ -17056,6 +17122,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     },
     machines: mockMachines.map((machine) => ({ ...machine })),
     deviceConnectedNotices: [],
+    agentAccessNotices: [],
     removedDevices: [],
     ownerProfile: { name: "Alex", accountBacked: false, version: null },
     role: "owner",

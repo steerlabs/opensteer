@@ -165,7 +165,7 @@ describe("Connected agents list", () => {
       ["Grok", "Shopping profile · Asks before changes"],
       ["Claude", "Everything · Doesn’t ask before changes"],
       ["Trip planner", "Tasks · Auto"],
-      ["Errand", "Nothing chosen · Asks before changes"],
+      ["AgentPay", "Nothing chosen · Asks before changes"],
       ["Claude Code", "Tasks · Auto"],
       ["ChatGPT", "Nothing chosen · Asks before changes"],
     ]);

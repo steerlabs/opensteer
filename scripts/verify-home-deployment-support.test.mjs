@@ -1060,6 +1060,7 @@ await test("production Host parses file-only enrollment and Account credentials 
     OPENSTEER_MANAGED_HOME_ID: "cc_0192f4a1-1111-4000-8000-000000000001",
     OPENSTEER_MANAGED_HOME_GENERATION: "1",
     OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: "https://accounts.example.test",
+    OPENSTEER_PORTAL_ORIGIN: "https://portal.example.test",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: "occ_0192f4a1-1111-4000-8000-000000000001",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET_FILE: secretPath,
   };

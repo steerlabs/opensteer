@@ -9,6 +9,7 @@ import type {
   AgentOperationState,
   AgentOperationTarget,
   AgentConnectionId,
+  NotificationId,
   CommandRequestOutcome,
   DeviceFacts,
   DeviceId,
@@ -2580,6 +2581,12 @@ export interface DatabaseSchema {
   personalAttention: PersonalAttentionTable;
 
   agentConnections: AgentConnectionTable;
+  agentAccessNotices: {
+    id: NotificationId;
+    agentConnectionId: AgentConnectionId;
+    body: string;
+    occurredAt: Timestamp;
+  };
   agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
   plugins: PluginTable;

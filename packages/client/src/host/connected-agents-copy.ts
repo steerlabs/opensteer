@@ -131,9 +131,6 @@ export const connectedAgentsCopy = {
   "consent.browser.device.online": "{device} · Online",
   "consent.browser.device.offline": "{device} · Offline",
   "consent.browser.device.unknown": "Not opened on a device yet",
-  "consent.apps.title": "Apps and phone screens",
-  "consent.apps.footer":
-    "Only apps you’ve already approved on a device are listed. {agent} sees and controls each one you turn on as you would, so it can paste what’s on that device’s clipboard.",
   "consent.plugins.title": "Plugins and data",
   "consent.plugins.off": "Off",
   "consent.plugins.read": "Read",
@@ -424,13 +421,11 @@ export const connectedAgentsCopy = {
   "grant.unplaced.caption": "Profiles and plugins that aren’t on one of your devices now.",
   "grant.profiles.title": "Browser profiles",
   "grant.apps.title": "Apps",
-  "grant.apps.caption": "It clicks and types in the app’s window, the way you would.",
   "grant.apps.none": "No apps are approved for agents on this computer yet.",
   "grant.apps.search": "Search {count} apps",
   "grant.apps.showAll": "Show all {count} apps",
   "grant.apps.noMatch": "No app matches “{query}”.",
   "grant.screens.title": "Screen",
-  "grant.screens.caption": "It sees the screen and taps, the way you would.",
   "grant.data.title": "Data on this device",
   "grant.data.caption":
     "It reads these directly, and changes them where you allow, without opening the app.",

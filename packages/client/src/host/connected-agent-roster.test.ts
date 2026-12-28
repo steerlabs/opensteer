@@ -41,6 +41,17 @@ function connection(patch: Partial<AgentConnectionListing> = {}): AgentConnectio
 }
 
 describe("a name in the person's own list", () => {
+  it("uses the verified name even without a logo", () => {
+    const identity = chatgpt.identityAtConsent;
+    if (identity?.kind !== "verified") throw new Error("No verified identity");
+    const agent = namedAgent({
+      label: "Claim",
+      clientName: "Claim",
+      identityAtConsent: { ...identity, displayName: "Directory name", directoryId: "other" },
+    });
+    expect(agent.providerId).toBeNull();
+    expect(connectedAgentRosterName(agent).text).toBe("Directory name");
+  });
   it("is plain, never in quotation marks, and still a name part", () => {
     const name = connectedAgentRosterName(namedAgent(chatgpt));
     expect(name).toEqual({ text: "ChatGPT", parts: [{ name: "ChatGPT" }] });

@@ -106,6 +106,30 @@ describe("ApnsClient", () => {
     });
   });
 
+  it("sends the access alert with a link to the agent and no task", async () => {
+    const transport = vi.fn<ApnsTransport>(async () => ({ body: "", status: 200 }));
+    const agentConnectionId = createId("agentConnection");
+    const message = notificationMessage({
+      deploymentId,
+      kind: "agent-access",
+      agentConnectionId,
+      requestId: null,
+      threadId: null,
+    });
+    await client(transport).send({
+      apsEnvironment: "development",
+      expiresAt,
+      message,
+      collapseKey: createId("notification"),
+      token,
+    });
+    const payload = JSON.parse(transport.mock.calls[0]![0].body);
+    expect(payload.aps.alert).toEqual({ title: "Opensteer", body: "An agent got access" });
+    expect(payload.body).toEqual({ deepLink: message.data.deepLink });
+    expect(payload.body.deepLink).toContain(`/agents/${agentConnectionId}`);
+    expect(payload).not.toHaveProperty("threadId");
+  });
+
   it("fits a maximum preview in APNs and requests native decryption", async () => {
     const transport = vi.fn<ApnsTransport>(async () => ({ body: "", status: 200 }));
     const message = maximumPreviewMessage();
@@ -227,18 +251,23 @@ describe("ApnsClient", () => {
     ).resolves.toMatchObject({ status: "retry" });
   });
 
-  it.each<[string, (stream: ServerHttp2Stream) => void]>([
+  it.each<[string, (stream: ServerHttp2Stream, drop: () => void) => void]>([
     ["resets the stream", (stream) => stream.close(constants.NGHTTP2_NO_ERROR)],
     ["cancels the stream", (stream) => stream.close(constants.NGHTTP2_CANCEL)],
     ["closes the connection", (stream) => stream.session?.destroy()],
-    ["drops the connection", (stream) => stream.session?.socket.destroy()],
+    ["drops the connection", (_stream, drop) => drop()],
   ])("sends the alert again when Apple %s without an answer", async (_how, end) => {
     const server = createServer();
+    // The session exposes a protected socket. Drop the test server's actual connection.
+    let drop: () => void;
+    server.once("connection", (socket) => {
+      drop = () => socket.destroy();
+    });
     let received = 0;
     server.on("stream", (stream: ServerHttp2Stream) => {
       stream.on("error", () => undefined);
       received += 1;
-      if (received === 1) return end(stream);
+      if (received === 1) return end(stream, drop);
       stream.respond({ ":status": 200 });
       stream.end();
     });

@@ -514,6 +514,7 @@ async function startManagedHome(booted: CloudComputerBootResponse) {
     OPENSTEER_MANAGED_HOME_ID: managed.cloudComputerId,
     OPENSTEER_MANAGED_HOME_GENERATION: String(managed.generation),
     OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: booted.accountOrigin,
+    OPENSTEER_PORTAL_ORIGIN: "https://portal.example.test",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: managed.oidc.clientId,
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: managed.oidc.clientSecret,
   });

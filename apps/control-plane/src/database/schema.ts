@@ -581,6 +581,7 @@ export interface NotificationPublicationTable {
 
 /** One attempt-tracked delivery of one publication to one device. */
 export interface NotificationDeliveryTable {
+  agentConnectionId: Generated<string | null>;
   preview: ColumnType<
     NotificationPreviewEnvelope | null,
     NotificationPreviewEnvelope | null | undefined,

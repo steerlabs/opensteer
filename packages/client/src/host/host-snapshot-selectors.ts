@@ -29,6 +29,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       sameOptionalStringList(previous.unreadableResources, next.unreadableResources) &&
       previous.identityConfig === next.identityConfig &&
       previous.machines === next.machines &&
+      previous.agentAccessNotices === next.agentAccessNotices &&
       previous.deviceConnectedNotices === next.deviceConnectedNotices &&
       previous.removedDevices === next.removedDevices &&
       // A move or a pause of the main computer is published on its own, and Home tells it.

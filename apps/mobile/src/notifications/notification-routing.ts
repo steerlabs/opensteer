@@ -1,4 +1,8 @@
-import { parseMobileAskDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
+import {
+  parseMobileAgentDeepLink,
+  parseMobileAskDeepLink,
+  parseMobileThreadDeepLink,
+} from "@opensteer/core";
 import { z } from "zod";
 
 /**
@@ -30,7 +34,11 @@ function notificationDeploymentId(payload: NotificationData): string | null {
   const deepLink = notificationDeepLink(payload);
   if (deepLink === null) return null;
   return (
-    (parseMobileThreadDeepLink(deepLink) ?? parseMobileAskDeepLink(deepLink))?.deploymentId ?? null
+    (
+      parseMobileThreadDeepLink(deepLink) ??
+      parseMobileAskDeepLink(deepLink) ??
+      parseMobileAgentDeepLink(deepLink)
+    )?.deploymentId ?? null
   );
 }
 

@@ -16,6 +16,7 @@ import {
   CloudComputerSessionProvider,
   useCloudComputerSession,
   useHostSelector,
+  useAgentAccessNoticeIn,
 } from "@opensteer/client/react";
 import { isThisPhoneDevice } from "./screens/device-removal.js";
 import { CompanyEndedNotice, CompanyGateOverlay } from "./company/company-lazy.js";
@@ -142,7 +143,7 @@ import {
   useSelectedHostClient,
 } from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
-import { PopUpProvider, useReportFailure, useStandingPopUp } from "./ui/pop-up.js";
+import { PopUpProvider, usePopUps, useReportFailure, useStandingPopUp } from "./ui/pop-up.js";
 import { StartupFailureView } from "./startup-failure.js";
 import { failureWords } from "./ui/client-feedback.js";
 import {
@@ -991,7 +992,7 @@ function HomeNotices(props: {
         client={hostClient}
         onManage={() => navigationRef.navigate("BrowserProfiles", { deploymentId })}
       />
-      <DeviceConnected
+      <AccessNotices
         controller={props.controller}
         deploymentId={deploymentId}
         hostClient={hostClient}
@@ -1006,8 +1007,8 @@ function HomeNotices(props: {
   );
 }
 
-/** Tells the person, on each of their other devices, that a new device signed in. */
-function DeviceConnected(props: {
+/** Agent access granted elsewhere, and new sign-ins on the other devices. */
+function AccessNotices(props: {
   readonly controller: IphoneAppsController;
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -1015,6 +1016,12 @@ function DeviceConnected(props: {
   const { controller, deploymentId, hostClient } = props;
   const reportFailure = useReportFailure();
   const enrollment = useIphoneAppsState(controller).snapshot.enrollment;
+  useAgentAccessNoticeIn(
+    usePopUps(),
+    hostClient,
+    (connectionId) => navigationRef.navigate("ConnectedAgent", { deploymentId, connectionId }),
+    reportFailure,
+  );
   const notices = useHostSelector(hostClient, selectConnectedNotices);
   const machines = useHostSelector(hostClient, selectConnectedMachines);
   const live = (deviceId: string) => machines.find(({ id }) => id === deviceId);

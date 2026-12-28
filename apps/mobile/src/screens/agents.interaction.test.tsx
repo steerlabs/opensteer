@@ -252,10 +252,10 @@ describe("the list of agents on the phone", () => {
     expect(claude.textContent).toContain("Travel");
     expect(claude.getAttribute("aria-label")).toMatch(/^Claude, working in Travel on Studio Mac/u);
     // Stopped by the person: a ring rather than a dot, and its line says so.
-    const errand = rowNamed(page, "Errand")!;
-    expect(errand.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("false");
-    expect(errand.querySelector("[data-dot]")?.hasAttribute("data-ring")).toBe(true);
-    expect(errand.getAttribute("aria-label")).toMatch(/^Errand\. Stopped/u);
+    const stopped = rowNamed(page, "AgentPay")!;
+    expect(stopped.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("false");
+    expect(stopped.querySelector("[data-dot]")?.hasAttribute("data-ring")).toBe(true);
+    expect(stopped.getAttribute("aria-label")).toMatch(/^AgentPay\. Stopped/u);
     // Quiet: no ring, no dot, and nothing more than its name and when it was last used.
     const chatgpt = rowNamed(page, "ChatGPT")!;
     expect(chatgpt.querySelector("[data-dot]")).toBeNull();
@@ -319,8 +319,8 @@ describe("the list of agents on the phone", () => {
 
   it("opens the thread of an agent with nothing under way, never Settings", async () => {
     const page = await open(seeded());
-    await vi.waitFor(() => expect(rowNamed(page, "Errand")).toBeDefined());
-    await act(async () => rowNamed(page, "Errand")!.click());
+    await vi.waitFor(() => expect(rowNamed(page, "AgentPay")).toBeDefined());
+    await act(async () => rowNamed(page, "AgentPay")!.click());
     expect(pushed()).toEqual([
       {
         name: "AgentView",

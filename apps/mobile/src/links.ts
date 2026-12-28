@@ -1,6 +1,7 @@
 import {
   opensteerMobileClient,
   parseMobileDevicesDeepLink,
+  parseMobileAgentDeepLink,
   parseMobileOpenDeepLink,
   parseMobileAskDeepLink,
   parseMobileThreadDeepLink,
@@ -30,6 +31,7 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * its sheet).
  */
 export type ApplicationLinkOutcome =
+  | { readonly kind: "agent-access"; readonly deploymentId: string; readonly connectionId: string }
   | { readonly kind: "devices"; readonly deploymentId: string }
   | { readonly kind: "ask"; readonly deploymentId: string; readonly requestId: string | null }
   | { readonly kind: "ignore" }
@@ -59,6 +61,14 @@ export function resolveApplicationLink(
           detail:
             "That agent wants to connect to a computer this phone isn’t signed in to. Sign in, then start again from the agent.",
           kind: "unknown-deployment",
+        };
+  const access = parseMobileAgentDeepLink(url);
+  if (access)
+    return knownDeploymentIds.includes(access.deploymentId)
+      ? { kind: "agent-access", ...access }
+      : {
+          kind: "unknown-deployment",
+          detail: "That agent is on a computer this phone isn’t signed in to.",
         };
   const devices = parseMobileDevicesDeepLink(url);
   if (devices)

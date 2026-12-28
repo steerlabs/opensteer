@@ -90,7 +90,7 @@ const rowsOf = (client: MockHostClient): TaskRow[] => {
   const list = taskList(client.getSnapshot());
   return [...list.open, ...list.done];
 };
-const agentNames = ["Claude", "Grok", "Errand", "ChatGPT", "Shop helper"];
+const agentNames = ["Claude", "Grok", "AgentPay", "ChatGPT", "Shop helper"];
 
 /*
  * A connected agent is its own entity: it has one view of its own, reached from Agents, and is
