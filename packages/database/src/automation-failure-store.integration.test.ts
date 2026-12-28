@@ -483,10 +483,8 @@ integration.sequential("automation failure notices", () => {
     expect((await detail(created.trigger.id, fixture.userId)).trigger.status).toBe("archived");
     await expect(listed(fixture)).resolves.toEqual([]);
   });
-  it("keeps a paused one-shot whose time has not come, even after a run by hand", async ({
-    storeFixture,
-  }) => {
-    const { createFixture, createOneShotTrigger, triggers, complete, fireManual, detail, listed } =
+  it("keeps a paused one-shot armed for its scheduled time only", async ({ storeFixture }) => {
+    const { createFixture, createOneShotTrigger, triggers, fireManual, detail, listed } =
       storeFixture;
     const fixture = await createFixture("one-shot-paused");
     const created = await createOneShotTrigger(fixture, "one-shot-paused");
@@ -496,7 +494,9 @@ integration.sequential("automation failure notices", () => {
       status: "paused",
       triggerId: created.trigger.id,
     });
-    await complete(fixture, await fireManual(fixture, created.trigger.id), "succeeded", "paused");
+    await expect(fireManual(fixture, created.trigger.id)).rejects.toMatchObject({
+      code: "conflict",
+    });
     expect((await detail(created.trigger.id, fixture.userId)).trigger.status).toBe("paused");
     await expect(listed(fixture)).resolves.toEqual([created.trigger.id]);
   });

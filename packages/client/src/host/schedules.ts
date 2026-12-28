@@ -6,7 +6,7 @@ import {
   ScheduleAnchorInvalidation,
   type ScheduleAnchorState,
 } from "./schedule-anchor-invalidation.js";
-import type { TriggerSummary, TriggerSource } from "@opensteer/triggers/models";
+import type { TriggerOccurrence, TriggerSummary, TriggerSource } from "@opensteer/triggers/models";
 import { triggerOccurrenceErrorMessage } from "@opensteer/triggers/models";
 import { type HostClient, type HostSnapshot, type TriggerDetail } from "./client.js";
 import { tasksOffLabel } from "./thread-activity.js";
@@ -20,6 +20,7 @@ import {
   describeRepeating,
   formatFullMoment,
   runOutcome,
+  runControl,
   withAutomationWait,
   runOutput,
   scheduleStatusWord,
@@ -381,6 +382,24 @@ export class SchedulesClient {
       this.#details.set(triggerId, resource);
     }
     return resource;
+  }
+  async endRun(occurrence: TriggerOccurrence) {
+    const { id: occurrenceId, triggerId } = occurrence;
+    const action = runControl(occurrence);
+    if (!action) return null;
+    const answer = await this.client.dispatch({
+      idempotencyKey: mutationIdempotencyKey(`trigger-cancel:${occurrenceId}`),
+      occurrenceId,
+      triggerId,
+      ...(action !== "Mark unknown" && occurrence.canStop ? { stopRunning: true as const } : {}),
+      type: "trigger.cancel",
+    });
+    this.detail(triggerId).invalidate();
+    this.list.invalidate();
+    if (answer.type !== "trigger.cancel") return null;
+    if (answer.stoppingOccurrenceId === occurrenceId) return "Stopping";
+    if (!answer.canceledOccurrenceIds.includes(occurrenceId)) return null;
+    return action === "Mark unknown" ? "Marked unknown" : "Canceled";
   }
   act(
     triggerId: string,

@@ -17280,6 +17280,10 @@
      "type": "string",
      "pattern": "^toc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
+    "stopRunning": {
+     "type": "boolean",
+     "const": true
+    },
     "triggerId": {
      "type": "string",
      "pattern": "^trg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -56366,6 +56370,10 @@
      "items": {
       "type": "object",
       "properties": {
+       "canStop": {
+        "type": "boolean",
+        "const": true
+       },
        "commandId": {
         "type": "string",
         "pattern": "^cmd_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -140681,6 +140689,10 @@
     "occurrence": {
      "type": "object",
      "properties": {
+      "canStop": {
+       "type": "boolean",
+       "const": true
+      },
       "commandId": {
        "type": "string",
        "pattern": "^cmd_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -141004,6 +141016,10 @@
       "type": "string",
       "minLength": 1
      }
+    },
+    "stoppingOccurrenceId": {
+     "type": "string",
+     "pattern": "^toc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "type": {
      "type": "string",
