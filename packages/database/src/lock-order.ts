@@ -196,6 +196,8 @@ export const databaseLockOrder = [
   "bridge_conversations",
   // Threads precede Trigger/watch selection and provider-session projection.
   "threads",
+  // What tasks keep running on a computer. A disconnect orders its programs, on "threads", first.
+  "kept_services",
   // A group is deleted after its tasks leave it.
   "task_groups",
   "triggers",

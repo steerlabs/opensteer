@@ -21,6 +21,7 @@ import {
 } from "./plugin-parts-contract-migration.js";
 import {
   agentAccessNoticesMigrationName,
+  keptServicesMigrationName,
   directMessagesMigrationName,
   harnessAuthRefusalMigrationName,
   scriptReviewMigrationName,
@@ -245,6 +246,7 @@ const fixtureSchemaMigrations = new Set<string>([
   retainedChangeBytesMigrationName,
   companyConnectionMigrationName,
   agentAccessNoticesMigrationName,
+  keptServicesMigrationName,
 ]);
 
 /**

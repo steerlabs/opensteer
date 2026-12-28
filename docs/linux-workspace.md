@@ -318,6 +318,11 @@ systemctl --user enable --now my-app.service
 systemctl --user is-active my-app.service
 ```
 
+A service that a task set up appears in **Settings → Devices** under **Kept
+running**, with its folder, its port and its task. It goes on when the task is
+Done. You can stop it there, and it ends when the agent that worked in that task
+loses its access.
+
 Run `systemctl --user disable --now my-app.service` to stop it and remove it
 from startup. Keep your app's progress on disk so it can resume after a restart.
 

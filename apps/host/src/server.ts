@@ -107,6 +107,7 @@ import {
   followingWork,
   leftCloudComputers,
   requirePersonalOwner,
+  keptServices,
   runningOnComputer,
 } from "@opensteer/database";
 
@@ -256,6 +257,7 @@ import {
   agentPhoneOutdatedReason,
   agentToolPayloadMaxSerializedBytes,
   automaticEngineUpdatesCapability,
+  keptServicesCapability,
   leftWorkCapability,
   browserViewerCloseCodes,
   clientMacOwnerViewVersion,
@@ -2213,15 +2215,29 @@ export async function createHostServer(
       const workspace = await dependencies.managedWorkspace?.identify(database, ownerId);
       // The main computer can be another one. And of one that is away, or doesn't list what an agent
       // detached, nobody knows all that runs there.
-      if (
-        !workspace ||
-        !dependencies.runners
-          .identityForEnvironment(workspace.environmentId)
-          ?.capabilities.includes(leftWorkCapability)
-      )
-        return rpcSuccess({});
+      const runner =
+        workspace && dependencies.runners.identityForEnvironment(workspace.environmentId);
+      if (!workspace || !runner?.capabilities.includes(leftWorkCapability)) return rpcSuccess({});
+      const [tasks, kept] = await Promise.all([
+        runningOnComputer(database, ownerId, workspace.environmentId),
+        // One that does not list its services may keep some, and the page says so.
+        runner.capabilities.includes(keptServicesCapability)
+          ? keptServices(database, ownerId, workspace.environmentId)
+          : undefined,
+      ]);
+      const services = kept?.map(({ name, label }) => ({ name, label }));
+      return rpcSuccess({ tasks, ...(services ? { services } : {}) });
+    },
+    "machines.services.list": async (_input, context) => {
+      const ownerId = requireRpcSession(context).user.id;
+      const { database } = dependencies.store;
+      await requirePersonalOwner(database, ownerId);
+      const kept = await keptServices(database, ownerId);
       return rpcSuccess({
-        tasks: await runningOnComputer(database, ownerId, workspace.environmentId),
+        services: kept.map(({ stopping, ...service }) => ({
+          ...service,
+          ...(stopping ? { stopping: true as const } : {}),
+        })),
       });
     },
     "access.get": async (_input, context) =>
@@ -2459,6 +2475,7 @@ export async function createHostServer(
     | "problems.get"
     | "mainComputer.change.preview"
     | "machines.workspaceRunning"
+    | "machines.services.list"
     | "requests.list"
     | "requests.read"
     | "run.attempts.list"
@@ -3549,6 +3566,14 @@ export async function createHostServer(
       case "connection.notice.dismiss":
         await dismissAgentAccessNotice(dependencies.store.database, userId, command.noticeId);
         return { type: command.type };
+      case "machine.service.stop": {
+        const { environmentId, threadId, name } = command;
+        await dependencies.store.stopKeptService({
+          requestedBy: userId,
+          service: { environmentId, threadId, name },
+        });
+        return { type: command.type };
+      }
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -4511,6 +4536,7 @@ export function advertisedCapabilities(
     "file-pieces-v1",
     "reply-folders-v1",
     "workspace-running-v1",
+    "kept-services-v1",
     "chat-tasks-v1",
     "agent-access-v1",
     "company-v1",
@@ -4867,9 +4893,9 @@ export function attachRunnerSocket(
       }
       if (open) reports.delete(lane);
       open?.followed.resolve();
-      // A Run's end counts once the list of what it left running, sent before it, is kept.
+      // A Run's end counts once the lists of what it left running, sent before it, are kept.
       const lists = /^(run|receipt):/u.test(lane)
-        ? [...lanes].flatMap(([key, kept]) => (key.startsWith("background:") ? [kept] : []))
+        ? [...lanes].flatMap(([key, kept]) => (/^(background|services):/u.test(key) ? [kept] : []))
         : [];
       if (
         !enqueue(lane, item.frame.byteLength, async () => {
@@ -5038,6 +5064,8 @@ function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): st
     case "runner.background-work":
     case "runner.background-report":
       return `background:${message.threadId}`;
+    case "runner.services":
+      return `services:${message.environmentId}`;
     case "runner.output-image.publish":
       return "output-images";
     case "runner.command-accepted":

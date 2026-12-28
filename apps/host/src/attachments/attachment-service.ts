@@ -246,6 +246,18 @@ export class AttachmentService {
         await archivedTreeDeletions.delete(() => rm(path, { force: true }));
     }
   }
+  /** One line for this Home's log on the files of withdrawn messages: numbers, no names or ids. */
+  async describeWithdrawnFiles(): Promise<string> {
+    const count = await this.#store.countWithdrawn();
+    const megabytes = (count.sizeBytes / 1_000_000).toFixed(1);
+    const found = `Files of withdrawn messages: ${count.files} (${megabytes} MB)`;
+    if (!count.firstDue) return `${found}. This version removes none.`;
+    const search =
+      count.named === null
+        ? `gave up after ${count.searchMs} ms: whether anything else names them is not known`
+        : `took ${count.searchMs} ms: something else names ${count.named} of them`;
+    return `${found} would be removed after 30 days, the first at ${count.firstDue.toISOString()}. The search for the first ${count.searched} ${search}. This version removes none.`;
+  }
   async contentForUser(
     attachmentId: string,
     userId: UserId,

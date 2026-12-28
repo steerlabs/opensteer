@@ -232,6 +232,22 @@ export async function linuxPlaces(pids: readonly number[]): Promise<ReadonlyMap<
   return new Map(places);
 }
 
+/**
+ * What each of these programs of this Linux computer is, for people: its name, its folder and the
+ * port it answers on. One that has ended meanwhile is left out.
+ */
+export async function linuxPrograms(
+  pids: readonly number[],
+): Promise<ReadonlyMap<number, { readonly program: string; readonly place: string }>> {
+  const [found, places] = await Promise.all([processArguments(pids, "linux"), linuxPlaces(pids)]);
+  return new Map(
+    pids.flatMap((pid) => {
+      const program = programName(found.get(pid) ?? []);
+      return program ? [[pid, { program, place: places.get(pid) ?? "" }] as const] : [];
+    }),
+  );
+}
+
 const interpreter = /^(?:ba|da|z|k|fi)?sh$|^(?:node|bun|deno|python|ruby|perl|php)[\d.]*$/u;
 
 /**

@@ -474,6 +474,12 @@ export const automaticEngineUpdatesCapability = "automatic-engine-updates-v1" as
  */
 export const leftWorkCapability = "left-work-v1" as const;
 
+/**
+ * The Runner sends `runner.services` and accepts `host.service.stop`. Without it a Home knows of no
+ * service a task keeps, and says nothing about them.
+ */
+export const keptServicesCapability = "kept-services-v1" as const;
+
 /** This computer's one automatic-updates preference. */
 const SetAutomaticEngineUpdatesSchema = runnerCommandBase.extend({
   enabled: z.boolean(),
@@ -2431,6 +2437,8 @@ export const RunnerChallengeSchema = z.object({
    * compaction and an engine's own commands. An older Host is sent none of these.
    */
   taskWork: z.literal(true).optional(),
+  /** Keeps the services tasks set up on their computer (`runner.services`). */
+  keptServices: z.literal(true).optional(),
   /** Allows the Runner to refresh engine details on the existing connection. */
   harnessDriverUpdates: z.literal(true).optional(),
   /**
@@ -2660,7 +2668,38 @@ export const BackgroundWorkOutputSchema = z.strictObject({
 });
 export type BackgroundWorkOutput = z.infer<typeof BackgroundWorkOutputSchema>;
 
+export const keptServicesMaxItems = 256;
+
+/**
+ * A service of the computer's own that a task set up (`systemd-run --user`). It outlives the Run,
+ * the task and the Runner, until someone ends it or the computer starts again.
+ */
+export const KeptServiceSchema = z.strictObject({
+  /** What the computer calls it. */
+  name: z.string().min(1).max(255),
+  threadId: ThreadIdSchema,
+  /** The Run it was first seen after, where this Runner knows. */
+  runId: RunIdSchema.optional(),
+  /**
+   * When that Run began, by the computer's clock. It decides where the Home does not know the Run,
+   * as after a restore from before it.
+   */
+  since: IsoDateTimeSchema.optional(),
+  /** What it is, for people: its program, folder and port. */
+  label: z.string().max(500),
+});
+export type KeptService = z.infer<typeof KeptServiceSchema>;
+
 export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
+  /** Every service its tasks keep on this computer now. A later list replaces it. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("runner.services"),
+    environmentId: EnvironmentIdSchema,
+    services: z.array(KeptServiceSchema).max(keptServicesMaxItems),
+    /** There are more than fit, so one that is not named may still run. */
+    more: z.literal(true).optional(),
+  }),
   /** Everything a task has running now. A later list of the same boot replaces it. */
   z.strictObject({
     ...fencedMessageBase,
@@ -2989,6 +3028,14 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   }),
   HostDeviceLookSchema,
   HostStoppingRecordedSchema,
+  /** Ends one service, if it still is that task's. The next `runner.services` says whether it did. */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.service.stop"),
+    environmentId: EnvironmentIdSchema,
+    threadId: ThreadIdSchema,
+    name: z.string().min(1).max(255),
+  }),
   /** Ends what a task had running in list `through`. The next list says what became of it. */
   z.strictObject({
     ...fencedMessageBase,

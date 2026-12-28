@@ -150,6 +150,8 @@ export type PersonalCommitReaction =
       readonly type: "backgroundWorkStopped";
       readonly left?: readonly import("./background-work-store.js").BackgroundWorkStop[];
     }
+  /** A service a task keeps was ordered to end, on any computer or on one. */
+  | { readonly type: "keptServicesStopped"; readonly environmentId?: EnvironmentId }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
   /** A plugin's own connection was replaced or ended: its owner's connections changed. */

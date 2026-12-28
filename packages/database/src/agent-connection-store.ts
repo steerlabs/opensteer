@@ -1748,7 +1748,9 @@ function connectionView(
         }
       : null,
     revokedAt: row.revokedAt?.toISOString() ?? null,
-    ...(row.revokedCause ? { revokedCause: row.revokedCause } : {}),
+    ...(row.revokedCause && row.revokedCause !== "restored"
+      ? { revokedCause: row.revokedCause }
+      : {}),
     stoppedAt: row.stoppedAt?.toISOString() ?? null,
     identityAtConsent: identityAtConsent(row.identityAtConsent),
     ...(row.verificationWithdrawnAt

@@ -27,6 +27,13 @@ import {
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { AttachmentTable, DatabaseSchema } from "./schema.js";
 import "./store-primitives.js";
+import {
+  countWithdrawnFiles,
+  expireWithdrawnFiles,
+  keepFiles,
+  type WithdrawnFilesCount,
+  type WithdrawnFilesOptions,
+} from "./withdrawn-files.js";
 export type AttachmentRow = Selectable<AttachmentTable>;
 export const attachmentRetainedMaxBytes = 2 * 1024 * 1024 * 1024;
 export function attachmentUserAdmission(alias: string, userId: UserId) {
@@ -35,7 +42,10 @@ export function attachmentUserAdmission(alias: string, userId: UserId) {
     or ${sql.ref(`${alias}.requestId`)} is not null)`;
 }
 
-/** A message or an answered question owns the file: it no longer expires or moves. */
+/**
+ * A message or an answered question owns the file: it no longer expires or moves. Only the files of
+ * a message withdrawn before any agent had it may go (`withdrawn-files.ts`).
+ */
 export function attachmentIsBound(row: Pick<AttachmentRow, "messageId" | "requestId">): boolean {
   return row.messageId !== null || row.requestId !== null;
 }
@@ -134,6 +144,7 @@ export class AttachmentStore {
           requestFingerprint,
           messageId: null,
           threadId: null,
+          soleUse: true,
           createdAt: new Date(),
           expiresAt: new Date(Date.now() + attachmentUploadLifetimeMs),
         })
@@ -262,6 +273,14 @@ export class AttachmentStore {
         .returningAll()
         .execute();
     });
+  }
+  /** The files of messages withdrawn long ago, if nothing else can need them. */
+  expireWithdrawn(options?: WithdrawnFilesOptions): Promise<AttachmentRow[]> {
+    return expireWithdrawnFiles(this.database, options);
+  }
+  /** What `expireWithdrawn` would find in time. Changes nothing. */
+  countWithdrawn(options?: WithdrawnFilesOptions): Promise<WithdrawnFilesCount> {
+    return countWithdrawnFiles(this.database, options);
   }
   listDeleting(limit: number): Promise<AttachmentRow[]> {
     return this.database
@@ -415,6 +434,11 @@ export async function claimMessageAttachments(
   }
   if (rows.reduce((total, row) => total + row.sizeBytes, 0) > attachmentMessageMaxBytes)
     throw conflict("Message attachments exceed the size limit");
+  // Sent before, in another message.
+  await keepFiles(
+    transaction,
+    rows.flatMap((row) => (row.soleUse && row.messageId !== null ? [row.id] : [])),
+  );
   await transaction
     .updateTable("attachments")
     .set({

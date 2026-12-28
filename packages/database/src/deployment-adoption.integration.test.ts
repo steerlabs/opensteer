@@ -15,6 +15,7 @@ import { sql } from "kysely";
 import { expect } from "vitest";
 import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { AttachmentStore } from "./attachment-store.js";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import {
   completeDeploymentAdoption,
@@ -948,6 +949,26 @@ describeStore("adopting a Deployment", (test) => {
     await f.database.updateTable("deployments").set({ tokenDerivationSalt: salt }).execute();
     await adopt(f);
     expect(await deploymentTokenDerivationSalt(f.database)).toBe(salt);
+  });
+
+  test("takes no file for unused that a device may keep since the archive was written", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("adopt-withdrawn-files");
+    const attachments = new AttachmentStore(f.database);
+    const upload = (key: string) =>
+      attachments.reserve({
+        uploaderId: userId,
+        name: "note.txt",
+        mediaType: "text/plain",
+        sizeBytes: 5,
+        idempotencyKey: key,
+      });
+    const { id } = await upload("before");
+    expect(await attachments.get(id)).toMatchObject({ soleUse: true });
+    await adopt(f);
+    expect(await attachments.get(id)).toMatchObject({ soleUse: false });
+    expect(await upload("after")).toMatchObject({ soleUse: true });
   });
 });
 

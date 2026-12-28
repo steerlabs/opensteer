@@ -327,6 +327,7 @@
     "apps/host/src/agents/dispatcher.ts",
     "apps/host/src/agents/harness-catalogs.ts",
     "apps/host/src/agents/idle-compaction-service.ts",
+    "apps/host/src/agents/kept-services.ts",
     "apps/host/src/agents/model-selection.ts",
     "apps/host/src/agents/new-task-selection.ts",
     "apps/host/src/agents/request-deadlines.ts",

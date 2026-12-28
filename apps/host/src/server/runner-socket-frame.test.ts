@@ -324,7 +324,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       connectionGeneration: 1,
     };
     const first = Promise.withResolvers<void>();
-    const list = Promise.withResolvers<void>();
+    let list = Promise.withResolvers<void>();
     const seen: string[] = [];
     type Seen = { readonly type: string; readonly event?: { readonly ordinal: number } };
     const name = (message: Seen) => String(message.event?.ordinal ?? message.type);
@@ -342,7 +342,8 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       {
         register: async () => true,
         handle: async (_peer: unknown, message: Seen) => {
-          if (message.type === "runner.background-work") await list.promise;
+          if (message.type === "runner.background-work" || message.type === "runner.services")
+            await list.promise;
           seen.push(name(message));
         },
         handleReports: async (_peer: unknown, messages: readonly Seen[]) => {
@@ -419,6 +420,15 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       expect(seen).toEqual([]);
       list.resolve();
       await vi.waitFor(() => expect(seen).toEqual(["runner.background-work", "5"]));
+      // The same with the list of the services on its computer.
+      seen.length = 0;
+      list = Promise.withResolvers<void>();
+      const third = { ...run, runId: createId("run"), threadId: createId("thread") };
+      await send({ ...fence, type: "runner.services", environmentId, services: [] });
+      await event(1, "run.completed", { status: "completed" }, third);
+      expect(seen).toEqual([]);
+      list.resolve();
+      await vi.waitFor(() => expect(seen).toEqual(["runner.services", "1"]));
       expect(error).not.toHaveBeenCalled();
       expect(socket.close).not.toHaveBeenCalled();
     } finally {

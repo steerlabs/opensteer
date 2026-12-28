@@ -1,3 +1,4 @@
+import { messageMatches } from "./message-search-index.js";
 import { assertRaisedWithinCeiling } from "./access-ceiling.js";
 import { companyOf } from "./company.js";
 import {
@@ -123,7 +124,6 @@ import { assertCompared } from "./store-primitives.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   keptMessageSql,
-  messageMatches,
   threadPendingRequestsSelection,
   threadVisitSelection,
   threadContextSnapshotSelection,
@@ -1097,7 +1097,7 @@ export async function agentThreadPageForOwner(
               and messages.published
               and messages.kind <> 'continuation'
               and ${keptMessageSql()}
-              and ${messageMatches(search)}
+              and ${messageMatches(database, search)}
           ))`,
         );
       }

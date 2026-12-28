@@ -1968,6 +1968,7 @@ function readyAttachmentRow(index: number): AttachmentRow {
     messageId: null,
     threadId: null,
     requestId: null,
+    soleUse: true,
     createdAt,
     expiresAt: new Date(createdAt.getTime() + 60_000),
   };

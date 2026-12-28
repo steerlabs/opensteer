@@ -34,6 +34,7 @@ import {
   MainComputerSwitchRow,
 } from "./main-computer-card.js";
 import { useHomeKind } from "./home-facts.js";
+import { KeptServices } from "./kept-services.js";
 import { deviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { useSignOutRequest } from "../places/place-account.js";
@@ -171,6 +172,7 @@ export function DevicesSection() {
           ) : null}
         </>
       )}
+      <KeptServices />
       {sessions.data === null && !sessions.error ? (
         <LoadingRows label="Loading devices" rows={1} />
       ) : view.alsoSignedIn.length > 0 ? (

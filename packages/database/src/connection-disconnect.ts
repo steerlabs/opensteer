@@ -26,6 +26,7 @@ import type { StandardCdpAttemptReconciliation } from "@opensteer/protocol/stand
 import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { agentLost, leftByAgent, stopBackgroundWorkOfAgent } from "./background-work-store.js";
+import { serviceOfAgent, stopServicesOfAgent } from "./kept-service-store.js";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
@@ -98,6 +99,8 @@ export type LineageAttempt =
   | ConnectionAttempt<"plugin-connection">
   /** What still runs in a task it made or worked in, until that computer lists none of it. */
   | ConnectionAttempt<"left-work", ThreadId>
+  /** A service such a task set up on a computer, until that computer lists it no more. */
+  | ConnectionAttempt<"service">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -372,6 +375,11 @@ export async function connectionAttempts(
       select 'left-work', t.id, null, t.id, t.environment_id, null, null, true, null, null, null
       from threads t cross join floor f
       where t.background_work->>'stopping' = ${agentLost} and ${leftByAgent}
+      union all
+      select 'service', s.environment_id || ' ' || s.name || ' ' || s.thread_id, null,
+        s.thread_id, s.environment_id, null, null, true, null, null, null
+      from kept_services s cross join floor f
+      where s.stopping = ${agentLost} and ${serviceOfAgent}
       union all
       select 'plugin-server', a.id, a.generation, a.thread_id, null, a.runner_id,
         a.runner_boot_id, true, a.terminal_evidence_at, a.contact_lost_at, null
@@ -951,7 +959,8 @@ export async function completeCleanupIfSettled(
     }
     if (connection.cleanupCompletedAt) return false;
     // All its Runs have ended by now, and what they left is in the lists of their tasks.
-    if (await stopBackgroundWorkOfAgent(tx, connectionId)) return false;
+    const left = await stopBackgroundWorkOfAgent(tx, connectionId);
+    if ((await stopServicesOfAgent(tx, connectionId)) || left) return false;
     const result = await tx
       .updateTable("agentConnections")
       .set({ cleanupCompletedAt: new Date() })

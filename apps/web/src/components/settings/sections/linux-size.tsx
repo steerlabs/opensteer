@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { growthTitle, restartDetail, restartEnds, sizeView } from "@opensteer/client/computers";
-import type { RunningTask } from "@opensteer/client/host";
+import type { WorkspaceRunning } from "@opensteer/client/host";
 import type {
   LinuxWorkspace,
   LinuxWorkspaceChangeRequest,
@@ -19,7 +19,7 @@ export function LinuxSize({
   readonly given: boolean;
   readonly pending: boolean;
   readonly change: (change: LinuxWorkspaceChangeRequest["change"]) => void;
-  readonly readRunning?: (signal: AbortSignal) => Promise<readonly RunningTask[] | undefined>;
+  readonly readRunning?: (signal: AbortSignal) => Promise<WorkspaceRunning>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const view = sizeView(workspace, given);
@@ -105,22 +105,21 @@ function Restart({
   readonly workspace: LinuxWorkspace;
   readonly becomes: string | null;
   readonly pending: boolean;
-  readonly readRunning:
-    ((signal: AbortSignal) => Promise<readonly RunningTask[] | undefined>) | undefined;
+  readonly readRunning: ((signal: AbortSignal) => Promise<WorkspaceRunning>) | undefined;
   readonly onClose: () => void;
   readonly onRestart: () => void;
 }) {
-  const [running, setRunning] = useState<{ readonly tasks: readonly RunningTask[] | undefined }>();
+  const [running, setRunning] = useState<WorkspaceRunning>();
   useEffect(() => {
     const ending = new AbortController();
     const read = readRunning?.(ending.signal) ?? Promise.reject(new Error("Not this computer"));
     read.then(
-      (tasks) => !ending.signal.aborted && setRunning({ tasks }),
-      () => !ending.signal.aborted && setRunning({ tasks: undefined }),
+      (now) => !ending.signal.aborted && setRunning(now),
+      () => !ending.signal.aborted && setRunning({}),
     );
     return () => ending.abort();
   }, [readRunning]);
-  const ends = running && restartEnds(running.tasks, workspace);
+  const ends = running && restartEnds(running, workspace);
   return (
     <Dialog
       labelledBy="linux-restart-title"

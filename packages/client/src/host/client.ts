@@ -1310,6 +1310,25 @@ export interface RunningTask {
   readonly programs: readonly string[];
 }
 
+/** What the Cloud Computer's own Linux runs now, as far as its Home can say. */
+export interface WorkspaceRunning {
+  readonly tasks?: readonly RunningTask[] | undefined;
+  /** Services tasks set up there. Absent from a Home or a computer that does not list them. */
+  readonly services?: readonly Pick<KeptService, "name" | "label">[] | undefined;
+}
+
+/** A service a task set up on one of the person's computers. It goes on by itself. */
+export interface KeptService {
+  readonly environmentId: string;
+  readonly runnerId: string | null;
+  readonly name: string;
+  readonly threadId: string;
+  readonly label: string;
+  /** Its task's title, while that task still is there. */
+  readonly title: string | null;
+  readonly stopping?: true | undefined;
+}
+
 export interface HostClient extends TabsClient {
   /** Settles after an immediate local shell read, including a cache miss. */
   readonly initialSavedState?: Promise<void>;
@@ -1745,7 +1764,9 @@ export interface HostClient extends TabsClient {
    * What ends when the Cloud Computer's own Linux starts again; undefined while nobody can say it.
    * An older Home refuses it.
    */
-  workspaceRunning(signal: AbortSignal): Promise<readonly RunningTask[] | undefined>;
+  workspaceRunning(signal: AbortSignal): Promise<WorkspaceRunning>;
+  /** Ends one service. Its computer hears it now, or once it is back. */
+  stopKeptService(service: KeptService): Promise<void>;
   /** Files of a task's folder by name, on the computer that folder is on. */
   searchFiles(
     place: FileSearchPlace,

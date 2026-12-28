@@ -80,6 +80,8 @@ import {
   taskListMigrationName,
   companyConnectionMigrationName,
   agentAccessNoticesMigrationName,
+  withdrawnFilesMigrationName,
+  keptServicesMigrationName,
   messageExecutionMigrationName,
   uiSelectionMigrationName,
   aiSetupMigrationName,
@@ -326,6 +328,9 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0270_retained_history_indexes",
     companyConnectionMigrationName,
     agentAccessNoticesMigrationName,
+    withdrawnFilesMigrationName,
+    "0274_message_search_words",
+    keptServicesMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);
@@ -338,6 +343,36 @@ it("has no migration that the settling of a restored Home was not read against",
   expect(names.at(-1), "Read restoreReadThrough in deployment-adoption.ts, then raise it").toBe(
     restoreReadThrough,
   );
+});
+
+it("only adds a column for the files of withdrawn messages, and guesses nothing about older ones", async () => {
+  const { Kysely, DummyDriver, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } =
+    await import("kysely");
+  const statements: string[] = [];
+  const db = new Kysely<Record<string, never>>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (database) => new PostgresIntrospector(database),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+    plugins: [
+      {
+        transformQuery({ node, queryId }) {
+          statements.push(new PostgresQueryCompiler().compileQuery(node, queryId).sql);
+          return node;
+        },
+        async transformResult({ result }) {
+          return result;
+        },
+      },
+    ],
+  });
+  const migrations = await migrationProvider().getMigrations();
+  await migrations[withdrawnFilesMigrationName]!.up(db);
+  expect(statements).toEqual([
+    "alter table attachments add column sole_use boolean not null default false",
+  ]);
 });
 
 it("keeps post-0025 migrations compatible with a running previous Host unless marked contract", async () => {

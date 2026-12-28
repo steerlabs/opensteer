@@ -130,6 +130,7 @@ export const hostApiScopes = {
   "problems.get": "session",
   "mainComputer.change.preview": "session",
   "machines.workspaceRunning": "session",
+  "machines.services.list": "session",
   "machine.access.history": "session",
   "requests.list": "session",
   "requests.read": "session",

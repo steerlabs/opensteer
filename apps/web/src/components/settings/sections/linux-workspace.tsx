@@ -6,7 +6,7 @@ import {
   personalComputerPower,
   linuxWorkspaceTitles,
 } from "@opensteer/client/computers";
-import type { RunningTask } from "@opensteer/client/host";
+import type { WorkspaceRunning } from "@opensteer/client/host";
 import { useEffect, useRef, useState } from "react";
 import {
   linuxIdleBlockerDetail,
@@ -53,8 +53,7 @@ export function LinuxWorkspaceSettings({
   readonly pending: boolean;
   readonly submit: (request: LinuxWorkspaceChangeRequest) => void;
   /** What runs there now, where this window's own Opensteer lives on that computer. */
-  readonly readRunning?:
-    ((signal: AbortSignal) => Promise<readonly RunningTask[] | undefined>) | undefined;
+  readonly readRunning?: ((signal: AbortSignal) => Promise<WorkspaceRunning>) | undefined;
 }) {
   const { state, keys, ssh, revision, alwaysOn, activeWorkers } = workspace;
   const waiting = pending || state === "starting" || state === "stopping";

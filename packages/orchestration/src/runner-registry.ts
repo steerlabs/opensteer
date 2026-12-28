@@ -25,6 +25,7 @@ import {
   agentHomeFilesCapability,
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
+  keptServicesCapability,
   taskFilesCapability,
   filePiecesCapability,
   fileSearchCapability,
@@ -390,6 +391,8 @@ export interface RunnerRegistryHooks {
     identity: RunnerIdentity,
     list: MessageOf<"runner.background-work">,
   ): Promise<void>;
+  /** The services tasks keep on this computer changed. */
+  onServices?(identity: RunnerIdentity, list: MessageOf<"runner.services">): Promise<void>;
   /** An engine moved a task's conversation to another of its models. */
   onModelChanged?(
     identity: RunnerIdentity,
@@ -3061,6 +3064,24 @@ export class RunnerRegistry {
     });
   }
 
+  /** Orders an end to one service there. A Runner away, or one too old, is sent nothing. */
+  async stopService(stop: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly name: string;
+  }): Promise<void> {
+    const connection = this.#byEnvironment.get(stop.environmentId);
+    if (!connection?.identity.capabilities.includes(keptServicesCapability)) return;
+    const { environmentId, threadId, name } = stop;
+    await connection.peer.send({
+      ...connection.identity.fence,
+      type: "host.service.stop",
+      environmentId,
+      threadId,
+      name,
+    });
+  }
+
   async #askAboutTask(
     environmentId: EnvironmentId,
     question: {
@@ -4098,6 +4119,9 @@ export class RunnerRegistry {
         break;
       case "runner.background-work":
         await this.#runHook(() => this.#hooks.onBackgroundWork?.(connection.identity, message));
+        break;
+      case "runner.services":
+        await this.#runHook(() => this.#hooks.onServices?.(connection.identity, message));
         break;
       case "runner.background-report":
         if (

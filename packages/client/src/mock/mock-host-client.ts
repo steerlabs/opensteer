@@ -2023,6 +2023,8 @@ export interface MockHostClientOptions {
   pendingRequests?: readonly Request[];
   /** The sessions `sessions.list` reports; one current session by default. */
   sessions?: readonly AuthSessionSummary[];
+  /** Services tasks set up on their computers. */
+  keptServices?: readonly import("../host/client.js").KeptService[];
   connections?: readonly import("@opensteer/protocol").AgentConnection[];
   /** The Messaging accounts `channels.get` lists; none by default. */
   channels?: import("@opensteer/channel-core").ChannelDashboard;
@@ -2817,7 +2819,20 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     // A computer's placed tasks are counted in this read, from the tasks the preview holds.
     // The preview sends nothing anywhere; with a destination set it shows the bytes a Host would.
     "mainComputer.change.preview": async () => rpcSuccess(client.followingWork()),
-    "machines.workspaceRunning": async () => rpcSuccess({ tasks: client.runningTasks }),
+    "machines.workspaceRunning": async () =>
+      rpcSuccess({
+        tasks: client.runningTasks,
+        services: client.keptServices.map(({ name, label }) => ({ name, label })),
+      }),
+    "machines.services.list": async () =>
+      rpcSuccess({
+        services: client.keptServices.map((service) => ({
+          ...service,
+          environmentId: EnvironmentIdSchema.parse(service.environmentId),
+          runnerId: RunnerIdSchema.nullable().parse(service.runnerId),
+          threadId: ThreadIdSchema.parse(service.threadId),
+        })),
+      }),
     "problems.get": async () =>
       rpcSuccess({
         problems: client.problems,
@@ -3708,6 +3723,9 @@ async function executeMockCommand(
       return rpcSuccess({ type: command.type });
     case "connection.notice.dismiss":
       client.dismissAgentAccessNotice(command.noticeId);
+      return rpcSuccess({ type: command.type });
+    case "machine.service.stop":
+      client.stopKeptService(command.name);
       return rpcSuccess({ type: command.type });
     case "machine.notice.dismiss":
       await client.dismissDeviceConnectedNotice(command.machineId);
@@ -6013,8 +6031,22 @@ export class MockHostClient implements HostClient {
     });
   }
 
+  async stopKeptService({
+    environmentId,
+    threadId,
+    name,
+  }: import("../host/client.js").KeptService): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-kept-service-stop:${crypto.randomUUID()}`,
+      environmentId,
+      threadId,
+      name,
+      type: "machine.service.stop",
+    });
+  }
+
   readonly workspaceRunning = async (signal: AbortSignal) =>
-    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal })).tasks;
+    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal }));
 
   async readBackgroundWork(threadId: string, signal: AbortSignal) {
     const { output } = unwrapRpcResult(
@@ -8337,6 +8369,7 @@ class MockHostState {
     // The Home cleans a client's name where it registers; the preview's consent is that answer.
     this.pendingConnectionConsent = mockConsent(options.connectionConsent);
     this.#consentChange = mockConsent(options.connectionConsentChange);
+    this.keptServices = [...(options.keptServices ?? [])];
     this.sessions = [
       ...(options.sessions ?? [
         {
@@ -9321,6 +9354,13 @@ class MockHostState {
 
   mockMainComputer(scene: MockMainComputerScene): void {
     this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
+  }
+
+  keptServices: import("../host/client.js").KeptService[] = [];
+
+  stopKeptService(name: string): void {
+    this.keptServices = this.keptServices.filter((service) => service.name !== name);
+    this.update({ ...this.snapshot, machineRevision: (this.snapshot.machineRevision ?? 0) + 1 });
   }
 
   readonly runningTasks = [

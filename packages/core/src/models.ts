@@ -257,6 +257,8 @@ export const RunnerCapabilitySchema = z.enum([
   "automatic-engine-updates-v1",
   // Lists with a task's background work also what its agent detached.
   "left-work-v1",
+  // Lists the services its tasks set up on the computer, and ends one the Home names.
+  "kept-services-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

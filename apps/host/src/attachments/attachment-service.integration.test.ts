@@ -590,6 +590,36 @@ integration.sequential("Host attachment originals", () => {
     if (row?.state === "ready")
       expect((await service.contentForUser(reserved.id, f.userId)).bytes).toEqual(bytes);
   });
+  it("says in one line what became of withdrawn messages' files, and removes none", async () => {
+    await fixture("described");
+    const count = vi.spyOn(attachments, "countWithdrawn");
+    const expire = vi.spyOn(attachments, "expireWithdrawn");
+    const found = {
+      files: 37,
+      sizeBytes: 12_345_678,
+      firstDue: new Date("2027-01-27T10:00:00Z"),
+      searched: 20,
+      searchMs: 812,
+    };
+    try {
+      count.mockResolvedValueOnce({ ...found, named: 2 });
+      expect(await service.describeWithdrawnFiles()).toBe(
+        "Files of withdrawn messages: 37 (12.3 MB) would be removed after 30 days, the first at 2027-01-27T10:00:00.000Z. The search for the first 20 took 812 ms: something else names 2 of them. This version removes none.",
+      );
+      count.mockResolvedValueOnce({ ...found, named: null, searchMs: 20_004 });
+      expect(await service.describeWithdrawnFiles()).toBe(
+        "Files of withdrawn messages: 37 (12.3 MB) would be removed after 30 days, the first at 2027-01-27T10:00:00.000Z. The search for the first 20 gave up after 20004 ms: whether anything else names them is not known. This version removes none.",
+      );
+      expect(await service.describeWithdrawnFiles()).toBe(
+        "Files of withdrawn messages: 0 (0.0 MB). This version removes none.",
+      );
+      await service.collectGarbage();
+      expect(expire).not.toHaveBeenCalled();
+    } finally {
+      count.mockRestore();
+      expire.mockRestore();
+    }
+  });
   it("removes aged canonical bytes left after a rolled-back finalize", async () => {
     await fixture("orphan");
     const orphanId = createId("attachment");

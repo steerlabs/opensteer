@@ -947,6 +947,15 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device", c.machineId),
     effect: "database",
   },
+  "machine.service.stop": {
+    family: "devices",
+    scope: "home",
+    // An agent ends its own on the computer itself.
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "machine.notice.dismiss": {
     family: "devices",
     scope: "home",

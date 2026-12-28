@@ -62,6 +62,8 @@ import {
   republishThreads,
   withDatabaseOperationSignal,
   endLostBackgroundWork,
+  forgetServices,
+  keepServices,
   endUnfoundedBackgroundWork,
   followEngineModel,
   mainRunnerEnvironment,
@@ -75,6 +77,7 @@ import {
   keepBackgroundWork,
   sendBackgroundWorkStops,
 } from "../agents/background-work.js";
+import { sendServiceStops } from "../agents/kept-services.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -2868,6 +2871,12 @@ export async function createHostRuntime(
               reportMutationFailure,
             );
           break;
+        case "keptServicesStopped":
+          if (runnerRegistry)
+            void sendServiceStops(database, runnerRegistry, reaction.environmentId).catch(
+              reportMutationFailure,
+            );
+          break;
         case "deadlinesChanged":
           deadlines?.wake();
           break;
@@ -2917,6 +2926,7 @@ export async function createHostRuntime(
           void endLostBackgroundWork(database, reaction.runnerId, null).catch(
             reportMutationFailure,
           );
+          void forgetServices(database, reaction.runnerId).catch(reportMutationFailure);
           break;
         case "agentAccess":
         case "deviceConnected":
@@ -3815,6 +3825,7 @@ export async function createHostRuntime(
         },
         onBackgroundWork: (identity, list) =>
           keepBackgroundWork(database, runnerRegistry, identity, list),
+        onServices: (identity, list) => keepServices(database, identity.environmentIds, list),
         onModelChanged: (identity, change) =>
           followEngineModel(database, identity.environmentIds, change),
         onBackgroundReport: async (identity, report) => {
@@ -4148,6 +4159,7 @@ export async function createHostRuntime(
             managedWorkspace?.attached(identity);
             liveText.followReaders();
             void sendBackgroundWorkStops(database, runners).catch(reportMutationFailure);
+            void sendServiceStops(database, runners).catch(reportMutationFailure);
             wakeExecutionCoordinator();
             companyAccounts?.wake();
             reconcileNamingWhenReady(identity);
@@ -6338,6 +6350,18 @@ export async function createHostRuntime(
     );
     attachmentGcTimer.unref();
     app.addHook("onClose", async () => clearInterval(attachmentGcTimer));
+    const countWithdrawnFiles = async () =>
+      app.log.info(await attachments.describeWithdrawnFiles());
+    deferStartupTask("Withdrawn file count", countWithdrawnFiles);
+    const withdrawnFilesTimer = setInterval(
+      () =>
+        void countWithdrawnFiles().catch((error: unknown) =>
+          app.log.warn({ err: error }, "Withdrawn file count failed"),
+        ),
+      24 * 60 * 60 * 1_000,
+    );
+    withdrawnFilesTimer.unref();
+    app.addHook("onClose", async () => clearInterval(withdrawnFilesTimer));
     app.addHook("onClose", async () => hosting.close());
     app.addHook("onClose", async () => pluginStopCoordinator.close());
     if (directory) {

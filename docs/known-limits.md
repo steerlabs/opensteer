@@ -99,7 +99,7 @@ When you disconnect an agent or lower its access, everything left running in the
 or worked in is stopped, also what you had started there. On a computer that is away it ends
 once that computer is back. Until that is confirmed, a program you start in such a task
 meanwhile can be stopped as well.
-A program started as a service of its own on the computer (such as a Linux user service or a
-macOS launch agent) goes on, and the task does not list it. Stop it on that computer
-(`systemctl --user stop <name>` on Linux).
+On Linux that includes the services such a task set up. Only a service that names its task is
+known to Opensteer, and of one computer no more than 256. A macOS launch agent goes on, and the
+task does not list it. Stop it on that Mac.
 If the outcome is unknown after a stop or move, check the last action before repeating it.
