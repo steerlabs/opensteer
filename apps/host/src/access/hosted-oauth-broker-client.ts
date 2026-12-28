@@ -28,17 +28,20 @@ const maximumBrokerResponseBytes = 512 * 1_024;
 
 export class HostedOAuthBrokerClient {
   readonly #fetch: typeof globalThis.fetch;
+  readonly #readSignal: AbortSignal | undefined;
   readonly #hostCredential: () => Promise<string | null>;
   readonly #serviceOrigin: string;
   readonly issuer: string;
 
   constructor(options: {
     readonly fetch?: typeof globalThis.fetch;
+    readonly readSignal?: AbortSignal;
     readonly hostCredential: string | (() => Promise<string | null>);
     readonly issuer: URL;
     readonly serviceOrigin?: URL;
   }) {
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#readSignal = options.readSignal;
     this.#hostCredential =
       typeof options.hostCredential === "string"
         ? () => Promise.resolve(options.hostCredential as string)
@@ -51,12 +54,12 @@ export class HostedOAuthBrokerClient {
     const path = "/v1/oauth-broker/metadata?version=";
     try {
       return OAuthBrokerPublicMetadataSchema.parse(
-        await this.#request(path + oauthBrokerMetadataVersion),
+        await this.#request(path + oauthBrokerMetadataVersion, { readOnly: true }),
       );
     } catch (error) {
       if (!(error instanceof OpensteerError) || error.code !== "bad_request") throw error;
       return OAuthBrokerPublicMetadataSchema.parse(
-        await this.#request(path + oauthBrokerLegacyMetadataVersion),
+        await this.#request(path + oauthBrokerLegacyMetadataVersion, { readOnly: true }),
       );
     }
   }
@@ -106,7 +109,9 @@ export class HostedOAuthBrokerClient {
 
   async status(attemptId: HostedOAuthAttemptId) {
     return HostedOAuthAttemptStatusResponseSchema.parse(
-      await this.#request(`/v1/host/oauth-broker/attempts/${encodeURIComponent(attemptId)}`),
+      await this.#request(`/v1/host/oauth-broker/attempts/${encodeURIComponent(attemptId)}`, {
+        readOnly: true,
+      }),
     );
   }
 
@@ -124,6 +129,7 @@ export class HostedOAuthBrokerClient {
   }
 
   async pull(attemptId: HostedOAuthAttemptId) {
+    // This GET advances the attempt's retry generation at the broker.
     return PullHostedOAuthResultResponseSchema.parse(
       await this.#request(`/v1/host/oauth-broker/attempts/${encodeURIComponent(attemptId)}/result`),
     );
@@ -140,6 +146,7 @@ export class HostedOAuthBrokerClient {
     return PullHostedOAuthRefreshResponseSchema.parse(
       await this.#request(
         `/v1/host/oauth-broker/refreshes/${encodeURIComponent(transactionId)}/result`,
+        { readOnly: true },
       ),
     );
   }
@@ -156,13 +163,14 @@ export class HostedOAuthBrokerClient {
 
   async #request(
     path: string,
-    options: { readonly body?: unknown; readonly method?: "POST" } = {},
+    options: { readonly body?: unknown; readonly method?: "POST"; readonly readOnly?: true } = {},
   ): Promise<unknown> {
     const hostCredential = await this.#hostCredential();
     if (!hostCredential) {
       throw new Error("Attach this Deployment to an Opensteer Account to use the OAuth broker");
     }
     try {
+      const timeout = AbortSignal.timeout(15_000);
       const response = await this.#fetch(new URL(path, this.#serviceOrigin), {
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         headers: {
@@ -172,7 +180,10 @@ export class HostedOAuthBrokerClient {
         },
         method: options.method ?? "GET",
         redirect: "manual",
-        signal: AbortSignal.timeout(15_000),
+        signal:
+          options.readOnly && this.#readSignal
+            ? AbortSignal.any([this.#readSignal, timeout])
+            : timeout,
       });
       if (!response.ok) throw await brokerRefusal(response);
       return await readBoundedJson(response, {
