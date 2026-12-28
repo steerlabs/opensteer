@@ -530,7 +530,9 @@ export function seedMockPlaces(
     ],
     browserPlacements: machines
       .filter(
-        (machine) => machine.device?.platform === "macos" && machine.computerUse?.state === "ready",
+        (machine) =>
+          (machine.device?.platform === "macos" && machine.computerUse?.state === "ready") ||
+          (machine.kind === "phone" && machine.modules.browser?.readiness === "ready"),
       )
       .map(mockDeviceMachine)
       .flatMap((machine) =>
