@@ -226,7 +226,7 @@ export function TasksPane(props: {
     rows.push({ key: `section:${title}`, kind: "section", title });
     for (const hit of found) rows.push({ ...hit, kind: "message", key: hit.messageId });
   }
-  if (rows.length === 0) {
+  if (rows.length === 0 && !moreDone) {
     // A Host that has not sent its task list has said nothing, so "none" is
     // not yet a claim this screen is entitled to make.
     if (!loaded) {
