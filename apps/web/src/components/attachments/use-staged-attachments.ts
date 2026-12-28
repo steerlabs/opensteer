@@ -125,6 +125,27 @@ const fallbackMediaType = "application/octet-stream";
 const expiryMarginMs = 10 * 60_000;
 const addAgain = "This file has to be added again.";
 
+/** Whether two saved file lists carry the same files, regardless of object key order. */
+function sameDraftFiles(first: readonly DraftFile[], second: readonly DraftFile[]): boolean {
+  return (
+    first.length === second.length &&
+    first.every((file, index) => {
+      const other = second[index]!;
+      return (
+        file.mediaType === other.mediaType &&
+        file.name === other.name &&
+        file.sizeBytes === other.sizeBytes &&
+        file.mention === other.mention &&
+        (file.part === null) === (other.part === null) &&
+        file.part?.artifactId === other.part?.artifactId &&
+        file.part?.mediaType === other.part?.mediaType &&
+        file.part?.name === other.part?.name &&
+        file.part?.sizeBytes === other.part?.sizeBytes
+      );
+    })
+  );
+}
+
 /**
  * The files one draft holds before they are sent. Each one is reserved and
  * uploaded the moment it is chosen, or once the connection is ready, so a
@@ -325,17 +346,20 @@ class StagedFiles {
       .transaction((drafts) => {
         if (this.#asideFromDraft || sessions.get(this.#scope) !== this) return;
         const held = drafts.read(this.#scope);
-        const current = JSON.stringify(held?.files ?? []);
+        const heldFiles = held?.files ?? [];
         // Sending consumes the draft before releasing its files. A returned
         // message likewise reaches storage before it reaches the tray.
-        if (current === JSON.stringify(files)) {
+        if (sameDraftFiles(heldFiles, files)) {
           this.#draft = held;
           return;
         }
         // Two windows can share an edit ID or both start without one. Only
         // replace the files this tray saw, never a different window’s files.
-        if (current !== JSON.stringify(this.#draft?.files ?? [])) return;
-        if (drafts.update(this.#scope, { files }, this.#draft?.editId))
+        const seenFiles = this.#draft?.files ?? [];
+        if (!sameDraftFiles(heldFiles, seenFiles)) return;
+        // An empty tray owns no edit ID yet; words may have been cleared and rewritten.
+        const expectedEditId = seenFiles.length > 0 ? this.#draft?.editId : undefined;
+        if (drafts.update(this.#scope, { files }, expectedEditId))
           this.#draft = drafts.read(this.#scope);
       })
       .catch(() => {});

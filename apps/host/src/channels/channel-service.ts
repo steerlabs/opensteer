@@ -902,6 +902,7 @@ export class ChannelService {
       conversationId: decision.conversationId,
       revision: decision.grantRevision,
       sender: decision.sender,
+      occurredAt: decision.occurredAt,
     };
     const resolve = () =>
       resolveBridgeCaller(this.#store, {

@@ -688,9 +688,10 @@ export class CodexHarnessDriver implements HarnessDriver {
   readonly mcpServers: HarnessMcpServers = {
     stateKinds: ["ambient"],
     list: async (context, off) => {
-      const { client, close } = await this.#openMcpServers(context);
+      const { client, close, version } = await this.#openMcpServers(context);
       try {
-        return await listCodexMcpServers(client, { off, ownNames: codexOwnMcpServerNames });
+        const ownNames = codexOwnMcpServerNames;
+        return await listCodexMcpServers(client, { off, ownNames, version });
       } finally {
         await close();
       }
@@ -735,11 +736,11 @@ export class CodexHarnessDriver implements HarnessDriver {
         signal: lifetime.signal,
         transport: this.#transport,
       });
-      await initializeCodexClient(client, {
+      const version = await initializeCodexClient(client, {
         capabilities: { experimentalApi: true },
         clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
       });
-      return { client, close, lost: lost.promise };
+      return { client, close, lost: lost.promise, version };
     } catch (error) {
       await close();
       throw error;
@@ -1559,6 +1560,10 @@ class CodexHarnessAdapter implements HarnessAdapter {
 }
 
 class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
+  /** The person's MCP servers under way, and those this start waited for in vain, to be said once. */
+  readonly #startingServers = new Map<string, NodeJS.Timeout>();
+  readonly #silentServers = new Set<string>();
+  readonly #unsaidServers = new Set<string>();
   readonly events: AsyncIterable<HarnessEvent>;
   readonly protocolLogger: ProviderProtocolLogger;
   readonly #acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>;
@@ -1910,6 +1915,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     };
     const catalog = await renderHarnessSkillCatalog(this.#context.skills);
     if (catalog) families.opensteer_skills = catalog;
+    if (this.#silentServers.size > 0)
+      families.opensteer_mcp_servers = [...this.#silentServers].map(silentServerLine).join("\n");
     this.#additionalContextBuilder ??= CodexAdditionalContext.open(
       join(this.#context.threadStateDirectory, "codex-context-keys.json"),
       this.#resumedConversation ? legacyCodexContextKeys : [],
@@ -2397,6 +2404,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     } = await codexThreadRuntimeConfig(client, this.#context, this.#transport.startupTimeoutMs);
     this.#summary = summary;
     this.#assertOpening();
+    this.#forgetServerStarts();
     const resume = mode.type === "resume";
     const prior = resume ? validateProviderReference(mode.reference) : undefined;
     const method = resume ? "thread/resume" : "thread/start";
@@ -2789,6 +2797,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   async #stop(notifyOwner: boolean): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#forgetServerStarts();
     this.#context.voiceCall?.end();
     this.#context.signal.removeEventListener("abort", this.#abortListener);
     await this.#trackCancellation(this.#drainPendingRequests("run-ended"));
@@ -3163,6 +3172,37 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     });
   }
 
+  /** Codex goes on without a server that did not answer in time, and says so to nobody. */
+  #serverStartup({ name, status }: JsonObject): void {
+    if (typeof name !== "string" || codexMcpTools(this.#context.agentTools.tools).has(name)) return;
+    if (status !== "starting") {
+      clearTimeout(this.#startingServers.get(name));
+      this.#startingServers.delete(name);
+      if (status !== "ready") return;
+      this.#silentServers.delete(name);
+      this.#unsaidServers.delete(name);
+    } else if (!this.#startingServers.has(name) && !this.#silentServers.has(name)) {
+      const timer = setTimeout(() => {
+        this.#startingServers.delete(name);
+        this.#silentServers.add(name);
+        this.#unsaidServers.add(name);
+        if (this.#activeTurn?.started && !this.#activeTurn.terminal) this.#saySilentServers();
+      }, silentServerMs);
+      this.#startingServers.set(name, timer.unref());
+    }
+  }
+
+  #forgetServerStarts(): void {
+    for (const timer of this.#startingServers.values()) clearTimeout(timer);
+    for (const known of [this.#startingServers, this.#silentServers, this.#unsaidServers])
+      known.clear();
+  }
+
+  #saySilentServers(): void {
+    for (const name of this.#unsaidServers) this.#notice("mcp_startup", silentServerLine(name));
+    this.#unsaidServers.clear();
+  }
+
   #transcriptFrame(method: string, params: JsonObject): boolean {
     const active = this.#activeTurn;
     if (
@@ -3269,6 +3309,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       return;
     }
 
+    if (message.method === "mcpServer/startupStatus/updated") this.#serverStartup(params);
     if (this.#transcriptFrame(message.method, params)) return;
     if (this.#context.voiceCall && message.method.startsWith("thread/realtime/")) {
       if (message.method === "thread/realtime/sdp") {
@@ -4867,6 +4908,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (active.started) return;
     active.started = true;
     this.#publish(runStartedEvent());
+    this.#saySilentServers();
   }
 
   #cancelImageGenerations(active: ActiveTurn): void {
@@ -6518,6 +6560,14 @@ async function codexThreadRuntimeConfig(
         : undefined,
   };
 }
+
+/**
+ * Inside the ten seconds Codex waits (`mcp_optional_startup_grace_ms`), so that the turn after them can
+ * say it. A server that is ready in the rest of them is not said.
+ */
+const silentServerMs = 9_500;
+const silentServerLine = (name: string) =>
+  `The tool server "${name}" from the Codex settings didn't answer in time, so this task starts without it. Every start waits 10 seconds or more for it.`;
 
 /** Opensteer's own MCP servers for this conversation, whichever configuration it has. */
 function setOpensteerMcpServers(runtimeConfig: JsonObject, context: HarnessSessionContext): void {

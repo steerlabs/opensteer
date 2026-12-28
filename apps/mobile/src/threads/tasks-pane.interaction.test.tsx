@@ -115,7 +115,7 @@ it("keeps search pagination available without claiming unread pages have no matc
         />,
       ),
     );
-    expect(container.textContent).toContain("No matches in loaded tasks");
+    await vi.waitFor(() => expect(container.textContent).toContain("No matches in loaded tasks"));
     expect(container.textContent).not.toContain("No tasks match");
     const more = [...container.querySelectorAll("button")].find(
       (button) => button.textContent === "Show more",

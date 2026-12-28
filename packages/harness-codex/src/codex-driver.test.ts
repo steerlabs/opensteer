@@ -6438,6 +6438,38 @@ it("leaves out only the person's servers Codex has, by names it can take in a co
   }
 });
 
+it("says once, to the person and to the agent, which server did not answer a start", async () => {
+  // The start waits ten seconds for it; this test, twenty milliseconds. A second one, late, is
+  // ready before the first turn and is not said.
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) =>
+    real(run, ms === 9_500 ? 20 : ms)) as typeof setTimeout);
+  const fixture = await setup("transcript", { serverArguments: ["--silent-server"] });
+  const session = await fixture.adapter.startSession(fixture.context);
+  const observer = observe(session.events);
+  const line =
+    'The tool server "silent" from the Codex settings didn\'t answer in time, so this task starts without it. Every start waits 10 seconds or more for it.';
+  try {
+    await new Promise((resolve) => real(resolve, 100));
+    for (const count of [1, 2]) {
+      await session.execute(fixture.turn("Say hello"));
+      await vi.waitFor(() =>
+        expect(observer.events.filter(({ type }) => type === "run.completed")).toHaveLength(count),
+      );
+    }
+    const said = observer.events.filter((event) => JSON.stringify(event).includes("tool server"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ type: "tool.completed", data: { isError: false } });
+    expect(JSON.stringify(said)).toContain(JSON.stringify(line).slice(1, -1));
+    const turn = (await fixture.capture()).find(({ method }) => method === "turn/start");
+    const { additionalContext } = turn!.params as { additionalContext: object };
+    expect(Object.values(additionalContext)).toContainEqual({ kind: "application", value: line });
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
 it("places a slash input first and projects plan and diagnostic notifications", async () => {
   const fixture = await setup("transcript", { serverArguments: ["--token-usage"] });
   const session = await fixture.adapter.startSession(fixture.context);

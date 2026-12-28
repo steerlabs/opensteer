@@ -86,24 +86,35 @@ function renderLine(line: string): string {
   return renderInline(line);
 }
 
-/** Split on inline code spans, which pass through untouched, and convert the rest. */
+/** Hold inline code spans and Markdown links aside so emphasis never alters code or URLs. */
 function renderInline(text: string): string {
-  return text
-    .split(/(`+[^`]*`+)/u)
-    .map((segment, index) => (index % 2 === 1 ? segment : renderInlineText(segment)))
-    .join("");
+  const kept: string[] = [];
+  const hold = (value: string) => `\uE000${kept.push(value) - 1}\uE000`;
+  const masked = text.replace(
+    /(`+).*?\1|!?\[(?:(`+)([^`\]]*)\2|([^\]]*))\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/gu,
+    (match, _t?: string, _c?: string, codeLabel?: string, label?: string, url?: string) => {
+      if (url === undefined) return hold(match);
+      const shown =
+        codeLabel !== undefined ? escapeSlack(codeLabel) : renderInlineText(label ?? "");
+      return hold(shown.trim() ? `<${escapeSlack(url)}|${shown}>` : `<${escapeSlack(url)}>`);
+    },
+  );
+  return renderInlineText(masked).replace(
+    /\uE000(\d+)\uE000/gu,
+    (_, i: string) => kept[Number(i)] ?? "",
+  );
+}
+
+function escapeSlack(text: string): string {
+  return text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 }
 
 function renderInlineText(text: string): string {
-  const escaped = text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
-  const linked = escaped.replace(
-    /!?\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu,
-    (_match, label: string, url: string) => (label.trim() ? `<${url}|${label}>` : `<${url}>`),
-  );
-  // One pass over every emphasis form, so a converted span is never re-read as
-  // the next rule's input (`**bold**` becoming `*bold*` is not italic).
-  return linked.replace(
-    /\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/gsu,
+  // One pass over bare URLs and every emphasis form, so URLs keep `__`, `**`
+  // and `~~` intact and a converted span is never re-read as the next rule's
+  // input (`**bold**` becoming `*bold*` is not italic).
+  return escapeSlack(text).replace(
+    /https?:\/\/[^\s<>]+|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/gsu,
     (match, bold?: string, altBold?: string, strike?: string, italic?: string) => {
       if (bold !== undefined) return `*${bold}*`;
       if (altBold !== undefined) return `*${altBold}*`;

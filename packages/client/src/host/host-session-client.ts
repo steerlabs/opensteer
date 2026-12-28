@@ -399,7 +399,7 @@ export class HttpHostClient {
     string,
     { resolve(answer: Response): void; reject(error: unknown): void }
   >();
-  /** Ends each Stop that still waits for an answer. */
+  /** Ends each Stop that still waits, for an answer or for the connection. */
   readonly #runStops = new Set<() => void>();
   /** Frames received, of any socket: news since a message is a sign of life, whatever the clock. */
   #framesReceived = 0;
@@ -4249,7 +4249,38 @@ export class HttpHostClient {
     });
   }
 
+  /**
+   * A Stop of a whole task goes out once, so a phone sends it only on a connection that stands. One that
+   * is coming back gets as long as a silent one; then the person hears that nothing went out.
+   */
+  async #standing(): Promise<void> {
+    if (!this.#realtimeLiveness || this.connection.getSnapshot().phase === "ready") return;
+    const pressedUnder = this.#snapshot.sessionId;
+    const pressedAt = Date.now();
+    const reached = Promise.withResolvers<void>();
+    const giveUp = () => reached.reject(new HostTransportError("unreachable"));
+    const releases = [
+      onReached(this.connection, reached.resolve),
+      this.connection.subscribe(() => {
+        const { phase, visibility } = this.connection.getSnapshot();
+        if (phase === "blocked" || visibility === "background") giveUp();
+      }),
+    ];
+    const limit = setTimeout(giveUp, sendAnswerDeadlineMs);
+    unrefTimer(limit);
+    this.#runStops.add(giveUp);
+    await reached.promise.finally(() => {
+      for (const release of releases) release();
+      clearTimeout(limit);
+      this.#runStops.delete(giveUp);
+    });
+    // A phone's timers stand still while it sleeps: this press may be hours old.
+    if (this.#snapshot.sessionId !== pressedUnder || Date.now() - pressedAt > sendAnswerDeadlineMs)
+      throw new HostTransportError("unreachable");
+  }
+
   async stopTask(threadId: string): Promise<void> {
+    await this.#standing();
     await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("task-stop"),
       threadId,
@@ -6945,7 +6976,8 @@ function runFacts(row: Parameters<typeof compactThread>[0]) {
     runQueued: row.runQueued,
     personWaiting: row.personWaiting,
     latestRunStatus: row.latestRunStatus,
-    ...(row.runStartHoldReason === undefined ? {} : { runStartHoldReason: row.runStartHoldReason }),
+    // Older Homes omit `runStartHoldReason` once the hold ends.
+    runStartHoldReason: row.runStartHoldReason ?? null,
     ...(row.failureCode === undefined ? {} : { failureCode: row.failureCode }),
     ...(row.failureProviderCode === undefined
       ? {}

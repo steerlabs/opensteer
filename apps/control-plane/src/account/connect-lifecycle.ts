@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   ConnectCredentialResponseSchema,
+  ConnectOperationIdSchema,
   ProvisionConnectRequestSchema,
   RevokeConnectRequestSchema,
   RevokeConnectResponseSchema,
@@ -81,6 +82,7 @@ export class ConnectLifecycleService {
   readonly #provider: ConnectResourceProvider;
   readonly #managedConnectDomain: string;
   readonly #legacyManagedConnectDomains: readonly string[];
+  readonly #onTunnelNotKept: ((error: unknown) => void) | undefined;
 
   constructor(
     database: Kysely<ControlPlaneDatabaseSchema>,
@@ -89,10 +91,13 @@ export class ConnectLifecycleService {
       readonly legacyManagedConnectDomains?: readonly string[];
       readonly managedConnectDomain?: string;
       readonly operationLeaseMilliseconds?: number;
+      /** Why a tunnel was made anew at a switch: apps reach Opensteer again a minute later then. */
+      readonly onTunnelNotKept?: (error: unknown) => void;
     } = {},
   ) {
     this.#database = database;
     this.#provider = provider;
+    this.#onTunnelNotKept = options.onTunnelNotKept;
     this.#managedConnectDomain = managedConnectDomain(
       options.managedConnectDomain ?? "connect.opensteer.invalid",
     );
@@ -294,9 +299,11 @@ export class ConnectLifecycleService {
   }
 
   /**
-   * Revokes the tunnel of a main computer this Deployment moved away from, when the move left
-   * that owed: the former instance must not keep reaching the Deployment through Connect, and the
-   * new one provisions its own. Safe to repeat; provisioning and rotation settle it first.
+   * Locks the main computer this Deployment moved away from out of its tunnel, when the move left
+   * that owed: the former instance must not keep reaching the Deployment through Connect. The
+   * tunnel and its address stay for the new one: an app that asks while an address is gone for
+   * seconds can't reach Opensteer for a minute. What nobody goes on with is owed as a revoke
+   * (`abandonDeployment`): both go. Safe to repeat; provisioning and rotation settle it first.
    */
   async settleHandoff(deploymentIdInput: DeploymentId): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
@@ -329,23 +336,63 @@ export class ConnectLifecycleService {
     const owed = await database
       .selectFrom("deploymentConnectResources")
       .innerJoin("deployments", "deployments.id", "deploymentConnectResources.deploymentId")
-      .select([
-        "deploymentConnectResources.handoffOperationId as operationId",
-        "deployments.activeHostInstanceId as hostInstanceId",
-      ])
+      .selectAll("deploymentConnectResources")
+      .select("deployments.activeHostInstanceId as hostInstanceId")
       .where("deploymentConnectResources.deploymentId", "=", deploymentId)
       .executeTakeFirst();
-    if (!owed?.operationId) return;
+    const operationId = owed?.handoffOperationId;
+    if (!owed || !operationId) return;
+    if (await this.#lockFormerOut(database, owed, operationId)) return;
     await this.#revokeLocked(database, { kind: "handoff" }, deploymentId, {
       hostInstanceId: owed.hostInstanceId,
-      operationId: owed.operationId,
+      // One of its own each time: an earlier try that failed may be superseded by a later revoke,
+      // and nobody asks again for the answer of this one.
+      operationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
     });
     await database
       .updateTable("deploymentConnectResources")
       .set({ handoffOperationId: null })
       .where("deploymentId", "=", deploymentId)
-      .where("handoffOperationId", "=", owed.operationId)
+      .where("handoffOperationId", "=", operationId)
       .execute();
+  }
+
+  /**
+   * A new secret for the tunnel, and every connection of the old one cut. False where that can't
+   * be done (no whole tunnel, a refusal) or isn't what is owed: the revoke that follows then cuts
+   * the former computer off, or fails too and leaves it owed. The secret comes from the operation,
+   * so a repeat after a crash sets the same one.
+   */
+  async #lockFormerOut(
+    database: Kysely<ControlPlaneDatabaseSchema>,
+    row: DeploymentConnectResourceRow,
+    operationId: ConnectOperationId,
+  ): Promise<boolean> {
+    if (row.state === "revoked" || row.operationKind === "revoke") return false;
+    if (!row.tunnelId || !row.dnsRecordId) return false;
+    try {
+      await this.#provider.rotateConnectorToken(storedResource(row), operationId);
+    } catch (error) {
+      this.#onTunnelNotKept?.(error);
+      return false;
+    }
+    await database
+      .updateTable("deploymentConnectResources")
+      .set({
+        credentialGeneration: nextGeneration(storedGeneration(row)),
+        handoffOperationId: null,
+        // Under the deployment lock, an operation still written here is what a crash left of the
+        // former computer's.
+        operationExpiresAt: null,
+        operationId: null,
+        operationKind: null,
+        state: "ready",
+        updatedAt: new Date(),
+      })
+      .where("deploymentId", "=", row.deploymentId)
+      .where("handoffOperationId", "=", operationId)
+      .execute();
+    return true;
   }
 
   async #revokeLocked(

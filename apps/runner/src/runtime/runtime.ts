@@ -6231,7 +6231,11 @@ export class RunnerRuntime {
       if (unsafe()) return false;
       roots = await this.#containment.liveRoots(engine.scope).catch(() => -1);
     }
-    if (typeof roots !== "number" || roots < expectedRoots) return false;
+    // Open in every look: something of the task cannot be read. A program under sudo never can be,
+    // and a command that is just ending cannot either. Nothing says that it is gone, so its engine
+    // is kept as with work that was counted, and its task lists it.
+    const uncounted = roots === "unverifiable" && !stopped && this.#hostKeepsBackgroundWork;
+    if (!uncounted && (typeof roots !== "number" || roots < expectedRoots)) return false;
     if (stopped && (expectedRoots !== 0 || roots !== 0)) return false;
     // The Run is over. What it left running keeps its authority for no further look.
     engine.credentialProxy.suspend();
@@ -6239,10 +6243,10 @@ export class RunnerRuntime {
     engine.authority.credentials = undefined;
     // Only what the Home has in its list can be stopped from there, so nothing else holds an engine.
     if (!stopped && this.#hostKeepsBackgroundWork) {
-      const more = roots > expectedRoots;
+      const more = uncounted || Number(roots) > expectedRoots;
       await this.#background.follow(engine.scope, () => this.#detached(engine.scope), more);
     }
-    if (!stopped && roots > 0 && !this.#background.running(engine.scope)) {
+    if (!stopped && roots !== 0 && !this.#background.running(engine.scope)) {
       const listener = this.#hostKeepsBackgroundWork
         ? await this.#containment.listeningPort(engine.scope).catch(() => undefined)
         : undefined;
@@ -6250,7 +6254,8 @@ export class RunnerRuntime {
         this.#background.listen(engine.scope, listener, () =>
           this.#containment.listeningPort(engine.scope),
         );
-      else if (roots !== expectedRoots && !this.#background.keepsEngine(engine.scope)) return false;
+      else if (!uncounted && roots !== expectedRoots && !this.#background.keepsEngine(engine.scope))
+        return false;
     }
     // A shared session can confirm Stop before the process check finishes.
     // If grace expired during that check, the next Run must also wait for

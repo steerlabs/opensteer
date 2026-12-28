@@ -435,18 +435,25 @@ function arrange(
   options: TaskListOptions,
   doneEntries: readonly TaskEntry[] = [],
 ): TaskList {
-  // An unread Done task keeps its place, though only a Done list may hold it.
-  const unreadDone = doneEntries.filter(({ thread }) =>
-    isThreadUnread({
-      ...thread,
-      lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
-    }),
+  const heldDoneId =
+    options.openThreadId != null &&
+    options.previous?.open.some(({ threadId, done }) => done && threadId === options.openThreadId)
+      ? options.openThreadId
+      : null;
+  // An unread Done task keeps its place, though only a Done list may hold it, and stays while open.
+  const keptDone = doneEntries.filter(
+    ({ thread }) =>
+      thread.id === heldDoneId ||
+      isThreadUnread({
+        ...thread,
+        lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
+      }),
   );
   const groups = new Map<string, TaskListItem[]>();
   for (const { id } of snapshot.taskGroups ?? []) groups.set(id, []);
   const placements = snapshot.taskPlacements;
   // Merged in list order, which the sections below keep.
-  const entries = mergeTaskEntries(tasks?.entries ?? [], activeTasks, unreadDone).filter(
+  const entries = mergeTaskEntries(tasks?.entries ?? [], activeTasks, keptDone).filter(
     ({ thread }) => thread.listed && thread.purpose === "task",
   );
   const asks = attributedRequests(snapshot, entries);
@@ -456,11 +463,7 @@ function arrange(
   const done: TaskRow[] = [];
   const chats: TaskRow[] = [];
   const snoozed: TaskRow[] = [];
-  const { openThreadId, previous } = options;
   const draw = rowsFor(snapshot, "open", groups);
-  const holdOpen =
-    openThreadId != null &&
-    previous?.open.some(({ threadId, done }) => done && threadId === openThreadId) === true;
   let running = 0;
   for (const entry of entries) {
     const row = draw(entry, asks.get(entry.thread.id) ?? []);
@@ -473,7 +476,7 @@ function arrange(
       continue;
     }
     if (row.tone === "working") running++;
-    if (row.done && !row.unread && !(holdOpen && row.threadId === openThreadId)) {
+    if (row.done && !row.unread && row.threadId !== heldDoneId) {
       done.push(row);
       continue;
     }

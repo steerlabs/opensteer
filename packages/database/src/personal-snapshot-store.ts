@@ -90,7 +90,7 @@ export function taskView(
     runQueued: task.runQueued,
     personWaiting: task.personWaiting,
     latestRunStatus: task.latestRunStatus,
-    ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
+    runStartHoldReason: task.runStartHoldReason ?? null,
     retry: task.retry ?? null,
   };
 }

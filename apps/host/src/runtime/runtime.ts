@@ -174,7 +174,6 @@ import {
   TranscriptFileAccess,
   taskFolderRoot,
   transcriptTaskRoot,
-  transcriptRelativeToAgentHome,
 } from "../threads/transcript-file-access.js";
 import {
   admitTranscriptFiles,
@@ -5766,7 +5765,6 @@ export async function createHostRuntime(
           admitTranscriptFiles(database, { ownerId: userId, threadId }),
         taskRoot: (context, runId) => transcriptTaskRoot(database, context, runId),
         taskFolder: (userId, place) => taskFolderRoot(database, userId, place),
-        relativeToAgentHome: (context) => transcriptRelativeToAgentHome(database, context),
         outputImages: (input) => resolveThreadOutputImages(database, input),
         outputImage: (input) => readThreadOutputImage(database, input),
       }),

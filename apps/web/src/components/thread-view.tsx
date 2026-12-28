@@ -148,7 +148,7 @@ import { destinationPlaceKey } from "./workspace/navigation.js";
 import { meteredConnection, RunPage, useRoom, useTypingHere } from "./workspace/run-page.js";
 import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-picture.js";
 import { LivePlace, useRunPlaceView } from "./workspace/viewfinder.js";
-import { useWorkspace } from "./workspace/workspace-context.js";
+import { useConversationShown, useWorkspace } from "./workspace/workspace-context.js";
 import { SheetHandle } from "./workspace/sheet-handle.js";
 import { ContactAvatar, TaskMark } from "./workspace/task-mark.js";
 import { useTaskMark, useTaskStanding } from "./workspace/task-directory.js";
@@ -458,6 +458,7 @@ const ThreadView = memo(function ThreadView({
   const [nowOpen, setNowOpen] = useState(false);
   const [requestFolded, setRequestFolded] = useState(false);
   const phoneStage = phone && work;
+  const [sheetOpen, setSheetOpen] = useState(false);
   const keyboardInset = useVisualViewportKeyboardInset();
   const {
     executionPreferences,
@@ -1145,17 +1146,19 @@ const ThreadView = memo(function ThreadView({
 
   /* ---- Reading position: exact jumps ---- */
 
-  // A window behind another app shows nothing to anyone; returning to it records what it shows.
+  // A window behind another app, a closed dock, a collapsed phone sheet, a pushed subagent pane,
+  // or Settings over the workspace shows nothing to anyone; revealing it records what it shows.
   const foreground = useWindowInForeground();
-  useThreadVisits(hostClient, thread.id, foreground);
+  const conversationShown = useConversationShown() && (!phoneStage || sheetOpen) && !pushed;
+  useThreadVisits(hostClient, thread.id, foreground && conversationShown);
 
   // What a notification has to know before it decides to interrupt: one about
   // the conversation on screen, at its tail, in front of the reader, is
   // telling them what they are already watching.
   useEffect(() => {
-    setThreadReading({ atLatest: atTail, threadId: thread.id });
+    setThreadReading(conversationShown ? { atLatest: atTail, threadId: thread.id } : null);
     return () => setThreadReading(null);
-  }, [atTail, thread.id]);
+  }, [atTail, conversationShown, thread.id]);
 
   // A jump's reveal, pending until its target is mounted on screen. A newer move replaces it.
   const [pendingReveal, setPendingReveal] = useState<{
@@ -1731,10 +1734,7 @@ const ThreadView = memo(function ThreadView({
   // in for the head's picture leaves the head as it is.
   const pageStands = runPage.shown === "page" || (runPage.shown === "row" && !pictureYielded);
 
-  // On a phone with a page open, the conversation is a sheet under it: the
-  // composer and the latest reply, opened to the whole conversation on request.
-  const [sheetOpen, setSheetOpen] = useState(false);
-  // Choosing a place is choosing to look at it.
+  // On a phone with a page open, choosing a place folds the conversation sheet under it.
   useEffect(() => setSheetOpen(false), [phoneStage, selection]);
   useLayoutEffect(() => {
     if (sheetOpen) keepTailInView();

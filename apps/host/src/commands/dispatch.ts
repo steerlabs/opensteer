@@ -651,7 +651,14 @@ function commandAuthority(
       idempotencyKey,
       type,
       request: sanitized,
-      authoritySource: { kind: "mcp", callerKind: caller.kind, callerKey: caller.key },
+      authoritySource: {
+        kind: "mcp",
+        callerKind: caller.kind,
+        callerKey: caller.key,
+        ...(caller.kind === "connection" && caller.chat?.occurredAt
+          ? { chat: { occurredAt: caller.chat.occurredAt } }
+          : {}),
+      },
       ...commandAdmission({ ownerUserId: caller.userId, subject, command }),
     },
   });

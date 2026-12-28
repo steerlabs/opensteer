@@ -52,6 +52,7 @@ export interface MobileNotificationPort {
 
 /** One notification as the operating system delivered it. */
 interface ExpoNotification {
+  readonly date?: number;
   readonly request: {
     readonly content: { readonly data?: unknown };
     readonly identifier: string;
@@ -199,22 +200,21 @@ export function createExpoNotificationPort(options: {
     onOpened(listener): () => void {
       const inFlight = new Set<string>();
       let active = true;
-      const acknowledge = (identifier: string): void => {
-        if (
-          notifications.getLastNotificationResponse()?.notification.request.identifier ===
-          identifier
-        )
+      const acknowledge = (key: string): void => {
+        const last = notifications.getLastNotificationResponse();
+        if (last !== null && responseDedupeKey(last) === key)
           notifications.clearLastNotificationResponse();
       };
       const accept = (response: ExpoNotificationResponse): void => {
         const identifier = response.notification.request.identifier;
-        if (handled.has(identifier)) {
-          acknowledge(identifier);
+        const key = responseDedupeKey(response);
+        if (handled.has(key)) {
+          acknowledge(key);
           return;
         }
-        if (inFlight.has(identifier)) return;
+        if (inFlight.has(key)) return;
         const deepLink = notificationDeepLink({ data: response.notification.request.content.data });
-        inFlight.add(identifier);
+        inFlight.add(key);
         const consume = async (): Promise<void> => {
           try {
             if (
@@ -223,13 +223,13 @@ export function createExpoNotificationPort(options: {
             )
               await listener({ deepLink, identifier });
             if (!active) return;
-            handled.add(identifier);
+            handled.add(key);
             if (handled.size > 64) handled.delete(handled.values().next().value!);
-            acknowledge(identifier);
+            acknowledge(key);
           } catch {
             // Routing did not hand off: retain the response so a later delivery can retry.
           } finally {
-            inFlight.delete(identifier);
+            inFlight.delete(key);
           }
         };
         void consume();
@@ -270,6 +270,24 @@ export function createExpoNotificationPort(options: {
 
 function permissionStateOf(response: ExpoPermissionResponse) {
   return { canAskAgain: response.canAskAgain, granted: response.granted };
+}
+
+function responseDedupeKey(response: ExpoNotificationResponse): string {
+  const { date, request } = response.notification;
+  const data = request.content.data;
+  const id =
+    typeof data === "object" &&
+    data !== null &&
+    "notificationId" in data &&
+    typeof data.notificationId === "string"
+      ? data.notificationId
+      : null;
+  return JSON.stringify([
+    request.identifier,
+    notificationDeepLink({ data }) ?? "",
+    id,
+    date ?? null,
+  ]);
 }
 
 /**

@@ -30,11 +30,27 @@ export function useTranscriptRun() {
       : undefined;
   return useMemo(() => (runId ? { runId } : {}), [runId]);
 }
+const hasTranscriptMedia = (client: HostClient) =>
+  client.getSnapshot().transcriptMediaAvailable === true;
+const hasTranscriptImages = (client: HostClient) =>
+  client.getSnapshot().agentImagesAvailable === true;
+
+function useTranscriptCapability(read: (client: HostClient) => boolean): boolean {
+  const client = useContext(TranscriptImageContext)?.client;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      typeof client?.subscribe === "function" ? client.subscribe(listener) : () => {},
+    [client],
+  );
+  const get = useCallback(() => (client ? read(client) : false), [client, read]);
+  return useSyncExternalStore(subscribe, get, get);
+}
+
 export function useTranscriptMedia(): boolean {
-  return useContext(TranscriptImageContext)?.client.getSnapshot().transcriptMediaAvailable === true;
+  return useTranscriptCapability(hasTranscriptMedia);
 }
 export function useTranscriptImages(): boolean {
-  return useContext(TranscriptImageContext)?.client.getSnapshot().agentImagesAvailable === true;
+  return useTranscriptCapability(hasTranscriptImages);
 }
 export function useAssetImage(
   source: AssetSource | string,

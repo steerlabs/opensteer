@@ -251,7 +251,12 @@ export function stopTask(
           (thread.inputQueuePausedBy !== null && !thread.limitRecovery?.autoResume)
         )
           continue;
-        await pauseThreadQueueForStop(tx, thread.id, input.requestedBy);
+        await pauseThreadQueueForStop(
+          tx,
+          thread.id,
+          input.requestedBy,
+          input.authoritySource.chat !== undefined,
+        );
         await projectThreadState(tx, thread.id, new Date());
         await publishThreadSummary(tx, thread.id);
       }

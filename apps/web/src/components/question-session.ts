@@ -1,6 +1,8 @@
 import { requestDecision } from "@opensteer/client/host";
 import { outcomeWords, requestAnswer, runAction } from "./use-action.js";
 import {
+  isQuestionRequest,
+  messageStorageFingerprint,
   mutationIdempotencyKey,
   questionStep,
   type HostClient,
@@ -10,10 +12,12 @@ import {
   type ReviewedRequest,
 } from "@opensteer/client/host";
 import type { RequestResponse } from "@opensteer/core";
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
+import { z } from "zod";
 import { composerDraftKeyFor, composerDrafts, holdsContent } from "./composer-drafts.js";
 import { useShell } from "./app-shell.js";
 import type { AnswerFiles } from "./answer-files.js";
+import { listeners, questionDraftPrefix, sessions } from "./question-drafts.js";
 
 /**
  * What a person has started answering of one question, shared by the card that
@@ -40,8 +44,6 @@ const fresh: QuestionSession = Object.freeze({
   sending: false,
   typing: false,
 });
-const sessions = new Map<string, QuestionSession>();
-const listeners = new Set<() => void>();
 
 export function useQuestionSessionKey(request: RequestView | null): string | null {
   const { snapshot } = useShell();
@@ -72,6 +74,46 @@ export function useQuestionSession(key: string | null): QuestionSession {
     () => read(key),
     () => read(key),
   );
+}
+
+const questionDraftHandoff = z.object({
+  drafts: z.record(z.string(), z.object({ typed: z.string(), selected: z.array(z.string()) })),
+  index: z.number().int().nonnegative(),
+  typing: z.boolean(),
+});
+
+/** Save edits while the question is open. A reload may not deliver a final page event.
+ * Files, sending state and retry keys belong to the page that started them. */
+export function useQuestionDraft(request: RequestView, key: string | null) {
+  const { snapshot } = useShell();
+  const session = useQuestionSession(key);
+  const keep =
+    snapshot.deploymentId &&
+    snapshot.user?.id &&
+    request.reviewedRevision !== undefined &&
+    isQuestionRequest(request);
+  useLayoutEffect(() => {
+    if (!key || !keep) return;
+    const storageKey = questionDraftPrefix + messageStorageFingerprint(key);
+    try {
+      if (session === fresh) {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved && !sessions.has(key))
+          updateQuestionSession(key, questionDraftHandoff.parse(JSON.parse(saved)));
+      } else if (
+        session.sending ||
+        session.held ||
+        !Object.values(session.drafts).some((draft) => draft.typed || draft.selected.length)
+      ) {
+        sessionStorage.removeItem(storageKey);
+      } else {
+        sessionStorage.setItem(storageKey, JSON.stringify(questionDraftHandoff.parse(session)));
+      }
+    } catch {
+      // The in-memory draft still works when storage is unavailable or unreadable.
+    }
+  }, [key, keep, session]);
+  return session;
 }
 
 /** Test seam: forget every session between cases. */

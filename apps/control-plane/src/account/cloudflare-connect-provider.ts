@@ -9,6 +9,9 @@ import { z } from "zod";
 
 const maximumResponseBytes = 1 * 1_024 * 1_024;
 const defaultTimeoutMs = 15_000;
+/** How often, and how far apart, it is asked whether a former connector is gone. */
+const connectorLooks = 5;
+const connectorLookMs = 300;
 const CloudflareIdSchema = z.string().regex(/^[a-f0-9]{32}$/u);
 const TunnelIdSchema = z.uuid();
 const TunnelTokenSchema = z.string().trim().min(32).max(16_384);
@@ -21,6 +24,18 @@ const TunnelSchema = z
     metadata: z.record(z.string(), z.unknown()).nullish(),
   })
   .passthrough();
+/** A tunnel's connectors, each with its connections; null or none when nobody is attached. */
+const ConnectorsSchema = z
+  .array(
+    z
+      .object({
+        conns: z
+          .array(z.object({ is_pending_reconnect: z.boolean().nullish() }).passthrough())
+          .nullish(),
+      })
+      .passthrough(),
+  )
+  .nullable();
 const DnsRecordSchema = z
   .object({
     comment: z.string().max(100).nullable().optional(),
@@ -259,7 +274,32 @@ export class CloudflareConnectProvider implements ConnectResourceProvider {
       { method: "DELETE" },
       z.unknown(),
     );
+    await this.#requireNobodyAttached(tunnelId);
     return this.#connectorToken(tunnelId);
+  }
+
+  /**
+   * Who held the old secret can't come back, but must be gone before anybody gets the new one.
+   * Asked of the tunnel's connections: its own answer says nothing of them any more.
+   */
+  async #requireNobodyAttached(tunnelId: string): Promise<void> {
+    for (let look = 1; ; look += 1) {
+      const connectors = await this.#request(
+        `/accounts/${this.#accountId}/cfd_tunnel/${tunnelId}/connections`,
+        { method: "GET" },
+        ConnectorsSchema,
+      );
+      const attached = connectors?.filter(({ conns }) => conns?.length !== 0) ?? [];
+      if (attached.length === 0) return;
+      if (look === connectorLooks) {
+        const open = attached.flatMap(({ conns }) => conns ?? []);
+        const pending = open.filter((connection) => connection.is_pending_reconnect === true);
+        throw new Error(
+          `A former connector is still attached (${attached.length} connectors, ${open.length} connections, ${pending.length} pending)`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, connectorLookMs));
+    }
   }
 
   async readConnectorToken(resource: CloudflareConnectResource): Promise<string> {

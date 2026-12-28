@@ -11,7 +11,7 @@ import {
   useTaskNewsIn,
 } from "@opensteer/client/react";
 import type { NotificationView } from "@opensteer/core";
-import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { enterSide, navigationRef } from "../navigation-ref.js";
 import { targetRoute } from "../screens/open-ask.js";
 import { usePopUps } from "../ui/pop-up.js";
@@ -51,20 +51,29 @@ export function TaskNews(props: {
     [deploymentId],
   );
   const tell = useTaskNewsIn(usePopUps(), hostClient, open);
+  const [foreground, setForeground] = useState(true);
+  useEffect(() => {
+    setForeground(true);
+    return hostClient.subscribeLifecycle?.((event) => {
+      if (event === "background" || event === "foreground") setForeground(event === "foreground");
+    });
+  }, [hostClient]);
   useEffect(
     () =>
-      hostClient.subscribeNotifications((notification) => {
-        const here = notifications.visibleView();
-        if (here?.kind === "task" && here.threadId === notification.threadId) return;
-        tell(notification);
-      }),
-    [hostClient, notifications, tell],
+      foreground
+        ? hostClient.subscribeNotifications((notification) => {
+            const here = notifications.visibleView();
+            if (here?.kind === "task" && here.threadId === notification.threadId) return;
+            tell(notification);
+          })
+        : undefined,
+    [foreground, hostClient, notifications, tell],
   );
   // While this Home answers, it tells the app itself; the system's alert would say it twice.
   const connected = useHostSelector(hostClient, ({ connection }) => connection === "connected");
   useEffect(
-    () => (connected ? notifications.tellsItself(deploymentId) : undefined),
-    [connected, deploymentId, notifications],
+    () => (foreground && connected ? notifications.tellsItself(deploymentId) : undefined),
+    [connected, deploymentId, foreground, notifications],
   );
   const asks = useAsksWithoutRow(hostClient);
   return asks.map((ask) => (

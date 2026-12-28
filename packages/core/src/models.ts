@@ -623,6 +623,9 @@ const messageContentMaxParts = 64;
 export const messageContentMaxSerializedBytes = 350 * 1_024;
 /** The most UTF-16 units one text part of a message may hold. */
 export const messageTextPartMaxLength = 256 * 1_024;
+/** A message without empty lines before it or white space after it. Its first line keeps its indentation: pasted code means something by it. */
+export const trimMessageText = (text: string): string =>
+  text.replace(/^(?:[ \t]*\r?\n)+/u, "").trimEnd();
 
 export const BrowserPageContentPartSchema = z.object({
   type: z.literal("browser-page"),

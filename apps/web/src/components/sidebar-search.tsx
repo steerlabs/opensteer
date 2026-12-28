@@ -164,7 +164,7 @@ export function SidebarSearch({
     () => (showing ? searchIndex(tasks, taskGroups, attention, snapshot, places, layout) : null),
     [showing, tasks, taskGroups, attention, snapshot, places, layout],
   );
-  const matches = useTaskSearch(hostClient, showing ? query : "");
+  const { matches, emptyText } = useTaskSearch(hostClient, showing ? query : "");
   const groups = useMemo(() => {
     const groups: Result[][] = index ? rankedGroups(index, words) : [];
     const loaded = new Set(tasks.map(({ threadId }) => threadId));
@@ -302,9 +302,12 @@ export function SidebarSearch({
                   ) : null
                 ) : (
                   <p className="sidebar__empty">
-                    {hasMore || readingGroups
-                      ? `Nothing in your tabs or loaded tasks matches “${query.trim()}”.`
-                      : `Nothing matches “${query.trim()}”.`}
+                    {emptyText(
+                      `Nothing in your tabs or loaded tasks matches “${query.trim()}”.`,
+                      hasMore || readingGroups
+                        ? `Nothing in your tabs or loaded tasks matches “${query.trim()}”.`
+                        : `Nothing matches “${query.trim()}”.`,
+                    )}
                   </p>
                 )
               ) : (

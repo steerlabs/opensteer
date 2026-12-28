@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it, vi } from "vitest";
+import { OpensteerError } from "@opensteer/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexMcpSignIns, listCodexMcpServers, signInToCodexMcpServer } from "./mcp-servers.js";
 
 const ownNames = new Set(["codex_apps", "opensteer"]);
@@ -63,6 +64,141 @@ describe("the servers Codex loads", () => {
     await expect(listCodexMcpServers(answering({}), { off: [], ownNames })).rejects.toThrow(
       "invalid list",
     );
+  });
+});
+
+describe("a list one server holds back", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  /** As measured: the whole list waits for every server, a question by name only for its own. */
+  const holding = (
+    after: Readonly<Record<string, number>>,
+    options: {
+      /** Codex ends by itself after this long. */
+      readonly ends?: number;
+      readonly entries?: Readonly<Record<string, Record<string, unknown>>>;
+      readonly plugin?: string;
+      readonly set?: Readonly<Record<string, unknown>>;
+    } = {},
+  ) => {
+    vi.useFakeTimers();
+    const names = Object.keys(after);
+    const asked: string[] = [];
+    const request = (
+      method: string,
+      params: Readonly<Record<string, unknown>>,
+      timeoutMs = Number.POSITIVE_INFINITY,
+    ): Promise<unknown> => {
+      if (method === "config/read") {
+        const servers = names
+          .filter((name) => name !== options.plugin)
+          .map((name) => [name, options.set?.[name] ?? {}]);
+        return Promise.resolve({ config: { mcp_servers: Object.fromEntries(servers) } });
+      }
+      const one = typeof params.serverName === "string" ? params.serverName : undefined;
+      asked.push(one ?? "all");
+      const wanted = one === undefined ? names : [one];
+      const ready = Math.max(...wanted.map((name) => after[name] ?? 0));
+      return new Promise((resolve, reject) => {
+        if (options.ends !== undefined) {
+          setTimeout(() => reject(new Error("Codex ended")), options.ends);
+        }
+        if (ready <= timeoutMs) {
+          const data = wanted.map((name) =>
+            server(name, options.entries?.[name] ?? { serverInfo: { name } }),
+          );
+          setTimeout(() => resolve({ data, nextCursor: null }), ready);
+        } else {
+          const error = new OpensteerError({ code: "timeout", message: `${method} timed out` });
+          setTimeout(() => reject(error), timeoutMs);
+        }
+      });
+    };
+    return { asked, request };
+  };
+  const never = Number.POSITIVE_INFINITY;
+  const listed = async (
+    client: ReturnType<typeof holding>,
+    input: { readonly off?: readonly string[]; readonly version?: string } = {},
+  ) => {
+    const from = Date.now();
+    const request = { off: [], ownNames, version: "0.178.0", ...input };
+    const answer = listCodexMcpServers(client, request)
+      .then((servers) => servers.map(({ name, status, detail }) => [name, status, detail]))
+      .catch((error: unknown) => String(error))
+      .then((result) => ({ result, seconds: (Date.now() - from) / 1_000 }));
+    await vi.runAllTimersAsync();
+    return answer;
+  };
+
+  it("shows the others, and says which one did not answer", async () => {
+    const client = holding(
+      {
+        fast: 40,
+        slow: 8_000,
+        silent: never,
+        unused: never,
+        "company.docs": 40,
+        service: 40,
+        disabled: never,
+        opensteer: 40,
+      },
+      {
+        entries: { service: { authStatus: "notLoggedIn", toolsError: "expired" } },
+        set: { disabled: { enabled: false } },
+      },
+    );
+    expect(await listed(client, { off: ["unused", "company.docs"] })).toEqual({
+      result: [
+        ["fast", "on", undefined],
+        ["slow", "on", undefined],
+        ["silent", "failed", "It didn't answer within 10 seconds"],
+        ["unused", "off", undefined],
+        // Codex cannot leave this one out, so it runs.
+        ["company.docs", "on", undefined],
+        ["service", "sign-in", undefined],
+      ],
+      seconds: 13,
+    });
+    expect(client.asked).toEqual(["all", "fast", "slow", "silent", "company.docs", "service"]);
+  });
+
+  it("starts no server twice when the list comes soon", async () => {
+    const client = holding({ fast: 40, usual: 2_000 });
+    expect(await listed(client)).toMatchObject({ seconds: 2 });
+    expect(client.asked).toEqual(["all"]);
+  });
+
+  it("does not leave out a plugin's server for being slow", async () => {
+    const client = holding({ fast: 40, brought: 8_000 }, { plugin: "brought" });
+    expect(await listed(client)).toMatchObject({
+      result: [
+        ["fast", "on", undefined],
+        ["brought", "on", undefined],
+      ],
+      seconds: 8,
+    });
+  });
+
+  it("fails at once when Codex ends meanwhile", async () => {
+    const client = holding({ fast: 40, brought: never }, { ends: 4_000, plugin: "brought" });
+    expect(await listed(client)).toEqual({ result: "Error: Codex ended", seconds: 4 });
+  });
+
+  it("waits for the whole list when it cannot ask by name", async () => {
+    const old = holding({ fast: 40, silent: never });
+    expect(await listed(old, { version: "0.158.0" })).toEqual({
+      result: expect.stringContaining("timed out"),
+      seconds: 35,
+    });
+    expect(old.asked).toEqual(["all"]);
+
+    // Every named server is turned off, and a plugin's is slow.
+    const nothing = holding(
+      { disabled: 0, brought: 20_000 },
+      { entries: { disabled: {} }, plugin: "brought" },
+    );
+    expect(await listed(nothing)).toEqual({ result: [["brought", "on", undefined]], seconds: 20 });
   });
 });
 

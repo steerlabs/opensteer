@@ -2727,13 +2727,14 @@ integration("Cloud Computer Account service", () => {
         );
       });
       expect(reads).toHaveLength(2);
-      // The flip cut the Mac's connector off (its tunnel deleted after commit), the Mac's old
-      // credential fetches nothing, and the Cloud Computer's Host gets the very same address.
+      // The flip cut the Mac's connector off (its tunnel has another secret since the commit), the
+      // Mac's old credential fetches nothing, and the Cloud Computer's Host gets the very same
+      // address.
       await expect(connectResource()).resolves.toMatchObject({
-        state: "revoked",
+        state: "ready",
         handoffOperationId: null,
       });
-      expect(connectProvider.calls.at(-1)).toMatchObject({ call: "delete" });
+      expect(connectProvider.calls.at(-1)).toMatchObject({ call: "rotateConnectorToken" });
       await expect(provisionConnect(macCredential, macHost.hostInstanceId)).rejects.toMatchObject({
         code: "unauthorized",
       });
@@ -2832,9 +2833,10 @@ integration("Cloud Computer Account service", () => {
       expect(backToMac.json()).toMatchObject({ epoch: 3 });
       // And back: the Cloud Computer's connector is cut off, the Mac keeps the same address.
       await expect(connectResource()).resolves.toMatchObject({
-        state: "revoked",
+        state: "ready",
         handoffOperationId: null,
       });
+      expect(connectProvider.calls).not.toContainEqual(expect.objectContaining({ call: "delete" }));
       await expect(
         provisionConnect(completed.deploymentCredential, cloudHost.hostInstanceId),
       ).rejects.toMatchObject({ code: "unauthorized" });

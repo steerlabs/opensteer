@@ -12,7 +12,12 @@ import {
 import { useLocation } from "react-router";
 import type { ComputerAppIdentity, DesktopUseComputerViewResult } from "@opensteer/protocol";
 import { useMediaQuery } from "../../ui-utils.js";
-import { placeSelection, type PlaceSelection, type WorkspaceNavigation } from "./navigation.js";
+import {
+  placeSelection,
+  useSettingsOpen,
+  type PlaceSelection,
+  type WorkspaceNavigation,
+} from "./navigation.js";
 import type { TaskView } from "./task-views.js";
 
 /**
@@ -172,6 +177,12 @@ export function useWorkspace(): WorkspaceState {
 /** The workspace where one exists; a page shown by itself, outside the app, has none. */
 export function useOptionalWorkspace(): WorkspaceState | null {
   return useContext(WorkspaceContext);
+}
+
+/** Whether the workspace's conversation surface is shown on screen (not put away or under Settings). */
+export function useConversationShown(): boolean {
+  const { dock, phone, work } = useWorkspace();
+  return !useSettingsOpen() && (!work || phone || dock.open);
 }
 
 export function WorkspaceProvider({

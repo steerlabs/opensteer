@@ -52,7 +52,41 @@ type TaskPlacement = {
   computerId: RunnerId;
   root?: Extract<HomeFileRootKind, { kind: "task" }>;
   movedFrom?: string;
+  fromConnection?: boolean;
 };
+
+type LinkTargets = {
+  readonly primary?: {
+    readonly computerId: RunnerId;
+    readonly root?: Extract<HomeFileRootKind, { kind: "task" }>;
+  };
+  readonly movedFrom?: string;
+  readonly home: "always" | "absolute-only" | "never";
+  readonly homeOnOffline: boolean;
+};
+
+/** Single placement rule for resolving and reading transcript file links. */
+function linkTargets(task: TaskPlacement | null | undefined, withRun: boolean): LinkTargets | null {
+  if (task === null || (withRun && !task)) return null;
+  if (!task) return { home: "always", homeOnOffline: false };
+  // Links without a Run in a task from a connection resolve against Agent home
+  // (on another computer, only absolute paths do), rather than the task folder.
+  if (!withRun && task.fromConnection) {
+    return {
+      home: task.root?.workspace === "away" ? "absolute-only" : "always",
+      homeOnOffline: false,
+    };
+  }
+  if (!withRun && !task.root) return { home: "always", homeOnOffline: false };
+  const moved = Boolean(task.movedFrom);
+  const homeFolder = task.root?.workspace === "home" && Boolean(task.root.folder);
+  return {
+    primary: { computerId: task.computerId, ...(task.root ? { root: task.root } : {}) },
+    ...(task.movedFrom ? { movedFrom: task.movedFrom } : {}),
+    home: moved || homeFolder ? "always" : "never",
+    homeOnOffline: moved && !withRun,
+  };
+}
 
 /** Derive both machine and folder from stored execution state, never from a client-supplied path. */
 export async function transcriptTaskRoot(
@@ -118,28 +152,64 @@ export async function taskFolderRoot(
 ): Promise<TaskPlacement | null> {
   const work =
     "environmentId" in place
-      ? place
+      ? {
+          environmentId: place.environmentId,
+          folder: place.folder ?? null,
+          originConnectionId: null,
+        }
       : await database
           .selectFrom("threads")
-          .select(["environmentId", "folder"])
+          .select(["environmentId", "folder", "originConnectionId"])
           .where("id", "=", place.threadId)
+          .where("createdBy", "=", userId)
+          .where("removedAt", "is", null)
           .executeTakeFirst();
   if (!work) return null;
   const computer = await database
     .selectFrom("executionEnvironments")
     .innerJoin("personalSettings", (join) => join.on("personalSettings.ownerId", "=", userId))
-    .select(["executionEnvironments.runnerId", "personalSettings.agentHomeComputerId"])
+    .select([
+      "executionEnvironments.runnerId",
+      "personalSettings.agentHomeComputerId",
+      "personalSettings.agentHomePath",
+    ])
+    .where("personalSettings.agentHomeRebind", "=", false)
     .where("executionEnvironments.id", "=", work.environmentId)
     .where(executionEnvironmentAdmitted(sql.ref("executionEnvironments.id"), userId))
     .executeTakeFirst();
   if (!computer?.runnerId) return null;
   const home = computer.runnerId === computer.agentHomeComputerId;
+  const moved =
+    "threadId" in place && !home && work.originConnectionId === null
+      ? await database
+          .selectFrom("runs")
+          .innerJoin("runAttempts", "runAttempts.runId", "runs.id")
+          .select("runAttempts.agentHomePath")
+          .where("runs.threadId", "=", place.threadId)
+          .where("runs.requestedBy", "=", userId)
+          .where("runs.connectionId", "is", null)
+          .where("runAttempts.status", "=", "current")
+          .where("runAttempts.agentHomePath", "is not", null)
+          .where((eb) =>
+            eb.or([
+              eb("runAttempts.runnerId", "!=", computer.agentHomeComputerId),
+              eb("runAttempts.agentHomePath", "!=", computer.agentHomePath),
+            ]),
+          )
+          .orderBy("runs.createdAt", "desc")
+          .executeTakeFirst()
+      : undefined;
   const root = {
     kind: "task" as const,
     workspace: home ? ("home" as const) : ("away" as const),
     ...(work.folder ? { folder: work.folder } : {}),
   };
-  return { computerId: computer.runnerId, ...(home && !work.folder ? {} : { root }) };
+  return {
+    computerId: computer.runnerId,
+    ...(home && !work.folder ? {} : { root }),
+    ...(work.originConnectionId !== null ? { fromConnection: true } : {}),
+    ...(moved?.agentHomePath ? { movedFrom: moved.agentHomePath } : {}),
+  };
 }
 type OutputImage = Pick<ToolOutputImage, "path" | "mediaType"> & {
   id: string;
@@ -189,30 +259,6 @@ function isAbsoluteAnyPlatform(filePath: string): boolean {
   return filePath.startsWith("/") || /^[A-Za-z]:[/\\]/u.test(filePath);
 }
 
-/**
- * Whether a relative or `~/` path in this transcript is a path on the Agent home computer: with no
- * task, or for a task whose computer is the Agent home computer. One statement, read at most once
- * per resolution and only when a link is relative or `~/`.
- */
-export async function transcriptRelativeToAgentHome(
-  database: Kysely<DatabaseSchema>,
-  { threadId }: FileContext,
-): Promise<boolean> {
-  if (threadId === null) return true;
-  const row = await database
-    .selectFrom("threads")
-    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
-    .innerJoin(
-      "personalSettings",
-      "personalSettings.agentHomeComputerId",
-      "executionEnvironments.runnerId",
-    )
-    .select("threads.id")
-    .where("threads.id", "=", threadId)
-    .executeTakeFirst();
-  return row !== undefined;
-}
-
 /** Sole admission policy for personal transcript files and media. Locators confer no authority. */
 export class TranscriptFileAccess {
   readonly options: {
@@ -222,12 +268,6 @@ export class TranscriptFileAccess {
     attachments: AttachmentService;
     outputImageStore: HostOutputImageStore;
     admit: (context: FileContext) => Promise<boolean>;
-    /**
-     * Whether a relative or `~/` path in this transcript names a file on the Agent home computer:
-     * only when the task works there. A task on another computer works in that computer's own
-     * folder under its own home, so the same relative or `~/` path there is a different file.
-     */
-    relativeToAgentHome: (context: FileContext) => Promise<boolean>;
     outputImages: (input: {
       ownerId: UserId;
       threadId: ThreadId;
@@ -303,13 +343,14 @@ export class TranscriptFileAccess {
       const name = remoteBasename(s.path);
       return outputImageFilenamePattern.test(name) ? [s.path] : [];
     });
-    // Asked once per call, and only when a link is relative or `~/`; a failure refuses those.
-    const local = sources.some(
-      (s) => s.kind === "path" && !s.runId && !isAbsoluteAnyPlatform(s.path),
-    )
-      ? this.options.relativeToAgentHome(context)
-      : Promise.resolve(false);
-    local.catch(() => undefined);
+    // Asked once per call when a link in a task names no Run, so every link starts in its folder.
+    const folder =
+      context.threadId &&
+      this.options.taskFolder &&
+      sources.some((s) => s.kind === "path" && !s.runId)
+        ? this.options.taskFolder(context.userId, { threadId: context.threadId })
+        : undefined;
+    folder?.catch(() => undefined);
     const images =
       context.threadId && candidateImagePaths.length
         ? await this.options.outputImages({
@@ -321,7 +362,7 @@ export class TranscriptFileAccess {
     return Promise.all(
       sources.map(async (source, index) => {
         try {
-          return await this.#resolve(source, context, images, local, signal);
+          return await this.#resolve(source, context, images, folder, signal);
         } catch (error) {
           if (!onDeviceFailure || !(error instanceof OpensteerError)) throw error;
           if (error.code === "runner_offline") onDeviceFailure(index, "offline");
@@ -341,9 +382,10 @@ export class TranscriptFileAccess {
     source: FileSource,
     context: FileContext,
     images: readonly OutputImage[],
-    local: Promise<boolean>,
+    folder: Promise<TaskPlacement | null> | undefined,
     signal?: AbortSignal,
   ): Promise<ResolvedTranscriptFile | null> {
+    let reportOffline = false;
     try {
       signal?.throwIfAborted();
       if (source.kind === "attachment") {
@@ -376,23 +418,31 @@ export class TranscriptFileAccess {
         if (image) return await this.#resolveImage(image, undefined, signal);
       }
       const options = { allowRelative: true, allowTilde: true };
-      if (source.runId) {
-        const task = await this.options.taskRoot?.(context, source.runId);
-        if (!task) return null;
-        const { movedFrom, ...placement } = task;
+      const task = source.runId
+        ? await this.options.taskRoot?.(context, source.runId)
+        : folder
+          ? await folder
+          : undefined;
+      const targets = linkTargets(task, Boolean(source.runId));
+      if (!targets) return null;
+      if (targets.primary) {
+        reportOffline = true;
+        const { movedFrom, primary } = targets;
         if (movedFrom && isAbsoluteAnyPlatform(source.path)) {
           const relative = homeRelativePath(movedFrom, source.path);
           if (relative !== null) return await this.#homeFile(relative, signal);
-          if (placement.root?.workspace !== "away") return null;
+          if (primary.root?.workspace !== "away") return null;
         }
         try {
           const f = await this.options.home.resolvePath(
             source.path,
-            { ...placement, ...options },
+            { ...primary, ...options },
             signal,
           );
           return {
-            resource: { kind: "task", runId: source.runId, key: f.key, revision: f.revision },
+            resource: source.runId
+              ? { kind: "task" as const, runId: source.runId, key: f.key, revision: f.revision }
+              : { kind: "home" as const, key: f.key, revision: f.revision },
             name: f.name,
             sizeBytes: f.sizeBytes,
             mediaType: transcriptMediaType(f.name),
@@ -400,27 +450,32 @@ export class TranscriptFileAccess {
         } catch (error) {
           // Home tasks can also link Agent home. Prefer the working folder when both
           // contain the same relative name. A moved absolute path was already handled above.
+          // While a moved Home's old computer is offline, a link without a Run may be in the new one.
           if (
-            (movedFrom
-              ? isAbsoluteAnyPlatform(source.path)
-              : placement.root?.workspace !== "home") ||
-            !placement.root?.folder ||
+            targets.home !== "always" ||
+            (source.runId && movedFrom && isAbsoluteAnyPlatform(source.path)) ||
+            !primary.root ||
             !(error instanceof OpensteerError) ||
-            error.code !== "not_found"
+            (error.code !== "not_found" &&
+              !(targets.homeOnOffline && error.code === "runner_offline"))
           )
             throw error;
+          try {
+            return await this.#homeFile(source.path, signal);
+          } catch (homeError) {
+            if (homeError instanceof ComputerWoke) throw homeError;
+            throw error.code === "runner_offline" ? error : homeError;
+          }
         }
-      } else if (!isAbsoluteAnyPlatform(source.path) && !(await local)) return null;
+      } else if (
+        targets.home === "never" ||
+        (targets.home === "absolute-only" && !isAbsoluteAnyPlatform(source.path))
+      )
+        return null;
       return await this.#homeFile(source.path, signal);
     } catch (e) {
       signal?.throwIfAborted();
-      if (
-        source.kind === "path" &&
-        source.runId &&
-        e instanceof OpensteerError &&
-        e.code === "runner_offline"
-      )
-        throw e;
+      if (reportOffline && e instanceof OpensteerError && e.code === "runner_offline") throw e;
       if (e instanceof OpensteerError && e.reason !== "unsupported-runner") return null;
       throw e;
     }
@@ -557,9 +612,14 @@ export class TranscriptFileAccess {
       }
     }
     if (resource.kind === "home" || resource.kind === "task") {
-      const placement =
-        resource.kind === "task" ? await this.options.taskRoot?.(context, resource.runId) : {};
-      if (!placement) throw fileUnavailable();
+      const task =
+        resource.kind === "task"
+          ? await this.options.taskRoot?.(context, resource.runId)
+          : context.threadId && this.options.taskFolder
+            ? await this.options.taskFolder(context.userId, { threadId: context.threadId })
+            : undefined;
+      const targets = linkTargets(task, resource.kind === "task");
+      if (!targets) throw fileUnavailable();
       const key = resource.key;
       let name: string;
       try {
@@ -568,7 +628,10 @@ export class TranscriptFileAccess {
         throw fileUnavailable();
       }
       const mediaType = transcriptMediaType(name);
-      try {
+      const readFrom = async (placement: {
+        readonly computerId?: RunnerId;
+        readonly root?: Extract<HomeFileRootKind, { kind: "task" }>;
+      }) => {
         const result = options.full
           ? await this.options.home.readContent(
               key,
@@ -602,8 +665,34 @@ export class TranscriptFileAccess {
             truncated: !result.eof,
           },
         };
+      };
+      try {
+        if (resource.kind === "task") return await readFrom(targets.primary!);
+        if (targets.primary) {
+          try {
+            return await readFrom(targets.primary);
+          } catch (error) {
+            if (error instanceof ComputerWoke) throw error;
+            // A `home` resource in a task with a Home folder or a moved Home may belong
+            // to Agent home; expectedRootScope ensures only its own root matches.
+            if (
+              targets.home !== "always" ||
+              !(error instanceof OpensteerError) ||
+              (error.code !== "not_found" &&
+                !(targets.homeOnOffline && error.code === "runner_offline"))
+            )
+              throw error;
+            try {
+              return await readFrom({});
+            } catch (homeError) {
+              if (homeError instanceof ComputerWoke) throw homeError;
+              throw error.code === "runner_offline" ? error : homeError;
+            }
+          }
+        }
+        return await readFrom({});
       } catch (e) {
-        if (resource.kind === "task" && e instanceof OpensteerError && e.code === "runner_offline")
+        if (Boolean(targets.primary) && e instanceof OpensteerError && e.code === "runner_offline")
           throw e;
         privateReadError(e, signal);
       }

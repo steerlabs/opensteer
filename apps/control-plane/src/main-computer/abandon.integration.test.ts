@@ -9,7 +9,7 @@ import {
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
@@ -389,6 +389,78 @@ integration("Start new: abandoning a lost Opensteer", () => {
     expect(renewed).toMatchObject({ code: "unauthorized" });
     expect(provider.calls).toContainEqual({ call: "delete", deploymentId: host.deploymentId });
     expect(await store.listDeployments(owner.id)).toEqual([]);
+  });
+
+  it("gives up the tunnel and its address whoever settles it: the sweep in between, or after a refusal", async () => {
+    for (const how of ["in between", "after a refusal"] as const) {
+      const owner = await createSessionAccount();
+      const { host, credential } = await insertMacDeployment(database, owner.id);
+      const authority = await store.authenticateHostCredential(bearer(credential));
+      await connectLifecycle.provision(authority, host.deploymentId, {
+        hostInstanceId: host.hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+        operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+      });
+      await endLease(database, host.deploymentId, clock);
+      provider.calls.length = 0;
+      const sweep = () =>
+        connectLifecycle.sweepHandoffs((_, error) => {
+          throw error;
+        });
+      if (how === "in between") {
+        const settling = {
+          settleHandoff: async (deploymentId: typeof host.deploymentId) => {
+            await sweep();
+            await connectLifecycle.settleHandoff(deploymentId);
+          },
+        };
+        await expect(transfers.abandon(owner.id, host.deploymentId, settling)).resolves.toEqual({
+          status: "abandoned",
+        });
+      } else {
+        const refusing = {
+          settleHandoff: async () => Promise.reject(new Error("Cloudflare is unavailable")),
+        };
+        await expect(transfers.abandon(owner.id, host.deploymentId, refusing)).rejects.toThrow(
+          "Cloudflare is unavailable",
+        );
+        await sweep();
+        await expect(
+          transfers.abandon(owner.id, host.deploymentId, connectLifecycle),
+        ).resolves.toEqual({ status: "abandoned" });
+      }
+      expect(provider.calls).toEqual([{ call: "delete", deploymentId: host.deploymentId }]);
+    }
+  });
+
+  it("still gives it up after its revoke and a later one of the owner's both failed", async () => {
+    const owner = await createSessionAccount();
+    const { host, credential } = await insertMacDeployment(database, owner.id);
+    const authority = await store.authenticateHostCredential(bearer(credential));
+    await connectLifecycle.provision(authority, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    });
+    await endLease(database, host.deploymentId, clock);
+    const outage = vi
+      .spyOn(provider, "delete")
+      .mockRejectedValue(new Error("Cloudflare is unavailable"));
+    try {
+      const abandoning = () => transfers.abandon(owner.id, host.deploymentId, connectLifecycle);
+      await expect(abandoning()).rejects.toThrow();
+      await expect(
+        connectLifecycle.revoke(owner.id, host.deploymentId, {
+          hostInstanceId: host.hostInstanceId,
+          operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+        }),
+      ).rejects.toThrow();
+      await expect(abandoning()).rejects.toThrow();
+      outage.mockRestore();
+      await expect(abandoning()).resolves.toEqual({ status: "abandoned" });
+    } finally {
+      outage.mockRestore();
+    }
   });
 
   it("revokes nothing when a renewal reached the Account first", async () => {

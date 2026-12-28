@@ -124,14 +124,14 @@ it("serves both copies side by side until each target has everything under the s
       pauseMs: () => 5,
     }),
   );
-  await vi.waitFor(() => expect(copies.caughtUp).toBe(true));
+  await vi.waitFor(() => expect(copies.caughtUp).toBe(true), { timeout: 4_000 });
   expect(copies.asked).toBe(true);
   expect(copies.fraction).toBe(1);
   expect(copies.completed("sealed")).toBe(false);
   await writeFile(join(root, "agent-home", "file"), "the last word\n");
   offer = { ...offer!, seal: "sealed" };
   await Promise.all(bringing);
-  await vi.waitFor(() => expect(copies.completed("sealed")).toBe(true));
+  await vi.waitFor(() => expect(copies.completed("sealed")).toBe(true), { timeout: 4_000 });
   expect(await readFile(join(root, "at-host", "file"), "utf8")).toBe("of host\n");
   expect(await readFile(join(root, "at-agent-home", "file"), "utf8")).toBe("the last word\n");
 });

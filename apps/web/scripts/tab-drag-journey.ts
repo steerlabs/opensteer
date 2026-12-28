@@ -1022,14 +1022,33 @@ try {
       return { drops };
     },
   );
-  /** Where the list's scroll stands while a row is held, and whether that is a row's top. */
-  const heldScroll = () =>
-    stressList.evaluate((list) => ({
-      scroll: list.scrollTop,
-      whole: [...list.children].some(
-        (row) => Math.abs((row as HTMLElement).offsetTop - list.scrollTop) < 0.5,
-      ),
-    }));
+  /**
+   * Where the list's scroll comes to rest while a row is held, and whether that is a row's top.
+   * The way there takes a number of frames, however long each is, and a scroll of the person's
+   * stands still for a moment before it. So this waits for a row's top the list stays on; a list
+   * that finds none in many frames and seconds rests between rows, and this says where.
+   */
+  const heldAtRest = () =>
+    stressList.evaluate(async (list) => {
+      const look = () => ({
+        scroll: list.scrollTop,
+        whole: [...list.children].some(
+          (row) => Math.abs((row as HTMLElement).offsetTop - list.scrollTop) < 0.5,
+        ),
+      });
+      const began = performance.now();
+      let held = look();
+      let still = 0;
+      for (let frames = 0; frames < 90 || performance.now() - began < 3_000; frames++) {
+        await new Promise((done) => requestAnimationFrame(done));
+        const now = look();
+        // Each run begins at the list's top: there, its scroll hasn't begun.
+        still = now.whole && now.scroll > 0 && now.scroll === held.scroll ? still + 1 : 0;
+        held = now;
+        if (still === 10) break;
+      }
+      return held;
+    });
   await check(
     "a push that scrolled the list lands it on whole rows while the row is held, and the drop moves no row it leaves in place",
     async () => {
@@ -1048,8 +1067,7 @@ try {
             await stress.page.waitForTimeout(300);
             // Back inside the list, the push stops; the person aims at a slot there.
             await stress.page.mouse.move(x, view.y + view.height / 2, { steps: 4 });
-            await stress.page.waitForTimeout(600);
-            held = await heldScroll();
+            held = await heldAtRest();
             await watchRows(stress.page, "pointerup");
           },
         });
@@ -1122,8 +1140,7 @@ try {
               },
               { release, pointer },
             );
-            await stress.page.waitForTimeout(700);
-            held = await heldScroll();
+            held = await heldAtRest();
           },
         });
         runs.push({ release, cut, held });
@@ -1154,14 +1171,14 @@ try {
         await drag(stress.page, key, pointer, {
           during: async () => {
             await stress.page.mouse.wheel(0, delta);
-            await stress.page.waitForTimeout(600);
+            const rest = await heldAtRest();
             const centre = await stressList.evaluate((list) => {
               const box = list
                 .querySelector<HTMLElement>(':scope > [data-sort="lifted"]')!
                 .getBoundingClientRect();
               return box.top + box.height / 2;
             });
-            held = { ...(await heldScroll()), centre };
+            held = { ...rest, centre };
             await watchRows(stress.page, "pointerup");
           },
         });

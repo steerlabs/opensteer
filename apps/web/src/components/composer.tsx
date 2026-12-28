@@ -567,7 +567,20 @@ export function Composer({
         : {}),
     };
     editorFields.current = { ...before, ...shown, workspaceTarget: target, refusal: false };
-    if (!before.refusal && Object.keys(change).length === 0) return;
+    if (!before.refusal && Object.keys(change).length === 0) {
+      if (!keepDraft && editorEditId.current !== undefined) {
+        draftSave.current = draftSave.current.then(async () => {
+          await composerDrafts
+            .transaction((store) => {
+              const current = store.read(draftKey);
+              if (!store.changed(draftKey, current) && current === null)
+                editorEditId.current = undefined;
+            })
+            .catch(() => {});
+        });
+      }
+      return;
+    }
     draftSave.current = draftSave.current.then(async () => {
       const kept = await composerDrafts
         .transaction((store) => {
