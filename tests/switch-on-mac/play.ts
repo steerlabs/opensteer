@@ -17,6 +17,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -25,6 +26,7 @@ import path from "node:path";
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core";
 import { loadControlPlaneConfig } from "../../apps/control-plane/src/config.js";
 import { startControlPlane } from "../../apps/control-plane/src/server/runtime.js";
+import { harnessDriverLabel } from "../../packages/core/src/harness-catalog.js";
 import {
   accountServiceEnvironment,
   journeyAccount,
@@ -162,7 +164,8 @@ class Computer {
       executablePath: createRequire(path.join(desktop, "package.json"))("electron") as string,
       timeout: 60_000,
     });
-    const keep = (chunk: Buffer) => this.log.push(chunk.toString("utf8"));
+    const keep = (chunk: Buffer) =>
+      this.log.push(chunk.toString("utf8").replace(/^(?=.)/gmu, `${clock()} `));
     this.app.process().stdout?.on("data", keep);
     this.app.process().stderr?.on("data", keep);
     await this.app.firstWindow({ timeout: 60_000 });
@@ -338,7 +341,8 @@ async function giveModel(home: Computer, on: Computer): Promise<void> {
       config: { baseUrl: "http://127.0.0.1:4190" },
       driverKind: "claude",
       environmentId: on.environmentId,
-      name: `Model ${on.letter}`,
+      // The engine's first account on each computer. A switch takes the one for the other.
+    name: harnessDriverLabel("claude"),
       sourceId: "anthropic-compatible",
       stateKind: "isolated",
     },
@@ -385,6 +389,49 @@ function watch(computer: Computer): () => void {
   return () => {
     going = false;
   };
+}
+
+/** Each step of the switch with its time: as the Home that is left says it, and as the app that takes over does. */
+function steps(word: string, from: Computer, to: Computer): () => void {
+  let going = true;
+  const follow = (who: string, look: () => Promise<unknown>) =>
+    void (async () => {
+      for (let before = ""; going; await pause(150)) {
+        const now = JSON.stringify(await look().catch(() => "no answer"));
+        if (now === before) continue;
+        before = now;
+        say(word, "STEP", who, now);
+      }
+    })();
+  follow(`Home of ${from.name}:`, async () => {
+    const { mainComputer } = await from.ask<{
+      mainComputer?: { state: string; change: { step: string; whileWorking?: true } | null };
+    }>("personal.shell.get");
+    const change = mainComputer?.change;
+    return [mainComputer?.state, change?.step, change?.whileWorking ? "agents go on" : undefined];
+  });
+  follow(`app of ${to.name}:`, async () => {
+    const standing = (await to.snapshot()).mainComputer;
+    return [standing?.here, standing?.move?.step, standing?.move?.problem ?? undefined];
+  });
+  return () => {
+    going = false;
+  };
+}
+
+/** What a computer's own page says beside its Switch button. */
+async function besideSwitch(from: Computer, to: Computer): Promise<string> {
+  const page = await from.goTo("/settings/devices");
+  await page
+    .locator("a.devices-row--machine")
+    .filter({ hasText: to.name })
+    .first()
+    .click({ timeout: 20_000 });
+  await page
+    .getByRole("button", { name: /^(Switch|Run your agents here)$/u })
+    .first()
+    .waitFor({ timeout: 30_000 });
+  return /Run your agents here .{0,160}/u.exec(await from.text())?.[0] ?? "nothing";
 }
 
 /** Where a file of that name lies in the computer's home folder: a task can have a folder of its own. */
@@ -437,12 +484,9 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
   say(word, "the agent writes to", found(from, `${long}.beat`).join(" "));
   say(word, "an agent works on", from.name);
 
-  const page = await from.goTo("/settings/devices");
-  await page
-    .locator("a.devices-row--machine")
-    .filter({ hasText: to.name })
-    .first()
-    .click({ timeout: 20_000 });
+  say(word, "beside Switch:", await besideSwitch(from, to));
+  const stepsEnd = steps(word, from, to);
+  const page = await from.page();
   const button = page.getByRole("button", { name: /^(Switch|Run your agents here)$/u }).first();
   await button.click({ timeout: 30_000 });
   const pressed = Date.now();
@@ -484,6 +528,7 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
   result.mainAfterSeconds = since();
   const changed = Date.now();
   say(word, to.name, "is the main computer,", since(), "s after the press");
+  setTimeout(stepsEnd, 20_000);
 
   // 1. The computer that was left, with its app still running.
   let refusal = "";
@@ -548,7 +593,10 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
       const ran =
         existsSync(path.join(root, "model.log")) &&
         readFileSync(path.join(root, "model.log"), "utf8");
-      return shell.includes(inPause) && ran && ran.includes(`echo ${inPause}`)
+      // Naming the task asks the AI too: only the tool's own line says that it ran.
+      return shell.includes(inPause) &&
+        ran &&
+        new RegExp(`^\\S+ .*echo ${inPause} tool_use$`, "mu").test(ran)
         ? "arrived and ran"
         : null;
     }).catch((error: unknown) => String(error).slice(0, 200));
@@ -684,7 +732,13 @@ try {
       computer.environmentId = all.find(({ name }) => name === computer.name)?.id ?? "";
     return a.environmentId && b.environmentId;
   });
-  for (const computer of [a, b]) await giveModel(a, computer);
+  await giveModel(a, a);
+  await until("a first task on Computer A", 60_000, () => startTask(a, a, "RUN: echo first"));
+  await pause(4_000);
+  verdict.beforeBHasItsAccount = await besideSwitch(a, b);
+  say("before Computer B has its account, beside Switch:", verdict.beforeBHasItsAccount);
+  await giveModel(a, b);
+  await a.goTo("/");
   await a.picture("0-ready");
   await b.picture("0-ready");
 
@@ -711,6 +765,13 @@ try {
   for (const computer of [a, b])
     if (computer.app) {
       writeFileSync(path.join(out, `app-${computer.letter}.log`), masked(computer.log.join("")));
+      const logs = path.join(computer.folder, "data", "logs");
+      for (const file of existsSync(logs) ? readdirSync(logs) : [])
+        if (/\.log(\.\w+)?$/u.test(file))
+          writeFileSync(
+            path.join(out, `own-${computer.letter}-${file}`),
+            masked(readFileSync(path.join(logs, file), "utf8").slice(-1_500_000)),
+          );
       const child = computer.app.process();
       await Promise.race([computer.app.evaluate(quitApp).catch(() => undefined), pause(5_000)]);
       await Promise.race([
@@ -742,7 +803,9 @@ say("VERDICT", JSON.stringify(verdict));
 const good = (part: unknown) => {
   const result = part as Record<string, unknown> | undefined;
   return (
-    result?.leftComputer === "a task ran" &&
+    result?.agentWentOn === "yes" &&
+    result.fromThePause === "arrived and ran" &&
+    result.leftComputer === "a task ran" &&
     result.sameProcess === true &&
     result.leftComputerItWas === true
   );
