@@ -242,7 +242,8 @@ describe("app lifetime message delivery", () => {
           attempted: false,
           phase: "waiting",
         });
-      return { go, home, open, outbox, put, sent, session, signIns, store };
+      const answer = (value: boolean) => (answers = value);
+      return { answer, go, home, open, outbox, put, sent, session, signIns, store };
     }
     const rows = (outbox: MessageOutbox) =>
       outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
@@ -259,6 +260,30 @@ describe("app lifetime message delivery", () => {
       await go(moved(home));
       expect(sent).toHaveLength(2);
       outbox.dispose();
+    });
+    it("comes along when its computer signs in there once more before it went out", async () => {
+      const { answer, go, home, outbox, sent, signIns, store } = await waiting();
+      signIns.kept = new Set([home.loginId]);
+      answer(false);
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "waiting", undefined]]);
+      answer(true);
+      const again = (name: string) => ({ ...moved(home), loginId: clientLoginId(name) });
+      await go(again("signed in once more"));
+      expect(sent).toEqual(["in the pause"]);
+      expect(rows(outbox)).toEqual([]);
+      expect(store.records.size).toBe(0);
+      outbox.dispose();
+      // Where its own sign-in is not known any more, it is shown, and the person sends it.
+      const other = await waiting();
+      other.signIns.kept = new Set([other.home.loginId]);
+      other.answer(false);
+      await other.go(moved(other.home));
+      other.signIns.kept = new Set();
+      await other.go(again("signed in once more"));
+      expect(rows(other.outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(other.sent).toEqual([]);
+      other.outbox.dispose();
     });
     it("knows its sign-in by the name the Opensteer has for it, as on a phone", async () => {
       const session = clientLoginId("the session at the Home");

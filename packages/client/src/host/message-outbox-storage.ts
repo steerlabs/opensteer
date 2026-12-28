@@ -357,13 +357,19 @@ export function createMessageOutboxStorage(
         if (
           key(place) !== name ||
           place.deploymentId !== scope.deploymentId ||
-          place.viewerId !== scope.viewerId ||
-          // Without a move only the sign-in differs, and a message is private to its sign-in.
-          !(moved(place, scope) || sameSignIn(place, scope))
+          place.viewerId !== scope.viewerId
         )
           continue;
         const waits = sameSignIn(place, scope);
-        for (const entry of parse(place, raw).entries) found.push({ place, entry, waits });
+        const comes = waits || moved(place, scope);
+        for (const entry of parse(place, raw).entries)
+          // Without a move only the sign-in differs, and a message is private to its sign-in. One
+          // that came along with a move is not: a computer can sign in there twice in a moment.
+          if (
+            comes ||
+            (place.authorityKey === scope.authorityKey && entry.migrated && entry.signIn)
+          )
+            found.push({ place, entry, waits });
       } catch {
         // A record no one can read keeps nothing else from coming back.
       }
