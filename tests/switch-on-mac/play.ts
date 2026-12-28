@@ -639,7 +639,7 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
   const inPause = `${word}-from-the-pause`;
   const written = (async () => {
     await until("the pause", 240_000, async () =>
-      (await from.text()).includes("Agents are paused"),
+      /Agents (are paused|pause for)/u.test(await from.text()),
     );
     result.pauseAfterSeconds = since();
     const page = await from.goTo("/");
@@ -792,7 +792,7 @@ async function switchWatched(
   const homeBefore = await answering();
   say(word, "Switch pressed on", from.name);
   await until("agents rest", 240_000, async () =>
-    (await from.text()).includes("Agents are paused"),
+    /Agents (are paused|pause for)/u.test(await from.text()),
   );
   for (const one of [a, b, c, web]) await one.picture(`${word}-1-pause`);
   let asked = false;
