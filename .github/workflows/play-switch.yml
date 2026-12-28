@@ -13,6 +13,7 @@ on:
         "ci-win/play/switch-13",
         "ci-win/play/switch-14",
         "ci-win/play/switch-15",
+        "ci-win/play/switch-16",
       ]
   workflow_dispatch: null
 

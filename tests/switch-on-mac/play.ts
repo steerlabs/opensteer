@@ -1070,6 +1070,25 @@ try {
     );
 }
 verdict.wrongPages = wrongPages();
+/** How often a computer signed in at each Home, and bound that sign-in to its device. */
+verdict.signIns = Object.fromEntries(
+  ["A", "B"].map((letter) => {
+    const file = path.join(out, `own-${letter}-personal-host.log`);
+    const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+    const at = (line: string) => line.slice(11, 21);
+    return [
+      `Home on ${letter}`,
+      {
+        exchanges: lines
+          .filter((line) => /"POST","path":"\/v1\/auth\/session-exchange"/u.test(line))
+          .map(at),
+        refused: lines
+          .filter((line) => /"rpc refused"/u.test(line) && /"code":"forbidden"/u.test(line))
+          .map((line) => `${at(line)} ${/"reason":("[^"]+"|null)/u.exec(line)?.[1] ?? ""}`),
+      },
+    ];
+  }),
+);
 writeFileSync(path.join(out, "verdict.json"), masked(`${JSON.stringify(verdict, null, 2)}\n`));
 say("VERDICT", JSON.stringify(verdict));
 const good = (part: unknown) => {
