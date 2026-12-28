@@ -608,7 +608,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("does not invent a sleeping computer when Ubuntu is absent", async () => {
     const { page } = await currentCloud({ noUbuntu: true });
     expect(page.textContent).toContain("Cloud Computer · 0.2.287");
-    expect(page.textContent).not.toMatch(/Keep it running|Shut down/);
+    expect(page.textContent).not.toMatch(/Keep computer running|Shut down/);
   });
 
   it("never reports this window’s version or profiles on another computer", async () => {
