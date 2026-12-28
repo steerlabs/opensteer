@@ -82,7 +82,7 @@ import {
   heldThread,
   listedRowThreadId,
   taskAfter,
-  taskDoneQuestion,
+  checkTaskDone,
   taskList,
   type TaskDoneQuestion,
 } from "@opensteer/client/host";
@@ -624,15 +624,23 @@ export function AppShell({
     (threadId: string, done: boolean) => {
       const action = { kind: "task-done", threadId, done } as const;
       const perform = () => performTaskDone(threadId, done);
-      const thread = heldThread(hostClient.getSnapshot(), threadId);
-      const question = done && thread ? taskDoneQuestion(thread) : null;
-      if (question) {
-        setDoneQuestion({ ...question, chat: thread?.chat === true });
-        doneReview.ask(action, perform);
-      } else
-        void reviewHostAction(hostClient, action, perform)
-          ?.confirm()
-          .catch(reportFailure(done ? "mark this task Done" : "reopen this task"));
+      const review = reviewHostAction(hostClient, action, perform);
+      if (!review) return;
+      const thread = done ? heldThread(hostClient.getSnapshot(), threadId) : null;
+      const confirm = () =>
+        void review
+          .confirm()
+          .catch(
+            reportFailure(
+              thread?.chat ? "turn this off" : done ? "mark this task Done" : "reopen this task",
+            ),
+          );
+      if (!thread) return confirm();
+      void checkTaskDone(hostClient, threadId, review, (question, accept) => {
+        if (!question) return confirm();
+        setDoneQuestion({ ...question, chat: thread.chat === true });
+        doneReview.ask(action, accept);
+      });
     },
     [hostClient, performTaskDone, reportFailure, doneReview.ask],
   );

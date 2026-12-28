@@ -544,14 +544,88 @@ describe("stopping a task and finishing it: one Stop", () => {
     return threadId;
   }
 
+  it("keeps the last choice when returning to a task whose Done check is pending", async () => {
+    await mount("/", { mock: { automations: "absent" } });
+    const tasks = client
+      .getSnapshot()
+      .threads.filter((item) => sidebarRow(item.id) && item.doneAt === null);
+    const first = tasks[0]!;
+    const second = tasks[1]!;
+    const slow = deferred<void>();
+    Object.defineProperty(client.rpc, "thread.inputQueue.get", {
+      value: vi.fn(async () => {
+        await slow.promise;
+        throw new Error("Unavailable");
+      }),
+    });
+    for (const item of [first, second, first])
+      await click(element(".side-row-action", sidebarRow(item.id)!));
+    await act(async () => slow.resolve());
+    expect(element('[aria-labelledby="task-done-confirmation-title"]').textContent).toContain(
+      first.title,
+    );
+  });
+
+  it("never lets an earlier Done check replace the next task’s question", async () => {
+    await mount("/", { mock: { automations: "absent" } });
+    const task = (status: "idle" | "running") =>
+      client.getSnapshot().threads.find((item) => item.status === status && sidebarRow(item.id))!;
+    const first = task("idle");
+    const second = task("running");
+    const slow = deferred<void>();
+    Object.defineProperty(client.rpc, "thread.inputQueue.get", {
+      value: vi.fn(client.rpc["thread.inputQueue.get"]).mockImplementationOnce(async () => {
+        await slow.promise;
+        throw new Error("Unavailable");
+      }),
+    });
+    const done = vi.spyOn(client, "setTaskDone");
+    await click(element(".side-row-action", sidebarRow(first.id)!));
+    await click(element(".side-row-action", sidebarRow(second.id)!));
+    const dialog = () => element('[aria-labelledby="task-done-confirmation-title"]');
+    const question = dialog().textContent;
+    await act(async () => slow.resolve());
+    expect(dialog().textContent).toBe(question);
+    expect(question).toContain(second.title);
+    await click(element(".btn--danger", dialog()));
+    expect(done).toHaveBeenCalledExactlyOnceWith(second.id, true);
+  });
+
+  it("asks about newly queued messages before accepting Done and only asks once per change", async () => {
+    await mount("/", { mock: { automations: "absent" } });
+    const { id } = client
+      .getSnapshot()
+      .threads.find((item) => item.status === "running" && sidebarRow(item.id))!;
+    const done = vi.spyOn(client, "setTaskDone");
+    const dialog = () => element('[aria-labelledby="task-done-confirmation-title"]');
+    await click(element(".side-row-action", sidebarRow(id)!));
+    expect(dialog().textContent).not.toMatch(/queued/iu);
+    await act(async () => {
+      await client.dispatch({
+        type: "thread.sendMessage",
+        threadId: id,
+        delivery: "queue",
+        content: [{ type: "text", text: "Check the estimate too" }],
+        idempotencyKey: "late-estimate",
+      });
+    });
+    expect(client.getSnapshot().inputQueues[id]?.items).toHaveLength(1);
+    await click(element(".btn--danger", dialog()));
+    expect(done).not.toHaveBeenCalled();
+    expect(dialog().textContent).toMatch(/cancel.*queued message/iu);
+    await click(element(".btn--danger", dialog()));
+    expect(done).toHaveBeenCalledExactlyOnceWith(id, true);
+  });
+
   it("confirms shared Done on running work, moves on, and keeps the composer to reopen it", async () => {
     const own = await startOwnTask("Compare two coworking passes");
     const setDone = vi.spyOn(client, "setTaskDone");
     await openMenu();
     await click(menuRow("Mark Done")!);
-    expect(element('[role="dialog"]').textContent).toContain("Stop and mark Done?");
-    expect(element('[role="dialog"]').textContent).toContain(
-      "This stops its work and the tasks it handed out, and pauses its schedules.",
+    expect(element('[role="dialog"]').textContent).toContain(thread(own).title);
+    expect(element('[role="dialog"]').textContent).toMatch(/stop.*mark.*Done/iu);
+    expect(element('[role="dialog"]').textContent).not.toMatch(
+      /schedule|automation|queued|waiting message|tasks it handed out/iu,
     );
     expect(setDone).not.toHaveBeenCalled();
     await click(element('[role="dialog"] .btn--danger'));
@@ -574,6 +648,87 @@ describe("stopping a task and finishing it: one Stop", () => {
       expect(thread(own).doneAt).toBeNull();
       expect(document.querySelector('.composer-notice[data-about="ended"]')).toBeNull();
     });
+  });
+
+  it.each(["web", "Mac"])(
+    "warns from the %s sidebar about queued messages and automations that Reopen won't restore",
+    async (surface) => {
+      const desktopBridge =
+        surface === "Mac"
+          ? ({ setBadgeCount: vi.fn(async () => undefined) } as unknown as NonNullable<
+              Parameters<typeof AppShell>[0]["desktopBridge"]
+            >)
+          : null;
+      await mount("/", { shell: { desktopBridge } });
+      const snapshot = client.getSnapshot();
+      const { id } = snapshot.threads.find(
+        (item) =>
+          item.listed &&
+          item.status === "running" &&
+          snapshot.threadAutomations[item.id]?.some((a) => !a.paused && !a.ended),
+      )!;
+      await act(async () => {
+        await client.dispatch({
+          type: "thread.sendMessage",
+          threadId: id,
+          delivery: "queue",
+          content: [{ type: "text", text: "Check the estimate too" }],
+          idempotencyKey: "another-estimate",
+        });
+        await client.stopRun(id);
+      });
+      expect(thread(id).status).toBe("idle");
+      expect(client.getSnapshot().inputQueues[id]?.items).toHaveLength(1);
+      const done = vi.spyOn(client, "setTaskDone");
+      const mark = () => click(element(".side-row-action", sidebarRow(id)!));
+      await mark();
+      expect(done).not.toHaveBeenCalled();
+      const dialog = element('[aria-labelledby="task-done-confirmation-title"]');
+      expect(dialog.textContent).toMatch(/cancel.*(?:queued|waiting) message/iu);
+      expect(dialog.textContent).toMatch(/paus.*automation/iu);
+      expect(dialog.textContent).toMatch(/reopen.*(?:won['’]t|doesn['’]t|will not|does not)/iu);
+      await click(element(".btn--ghost", dialog));
+      expect(done).not.toHaveBeenCalled();
+      await mark();
+      await click(element('[aria-labelledby="task-done-confirmation-title"] .btn--danger'));
+      await until("Done never finished the task", () => expect(thread(id).doneAt).not.toBeNull());
+      await act(async () => void goTo!(`/tasks/${id}`));
+      await openMenu();
+      await click(menuRow("Reopen")!);
+      await until("Reopen never brought the task back", () => expect(thread(id).doneAt).toBeNull());
+      expect(client.getSnapshot().inputQueues[id]?.items).toHaveLength(0);
+      expect(client.getSnapshot().threadAutomations[id]?.every((a) => a.paused)).toBe(true);
+      // Already paused automations and an empty queue need no warning.
+      await mark();
+      expect(done.mock.calls).toEqual([
+        [id, true],
+        [id, false],
+        [id, true],
+      ]);
+    },
+  );
+
+  it("says what it couldn't check before Done, without guessing what will be lost", async () => {
+    await mount("/", { mock: { automations: "absent" } });
+    const { id } = client
+      .getSnapshot()
+      .threads.find((item) => item.listed && item.status === "idle")!;
+    await act(async () => {
+      await client.setTaskDone(id, true);
+      await client.setTaskDone(id, false);
+    });
+    const done = vi.spyOn(client, "setTaskDone");
+    Object.defineProperty(client.rpc, "triggers.list", {
+      value: vi.fn(client.rpc["triggers.list"]).mockRejectedValueOnce(new Error("Unavailable")),
+    });
+    await click(element(".side-row-action", sidebarRow(id)!));
+    expect(done).not.toHaveBeenCalled();
+    const dialog = element('[aria-labelledby="task-done-confirmation-title"]');
+    expect(dialog.textContent).toMatch(/couldn['’]t check.*automations/iu);
+    expect(dialog.textContent).not.toMatch(/pause|queued messages/iu);
+    await click(element(".btn--ghost", dialog));
+    await click(element(".side-row-action", sidebarRow(id)!));
+    expect(done).toHaveBeenCalledExactlyOnceWith(id, true);
   });
 
   it("says how full the conversation is in its header menu alone, and compacts from there", async () => {
