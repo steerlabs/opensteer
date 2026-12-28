@@ -31,7 +31,7 @@ import {
   type OutboxCommand,
   type StoredCommand,
 } from "./pending-send.js";
-import type { UserId } from "@opensteer/core";
+import { opensteerMovedReason, type UserId } from "@opensteer/core";
 import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
@@ -902,7 +902,9 @@ class SessionMessageOutbox implements MessageOutbox {
       acknowledgement = await this.#options.dispatch(entry.command, scope);
     } catch (error) {
       const failure = classifyClientFailure(error);
-      const notStarted = failure.reason === "session-changed";
+      // A Home that Opensteer moved away from takes nothing: the message waits for the new one.
+      const notStarted =
+        failure.reason === "session-changed" || failure.reason === opensteerMovedReason;
       const rejected = !notStarted && failure.kind === "rejection" && !failure.retryable;
       if (!rejected && this.#current(scope, generation) && !this.#confirmed.has(entry.localId))
         this.#pause(entry.localId);
