@@ -1,4 +1,6 @@
-import { requestDecision } from "@opensteer/client/host";
+import { useAnswerDelay } from "@opensteer/client/react";
+import { useScreenShowing } from "./screen-showing.js";
+import { requestDecision, type ReviewedRequest } from "@opensteer/client/host";
 import type { CardChoice } from "@opensteer/protocol";
 import {
   browserSiteLabel,
@@ -33,6 +35,7 @@ export function requestStopLine(text: string): ActionLineValue {
 }
 
 export interface RequestResponder {
+  readonly delay: ReturnType<typeof useAnswerDelay>;
   /** The Host took an answer this client sent by its own command. */
   readonly admitted: () => void;
   readonly session: RequestSession;
@@ -54,7 +57,7 @@ export interface RequestResponder {
   readonly attempt: (
     busyId: string,
     options: { readonly shareWithAi: boolean },
-    act: () => Promise<void>,
+    act: (reviewed: ReviewedRequest) => Promise<void>,
   ) => Promise<void>;
 }
 
@@ -80,6 +83,7 @@ export function useRequestResponse(input: {
   const { request } = surface;
   const { deploymentId, user } = hostClient.getSnapshot();
   const session = useRequestSession(request, deploymentId, user?.id ?? null);
+  const delay = useAnswerDelay(request, useScreenShowing(), String(session.questionIndex));
   const aiSharing = useAiSharing();
   const mounted = useRef(true);
   useEffect(() => {
@@ -133,11 +137,14 @@ export function useRequestResponse(input: {
   };
 
   const attempt: RequestResponder["attempt"] = async (busyId, options, act) => {
+    const reviewed = delay.read();
+    if (!reviewed) return;
     last.current = () => attempt(busyId, options, act);
     if (session.responding || !answerable || !canStartResponse()) return;
     if (options.shareWithAi && !(await authorizeAiSharing(aiSharing, hostClient))) return;
     if (
       !mounted.current ||
+      !delay.ready() ||
       session.responding ||
       !stillAnswerable.current ||
       currentRevision.current !== revision ||
@@ -149,7 +156,7 @@ export function useRequestResponse(input: {
     updateRequestSession(session, { failure: null, pendingId: busyId, responding: true });
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      const outcome = await answering.run(act);
+      const outcome = await answering.run(() => act(reviewed));
       if (outcome.kind !== "confirmed") {
         const line = actionLine({ outcome, issue: outcome.issue }, { check }, busyId);
         if (line !== null) fail(line);
@@ -168,14 +175,14 @@ export function useRequestResponse(input: {
     const declined =
       (response.kind === "external" && response.value?.["decision"] === "declined") ||
       (option !== undefined && requestOptionDeclines(option));
-    return attempt(busyId, { shareWithAi: !declined }, async () => {
+    return attempt(busyId, { shareWithAi: !declined }, async (reviewed) => {
       const submission = nextRequestSubmission(session.held, response, () =>
         mutationIdempotencyKey(`request:${request.id}`),
       );
       session.held = submission;
       await hostClient.dispatch({
         idempotencyKey: submission.idempotencyKey,
-        ...requestDecision(request),
+        ...requestDecision(reviewed),
         response: submission.response,
         type: "request.respond",
       });
@@ -190,7 +197,7 @@ export function useRequestResponse(input: {
   const respondSignIn: RequestResponder["respondSignIn"] = (decision, busyId) => {
     const { payload } = request;
     if (payload.kind !== "browser.sign-in") return Promise.resolve();
-    return attempt(busyId, { shareWithAi: decision.decision === "allow" }, async () => {
+    return attempt(busyId, { shareWithAi: decision.decision === "allow" }, async (reviewed) => {
       const signature = JSON.stringify(decision);
       if (session.heldSignIn?.signature !== signature) {
         session.heldSignIn = {
@@ -203,7 +210,7 @@ export function useRequestResponse(input: {
       const result = await hostClient.dispatch({
         decision,
         idempotencyKey: held.key,
-        ...requestDecision(request),
+        ...requestDecision(reviewed),
         type: "browser.sign-in.respond",
       });
       if (session.heldSignIn === held) session.heldSignIn = null;
@@ -255,14 +262,14 @@ export function useRequestResponse(input: {
         ? "password-allow"
         : "password-once"
       : "password-sign-in-decline";
-    return attempt(busyId, { shareWithAi: approval !== undefined }, async () => {
+    return attempt(busyId, { shareWithAi: approval !== undefined }, async (reviewed) => {
       // The screen action can start after the request has changed or closed.
       if (!mounted.current || !stillAnswerable.current || currentRevision.current !== revision)
         return;
       session.heldPasswordKey ??= mutationIdempotencyKey(`password-sign-in:${request.id}`);
       const result = await hostClient.dispatch({
         idempotencyKey: session.heldPasswordKey,
-        ...requestDecision(request),
+        ...requestDecision(reviewed),
         type: "browser.password-sign-in.respond",
         decision: approval
           ? "brand" in approval.account
@@ -291,5 +298,5 @@ export function useRequestResponse(input: {
     });
   };
 
-  return { admitted, attempt, respondPassword, respondSignIn, session, submit };
+  return { admitted, attempt, delay, respondPassword, respondSignIn, session, submit };
 }

@@ -41,6 +41,10 @@ const button = (name: string | RegExp, parent: ParentNode = document) =>
   );
 const dock = () => document.querySelector<HTMLElement>(".agent-view .composer-dock");
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("a tab a connected agent uses", () => {
   const tabOf = (connectionId: string) => {
     const place = placeList(client.getSnapshot()).find(
@@ -186,6 +190,7 @@ describe("what a connected agent asks the person itself", () => {
 
 describe("a direct operation that needs the person", () => {
   it("keeps the Home's words, the agent's words and the calls apart, and answers once", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     await mount(agentView(grok), options);
     await vi.waitFor(() => expect(document.querySelector(".operation-request")).not.toBeNull());
     const card = document.querySelector(".operation-request")!;
@@ -204,6 +209,9 @@ describe("a direct operation that needs the person", () => {
     expect(card.querySelector(".operation-request__code")?.textContent).toContain("Place order");
     expect(card.textContent).toContain("Allowing this once doesn’t give it any more access.");
     const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => button("Allow once")!.click());
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
     await act(async () => button("Allow once")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

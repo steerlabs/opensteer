@@ -1,4 +1,5 @@
 export * from "./host-authority.js";
+export * from "./reviewed-request.js";
 export * from "./memory-private-filesystem.js";
 export * from "./memory-protected-auth-store.js";
 export * from "./session-exchange.js";

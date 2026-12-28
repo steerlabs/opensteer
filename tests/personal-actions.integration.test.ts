@@ -31,6 +31,7 @@ import {
   commandHome,
   type CommandHomeOptions,
 } from "../apps/host/src/commands/command-home.test-support.js";
+import { pressAnswer } from "./press-answer.test-support.js";
 
 type WebHome = { readonly origin: URL; readonly ownerHeaders: { readonly cookie?: string } };
 
@@ -105,10 +106,11 @@ async function openDeviceCode(
       });
     });
     // A short notice names the account; its one action says what it does.
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    expect(await page.locator("body").innerText()).toContain(`Sign in to ${accountName}`);
     const open = page.getByText("Copy code and open browser", { exact: true });
-    await open.waitFor();
+    await pressAnswer(page.getByRole("button", { name: "Sign in", exact: true }), () =>
+      open.waitFor({ timeout: 1_000 }),
+    );
+    expect(await page.locator("body").innerText()).toContain(`Sign in to ${accountName}`);
     expect(await page.locator("body").innerText()).toContain(challenge.userCode);
     expect(opened).toBe(0);
     const [provider] = await Promise.all([context.waitForEvent("page"), open.click()]);
@@ -187,8 +189,9 @@ it("keeps Standard active until the person confirms the requested interface buil
       ).platforms.web.active;
     expect(await active()).toBeNull();
     await withRequestPage(host, requestId, async (page) => {
-      await page.getByRole("button", { name: "Use this interface", exact: true }).click();
-      await page.getByText("Selected interface test only").waitFor();
+      await pressAnswer(page.getByRole("button", { name: "Use this interface", exact: true }), () =>
+        page.getByText("Selected interface test only").waitFor({ timeout: 1_000 }),
+      );
     });
     const outcome = await call(client, "opensteer_request_read", { requestId, waitMs: 10_000 });
     expect(outcome.structuredContent).toMatchObject({

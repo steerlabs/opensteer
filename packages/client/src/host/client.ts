@@ -1,7 +1,7 @@
 import type { WorkspaceRequest, WorkspaceResult, PluginChange } from "@opensteer/protocol";
 import type { ClientScope } from "../connections/connection-controller.js";
 import { failureProvenance } from "../connections/operation-error.js";
-import type { ClientCommandInput } from "./device-commands.js";
+import type { AnswerRevision, ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
@@ -248,9 +248,11 @@ export function requestReviewRequired(): HostClientRequestError {
   });
 }
 
-export function requestDecision(request: Pick<RequestView, "id" | "reviewedRevision">): {
+export type ReviewedRequest = RequestView & { readonly reviewedRevision: AnswerRevision };
+
+export function requestDecision(request: Pick<ReviewedRequest, "id" | "reviewedRevision">): {
   requestId: Request["id"];
-  expectedRevision: string;
+  expectedRevision: AnswerRevision;
 } {
   if (request.reviewedRevision === undefined) throw requestReviewRequired();
   return { requestId: request.id, expectedRevision: request.reviewedRevision };

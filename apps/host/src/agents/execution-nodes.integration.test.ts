@@ -1,7 +1,7 @@
+import { decisionForTest } from "@opensteer/client/test-support";
 import {
   conversationSubagents,
   HttpHostClient,
-  requestDecision,
   type NodeEntry,
   type WebSocketClient,
 } from "@opensteer/client/host";
@@ -243,7 +243,7 @@ integration("Execution nodes", () => {
       await client.dispatch({
         type: "request.respond",
         idempotencyKey: `respond-${randomUUID()}`,
-        ...requestDecision(asked),
+        ...decisionForTest(asked),
         response: { kind: "choice", optionId: allow.id },
       });
       await settled(active, runId);

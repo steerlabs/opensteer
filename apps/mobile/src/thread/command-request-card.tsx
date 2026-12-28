@@ -1,5 +1,7 @@
 import { accessCopy } from "@opensteer/client/access";
 import { useCommandReview } from "@opensteer/client/react";
+import { answerEvents } from "./answer-place.js";
+import { useScreenShowing } from "./screen-showing.js";
 import { AccessReceipt } from "./access-receipt.js";
 import {
   chatLinkAction,
@@ -90,8 +92,8 @@ export function CommandRequestCard(props: {
     () => threadPlacementOptions(environments, harnesses),
     [environments, harnesses],
   );
-  const review = useCommandReview(hostClient, request, props.view);
-  const { identity, access, loading, offline, armed, view } = review;
+  const review = useCommandReview(hostClient, request, props.view, useScreenShowing());
+  const { identity, access, loading, offline, delay, view } = review;
   // Each revision has a scroll surface of its own, which starts at its top and is measured anew: a
   // short one is seen at once, a long one must be scrolled, also where the one before was seen.
   const [scroll, setScroll] = useState({ of: "", box: 0, content: 0, offset: 0, seen: false });
@@ -131,7 +133,6 @@ export function CommandRequestCard(props: {
     execute: review.decline,
   });
   const busy = props.disabled || offline || approve.running || answer.running;
-  const ready = armed && seen;
   const said = approve.line ?? answer.line;
   const line = said ?? review.changed;
   const screen = view.personOnly?.screen;
@@ -146,12 +147,13 @@ export function CommandRequestCard(props: {
         ? { route: commandScreenRoutes[screen.id]!, params: { deploymentId: props.deploymentId } }
         : null;
   const more = access ? accessCopy.requestMore : commandRequestWords.more;
-  const approveHint = [
-    !seen ? more : null,
-    !armed ? (access ? accessCopy.requestArming : commandRequestWords.arming) : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const approveHint = seen ? null : more;
+  const declineAnswer = (done: boolean) => {
+    if (delay.ready()) void answer.run(done);
+  };
+  const allow = () => {
+    if (seen && delay.ready()) void approve.run(undefined);
+  };
   if (loading) return <AppText role="secondary">{view.sentence}</AppText>;
   if (access) {
     if (access.result) return <AccessReceipt card={access} deploymentId={props.deploymentId} />;
@@ -165,21 +167,21 @@ export function CommandRequestCard(props: {
         {props.lead === undefined ? null : <RequestHeader lead={props.lead} />}
         <ReviewBody
           answers={
-            <View style={styles.answers}>
+            <View {...answerEvents(delay)} style={styles.answers}>
               <AnswerPill
                 busy={answer.running}
                 disabled={busy}
                 fill
                 label={access.decline!}
-                onPress={() => void answer.run(false)}
+                onPress={() => declineAnswer(false)}
                 tone="secondary"
               />
               <AnswerPill
                 busy={approve.running}
-                disabled={busy || !ready}
+                disabled={busy || !seen}
                 fill
                 label={access.approve!}
-                onPress={() => void approve.run(undefined)}
+                onPress={allow}
                 tone="primary"
                 {...(approveHint ? { accessibilityHint: approveHint } : {})}
               />
@@ -244,9 +246,10 @@ export function CommandRequestCard(props: {
         : view.line;
     const decline = pending ? (
       <AnswerPill
+        delay={delay}
         disabled={busy}
         label={view.decline!.label}
-        onPress={() => void answer.run(false)}
+        onPress={() => declineAnswer(false)}
         tone="secondary"
       />
     ) : null;
@@ -345,12 +348,12 @@ export function CommandRequestCard(props: {
       <ReviewBody
         answers={
           view.decline ? (
-            <View style={styles.answers}>
+            <View {...answerEvents(delay)} style={styles.answers}>
               <AnswerPill
                 disabled={busy}
                 fill
                 label={view.decline.label}
-                onPress={() => void answer.run(false)}
+                onPress={() => declineAnswer(false)}
                 tone="secondary"
               />
               {view.doneMyself ? (
@@ -358,7 +361,7 @@ export function CommandRequestCard(props: {
                   disabled={busy}
                   fill
                   label={view.doneMyself.label}
-                  onPress={() => void answer.run(true)}
+                  onPress={() => declineAnswer(true)}
                   tone="secondary"
                 />
               ) : null}
@@ -366,12 +369,10 @@ export function CommandRequestCard(props: {
                 <AnswerPill
                   {...(approveHint ? { accessibilityHint: approveHint } : {})}
                   busy={approve.running}
-                  disabled={busy || !ready}
+                  disabled={busy || !seen}
                   fill
                   label={view.approve.label}
-                  onPress={() => {
-                    if (ready) void approve.run(undefined);
-                  }}
+                  onPress={allow}
                   tone="primary"
                 />
               ) : null}
@@ -398,11 +399,6 @@ export function CommandRequestCard(props: {
         more={view.approve && !seen ? commandRequestWords.more : null}
         notes={
           <>
-            {view.approve && !armed ? (
-              <AppText role="caption" tone="soft">
-                {commandRequestWords.arming}
-              </AppText>
-            ) : null}
             <AppText role="caption" tone="muted">
               {view.line}
             </AppText>

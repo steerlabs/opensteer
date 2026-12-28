@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { decisionForTest } from "@opensteer/client/test-support";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -235,14 +236,15 @@ describe("what is waiting for an answer opens at the question", () => {
     await act(async () => {
       await client.dispatch({
         type: "request.respond",
-        requestId: mockAgentQuestionRequestId,
+        ...decisionForTest(
+          client
+            .getSnapshot()
+            .waitingRequests.find(({ request }) => request.id === mockAgentQuestionRequestId)!
+            .request,
+        ),
         response: { kind: "form", answers: { question_1: ["Done"] } },
         idempotencyKey: "answered-elsewhere",
-        expectedRevision: client
-          .getSnapshot()
-          .waitingRequests.find(({ request }) => request.id === mockAgentQuestionRequestId)!.request
-          .reviewedRevision,
-      } as Parameters<MockHostClient["dispatch"]>[0]);
+      });
     });
     await act(async () => {
       await goTo!(`/?${askSearchParam}=${mockAgentQuestionRequestId}`);

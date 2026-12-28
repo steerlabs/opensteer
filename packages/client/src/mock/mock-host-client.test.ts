@@ -1,4 +1,4 @@
-import { requestDecision } from "../host/client.js";
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { appFrameReadinessScript } from "@opensteer/shared/appFrame";
 import { mockConnectedAgents } from "./mock-connected-agents.js";
@@ -1286,7 +1286,7 @@ it("keeps a subagent's settled question with that subagent, as the Host does", a
     const answered = await client.rpc["commands.dispatch"]({
       type: "request.respond",
       idempotencyKey: `mock-answer:${crypto.randomUUID()}`,
-      ...requestDecision((await client.readRequest(threadId, asked.id))!),
+      ...decisionForTest((await client.readRequest(threadId, asked.id))!),
       response: { kind: "form", answers: {} },
     });
     if (!answered.ok) throw new Error(JSON.stringify(answered.error));
@@ -1314,7 +1314,7 @@ it("offers transient Passwords choices and settles the pinned shared command in 
     const result = await client.dispatch({
       type: "browser.password-sign-in.respond",
       idempotencyKey: "mock-password-approval",
-      ...requestDecision((await client.readRequest(request.originatingThreadId!, request.id))!),
+      ...decisionForTest((await client.readRequest(request.originatingThreadId!, request.id))!),
       decision: {
         kind: "approve",
         loginId: account.id,

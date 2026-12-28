@@ -1,3 +1,4 @@
+import { useAnswerDelay } from "./use-answer-delay.js";
 import { useScreenVisible } from "./screen-visible.js";
 import type { CommandRequestOutcome } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
@@ -17,7 +18,6 @@ import {
   commandApproval,
   type CommandApprovalRefusal,
   commandApprovalRefusal,
-  commandApproveArmMs,
   commandDecline,
   commandDoneMyself,
   commandRequestView,
@@ -83,6 +83,7 @@ export function useCommandReview(
   client: HostClient,
   request: RequestView,
   original: CommandRequestView,
+  visible: boolean,
 ) {
   // Said of the Request and not of one revision: the card written anew says why, until a press.
   const [changed, setChanged] = useState<{ readonly id: string; readonly line: Said } | null>(null);
@@ -108,12 +109,7 @@ export function useCommandReview(
   const identity = access
     ? JSON.stringify([view.identity, access.title, access.lines, access.note])
     : view.identity;
-  const [armedFor, setArmedFor] = useState<string | null>(null);
-  useEffect(() => {
-    if (loading) return;
-    const timer = setTimeout(() => setArmedFor(identity), commandApproveArmMs);
-    return () => clearTimeout(timer);
-  }, [identity, loading]);
+  const delay = useAnswerDelay(request, visible, loading ? undefined : identity);
   const record = (outcome: CommandRequestOutcome | null) =>
     setResult({ identity: original.identity, outcome });
   return {
@@ -121,15 +117,17 @@ export function useCommandReview(
     identity,
     access,
     loading,
-    armed: armedFor === identity,
+    delay,
     offline: connection?.network === "offline",
     /** Why the last Allow was refused, where the card changed: also on the one written anew. */
     changed: request.status === "pending" && changed?.id === request.id ? changed.line : null,
     /** Allows it. `refusal` makes the failure of the Home's reason that this surface says. */
     approve: async (refusal: (refused: CommandApprovalRefusal) => Error) => {
+      const reviewed = delay.read();
+      if (!reviewed || loading) return;
       setChanged(null);
       try {
-        const answered = (await client.dispatch(commandApproval(request))) as {
+        const answered = (await client.dispatch(commandApproval(reviewed))) as {
           readonly outcome?: CommandRequestOutcome;
         };
         if (answered.outcome) record(answered.outcome);
@@ -145,9 +143,11 @@ export function useCommandReview(
     },
     /** Not now, or done by the person themselves. */
     decline: async (done: boolean) => {
+      const reviewed = delay.read();
+      if (!reviewed || loading) return;
       setChanged(null);
       const key = mutationIdempotencyKey(`request:${request.id}`);
-      await client.dispatch((done ? commandDoneMyself : commandDecline)(request, key));
+      await client.dispatch((done ? commandDoneMyself : commandDecline)(reviewed, key));
       if (access && !done) record(null);
     },
   };

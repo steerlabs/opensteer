@@ -1,3 +1,4 @@
+import { answerEvents } from "./answer-place.js";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { LinearTransition, useReducedMotion } from "react-native-reanimated";
@@ -51,6 +52,7 @@ export const composerLaneHeight = touchTarget;
 const reshape = LinearTransition.springify().damping(26).stiffness(320).mass(0.9);
 
 export function ComposerBar(props: {
+  readonly answer?: Parameters<typeof answerEvents>[0];
   /** The settings row, when the bar is open. Animated on its first arrival. */
   readonly accessory?: ReactNode;
   /** The trailing controls: the microphone, then send or stop. */
@@ -107,6 +109,7 @@ export function ComposerBar(props: {
             )}
           </View>
           <View
+            {...(props.answer && answerEvents(props.answer))}
             onLayout={
               props.restActionCount === undefined
                 ? (event) => setMeasuredWidth(event.nativeEvent.layout.width)

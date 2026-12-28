@@ -37,12 +37,14 @@ vi.mock("./app-shell.js", () => ({ useShell: () => shell }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   if (root) act(() => root?.unmount());
   root = undefined;
   vi.clearAllMocks();
 });
 
 it("keeps a failed approval beside the selected profile and retries without an extra error banner", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   shell.hostClient.dispatch.mockRejectedValueOnce(new Error("Connection interrupted. Try again."));
   shell.hostClient.dispatch.mockResolvedValue({ type: "request.respond" });
   const container = document.createElement("div");
@@ -61,6 +63,7 @@ it("keeps a failed approval beside the selected profile and retries without an e
     if (!button) throw new Error("Missing Allow button");
     return button;
   };
+  vi.advanceTimersByTime(1_000);
   expect(selected()).not.toBeNull();
   await act(async () => submit().click());
   // A lost answer is said honestly, never in the exception's own words.

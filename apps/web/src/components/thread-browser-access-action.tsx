@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { requestDecision } from "@opensteer/client/host";
 import {
@@ -35,7 +36,7 @@ export async function resolveBrowserAccess(
     readonly home: string | null;
     readonly name: string;
     readonly requestId: string;
-    readonly expectedRevision: string;
+    readonly expectedRevision: ReturnType<typeof requestDecision>["expectedRevision"];
     readonly selection: BrowserAccessSelection | null;
   },
 ): Promise<void> {
@@ -73,8 +74,10 @@ export function ThreadBrowserRequestAction({
     ? (homes.options.find(({ id }) => id === chosenHome)?.id ?? homes.initial)
     : null;
 
+  const delay = useWebAnswer(request, JSON.stringify([selection, home]));
   const resolve = async (choice: BrowserAccessSelection | null) => {
-    if (pending || disabled) return;
+    const reviewed = delay.read();
+    if (!reviewed || pending || disabled) return;
     setPending(true);
     setError(null);
     try {
@@ -82,7 +85,7 @@ export function ThreadBrowserRequestAction({
         resolveBrowserAccess(hostClient, {
           home,
           name,
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           selection: choice,
         }),
       );
@@ -101,6 +104,7 @@ export function ThreadBrowserRequestAction({
     <>
       {error ? <ActionNote alert>{error}</ActionNote> : null}
       <BrowserAccessBody
+        bind={delay.bind}
         home={home}
         homes={homes}
         noRoom={profileRoomRefusal(snapshot)}
@@ -119,6 +123,7 @@ export function ThreadBrowserRequestAction({
 }
 
 export function BrowserAccessBody({
+  bind,
   choices,
   home = null,
   homes = null,
@@ -132,6 +137,7 @@ export function BrowserAccessBody({
   pending,
   selection,
 }: {
+  readonly bind?: ReturnType<typeof useWebAnswer>["bind"];
   readonly choices: BrowserAccessChoices;
   /** Where a new profile will keep its sign-ins; null when there is nothing to choose. */
   readonly home?: string | null;
@@ -253,7 +259,7 @@ export function BrowserAccessBody({
         Your agent can use every browser profile you have, with full control of its signed-in
         accounts, cookies, and tabs.
       </ActionNote>
-      <div className="action-buttons">
+      <div {...bind} className="action-buttons">
         <button className="btn" disabled={pending} onClick={onDecline} type="button">
           {agentAskAnswers.notNow}
         </button>

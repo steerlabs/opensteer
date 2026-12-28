@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { decisionForTest } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -29,7 +29,7 @@ async function seededRequest(): Promise<{ pending: Request; settled: Request }> 
     const pending = (await host.readRequest(threadId, requestId))!;
     await host.dispatch({
       idempotencyKey: "settle",
-      ...requestDecision(pending),
+      ...decisionForTest(pending),
       response: { kind: "choice", optionId: "approve" },
       type: "request.respond",
     });

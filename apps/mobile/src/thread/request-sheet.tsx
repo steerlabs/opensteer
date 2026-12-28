@@ -1,3 +1,4 @@
+import { answerEvents } from "./answer-place.js";
 import { useAccessRequest } from "@opensteer/client/react";
 import { AccessReceipt } from "./access-receipt.js";
 import { accessProposal } from "@opensteer/client/access";
@@ -791,12 +792,12 @@ export function RequestSheetContent(props: {
     sameRequestResponse(session.held.response, { answers: formAnswers, kind: "form" });
   const canSend = session.pendingId === null;
   const sendForm = (): void => {
-    if (formAnswers === null) return;
+    if (!responder.delay.ready() || formAnswers === null) return;
     Keyboard.dismiss();
     void responder.submit({ answers: formAnswers, kind: "form" }, "form");
   };
   const sendReason = (): void => {
-    if (decline === null || reasonText.trim() === "") return;
+    if (!responder.delay.ready() || decline === null || reasonText.trim() === "") return;
     Keyboard.dismiss();
     void responder.submit({ kind: "choice", optionId: decline.id, text: reasonText }, "reason");
   };
@@ -912,7 +913,7 @@ export function RequestSheetContent(props: {
           />
         )}
         {/* What the sheet commits is its own button under what it asks, never a bar button. */}
-        {send === null ? null : <AnswerRow>{send}</AnswerRow>}
+        {send === null ? null : <AnswerRow delay={responder.delay}>{send}</AnswerRow>}
       </View>
     </ScrollView>
   );
@@ -936,6 +937,7 @@ export function RequestSheetContent(props: {
       <View style={[styles.pinned, sides, { paddingBottom: insets.bottom + space[6] }]}>
         <ResponseStatus failure={session.failure} reason={blocked} />
         <AnswerRow
+          delay={responder.delay}
           leading={
             more.length === 0 ? undefined : (
               <NativeMenu accessibilityLabel="More answers" options={more}>
@@ -962,22 +964,16 @@ export function RequestSheetContent(props: {
             busy={session.pendingId === answers.allow.id}
             disabled={session.pendingId !== null}
             label={`${requestOptionLabel(request, answers.allow)}${answers.highRisk ? "…" : ""}`}
-            onPress={() =>
-              answers.highRisk
-                ? confirmHighRisk(
-                    title,
-                    detail,
-                    () =>
-                      void responder.submit(
-                        { kind: "choice", optionId: answers.allow.id },
-                        answers.allow.id,
-                      ),
-                  )
-                : void responder.submit(
-                    { kind: "choice", optionId: answers.allow.id },
-                    answers.allow.id,
-                  )
-            }
+            onPress={() => {
+              if (!responder.delay.ready()) return;
+              const send = () =>
+                void responder.submit(
+                  { kind: "choice", optionId: answers.allow.id },
+                  answers.allow.id,
+                );
+              if (answers.highRisk) confirmHighRisk(title, detail, send);
+              else send();
+            }}
             tone={answers.highRisk ? "danger" : "primary"}
           />
         </AnswerRow>
@@ -1073,6 +1069,7 @@ function RequestBody(props: {
     case "choice": {
       const { options, risk } = request.presentation;
       const choose = (option: RequestOption): void => {
+        if (!responder.delay.ready()) return;
         const send = (): void =>
           void responder.submit({ kind: "choice", optionId: option.id }, option.id);
         if (risk === "high" && !requestOptionDeclines(option)) {
@@ -1082,7 +1079,7 @@ function RequestBody(props: {
       return (
         <View style={styles.section}>
           <ResponseStatus failure={session.failure} reason={reason} />
-          <View style={styles.group}>
+          <View {...answerEvents(responder.delay)} style={styles.group}>
             {options.map((option, index) => (
               <ChoiceOptionRow
                 busy={session.pendingId === option.id}
@@ -1114,6 +1111,7 @@ function RequestBody(props: {
       return request.settlement?.subjectKind === "home-auth" ? (
         <View style={styles.section}>
           <PausedTaskBody
+            delay={responder.delay}
             canRespond={canRespond}
             hostClient={props.hostClient}
             onCheckAgain={async (placement) => {
@@ -1141,6 +1139,7 @@ function RequestBody(props: {
       ) : request.settlement?.subjectKind === "device-needs" ? (
         <View style={styles.section}>
           <UnifiedRequestBody
+            delay={responder.delay}
             hereId={hereId}
             machines={props.machines}
             {...(props.hostClient.getSnapshot().removedDevices
@@ -1155,6 +1154,7 @@ function RequestBody(props: {
         </View>
       ) : request.kind === "browser.access" && request.payload.kind === "browser.access" ? (
         <BrowserAccessBody
+          delay={responder.delay}
           canRespond={canRespond}
           failure={session.failure}
           hostClient={props.hostClient}
@@ -1203,6 +1203,7 @@ function RequestBody(props: {
  * Profiles come from the Host snapshot, never from the agent's words.
  */
 function BrowserAccessBody(props: {
+  readonly delay: RequestResponder["delay"];
   readonly canRespond: boolean;
   readonly failure: ActionLineValue | null;
   readonly hostClient: HostClient;
@@ -1323,7 +1324,7 @@ function BrowserAccessBody(props: {
         cookie and tab in it.
       </AppText>
       <ResponseStatus failure={props.failure} reason={props.reason} />
-      <AnswerRow>
+      <AnswerRow delay={props.delay} key={JSON.stringify([selection, home])}>
         <AnswerPill
           busy={props.pendingId === "browser-access-decline"}
           disabled={disabled}
@@ -1461,7 +1462,10 @@ function BrowserSignInBody(props: {
         </ChromeChoices>
       ) : null}
       <ResponseStatus failure={session.failure} reason={props.reason} />
-      <AnswerRow>
+      <AnswerRow
+        delay={responder.delay}
+        key={JSON.stringify([availability?.kind, selected?.sourceId, offerSkip])}
+      >
         <AnswerPill
           busy={session.pendingId === "browser-sign-in-decline"}
           disabled={busy}
@@ -1661,7 +1665,10 @@ function PasswordSignInBody(props: {
         </AppText>
       )}
       <ResponseStatus failure={session.failure ?? cardLine} reason={props.reason} />
-      <AnswerRow>
+      <AnswerRow
+        delay={responder.delay}
+        key={JSON.stringify([card?.stage, chosen?.id, chosen?.revision])}
+      >
         <AnswerPill
           accessibilityLabel={declineText}
           busy={session.pendingId === "password-sign-in-decline"}
@@ -1768,7 +1775,10 @@ function CardUseBody(props: {
         </AppText>
       )}
       <ResponseStatus failure={session.failure ?? props.cardLine} reason={props.reason} />
-      <AnswerRow>
+      <AnswerRow
+        delay={responder.delay}
+        key={JSON.stringify([card?.stage, chosen?.id, chosen?.revision])}
+      >
         <AnswerPill
           disabled={locked}
           label={agentAskAnswers.notNow}

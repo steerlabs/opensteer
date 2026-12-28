@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { AnswerView } from "../../test-support/answer-view.js";
 import { accessRead, accessCopy } from "@opensteer/client/access";
 import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -29,7 +30,10 @@ const scroller = vi.hoisted(() => ({
   size: { box: 0, content: 0 },
 }));
 const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => navigation }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => navigation,
+}));
 vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => navigation.navigate }));
 // The native modal itself has a separate interaction suite. Keep the real
 // sign-in session, catalog and dispatch in the card test.
@@ -52,12 +56,18 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "26", select: (options: { ios?: unknown }) => options.ios },
   PixelRatio: { get: () => 2, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
   Pressable: (props: {
+    ref?: React.Ref<HTMLButtonElement>;
     accessibilityLabel?: string;
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     disabled?: boolean;
     onPress?: () => void;
   }) => (
-    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
+    <button
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+      ref={props.ref}
+    >
       {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
     </button>
   ),
@@ -85,11 +95,7 @@ vi.mock("react-native", () => ({
   TextInput: (props: { accessibilityLabel?: string; value: string }) => (
     <input aria-label={props.accessibilityLabel} readOnly value={props.value} />
   ),
-  View: (props: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
-    <div aria-label={props.accessibilityLabel} data-testid={props.testID}>
-      {props.children}
-    </div>
-  ),
+  View: (props: React.ComponentProps<typeof AnswerView>) => <AnswerView {...props} />,
 }));
 vi.mock(
   "../ui/action-line.js",
@@ -391,9 +397,16 @@ describe("a command an agent proposed, on the phone", () => {
     expect(approve()).toBe(false);
     // The same Request, a new revision: inert on its first render, then ready once it waited.
     await render(host, { ...request, reviewedRevision: "8" } as RequestView);
-    expect(approve()).toBe(true);
+    await measure(200, 150);
+    const dispatch = vi.spyOn(host, "dispatch").mockResolvedValue({} as never);
+    expect(approve()).toBe(false);
+    await press(node, "Allow");
+    await press(node, "Not now");
+    expect(dispatch).not.toHaveBeenCalled();
     await arm();
     expect(approve()).toBe(false);
+    await press(node, "Allow");
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -441,6 +454,7 @@ describe("a command an agent proposed, on the phone", () => {
   );
 
   it("offers no Approve for a command that carries a secret: its own screen, I did it myself, or Decline", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const host = new MockHostClient();
     const dispatch = vi.spyOn(host, "dispatch").mockResolvedValue({} as never);
     const secret = {
@@ -458,6 +472,7 @@ describe("a command an agent proposed, on the phone", () => {
     expect(node.querySelector("input")).toBeNull();
     await press(node, "Open Plugins");
     expect(navigation.navigate).toHaveBeenCalledWith("SettingsPlugins", { deploymentId: "dep_1" });
+    vi.advanceTimersByTime(1_000);
     await press(node, "I did it myself");
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
     expect(dispatch).toHaveBeenCalledWith({
@@ -519,11 +534,11 @@ describe("a command an agent proposed, on the phone", () => {
     await vi.waitFor(() =>
       expect(node.textContent).toContain("Allowed, but Opensteer refused it, so nothing changed."),
     );
-    vi.useRealTimers();
     act(() => root?.unmount());
     document.body.replaceChildren();
     dispatch.mockReset().mockResolvedValue({ type: "request.respond" } as never);
     node = await mount(host);
+    vi.advanceTimersByTime(1_000);
     await press(node, "Not now");
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
     expect(dispatch).toHaveBeenCalledWith({

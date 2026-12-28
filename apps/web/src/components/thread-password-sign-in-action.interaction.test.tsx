@@ -19,6 +19,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  vi.useRealTimers();
   document.body.replaceChildren();
 });
 const account = {
@@ -38,9 +39,15 @@ async function mount(
   },
   /** The Runner of the Mac this window runs on, when it is one. */
   here?: string,
+  slow = false,
 ) {
+  if (!vi.isFakeTimers())
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const base = new MockHostClient({ latencyMs: 0 });
-  const read = vi.fn(async () => ({ ok: true as const, data: card }));
+  const read = vi.fn(async () => {
+    if (slow) vi.advanceTimersByTime(1_000);
+    return { ok: true as const, data: card };
+  });
   const dispatch = vi
     .fn<MockHostClient["dispatch"]>()
     .mockResolvedValue({ type: "browser.password-sign-in.respond", status: "fulfilled" });
@@ -68,6 +75,7 @@ async function mount(
       ),
     ),
   );
+  if (!slow) vi.advanceTimersByTime(1_000);
   return { page, dispatch, read, client };
 }
 function button(page: HTMLElement, label: string) {
@@ -169,10 +177,15 @@ describe("Nothing saved on the Mac", () => {
       } as PasswordSignInCard,
     ],
   ] as const)("offers Allow beside Not now when a %s is saved", async (_kind, request, card) => {
-    const h = await mount(card, forAgent(request));
+    const h = await mount(card, forAgent(request), undefined, true);
     expect(buttons(h.page)).toEqual(["Not now", "Allow"]);
     expect(h.page.textContent).not.toContain("Nothing saved");
     expect(h.page.textContent).not.toContain("No saved card");
+    await act(async () => button(h.page, "Allow").click());
+    expect(h.dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    await act(async () => button(h.page, "Allow").click());
+    expect(h.dispatch).toHaveBeenCalledOnce();
   });
 });
 
@@ -244,6 +257,9 @@ describe("Passwords approval through the Host", () => {
     });
     await act(async () => button(h.page, "Allow").click());
     expect(h.page.textContent).toContain("That account changed");
+    await act(async () => button(h.page, "Only this time").click());
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1_000);
     await act(async () => button(h.page, "Only this time").click());
     expect(h.dispatch.mock.calls[1]?.[0]).toMatchObject({
       decision: { revision: 4, remember: false },

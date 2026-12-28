@@ -38,6 +38,7 @@ import {
   useQuestionSession,
   useQuestionSessionKey,
 } from "./question-session.js";
+import { useWebAnswer } from "./answer-place.js";
 import { InlineFailure } from "./notice.js";
 
 /** What engines title a question with no words of its own; its prompt says it all. */
@@ -71,6 +72,7 @@ export function QuestionBody({
   const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
+  const delay = useWebAnswer(request, String(session.index));
   const inComposer = useAnswersInComposer(scope, sessionKey);
   const files = useAnswerFiles(request);
   // A connected agent's own question may be about something it was not given: its page is one
@@ -81,23 +83,23 @@ export function QuestionBody({
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
   const field = fields[index];
-  const listRef = useRef<HTMLDivElement | null>(null);
   if (!field) return null;
   const draft = questionDraft(session.drafts, field.id);
   const busy = disabled || session.sending;
   const choose = (value: string) => {
-    if (busy) return;
+    const reviewed = delay.read();
+    if (busy || !reviewed) return;
     const drafts = withQuestionDraft(
       session.drafts,
       field.id,
       chooseQuestionOption(field, draft, value),
     );
     if (field.multiSelect) updateQuestionSession(sessionKey, { drafts });
-    else advanceQuestion(hostClient, request, sessionKey, drafts, index, files);
+    else advanceQuestion(hostClient, reviewed, sessionKey, drafts, index, files);
   };
   const choices = field.choices ?? [];
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const rows = [...(listRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const rows = [...event.currentTarget.querySelectorAll("button")];
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const current = rows.findIndex((row) => row === document.activeElement);
@@ -106,7 +108,7 @@ export function QuestionBody({
     }
     const digit = Number.parseInt(event.key, 10);
     const choice = choices[digit - 1];
-    if (choice && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (!event.repeat && choice && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       choose(choice.value);
     }
@@ -159,7 +161,7 @@ export function QuestionBody({
           aria-label={prompt || title}
           className="action-rows"
           onKeyDown={handleKeyDown}
-          ref={listRef}
+          {...delay.bind}
           role={field.multiSelect ? "group" : "radiogroup"}
         >
           {choices.map((choice, position) => {
@@ -194,7 +196,7 @@ export function QuestionBody({
       {ownField ? <AnswerField composer={false} disabled={disabled} request={request} /> : null}
       <InlineFailure>{session.failure}</InlineFailure>
       {switchable || ownButton || request.kind === "person.question" ? (
-        <div className="question__actions">
+        <div {...delay.bind} className="question__actions">
           {switchable ? (
             <button
               className="question__link"
@@ -219,13 +221,18 @@ export function QuestionBody({
             <button
               className="btn btn--ghost btn--small"
               disabled={busy}
-              onClick={() => void dismissQuestion(hostClient, request, sessionKey, files)}
+              onClick={() => {
+                const reviewed = delay.read();
+                if (reviewed) void dismissQuestion(hostClient, reviewed, sessionKey, files);
+              }}
               type="button"
             >
               Dismiss
             </button>
           ) : null}
-          {ownButton ? <AnswerButton disabled={disabled} request={request} /> : null}
+          {ownButton ? (
+            <AnswerButton disabled={disabled} read={delay.read} request={request} />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -233,7 +240,17 @@ export function QuestionBody({
 }
 
 /** Next, Skip, or Answer once every question has one: the control that moves a question on. */
-function AnswerButton({ disabled, request }: { disabled: boolean; request: RequestView }) {
+function AnswerButton({
+  bind,
+  disabled,
+  read,
+  request,
+}: {
+  bind?: ReturnType<typeof useWebAnswer>["bind"];
+  disabled: boolean;
+  read: ReturnType<typeof useWebAnswer>["read"];
+  request: RequestView;
+}) {
   const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
@@ -254,9 +271,14 @@ function AnswerButton({ disabled, request }: { disabled: boolean; request: Reque
         : "Answer";
   return (
     <button
+      {...bind}
       className="composer__answer"
       disabled={disabled || session.sending || step.kind === "blocked"}
-      onClick={() => advanceQuestion(hostClient, request, sessionKey, session.drafts, index, files)}
+      onClick={() => {
+        const reviewed = read();
+        if (reviewed)
+          advanceQuestion(hostClient, reviewed, sessionKey, session.drafts, index, files);
+      }}
       type="button"
     >
       {label}
@@ -293,6 +315,8 @@ export function AnswerField({
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
   const files = useAnswerFiles(request);
+  const delay = useWebAnswer(request, String(session.index));
+  const { read } = delay;
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropping, setDropping] = useState(false);
@@ -330,8 +354,9 @@ export function AnswerField({
   const blank = draft.typed.trim() === "" && attached.length === 0;
   const hasAnswer = questionHasAnswer(field, questionDraft(files.attach(session.drafts), field.id));
   const submit = () => {
-    if (busy || step.kind === "blocked") return;
-    advanceQuestion(hostClient, request, sessionKey, session.drafts, index, files);
+    const reviewed = read();
+    if (!reviewed || busy || step.kind === "blocked") return;
+    advanceQuestion(hostClient, reviewed, sessionKey, session.drafts, index, files);
   };
   const add = (chosen: readonly File[]) => {
     if (chosen.length > 0) files.staged.add(chosen, field.id);
@@ -411,7 +436,7 @@ export function AnswerField({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              submit();
+              if (!event.repeat) submit();
             } else if (event.key === "Escape" && onEscape) {
               event.preventDefault();
               onEscape();
@@ -465,7 +490,7 @@ export function AnswerField({
             </button>
           ) : null}
           {!showStop || step.kind !== "blocked" ? (
-            <AnswerButton disabled={disabled} request={request} />
+            <AnswerButton bind={delay.bind} disabled={disabled} read={read} request={request} />
           ) : null}
         </div>
       </div>

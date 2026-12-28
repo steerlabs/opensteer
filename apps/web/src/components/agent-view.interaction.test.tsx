@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import {
   mockAgentOperationRequestId,
@@ -53,6 +53,10 @@ function withWork(options: Parameters<MockHostClient["mockAgentWork"]>[0] = {}) 
     return source;
   };
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("a connected agent's view", () => {
   it("opens a quiet agent's view from the popover, its history under each day's label", async () => {
@@ -209,6 +213,7 @@ describe("a connected agent's view", () => {
   });
 
   it("answers what it asks inline at its foot, with Stop, and Watch where its work holds a page", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     await mount(agentView(claude), { mock: seededAgents });
     await act(async () => client.mockAgentWork({ livePanel: "asking" }));
     const card = () =>
@@ -227,6 +232,7 @@ describe("a connected agent's view", () => {
       .waitingRequests.find(({ request }) => request.id === mockAgentOperationRequestId)!.request;
     expect(waiting.reviewedRevision).toBeDefined();
     const dispatch = vi.spyOn(client, "dispatch");
+    vi.advanceTimersByTime(1_000);
     await act(async () => button("Allow once", card()!)!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

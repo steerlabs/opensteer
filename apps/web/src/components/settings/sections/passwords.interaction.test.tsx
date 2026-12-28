@@ -41,6 +41,7 @@ const noOp = () => undefined;
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
 });
@@ -97,6 +98,7 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
   });
 
   it("declines every sign-in waiting in a conversation, once each, as its card would", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const first = mockPasswordSignInRequest({ index: 1 });
     const second = mockPasswordSignInRequest({ index: 2 });
     const client = new MockHostClient({ latencyMs: 0, pendingRequests: [first, second] });
@@ -116,6 +118,7 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
     expect(text(page)).toContain("2 password or card requests to answer in their conversations");
     expect(buttons(page)).toEqual(["Don’t allow all", "Open Passwords"]);
 
+    vi.advanceTimersByTime(1_000);
     await click(button(page, "Don’t allow all"));
     expect(button(page, "Not allowing…").disabled).toBe(true);
     await click(button(page, "Not allowing…"));

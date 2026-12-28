@@ -1,6 +1,8 @@
+import { reviewedForTest } from "../test-support/reviewed-request.js";
 import type { CommandRequestPart, Request } from "@opensteer/core";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { ClientCommandInput } from "./device-commands.js";
 import {
   commandApproval,
   commandCardLines,
@@ -275,16 +277,26 @@ describe("a command Request as the person reviews it", () => {
     expect(firing.next).toBe(commandRequestWords.firingOwn);
   });
 
+  it("requires a reviewed revision for each kind of answer", () => {
+    type Revision<T extends ClientCommandInput["type"]> =
+      Extract<ClientCommandInput, { type: T }> extends { expectedRevision: infer R } ? R : unknown;
+    expectTypeOf<string>().not.toMatchTypeOf<Revision<"request.respond">>();
+    expectTypeOf<string>().not.toMatchTypeOf<Revision<"request.command.approve">>();
+    expectTypeOf<string>().not.toMatchTypeOf<Revision<"browser.sign-in.respond">>();
+    expectTypeOf<string>().not.toMatchTypeOf<Revision<"browser.password-sign-in.respond">>();
+  });
+
   it("approves the Request for the revision reviewed, sending no command of its own; declines as before", () => {
     // One key per Request and revision: sent again after a lost answer, it is the same approval.
-    expect(commandApproval(pending)).toEqual({
+    const reviewed = reviewedForTest(pending);
+    expect(commandApproval(reviewed)).toEqual({
       type: "request.command.approve",
       requestId: "req_1",
       expectedRevision: "7",
       idempotencyKey: "command-approve:req_1:7",
     });
-    expect(commandApproval(pending)).toEqual(commandApproval({ ...pending }));
-    expect(commandDecline(pending, "key-3")).toEqual({
+    expect(commandApproval(reviewed)).toEqual(commandApproval({ ...reviewed }));
+    expect(commandDecline(reviewed, "key-3")).toEqual({
       type: "request.respond",
       requestId: "req_1",
       expectedRevision: "7",
@@ -313,7 +325,7 @@ describe("a command Request as the person reviews it", () => {
     expect(view.doneMyself).toEqual({ label: "I did it myself" });
     expect(view.decline).toEqual({ label: "Not now" });
     expect(view.line).toBe(commandRequestWords.personOnly);
-    expect(commandDoneMyself(secret, "key-4")).toEqual({
+    expect(commandDoneMyself(reviewedForTest(secret), "key-4")).toEqual({
       type: "request.respond",
       requestId: "req_1",
       expectedRevision: "7",

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { AnswerView } from "../../test-support/answer-view.js";
 import { controlledClientSession, scopedTranscriptFixture } from "@opensteer/client/test-support";
 
 import type { SurfaceModel } from "@opensteer/client/host";
@@ -34,6 +35,7 @@ vi.mock("expo-haptics", () => ({
   impactAsync: vi.fn(async () => undefined),
   notificationAsync: vi.fn(async () => undefined),
 }));
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
   ActivityIndicator: () => <span>Spinner</span>,
@@ -62,7 +64,7 @@ vi.mock("react-native", () => ({
         onLayout?.({ nativeEvent: { layout: { height: native.bodyHeight } } });
       }
     }, []);
-    return <div>{props.children}</div>;
+    return <AnswerView {...props} />;
   },
 }));
 vi.mock("../client/mobile-client.js", () => ({
@@ -107,6 +109,7 @@ const allow = { hint: "allow-once", id: "allow", label: "Allow once" } as const;
 const reject = { hint: "reject-once", id: "reject", label: "Reject" } as const;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   native.alert.mockClear();
   native.navigate.mockClear();
   native.bodyHeight = 60;
@@ -229,7 +232,7 @@ async function press(label: string): Promise<void> {
 
 /** Past the moment a card ignores a tap for having just arrived. */
 function settleArrival(): void {
-  vi.useFakeTimers({ now: Date.now() + 1000, toFake: ["Date"] });
+  vi.advanceTimersByTime(1_000);
 }
 
 function text(): string {

@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
-import { requestDecision } from "./client.js";
+import type { AnswerRevision } from "./device-commands.js";
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-storage.js";
 import type { HostSnapshot } from "./client.js";
@@ -55,14 +56,14 @@ it("lists the Requests this person answers, and drops one once it is answered", 
   const command = {
     type: "request.respond",
     idempotencyKey: "answer-approval",
-    ...requestDecision(answered.request),
+    ...decisionForTest(answered.request),
     response: { kind: "external", value: { decision: "declined" } },
   } as const;
   await expect(
     client.dispatch({
       ...command,
       idempotencyKey: "stale-approval",
-      expectedRevision: String(BigInt(command.expectedRevision) + 1n),
+      expectedRevision: String(BigInt(command.expectedRevision) + 1n) as AnswerRevision,
     }),
   ).rejects.toMatchObject({ code: "conflict", reason: "request-changed" });
   expect(

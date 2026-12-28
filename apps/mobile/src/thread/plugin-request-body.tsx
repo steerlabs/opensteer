@@ -126,7 +126,7 @@ export function PluginRequestBody(props: {
             <PluginFact fact={fact} key={fact.key} role="secondary" />
           ))}
         {status}
-        <AnswerRow>
+        <AnswerRow delay={responder.delay}>
           <AnswerPill
             busy={session.pendingId === "plugin-account-decline"}
             disabled={locked}
@@ -165,7 +165,7 @@ export function PluginRequestBody(props: {
           </AppText>
         </View>
         {status}
-        <AnswerRow>
+        <AnswerRow delay={responder.delay}>
           <AnswerPill
             busy={session.pendingId === "plugin-decline"}
             disabled={locked}
@@ -222,7 +222,7 @@ export function PluginRequestBody(props: {
         </AppText>
       ) : null}
       {status}
-      <AnswerRow>
+      <AnswerRow delay={responder.delay}>
         <AnswerPill
           busy={session.pendingId === "plugin-input-cancel"}
           disabled={locked}

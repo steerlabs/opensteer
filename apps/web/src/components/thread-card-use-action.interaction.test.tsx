@@ -7,6 +7,7 @@ import { CardUseRequestBody } from "./thread-card-use-action.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 it("allows the offered card with Return and settles through the shared Host command", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const request = mockCardUseRequest();
   const client = new MockHostClient({ latencyMs: 0, pendingRequests: [request] });
   const container = document.createElement("div");
@@ -21,6 +22,7 @@ it("allows the offered card with Return and settles through the shared Host comm
     const radio = container.querySelector("input");
     if (!radio) throw new Error("The offered card never appeared");
     expect(document.activeElement).toBe(radio);
+    vi.advanceTimersByTime(1_000);
     await act(async () =>
       radio.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
@@ -32,6 +34,7 @@ it("allows the offered card with Return and settles through the shared Host comm
     await act(async () => root.unmount());
     container.remove();
     client.dispose();
+    vi.useRealTimers();
   }
 });
 

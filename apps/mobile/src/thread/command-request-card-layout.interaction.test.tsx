@@ -22,7 +22,10 @@ vi.mock(
   async () => (await import("../../test-support/yoga-frames.js")).layoutReanimated,
 );
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({ navigate: vi.fn() }),
+}));
 vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => vi.fn() }));
 vi.mock("../screens/account-sign-in-sheet.js", () => ({
   AccountSignInSheet: () => null,
