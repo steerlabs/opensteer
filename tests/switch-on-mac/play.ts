@@ -985,6 +985,9 @@ try {
     for (const one of [a, b, c, web]) await one.picture("0-ready");
     const stop = [a, b, c, web].map((one) => watch(one));
     await switchWatched("refused", a, b, 30);
+    // A page in a browser signs itself in again once a minute at most (`oncePerMs` in
+    // sign-in-stands.ts), then it asks the person. The way back asks about the switch, not that.
+    await pause(60_000);
     await switchWatched("ordinary", b, a, 0);
     for (const end of stop) end();
     throw new SceneOver();
