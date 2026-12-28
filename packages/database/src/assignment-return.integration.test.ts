@@ -2134,22 +2134,69 @@ describeStore("Assignment result delivery", (it) => {
   );
 
   it.for([
-    ["at-work", "is still at work"],
-    ["answered", "has just answered"],
+    ["at-work", "is still at work", "two levels"],
+    ["answered", "has just answered", "two levels"],
+    ["at-work", "is still at work", "three levels"],
+    ["answered", "has just answered", "three levels"],
   ] as const)(
-    "starts nothing again two levels down after a Stop from a linked chat (the helper $1), and hands out new work after it",
-    async ([helperState], { storeFixture }) => {
-      const s = await deliveryFixture(storeFixture, `linked-chat-stop-${helperState}`);
+    "starts nothing again $2 down after a Stop from a linked chat (the helper $1), and hands out new work after it",
+    async ([helperState, , depth], { storeFixture }) => {
+      const s = await deliveryFixture(
+        storeFixture,
+        `linked-chat-stop-${helperState}-${depth.slice(0, 3)}`,
+      );
       const { environmentId, runnerBootId, runnerId, userId } = s.f;
       const task = s.f.thread.id;
-      const worker = await s.delegate("Plan the release");
+      let origin: Parameters<typeof s.delegate>[1];
+      let laterTurn: { bindingGeneration: number; runId: RunId; threadId: ThreadId } | undefined;
+      if (depth === "three levels") {
+        // A later turn of a worker whose own assignment is over hands out the work, so that
+        // assignment isn't named as the one above.
+        const lead = await s.delegate("Run the launch");
+        await lead.settle("The launch is planned.");
+        await s.store.enqueueThreadInput({
+          requestedBy: userId,
+          threadId: lead.thread.id,
+          idempotencyKey: "later-turn",
+          policy: "queue",
+          source: { kind: "human" },
+          content: [{ type: "text", text: "Have the release planned, too" }],
+        });
+        const later = await s.database
+          .selectFrom("runs")
+          .select("id")
+          .where("threadId", "=", lead.thread.id)
+          .where("status", "=", "queued")
+          .executeTakeFirstOrThrow();
+        const { bindingGeneration } = await startPersonalQueuedRunFixture(
+          s.store,
+          later.id,
+          runnerBootId,
+        );
+        origin = { kind: "run", parentRunId: later.id, parentThreadId: lead.thread.id };
+        laterTurn = { bindingGeneration, runId: later.id, threadId: lead.thread.id };
+      }
+      const worker = await s.delegate("Plan the release", origin);
       const helper = await s.delegate("Check the licences", {
         kind: "run",
         parentRunId: worker.run.id,
         parentThreadId: worker.thread.id,
       });
-      // The worker has nothing to do until its helper answers.
+      // Nobody above the helper has anything to do until it answers.
       await worker.settle("Waiting for the licences.");
+      if (laterTurn)
+        await s.store.commitRunnerEvent({
+          environmentId,
+          runnerBootId,
+          runnerId,
+          event: pendingEvent({
+            environmentId,
+            ...laterTurn,
+            ordinal: 1,
+            type: "run.completed",
+            data: { status: "completed" },
+          }),
+        });
       if (helperState === "answered") await helper.settle("All licences are fine.");
       const stop = {
         type: "thread.stop" as const,

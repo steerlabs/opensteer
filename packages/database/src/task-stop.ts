@@ -338,6 +338,37 @@ export function stopTask(
           type: input.type,
         })
         .execute();
+      // The Stop also stands at every task below that it reached, so that what comes back to one
+      // later needs to look nowhere else, whoever had handed out its work.
+      const reached = scope.threadIds.filter((threadId) => threadId !== input.threadId);
+      if (reached.length) {
+        const actorPrincipalId = await principalIdForUser(tx, input.requestedBy);
+        await tx
+          .insertInto("commands")
+          .values(
+            reached.map((threadId) => ({
+              id: createId("command"),
+              actorPrincipalId,
+              authoritySource: jsonValue({
+                kind: "platform",
+                cause: "task-stop",
+                commandId: id,
+                ...(input.authoritySource.chat === undefined ? {} : { fromChat: true }),
+              }),
+              dispatcherId: null,
+              environmentId: null,
+              idempotencyKey: `task-stop:${id}:${threadId}`,
+              lastError: null,
+              payload: jsonValue({ edges: [], runs: [] } satisfies TaskStopLedger),
+              requestedBy: input.requestedBy,
+              runId: null,
+              status: "succeeded" as const,
+              threadId,
+              type: input.type,
+            })),
+          )
+          .execute();
+      }
       return { ...receipt(interrupted, false), interruptCommands, revokedGrants };
     },
     (error) => error instanceof TransactionScopeChanged,
