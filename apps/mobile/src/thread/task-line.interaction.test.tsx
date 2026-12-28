@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { act, type ReactNode, type Ref } from "react";
-import { AccessibilityInfo } from "react-native";
+import { AccessibilityInfo, Platform } from "react-native";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,10 +11,10 @@ import {
   type AssignmentSummary,
   type WaitingRequest,
 } from "@opensteer/core";
-import type {
-  ActionReview,
-  AssignmentEntry,
-  TranscriptFixtureSnapshot,
+import {
+  conversationSubagents,
+  type AssignmentEntry,
+  type TranscriptFixtureSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 
@@ -33,8 +33,10 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
     Pressable: (
       props: Children & {
+        readonly accessibilityActions?: readonly { name: string; label: string }[];
         readonly accessibilityLabel?: string;
         readonly accessibilityState?: { readonly expanded?: boolean };
+        readonly onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
         readonly onLongPress?: () => void;
         readonly onPress?: () => void;
       },
@@ -42,7 +44,12 @@ vi.mock("react-native", () => {
       <button
         aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
+        data-stop-action={props.accessibilityActions?.find(({ name }) => name === "stop")?.label}
         onClick={props.onPress}
+        onKeyDown={({ key }) => {
+          if (props.accessibilityActions?.some(({ name }) => name === key))
+            props.onAccessibilityAction?.({ nativeEvent: { actionName: key } });
+        }}
         // A hold, as a test can fire one.
         onContextMenu={props.onLongPress}
       >
@@ -97,6 +104,11 @@ vi.mock("@expo/ui/community/menu", async () => {
 });
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
+  SecondaryButton: (props: { label: string; onPress: () => void; tone?: string }) => (
+    <button data-confirm={props.tone === "danger" || undefined} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
   monoFontFamily: "monospace",
   StatusDot: (props: {
     readonly live?: boolean;
@@ -112,17 +124,13 @@ vi.mock("../ui/primitives.js", () => ({
     />
   ),
 }));
-vi.mock("../ui/action-review.js", () => ({
-  ActionReviewSheet: (props: {
-    readonly review: ActionReview | null;
-    readonly confirmLabel: string;
-    readonly onConfirm: (review: ActionReview) => void;
-  }) =>
-    props.review === null ? null : (
-      <button data-confirm onClick={() => props.onConfirm(props.review!)}>
-        {props.confirmLabel}
-      </button>
-    ),
+vi.mock("../ui/sheet.js", () => ({
+  Sheet: (props: { title: string; children: ReactNode }) => (
+    <section role="dialog">
+      <h2>{props.title}</h2>
+      {props.children}
+    </section>
+  ),
 }));
 vi.mock("../ui/action-line.js", () => ({
   ActionLine: ({ line }: { readonly line: { readonly text: string } }) => <p>{line.text}</p>,
@@ -139,6 +147,7 @@ vi.mock("../ui/task-mark.js", () => ({
 }));
 
 const { TaskCards, TaskScopeContext } = await import("./task-line.js");
+const { AgentRow, AgentScopeProvider } = await import("./subagent-rows.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -149,6 +158,7 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
   shownMenus.length = 0;
+  Object.assign(Platform, { OS: "ios" });
 });
 
 /** The Host's tasks with `tasks` in place of its first, and `waiting` on the reader. */
@@ -262,6 +272,70 @@ function asking(client: MockHostClient, task: AssignmentSummary, title: string):
 const card = (node: HTMLElement) =>
   node.querySelector<HTMLButtonElement>('button[aria-label$="Open the task"]')!;
 
+it.each(["ios", "android"])(
+  "reviews the named subagent directly on a hold or accessible Stop on %s",
+  async (os) => {
+    Object.assign(Platform, { OS: os });
+    const client = new MockHostClient({ latencyMs: 0, places: "absent" });
+    clients.push(client);
+    await client.load();
+    const snapshot = client.getSnapshot();
+    const thread = snapshot.threads.find(({ title }) => title === "Subagents everywhere")!;
+    const { now, earlier } = conversationSubagents(snapshot, thread.id);
+    const working = now.find(({ title }) => title === "Trace the client")!;
+    const finished = earlier.find(({ title }) => title === "Inspect the contract")!;
+    const stop = vi.spyOn(client, "stopNode").mockResolvedValue(undefined);
+    const onOpen = vi.fn();
+    const node = document.createElement("div");
+    document.body.append(node);
+    const root = createRoot(node);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <AgentScopeProvider value={{ hostClient: client, onOpen }}>
+          <AgentRow card={working} />
+          <AgentRow card={finished} />
+        </AgentScopeProvider>,
+      ),
+    );
+    const row = (title: string) =>
+      node.querySelector<HTMLButtonElement>(`button[aria-label^="Subagent ${title},"]`)!;
+    const hold = (title: string) =>
+      act(() => {
+        row(title).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      });
+    const title = () => node.querySelector('[role="dialog"] h2')?.textContent;
+    expect(row(finished.title).hasAttribute("data-stop-action")).toBe(false);
+    hold(finished.title);
+    expect(title()).toBeUndefined();
+    act(() => row(working.title).click());
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ nodeId: working.nodeId }),
+    );
+    hold(working.title);
+    expect(shownMenus).toEqual([]);
+    expect(node.querySelector("[data-menu-action]")).toBeNull();
+    expect(title()).toBe("Stop Trace the client?");
+    expect(stop).not.toHaveBeenCalled();
+    const cancel = node.querySelector<HTMLButtonElement>('[role="dialog"] button')!;
+    expect(cancel.textContent).toBe("Keep working");
+    act(() => cancel.click());
+    expect(title()).toBeUndefined();
+    expect(row(working.title).dataset.stopAction).toBe("Stop subagent");
+    act(() => {
+      const action = new KeyboardEvent("keydown", { key: "stop", bubbles: true });
+      row(working.title).dispatchEvent(action);
+    });
+    expect(title()).toBe("Stop Trace the client?");
+    expect(stop).not.toHaveBeenCalled();
+    const confirm = node.querySelector<HTMLButtonElement>("[data-confirm]")!;
+    expect(confirm.textContent).toBe("Stop subagent");
+    await act(async () => confirm.click());
+    expect(stop).toHaveBeenCalledExactlyOnceWith(thread.id, working.nodeId);
+    expect(onOpen).toHaveBeenCalledOnce();
+  },
+);
+
 // Ways a task's row can fail on a phone: two states read alike or by colour
 // alone, its dot moves (a dot is state; only live words move in a transcript),
 // a lone row stops saying it is a task, or a tap no longer opens the task.
@@ -320,20 +394,15 @@ describe("a task's row on a phone", () => {
   });
 
   it("opens the task's menu from a hold on its row on Android, where the row takes the touch", async () => {
-    const { Platform } = await import("react-native");
-    const platform = Platform.OS;
-    try {
-      Object.assign(Platform, { OS: "android" });
-      const { node } = await linesFor((seeded) => [
-        variant(seeded, 0, { currentRunStatus: "running" }),
-      ]);
-      await act(async () =>
-        card(node).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
-      );
-      expect(shownMenus).toEqual(["open,stop"]);
-    } finally {
-      Object.assign(Platform, { OS: platform });
-    }
+    Object.assign(Platform, { OS: "android" });
+    const { node } = await linesFor((seeded) => [
+      variant(seeded, 0, { currentRunStatus: "running" }),
+    ]);
+    await act(async () =>
+      card(node).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
+    );
+    expect(shownMenus).toEqual(["open,stop"]);
+    expect(card(node).dataset.stopAction).toBe("Stop task");
   });
 
   it("leaves a hold on the row to iOS's own context menu", async () => {
@@ -344,6 +413,7 @@ describe("a task's row on a phone", () => {
       card(node).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
     );
     expect(shownMenus).toEqual([]);
+    expect(card(node).dataset.stopAction).toBe("Stop task");
   });
 
   it("answers Stop out of reach under the task, without asking or sending", async () => {
