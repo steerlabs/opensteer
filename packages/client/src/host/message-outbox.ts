@@ -135,6 +135,7 @@ export interface MessageDraftRecovery {
 /** What Edit came to: back in the draft, no room in the draft, or already on its way. */
 export type MessageTakeBack = "restored" | "occupied" | "sent";
 export interface MessageOutboxSnapshot {
+  /** Whether it may hold more than `messages`: it is read whole once the Home said who this is. */
   readonly loading: boolean;
   readonly issue: ClientIssue | null;
   readonly messages: readonly StoredMessage[];
@@ -481,6 +482,7 @@ class SessionMessageOutbox implements MessageOutbox {
 
   async #load(scope: ClientScope, generation: number, migrate = true): Promise<void> {
     if (!this.#current(scope, generation)) return;
+    const confirmed = this.#options.session.connection.getSnapshot().phase === "ready";
     try {
       const legacy = this.#legacy;
       let remaining = this.#legacyPending;
@@ -555,7 +557,7 @@ class SessionMessageOutbox implements MessageOutbox {
         this.#storageRetry = null;
         this.#storageAttempt = 0;
       }
-      this.#publishRows(entries, { loading: false, issue: null });
+      this.#publishRows(entries, { loading: !confirmed, issue: null });
       this.#drain();
     } catch {
       if (this.#current(scope, generation)) {

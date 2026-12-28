@@ -306,11 +306,13 @@ describe("app lifetime message delivery", () => {
       session.change({ phase: "recovering" });
       await go(moved(home));
       expect(rows(outbox)).toEqual([]);
-      expect(outbox.getSnapshot().loading).toBe(false);
+      // It says so: nobody may call a task missing that it is about to send.
+      expect(outbox.getSnapshot().loading).toBe(true);
       expect(store.records.size).toBe(1);
       session.change({ phase: "ready", readyRevision: 2 });
       await vi.advanceTimersByTimeAsync(0);
       expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(outbox.getSnapshot().loading).toBe(false);
       expect(sent).toEqual([]);
       outbox.dispose();
     });
