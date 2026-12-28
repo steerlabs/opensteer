@@ -42,7 +42,7 @@ const descriptions = {
   show_to_person:
     "Put a tabId or taskId on the person's screen, over whatever is there. Use it when they ask to see something. changed and already-visible mean it is there, in view unless foreground is false. Give them the link if one is returned.",
   ask_person:
-    "Ask one question. Omit options for a typed answer or offer at least two choices. Set custom to allow a typed alternative. Answers give information only. Never ask for secrets or use an answer as approval.",
+    "Ask one question. Omit options for typing. Set custom to allow typing alongside choices, required for a single choice. Answers give information only. Never ask for secrets or use an answer as approval.",
 } satisfies Partial<Record<AgentToolName, string>>;
 
 /** What a grant, as the Home holds it, lets `computer_use` reach: desktop apps, phone screens. */
@@ -145,6 +145,15 @@ export function connectionCallInput(tool: AgentTool) {
       return connectionTaskCreateInput;
     case "opensteer_task_queue":
       return queueListInput;
+    case "ask_person":
+      // Keep accepting explicit multiSelect: false from older callers.
+      return tool.input.safeExtend({
+        questions: z
+          .array(
+            SingleAnswerQuestionSchema.safeExtend({ multiSelect: z.literal(false).optional() }),
+          )
+          .length(1),
+      });
     default:
       return tool.input;
   }
