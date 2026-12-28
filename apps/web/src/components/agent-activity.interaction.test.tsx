@@ -645,6 +645,60 @@ describe("AgentTranscript work", () => {
     }
   });
 
+  it("keeps a manual fold when earlier rows change the start of a selected turn", () => {
+    const reply = { ...note, id: "answer", body: "Finished." };
+    const settled = { ...run, replyMessageId: reply.id };
+    const reveal = { id: note.id };
+    const container = mount([]);
+    const root = roots.at(-1)!;
+    const draw = (entries: TranscriptEntry[]) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <AgentTranscript entries={entries} revealMessage={reveal} />
+          </MemoryRouter>,
+        ),
+      );
+    const step = tool();
+    draw([settled, step, note, reply]);
+    expect(status(container).getAttribute("aria-expanded")).toBe("true");
+    click(status(container));
+    const joined: MessageEntry = {
+      ...note,
+      id: "joined",
+      messageKind: "input",
+      body: "Add this too.",
+      author: { kind: "human", principalId: "me", displayName: "Me" },
+    };
+    draw([settled, joined, step, note, reply]);
+    expect(status(container).getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain(note.body);
+  });
+
+  it("keeps a selected step visible when the page with its reply arrives", () => {
+    const fallback = { ...note, id: "fallback", body: "Fallback last word." };
+    const reply = { ...note, id: "named-reply", body: "Named reply." };
+    const settled = { ...run, replyMessageId: reply.id };
+    const reveal = { id: fallback.id };
+    const container = mount([settled, tool(), fallback]);
+    const root = roots.at(-1)!;
+    const draw = (entries: TranscriptEntry[]) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <AgentTranscript entries={entries} revealMessage={reveal} />
+          </MemoryRouter>,
+        ),
+      );
+    const step = tool();
+    draw([settled, step, fallback]);
+    expect(status(container).getAttribute("aria-expanded")).toBe("false");
+    draw([settled, reply, step, fallback]);
+    expect(status(container).getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain(fallback.body);
+    expect(container.textContent).toContain(reply.body);
+  });
+
   it("does not reapply a visible reveal when the named reply loads later", () => {
     const fallback = { ...note, id: "fallback", body: "Fallback last word." };
     const reply = { ...note, id: "named-reply", body: "Named reply." };

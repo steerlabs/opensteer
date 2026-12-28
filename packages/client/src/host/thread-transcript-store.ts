@@ -54,7 +54,48 @@ export type TranscriptPageAsk = {
  */
 export type TranscriptPageInstall = "installed" | "stale" | "moved";
 
+/** A page around a search hit. It can be far from the live tail and never enters its checkpoint. */
+interface MessageContext {
+  readonly messageId: string;
+  readonly items: ReadonlyMap<string, TranscriptItem>;
+  readonly historyIds: readonly string[];
+  readonly ids: readonly string[];
+  readonly before: TranscriptOrderCursor | null;
+  readonly after: TranscriptOrderCursor | null;
+  readonly last: Pick<TranscriptItem, "id" | "position">;
+}
+
+function updateContext(
+  context: MessageContext,
+  id: string,
+  sequence: string,
+  value?: TranscriptItem,
+) {
+  const old = context.items.get(id);
+  if (old && (value ? !newer(old, value.revision) : BigInt(old.revision) > BigInt(sequence)))
+    return context;
+  // A card can move to the live tail under its old id. Keep supporting Run
+  // metadata outside the page, but never show a row outside its bounds.
+  const edge = context.before;
+  if (
+    value &&
+    (!old || context.historyIds.includes(id)) &&
+    (comparePosition(value, context.last) > 0 ||
+      (edge && comparePosition(value, { id: edge.beforeId, position: edge.beforePosition }) < 0))
+  )
+    value = undefined;
+  if (!old && !value) return context;
+  const items = new Map(context.items);
+  if (value) items.set(id, value);
+  else items.delete(id);
+  const ids = sortedIds(items);
+  const history = new Set(context.historyIds);
+  if (value && !old) history.add(id);
+  return { ...context, items, ids, historyIds: ids.filter((id) => history.has(id)) };
+}
+
 export interface TranscriptState {
+  readonly messageContext?: MessageContext | undefined;
   readonly generation: number;
   readonly through: string | null;
   readonly synchronized: boolean;
@@ -194,7 +235,9 @@ export function transcriptMessageKind(item: Extract<TranscriptItem, { kind: "mes
  * first of them it belongs beside (the Run's own steps, never a message sent into it), so it joins
  * their turn rather than standing as a row of its own. One with no such row draws nothing.
  */
-export function placeRunCards(state: TranscriptState): readonly string[] {
+export function placeRunCards(
+  state: Pick<TranscriptState, "ids" | "items" | "historyIds" | "activeIds">,
+): readonly string[] {
   if (state.ids.length === state.historyIds.length) return state.ids;
   const history = new Set(state.historyIds);
   const held = new Map<TranscriptItem["runId"], string[]>();
@@ -399,6 +442,7 @@ export class ThreadTranscriptStore {
         let queueEntries: Map<string, WaitingInputView> | undefined;
         let assignments: Map<string, AssignmentSummary | null> | undefined;
         let snapshot = state.snapshot;
+        let messageContext = state.messageContext;
         let threadSequence = state.threadSequence;
         for (const change of frame.changes) {
           switch (change.entityKind) {
@@ -476,6 +520,13 @@ export class ThreadTranscriptStore {
                 sequence: change.sequence,
                 ...(change.operation === "upsert" ? { value: change.value } : {}),
               });
+              if (messageContext)
+                messageContext = updateContext(
+                  messageContext,
+                  change.entityId,
+                  change.sequence,
+                  change.operation === "upsert" ? change.value : undefined,
+                );
               const provisional = (liveItems ?? state.liveItems).has(change.entityId);
               if (provisional) {
                 liveItems ??= new Map(state.liveItems);
@@ -559,6 +610,7 @@ export class ThreadTranscriptStore {
           {
             ...state,
             through: frame.throughSequence,
+            messageContext,
             snapshot,
             threadSequence,
             liveItems: liveItems ?? state.liveItems,
@@ -621,6 +673,7 @@ export class ThreadTranscriptStore {
       {
         ...state,
         through,
+        messageContext: undefined,
         snapshot,
         threadSequence: through,
         synchronized: state.synchronized,
@@ -693,6 +746,78 @@ export class ThreadTranscriptStore {
       inputQueue: inputQueueOf(state.snapshot!.thread.id, queue, queueEntries, state.inputQueue),
     });
     return true;
+  }
+
+  /** A second hit on the same page needs neither a read nor new page boundaries. */
+  selectMessageContext(messageId: string) {
+    const context = this.#state.messageContext;
+    if (
+      !context ||
+      !context.historyIds.some((id) => {
+        const item = context.items.get(id);
+        return item?.kind === "message" && item.messageId === messageId;
+      })
+    )
+      return false;
+    if (context.messageId !== messageId)
+      this.#set({ ...this.#state, messageContext: { ...context, messageId } });
+    return true;
+  }
+
+  closeMessageContext() {
+    if (this.#state.messageContext)
+      this.#set({ ...this.#state, messageContext: undefined }, !this.#state.synchronized);
+  }
+
+  installMessageContext(
+    page: Page,
+    ask: { messageId: string } | "earlier" | "later",
+    read: number,
+  ): TranscriptPageInstall {
+    const state = this.#state;
+    if (
+      !state.synchronized ||
+      !this.#readable(read) ||
+      BigInt(page.revision) < BigInt(state.snapshotThrough ?? "0")
+    )
+      return "stale";
+    const held = typeof ask === "string" ? state.messageContext : undefined;
+    if (typeof ask === "string" && !held) return "moved";
+    const items = new Map(held?.items);
+    for (const row of [...(page.runs ?? []), ...page.items]) {
+      const current = items.get(row.id);
+      if (!current || newer(current, row.revision)) items.set(row.id, row);
+    }
+    const history = new Set([...(held?.historyIds ?? []), ...page.items.map((row) => row.id)]);
+    const ids = sortedIds(items);
+    const last = (ask === "earlier" ? held?.last : page.items.at(-1)) ?? held?.last;
+    if (!last) return "moved";
+    let context: MessageContext = {
+      last: { id: last.id, position: last.position },
+      messageId: typeof ask === "string" ? held!.messageId : ask.messageId,
+      items,
+      ids,
+      historyIds: ids.filter((id) => history.has(id)),
+      before: ask === "later" ? held!.before : page.nextBefore,
+      after: ask === "earlier" ? held!.after : (page.nextAfter ?? null),
+    };
+    for (const change of this.#pending.values()) {
+      if (change.kind === "item")
+        context = updateContext(context, change.id, change.sequence, change.value);
+    }
+    if (
+      !context.historyIds.some((id) => {
+        const item = context.items.get(id);
+        return item?.kind === "message" && item.messageId === context.messageId;
+      })
+    )
+      return "moved";
+    this.#set({
+      ...state,
+      messageContext: context,
+      readRevision: maxRevision(state.readRevision, page.revision),
+    });
+    return "installed";
   }
 
   installPage(
