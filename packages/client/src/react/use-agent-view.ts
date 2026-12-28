@@ -9,6 +9,7 @@ import type { HostClient, HostSnapshot, WaitingRequestView } from "../host/clien
 import { connectedAgentPhase } from "../host/connected-agent-view.js";
 import { useConnectedAgentHistory } from "./use-connected-agent-history.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
+import { useResumeDelay } from "./use-resume-delay.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 const sameAsks = (left: readonly WaitingRequestView[], right: readonly WaitingRequestView[]) =>
@@ -90,8 +91,9 @@ export function useAgentView(
   const stop = useCallback(() => stopAgent?.(id) ?? Promise.resolve(false), [id, stopAgent]);
   const resume = useCallback(() => resumeAgent?.(id) ?? Promise.resolve(false), [id, resumeAgent]);
   const controlBusy =
-    agents.pending === connectionId &&
-    (agents.pendingAction === "stop" || agents.pendingAction === "resume");
+    useResumeDelay(dock?.control?.kind) ||
+    (agents.pending === connectionId &&
+      (agents.pendingAction === "stop" || agents.pendingAction === "resume"));
   return {
     /** The roster's state: whether the connection list is read, and how that went. */
     agents,
@@ -102,7 +104,7 @@ export function useAgentView(
     receipt,
     history,
     dock,
-    /** Stop or Resume is on its way to the Home. */
+    /** A control is pending or Resume just took the place of Stop. */
     controlBusy,
     stop,
     resume,
