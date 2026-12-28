@@ -1,3 +1,4 @@
+import { requireDeploymentAddress } from "../database/deployment-addresses.js";
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
 import {
@@ -2081,13 +2082,7 @@ export class CloudComputerStore {
         );
       // A new Home makes an Opensteer of its own. One that names somebody else's is refused before
       // its word is written down.
-      const named = await tx
-        .selectFrom("deployments")
-        .select("ownerAccountId")
-        .where("id", "=", input.identity.deploymentId)
-        .executeTakeFirst();
-      if (named && named.ownerAccountId !== row.accountId)
-        throw new ControlPlaneError("conflict", "This Home names another account's Opensteer");
+      await requireDeploymentAddress(tx, input.identity.deploymentId, row.accountId);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", id)
@@ -3306,6 +3301,7 @@ export class CloudComputerStore {
         return { recorded: false, setup: false };
       }
       if (!listed && !existingOther) {
+        await requireDeploymentAddress(tx, deploymentId, job.accountId);
         await tx
           .insertInto("deployments")
           .values({

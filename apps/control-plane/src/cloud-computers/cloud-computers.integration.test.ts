@@ -360,6 +360,19 @@ integration("Cloud Computer Account service", () => {
     expect(await cloud.show(id)).toMatchObject({ reason: "Your subscription ended." });
   });
 
+  it("reads the record of addresses at a first boot", async () => {
+    const original = await createAccount();
+    const { host } = await insertMacDeployment(database, original.id);
+    await database.deleteFrom("deployments").where("id", "=", host.deploymentId).execute();
+    const { id } = await buy();
+    const computer = (await getDesired(id))!;
+    await bootable(computer);
+    const refused = await complete(computer, { ...identity, deploymentId: host.deploymentId });
+    expect(refused.statusCode).toBe(409);
+    expect((await getDesired(id))?.observedIdentity).toBeUndefined();
+    expect((await complete(computer)).statusCode).toBe(200);
+  });
+
   it("starts boot expiry on server creation, fences revisions, and pins only boot-complete", async () => {
     const { id } = await buy();
     expect(

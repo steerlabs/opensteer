@@ -1,3 +1,4 @@
+import { requireDeploymentAddress } from "../database/deployment-addresses.js";
 import {
   recordBrowserGrant,
   type CloudBrowserGrantSource,
@@ -205,7 +206,12 @@ export class PersonalRemoteAccountService {
           }
           return this.#cipher.openIssue(request.operationId, existing.sealedIssue);
         }
-        await requirePersonalDeploymentAvailable(transaction, authority, authorityFingerprint);
+        await requirePersonalDeploymentAvailable(
+          transaction,
+          ownerAccountId,
+          authority,
+          authorityFingerprint,
+        );
         // The Account may already hold this Host's authority under a different
         // operation, because its client lost the journal that names that
         // operation. The Account supersedes its own stale attempt instead of
@@ -359,6 +365,7 @@ export class PersonalRemoteAccountService {
       });
       await requirePersonalAuthorityAvailable(
         transaction,
+        challenge.ownerAccountId,
         authority,
         hostKeyFingerprint(authorityEnvelope.publicKey.spki),
         challengeId,
@@ -552,6 +559,7 @@ export class PersonalRemoteAccountService {
       const authorityFingerprint = hostKeyFingerprint(authorityEnvelope.publicKey.spki);
       await requirePersonalAuthorityAvailable(
         transaction,
+        challenge.ownerAccountId,
         authority,
         authorityFingerprint,
         challenge.challengeId,
@@ -1010,9 +1018,16 @@ async function requireAccount(
 /** Refuses when any Deployment already holds one of this Host's identities. */
 async function requirePersonalDeploymentAvailable(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
+  ownerAccountId: ControlPlaneAccountId,
   authority: ReturnType<typeof PersonalHostAccessAuthoritySchema.parse>,
   authorityFingerprint: string,
 ): Promise<void> {
+  await requireDeploymentAddress(
+    transaction,
+    authority.deploymentId,
+    ownerAccountId,
+    authorityFingerprint,
+  );
   const deployment = await transaction
     .selectFrom("deployments")
     .select("id")
@@ -1068,11 +1083,17 @@ async function liveAuthorityChallenges(
 
 async function requirePersonalAuthorityAvailable(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
+  ownerAccountId: ControlPlaneAccountId,
   authority: ReturnType<typeof PersonalHostAccessAuthoritySchema.parse>,
   authorityFingerprint: string,
   completingChallengeId?: PersonalHostAccountLinkChallengeId,
 ): Promise<void> {
-  await requirePersonalDeploymentAvailable(transaction, authority, authorityFingerprint);
+  await requirePersonalDeploymentAvailable(
+    transaction,
+    ownerAccountId,
+    authority,
+    authorityFingerprint,
+  );
   const live = await liveAuthorityChallenges(
     transaction,
     authority,

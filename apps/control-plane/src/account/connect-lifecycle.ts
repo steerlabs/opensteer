@@ -166,6 +166,8 @@ export class ConnectLifecycleService {
     const request = ProvisionConnectRequestSchema.parse(requestInput);
     return this.#withDeploymentLock(deploymentId, async (database) => {
       await this.#settleHandoffLocked(database, deploymentId);
+      // What the sweep would do later comes first here.
+      await this.#revokeOrphanLocked(database, deploymentId);
       const begun = await this.#beginProvision(database, ownerAccountId, deploymentId, request);
       let provisioned;
       try {
@@ -548,39 +550,46 @@ export class ConnectLifecycleService {
     let revoked = 0;
     for (const { deploymentId } of orphans) {
       try {
-        const removed = await this.#withDeploymentLock(deploymentId, async (database) => {
-          const orphan = await database
-            .selectFrom("deploymentConnectOrphans")
-            .selectAll()
-            .where("deploymentId", "=", deploymentId)
-            .executeTakeFirst();
-          if (!orphan) return false;
-          // Linked again since: what carries its name is no orphan any more.
-          const linkedAgain = await database
-            .selectFrom("deploymentConnectResources")
-            .select("deploymentId")
-            .where("deploymentId", "=", deploymentId)
-            .executeTakeFirst();
-          if (!linkedAgain) {
-            await this.#provider.delete({
-              deploymentId,
-              hostname: orphan.hostname,
-              ...(orphan.legacyHostname ? { legacyHostname: orphan.legacyHostname } : {}),
-              tunnelId: orphan.tunnelId,
-            });
-          }
-          await database
-            .deleteFrom("deploymentConnectOrphans")
-            .where("deploymentId", "=", deploymentId)
-            .executeTakeFirstOrThrow();
-          return true;
-        });
+        const removed = await this.#withDeploymentLock(deploymentId, (database) =>
+          this.#revokeOrphanLocked(database, deploymentId),
+        );
         if (removed) revoked += 1;
       } catch (error) {
         onError?.(deploymentId, error);
       }
     }
     return revoked;
+  }
+
+  async #revokeOrphanLocked(
+    database: Kysely<ControlPlaneDatabaseSchema>,
+    deploymentId: DeploymentId,
+  ): Promise<boolean> {
+    const orphan = await database
+      .selectFrom("deploymentConnectOrphans")
+      .selectAll()
+      .where("deploymentId", "=", deploymentId)
+      .executeTakeFirst();
+    if (!orphan) return false;
+    // Linked again since: what carries its name is no orphan any more.
+    const linkedAgain = await database
+      .selectFrom("deploymentConnectResources")
+      .select("deploymentId")
+      .where("deploymentId", "=", deploymentId)
+      .executeTakeFirst();
+    if (!linkedAgain) {
+      await this.#provider.delete({
+        deploymentId,
+        hostname: orphan.hostname,
+        ...(orphan.legacyHostname ? { legacyHostname: orphan.legacyHostname } : {}),
+        tunnelId: orphan.tunnelId,
+      });
+    }
+    await database
+      .deleteFrom("deploymentConnectOrphans")
+      .where("deploymentId", "=", deploymentId)
+      .executeTakeFirstOrThrow();
+    return true;
   }
 
   /**

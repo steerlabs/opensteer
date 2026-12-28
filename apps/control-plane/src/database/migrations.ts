@@ -1,3 +1,4 @@
+import { deploymentAddressesMigration } from "./deployment-addresses.js";
 import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
 import { cloudComputerInvitationMigration } from "../cloud-computers/invitations.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
@@ -548,7 +549,7 @@ export const pluginOAuthOnlyBrokerMigration: Migration = {
   },
 };
 
-const migrationProvider = {
+export const migrationProvider = {
   async getMigrations(): Promise<Record<string, Migration>> {
     return {
       "0001_baseline": baselineMigration,
@@ -896,6 +897,7 @@ const migrationProvider = {
           end $$`.execute(db);
         },
       },
+      "0087_deployment_addresses": deploymentAddressesMigration,
     };
   },
 };

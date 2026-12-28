@@ -675,6 +675,11 @@ export interface ControlPlaneDatabaseSchema {
   deploymentConnect: DeploymentConnectTable;
   personalHostAccountLinkChallenges: PersonalHostAccountLinkChallengeTable;
   deploymentConnectResources: DeploymentConnectResourceTable;
+  deploymentAddressOwners: {
+    deploymentId: string;
+    ownerAccountId: string | null;
+    hostKeyFingerprint: string | null;
+  };
   deploymentConnectOrphans: DeploymentConnectOrphanTable;
   deploymentConnectOperations: DeploymentConnectOperationTable;
   deploymentAdoptionOperations: DeploymentAdoptionOperationTable;

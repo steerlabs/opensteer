@@ -453,6 +453,16 @@ export function cloudComputerFixture(
       .deleteFrom("deployments")
       .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
       .execute();
+    // This suite reuses one synthetic deployment ID across unrelated Accounts.
+    const fixtureDeployment = DeploymentIdSchema.parse(identity.deploymentId);
+    await database
+      .deleteFrom("deploymentAddressOwners")
+      .where("deploymentId", "=", fixtureDeployment)
+      .execute();
+    await database
+      .deleteFrom("deploymentConnectOrphans")
+      .where("deploymentId", "=", fixtureDeployment)
+      .execute();
     checkout.mockClear();
     eraseKey.mockReset().mockImplementation(vault.destroy);
     purge.mockReset().mockResolvedValue(true);
