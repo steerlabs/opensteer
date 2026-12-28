@@ -944,60 +944,57 @@ for (const [stage, repository, signalAt, requested] of [
   ["upload", "slow", "Uploaded 50%", "SIGINT"],
   ["restart", "restart", "restarting", "SIGTERM"],
 ]) {
-  await test(
-    `A backup interrupted by ${requested} during ${stage} recovers before returning`,
-    async (t) => {
-      const { home, start } = backupHome(t);
-      const sibling = spawn("sleep", ["30"]);
-      t.after(() => sibling.kill());
-      const child = start(repository);
-      let stdout = "";
-      let stderr = "";
-      const signals = [signalAt, "recovering"];
-      const delivered = [];
-      let recoveredAtExit = false;
-      child.once("exit", () => {
-        recoveredAtExit = existsSync(resolve(home, "recovered"));
-      });
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk;
-        if (signals.length && stdout.includes(signals[0])) {
-          signals.shift();
-          delivered.push(child.kill(requested));
-        }
-      });
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk;
-      });
-      const [status, signal] = await once(child, "close");
-      assert.equal(status, 143, stderr);
-      assert.equal(signal, null);
-      assert.deepEqual(delivered, [true, true]);
-      assert.equal(recoveredAtExit, true);
-      assert.equal(existsSync(resolve(home, "process-search")), false);
-      assert.deepEqual(signals, [], stderr);
-      assert.equal(sibling.exitCode, null);
-      assert.equal(sibling.signalCode, null);
-      assert.doesNotMatch(stderr, /upload returned/u);
-      if (stage === "upload") {
-        assert.doesNotMatch(stdout, /snapshot .* saved/u);
-        assert.match(stderr, /may already have been saved.*opensteer-home snapshots/u);
-        assert.equal(existsSync(resolve(home, "stopped")), true);
-      } else {
-        assert.match(stderr, /snapshot 1234abcd/u);
-        assert.doesNotMatch(stderr, /may already have been saved/u);
+  await test(`A backup interrupted by ${requested} during ${stage} recovers before returning`, async (t) => {
+    const { home, start } = backupHome(t);
+    const sibling = spawn("sleep", ["30"]);
+    t.after(() => sibling.kill());
+    const child = start(repository);
+    let stdout = "";
+    let stderr = "";
+    const signals = [signalAt, "recovering"];
+    const delivered = [];
+    let recoveredAtExit = false;
+    child.once("exit", () => {
+      recoveredAtExit = existsSync(resolve(home, "recovered"));
+    });
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      if (signals.length && stdout.includes(signals[0])) {
+        signals.shift();
+        delivered.push(child.kill(requested));
       }
-      assert.equal(existsSync(resolve(home, "upload")), false);
-      assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
-      assert.equal(stdout.match(/^started$/gmu)?.length, 1);
-      assert.deepEqual(stderr.match(/stopped by SIG[A-Z]+/gu), [`stopped by ${requested}`]);
-      assert.match(stderr, /Starting Home services again\.\nHome services were started again\.\n/u);
-      assert.deepEqual(
-        readdirSync(home).filter((name) => name.startsWith("backup.")),
-        [],
-      );
-    },
-  );
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const [status, signal] = await once(child, "close");
+    assert.equal(status, 143, stderr);
+    assert.equal(signal, null);
+    assert.deepEqual(delivered, [true, true]);
+    assert.equal(recoveredAtExit, true);
+    assert.equal(existsSync(resolve(home, "process-search")), false);
+    assert.deepEqual(signals, [], stderr);
+    assert.equal(sibling.exitCode, null);
+    assert.equal(sibling.signalCode, null);
+    assert.doesNotMatch(stderr, /upload returned/u);
+    if (stage === "upload") {
+      assert.doesNotMatch(stdout, /snapshot .* saved/u);
+      assert.match(stderr, /may already have been saved.*opensteer-home snapshots/u);
+      assert.equal(existsSync(resolve(home, "stopped")), true);
+    } else {
+      assert.match(stderr, /snapshot 1234abcd/u);
+      assert.doesNotMatch(stderr, /may already have been saved/u);
+    }
+    assert.equal(existsSync(resolve(home, "upload")), false);
+    assert.match(stdout, /Uploaded 50%.*\nrecovering\nstarted\n$/su);
+    assert.equal(stdout.match(/^started$/gmu)?.length, 1);
+    assert.deepEqual(stderr.match(/stopped by SIG[A-Z]+/gu), [`stopped by ${requested}`]);
+    assert.match(stderr, /Starting Home services again\.\nHome services were started again\.\n/u);
+    assert.deepEqual(
+      readdirSync(home).filter((name) => name.startsWith("backup.")),
+      [],
+    );
+  });
 }
 
 await test("build-images.sh writes the manifest where it was asked, and checks that first", (t) => {
