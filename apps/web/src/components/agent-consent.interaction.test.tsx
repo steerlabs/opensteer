@@ -498,7 +498,7 @@ describe("agent consent", () => {
     const second = await mount(host);
     await act(async () => buttonNamed(second.container, "Allow").click());
     expect(second.container.textContent).toContain("Already answered");
-    expect(second.container.textContent).toContain("You answered this on another device.");
+    expect(second.container.textContent).toContain("This request is closed.");
   });
 
   it("offers Try again when the request could not be read", async () => {

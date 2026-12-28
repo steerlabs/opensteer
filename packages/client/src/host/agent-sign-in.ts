@@ -70,6 +70,15 @@ export function sameAgentSignIns(
   return signIns.filter((entry) => agent(entry) === agent(signIn)).length;
 }
 
+/** A closed request and one that timed out both read as not found. The reason tells them apart. */
+export function agentConsentReadFailure(error: unknown): {
+  readonly kind: "answered" | "expired" | "failed";
+} {
+  const { code, reason } = classifyClientFailure(error);
+  if (reason === agentConnectionConsentRefusals.answered) return { kind: "answered" };
+  return code === "not_found" ? { kind: "expired" } : { kind: "failed" };
+}
+
 /** The Home refused an approval for its code: none was given, or it did not match. */
 export function signInCodeRefusal(error: unknown): "required" | "mismatch" | null {
   const reason = classifyClientFailure(error).reason;
