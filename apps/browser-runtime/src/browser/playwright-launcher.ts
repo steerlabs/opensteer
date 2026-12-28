@@ -1379,6 +1379,32 @@ async function lookupTargetId(
   }
 }
 
+/**
+ * Freezes or thaws a page. The browser answers for it at once; only the page's own answer says
+ * that it did so and handed over its state (scroll, form controls), so it is waited for, briefly.
+ */
+async function setPageLifecycle(
+  context: PlaywrightBrowserContext,
+  page: Page,
+  state: "frozen" | "active",
+): Promise<void> {
+  const session = await withTimeout(context.newCDPSession(page), 1_000, {
+    timeoutError: () => new Error("Freeze CDP attach timed out."),
+  });
+  try {
+    await withTimeout(session.send("Page.setWebLifecycleState", { state }), 1_000, {
+      timeoutError: () => new Error("Freeze timed out."),
+    });
+    await withTimeout(session.send("Runtime.runIfWaitingForDebugger"), 500, {
+      timeoutError: () => new Error("The page did not answer."),
+    }).catch(() => undefined);
+  } finally {
+    await withTimeout(session.detach(), 500, {
+      timeoutError: () => new Error("Freeze detach timed out."),
+    }).catch(() => undefined);
+  }
+}
+
 type Named =
   | { readonly kind: "none" }
   | { readonly kind: "one"; readonly row: ChromiumTabEntry }
@@ -2173,22 +2199,7 @@ class PlaywrightContextHandle implements BrowserContext {
    * discard. Best effort: the discard still goes on, so no page stays running unowned.
    */
   private async freezeBeforeDiscard(page: Page): Promise<void> {
-    let session: PlaywrightCdpSession | undefined;
-    try {
-      session = await withTimeout(this.context.newCDPSession(page), 1_000, {
-        timeoutError: () => new Error("Freeze CDP attach timed out."),
-      });
-      await withTimeout(session.send("Page.setWebLifecycleState", { state: "frozen" }), 1_000, {
-        timeoutError: () => new Error("Freeze timed out."),
-      });
-    } catch {
-      // Best-effort flush.
-    } finally {
-      if (session)
-        await withTimeout(session.detach(), 500, {
-          timeoutError: () => new Error("Freeze detach timed out."),
-        }).catch(() => undefined);
-    }
+    await setPageLifecycle(this.context, page, "frozen").catch(() => undefined);
   }
 
   /**
@@ -3041,22 +3052,8 @@ class PlaywrightPageHandle implements BrowserPage {
     // V1: a sleep reads the page's protections on a frozen page; one that does not go ahead thaws
     // it. A page that could not be frozen reads as not known.
     this.freeze = async () => {
-      const lifecycle = async (state: "frozen" | "active") => {
-        const session = await withTimeout(this.context.newCDPSession(this.page), 1_000, {
-          timeoutError: () => new Error("Freeze CDP attach timed out."),
-        });
-        try {
-          await withTimeout(session.send("Page.setWebLifecycleState", { state }), 1_000, {
-            timeoutError: () => new Error("Freeze timed out."),
-          });
-        } finally {
-          await withTimeout(session.detach(), 500, {
-            timeoutError: () => new Error("Freeze detach timed out."),
-          }).catch(() => undefined);
-        }
-      };
-      await lifecycle("frozen");
-      return () => lifecycle("active");
+      await setPageLifecycle(this.context, this.page, "frozen");
+      return () => setPageLifecycle(this.context, this.page, "active");
     };
     page.on("request", (request) => {
       if (!["GET", "HEAD"].includes(request.method())) this.uploads.add(request);
