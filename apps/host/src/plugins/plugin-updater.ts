@@ -82,6 +82,8 @@ export interface PluginUpdaterOptions {
   readonly directory: string;
   readonly releaseVersion: string;
   readonly clock?: Clock;
+  /** Stop checking the catalog as soon as the Home begins to close. */
+  readonly stopping?: AbortSignal;
   readonly onError: (error: unknown) => void;
 }
 
@@ -187,7 +189,7 @@ export class PluginUpdater {
     let failed = false;
     let waiting = false;
     const attempt: Attempt = async (id, work) => {
-      if (this.#closing.signal.aborted) return;
+      if (this.#closing.signal.aborted || this.#options.stopping?.aborted) return;
       try {
         if (!(await work())) waiting = true;
       } catch (error) {
@@ -217,9 +219,11 @@ export class PluginUpdater {
         looked = true;
         this.#nextCheck = this.#clock.now() + Math.round(checkEveryMs * (0.75 + Math.random() / 2));
       } catch (error) {
+        if (this.#options.stopping?.aborted) return null;
         onError(error);
         failed = true;
       }
+    if (this.#options.stopping?.aborted) return null;
     if (company?.given.size) await company.bring(attempt);
     const newest = await catalog.newest();
     const installed = own ? await plugins.fromCatalog(ownerId) : [];
