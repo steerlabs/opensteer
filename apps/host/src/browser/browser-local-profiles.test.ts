@@ -65,7 +65,7 @@ it("binds an empty profile once, acknowledges readiness durably, and refuses cha
   expect(bind).toHaveBeenCalledTimes(1);
 });
 
-it("refreshes open tasks' browser usage after each deleted tombstone's reconciliation commits", async () => {
+it("names a profile without a record, and refreshes open tasks' browser usage after each deleted tombstone's reconciliation commits", async () => {
   const deploymentId = createId("deployment");
   const runnerId = createId("runner");
   const storageInstanceId = randomUUID();
@@ -79,6 +79,7 @@ it("refreshes open tasks' browser usage after each deleted tombstone's reconcili
     engine: "chromium",
   });
   const kept = binding(),
+    unrecorded = binding(),
     deleted = binding(),
     // A tombstone the Host already archived, re-sent as every attach does.
     resent = binding();
@@ -86,7 +87,10 @@ it("refreshes open tasks' browser usage after each deleted tombstone's reconcili
   const repository = {
     reconcileBrowserProfileInventory: vi.fn(async (claim: { binding: LocalProfileBinding }) => {
       order.push(`committed ${claim.binding.profileId}`);
-      return { archived: claim.binding.profileId === deleted.profileId };
+      return {
+        archived: claim.binding.profileId === deleted.profileId,
+        ...(claim.binding.profileId === unrecorded.profileId ? { unrecorded: true as const } : {}),
+      };
     }),
   } as unknown as BrowserLocalProfileRepository;
   const profiles = new BrowserLocalProfiles({
@@ -94,6 +98,7 @@ it("refreshes open tasks' browser usage after each deleted tombstone's reconcili
     repository,
     baseUrl: new URL("https://host.test"),
     onProfileArchived: () => order.push("refreshed"),
+    onUnrecorded: (profileId, holder) => order.push(`unrecorded ${profileId} on ${holder}`),
     onReconciled: async (profileId) => {
       order.push(`reconciled ${profileId}`);
     },
@@ -112,6 +117,7 @@ it("refreshes open tasks' browser usage after each deleted tombstone's reconcili
       storageInstanceId,
       complete: true,
       profiles: [
+        { phase: "ready", binding: unrecorded },
         { phase: "ready", binding: kept },
         { phase: "deleted", binding: deleted, deletionId: randomUUID(), erasure: "deleted" },
         { phase: "deleted", binding: resent, deletionId: randomUUID(), erasure: "deleted" },
@@ -119,6 +125,9 @@ it("refreshes open tasks' browser usage after each deleted tombstone's reconcili
     } as never,
   );
   expect(order).toEqual([
+    `committed ${unrecorded.profileId}`,
+    `unrecorded ${unrecorded.profileId} on ${runnerId}`,
+    `reconciled ${unrecorded.profileId}`,
     `committed ${kept.profileId}`,
     `reconciled ${kept.profileId}`,
     `committed ${deleted.profileId}`,
