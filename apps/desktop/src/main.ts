@@ -1240,7 +1240,9 @@ async function runDesktop(
     userDataDirectory: app.getPath("userData"),
     accountIssuer: loaded.config.accountUrl,
     extraCertificateAuthorities: loaded.config.extraCertificateAuthorities,
-    agentHome: loaded.config.trial?.agentHome ?? null,
+    // TRIAL ONLY: two computers share this Mac, so each names its agents' folder itself. It is the
+    // same place the Home takes by default for a person's own account.
+    agentHome: loaded.config.trial?.agentHome ?? path.join(homedir(), "Opensteer"),
     catalog: deploymentCatalog,
     computerUse: computerUseForSlots,
     credentials: new NativePersonalDeploymentCredentials(protectedStorage, {
