@@ -249,7 +249,9 @@ describeStore("agent Thread history", (it) => {
       failure: { code: "dispatch_failed", message: "The AI engine could not be started." },
     });
     expect(JSON.stringify(failed)).not.toContain("Sign in on");
-    expect(recent?.places.map((e) => e.title)).toEqual(["11", "10", "9", "8", "7", "6", "5", "4"]);
+    expect(recent?.places.map((e) => e.title)).toEqual(
+      Array.from({ length: 10 }, (_, i) => String(11 - i)),
+    );
     await expect(
       readAgentThreadRecent(database, {
         ownerId: createId("user"),

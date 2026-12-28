@@ -667,23 +667,27 @@ export class ProductToolHandlers {
     if (!thread) throw hiddenTarget("task is unavailable to this user");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
-    const recent = await readAgentThreadRecent(this.#store.database, {
+    const history = {
       threadId: thread.id,
       ownerId: caller.userId,
       runLimit: input.runLimit,
       ...(connectionAuthority ? { connectionAuthority } : {}),
-    });
+    };
+    const recent = await readAgentThreadRecent(this.#store.database, history);
     if (!recent) throw hiddenTarget("task is unavailable to this user");
-    const seen = new Set<string>();
-    const references = recent.places.flatMap((place) => {
-      const key = `${place.runId}:${place.tabId}`;
-      if (seen.has(key)) return [];
-      seen.add(key);
-      return [{ threadId: thread.id, ...place }];
-    });
-    const recentPlaces = (await this.#readableTabPlaces(caller, references))
-      .slice(0, 10)
-      .map(({ runId, tabId, title, site }) => ({ runId, tabId, title, site }));
+    const byTab = new Map<string, (typeof recent.places)[number]>();
+    let page = recent;
+    for (;;) {
+      for (const place of await this.#readableTabPlaces(caller, page.places))
+        if (!byTab.has(place.tabId)) byTab.set(place.tabId, place);
+      if (byTab.size >= 10 || !page.morePlaces) break;
+      const older = await readAgentThreadRecent(this.#store.database, {
+        ...history,
+        beforePlace: { ...page.morePlaces, seenTabIds: [...byTab.keys()] },
+      });
+      if (!older) throw hiddenTarget("task is unavailable to this user");
+      page = older;
+    }
     const reachedPending: Request[] = [];
     for (const request of recent.pendingRequests ?? [])
       if (await this.#reaches(caller, request)) reachedPending.push(request);
@@ -709,7 +713,7 @@ export class ProductToolHandlers {
         link: formatReferenceLink(run.runId, `Run · ${thread.title}`),
         modelId: modelSelection.modelId,
       })),
-      recentPlaces,
+      recentPlaces: [...byTab.values()].slice(0, 10),
       ...(pendingRequests.length ? { pendingRequests } : {}),
       ...(pendingRequests.length < reachedPending.length ||
       (recent.pendingRequestCount ?? thread.pendingRequests) > recent.pendingRequests.length

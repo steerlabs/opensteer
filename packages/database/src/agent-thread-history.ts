@@ -80,6 +80,7 @@ export async function readAgentThreadRecent(
     threadId: ThreadId;
     ownerId: UserId;
     runLimit: number;
+    beforePlace?: ActivityKey & { seenTabIds: string[] };
     connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
 ) {
@@ -134,20 +135,31 @@ export async function readAgentThreadRecent(
             .then((rows) => ({ rows, count: undefined })),
     ]);
     const recent = runs.slice(0, 25).map(({ runId }) => runId);
+    // Take only the newest page across the 25 indexed runs. If visits repeat or
+    // disappear under a grant, continue before this page, skipping tabs already shown.
+    const before = input.beforePlace;
+    const limit = 10;
     const places = recent.length
       ? (
-          await sql<{ runId: RunId; body: PlaceView }>`
-          select recent.run_id, place.body
+          await sql<{ runId: RunId; body: PlaceView; position: string; id: string }>`
+          select recent.run_id, place.body, place.position, place.id
           from unnest(${recent}::text[]) as recent(run_id)
           cross join lateral (
             select body, position, id from transcript_items
             where run_id=recent.run_id and visible and kind='place'
-            order by position desc,id desc limit 8
+            ${
+              before
+                ? sql`and (position,id)<(${before.beforePosition}::bigint,${before.beforeId})
+              and body->>'tabId' <> all(${before.seenTabIds}::text[])`
+                : sql``
+            }
+            order by position desc,id desc limit ${limit + 1}
           ) place
-          order by place.position desc,place.id desc
+          order by place.position desc,place.id desc limit ${limit + 1}
         `.execute(tx)
-        ).rows.map(({ runId, body }) => ({ runId, ...body }))
+        ).rows
       : [];
+    const last = places[limit - 1];
     return {
       runs: runs.slice(0, Math.max(1, input.runLimit)).map(({ failure, ...run }) => ({
         ...run,
@@ -159,7 +171,11 @@ export async function readAgentThreadRecent(
         startedAt: run.startedAt?.toISOString() ?? null,
         completedAt: run.completedAt?.toISOString() ?? null,
       })),
-      places,
+      places: places
+        .slice(0, limit)
+        .map(({ runId, body: { tabId, title, site } }) => ({ runId, tabId, title, site })),
+      morePlaces:
+        places.length > limit && last ? { beforePosition: last.position, beforeId: last.id } : null,
       pendingRequests: pending.rows.map(requestFromRow),
       ...(pending.count !== undefined ? { pendingRequestCount: pending.count } : {}),
     };

@@ -509,8 +509,10 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     const ownTab = await tab("own", own);
     const ownerTab = await tab("owner", f.threadId);
 
-    // The lineage's own Run entered both tabs; only the one its lineage opened is read back.
-    for (const tabId of [ownTab, ownerTab])
+    // Ten newer tabs outside the grant cannot crowd out the one its lineage opened.
+    const privateTabs = [ownerTab];
+    for (let i = 1; i < 10; i++) privateTabs.push(await tab(`private-${i}`, f.threadId));
+    for (const tabId of [ownTab, ...privateTabs])
       await storeFixture.store.recordRunTabPlace({
         runId: ownRun.runId,
         bindingGeneration: ownRun.bindingGeneration,
@@ -526,7 +528,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         (place) => place.tabId,
       ),
     ).toEqual([ownTab]);
-    expect(JSON.stringify(read.structuredContent)).not.toContain(ownerTab);
+    for (const id of privateTabs) expect(JSON.stringify(read.structuredContent)).not.toContain(id);
 
     // The tab strip, through the runtime's own task filter: the person's task using the
     // lineage's tab is not named to the connection, nor to a Run in its lineage.
