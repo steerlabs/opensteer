@@ -1,4 +1,4 @@
-import { requestDecision } from "../host/client.js";
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { PluginsList } from "../host/apps.js";
 import { describe, expect, it, vi } from "vitest";
 import { clientLoginId, RequestSchema } from "@opensteer/core";
@@ -447,7 +447,7 @@ describe("mock Host plugin Requests", () => {
       client.dispatch({
         type: "request.respond",
         idempotencyKey: "k1",
-        ...requestDecision((await client.readRequest(account.originatingThreadId!, account.id))!),
+        ...decisionForTest((await client.readRequest(account.originatingThreadId!, account.id))!),
         response: { kind: "external", value: { decision: "fulfilled" } },
       }),
     ).rejects.toThrow(/Link an account/u);

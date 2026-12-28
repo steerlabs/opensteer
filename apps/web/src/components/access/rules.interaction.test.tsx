@@ -833,7 +833,9 @@ it("says on the card written anew why the last yes was refused, until the next p
   const anew = { ...ask, reviewedRevision: "anew" } as RequestView;
   await render(review(anew));
   expect(node.textContent!.split(why)).toHaveLength(2);
-  expect(find("Always allow").hasAttribute("disabled")).toBe(true);
+  expect(find("Always allow").hasAttribute("disabled")).toBe(false);
+  await click("Always allow");
+  expect(send).toHaveBeenCalledOnce();
   await act(async () => {
     vi.advanceTimersByTime(1000);
   });

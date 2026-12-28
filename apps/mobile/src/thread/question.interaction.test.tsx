@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { AnswerView } from "../../test-support/answer-view.js";
 import { controlledClientSession } from "@opensteer/client/test-support";
 
 import type { SurfaceModel } from "@opensteer/client/host";
@@ -25,7 +26,14 @@ vi.mock(
   async () => (await import("../../test-support/answer-file-platform.js")).composerMenu,
 );
 vi.mock("./composer-camera.js", () => ({ useComposerCamera: () => () => undefined }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+const app = vi.hoisted(() => ({
+  change: (_state: string): void => undefined,
+  focused: true,
+}));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => app.focused,
+  useNavigation: () => ({ navigate: vi.fn() }),
+}));
 vi.mock("./shelf/composer-shelf.js", () => ({ ComposerShelf: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
@@ -37,6 +45,13 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
+  AppState: {
+    currentState: "active",
+    addEventListener: (_kind: string, change: (state: string) => void) => {
+      app.change = change;
+      return { remove: () => undefined };
+    },
+  },
   findNodeHandle: () => null,
   ActivityIndicator: () => <span>Spinner</span>,
   Platform: { OS: "ios", Version: "26" },
@@ -80,7 +95,7 @@ vi.mock("react-native", () => ({
     />
   ),
   useWindowDimensions: () => ({ fontScale: 1, height: 800, width: 390 }),
-  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  View: (props: React.ComponentProps<typeof AnswerView>) => <AnswerView {...props} />,
 }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_reason: unknown, fallback: string) => fallback,
@@ -114,8 +129,12 @@ vi.mock("../ui/composer-action.js", () => ({
 const dock = vi.hoisted(() => ({ yield: vi.fn() }));
 vi.mock("../shell/tab-dock-room.js", () => ({ useTabDockYield: dock.yield }));
 vi.mock("./composer-bar.js", () => ({
-  ComposerBar: (props: { action: ReactNode; field: ReactNode }) => (
-    <div>
+  ComposerBar: (props: {
+    action: ReactNode;
+    answer: { ref: React.Ref<HTMLDivElement> };
+    field: ReactNode;
+  }) => (
+    <div ref={props.answer.ref}>
       {props.field}
       {props.action}
     </div>
@@ -130,11 +149,13 @@ const { resetRequestSessionsForTests } = await import("./request-session.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+let redraw: () => Promise<void>;
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   resetRequestSessionsForTests();
+  app.focused = true;
   vi.useRealTimers();
 });
 
@@ -196,11 +217,21 @@ async function render(
     /** The main computer's asleep line, as the composer passes it down. */
     readonly away?: string;
     readonly composer?: boolean;
+    readonly elapsed?: number;
     readonly onStop?: () => void;
     readonly offline?: boolean;
+    /** The end of a touch waits too, until the test lets time go on. */
+    readonly touches?: boolean;
   } = {},
 ): Promise<ReturnType<typeof vi.fn>> {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({
+    toFake: [
+      "performance",
+      "setInterval",
+      "clearInterval",
+      ...(options.touches ? (["setTimeout", "clearTimeout"] as const) : []),
+    ],
+  });
   const dispatch = vi.fn(async () => ({ type: "request.respond" }));
   const session = controlledClientSession();
   if (options.offline) session.change({ network: "offline", phase: "recovering" });
@@ -222,34 +253,36 @@ async function render(
   const root = createRoot(container);
   roots.push(root);
   const composer = options.composer ?? true;
-  await act(async () => {
-    root.render(
-      <>
-        <QuestionRequestCard
+  const content = () => (
+    <>
+      <QuestionRequestCard
+        {...shared}
+        composer={composer ? "answer" : null}
+        deploymentId="dep"
+        disabledReason={options.away ?? null}
+        highlighted={false}
+        mutationGate={gate}
+        running={options.onStop !== undefined}
+      />
+      {composer ? (
+        <AnswerBar
+          tabDock
           {...shared}
-          composer={composer ? "answer" : null}
-          deploymentId="dep"
-          disabledReason={options.away ?? null}
-          highlighted={false}
-          mutationGate={gate}
-          running={options.onStop !== undefined}
+          awayReason={options.away ?? null}
+          gate={gate}
+          onStop={options.onStop ?? null}
+          stopBusy={false}
+          stopLabel="Stop this run"
         />
-        {composer ? (
-          <AnswerBar
-            tabDock
-            {...shared}
-            awayReason={options.away ?? null}
-            gate={gate}
-            onStop={options.onStop ?? null}
-            stopBusy={false}
-            stopLabel="Stop this run"
-          />
-        ) : null}
-      </>,
-    );
-  });
+      ) : null}
+    </>
+  );
+  redraw = async () => {
+    await act(async () => root.render(content()));
+  };
+  await redraw();
   // Past the moment a card ignores taps for, having just arrived under a thumb.
-  vi.setSystemTime(Date.now() + 1_000);
+  vi.advanceTimersByTime(options.elapsed ?? 1_000);
   return dispatch;
 }
 
@@ -269,13 +302,25 @@ const checked = (label: string): boolean =>
 async function tap(label: string): Promise<void> {
   const target = [...document.querySelectorAll("button")].find(
     (item) =>
-      item.getAttribute("aria-label")?.startsWith(label) === true || item.textContent === label,
+      item.getAttribute("aria-label") === label ||
+      item.getAttribute("aria-label")?.startsWith(`${label}, `) ||
+      item.textContent === label,
   );
   if (target === undefined) throw new Error(`No control named ${label}`);
   await act(async () => {
     target.click();
     await Promise.resolve();
   });
+}
+
+/** One finger's touch as the phone tells it, with the fingers that are on the screen after it. */
+function touch(row: Element, kind: string, identifier: number, down: readonly number[]): void {
+  row.dispatchEvent(
+    Object.assign(new Event(kind, { bubbles: true }), {
+      changedTouches: [{ identifier }],
+      touches: down.map((id) => ({ identifier: id })),
+    }),
+  );
 }
 
 async function type(words: string, field = "textarea"): Promise<void> {
@@ -306,10 +351,112 @@ describe("answering a question", () => {
   });
 
   it("ignores a tap that lands as the card arrives", async () => {
-    const dispatch = await render(asking([refund]));
-    vi.setSystemTime(Date.now() - 1_000);
+    const dispatch = await render(asking([refund]), { elapsed: 0 });
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["background", "covered"])("counts only time in view (%s)", async (away) => {
+    const dispatch = await render(asking([refund]));
+    const show = async (visible: boolean) => {
+      if (away === "background") act(() => app.change(visible ? "active" : "background"));
+      else {
+        app.focused = visible;
+        await redraw();
+      }
+    };
+    await show(false);
+    vi.advanceTimersByTime(2_000);
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    await show(true);
+    vi.advanceTimersByTime(999);
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an early finger down when a second finger lifts", async () => {
+    const dispatch = await render(asking([refund]), { elapsed: 0, touches: true });
+    const row = control("Leave it for now").parentElement!;
+    touch(row, "touchstart", 1, [1]);
+    vi.advanceTimersByTime(1_000);
+    touch(row, "touchstart", 2, [1, 2]);
+    touch(row, "touchend", 2, [1]);
+    await Promise.resolve();
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    touch(row, "touchend", 1, []);
+    await Promise.resolve();
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(0);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the start of a touch when the question changes steps", async () => {
+    const dispatch = await render(asking([{ ...refund, id: "first", required: false }, refund]), {
+      touches: true,
+    });
+    const row = control("Leave it for now").parentElement!;
+    touch(row, "touchstart", 3, [3]);
+    await tap("Next question");
+    vi.advanceTimersByTime(1_000);
+    touch(row, "touchend", 3, []);
+    await Promise.resolve();
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(0);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("answers again after a touch whose end went to a view that is gone", async () => {
+    const dispatch = await render(asking([{ ...refund, id: "first", required: false }, refund]));
+    touch(control("Leave it for now").parentElement!, "touchstart", 3, [3]);
+    await tap("Next question");
+    vi.advanceTimersByTime(1_000);
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    const row = control("Leave it for now").parentElement!;
+    touch(row, "touchstart", 1, [1]);
+    touch(row, "touchend", 1, []);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("follows a finger that lands again at once from its new start", async () => {
+    const dispatch = await render(asking([refund]), { elapsed: 0, touches: true });
+    const row = control("Leave it for now").parentElement!;
+    touch(row, "touchstart", 1, [1]);
+    vi.advanceTimersByTime(1);
+    touch(row, "touchend", 1, []);
+    touch(row, "touchstart", 1, [1]);
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(1_000);
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    touch(row, "touchend", 1, []);
+    vi.advanceTimersByTime(0);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an old question open on the second tap of opening its task", async () => {
+    const old = asking([refund], "person.question");
+    await render(old);
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.replaceChildren();
+    const dispatch = await render(old, { elapsed: 100 });
+    await tap("Dismiss");
+    await tap("Leave it for now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(900);
+    await tap("Leave it for now");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ refund: ["leave"] }));
   });
 
   it("gives a focused answer the whole row even without a software keyboard", async () => {
@@ -354,12 +501,18 @@ describe("answering a question", () => {
     await tap("S3");
     expect(control("Next").getAttribute("data-kind")).toBe("next");
     await tap("Next");
+    expect(document.body.textContent).toContain("Question 2 of 3");
+    vi.advanceTimersByTime(1_000);
+    await tap("Next");
     expect(document.body.textContent).toContain("Question 3 of 3");
     expect(document.querySelector("textarea")?.placeholder).toBe("Type your answer…");
     await type("The release channel");
     await tap("Previous question");
     expect(checked("S3")).toBe(true);
     await tap("Next question");
+    await tap("Answer");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
     await tap("Answer");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       answered({ backends: ["s3"], notify: ["The release channel"], refund: ["send"] }),
@@ -382,9 +535,10 @@ describe("answering a question", () => {
 
   it("offers Stop in the send place until there's an answer", async () => {
     const stop = vi.fn();
-    await render(asking([backends]), { onStop: stop });
+    await render(asking([backends]), { elapsed: 0, onStop: stop });
     await tap("Stop this run");
     expect(stop).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1_000);
     await type("   ");
     expect(control("Stop this run")).toBeDefined();
     await tap("S3");
@@ -471,6 +625,7 @@ describe("answering a question", () => {
   it("takes a typed answer in the card where no composer stands", async () => {
     const dispatch = await render(asking([notify]), { composer: false });
     await type("Maya");
+    vi.advanceTimersByTime(1_000);
     await tap("Answer");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ notify: ["Maya"] }));
   });
@@ -484,6 +639,7 @@ describe("answering a question", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Question 2 of 2 · Optional");
     expect(control("Skip").disabled).toBe(false);
+    vi.advanceTimersByTime(1_000);
     await tap("Skip");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ q1: ["send"] }));
   });

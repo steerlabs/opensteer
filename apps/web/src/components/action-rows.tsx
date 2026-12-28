@@ -1,6 +1,7 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
-import type { RequestOption } from "@opensteer/core";
+import { useCallback, type KeyboardEvent } from "react";
+import type { useAnswerEvents } from "./answer-place.js";
 import { typingTarget } from "../ui-utils.js";
+import type { RequestOption } from "@opensteer/core";
 
 /**
  * Option rows for a pending Request: full-width targets with the label
@@ -8,29 +9,30 @@ import { typingTarget } from "../ui-utils.js";
  * Presentation-only — resolution routing stays with the caller.
  */
 export function ChoiceRows({
-  autoFocus = false,
+  bind,
   disabled = false,
   onSelect,
   options,
   pendingId = null,
 }: {
-  /** Move focus to the first row on mount unless the reader is mid-typing. */
-  autoFocus?: boolean;
+  bind: ReturnType<typeof useAnswerEvents>;
   disabled?: boolean;
   onSelect: (option: RequestOption) => void;
   options: readonly RequestOption[];
   pendingId?: string | null;
 }) {
-  const listRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!autoFocus) return;
-    if (!typingTarget(document.activeElement))
-      listRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-  }, [autoFocus]);
+  const { ref } = bind;
+  const group = useCallback(
+    (row: HTMLDivElement | null) => {
+      // Keep digit shortcuts available without putting focus on an answer.
+      if (row && !typingTarget(document.activeElement)) row.focus();
+      return ref(row);
+    },
+    [ref],
+  );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const rows = [...(listRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const rows = [...event.currentTarget.querySelectorAll("button")];
     if (rows.length === 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -40,7 +42,7 @@ export function ChoiceRows({
       return;
     }
     // Command+1 goes to a tab: with a modifier a digit is somebody else's.
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     const digit = Number.parseInt(event.key, 10);
     if (Number.isInteger(digit) && digit >= 1 && digit <= options.length && !disabled) {
       event.preventDefault();
@@ -50,7 +52,7 @@ export function ChoiceRows({
   };
 
   return (
-    <div className="action-rows" onKeyDown={handleKeyDown} ref={listRef}>
+    <div {...bind} className="action-rows" onKeyDown={handleKeyDown} ref={group} tabIndex={-1}>
       {options.map((option, index) => (
         <button
           className={isAffirmative(option) ? "action-row action-row--primary" : "action-row"}

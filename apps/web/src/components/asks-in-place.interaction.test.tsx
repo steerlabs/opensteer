@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockAgentOperationRequestId, mockConnectedAgents } from "@opensteer/client/mock";
 import { client, mount, until } from "./workspace/workspace.interaction.test-support.js";
 import { homeAsk } from "./home/home-ask.test-support.js";
@@ -42,6 +42,10 @@ async function home(focusRequest?: string) {
   );
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("what the Home asks", () => {
   it("stands on Home, the first first, and no task's or agent's ask with it", async () => {
     await home();
@@ -68,11 +72,13 @@ describe("what the Home asks", () => {
   });
 
   it("is answered in place, and the next one stands in its stead", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     await home();
     await until("The Home's question never stood above the composer", () => {
       expect(choice("Keep awake")).toBeDefined();
     });
     const dispatch = vi.spyOn(client, "dispatch");
+    vi.advanceTimersByTime(1_000);
     await act(async () => choice("Keep awake")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

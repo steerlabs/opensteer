@@ -130,6 +130,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 afterEach(async () => {
   act(() => root.unmount());
+  vi.useRealTimers();
   await composerDrafts.clearAll();
   disposeMessageOutbox(shell.hostClient as unknown as HostClient);
   document.body.replaceChildren();
@@ -269,6 +270,12 @@ describe("a long conversation left idle", () => {
   });
 });
 
+function readCard(ms = 1_000) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
 function request(presentation: Request["presentation"]): RequestView {
   return {
     callId: "call",
@@ -296,6 +303,7 @@ describe("request surface connectivity", () => {
   // Typing beside a docked approval must never answer it: declining it with the
   // typed words as guidance, then also sending them, made one Send do two things.
   it("sends typed words as an ordinary message and leaves a docked approval to its buttons", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
@@ -346,6 +354,7 @@ describe("request surface connectivity", () => {
     expect(
       [...node.querySelectorAll(".action-rows .action-row__label")].map((item) => item.textContent),
     ).toEqual(["Allow", "Not now"]);
+    readCard();
     // A digit answers it; with a modifier it is a shortcut, as Command+1 for the first tab.
     const press = (keys: KeyboardEventInit) =>
       act(async () => {
@@ -406,6 +415,7 @@ describe("request surface connectivity", () => {
   });
 
   it("keeps an approval enabled offline, says it wasn't sent, and sends once back online", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
@@ -430,6 +440,7 @@ describe("request surface connectivity", () => {
         ),
       );
       expect(node.querySelector("fieldset")?.disabled).toBe(false);
+      readCard();
       const button = node.querySelector<HTMLButtonElement>(".action-rows button")!;
       await act(async () => button.click());
       // Known offline before dispatch: nothing goes out, and the line says so under the buttons.
@@ -522,6 +533,7 @@ it("keeps Stop while a secret form stands in the message box's place, and only w
 
 describe("answering a question", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     resetQuestionSessionsForTests();
     localStorage.clear();
   });
@@ -545,10 +557,15 @@ describe("answering a question", () => {
     secret: false,
     ...overrides,
   });
-  function mount(requests: RequestView[]) {
+  function mount(requests: RequestView[], elapsed = 1_000) {
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
+    draw(requests);
+    readCard(elapsed);
+    return node;
+  }
+  function draw(requests: RequestView[]) {
     act(() =>
       root.render(
         <MemoryRouter>
@@ -562,7 +579,6 @@ describe("answering a question", () => {
         </MemoryRouter>,
       ),
     );
-    return node;
   }
   const answerField = (node: HTMLElement) =>
     node.querySelector<HTMLTextAreaElement>(".composer--answer textarea")!;
@@ -582,6 +598,321 @@ describe("answering a question", () => {
       setter.call(element, text);
       element.dispatchEvent(new Event("input", { bubbles: true }));
     });
+
+  function key(target: HTMLElement, key: string, repeat = false) {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it("leaves focus off the first choice and accepts a press at one second", async () => {
+    const asked = request({
+      kind: "choice",
+      title: "Continue?",
+      options: [
+        { id: "yes", label: "Allow", hint: "allow-once" },
+        { id: "no", label: "Not now", hint: "reject-once" },
+      ],
+    });
+    const node = mount([asked], 0);
+    const rows = node.querySelectorAll<HTMLButtonElement>(".action-rows button");
+    expect(rows).toHaveLength(2);
+    expect(document.activeElement).not.toBe(rows[0]);
+    expect(rows[0]!.disabled).toBe(false);
+    readCard(999);
+    await act(async () => {
+      rows[0]!.click();
+      rows[1]!.click();
+      key(rows[0]!, "1");
+    });
+    expect(sent()).toEqual([]);
+    readCard(1);
+    await act(async () => rows[0]!.click());
+    expect(sent()).toEqual([{ kind: "choice", optionId: "yes" }]);
+  });
+
+  it.each(["empty", "closed", "revised", "replaced"])(
+    "takes an answer after the card is drawn again (%s)",
+    async (change) => {
+      const first = question([field("q")], "person.question");
+      const node = mount([first]);
+      if (change === "empty") {
+        draw([]);
+        readCard(700);
+      }
+      if (change === "closed") act(() => root.render(null));
+      const next =
+        change === "closed"
+          ? first
+          : change === "revised"
+            ? { ...first, reviewedRevision: "2" }
+            : question([field("q")], "person.question");
+      draw([next]);
+      const row = option(node, "Batches");
+      const input = answerField(node);
+      type(input, "Tomorrow");
+      readCard(999);
+      await act(async () => {
+        row.click();
+        key(row, "1");
+        key(input, "Enter");
+        answerButton(node).click();
+      });
+      expect(sent()).toEqual([]);
+      readCard(1);
+      await act(async () => {
+        key(input, "Enter");
+      });
+      expect(sent()).toEqual([{ kind: "form", answers: { q: ["Tomorrow"] } }]);
+    },
+  );
+
+  it("keeps held keys separate from a fresh answer", async () => {
+    const node = mount([question([field("q")])]);
+    const row = option(node, "Batches");
+    const input = answerField(node);
+    type(input, "Later");
+    await act(async () => {
+      expect(key(row, " ", true)).toBe(true);
+      const release = new KeyboardEvent("keyup", { bubbles: true, cancelable: true, key: " " });
+      row.dispatchEvent(release);
+      expect(release.defaultPrevented).toBe(true);
+      key(row, "1", true);
+      key(input, "Enter", true);
+    });
+    expect(sent()).toEqual([]);
+    await act(async () => {
+      key(row, "1");
+    });
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+  });
+
+  it("shares four checks a second and starts afresh when the page is seen again", async () => {
+    vi.useFakeTimers();
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const show = (state: DocumentVisibilityState) =>
+      act(() => {
+        visibility.mockReturnValue(state);
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    try {
+      const node = mount([question([field("q")])], 0);
+      const row = option(node, "Batches");
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      const card = vi.spyOn(node.querySelector(".action-rows")!, "getBoundingClientRect");
+      const box = vi.spyOn(answerButton(node), "getBoundingClientRect");
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(intervals.mock.calls.filter(([, ms]) => ms === 250)).toHaveLength(1);
+      expect(card).toHaveBeenCalledTimes(4);
+      expect(box).toHaveBeenCalledTimes(4);
+      show("hidden");
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(card).toHaveBeenCalledTimes(4);
+      expect(box).toHaveBeenCalledTimes(4);
+      show("visible");
+      expect(card).toHaveBeenCalledTimes(5);
+      expect(box).toHaveBeenCalledTimes(5);
+      readCard(999);
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      readCard(1);
+      await act(async () => row.click());
+      expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+    } finally {
+      visibility.mockRestore();
+      intervals.mockRestore();
+    }
+  });
+
+  it("checks a move between ticks at the press itself", async () => {
+    vi.useFakeTimers();
+    const node = mount([question([field("q")])], 0);
+    const row = option(node, "Batches");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const card = node.querySelector(".action-rows")!;
+    const bounds = vi.spyOn(card, "getBoundingClientRect");
+    bounds.mockReturnValue(new DOMRect(0, 80, 300, 110));
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(bounds).not.toHaveBeenCalled();
+    await act(async () => row.click());
+    expect(bounds).toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+    readCard(999);
+    await act(async () => row.click());
+    expect(sent()).toEqual([]);
+    readCard(1);
+    await act(async () => row.click());
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+  });
+
+  it.each(["width", "height"])("starts over when the answers change %s", async (side) => {
+    const node = mount([question([field("q")])]);
+    const row = option(node, "Batches");
+    const bounds = vi.spyOn(node.querySelector(".action-rows")!, "getBoundingClientRect");
+    bounds.mockReturnValue(new DOMRect(0, 0, 300, 60));
+    readCard(1_250);
+    bounds.mockReturnValue(
+      new DOMRect(0, 0, side === "width" ? 304 : 300, side === "height" ? 64 : 60),
+    );
+    await act(async () => row.click());
+    expect(sent()).toEqual([]);
+    readCard();
+    await act(async () => row.click());
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("counts only time in the foreground even if the page stays visible", async () => {
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const row = option(mount([question([field("q")])]), "Batches");
+      act(() => {
+        focused.mockReturnValue(false);
+        window.dispatchEvent(new Event("blur"));
+      });
+      readCard(2_000);
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      act(() => {
+        focused.mockReturnValue(true);
+        window.dispatchEvent(new Event("focus"));
+      });
+      readCard(999);
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      readCard(1);
+      await act(async () => row.click());
+      expect(sent()).toHaveLength(1);
+    } finally {
+      focused.mockRestore();
+    }
+  });
+
+  it.each([1_100, -100])("starts again after a gap of %i ms between checks", async (gap) => {
+    const row = option(mount([question([field("q")])]), "Batches");
+    const now = performance.now() + gap;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(now);
+    try {
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      clock.mockReturnValue(now + 1_000);
+      await act(async () => row.click());
+      expect(sent()).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([60_000, -60_000])(
+    "starts a new second if only the wall clock jumps by %i ms",
+    async (jump) => {
+      vi.useFakeTimers();
+      const row = option(mount([question([field("q")])]), "Batches");
+      const before = performance.now();
+      vi.setSystemTime(Date.now() + jump);
+      expect(performance.now()).toBe(before);
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      readCard(999);
+      await act(async () => row.click());
+      expect(sent()).toEqual([]);
+      readCard(1);
+      await act(async () => row.click());
+      expect(sent()).toHaveLength(1);
+    },
+  );
+
+  it.each(["revision", "move", "step"])(
+    "rejects a pointer and Space held across a %s even after another second",
+    async (change) => {
+      const asked = question(
+        change === "step" ? [field("a", { required: false }), field("q")] : [field("q")],
+      );
+      const node = mount([asked]);
+      const row = option(node, "Batches");
+      const pointer = (type: string) =>
+        row.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7 }),
+        );
+      pointer("pointerdown");
+      key(row, " ");
+      if (change === "revision") draw([{ ...asked, reviewedRevision: "2" }]);
+      if (change === "move") {
+        vi.spyOn(node.querySelector(".action-rows")!, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, 80, 0, 0),
+        );
+      }
+      if (change === "step") {
+        const next = node.querySelector<HTMLButtonElement>('[aria-label="Next question"]')!;
+        await act(async () => next.click());
+        expect(node.textContent).toContain("Question 2 of 2");
+      }
+      readCard(1_250);
+      expect(option(node, "Batches")).toBe(row);
+      const release = new KeyboardEvent("keyup", { bubbles: true, cancelable: true, key: " " });
+      row.dispatchEvent(release);
+      expect(release.defaultPrevented).toBe(true);
+      await act(async () => {
+        pointer("pointerup");
+        pointer("click");
+      });
+      expect(sent()).toEqual([]);
+      await act(async () => row.click());
+      expect(sent()).toHaveLength(1);
+    },
+  );
+
+  it("keeps each early press through Shift and a second pointer", async () => {
+    const row = option(mount([question([field("q")])], 0), "Batches");
+    const pointer = (type: string, pointerId: number) =>
+      row.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId }));
+    pointer("pointerdown", 7);
+    key(row, " ");
+    readCard();
+    key(row, "Shift");
+    pointer("pointerdown", 8);
+    pointer("pointercancel", 8);
+    const release = new KeyboardEvent("keyup", { bubbles: true, cancelable: true, key: " " });
+    row.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
+    await act(async () => {
+      pointer("pointerup", 7);
+      pointer("click", 7);
+    });
+    expect(sent()).toEqual([]);
+    await act(async () => row.click());
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("measures a card in its list, including when the reader scrolls", async () => {
+    const node = mount([question([field("q")])]);
+    const card = node.querySelector<HTMLElement>(".action-rows")!;
+    const pane = card.parentElement!;
+    const row = option(node, "Batches");
+    const bounds = vi.spyOn(card, "getBoundingClientRect");
+    bounds.mockReturnValue(new DOMRect(0, 80, 300, 110));
+    const input = answerField(node);
+    type(input, "Later");
+    await act(async () => {
+      row.click();
+    });
+    expect(sent()).toEqual([]);
+    readCard(1_000);
+    Object.defineProperty(pane, "scrollTop", { configurable: true, value: 50 });
+    bounds.mockReturnValue(new DOMRect(0, 30, 300, 110));
+    await act(async () => row.click());
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+  });
 
   it("answers one question with one tap, and the message box becomes the answer", async () => {
     const node = mount([question([field("q")])]);
@@ -684,6 +1015,9 @@ describe("answering a question", () => {
     type(answerField(node), "Tuesday");
     expect(answerButton(node).textContent).toBe("Answer");
     await act(async () => answerButton(node).click());
+    expect(sent()).toEqual([]);
+    readCard();
+    await act(async () => answerButton(node).click());
     expect(sent()).toEqual([
       { kind: "form", answers: { a: ["Batches", "All at once"], b: ["Tuesday"] } },
     ]);
@@ -753,6 +1087,7 @@ describe("answering a question", () => {
     await vi.waitFor(() => expect(node.querySelector(".composer--answer")).toBeNull(), {
       timeout: 1_000,
     });
+    readCard();
     await act(async () => option(node, "Batches").click());
     await act(async () => option(node, "All at once").click());
     await act(async () => answerButton(node).click());
@@ -779,6 +1114,7 @@ describe("answering a question", () => {
     );
     const own = node.querySelector<HTMLTextAreaElement>(".question__field textarea")!;
     type(own, "Overnight, but start with 2023");
+    readCard();
     await act(async () => node.querySelector<HTMLButtonElement>(".composer__answer")!.click());
     expect(sent()).toEqual([{ kind: "form", answers: { q: ["Overnight, but start with 2023"] } }]);
   });
@@ -835,6 +1171,7 @@ describe("answering a question", () => {
     expect(node.textContent).toContain("Question 2 of 2 · Optional");
     expect(answerButton(node).textContent).toBe("Skip");
 
+    readCard();
     // Skipping optional Q2 sends only the answered Q1 field.
     await act(async () => answerButton(node).click());
     expect(sent()).toEqual([{ kind: "form", answers: { q1: ["Batches"] } }]);
@@ -864,6 +1201,7 @@ describe("answering a question", () => {
     expect(answerButton(node).textContent).toBe("Skip");
     await act(async () => stopButton.click());
     expect(onStop).toHaveBeenCalledOnce();
+    readCard();
     await act(async () => answerButton(node).click());
     expect(sent()).toEqual([{ kind: "form", answers: {} }]);
   });
@@ -897,6 +1235,7 @@ describe("answering a question", () => {
 it.each(["live", "durable"] as const)(
   "docks an unassigned hidden worker’s %s Request on Home and answers its Request",
   async (mode) => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const node = document.createElement("div");
     document.body.append(node);
     root = createRoot(node);
@@ -964,6 +1303,7 @@ it.each(["live", "durable"] as const)(
     );
     expect(node.textContent).toContain("Background worker");
     expect(node.textContent).toContain("Read memory source?");
+    readCard();
     expect(node.querySelector(`a[href="/tasks/${approval.originatingThreadId}"]`)).not.toBeNull();
     await act(async () =>
       [...node.querySelectorAll("button")].find((b) => b.textContent?.includes("Allow"))!.click(),
@@ -1189,7 +1529,8 @@ describe("a command an agent proposed", () => {
     const first = proposal();
     const node = await mount(first);
     // A click the moment it appears, a double click's second press: nothing is sent.
-    expect(button(node, "Allow")?.disabled).toBe(true);
+    expect(button(node, "Allow")?.disabled).toBe(false);
+    await click(node, "Not now");
     await click(node, "Allow");
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     await act(async () => {
@@ -1492,6 +1833,7 @@ describe("a command an agent proposed", () => {
   );
 
   it("offers no Approve for a command that carries a secret: its own screen, I did it myself, or Decline", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const asked = proposal({
       type: "plugin.oauthApp.save",
       secretPaths: ["input.clientSecret"],
@@ -1503,6 +1845,7 @@ describe("a command an agent proposed", () => {
       [...node.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
     ).toEqual(["Not now", "Open Plugins", "I did it myself"]);
     expect(node.querySelector("input[type=password]")).toBeNull();
+    readCard();
     await click(node, "I did it myself");
     await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith({
@@ -1557,8 +1900,10 @@ describe("a command an agent proposed", () => {
     act(() => root.unmount());
     document.body.replaceChildren();
     shell.hostClient.dispatch.mockClear();
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const asked = proposal();
     node = await mount(asked);
+    readCard();
     await click(node, "Not now");
     await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith({

@@ -18,7 +18,6 @@ import {
 import { useChromeInspection } from "../browser/chrome-sign-in-parts.js";
 import { navigationRef, pushSubagent } from "../navigation-ref.js";
 import { color, space, touchTarget, type } from "../theme.js";
-import { useArrivalGuard } from "../ui/arrival-guard.js";
 import { AppText, monoFontFamily, StatusDot } from "../ui/primitives.js";
 import { AddressSentence } from "../ui/address-text.js";
 import { ActionLine } from "../ui/action-line.js";
@@ -54,6 +53,7 @@ import {
 } from "./request-tray.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse } from "./use-request-response.js";
+import { answerEvents } from "./answer-place.js";
 import { askRoute } from "../screens/open-ask.js";
 
 /** A title and three lines of detail at the default size: more isn't read at a glance. */
@@ -146,8 +146,7 @@ export function RequestCard(props: RequestCardProps): ReactNode {
     );
   }, [request.id, presentation]);
 
-  // An answer sent by accident cannot be taken back.
-  const settled = useArrivalGuard();
+  const settled = responder.delay.ready;
 
   const signIn = request.payload.kind === "browser.sign-in" ? request.payload : null;
   const live = useChromeInspection(
@@ -259,6 +258,7 @@ export function RequestCard(props: RequestCardProps): ReactNode {
         </View>
       )}
       <CardAnswers
+        delay={responder.delay}
         answers={answers}
         denied={surface.denied}
         fits={fits}
@@ -287,6 +287,7 @@ export function RequestCard(props: RequestCardProps): ReactNode {
 }
 
 function CardAnswers(props: {
+  readonly delay: Parameters<typeof answerEvents>[0];
   readonly answers: RequestCardAnswers;
   readonly denied: SurfaceModel["denied"];
   readonly fits: boolean;
@@ -338,6 +339,7 @@ function CardAnswers(props: {
     return (
       <View style={styles.answers}>
         <AnswerRow
+          delay={props.delay}
           leading={
             more.length === 0 ? undefined : (
               <NativeMenu
@@ -387,7 +389,7 @@ function CardAnswers(props: {
   if (answers.kind === "choose" && !overflows) {
     if (answers.look === "pills") {
       return (
-        <View style={styles.pills}>
+        <View {...answerEvents(props.delay)} style={styles.pills}>
           {answers.options.map((option) => (
             <AnswerPill
               busy={pendingId === option.id}
@@ -402,7 +404,7 @@ function CardAnswers(props: {
       );
     }
     return (
-      <View style={styles.rows}>
+      <View {...answerEvents(props.delay)} style={styles.rows}>
         {answers.options.map((option) => (
           <Pressable
             accessibilityHint="Sends this answer"

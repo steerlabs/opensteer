@@ -295,6 +295,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     await render({ environment: desktop() });
     await click("Reconnect");
     expect(buttonLabels()).toEqual(expect.arrayContaining(["Sign in another way", "Cancel"]));
+    vi.advanceTimersByTime(1_000);
     await click("Sign in another way");
     expect(decisions()).toEqual([{ decision: "skip" }]);
   });
@@ -324,6 +325,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     candidates = [{ name: "Helium on Mac", sourceId: newId, status: "available" }];
     await tick(1);
     expect(buttonLabels()).not.toContain("Cancel");
+    vi.advanceTimersByTime(1_000);
     await click("Allow");
     expect(allowedSources()).toEqual([newId]);
   });
@@ -355,6 +357,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     await tick(1);
     expect(buttonLabels()).not.toContain("Cancel");
     expect(allowedSources()).toEqual([]);
+    vi.advanceTimersByTime(1_000);
     await click("Allow");
     expect(allowedSources()).toEqual([newId]);
   });
@@ -402,6 +405,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     await tick(1);
     expect(text()).toContain("Using your Helium on Mac sign-in");
     expect(buttonLabels()).not.toContain("Cancel");
+    vi.advanceTimersByTime(1_000);
     await click("Allow");
     expect(allowedSources()).toEqual([newId]);
   });
@@ -429,6 +433,9 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
 
     await click("Work Chrome");
     expect(primaryButton()).toBe("Allow");
+    await click("Allow");
+    expect(allowedSources()).toEqual([macId]);
+    vi.advanceTimersByTime(1_000);
     await click("Allow");
     expect(allowedSources()).toEqual([macId, workId]);
   });
@@ -569,6 +576,7 @@ async function render(
     ),
   );
   await settle();
+  vi.advanceTimersByTime(1_000);
 }
 
 function decisions(): { decision: string; sourceId?: string }[] {

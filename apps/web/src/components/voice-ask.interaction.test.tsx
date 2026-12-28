@@ -1,3 +1,4 @@
+import { reviewedForTest } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
@@ -139,7 +140,7 @@ it("shows the same access question on a voice call and removes it when answered 
       ({ request }) => request.originatingThreadId && request.command?.type === "access.set",
     )!.request;
   await act(async () => {
-    await client.dispatch(commandDecline(ask, "voice-test"));
+    await client.dispatch(commandDecline(reviewedForTest(ask), "voice-test"));
   });
   await settle();
   expect(card()).toBeNull();

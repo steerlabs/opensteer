@@ -39,6 +39,7 @@ const mountedRoots: Root[] = [];
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const root of mountedRoots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   shell.dispatch.mockClear();
@@ -115,10 +116,12 @@ describe("UnifiedRequestAction for what macOS keeps off", () => {
   });
 
   it("declines once, however often Not now is pressed", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const answered = Promise.withResolvers<{ type: string; request: { id: string } }>();
     shell.dispatch.mockReturnValueOnce(answered.promise);
     shell.machines = [macWith([])];
     const container = await mount(ask, needs);
+    vi.advanceTimersByTime(1_000);
     const notNow = button(container, "Not now")!;
     await click(notNow);
     await click(notNow);

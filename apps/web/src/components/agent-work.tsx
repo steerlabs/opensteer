@@ -18,7 +18,8 @@ import {
   workStepReason,
 } from "@opensteer/client/host";
 import { useConnectedAgents } from "@opensteer/client/react";
-import { type Request, type RequestResponse } from "@opensteer/core";
+import type { Request } from "@opensteer/core";
+import { useWebAnswer, type ReviewedAnswer } from "./answer-place.js";
 import { useState } from "react";
 import { ActionLine } from "./action-line.js";
 import { TraceLine } from "./trace.js";
@@ -170,15 +171,16 @@ export function OperationRequestPanel({
   readonly view: OperationRequestView;
 }) {
   const { hostClient } = useShell();
+  const delay = useWebAnswer(request);
   const [showCalls, setShowCalls] = useState(false);
   const answer = useAction(
     hostClient,
     {
       ...requestAnswer,
-      execute: (response: RequestResponse) =>
+      execute: ({ response, reviewed }: ReviewedAnswer) =>
         hostClient.dispatch({
           idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           response,
           type: "request.respond",
         }),
@@ -186,8 +188,12 @@ export function OperationRequestPanel({
     `request:${request.id}`,
   );
   const respond = (value: string) => {
-    if (!view.answers || disabled || answer.running) return;
-    void answer.run({ kind: "form", answers: { [view.answers.fieldId]: [value] } });
+    const reviewed = delay.read();
+    if (!reviewed || !view.answers || disabled || answer.running) return;
+    void answer.run({
+      response: { kind: "form", answers: { [view.answers.fieldId]: [value] } },
+      reviewed,
+    });
   };
   return (
     <fieldset
@@ -236,7 +242,7 @@ export function OperationRequestPanel({
       ) : null}
       {view.answers ? (
         <>
-          <div className="operation-request__answers">
+          <div {...delay.bind} className="operation-request__answers">
             <button
               className="btn"
               disabled={answer.running}

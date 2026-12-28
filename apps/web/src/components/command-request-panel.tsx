@@ -1,5 +1,7 @@
 import { accessCopy } from "@opensteer/client/access";
 import { useCommandReview } from "@opensteer/client/react";
+import { useWindowInForeground } from "../ui-utils.js";
+import { useAnswerEvents } from "./answer-place.js";
 import { AccessReceipt } from "./access/receipt.js";
 import { deviceRoute } from "./devices/device-routes.js";
 import { useHereId } from "./computers/here.js";
@@ -67,13 +69,14 @@ export function CommandRequestPanel({
     identity,
     access,
     loading,
-    armed,
+    delay,
     offline,
     changed,
     approve: allow,
     decline,
     view: shown,
-  } = useCommandReview(hostClient, request, view);
+  } = useCommandReview(hostClient, request, view, useWindowInForeground());
+  const bind = useAnswerEvents(delay);
   const notesId = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const [seenFor, setSeenFor] = useState<string | null>(null);
@@ -112,7 +115,9 @@ export function CommandRequestPanel({
     line ? <ActionLine key={line.key} line={line} wrap /> : [],
   );
   const busy = disabled || offline || approve.running || answer.running;
-  const ready = armed && seenEnd;
+  const answerCommand = (done: boolean) => {
+    if (delay.ready()) void answer.run(done);
+  };
   if (loading) return <p role="status">{view.sentence}</p>;
   if (access) {
     if (access.result)
@@ -147,20 +152,24 @@ export function CommandRequestPanel({
             </blockquote>
           )}
           <CardLines lines={access.lines} />
-          <div className="operation-request__answers">
+          <div {...bind} className="operation-request__answers">
             <button
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => settle(answer.run(false))}
+              onClick={() => {
+                if (delay.ready()) settle(answer.run(false));
+              }}
             >
               {access.decline}
             </button>
             <button
               type="button"
               className="btn btn--primary"
-              disabled={busy || !ready}
-              onClick={() => settle(approve.run())}
+              disabled={busy || !seenEnd}
+              onClick={() => {
+                if (seenEnd && delay.ready()) settle(approve.run());
+              }}
             >
               {access.approve}
             </button>
@@ -229,11 +238,11 @@ export function CommandRequestPanel({
           </p>
         ) : null}
         {pending ? (
-          <div className="operation-request__answers">
+          <div {...bind} className="operation-request__answers">
             <button
               className="btn"
               disabled={busy}
-              onClick={() => void answer.run(false)}
+              onClick={() => answerCommand(false)}
               type="button"
             >
               {shown.decline?.label}
@@ -365,11 +374,6 @@ export function CommandRequestPanel({
           {commandRequestWords.more}
         </p>
       ) : null}
-      {shown.approve && !armed ? (
-        <p className="command-request__more" id={`${notesId}-arming`}>
-          {commandRequestWords.arming}
-        </p>
-      ) : null}
       <p
         className="operation-request__after"
         role={shown.approve || shown.doneMyself ? undefined : "status"}
@@ -378,11 +382,11 @@ export function CommandRequestPanel({
       </p>
       {shown.next ? <p className="command-request__next">{shown.next}</p> : null}
       {shown.decline ? (
-        <div className="operation-request__answers">
+        <div {...bind} className="operation-request__answers">
           <button
             className="btn"
             disabled={busy}
-            onClick={() => void answer.run(false)}
+            onClick={() => answerCommand(false)}
             type="button"
           >
             {shown.decline.label}
@@ -396,7 +400,7 @@ export function CommandRequestPanel({
             <button
               className="btn"
               disabled={busy}
-              onClick={() => void answer.run(true)}
+              onClick={() => answerCommand(true)}
               type="button"
             >
               {shown.doneMyself.label}
@@ -404,15 +408,11 @@ export function CommandRequestPanel({
           ) : null}
           {shown.approve ? (
             <button
-              aria-describedby={
-                [!seenEnd ? `${notesId}-more` : null, !armed ? `${notesId}-arming` : null]
-                  .filter(Boolean)
-                  .join(" ") || undefined
-              }
+              aria-describedby={seenEnd ? undefined : `${notesId}-more`}
               className="btn btn--primary"
-              disabled={busy || !ready}
+              disabled={busy || !seenEnd}
               onClick={() => {
-                if (ready) void approve.run();
+                if (seenEnd && delay.ready()) void approve.run();
               }}
               type="button"
             >

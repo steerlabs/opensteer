@@ -65,6 +65,7 @@ import {
   windowIds,
   tree,
 } from "../apps/host/src/devices/computer-use-journey.test-support.js";
+import { pressAnswer } from "./press-answer.test-support.js";
 
 // The Host serves the production build. Only the Runners and what they interact with
 // are scripted. Set OPENSTEER_ACCESS_ARTIFACT_DIR to keep both views at each stop.
@@ -289,7 +290,8 @@ async function openHome({ onTestFinished }: TestContext) {
     expect(await waiting()).toHaveLength(1);
     await button(page, action).click({ trial: true });
     await shot(name);
-    await button(page, action).click();
+    const answer = button(page, action);
+    await pressAnswer(answer, () => answer.waitFor({ state: "hidden", timeout: 1_000 }));
     await both((p) => button(p, action).waitFor({ state: "hidden" }));
   };
   return {
@@ -643,7 +645,8 @@ it("reviews supervised changes once each", async (ctx) => {
   await Promise.all(pages.map((p) => p.getByRole("radio", { name: "Allow once" }).waitFor()));
   expect(await waiting()).toHaveLength(1);
   await shot("28-supervised-notes");
-  await page.getByRole("radio", { name: "Allow once" }).click();
+  const once = page.getByRole("radio", { name: "Allow once" });
+  await pressAnswer(once, () => once.waitFor({ state: "hidden", timeout: 1_000 }));
   expect(await edit).not.toHaveProperty("isError", true);
   expect(desktop.requests.filter((r) => r.method === "session.act")).toHaveLength(1);
   await run.complete();
@@ -1110,7 +1113,8 @@ it("answers a waiting account card after restarting the Home process", async (ct
   await pending;
   await boot();
   await card("52-after");
-  await button(page, "Always allow").click();
+  const answer = button(page, "Always allow");
+  await pressAnswer(answer, () => answer.waitFor({ state: "hidden", timeout: 1_000 }));
   await both((p) => button(p, "Always allow").waitFor({ state: "hidden" }));
   await open(account);
   await both((p) => radio(p, "Allow").and(p.locator("[aria-checked=true]")).waitFor());
