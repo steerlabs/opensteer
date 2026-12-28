@@ -40,6 +40,7 @@ export type TaskBoundary =
     }
   | {
       readonly window: "recent";
+      readonly grouped?: boolean;
       readonly pinned: boolean;
       readonly orderKey: string;
       readonly id: ThreadId;
@@ -47,14 +48,28 @@ export type TaskBoundary =
 
 const TaskCursorSchema = z.union([
   z.tuple([z.enum(["active", "done"]), z.iso.datetime(), ThreadIdSchema]),
-  z.tuple([z.literal("recent"), z.boolean(), TaskOrderKeySchema, ThreadIdSchema]),
+  z.tuple([
+    z.enum(["recent", "grouped", "ungrouped"]),
+    z.boolean(),
+    TaskOrderKeySchema,
+    ThreadIdSchema,
+  ]),
 ]);
 
 /** A page's boundary as the opaque cursor clients send back; short enough for every page reply. */
 export function encodeTaskCursor(boundary: TaskBoundary): string {
   const parts =
     boundary.window === "recent"
-      ? [boundary.window, boundary.pinned, boundary.orderKey, boundary.id]
+      ? [
+          boundary.grouped === undefined
+            ? boundary.window
+            : boundary.grouped
+              ? "grouped"
+              : "ungrouped",
+          boundary.pinned,
+          boundary.orderKey,
+          boundary.id,
+        ]
       : [boundary.window, boundary.at, boundary.id];
   return Buffer.from(JSON.stringify(parts)).toString("base64url");
 }
@@ -67,13 +82,19 @@ export function decodeTaskCursor(cursor: string, window: TaskWindow): TaskBounda
   } catch {
     throw new OpensteerError({ code: "bad_request", message: "Invalid task page cursor." });
   }
-  if (parts[0] !== window)
+  if ((parts.length === 4 ? "recent" : parts[0]) !== window)
     throw new OpensteerError({
       code: "bad_request",
       message: "Task cursor belongs to another window",
     });
-  return parts[0] === "recent"
-    ? { window: parts[0], pinned: parts[1], orderKey: parts[2], id: parts[3] }
+  return parts.length === 4
+    ? {
+        window: "recent",
+        ...(parts[0] === "recent" ? {} : { grouped: parts[0] === "grouped" }),
+        pinned: parts[1],
+        orderKey: parts[2],
+        id: parts[3],
+      }
     : { window: parts[0], at: parts[1], id: parts[2] };
 }
 
@@ -86,9 +107,18 @@ export function taskBoundaryAt(
     readonly pinned: boolean;
     readonly orderKey: string;
   },
+  before?: TaskBoundary,
 ): TaskBoundary {
   return window === "recent"
-    ? { window, pinned: row.pinned, orderKey: row.orderKey, id: row.id }
+    ? {
+        window,
+        ...(before?.window === "recent" && before.grouped !== undefined
+          ? { grouped: before.grouped }
+          : {}),
+        pinned: row.pinned,
+        orderKey: row.orderKey,
+        id: row.id,
+      }
     : { window, at: row.cursorAt, id: row.id };
 }
 
@@ -244,11 +274,15 @@ export function taskWindowQuery(
   if (!before) return ordered;
   if (before.window === "recent")
     // Pinned tasks list first, so a page that ended in Pinned goes on through the rest.
-    return ordered.where(
-      before.pinned
-        ? sql<boolean>`(not pinned or (order_key,id)>(${before.orderKey},${before.id}))`
-        : sql<boolean>`(not pinned and (order_key,id)>(${before.orderKey},${before.id}))`,
-    );
+    return ordered
+      .$if(before.grouped !== undefined, (q) =>
+        q.where("groupId", before.grouped ? "is not" : "is", null),
+      )
+      .where(
+        before.pinned
+          ? sql<boolean>`(not pinned or (order_key,id)>(${before.orderKey},${before.id}))`
+          : sql<boolean>`(not pinned and (order_key,id)>(${before.orderKey},${before.id}))`,
+      );
   return ordered.where(sql<boolean>`(${date},id)<(${before.at}::timestamptz,${before.id})`);
 }
 
@@ -333,7 +367,7 @@ export function readPersonalTaskPage(
         : {
             totalItems: await countTaskWindow(tx, input.viewerId, input.window, rows.length, limit),
           }),
-      nextBefore: hasMore && last ? taskBoundaryAt(input.window, last) : null,
+      nextBefore: hasMore && last ? taskBoundaryAt(input.window, last, input.before) : null,
     };
   });
 }
@@ -480,13 +514,35 @@ export async function readInitialTaskWindows(
     recent.length,
     personalShellSettledTasks,
   );
+  const recentNextBefore =
+    recentWindow.length < recent.length ? (recentWindow.at(-1) ?? null) : null;
+  // Each continuation selects its own rows. Only probe a second time if there are members.
+  async function continuation(grouped: boolean) {
+    if (recentNextBefore?.window !== "recent") return null;
+    const before = { ...recentNextBefore, grouped };
+    const any = await taskWindowQuery(tx, {
+      viewerId: input.viewerId,
+      window: "recent",
+      limit: 1,
+      before,
+    })
+      .clearSelect()
+      .clearOrderBy()
+      .select("id")
+      .executeTakeFirst();
+    return any ? before : null;
+  }
+  const groupedNextBefore = await continuation(true);
+  const ungroupedNextBefore = groupedNextBefore ? await continuation(false) : recentNextBefore;
   return {
     tasks: [...tasks.values()],
     visits,
     active: activeWindow.map(({ id }) => id),
     activeNextBefore: activeWindow.length < active.length ? (activeWindow.at(-1) ?? null) : null,
     recent: recentWindow.map(({ id }) => id),
-    recentNextBefore: recentWindow.length < recent.length ? (recentWindow.at(-1) ?? null) : null,
+    recentNextBefore,
+    groupedNextBefore,
+    ungroupedNextBefore,
     taskCounts: { active: activeCount, open: activeCount + settledCount },
   };
 }

@@ -2337,9 +2337,9 @@ export class BrowserService {
         : null;
     const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
-    // A Cloud Computer runs no browser itself. Until it has a cloud browser, a person's Guest page
-    // opens where an agent's does: on the one connected computer that has a browser.
-    const elsewhere = this.#cloudComputer && !this.hosted && !agent;
+    // A Cloud Computer runs no browser itself: a person's Guest page opens on a connected
+    // computer that runs one, never on the Cloud Computer.
+    const elsewhere = this.#cloudComputer && !agent;
     const intended: BrowserPlacementSelector | null =
       (boundRunnerId ? { kind: "runner" as const, runnerId: boundRunnerId } : command.placement) ??
       (main && !profile && !elsewhere
@@ -2380,7 +2380,11 @@ export class BrowserService {
     }
 
     if (boundRunnerId) this.#requireProfileHome(profile!, boundRunnerId, homes);
-    const eligible = this.#eligiblePlacements(homes).filter((candidate) => candidate.available);
+    // Cloud browsers open through their own frame or `#hostedCreate`, never `#resolveTarget`.
+    const runnerPlacements = this.#eligiblePlacements(homes).filter(
+      (candidate) => !this.hosted?.runs(candidate.runnerId),
+    );
+    const eligible = runnerPlacements.filter((candidate) => candidate.available);
     if (
       command.placement &&
       !eligible.some((candidate) => candidate.runnerId === command.placement?.runnerId)
@@ -2388,7 +2392,7 @@ export class BrowserService {
       throw this.#tabOpenRefusal(
         "browser-placement-unavailable",
         "The selected browser computer is unavailable.",
-        this.#eligiblePlacements(homes),
+        runnerPlacements,
       );
     }
     if (this.#personal && !profile && !command.placement && !main) {
@@ -2399,7 +2403,10 @@ export class BrowserService {
     }
     let placement = intended;
     if (!placement) {
-      if (elsewhere && eligible.length === 0) throw noCloudBrowser();
+      if (elsewhere && !profile && eligible.length === 0)
+        throw this.hosted
+          ? unavailable("Guest is unavailable on this Cloud Computer.")
+          : noCloudBrowser();
       if (eligible.length > 1)
         throw this.#tabOpenRefusal(
           "browser-placement-ambiguous",
@@ -2418,7 +2425,7 @@ export class BrowserService {
         boundRunnerId
           ? "Waiting for this computer to open its browser profile. Reconnect the owning computer."
           : "The selected browser computer is unavailable.",
-        this.#eligiblePlacements(homes),
+        runnerPlacements,
       );
     }
     return {

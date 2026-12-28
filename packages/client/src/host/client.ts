@@ -403,6 +403,8 @@ export interface TaskEntry {
  * there, an open task or another group; null for that section's top.
  */
 export interface TaskGroupPlacement {
+  /** A relative move in a partially read list, resolved before sending. */
+  readonly step?: -1 | 1;
   readonly pinned: boolean;
   readonly after: string | null;
 }
@@ -416,6 +418,7 @@ export interface TaskPlacement extends TaskGroupPlacement {
 export const mainDoneTasks = "*";
 
 export interface TaskListState {
+  readonly hasMoreGroups?: boolean;
   readonly entries: readonly TaskEntry[];
   readonly window: DurableWindow;
 }

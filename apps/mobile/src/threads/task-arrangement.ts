@@ -58,7 +58,9 @@ export type ArrangeLine =
     };
 
 /** The sections a person arranges: Pinned, then the rest, each tasks and groups in one order. */
-export type ArrangeList = Pick<TaskList, "pinned" | "items" | "open" | "groups">;
+export type ArrangeList = Pick<TaskList, "pinned" | "items" | "open" | "groups"> & {
+  readonly hasMore?: boolean;
+};
 
 const pinnedHeading = "arrange:pinned";
 const tasksHeading = "arrange:tasks";
@@ -81,6 +83,7 @@ export function arrangeable(list: ArrangeList): ArrangeList {
   const items = part(list.items);
   const drawn = [...pinned, ...items];
   return {
+    ...(list.hasMore ? { hasMore: true } : {}),
     pinned,
     items,
     open: listItemRows(drawn),

@@ -894,7 +894,7 @@ describe.skipIf(!onMac)("quitting this app", () => {
             if (!existing.includes(listener)) process.removeListener(name, listener);
       });
       const shutdown = new DesktopShutdown({
-        application: application as unknown as Pick<App, "on" | "exit">,
+        application: application as unknown as Pick<App, "on" | "once" | "exit">,
         power: new EventEmitter() as unknown as Pick<PowerMonitor, "on">,
         log: () => undefined,
       });

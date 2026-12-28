@@ -74,7 +74,20 @@ export function createPublicHttpsFetch(
         : Buffer.from(await request.arrayBuffer());
     if (body.byteLength > maxRequestBytes)
       throw denied("Connector request exceeded its byte limit");
-    const address = await resolve(url.hostname);
+    // A native lookup can outlive the request. Stop waiting on cancellation,
+    // and never open a connection if the address comes back afterwards.
+    const { signal } = request;
+    signal.throwIfAborted();
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    let address: ResolvedPublicAddress;
+    try {
+      address = await Promise.race([resolve(url.hostname), cancelled.promise]);
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
     const headers: Record<string, string> = {};
     request.headers.forEach((value, name) => {
       if (!forbiddenRequestHeaders.has(name.toLowerCase())) headers[name.toLowerCase()] = value;

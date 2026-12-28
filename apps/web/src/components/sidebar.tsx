@@ -62,6 +62,7 @@ import {
   taskDoneLabel,
   taskList,
   taskStep,
+  taskGroupStep,
   tasksArrangeable,
   taskOriginLabels,
   type HostClient,
@@ -522,15 +523,30 @@ export function Sidebar({
     snap: false,
     list: tasksList,
     motion: taskMotion,
-    send: (move: TaskMove) =>
-      move.kind === "task"
+    send: (move: TaskMove, direction) => {
+      // Keyboard arrows may also cross sections. Only a step within one section is relative.
+      if (direction && list.hasMore) {
+        const relative: TaskPlacement | null =
+          move.kind === "task"
+            ? taskStep(list, move.threadId, direction)
+            : taskGroupStep(list, move.groupId, direction);
+        if (
+          relative &&
+          relative.pinned === move.placement.pinned &&
+          relative.after === move.placement.after &&
+          (move.kind === "group" || relative.groupId === move.placement.groupId)
+        )
+          move = { ...move, placement: { ...move.placement, step: direction } };
+      }
+      return move.kind === "task"
         ? placeTask(move.threadId, move.placement)
         : void runAction(hostClient, {
             label: "move this group",
             done: "moved",
             happened: "this group moved",
             execute: () => hostClient.moveTaskGroup(move.groupId, move.placement),
-          }).then(popUpOutcome(popUps)),
+          }).then(popUpOutcome(popUps));
+    },
     announce,
   });
   // A lifted row must draw and take the pointer above a native page.
@@ -996,7 +1012,7 @@ export function Sidebar({
             count={row.count}
             current={row.current}
             groupId={row.groupId}
-            hasMore={list.hasMore}
+            hasMore={list.hasMoreGroups ?? list.hasMore}
             hostClient={hostClient}
             key={row.key}
             name={row.name}
@@ -1010,7 +1026,7 @@ export function Sidebar({
       case "empty":
         return (
           <li className="side-group__empty" data-motion-key={row.key} key={row.key}>
-            {taskGroupEmpty(list.hasMore)}
+            {taskGroupEmpty(list.hasMoreGroups ?? list.hasMore)}
           </li>
         );
       case "draft":
@@ -1106,6 +1122,7 @@ export function Sidebar({
         badges={presentations.badges}
         fallbackFocusRef={searchButtonRef}
         hasMore={list.hasMore}
+        readingGroups={list.hasMoreGroups === true}
         hostClient={hostClient}
         inputRef={searchRef}
         listsRef={listsRef}
