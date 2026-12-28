@@ -194,7 +194,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
+import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -1933,11 +1933,16 @@ export class HttpHostClient {
       placeQueue = undefined;
       this.#runPlaces.flush();
     };
+    let removed = false;
     const release = detail.transcript.subscribe(() => {
       const state = detail.transcript.getSnapshot();
-      if (state.removed) {
+      // Asked again, the old answer stays until the new one: the Home may have made it since.
+      if (state.removed && removed) return;
+      removed = state.removed;
+      if (removed) {
         clearPlaces();
-        this.#removeTask(threadId);
+        // One the Home hasn't made yet isn't a removed one: what its start answers still counts.
+        if (heldThread(this.#snapshot, threadId)) this.#removeTask(threadId);
         this.#clearDetailReads(threadId, true);
         const threads = this.#snapshot.threads.filter(({ id }) => id !== threadId);
         const lookups = Object.entries(this.#snapshot.threadLookups)
