@@ -6996,6 +6996,8 @@ export async function delegateThreadInTransaction(
       childRunId: queued.run.id,
       childThreadId: threadId,
       completedAt: null,
+      // When it is handed out, not when the transaction began: a Stop from a chat compares.
+      createdAt: sql<Date>`clock_timestamp()`,
       finishedAt: null,
       id: assignmentId,
       initialInputMessageId: queued.message.id,

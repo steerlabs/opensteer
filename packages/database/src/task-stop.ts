@@ -8,7 +8,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { settleAssignmentAfterRun } from "./assignment-store.js";
 import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { applyAdmittedTaskStopInterrupt, pauseThreadQueueForStop } from "./command-store.js";
@@ -326,6 +326,8 @@ export function stopTask(
           id,
           actorPrincipalId: await principalIdForUser(tx, input.requestedBy),
           authoritySource: jsonValue(input.authoritySource),
+          // As late as it is made: what the Stop waited for may have handed out work it reaches.
+          createdAt: sql<Date>`clock_timestamp()`,
           dispatcherId: null,
           environmentId: null,
           idempotencyKey: input.idempotencyKey,
@@ -355,6 +357,7 @@ export function stopTask(
                 commandId: id,
                 ...(input.authoritySource.chat === undefined ? {} : { fromChat: true }),
               }),
+              createdAt: sql<Date>`clock_timestamp()`,
               dispatcherId: null,
               environmentId: null,
               idempotencyKey: `task-stop:${id}:${threadId}`,

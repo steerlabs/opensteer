@@ -1,6 +1,6 @@
 import { recoverLostRunTransaction } from "./run-recovery.js";
 import { setThreadLimitRecovery, admitUsageLimitResume } from "./usage-limit-recovery-store.js";
-import { threadPathLinks, jsonValue } from "./store-primitives.js";
+import { lockCommandIdempotency, threadPathLinks, jsonValue } from "./store-primitives.js";
 import { cancelAssignmentInTransaction } from "./assignment-store.js";
 import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -2280,6 +2280,69 @@ describeStore("Assignment result delivery", (it) => {
       );
     },
   );
+
+  it("dates a Stop and a hand-out when they are made, however long they waited their turn", async ({
+    storeFixture,
+  }) => {
+    // Which of the two came first decides whether a result may start its task again.
+    const s = await deliveryFixture(storeFixture, "waited");
+    const { userId } = s.f;
+    const now = async () =>
+      (await sql<{ at: Date }>`select clock_timestamp() as at`.execute(s.database)).rows[0]!.at;
+    /** `write` begins and then waits. What it writes is later than the time this returns. */
+    const waiting = async <T>(key: string, write: () => Promise<T>) => {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const blocker = s.database.transaction().execute(async (tx) => {
+        await lockCommandIdempotency(tx, userId, key);
+        held.resolve();
+        await byDeadline(release.promise, "It was never let go on");
+      });
+      await byDeadline(held.promise, "Its turn was never taken");
+      const written = write();
+      void written.catch(() => {});
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await sql`select 1 from pg_stat_activity
+            where datname = current_database() and wait_event = 'advisory'`.execute(s.database);
+          expect(rows).not.toEqual([]);
+        });
+        const since = await now();
+        release.resolve();
+        return { since, value: await written };
+      } finally {
+        release.resolve();
+        await Promise.allSettled([blocker, written]);
+      }
+    };
+
+    const early: string[] = [];
+    const handedOut = await waiting("waited-Plan the release", () =>
+      s.delegate("Plan the release"),
+    );
+    if (Date.parse(handedOut.value.assignment.createdAt) < handedOut.since.getTime())
+      early.push("hand-out");
+
+    const stop = {
+      type: "thread.stop" as const,
+      idempotencyKey: "stop",
+      threadId: s.f.thread.id,
+      requestedBy: userId,
+      subject: { kind: "person" as const },
+      authoritySource: { kind: "user-session" as const, userId },
+    };
+    const { threadIds } = await s.store.taskStopScope(stop);
+    const { since } = await waiting("stop", () => s.store.stopTask(stop, new Set(threadIds)));
+    const stops = await s.database
+      .selectFrom("commands")
+      .select(["threadId", "createdAt"])
+      .where("type", "=", "thread.stop")
+      .execute();
+    expect(stops.map(({ threadId }) => threadId).sort()).toEqual([...threadIds].sort());
+    for (const { createdAt, threadId } of stops)
+      if (createdAt < since) early.push(threadId === stop.threadId ? "Stop" : "Stop at a worker");
+    expect(early).toEqual([]);
+  });
 
   it("goes on in a chat when a subtask is cut short by anything but Stop", async ({
     storeFixture,
