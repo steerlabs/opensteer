@@ -39,6 +39,11 @@ export class TaskQuestionNotices {
       resolve(requestId);
     };
   }
+  isWaitingFor(from: ThreadId, target: ThreadId): boolean {
+    for (const wait of this.#waiting)
+      if (wait.parentThreadId === from && wait.threadId === target) return true;
+    return false;
+  }
   requestChanged(change: Extract<PersonalCommitReaction, { type: "requestChanged" }>): void {
     if (this.#closed || change.kind !== "harness.input") return;
     const waiting = [...this.#waiting].filter(({ threadId }) => threadId === change.threadId);
