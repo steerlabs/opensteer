@@ -5,16 +5,7 @@ name: Switch on a Mac (trial)
 # left, without starting the app again? Built like `mac-journeys.yml`.
 on:
   push:
-    branches:
-      [
-        "try/switch-on-mac",
-        "ci-win/play/switch-2",
-        "ci-win/play/switch-12",
-        "ci-win/play/switch-13",
-        "ci-win/play/switch-14",
-        "ci-win/play/switch-15",
-        "ci-win/play/switch-16",
-      ]
+    branches: ["try/switch-on-mac", "ci-win/play/**"]
   workflow_dispatch: null
 
 permissions:
@@ -26,22 +17,14 @@ concurrency:
 
 jobs:
   switch:
-    # ordinary: there and back, with an agent at work on the computer that is left.
-    # hint: what the app knows about AI sign-ins on the other computer before the switch.
-    # refused: a third computer and a browser, while the new Home refuses sign-ins for 30 seconds.
-    name: ${{ matrix.scene }}
+    # The three scenes, one after another on one Mac: the app is built once, and GitHub lends five
+    # Macs in all. `scene.sh` says what each one is; the one that decides comes first.
+    name: switch
     runs-on: macos-26
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        scene: [ordinary, refused, hint]
     env:
-      SWITCH_SCENE: ${{ matrix.scene }}
       SWITCH_ADDRESS: 192.88.99.10
       SWITCH_DOMAIN: switch.opensteer.example
-      # PostgreSQL's socket path may have 104 bytes at most.
-      SWITCH_ROOT: /private/tmp/sw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -73,25 +56,26 @@ jobs:
         run: |
           pnpm exec tsx apps/desktop/scripts/electron-native-browser-resources.ts \
             "$RUNNER_TEMP/beta/Opensteer.app/Contents/Resources" "$RUNNER_TEMP/resources"
-      - name: Make the address, the certificate and the stand-ins
-        run: |
-          touch "$HOME/.opensteer-test-guest"
-          bash tests/switch-on-mac/prepare.sh "$RUNNER_TEMP/resources"
       - name: Take a browser for the second device
-        if: matrix.scene == 'refused'
         run: pnpm exec playwright-core install --only-shell chromium
-      - name: Switch there and back
+      - name: This Mac may be thrown away
+        id: ready
+        run: touch "$HOME/.opensteer-test-guest"
+      - name: ordinary
         timeout-minutes: 25
-        env:
-          NODE_EXTRA_CA_CERTS: /private/tmp/sw/tls/ca.pem
-          OPENSTEER_PERSONAL_E2E_RESOURCES: ${{ runner.temp }}/resources
-          SWITCH_OUT: ${{ runner.temp }}/switch
-          TMPDIR: /private/tmp/sw/
-        run: pnpm exec tsx tests/switch-on-mac/play.ts
+        run: bash tests/switch-on-mac/scene.sh ordinary
+      - name: hint
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash tests/switch-on-mac/scene.sh hint
+      - name: refused
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 25
+        run: bash tests/switch-on-mac/scene.sh refused
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: play-switch-${{ matrix.scene }}-${{ github.sha }}
+          name: play-switch-${{ github.sha }}
           path: ${{ runner.temp }}/switch
           if-no-files-found: ignore
           retention-days: 7

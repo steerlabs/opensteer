@@ -22,7 +22,7 @@ cat > authority.cnf <<CNF
 distinguished_name = dn
 prompt = no
 [dn]
-CN = Switch trial authority
+CN = Switch trial authority ${root##*/}
 [authority]
 basicConstraints = critical, CA:true
 keyUsage = critical, keyCertSign, cRLSign
