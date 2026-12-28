@@ -94,6 +94,7 @@ export function DeviceSignInScreen({
   deploymentId,
   name,
   confirming = false,
+  failed = false,
   detail,
   onChoose,
 }: {
@@ -104,6 +105,8 @@ export function DeviceSignInScreen({
   readonly deploymentId: string;
   readonly name: string;
   readonly confirming?: boolean;
+  /** Confirming didn't work, and `detail` says why: that is said at once. */
+  readonly failed?: boolean;
   readonly detail?: string;
   /** Only while the account has another Opensteer to open instead. */
   readonly onChoose?: (() => void) | undefined;
@@ -152,7 +155,7 @@ export function DeviceSignInScreen({
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  if (confirming && !takesLong && !error)
+  if (confirming && !failed && !takesLong && !error)
     return (
       <SetupFrame
         art={<span aria-hidden className="setup-spinner" />}
