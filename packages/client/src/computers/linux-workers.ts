@@ -26,7 +26,22 @@ interface WorkersView {
   readonly change?: LinuxWorkspaceChangeRequest["change"];
   /** What is lost by turning it off now. */
   readonly warning?: string;
+  /** What they may cost a day, for its owner to change. */
+  readonly day?: WorkersDay;
 }
+
+interface WorkersDay {
+  readonly usd: number;
+  readonly choices: readonly number[];
+}
+
+export const workersDayTitle = "At most a day";
+export const workersDayDetail =
+  "At the limit nothing stops. Commands then wait or take turns on this computer.";
+export const workersDayChange = (usd: number): LinuxWorkspaceChangeRequest["change"] => ({
+  kind: "worker-day",
+  usd,
+});
 
 /** One switch. On, each heavy command gets a temporary computer; off, they take turns on this one. */
 export function workersView(
@@ -34,6 +49,7 @@ export function workersView(
   summary: "given" | "personal" | "linux" = "linux",
 ): WorkersView | undefined {
   const { workerAccess: access, activeWorkers, workerLimit, state, workersTodayUsd } = workspace;
+  const { workerDayUsd } = workspace;
   if (!access || (!workerLimit && !access.limit && !activeWorkers)) return undefined;
   const on = access.limit > 0;
   const at = { accessRevision: access.revision };
@@ -48,7 +64,9 @@ export function workersView(
         } as const)
       : undefined;
   const cost =
-    summary === "given" || workersTodayUsd === undefined ? null : dollars(workersTodayUsd);
+    summary === "given" || workersTodayUsd === undefined
+      ? null
+      : `${dollars(workersTodayUsd)}${on && workerDayUsd ? ` of $${workerDayUsd}` : ""}`;
   const off = "Tests and builds take turns on this computer.";
   const detail =
     summary === "linux"
@@ -66,6 +84,14 @@ export function workersView(
     on,
     detail,
     ...(change ? { change } : {}),
+    ...(on && workerDayUsd && summary !== "given"
+      ? {
+          day: {
+            usd: workerDayUsd,
+            choices: [...new Set([5, 10, 20, 50, 100, workerDayUsd])].sort((a, b) => a - b),
+          },
+        }
+      : {}),
     ...(on && activeWorkers
       ? {
           warning:

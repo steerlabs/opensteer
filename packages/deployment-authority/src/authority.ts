@@ -304,6 +304,8 @@ export const HostCapabilitySchema = z.enum([
   "automation-reschedule-v1",
   "file-pieces-v1",
   "reply-folders-v1",
+  /** `machines.workspaceRunning`. */
+  "workspace-running-v1",
   /**
    * A task can be a chat (`Thread.chat`): a Run in it that nobody wrote to finishes quietly.
    * `thread.start` takes `chat`, `thread.chat.set` changes it and `thread.items.page` takes

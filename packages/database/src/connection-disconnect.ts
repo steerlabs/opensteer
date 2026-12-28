@@ -25,6 +25,7 @@ import {
 import type { StandardCdpAttemptReconciliation } from "@opensteer/protocol/standard-cdp";
 import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { agentLost, leftByAgent, stopBackgroundWorkOfAgent } from "./background-work-store.js";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
@@ -95,6 +96,8 @@ export type LineageAttempt =
   | ConnectionAttempt<"plugin">
   | ConnectionAttempt<"plugin-server">
   | ConnectionAttempt<"plugin-connection">
+  /** What still runs in a task it made or worked in, until that computer lists none of it. */
+  | ConnectionAttempt<"left-work", ThreadId>
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -365,6 +368,10 @@ export async function connectionAttempts(
       from machine_access_sessions m join floor f on f.id = m.connection_id
       where (m.terminal_evidence_at is null or m.contact_lost_at is not null)
         and ${belowFloor("m.admitted_grant_revision", "m.admitted_access_mode")}
+      union all
+      select 'left-work', t.id, null, t.id, t.environment_id, null, null, true, null, null, null
+      from threads t cross join floor f
+      where t.background_work->>'stopping' = ${agentLost} and ${leftByAgent}
       union all
       select 'plugin-server', a.id, a.generation, a.thread_id, null, a.runner_id,
         a.runner_boot_id, true, a.terminal_evidence_at, a.contact_lost_at, null
@@ -943,6 +950,8 @@ export async function completeCleanupIfSettled(
       return false;
     }
     if (connection.cleanupCompletedAt) return false;
+    // All its Runs have ended by now, and what they left is in the lists of their tasks.
+    if (await stopBackgroundWorkOfAgent(tx, connectionId)) return false;
     const result = await tx
       .updateTable("agentConnections")
       .set({ cleanupCompletedAt: new Date() })

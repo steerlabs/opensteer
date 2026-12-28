@@ -62,15 +62,19 @@ import {
   republishThreads,
   withDatabaseOperationSignal,
   endLostBackgroundWork,
+  endUnfoundedBackgroundWork,
   followEngineModel,
   mainRunnerEnvironment,
-  recordBackgroundWork,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { homeMigrationNames, homeMigrations } from "./home-migrations.js";
-import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
+import {
+  keepBackgroundReport,
+  keepBackgroundWork,
+  sendBackgroundWorkStops,
+} from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -2860,7 +2864,9 @@ export async function createHostRuntime(
           break;
         case "backgroundWorkStopped":
           if (runnerRegistry)
-            void sendBackgroundWorkStops(database, runnerRegistry).catch(reportMutationFailure);
+            void sendBackgroundWorkStops(database, runnerRegistry, undefined, reaction.left).catch(
+              reportMutationFailure,
+            );
           break;
         case "deadlinesChanged":
           deadlines?.wake();
@@ -3808,11 +3814,7 @@ export async function createHostRuntime(
           });
         },
         onBackgroundWork: (identity, list) =>
-          recordBackgroundWork(
-            database,
-            { environmentIds: identity.environmentIds, runnerBootId: identity.bootId },
-            list,
-          ),
+          keepBackgroundWork(database, runnerRegistry, identity, list),
         onModelChanged: (identity, change) =>
           followEngineModel(database, identity.environmentIds, change),
         onBackgroundReport: async (identity, report) => {
@@ -6134,7 +6136,10 @@ export async function createHostRuntime(
           accessCommand = run;
         },
         deviceRulesChanged: async (owner, narrowed, ended) => {
+          // Neither waits for the other: what is live now loses its access at once.
+          const left = endUnfoundedBackgroundWork(database).catch(reportMutationFailure);
           await devices.appResolver.accessChanged(owner, narrowed, ended);
+          await left;
           pluginsChanged(owner);
         },
         personReads: (handlers) => {

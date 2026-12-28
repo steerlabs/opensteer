@@ -395,10 +395,29 @@ A test suite, a large build or a type check can use every processor. Agents
 send such a command away with `pcc run -- <command>`. It gets a temporary
 computer of its own and works on a copy of the project, with its installed
 packages. When it ends, the files it changed in the project come back, or none
-of them if something went wrong. Other files, such as those in `/tmp`, stay
-there and are erased. The command can read the rest of your home, but cannot
-reach servers or databases running on your computer. You can use the same
-command yourself.
+of them if something went wrong. The agent is told of that even where its
+command line hides what `pcc run` prints. Files in `/tmp` that the command or
+its script names go along, and what it writes there comes back too. One that is
+named nowhere is missing there. Other files stay there and are erased. The
+command can read the rest of your home, but cannot reach servers or databases
+running on your computer. You can use the same command yourself.
+
+Extra computers have a limit a day, 10 dollars at first. You change it in
+Opensteer on your Mac or PC, in **Settings → Account → Cloud Computer** under
+**At most a day**. The phone shows it, the browser does not yet. An agent sees
+with `pcc status` what is left of it, and cannot change it. At the limit nothing stops. Commands then wait
+or take turns on your own computer until your next day begins. A command that
+runs goes on to its end, so a day can cost somewhat more than its limit.
+
+The computer itself has a size, too. It wishes a larger one once its memory
+or its processors ran short, and a smaller one after quiet days. You or an
+agent can wish one with `pcc size big` or `pcc size small`. Every stop takes
+the wished size, also yours, and so does a moment in which nothing runs
+there, unless you keep the computer running. Nothing is stopped for it. In the
+same place on your Mac or PC you see the size and its price, and **Restart
+now** changes it at once, after naming what that ends.
+Files stay, tasks at work go on by themselves, and programs left running end
+and are named to their tasks. More than 32 GB needs **May grow big**.
 
 If you or an agent know a command needs at least 32 GiB of memory, use
 `pcc run --memory-gib 32 -- <command>`. Check `pcc run --help` for this option

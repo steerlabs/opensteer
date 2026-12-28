@@ -37,6 +37,7 @@ import {
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
+  leftWorkCapability,
   taskFilesCapability,
   filePiecesCapability,
   replyFoldersCapability,
@@ -4170,6 +4171,8 @@ export function runnerCapabilities(
     threadFoldersCapability,
     machineAccessAsleepCapability,
     automaticEngineUpdatesCapability,
+    // Windows shows a Runner no program that left its engine.
+    ...(process.platform === "win32" ? [] : [leftWorkCapability]),
   ];
 }
 

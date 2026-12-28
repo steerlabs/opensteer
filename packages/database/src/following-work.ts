@@ -13,7 +13,7 @@ import {
 import type { FollowingWork } from "@opensteer/protocol/personal-sync";
 import { homeRelativePath } from "@opensteer/shared/homeRelativePath";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { leftBehindNotices } from "./background-work-store.js";
+import { leftBehindNotices, stopLeftBehindInTransaction } from "./background-work-store.js";
 import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
 import { lockThreadProjectionParents } from "./run-projection-locks.js";
 import { beginConversationAnew, readConversationStart } from "./run-recovery.js";
@@ -496,6 +496,7 @@ async function placeTasks(
   if (moving.length === 0) return 0;
   const ids = moving.map(({ threadId }) => threadId);
   const now = new Date();
+  await stopLeftBehindInTransaction(tx, ids);
   for (const { threadId, account } of moving)
     await tx
       .updateTable("threads")

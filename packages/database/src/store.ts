@@ -1306,6 +1306,9 @@ export class OpensteerStore {
               else if (options.stopper?.stopDirectOperation)
                 await step(() => options.stopper!.stopDirectOperation!(attempt, cleanup));
               break;
+            case "left-work":
+              // Ordered to end below. Its computer's list says when it has.
+              break;
             case "plugin-connection":
               // Its own cleanup claim proves when every effect in the child has settled.
               break;
@@ -1314,6 +1317,15 @@ export class OpensteerStore {
               break;
           }
         }
+        // After all that runs now has been told to end, so that nothing waits longer for its stop.
+        // Not later: a Run of its own on a computer that is away can take long to end.
+        if (cleanup.pending)
+          await step(() =>
+            commitPersonalMutation(this.#database, async (tx) => {
+              if (await renewConnectionCleanupClaim(tx, cleanup))
+                await backgroundWork.stopBackgroundWorkOfAgent(tx, connectionId);
+            }),
+          );
         await Promise.all(workStops);
         if (await completeCleanupIfSettled(this.#database, cleanup)) settled.push(connectionId);
       } finally {

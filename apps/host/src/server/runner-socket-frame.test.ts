@@ -324,6 +324,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       connectionGeneration: 1,
     };
     const first = Promise.withResolvers<void>();
+    const list = Promise.withResolvers<void>();
     const seen: string[] = [];
     type Seen = { readonly type: string; readonly event?: { readonly ordinal: number } };
     const name = (message: Seen) => String(message.event?.ordinal ?? message.type);
@@ -340,7 +341,10 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       } as never,
       {
         register: async () => true,
-        handle: async (_peer: unknown, message: Seen) => void seen.push(name(message)),
+        handle: async (_peer: unknown, message: Seen) => {
+          if (message.type === "runner.background-work") await list.promise;
+          seen.push(name(message));
+        },
         handleReports: async (_peer: unknown, messages: readonly Seen[]) => {
           seen.push(messages.map(name).join("+"));
           if (seen[0] === "1" && seen.length === 1) await first.promise;
@@ -402,10 +406,24 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       await thought(4, other);
       expect(seen).toEqual(["2+3"]);
       await vi.waitFor(() => expect(seen).toEqual(["2+3", "4"]));
+      // A Run has ended once the list of what it left running, sent before that, is kept.
+      seen.length = 0;
+      await send({
+        ...fence,
+        type: "runner.background-work",
+        threadId: other.threadId,
+        sequence: 1,
+        items: [],
+      });
+      await event(5, "run.completed", { status: "completed" }, other);
+      expect(seen).toEqual([]);
+      list.resolve();
+      await vi.waitFor(() => expect(seen).toEqual(["runner.background-work", "5"]));
       expect(error).not.toHaveBeenCalled();
       expect(socket.close).not.toHaveBeenCalled();
     } finally {
       first.resolve();
+      list.resolve();
       socket.emit("close", 1000);
     }
   });

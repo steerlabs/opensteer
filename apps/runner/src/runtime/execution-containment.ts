@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { readFile, readdir, readlink } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -184,6 +185,51 @@ async function processArguments(
       line!.split(" "),
     ]),
   );
+}
+
+/** The port of each socket that listens on this Linux computer, by its inode. */
+async function listeningSockets(): Promise<ReadonlyMap<string, number>> {
+  const listening = new Map<string, number>();
+  for (const table of ["tcp", "tcp6"]) {
+    const data = await readFile("/proc/net/" + table, "utf8").catch(() => "");
+    for (const row of data.trim().split("\n")) {
+      const fields = row.trim().split(/\s+/u);
+      if (fields[3] === "0A" && fields[9] && fields[1])
+        listening.set(fields[9], parseInt(fields[1].split(":")[1]!, 16));
+    }
+  }
+  return listening;
+}
+
+async function portOf(pid: number, listening: ReadonlyMap<string, number>) {
+  const dir = "/proc/" + pid + "/fd";
+  for (const fd of await readdir(dir).catch(() => [])) {
+    const link = await readlink(dir + "/" + fd).catch(() => "");
+    const inode = /^socket:\[(\d+)\]$/u.exec(link)?.[1];
+    if (inode && listening.has(inode)) return listening.get(inode);
+  }
+  return undefined;
+}
+
+/**
+ * Where each program runs, as words after its name: its folder, and the port it answers on. Its
+ * task needs both to start it again. Only Linux says so without a further program.
+ */
+export async function linuxPlaces(pids: readonly number[]): Promise<ReadonlyMap<number, string>> {
+  const listening = await listeningSockets();
+  const home = homedir();
+  const places = await Promise.all(
+    pids.map(async (pid): Promise<[number, string]> => {
+      const [folder, port] = await Promise.all([
+        readlink("/proc/" + pid + "/cwd").catch(() => ""),
+        portOf(pid, listening),
+      ]);
+      const inHome = folder === home || folder.startsWith(home + "/");
+      const shown = inHome ? "~" + folder.slice(home.length) : folder;
+      return [pid, (shown && ` in ${shown}`) + (port ? `, port ${port}` : "")];
+    }),
+  );
+  return new Map(places);
 }
 
 const interpreter = /^(?:ba|da|z|k|fi)?sh$|^(?:node|bun|deno|python|ruby|perl|php)[\d.]*$/u;
@@ -373,6 +419,7 @@ export class ExecutionContainment {
   readonly #readProcStat: (pid: number) => string;
   readonly #platform: NodeJS.Platform;
   readonly #arguments: typeof processArguments;
+  readonly #places: typeof linuxPlaces;
   readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
@@ -396,6 +443,7 @@ export class ExecutionContainment {
     >[];
     readonly readProcStat?: (pid: number) => string;
     readonly processArguments?: typeof processArguments;
+    readonly processPlaces?: typeof linuxPlaces;
     readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
@@ -425,6 +473,9 @@ export class ExecutionContainment {
       options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
     this.#platform = platform;
     this.#arguments = options.processArguments ?? processArguments;
+    this.#places =
+      options.processPlaces ??
+      (process.platform === "linux" ? linuxPlaces : async () => new Map<number, string>());
     this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
@@ -578,22 +629,10 @@ export class ExecutionContainment {
       return port ? Number(port) : undefined;
     }
     if (process.platform !== "linux") return;
-    const listening = new Map<string, number>();
-    for (const table of ["tcp", "tcp6"]) {
-      const data = await readFile("/proc/net/" + table, "utf8").catch(() => "");
-      for (const row of data.trim().split("\n")) {
-        const fields = row.trim().split(/\s+/u);
-        if (fields[3] === "0A" && fields[9] && fields[1])
-          listening.set(fields[9], parseInt(fields[1].split(":")[1]!, 16));
-      }
-    }
+    const listening = await listeningSockets();
     for (const pid of pids) {
-      const dir = "/proc/" + pid + "/fd";
-      for (const fd of await readdir(dir).catch(() => [])) {
-        const link = await readlink(dir + "/" + fd).catch(() => "");
-        const inode = /^socket:\[(\d+)\]$/u.exec(link)?.[1];
-        if (inode && listening.has(inode)) return listening.get(inode);
-      }
+      const port = await portOf(pid, listening);
+      if (port) return port;
     }
     return;
   }
@@ -636,17 +675,18 @@ export class ExecutionContainment {
   /**
    * What `executionId` runs beside its engine: each process tree its agent detached, by the name
    * of its program. The engine is its supervisor, or on Linux the first child of that supervisor, which
-   * adopts what is detached later. Undefined when the trees cannot be told apart.
+   * adopts what is detached later. An engine that several Runs share is none of this one's
+   * processes, so it is looked for among all. Undefined when the trees cannot be told apart.
    */
   async detached(
     executionId: string,
   ): Promise<readonly { readonly id: string; readonly program: string }[] | undefined> {
-    const { newborn, roots } = await this.#roots(executionId, true);
+    const { newborn, processes = [], roots } = await this.#roots(executionId, true);
     if (!roots || (newborn && !roots.length)) return;
     const supervisors = [...this.#supervisorPids()];
     const engines = new Set(supervisors);
     for (const supervisor of supervisors) {
-      const [engine] = roots
+      const [engine] = processes
         .filter(({ ppid }) => ppid === supervisor)
         .sort((left, right) => startOf(left) - startOf(right));
       if (engine) engines.add(engine.pid);
@@ -659,20 +699,28 @@ export class ExecutionContainment {
       left.map(({ pid }) => pid),
       this.#platform,
     );
+    const places = await this.#places(left.map(({ pid }) => pid));
     return left.flatMap(({ identity, pid }) => {
       const program = programName(found.get(pid) ?? []);
-      return program ? [{ id: `detached:${identity}`, program }] : [];
+      return program
+        ? [{ id: `detached:${identity}`, program: program + (places.get(pid) ?? "") }]
+        : [];
     });
   }
 
   /**
-   * The process trees of `executionId`, or none where they cannot be verified. `newborn` says that
-   * its cgroup also holds a process that started during the listing.
+   * The process trees of `executionId`, or none where they cannot be verified, and everything that
+   * ran beside them. `newborn` says that its cgroup also holds a process that started during the
+   * listing.
    */
   async #roots(
     executionId: string,
     unwrapSubreaper: boolean,
-  ): Promise<{ readonly roots?: readonly ListedProcess[]; readonly newborn?: boolean }> {
+  ): Promise<{
+    readonly roots?: readonly ListedProcess[];
+    readonly processes?: readonly ListedProcess[];
+    readonly newborn?: boolean;
+  }> {
     const list = this.#list;
     if (!list) return {};
     const scope = this.scope(executionId);
@@ -720,6 +768,7 @@ export class ExecutionContainment {
     );
     return {
       newborn,
+      processes: scan.processes,
       roots: members.filter(
         ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
       ),

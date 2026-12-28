@@ -39,6 +39,19 @@ it("says what it cost today and what turning it off now would lose", () => {
   expect(workersView({ ...workspace, workersTodayUsd: 0 })?.detail).toContain("Today: $0.00.");
 });
 
+it("says what they may cost a day and lets its owner choose, where it costs them anything", () => {
+  const limited = { ...workspace, workersTodayUsd: 3.2, workerDayUsd: 15 };
+  expect(workersView(limited)).toMatchObject({
+    detail: expect.stringContaining("Today: $3.20 of $15."),
+    day: { usd: 15, choices: [5, 10, 15, 20, 50, 100] },
+  });
+  expect(workersView(limited, "personal")?.detail).toBe("$3.20 of $15 today");
+  expect(JSON.stringify(workersView(limited, "given"))).not.toMatch(/\$|"day"/u);
+  // Off, or from an Account that has no such limit, there is nothing to choose.
+  expect(workersView({ ...limited, workerAccess: off.workerAccess })).not.toHaveProperty("day");
+  expect(workersView({ ...workspace, workersTodayUsd: 3.2 })).not.toHaveProperty("day");
+});
+
 it("can always be turned off, and on only while the computer runs and has them", () => {
   expect(workersView({ ...off, state: "stopped" })?.change).toBeUndefined();
   expect(workersView({ ...workspace, state: "stopping", workerLimit: 0 })?.change).toMatchObject({
