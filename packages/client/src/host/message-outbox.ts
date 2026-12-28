@@ -312,16 +312,13 @@ function withMessagesBeforeMove({
             await storage.beforeMove!(scope).catch(() => null)
           : null;
       const kept = found?.length ? await signInsKept?.().catch(() => null) : null;
-      for (const { place, entry, waits } of found ?? [])
-        if (!own.has(entry.localId))
-          left.set(entry.localId, {
-            place,
-            entry: waits
-              ? entry
-              : kept?.has(entry.signIn ?? place.loginId)
-                ? stillWaiting(entry)
-                : unconfirmed(entry),
-          });
+      for (const { place, entry, waits } of found ?? []) {
+        if (own.has(entry.localId)) continue;
+        // The sign-in it was written under goes with it: this computer may sign in there once more.
+        const signIn = entry.signIn ?? place.loginId;
+        const comes = kept?.has(signIn) ? stillWaiting(entry) : unconfirmed(entry);
+        left.set(entry.localId, { place, entry: waits ? entry : { ...comes, signIn } });
+      }
       looked ||= found?.length === 0;
       known = looked || found !== null;
       return [...held, ...[...left.values()].map(({ entry }) => entry)];
