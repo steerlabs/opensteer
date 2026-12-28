@@ -289,11 +289,13 @@ function ScheduleBody(props: {
   const { detail, now, pending } = props;
   const { item, definition } = detail;
   const source = definition.revision.source;
+  const changeable = item.status !== "archived";
+  const problem = changeable ? placeAutomation(item, now).problem : null;
   const watch =
-    item.kind === "watch" && definition.activation !== null
-      ? watchState(definition.activation.observed, definition.activation.contactLostAt, now)
+    item.status === "active" && item.watch
+      ? watchState(item.watch.observed, item.watch.contactLostAt, now)
       : null;
-  const activeWatchText = item.status === "active" ? watch?.text : null;
+  const activeWatchText = problem ? null : watch?.text;
   const status = [
     item.statusWord,
     activeWatchText,
@@ -305,17 +307,10 @@ function ScheduleBody(props: {
     .join(" · ");
   const needsRepair = reminderNeedsRepair(definition);
   const timeHelp = needsRepair ? null : reminderTimeHelp(item, now, "mobile");
-  // A watch's last error matters while it is struggling.
-  const problem =
-    item.status === "paused" || timeHelp
-      ? placeAutomation(item, now).problem
-      : item.status === "archived" && watch
-        ? watchStopUnconfirmed(definition.activation) && definition.activation?.lastError
-          ? `Last error · ${definition.activation.lastError}`
-          : null
-        : (item.waitingReason ??
-          (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
-  const changeable = item.status !== "archived";
+  const lastError =
+    watch?.tone === "warn" || (!changeable && watchStopUnconfirmed(definition.activation))
+      ? item.watch?.lastError
+      : null;
   const canResume = item.status === "paused" && !needsRepair && !reminderTimePassed(source, now);
   const canRun = showRunNow(source);
   const pauseNotice = automationPauseNotice(item);
@@ -331,7 +326,7 @@ function ScheduleBody(props: {
         <StatusDot
           live={activeWatchText === "Watching"}
           tone={
-            item.waitingReason || timeHelp
+            problem || lastError || timeHelp
               ? "amber"
               : item.status === "active"
                 ? "green"
@@ -350,6 +345,12 @@ function ScheduleBody(props: {
           {timeHelp ? ` ${timeHelp}` : null}
         </AppText>
       )}
+
+      {lastError ? (
+        <AppText role="secondary" style={styles.problem}>
+          {changeable ? lastError : `Last error · ${lastError}`}
+        </AppText>
+      ) : null}
 
       {asks.map(({ request }) => (
         <Pressable
