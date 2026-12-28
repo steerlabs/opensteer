@@ -11,7 +11,7 @@ import {
 } from "./client.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 import { scheduleDetail, scheduleList, scheduleTiming, schedulesClient } from "./schedules.js";
-import { describeRepeating, runOutcome } from "./automation-presentation.js";
+import { describeRepeating, placeAutomation, runOutcome } from "./automation-presentation.js";
 
 const mocks: MockHostClient[] = [];
 afterEach(() => {
@@ -239,6 +239,44 @@ describe("schedules", () => {
     });
     stop();
   });
+  it("keeps lost contact in both a running script and a watch when opening details", async () => {
+    const f = fixture();
+    const summaries = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers;
+    const contactLostAt = "2026-11-01T11:00:00.000Z";
+    const now = Date.parse("2026-11-01T12:00:00.000Z");
+    for (const name of ["Morning email summary", "Downloads folder"]) {
+      const summary = summaries.find((s) => s.name === name)!;
+      const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+      const activation = wire.activation && {
+        ...wire.activation,
+        observed: "running" as const,
+        contactLostAt,
+      };
+      const occurrence = {
+        ...wire.occurrences[0]!,
+        status: "running" as const,
+        contactLostAt,
+        completedAt: null,
+        exitCode: null,
+      };
+      const row = {
+        ...summary,
+        watch: activation,
+        latestOccurrence: activation
+          ? null
+          : { ...summary.latestOccurrence!, status: occurrence.status, contactLostAt },
+      };
+      const detail = scheduleDetail(
+        { ...wire, activation, occurrences: activation ? [] : [occurrence] },
+        f.snapshot(),
+        now,
+      );
+      const listed = placeAutomation(row, now);
+      expect(listed.problem).toMatch(/contact/);
+      expect.soft(placeAutomation(detail.item, now)).toEqual(listed);
+    }
+  });
+
   it("names the computer with tasks off only for an unsent pending script, including its run history", async () => {
     const f = fixture();
     const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers.find(
