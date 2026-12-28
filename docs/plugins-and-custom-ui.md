@@ -2,8 +2,17 @@
 
 A plugin can provide tools, data or a page. Its page can call the plugin's tools
 and use a separate connection for other Opensteer features. Where sharing is
-available, a link opens a hosted copy with
-its own data. Changes at home appear there after you publish an update.
+available, a link opens a cloud copy with its own data.
+
+Switching versions keeps your local data. If a shared plugin’s active version
+has a shareable page, Opensteer can publish it to existing links automatically,
+even after a rollback. Links can still show the previous page if the new one
+can’t be shared or fails to publish.
+
+An update can clear files saved on a cloud server. Persistent storage covers
+only files in `./data`. Publishing a version without persistent storage, even
+during a rollback, can detach the disk. While it’s detached, saved files are
+unavailable and new files are temporary.
 
 A custom interface changes how you use Opensteer. The browser and desktop share
 a web build that runs as you. On a phone, a custom interface can supply a sidebar
@@ -48,9 +57,18 @@ each with its own settings, secrets and data. A server that Opensteer starts on 
 or that works with a sandbox runs on one computer at a time. Installing it
 on another computer moves it there.
 
-When you publish an update, offline computers catch up when they reconnect.
-Removing an installation deletes the plugin's data on that computer. Other
-computers keep their copies.
+Offline computers can update when they reconnect. A computer that can’t
+install the chosen version may keep running a different one.
+
+Removing one copy leaves the others installed. Removing the whole plugin
+applies to every computer. Opensteer tries to delete the data it manages for
+each copy you remove. This can include data from earlier versions on computers
+the plugin no longer lists. Opensteer leaves an independent server’s own
+files alone.
+
+Opensteer can’t delete files on an offline computer until it reconnects.
+Files may remain afterward if the computer doesn’t support deletion.
+You may need to wait for deletion to finish before reinstalling.
 
 ## Updating an existing Home
 

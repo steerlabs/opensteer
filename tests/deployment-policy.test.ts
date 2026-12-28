@@ -70,13 +70,9 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "metadata.kind": 1 },
     reason: "Private build checks are available for server releases.",
   },
-  "apps/mobile/src/screens/plugin-share-sections.tsx": {
+  "packages/client/src/plugins/view.ts": {
     counts: { "hosted.kind": 1 },
-    reason: "Only a server release can restart.",
-  },
-  "apps/web/src/components/plugins/plugin-sharing.tsx": {
-    counts: { "hosted.kind": 1 },
-    reason: "Only a server release can restart.",
+    reason: "Only a server release can restart, or clear its files with an update.",
   },
   "apps/host/src/plugins/plugin-hosting.ts": {
     counts: { "pinned.source.kind": 1, "record.pageSource": 1, kind: 1 },
