@@ -1,4 +1,4 @@
-import { cantOpenText } from "@opensteer/control-plane-protocol";
+import { cantOpenText, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import {
   mainComputerSwitch,
   moveHereProblemLine,
   runAgentsHere,
+  type LeftCloudComputer,
 } from "./main-computer.js";
 
 function machine(id: string, patch: Partial<MachineSummary> = {}): MachineSummary {
@@ -346,7 +347,7 @@ describe("Run your agents here, on a computer's own page", () => {
     of: MachineSummary,
     scene: Parameters<typeof status>[0] | null = "ok",
     homeKind: "mac" | "cloud-computer" = "mac",
-    given = false,
+    cloud: LeftCloudComputer | null = null,
   ) =>
     runAgentsHere(
       {
@@ -355,7 +356,7 @@ describe("Run your agents here, on a computer's own page", () => {
         mainComputer: scene ? status(scene) : undefined,
       },
       of.id,
-      given,
+      cloud,
     );
 
   it("offers Switch on every computer, and asks nothing where nothing ends", () => {
@@ -379,11 +380,31 @@ describe("Run your agents here, on a computer's own page", () => {
     expect(page(air, "ok", "cloud-computer")!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
-        "Your task history moves to MacBook Air. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+        "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
     });
     // One that Opensteer gave has no subscription.
-    expect(page(air, "ok", "cloud-computer", true)!.question!.detail).toBe(
+    expect(page(air, "ok", "cloud-computer", { given: true })!.question!.detail).toBe(
       "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
+    );
+  });
+
+  it("says which programs end with the Cloud Computer, and only where there can be any", () => {
+    const linux = (patch: Partial<LinuxWorkspace>, personalLinux?: true) => {
+      const workspace = { state: "running", alwaysOn: false, activeWorkers: 0, ...patch };
+      const { detail } = page(air, "ok", "cloud-computer", {
+        workspace: workspace as LinuxWorkspace,
+        ...(personalLinux ? { personalLinux } : {}),
+      })!.question!;
+      return /Your Cloud Computer turns off[^.]*\./u.exec(detail)![0];
+    };
+    expect(linux({ state: "available" })).toBe("Your Cloud Computer turns off.");
+    expect(linux({})).toBe("Your Cloud Computer turns off, and programs still running on it end.");
+    expect(linux({ alwaysOn: true, activeWorkers: 1 })).toBe(
+      "Your Cloud Computer turns off, even with Keep Linux running on, and programs still running on it and on 1 extra computer end.",
+    );
+    // The setting by the name it has there.
+    expect(linux({ alwaysOn: true, activeWorkers: 2 }, true)).toBe(
+      "Your Cloud Computer turns off, even with Keep computer running on, and programs still running on it and on 2 extra computers end.",
     );
   });
 
