@@ -819,7 +819,6 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
         // tab renderers alive past TabSleeper's settle window.
         "--disable-field-trial-config",
         // Left pages are not kept.
-        "--disable-back-forward-cache",
         // Load only Opensteer's minimal internal tab-lifecycle helper (zero host permissions)
         // for native profiles; every other extension stays disabled.
         `--disable-extensions-except=${lifecycleExtensionDir}`,
