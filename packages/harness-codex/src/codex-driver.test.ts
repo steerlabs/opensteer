@@ -50,6 +50,7 @@ import {
 import { accountWideLimitActive } from "@opensteer/protocol";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CodexAppServer } from "./app-server.js";
 import { CodexHarnessDriver, codexAccessModeConfiguration } from "./index.js";
 import { CodexHarnessConfigSchema, MINIMUM_CODEX_CLI_VERSION } from "./config.js";
 import { CodexStdioClient } from "./process.js";
@@ -4528,14 +4529,16 @@ describe("one Codex app-server per account", () => {
     const dir = await mkdtemp(join(tmpdir(), "opensteer-codex-late-turn-start-"));
     const turnStartRelease = join(dir, "turn-start-release");
     const childCloseRelease = join(dir, "child-close-release");
+    const closeMs = 1_000;
+    const unload = vi.spyOn(CodexAppServer.prototype, "unload");
     const fixture = await setup("subagents-late-root-followup", {
       requestTimeoutMs: 5_000,
-      threadCloseMaxMs: 400,
+      threadCloseMaxMs: closeMs,
       serverArguments: [
         "--unique-threads",
         "--unique-turns",
         `--hold-followup-turn-start-file=${turnStartRelease}`,
-        `--delay-child-unsubscribe-ms=250`,
+        `--delay-child-unsubscribe-ms=${closeMs / 2}`,
         `--hold-close-file=${childCloseRelease}`,
       ],
     });
@@ -4556,34 +4559,33 @@ describe("one Codex app-server per account", () => {
           fakeTurnStartHeld: stopping.providerSessionReference,
         }),
       );
-      // stop() waits 400ms for rootStart, then round 0 unsubscribes root and child:
-      // root's unload times out at +400ms (unclosed.add(root)), while child's
-      // thread/unsubscribe replies at +250ms and emits fakeCloseHeld so its own
-      // 400ms close window runs until +650ms.
+      const root = stopping.providerSessionReference;
+      // stop() waits `closeMs` for rootStart, then unloads root and child together. Root gets
+      // `closeMs` to close. The child answers half of that later and gets as long from then on, so
+      // round 0 goes on for that half after root's unload has returned false.
       const stopPromise = stopping.stop();
       await vi.waitFor(
-        async () =>
-          expect((await fixture.capture()).some((message) => "fakeCloseHeld" in message)).toBe(
-            true,
-          ),
-        { interval: 10 },
+        () => {
+          const call = unload.mock.calls.findIndex(([threadId]) => threadId === root);
+          expect(unload.mock.settledResults[call]).toEqual({ type: "fulfilled", value: false });
+        },
+        { interval: 10, timeout: closeMs * 3 },
       );
-      const closeHeldAt = Date.now();
-      await vi.waitFor(() => expect(Date.now() - closeHeldAt).toBeGreaterThanOrEqual(180), {
-        interval: 10,
-      });
       // Deliver the late root turn/start reply AFTER root's round-0 unload returned false
       // and with no execute() active-turn interrupt path.
       await writeFile(turnStartRelease, "");
-      await vi
-        .waitFor(
-          async () =>
-            expect(await fixture.capture()).toContainEqual({
-              fakeThreadClosed: stopping.providerSessionReference,
-            }),
-          { interval: 10, timeout: 120 },
-        )
-        .catch(() => undefined);
+      // The interrupt says that the reply arrived: only then may the child close and end round 0.
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await fixture.capture()).some(
+              (message) =>
+                message.method === "turn/interrupt" &&
+                (message.params as JsonRecord).threadId === root,
+            ),
+          ).toBe(true),
+        { interval: 10 },
+      );
       await writeFile(childCloseRelease, "");
       await stopPromise;
       await steering;
@@ -4603,6 +4605,7 @@ describe("one Codex app-server per account", () => {
       expect(other.usable).toBe(true);
       await other.stop();
     } finally {
+      unload.mockRestore();
       await fixture.adapter.close();
       await rm(dir, { recursive: true, force: true });
     }

@@ -24,7 +24,19 @@ export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "mov
 /** The same for everything that may hold work: `company` waits for the person's company. */
 type HomeStanding = MainComputerStanding | "company";
 
-export type MainComputerRow = Selectable<MainComputerTable>;
+export type MainComputerRow = Selectable<MainComputerTable> & {
+  /** As `readMainComputer` reads it beside the row. */
+  readonly databaseBytes?: string;
+};
+
+/**
+ * Up to here a switch pauses agents for about a minute; every GB of database adds about another on
+ * an ordinary line, which the Home doesn't know.
+ */
+const switchPause = (databaseBytes: string): "minute" | "minutes" =>
+  Number(databaseBytes) < 300_000_000 ? "minute" : "minutes";
+
+const databaseBytes = sql<string>`pg_database_size(current_database())::text`;
 
 type StandingFacts = Pick<MainComputerRow, "sealedAt" | "supersededEpoch"> & {
   readonly pendingCompletionTransferId?: string | null;
@@ -55,7 +67,7 @@ export type MainComputerChangeStep =
 /**
  * What the apps read about the main computer; undefined on a Home the Account does not manage. It
  * reads what was recorded and never the clock, so it changes only with a write of the row, and
- * `writeMainComputer` publishes every one of those.
+ * `writeMainComputer` publishes every one of those. Only `pause` may be older, until the next one.
  */
 export function mainComputerStatus(
   row: MainComputerRow | undefined,
@@ -122,6 +134,7 @@ export function mainComputerStatus(
             : { step: "preparing" },
     target: change?.step ? target : null,
     ...(recorded?.startedAt ? { startedAt: recorded.startedAt } : {}),
+    ...(row.databaseBytes ? { pause: switchPause(row.databaseBytes) } : {}),
     ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && waiting
       ? {
@@ -201,6 +214,7 @@ export async function readMainComputer(
   return database
     .selectFrom("mainComputer")
     .selectAll()
+    .select(databaseBytes.as("databaseBytes"))
     .where("singletonKey", "=", "primary")
     .executeTakeFirst();
 }
@@ -689,8 +703,6 @@ const desktopComputers: Readonly<Partial<Record<string, string>>> = {
 
 /** Roughly how large this Home's archive is, for a move's progress: its database's size. */
 export async function readHomeDatabaseBytes(database: Kysely<DatabaseSchema>): Promise<number> {
-  const result = await sql<{
-    bytes: string;
-  }>`select pg_database_size(current_database())::text as bytes`.execute(database);
+  const result = await sql<{ bytes: string }>`select ${databaseBytes} as bytes`.execute(database);
   return Number(result.rows[0]?.bytes ?? 0);
 }

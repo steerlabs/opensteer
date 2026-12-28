@@ -413,6 +413,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       );
       expect(found.map(({ type }) => type)).not.toContain("ui.update");
     }
+    expect((await search(full, "activate preferred design")).map(({ type }) => type)).toContain(
+      "ui.activate",
+    );
+    expect((await search(full, "auto")).map(({ type }) => type)).toContain("trigger.status.set");
     expect((await search(full, "ui.activate"))[0]).toEqual({
       type: "ui.activate",
       answer: "person action",
@@ -1167,6 +1171,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       expect(JSON.stringify(lookup)).not.toContain("expectedActiveBuildId");
     }
     expect(await search(selected.client, "Use this interface")).toEqual([]);
+    const mixed = (await search(selected.client, "rename interface")).map(({ type }) => type);
+    expect(mixed).toContain("thread.rename");
+    expect(mixed).not.toContain("ui.activate");
+    expect(mixed).not.toContain("ui.publish");
     // A selected grant with Tasks can rename in its lineage. All other targets look absent.
     const lineageTask = await task("Started by the selected agent", "full-access");
     await host.store.database

@@ -613,6 +613,71 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(stops.length).toBeGreaterThan(1);
     });
 
+    it("asks for the archive at once when the files are here", async () => {
+      const work = makeTempDir("adopt-files-soon-");
+      const home = join(work, "home");
+      let offer!: ReturnType<typeof offerAt>;
+      const asked: number[] = [];
+      const account = await startFakeAccount(work, {
+        onClaim: (n) => {
+          asked.push(Date.now());
+          return n < 2
+            ? { status: 200, body: { claim: null, copy: offer } }
+            : { status: 404, body: { error: { code: "not_found", message: "Gone" } } };
+        },
+      });
+      offer = offerAt(account.origin);
+      const ops = createFakeOpsScript(work, { hostStatuses: ["down"], receiveExitCodes: [0] });
+      // As a Cloud Computer asks while nothing goes on.
+      const result = await runAdopt(home, account.origin, account.cert, ops.opsPath, [
+        "--poll-interval-seconds",
+        "12",
+      ]);
+      expect(result.code, result.stderr).toBe(78);
+      expect(asked).toHaveLength(2);
+      expect(asked[1]! - asked[0]!).toBeLessThan(2_000);
+    });
+
+    it("goes on asking as while the files came, and never more often than the Account answers", async () => {
+      const program = [
+        "import importlib.util, io, json, sys, types",
+        `spec = importlib.util.spec_from_file_location("adopt", ${JSON.stringify(adoptScript)})`,
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)",
+        "adopter = object.__new__(module.AdoptionController)",
+        "adopter.poll_interval = 12.0; adopter.poll_jitter = 0.0; adopter.max_backoff = 60.0",
+        "adopter.receiving = None; adopter.receiving_transfer = None; adopter.received = False",
+        "adopter.receive_failures = 0; adopter.next_receive = 0.0; adopter.ops_cmd = 'ops'",
+        "clock = [0.0]; module.log = lambda text: None",
+        "module.time = types.SimpleNamespace(monotonic=lambda: clock[0])",
+        "def rest(seconds): clock[0] += max(seconds, 0.001)",
+        "module.sleep_interruptible = rest",
+        // The files come for 95 s; run again, it ends after a second each time.
+        "runs = [95.0]",
+        "def start(*args, **options):",
+        "    ends = clock[0] + (runs.pop() if runs else 1.0)",
+        "    poll = lambda: 0 if clock[0] >= ends else None",
+        "    return types.SimpleNamespace(poll=poll, stdin=io.StringIO())",
+        "module.subprocess = types.SimpleNamespace(Popen=start, PIPE=None)",
+        "asked = []",
+        "while clock[0] < 600:",
+        "    asked.append(clock[0]); clock[0] += 0.05",
+        "    adopter._receive({'transferId': 'dtr_transfer_1'}); adopter._wait_for_archive()",
+        "most = max(sum(1 for at in asked if begin <= at < begin + 60) for begin in asked)",
+        "gaps = [b - a for a, b in zip(asked, asked[1:]) if a >= 95]",
+        "print(json.dumps([most, max(gaps), sorted(gaps)[len(gaps) // 2]]))",
+      ].join("\n");
+      const { stdout } = await execFileAsync("python3", ["-I", "-c", program]);
+      const [mostInAMinute, longestWait, usualWait] = JSON.parse(stdout.trim()) as [
+        number,
+        number,
+        number,
+      ];
+      // `BootRateLimit` in the Account's routes for Cloud Computers.
+      expect(mostInAMinute).toBeLessThanOrEqual(20);
+      expect(longestWait).toBeLessThan(5);
+      expect(usualWait).toBeGreaterThan(3.9);
+    });
+
     it("asks an Account from before copies as it always did", async () => {
       const work = makeTempDir("adopt-files-old-");
       const home = join(work, "home");

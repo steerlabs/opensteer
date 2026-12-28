@@ -513,6 +513,11 @@ export const MainComputerStatusSchema = z.object({
    */
   startedAt: z.iso.datetime().optional(),
   /**
+   * How long agents pause in a switch, by the size of what is packed then: about a minute, or a few
+   * minutes. Absent once it moved, and from older Homes.
+   */
+  pause: z.enum(["minute", "minutes"]).optional(),
+  /**
    * Where Opensteer is moving, or moved, to: a Mac by its name, or a Cloud Computer. Null when it
    * isn't moving or the Home no longer knows; absent from older Homes.
    */

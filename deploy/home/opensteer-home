@@ -61,6 +61,8 @@ lock_release() {
 }
 
 recover_home() {
+  # Rollback and switch recovery can themselves bring services back.
+  if [[ -f "$home_dir/backup.resume" ]]; then finish_interrupted_backup; fi
   restore_rollback
   recover_switch
   if [[ -f "$home_dir/backup.resume" ]]; then

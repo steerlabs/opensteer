@@ -944,6 +944,44 @@ describe("Mobile Linux workspace settings", () => {
     );
   });
 
+  it("shows the size without a price, and restarts into another one only after asking", async () => {
+    const at = (memoryGiB: number, processors: number, usdPerHour: number) => ({
+      memoryGiB,
+      processors,
+      usdPerHour,
+    });
+    const [now, big, larger] = [at(16, 4, 0.26), at(32, 8, 0.43), at(64, 16, 0.79)];
+    const size = { now, big, larger, mayGrowBig: false };
+    const { act: acted, update } = await openWorkspace({ size });
+    expect(linux("size")).toMatchObject({ kind: "text", label: "16 GB, 4 processors" });
+    expect(linuxKeys()).not.toContain("keep-size");
+    expect(linuxKeys()).not.toContain("resize");
+
+    await update({ size: { ...size, next: big } });
+    expect(linux("size")).toMatchObject({
+      detail: "Bigger from its next start: 32 GB, 8 processors.",
+    });
+    await press(linux("resize"));
+    expect(acted).not.toHaveBeenCalled();
+    const { title, body } = state.alerts.at(-1)!;
+    expect(title).toBe("Restart now?");
+    expect(body).toContain("Tasks at work go on by themselves afterwards, and programs do not.");
+    // An answer to an old question does nothing.
+    await update({ size: { ...size, next: larger, mayGrowBig: true } });
+    await confirm("Restart now");
+    expect(state.alerts.at(-1)?.title).toBe("Linux changed");
+    expect(acted).not.toHaveBeenCalled();
+    await press(linux("resize"));
+    await confirm("Restart now");
+    expect(acted).toHaveBeenCalledExactlyOnceWith(asked({ kind: "resize" }));
+    await press(linux("keep-size"));
+    expect(acted).toHaveBeenLastCalledWith(asked({ kind: "keep-size" }));
+
+    // The stores' rules: no price, no website, and nothing here that costs more.
+    const said = JSON.stringify([section("linux-workspace"), state.alerts]);
+    expect(said).not.toMatch(/\$|website|May grow big|https?:/u);
+  });
+
   it("shows no switch where there is nothing to switch", async () => {
     await openWorkspace({ activeWorkers: 1 });
     expect(linuxKeys()).not.toContain("workers");

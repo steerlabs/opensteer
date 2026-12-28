@@ -178,12 +178,13 @@ function docker(args, options) {
   );
 }
 
-function vm(command, { managed = false, allowFailure = false, timeout = 600_000 } = {}) {
+function vm(command, { managed = false, allowFailure = false, timeout = 600_000, label } = {}) {
   const child = result(rootShell, rootShellArgs, {
     input: vmScript(command, managed),
     timeout,
   });
-  return allowFailure ? child : checked(child, `${target.shellLabel} command failed`);
+  if (allowFailure) return child;
+  return checked(child, `${target.shellLabel} command failed${label ? `: ${label}` : ""}`);
 }
 
 // Keep fixtures hosted by the verifier responsive while commands run in the root shell.
@@ -380,12 +381,13 @@ function cleanupProject(name, extraVolumes = []) {
       .split("\n")
       .filter((volume) => staged.test(volume)),
   );
+  // After a restore, this project's containers use the staged project's volumes.
+  if (ids.length) docker(["rm", "-f", ...ids]);
   for (const stage of new Set(
     volumes.filter((volume) => staged.test(volume)).map((volume) => volume.split("_")[0]),
   )) {
     cleanupProject(stage);
   }
-  if (ids.length) docker(["rm", "-f", ...ids]);
   if (networks.length) docker(["network", "rm", ...networks]);
   const remaining = new Set(docker(["volume", "ls", "-q"]).split("\n"));
   const owned = [...new Set([...volumes, ...extraVolumes])].filter((volume) =>
@@ -1774,7 +1776,7 @@ async function managedProof(directory, shipped, managed) {
  * A self-hosted Home installed with its units from the standalone installer, taken through every
  * kind of update on this machine's systemd and Docker Compose: one that commits, a restart of its
  * main unit, one whose release fails its gate (not retried by itself, retried by hand), a kill
- * between the switch's record and its rename, and the operator's rollback.
+ * between the switch's record and its rename, the operator's rollback and an update while stopped.
  */
 async function updatesProof(directory, bootPackage) {
   const home = `${vmDirectory}/${updatesProject}`;
@@ -1785,7 +1787,8 @@ async function updatesProof(directory, bootPackage) {
       ? [`${updatesProject}${name}.service`, `${updatesProject}${name}.timer`]
       : [`${updatesProject}.service`],
   );
-  const run = (command, options = {}) => vm(command, { managed: "updates", ...options });
+  const run = (command, options = {}) =>
+    vm(command, { managed: "updates", label: command.split("\n", 1)[0], ...options });
   const current = () => run('readlink "$OPENSTEER_HOME_DIR/current"');
   const units = () => run(`cd /etc/systemd/system && sha256sum ${unitFiles.join(" ")}`);
   const healthy = () => {
@@ -1810,6 +1813,7 @@ async function updatesProof(directory, bootPackage) {
           recipe: { url: `https://127.0.0.1:${bundlePort}/installer.sh`, sha256 },
         }),
       )} > ${quote(path)}`,
+      { label: `write ${name}.json` },
     );
     return path;
   };
@@ -1825,6 +1829,15 @@ async function updatesProof(directory, bootPackage) {
   const certificate = `${home}-bundle/certificate.pem`;
   const update = (args, options = {}) =>
     run(`CURL_CA_BUNDLE=${quote(certificate)} operator update ${args}`, options);
+  // Give the outgoing release a real copy too, as a previous stopped update would.
+  const saveCurrentDump = () =>
+    run(
+      `load_compose
+      lock_home
+      source "$release_dir/backup.sh"
+      snapshot_for_update "$release_dir"`,
+      { label: "save the current release's database dump" },
+    );
   let ok = true;
   const step = async (name, task) => {
     ok = Boolean(await check(name, task, ok, "an earlier update step failed"));
@@ -1885,6 +1898,7 @@ async function updatesProof(directory, bootPackage) {
       exit 1`);
       bundleServed = true;
       const before = units();
+      saveCurrentDump();
       const updated = update(manifestOf("b", retagged("b"), sha256));
       assert.match(
         updated,
@@ -1894,7 +1908,8 @@ async function updatesProof(directory, bootPackage) {
       assert.notEqual(b, first);
       assert.equal(run('readlink "$OPENSTEER_HOME_DIR/previous"'), first);
       assert.equal(units(), before);
-      run(`test -s "$OPENSTEER_HOME_DIR/${b}/database.dump"`);
+      for (const release of [first, b])
+        run(`test ! -e "$OPENSTEER_HOME_DIR/${release}/database.dump"`);
       healthy();
       await serves();
     },
@@ -1980,6 +1995,22 @@ async function updatesProof(directory, bootPackage) {
       await serves();
     },
   );
+
+  await step("an update of a stopped Home keeps both database dumps and leaves it stopped", () => {
+    saveCurrentDump();
+    run(`systemctl stop ${updatesProject}.service`);
+    update(manifestOf("e", retagged("e"), sha256));
+    const next = current();
+    assert.notEqual(next, first);
+    assert.equal(run('readlink "$OPENSTEER_HOME_DIR/previous"'), first);
+    for (const release of [first, next])
+      run(`test -s "$OPENSTEER_HOME_DIR/${release}/database.dump"`);
+    assert.equal(
+      run(`systemctl show ${updatesProject}.service -p ActiveState --value`),
+      "inactive",
+    );
+    assert.equal(run("load_compose; pod_state"), "down");
+  });
 }
 
 function prepareBuilder() {
@@ -2606,9 +2637,17 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
   await check(
     "restart preserves claim and the owner session over HTTPS",
     async () => {
-      const oldOwner = container("host");
+      const host = container("host");
+      const started = () => docker(["inspect", "--format", "{{.State.StartedAt}}", host]);
+      const before = started();
+      const gateway = container("gateway");
+      const runner = container("runner");
       vm("load_compose; compose stop host; operator maintain");
-      assert.notEqual(container("host"), oldOwner);
+      // Maintenance preserves the Host's logs and replaces what joined its old network.
+      assert.equal(container("host"), host);
+      assert.notEqual(started(), before);
+      assert.notEqual(container("gateway"), gateway);
+      assert.notEqual(container("runner"), runner);
       const pid = docker(["inspect", "--format", "{{.State.Pid}}", container("host")]);
       assertFirewall(pid);
       assert.equal(expectStatus(await rpc(api, "auth.config"), 200).data.setupState, "complete");

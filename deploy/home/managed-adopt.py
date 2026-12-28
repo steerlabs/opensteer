@@ -68,7 +68,8 @@ MAX_CLAIM_RESPONSE_BYTES = 131_072
 DOWNLOAD_CHUNK_BYTES = 256 * 1024
 CLAIM_REQUEST_TIMEOUT_SECONDS = 30
 DOWNLOAD_TIMEOUT_SECONDS = 60
-# While files arrive the archive may follow any moment, and people wait for it.
+# While files arrive, and once all are here, the archive may follow any moment, and people wait for
+# it. The Account answers 20 questions a minute, and none for the next minute after that.
 RECEIVING_POLL_SECONDS = 4.0
 RECEIVED_AGAIN_SECONDS = 20.0
 
@@ -356,6 +357,7 @@ class AdoptionController:
         # The files that arrive before the archive: the running `receive` and the transfer it is for.
         self.receiving: subprocess.Popen[str] | None = None
         self.receiving_transfer: str | None = None
+        self.received = False
         self.receive_failures = 0
         self.next_receive = 0.0
         self.asks_for_copies = True
@@ -922,6 +924,7 @@ class AdoptionController:
         transfer_id = offer["transferId"] if offer else None
         if self.receiving is not None and (code := self.receiving.poll()) is not None:
             self.receiving = None
+            self.received = code == 0
             if code == 0:
                 log("The Home's files have arrived.")
                 self.receive_failures = 0
@@ -938,6 +941,7 @@ class AdoptionController:
         if self.receiving_transfer != transfer_id:
             self._stop_receiving()
             self.receiving_transfer = transfer_id
+            self.received = False
             self.next_receive = 0.0
         if offer is None or self.receiving is not None or time.monotonic() < self.next_receive:
             return
@@ -964,6 +968,16 @@ class AdoptionController:
             except subprocess.TimeoutExpired:
                 pass
         self.receiving = None
+
+    def _wait_for_archive(self) -> None:
+        """Until the next question whether it is there, which comes at once when `receive` ends."""
+        if self.receiving is None and not self.received:
+            return sleep_interruptible(self._poll_interval_with_jitter())
+        until = time.monotonic() + min(RECEIVING_POLL_SECONDS, self.poll_interval)
+        while (left := until - time.monotonic()) > 0:
+            if self.receiving is not None and self.receiving.poll() is not None:
+                return
+            sleep_interruptible(min(0.2, left))
 
     def _poll_interval_with_jitter(self) -> float:
         jitter = random.uniform(0.0, self.poll_jitter) if self.poll_jitter > 0 else 0.0
@@ -1244,11 +1258,7 @@ class AdoptionController:
                 continue
             if outcome == "none":
                 claim_failures = 0
-                sleep_interruptible(
-                    min(RECEIVING_POLL_SECONDS, self.poll_interval)
-                    if self.receiving is not None
-                    else self._poll_interval_with_jitter()
-                )
+                self._wait_for_archive()
                 continue
             # outcome == "retry"
             claim_failures += 1

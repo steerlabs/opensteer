@@ -169,6 +169,8 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
           ))) ||
       (kind === "connect" &&
         (linux.connectionPendingUpdate || linux.device !== workspace.device)) ||
+      ((kind === "resize" || kind === "keep-size") &&
+        linux.size?.next?.memoryGiB !== workspace.size?.next?.memoryGiB) ||
       (kind === "stop" &&
         (linux.autoWake !== workspace.autoWake ||
           (current.computer.personalLinux && AppState.currentState !== "active"))) ||

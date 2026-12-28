@@ -112,33 +112,29 @@ type ListedCommand = {
   answer: Answer;
 };
 
-/**
- * Rank only the current caller's visible catalog, before taking the first page. A need described
- * in several words rarely has them all in one title, so what matches most of them comes first and
- * what matches clearly fewer is left out.
- */
+/** Rank only commands the caller can see. "auto" finds "automation", "use" misses "Pause". */
 function searchCommands(held: readonly ListedCommand[], query: string): ListedCommand[] {
+  const words = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/gu) ?? [];
+  const terms = [...new Set(words(query))];
   const normalized = query.toLowerCase();
-  const terms = [...new Set(normalized.split(/[^a-z0-9]+/u).filter(Boolean))];
   const found = held.flatMap((entry) => {
-    const type = entry.type.toLowerCase();
-    const title = entry.title.toLowerCase();
-    const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
-    const matches = terms
-      .map((term) => fields.findIndex((field) => field.includes(term)))
-      .filter((match) => match !== -1);
+    const tokens = words(
+      [entry.type, entry.title, entry.family, commandAliases[entry.type]].join(" "),
+    );
+    const matches = terms.filter((term) => tokens.some((word) => word.startsWith(term)));
     if (!matches.length) return [];
-    const score = matches.reduce((sum, match) => sum + fields.length - match, 0);
-    return [{ entry, matched: matches.length, score: score + (type === normalized ? 1000 : 0) }];
+    const whole = matches.filter((term) => tokens.includes(term)).length;
+    return [
+      { entry, exact: entry.type.toLowerCase() === normalized, whole, matched: matches.length },
+    ];
   });
-  const most = Math.max(0, ...found.map(({ matched }) => matched));
-  // One word of several is chance, such as "use" in "Pause": better nothing than something else.
-  if (most < 2 && terms.length > 2) return [];
   return found
-    .filter(({ matched }) => matched * 2 > most)
     .sort(
       (a, b) =>
-        b.matched - a.matched || b.score - a.score || a.entry.type.localeCompare(b.entry.type),
+        Number(b.exact) - Number(a.exact) ||
+        b.whole - a.whole ||
+        b.matched - a.matched ||
+        a.entry.type.localeCompare(b.entry.type),
     )
     .slice(0, 15)
     .map(({ entry }) => entry);
