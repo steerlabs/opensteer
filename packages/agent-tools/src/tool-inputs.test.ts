@@ -1,7 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { createId, DeviceIdSchema } from "@opensteer/core";
 import { z } from "zod";
-import { connectionTaskCreateInput, connectionToolDescription } from "./connection-tools.js";
+import {
+  connectionCallInput,
+  connectionTaskCreateInput,
+  connectionToolDescription,
+  connectionToolInput,
+} from "./connection-tools.js";
 import { agentTools, type AgentToolName } from "./tools/index.js";
 function tool(name: AgentToolName) {
   const spec = agentTools.find((t) => t.name === name);
@@ -9,6 +14,55 @@ function tool(name: AgentToolName) {
   return spec;
 }
 describe("Opensteer tool inputs", () => {
+  it("offers the full form of 16 questions and 100 choices per question", () => {
+    const ask = tool("ask_person");
+    const options = Array.from({ length: 100 }, (_, i) => ({ label: String(i + 1) }));
+    const questions = Array.from({ length: 16 }, (_, i) => ({
+      question: `Item ${i + 1}?`,
+      options,
+    }));
+    const full = { title: "Choose", questions };
+    expect(ask.input.safeParse(full).success).toBe(true);
+    expect(ask.input.safeParse({ ...full, questions: [...questions, questions[0]] }).success).toBe(
+      false,
+    );
+    const single = { ...full, questions: [questions[0]] };
+    const connected = connectionCallInput(ask);
+    expect(connected.safeParse(full).success).toBe(false);
+    expect(connected.safeParse(single).success).toBe(true);
+    for (const schema of [ask.input, connected])
+      expect(
+        schema.safeParse({
+          title: "Choose",
+          questions: [{ question: "Item?", options: [...options, { label: "101" }] }],
+        }).success,
+      ).toBe(false);
+  });
+  it("accepts one suggestion only alongside a typed answer", () => {
+    const ask = tool("ask_person");
+    const connected = connectionCallInput(ask);
+    const listed = connectionToolInput(ask, { scope: "everything" });
+    const question = { question: "Which day?", options: [{ label: "Friday" }] };
+    const request = { title: "Pick a day", questions: [question] };
+    expect(ask.input.safeParse(request).success).toBe(true);
+    expect(connected.safeParse(request).success).toBe(false);
+    expect(listed.safeParse(request).success).toBe(false);
+    const one = { ...question, custom: true };
+    for (const multiSelect of [false, true])
+      expect(
+        connected.safeParse({ ...request, questions: [{ ...one, multiSelect }] }).success,
+      ).toBe(!multiSelect);
+    expect(connected.safeParse({ ...request, questions: [one, one] }).success).toBe(false);
+    for (const schema of [ask.input, connected, listed]) {
+      for (const custom of [true, false]) {
+        const input = { ...request, questions: [{ ...question, custom }] };
+        expect(schema.safeParse(input).success).toBe(custom);
+      }
+      expect(
+        schema.safeParse({ ...request, questions: [{ ...question, options: [] }] }).success,
+      ).toBe(false);
+    }
+  });
   it("requires an explicit tab or task for Show", () => {
     const schema = tool("show_to_person").input;
     expect(schema.safeParse({ target: { tabId: "tab-from-list" } }).success).toBe(true);
