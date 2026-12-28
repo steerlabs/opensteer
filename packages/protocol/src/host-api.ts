@@ -2912,6 +2912,19 @@ const workspaceHostApi = defineRpc({
   ),
   /** What moves along when the main computer changes, and what stays on it. */
   "mainComputer.change.preview": declaration("GET", emptyInputSchema, FollowingWorkSchema),
+  /**
+   * What ends when the Cloud Computer's own Linux starts again, by name, as far as its tasks go.
+   * Without `tasks` nobody can say it now.
+   */
+  "machines.workspaceRunning": declaration(
+    "GET",
+    emptyInputSchema,
+    z.object({
+      tasks: z
+        .array(z.object({ title: z.string(), working: z.boolean(), programs: z.array(z.string()) }))
+        .optional(),
+    }),
+  ),
   "machines.list": declaration(
     "GET",
     emptyInputSchema,
@@ -3007,6 +3020,7 @@ export const hostFeatureCapabilities: Readonly<
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "rpc machines.workspaceRunning": "workspace-running-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",

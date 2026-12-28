@@ -172,7 +172,7 @@ integration("Work left running", () => {
         {
           cause: backgroundEndedCause,
           state: "pending",
-          text: "Stopped with the task.\n- sleep 60",
+          text: "Stopped.\n- sleep 60",
         },
       ],
     });

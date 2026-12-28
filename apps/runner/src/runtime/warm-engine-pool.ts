@@ -81,9 +81,9 @@ export function runnerAvailableMemoryBytes(
 }
 
 /**
- * How many idle engines a Runner keeps warm. Each is a resident provider
- * process tree, so a small laptop keeps one or two rather than eight. Runs
- * themselves are not counted: when memory runs low as a Run starts,
+ * How many idle engines a Runner keeps warm only so that their tasks go on faster. Each is a
+ * resident provider process tree, so a small laptop keeps one or two rather than eight. One that
+ * a program still runs beside is not counted, and neither are Runs: when memory runs low as a Run starts,
  * `relieveMemoryPressure` retires idle engines first.
  */
 export function warmEngineIdleCap(totalMemoryBytes: number = runnerMemoryBytes()): number {
@@ -204,14 +204,18 @@ export class WarmEnginePool {
   /**
    * Called as a Run starts, and as a Run's engine is kept while others run: while below the admission threshold, retires
    * idle engines oldest first, reading the memory again after each. An idle engine is the
-   * cheapest memory to give back; the Run starts either way.
+   * cheapest memory to give back; the Run starts either way. `required` counts every running Run
+   * in full, so a computer with many is always below it. That ends no program: one goes only
+   * when there is no room for a single Run, and after every engine without one.
    */
   async relieveMemoryPressure(required = runMemoryAllowanceBytes): Promise<void> {
     while (this.#idle.size > 0) {
-      const available = this.#availableMemory();
-      if (available === undefined || available >= required) return;
       const idle = [...this.#idle.values()];
-      const oldest = idle.find(({ engine }) => !this.#pinned(engine)) ?? idle[0]!;
+      const unused = idle.find(({ engine }) => !this.#pinned(engine));
+      const available = this.#availableMemory();
+      const enough = unused ? required : Math.min(required, runMemoryAllowanceBytes);
+      if (available === undefined || available >= enough) return;
+      const oldest = unused ?? idle[0]!;
       await this.evict(
         (engine) => engine === oldest.engine,
         "Stopped to free memory on this computer.",

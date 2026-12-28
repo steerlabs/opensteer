@@ -23,7 +23,7 @@ interface Running extends BackgroundWorkItem {
   readonly since: number;
   readonly output: string;
   readonly lastActivity: number;
-  /** The agent detached it from its engine. It keeps nothing alive: its task only hears of its end. */
+  /** The agent detached it from its engine. It ends with that, but no restart waits for it. */
   readonly detached?: true;
 }
 
@@ -39,10 +39,24 @@ interface Session {
   detachedCheck?: NodeJS.Timeout;
 }
 
-/** Whether the session's engine has to stay for what runs. */
+/** What a person reads. The program that listens on a port says so itself, with its folder. */
+const shown = (running: ReadonlyMap<string, Running>) => {
+  const port = running.get(listenerId)?.label.slice(listenerLabel.length);
+  const items = [...running.values()];
+  return port && items.some((item) => item.detached && item.label.endsWith(`, port ${port}`))
+    ? items.filter(({ id }) => id !== listenerId)
+    : items;
+};
+
+/** Whether a restart has to wait for what runs. */
 const holds = ({ running }: Session) => [...running.values()].some(({ detached }) => !detached);
 
 const listenerId = "runner:listener";
+const listenerLabel = "Server listening on port ";
+const askAgainMs = 10 * 60_000;
+/** Stands for programs that a look could not name, so that a Stop reaches them, too. */
+const unclearId = "runner:unclear";
+const unclearHoldsMs = 5 * 60_000;
 const outputMaxBytes = 4096;
 
 /**
@@ -58,9 +72,17 @@ export class BackgroundWork {
   readonly #send: (report: Snapshot | Report) => Promise<void> | undefined;
   #sequence = 0;
   #retry: NodeJS.Timeout | undefined;
+  #ask: NodeJS.Timeout | undefined;
 
-  constructor(send: (report: Snapshot | Report) => Promise<void> | undefined) {
+  readonly #settled: (reportId: string) => void;
+
+  constructor(
+    send: (report: Snapshot | Report) => Promise<void> | undefined,
+    /** The Home has this report, or a Stop took it back. */
+    settled: (reportId: string) => void = () => undefined,
+  ) {
     this.#send = send;
+    this.#settled = settled;
   }
 
   bind(
@@ -128,17 +150,19 @@ export class BackgroundWork {
     if (previous?.label !== item.label || previous.kind !== item.kind) this.#publish(session);
   }
 
-  #publish({ threadId, running }: Session) {
+  #publish({ threadId, running }: Pick<Session, "threadId" | "running">) {
     const snapshot: Snapshot = {
       type: "runner.background-work",
       threadId,
       sequence: ++this.#sequence,
-      items: [...running.values()]
+      items: shown(running)
         .slice(-backgroundWorkMaxItems)
         .map(({ id, kind, label }) => ({ id, kind, label })),
     };
     this.#latest.set(threadId, snapshot);
     this.#deliver(snapshot);
+    // The Home answers a list with a stop once its task may not work here any more.
+    this.#ask ??= setInterval(() => this.replay(), askAgainMs).unref();
   }
 
   /** Tells a task something of its work, until the Home has it. With `onDisk` a restart may come. */
@@ -175,7 +199,7 @@ export class BackgroundWork {
       this.#run(session, {
         id: listenerId,
         kind: "command",
-        label: "Server listening on port " + current,
+        label: listenerLabel + current,
         output: "",
         lastActivity: session.running.get(listenerId)?.lastActivity ?? Date.now(),
       });
@@ -201,16 +225,27 @@ export class BackgroundWork {
    * Lists what the agent detached from its engine (`nohup`, `&`, `tmux`) and follows it to its
    * end. It can be ended with the engine at any time, and what is in the list its task hears of,
    * also when this computer starts again. A look that finds no answer leaves the list as it was.
+   * If that names nothing yet, and `more` than the engine is known to run, it says so.
    */
   async follow(
     scope: string,
     look: () => Promise<readonly { readonly id: string; readonly program: string }[] | undefined>,
+    more = false,
   ): Promise<void> {
     const session = this.#sessions.get(scope);
     if (!session || session.ending) return;
     const found = await look().catch(() => undefined);
     // A look that began before its engine's end may come back when all has ended already.
     if (this.#sessions.get(scope) !== session || session.ending) return;
+    if (!found && more && ![...session.running.values()].some(({ detached }) => detached))
+      this.#run(session, {
+        id: unclearId,
+        kind: "command",
+        label: "Programs that could not be checked",
+        output: "",
+        lastActivity: Date.now(),
+        detached: true,
+      });
     if (found) {
       const ids = new Set(found.map(({ id }) => id));
       let ended = false;
@@ -230,6 +265,24 @@ export class BackgroundWork {
     clearTimeout(session.detachedCheck);
     if (!found || [...session.running.values()].some(({ detached }) => detached))
       session.detachedCheck = setTimeout(() => void this.follow(scope, look), 30_000).unref();
+  }
+
+  /**
+   * Whether ending this engine would end a program with it. All of them are in its task's list,
+   * where a Stop reaches them. What could not be checked counts for a short while only.
+   */
+  keepsEngine(scope: string): boolean {
+    const running = this.#sessions.get(scope)?.running.values() ?? [];
+    return [...running].some(
+      ({ id, lastActivity }) => id !== unclearId || Date.now() - lastActivity < unclearHoldsMs,
+    );
+  }
+
+  /** The latest Run of `threadId` whose engine still stands, and none once it was stopped. */
+  runOf(threadId: ThreadId): RunId | undefined {
+    return [...this.#sessions.values()].findLast(
+      (session) => session.threadId === threadId && session.state === "live",
+    )?.runId;
   }
 
   running(scope: string) {
@@ -271,6 +324,7 @@ export class BackgroundWork {
   acknowledge(id: string) {
     this.#reports.delete(id);
     this.#onDisk.delete(id);
+    this.#settled(id);
     if (this.#reports.size) return;
     clearInterval(this.#retry);
     this.#retry = undefined;
@@ -309,7 +363,7 @@ export class BackgroundWork {
     this.#sessions.delete(scope);
     clearTimeout(session.listener);
     clearTimeout(session.detachedCheck);
-    const lost = [...session.running.values()];
+    const lost = shown(session.running);
     if (!lost.length) return;
     session.running.clear();
     this.tell({
@@ -320,18 +374,27 @@ export class BackgroundWork {
         !proven
           ? "Stopping this could not be confirmed. It may still be running on this computer."
           : session.state === "stopping"
-            ? "Stopped with the task."
+            ? "Stopped."
             : reason,
         lost,
       ),
       wakes: false,
     });
-    this.#publish(session);
+    // What may still run stays in the list until its end is proven (`ended`).
+    if (proven) this.#publish(session);
+  }
+
+  /** The end of what `threadId` had running is proven now, where it could not be before. */
+  ended(threadId: ThreadId) {
+    const live = [...this.#sessions.values()].some((session) => session.threadId === threadId);
+    if (!live && this.#latest.get(threadId)?.items.length)
+      this.#publish({ threadId, running: new Map() });
   }
 
   /** The Home finds what was lost by this boot's end, and tells the task. */
   close() {
     clearInterval(this.#retry);
+    clearInterval(this.#ask);
     for (const { detachedCheck, listener } of this.#sessions.values()) {
       clearTimeout(listener);
       clearTimeout(detachedCheck);

@@ -4387,6 +4387,9 @@ export class HttpHostClient {
     });
   }
 
+  readonly workspaceRunning = async (signal: AbortSignal) =>
+    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal })).tasks;
+
   async readBackgroundWork(threadId: string, signal: AbortSignal) {
     const { output } = unwrapRpcResult(
       await this.rpc["thread.backgroundWork.get"]({ threadId }, { signal }),

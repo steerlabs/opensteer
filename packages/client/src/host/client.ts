@@ -1303,6 +1303,13 @@ export interface WaitingMessageEditor {
 export type FileSearchPlace =
   { readonly threadId: string } | { readonly environmentId: string; readonly folder?: string };
 
+/** A task at work on the Cloud Computer's own Linux, or one that left programs running there. */
+export interface RunningTask {
+  readonly title: string;
+  readonly working: boolean;
+  readonly programs: readonly string[];
+}
+
 export interface HostClient extends TabsClient {
   /** Settles after an immediate local shell read, including a cache miss. */
   readonly initialSavedState?: Promise<void>;
@@ -1734,6 +1741,11 @@ export interface HostClient extends TabsClient {
   stopBackgroundWork(threadId: string): Promise<void>;
   /** The latest output of what a task left running, by item id. */
   readBackgroundWork(threadId: string, signal: AbortSignal): Promise<ReadonlyMap<string, string>>;
+  /**
+   * What ends when the Cloud Computer's own Linux starts again; undefined while nobody can say it.
+   * An older Home refuses it.
+   */
+  workspaceRunning(signal: AbortSignal): Promise<readonly RunningTask[] | undefined>;
   /** Files of a task's folder by name, on the computer that folder is on. */
   searchFiles(
     place: FileSearchPlace,

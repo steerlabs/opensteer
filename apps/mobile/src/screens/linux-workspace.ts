@@ -199,7 +199,10 @@ export function linuxWorkspaceSection(
       label: workersTitle,
       value: workers.on,
       disabled: pending || !workers.change,
-      detail: workers.detail,
+      // The phone can't change the limit, so it says what can.
+      detail: workers.day
+        ? `${workers.detail} You can change the daily limit in Opensteer on your Mac or PC.`
+        : workers.detail,
       onChange: (value) => {
         if (value === workers.on) return;
         if (!workers.warning) flip();

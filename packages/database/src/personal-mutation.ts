@@ -145,8 +145,11 @@ export type PersonalCommitReaction =
   | { readonly type: "channelDeliveriesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
   | { readonly type: "idleCompactionChanged" }
-  /** Something a task left running was ordered to end. */
-  | { readonly type: "backgroundWorkStopped" }
+  /** Something a task left running was ordered to end, `left` on a computer its task has left. */
+  | {
+      readonly type: "backgroundWorkStopped";
+      readonly left?: readonly import("./background-work-store.js").BackgroundWorkStop[];
+    }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
   /** A plugin's own connection was replaced or ended: its owner's connections changed. */

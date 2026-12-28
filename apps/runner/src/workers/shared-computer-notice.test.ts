@@ -36,7 +36,7 @@ describe("sharedComputerNotice", () => {
       const notice = sharedComputerNotice(workers, true);
       expect(notice).toContain("`pcc run -- <command>`");
       expect(notice).toContain("with its installed packages");
-      expect(notice).toContain("/tmp, do not");
+      expect(notice).toContain("Name each /tmp file it needs");
       expect(notice).toContain("exit code 137");
       expect(notice).not.toContain("flock");
     }
@@ -51,6 +51,7 @@ describe("sharedComputerNotice", () => {
       expect(notice).toContain("8 GiB");
       expect(notice).toContain("serial");
       expect(notice).toContain("tell the person");
+      expect(notice).toContain("except to a file also changed here");
     }
     expect(sharedComputerNotice(true, false)).not.toContain("--memory-gib");
   });
@@ -92,6 +93,8 @@ describe("sharedComputerNotice", () => {
         "cron and timers do not wake it",
         "http://localhost:5173",
         "`docker` needs `sudo`",
+        "Over 20 agents at once? First `pcc size big`.",
+        "`pkill node` ends others' programs too",
       ])
         expect(notice).toContain(fact);
       expect(notice).not.toContain("cannot reach localhost");

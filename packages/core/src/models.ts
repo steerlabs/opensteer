@@ -255,6 +255,8 @@ export const RunnerCapabilitySchema = z.enum([
   // Keeps one automatic-updates preference for its computer's engines and accepts
   // `harness.automatic-updates.set`, which an older Runner's strict commands refuse.
   "automatic-engine-updates-v1",
+  // Lists with a task's background work also what its agent detached.
+  "left-work-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

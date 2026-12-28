@@ -5117,13 +5117,22 @@ describe("RunnerRuntime", () => {
         expect(stop).not.toHaveBeenCalled();
         for (let n = 0; n < 2; n++) await runtime.stopBackgroundWork(command.context.threadId, 1);
         expect(stop).toHaveBeenCalledOnce();
-        expect(messages.at(-1)).toMatchObject({ type: "runner.background-work", items: [] });
+        const empty = { type: "runner.background-work", items: [] };
+        if (proof === "unknown") {
+          // Until its end is proven, nothing says that it has ended.
+          expect(messages).not.toContainEqual(expect.objectContaining(empty));
+          vi.mocked(containment.terminate).mockResolvedValue("proven");
+          expect(await runtime.recheckThreadStop(command.context.threadId)).toEqual({
+            proven: true,
+          });
+        }
+        expect(messages.at(-1)).toMatchObject(empty);
         expect(messages.at(-2)).toMatchObject({
           type: "runner.background-report",
           threadId: command.context.threadId,
           runId: command.context.runId,
           text: expect.stringMatching(
-            proof === "proven" ? /^Stopped with the task\.\n- serve$/u : /could not be confirmed/u,
+            proof === "proven" ? /^Stopped\.\n- serve$/u : /could not be confirmed/u,
           ),
           wakes: false,
         });
@@ -5171,7 +5180,7 @@ describe("RunnerRuntime", () => {
   );
 
   it.each([
-    [true, "Stopped with the task."],
+    [true, "Stopped."],
     [false, "Stopped because the AI session ended."],
   ])(
     "tells a task what its agent detached and lost with the engine (kept after the Run: %s)",
@@ -5191,7 +5200,8 @@ describe("RunnerRuntime", () => {
         dataDirectory: testPrivateStateRoot,
         listProcesses: async () => [],
       });
-      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      // Linux counts what is detached with its engine, a Mac beside it.
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(2);
       vi.spyOn(containment, "detached").mockResolvedValue([
         { id: "detached:9@1", program: "build" },
       ]);

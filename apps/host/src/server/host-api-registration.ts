@@ -128,6 +128,7 @@ export const hostApiScopes = {
   "machines.wakeWorkspace": "mutation",
   "problems.get": "session",
   "mainComputer.change.preview": "session",
+  "machines.workspaceRunning": "session",
   "machine.access.history": "session",
   "requests.list": "session",
   "requests.read": "session",

@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
-import { workersTitle, workersView } from "@opensteer/client/computers";
+import {
+  workersDayChange,
+  workersDayDetail,
+  workersDayTitle,
+  workersTitle,
+  workersView,
+} from "@opensteer/client/computers";
 import type {
   LinuxWorkspace,
   LinuxWorkspaceChangeRequest,
 } from "@opensteer/control-plane-protocol";
 import { Dialog } from "../../dialog.js";
-import { SettingsRow, SettingsSwitch } from "../primitives.js";
+import { SettingsRow, SettingsSelect, SettingsSwitch } from "../primitives.js";
 
 export function Workers({
   workspace,
@@ -45,6 +51,22 @@ export function Workers({
           />
         }
       />
+      {view.day ? (
+        <SettingsRow
+          id="linux-workers-day"
+          title={workersDayTitle}
+          detail={workersDayDetail}
+          action={
+            <SettingsSelect
+              label={workersDayTitle}
+              value={String(view.day.usd)}
+              options={view.day.choices.map((usd) => ({ value: String(usd), label: `$${usd}` }))}
+              busy={pending}
+              onChange={(usd) => change(workersDayChange(Number(usd)))}
+            />
+          }
+        />
+      ) : null}
       {confirming && warning ? (
         <Dialog
           title="Turn off extra computers?"

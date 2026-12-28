@@ -6,6 +6,7 @@ import {
   personalComputerPower,
   linuxWorkspaceTitles,
 } from "@opensteer/client/computers";
+import type { RunningTask } from "@opensteer/client/host";
 import { useEffect, useRef, useState } from "react";
 import {
   linuxIdleBlockerDetail,
@@ -15,6 +16,7 @@ import {
   type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 import { CopyBlock } from "../../copy-block.js";
+import { LinuxSize } from "./linux-size.js";
 import { Workers } from "./linux-workers.js";
 import { SshWake, sshWakeAvailable } from "./linux-ssh-wake.js";
 import { Dialog } from "../../dialog.js";
@@ -42,6 +44,7 @@ export function LinuxWorkspaceSettings({
   given = false,
   pending,
   submit,
+  readRunning,
 }: {
   readonly computerId: CloudComputerId;
   readonly workspace: LinuxWorkspace;
@@ -49,6 +52,9 @@ export function LinuxWorkspaceSettings({
   readonly given?: boolean;
   readonly pending: boolean;
   readonly submit: (request: LinuxWorkspaceChangeRequest) => void;
+  /** What runs there now, where this window's own Opensteer lives on that computer. */
+  readonly readRunning?:
+    ((signal: AbortSignal) => Promise<readonly RunningTask[] | undefined>) | undefined;
 }) {
   const { state, keys, ssh, revision, alwaysOn, activeWorkers } = workspace;
   const waiting = pending || state === "starting" || state === "stopping";
@@ -294,6 +300,13 @@ export function LinuxWorkspaceSettings({
           }
         />
       ) : null}
+      <LinuxSize
+        workspace={workspace}
+        given={given}
+        pending={waiting}
+        change={change}
+        {...(running && readRunning ? { readRunning } : {})}
+      />
       <Workers
         key={JSON.stringify([
           computerId,

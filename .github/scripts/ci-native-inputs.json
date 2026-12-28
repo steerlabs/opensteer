@@ -778,6 +778,7 @@
     "apps/runner/src/triggers/watch-supervisor.ts",
     "apps/runner/src/voice/voice-calls.ts",
     "apps/runner/src/workers/extra-computers.ts",
+    "apps/runner/src/workers/lost-commands.ts",
     "apps/runner/src/workers/run-memory.ts",
     "apps/runner/src/workers/shared-computer-notice.ts",
     "apps/runner/src/workers/workspace-disk.ts",

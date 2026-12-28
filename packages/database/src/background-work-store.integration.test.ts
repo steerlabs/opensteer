@@ -1,16 +1,22 @@
 import {
+  backgroundAgentLostText,
   backgroundEndedCause,
   backgroundWakeCause,
   ContentPartSchema,
   createId,
 } from "@opensteer/core";
 import type { BackgroundWorkItem } from "@opensteer/protocol";
+import { sql } from "kysely";
 import { expect } from "vitest";
+import { AgentConnectionStore } from "./agent-connection-store.js";
 import {
+  backgroundWorkStands,
   backgroundWorkToStop,
   endLostBackgroundWork,
+  endUnfoundedBackgroundWork,
   recordBackgroundReport,
   recordBackgroundWork,
+  runningOnComputer,
   stopBackgroundWork,
 } from "./background-work-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -200,6 +206,230 @@ describeStore("Work a task left running", (it) => {
     ).rejects.toThrow("disconnected");
     expect(await task.shown()).toEqual({ items: [server] });
   });
+
+  it("names what ends with a computer: tasks at work and what tasks left running", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database } = fixture;
+    const task = await finishedTask(fixture, "running-on-main");
+    const thread = (values: object) =>
+      database.updateTable("threads").set(values).where("id", "=", task.thread.id).execute();
+    const running = () => runningOnComputer(database, task.userId, task.environmentId);
+    await task.list([server]);
+    const { title } = task.thread;
+    const left = { title, working: false, programs: ["npm run dev"] };
+    expect(await running()).toEqual([left]);
+    await thread({ status: "running" });
+    expect(await running()).toEqual([{ ...left, working: true }]);
+    await task.list([]);
+    expect(await running()).toEqual([{ title, working: true, programs: [] }]);
+    await thread({ status: "idle" });
+    expect(await running()).toEqual([]);
+    await task.list([server]);
+    expect(await running()).toEqual([left]);
+    expect(await runningOnComputer(database, createId("user"), task.environmentId)).toEqual([]);
+    // What runs on another computer goes on.
+    expect(await runningOnComputer(database, task.userId, createId("environment"))).toEqual([]);
+  });
+
+  it("lets left work go on only while its task may work on that computer", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database } = fixture;
+    const task = await finishedTask(fixture, "left-work-stands");
+    await task.list([server]);
+    const stands = (environmentId = task.environmentId) =>
+      backgroundWorkStands(database, [environmentId], task.thread.id);
+    const thread = (values: { doneAt?: Date | null; followsMainComputer?: boolean }) =>
+      database.updateTable("threads").set(values).where("id", "=", task.thread.id).execute();
+    expect(await stands()).toBe(true);
+    // The task has moved to another computer.
+    expect(await stands(createId("environment"))).toBe(false);
+    // Whatever still runs after Done was not reached by the order to end it.
+    await thread({ doneAt: new Date() });
+    expect(await stands()).toBe(false);
+    await thread({ doneAt: null });
+    // While the main computer changes nobody can say, also not of a computer the task is not on.
+    await thread({ followsMainComputer: true });
+    expect(await stands(createId("environment"))).toBe(true);
+    await thread({ followsMainComputer: false });
+    await endUnfoundedBackgroundWork(database);
+    expect(await task.shown()).toEqual({ items: [server] });
+    // Its computer lists what was ordered to end, so it has not heard of that.
+    await thread({ doneAt: new Date() });
+    await endUnfoundedBackgroundWork(database);
+    await thread({ doneAt: null });
+    expect(await task.shown()).toEqual({ items: [server], stopping: true });
+    expect(await stands()).toBe(false);
+    await thread({ followsMainComputer: true });
+    expect(await stands()).toBe(false);
+  });
+
+  it("ends all that a task left running as an agent that worked in it loses access", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database, store } = fixture;
+    const task = await finishedTask(fixture, "left-work-agent");
+    const agents = new AgentConnectionStore(database);
+    const connect = async () =>
+      (
+        await agents.createToken({
+          userId: task.userId,
+          connectionId: `mcn_${crypto.randomUUID()}`,
+          label: "Left work agent",
+          accessMode: "full-access",
+          grant: { scope: "everything" },
+          tokenHash: crypto.randomUUID(),
+        })
+      ).connection;
+    const works = (connectionId: string | null) =>
+      database.updateTable("runs").set({ connectionId }).where("id", "=", task.run.id).execute();
+    const ended = (terminalEvidenceAt: Date | null) =>
+      database
+        .updateTable("runAttempts")
+        .set({ terminalEvidenceAt })
+        .where("runId", "=", task.run.id)
+        .execute();
+    const madeBy = (originConnectionId: string | null) =>
+      database
+        .updateTable("threads")
+        .set({ originConnectionId })
+        .where("id", "=", task.thread.id)
+        .execute();
+    const lose = async (connectionId: string) => {
+      await agents.revoke(task.userId, connectionId);
+      expect(await store.driveConnectionCleanups()).toMatchObject({ failures: [] });
+    };
+    /** The agent reads as stopping until the computer says that all has ended. */
+    const confirmed = async (connectionId: string, before = "stopping", after = "stopped") => {
+      const reads = async () => {
+        const [agent] = await agents.list(task.userId, {
+          ids: [connectionId],
+          includeRevoked: true,
+        });
+        const { cleanupCompletedAt } = await database
+          .selectFrom("agentConnections")
+          .select("cleanupCompletedAt")
+          .where("id", "=", connectionId)
+          .executeTakeFirstOrThrow();
+        return [agent?.state, cleanupCompletedAt !== null];
+      };
+      expect(await reads()).toEqual([before, false]);
+      await store.driveConnectionCleanups();
+      expect(await reads()).toEqual([before, false]);
+      await task.list([]);
+      await store.driveConnectionCleanups();
+      expect(await reads()).toEqual([after, true]);
+    };
+    const running = { items: [server] };
+    const ending = { items: [server], stopping: true };
+
+    await ended(new Date());
+    // Only the person ever worked in it.
+    await task.list([server]);
+    await lose((await connect()).id);
+    expect(await task.shown()).toEqual(running);
+
+    // An agent worked in it before the person did. By the same order as the person's own Stop,
+    // everything ends.
+    const first = await connect();
+    await works(first.id);
+    await sql`insert into runs select (jsonb_populate_record(null::runs, to_jsonb(r) ||
+      jsonb_build_object('id', ${createId("run")}::text, 'run_ordinal', r.run_ordinal + 100,
+        'connection_id', null))).* from runs r where r.id = ${task.run.id}`.execute(database);
+    // What runs now is told to end first. This comes after it, in the same pass.
+    const before: unknown[] = [];
+    await agents.revoke(task.userId, first.id);
+    const pass = await store.driveConnectionCleanups({
+      onCleanup: async () => void before.push(await task.shown()),
+    });
+    expect(pass).toMatchObject({ failures: [] });
+    expect(before).toEqual([running]);
+    expect(await task.shown()).toEqual(ending);
+    expect(await backgroundWorkToStop(database, task.thread.id)).toEqual([
+      { threadId: task.thread.id, environmentId: task.environmentId, through: 1 },
+    ]);
+    await confirmed(first.id);
+    // The news of it can come after the list. Its Run may tell the task nothing, but the Home does.
+    await task.report("Stopped.\n- npm run dev", false);
+    expect((await task.told()).at(-1)).toMatchObject({
+      cause: backgroundEndedCause,
+      text: `${backgroundAgentLostText}\n- npm run dev`,
+    });
+    // What the person starts there afterwards is not that agent's any more.
+    await task.list([server]);
+    expect(await store.driveConnectionCleanups()).toMatchObject({ failures: [] });
+    expect(await task.shown()).toEqual(running);
+
+    // Its rights are lowered. What it starts with the lower ones goes on.
+    const second = await connect();
+    await works(second.id);
+    const lower = await agents.update(task.userId, {
+      connectionId: second.id,
+      expectedRevision: second.grantRevision,
+      accessMode: "approval-required",
+    });
+    expect(lower.narrowed).toBe(true);
+    await store.driveConnectionCleanups();
+    expect(await task.shown()).toEqual(ending);
+    await confirmed(second.id, "active", "active");
+    await task.list([server]);
+    await store.driveConnectionCleanups();
+    expect(await task.shown()).toEqual(running);
+
+    // It made the task, and the person did all the work.
+    await works(null);
+    const third = await connect();
+    await madeBy(third.id);
+    await lose(third.id);
+    expect(await task.shown()).toEqual(ending);
+    await confirmed(third.id);
+    await madeBy(null);
+
+    // Nor is it if the person started it before the agent's end was worked through.
+    const quick = await connect();
+    await works(quick.id);
+    await agents.revoke(task.userId, quick.id);
+    await task.list([server]);
+    await store.driveConnectionCleanups();
+    expect(await task.shown()).toEqual(running);
+    expect((await agents.list(task.userId, { ids: [quick.id], includeRevoked: true }))[0]).toEqual(
+      expect.objectContaining({ state: "stopped" }),
+    );
+    await task.list([]);
+
+    // Its Run was under way on a computer that is away. What the person's next one leaves meanwhile
+    // is let alone, until that Run has ended and what it left is in the list as well.
+    const fourth = await connect();
+    await works(fourth.id);
+    await ended(null);
+    await lose(fourth.id);
+    await task.list([server]);
+    await store.driveConnectionCleanups();
+    expect(await task.shown()).toEqual(running);
+    await ended(new Date());
+    await store.driveConnectionCleanups();
+    expect(await task.shown()).toEqual(ending);
+    // An agent that worked there too, and ended before any of this ran, stays as it is.
+    await database
+      .updateTable("runs")
+      .set({ connectionId: first.id })
+      .where("threadId", "=", task.thread.id)
+      .where("id", "!=", task.run.id)
+      .execute();
+    await store.driveConnectionCleanups();
+    const [earlier] = await agents.list(task.userId, { ids: [first.id], includeRevoked: true });
+    expect(earlier?.state).toBe("stopped");
+    await confirmed(fourth.id);
+
+    // News of something else reaches the task as ever.
+    await works(null);
+    await task.report("A command gave no answer.", true);
+    expect((await task.told()).at(-1)).toMatchObject({
+      cause: backgroundWakeCause,
+      text: "A command gave no answer.",
+    });
+  }, 90_000); // 20 s on a small machine when all is well
 
   it("keeps the person's Stop until the computer says it all ended", async ({
     storeFixture: fixture,

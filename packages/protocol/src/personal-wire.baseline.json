@@ -37,6 +37,7 @@
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
+  "rpc machines.workspaceRunning": "workspace-running-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
@@ -3158,6 +3159,11 @@
    "additionalProperties": false
   },
   "rpc mainComputer.change.preview": {
+   "type": "object",
+   "properties": {},
+   "additionalProperties": false
+  },
+  "rpc machines.workspaceRunning": {
    "type": "object",
    "properties": {},
    "additionalProperties": false
@@ -105621,6 +105627,36 @@
     "automations",
     "staying"
    ]
+  },
+  "rpc machines.workspaceRunning": {
+   "type": "object",
+   "properties": {
+    "tasks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "working": {
+        "type": "boolean"
+       },
+       "programs": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "title",
+       "working",
+       "programs"
+      ]
+     }
+    }
+   }
   },
   "rpc machines.list": {
    "type": "object",

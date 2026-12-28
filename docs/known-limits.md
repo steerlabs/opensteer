@@ -34,7 +34,7 @@ one. Several accounts of one provider stay several, each with its own sign-in. U
 account is signed in, a task keeps what you or an automation send it, asks for the sign-in
 and goes on by itself afterwards. An automation that came due several times wakes it once.
 A wrong key or an account without credit is not waited for: that fails, and you send it
-again. What a task had left running stays behind. A task
+again. What a task had left running on the previous computer ends there. A task
 that works in a folder outside Agent home stays on the previous computer with that
 folder. So does one whose last run, or an automation that runs all the time, was never
 confirmed as stopped, until that computer confirms it. Either can go on at the main
@@ -86,7 +86,20 @@ release its Opensteer account names.
 
 ## Interrupted work
 
+While a command runs on an extra computer (`pcc run`), others can work in the same
+project. If both change a file, the version on your computer stays, and the command's
+version is put aside and named. If a program keeps a file open and writes to it just as a
+new version arrives, that part can be lost. An edit made while the project is being copied
+can reach the command in one file and not yet in another.
+
 [Stopping an agent](connecting-an-agent.md) leaves completed actions in place. A
 [plugin](plugins-and-custom-ui.md) with its own connection can keep running independently.
 If a computer goes offline, Opensteer may show **Stopping** until it can confirm the result.
+When you disconnect an agent or lower its access, everything left running in the tasks it made
+or worked in is stopped, also what you had started there. On a computer that is away it ends
+once that computer is back. Until that is confirmed, a program you start in such a task
+meanwhile can be stopped as well.
+A program started as a service of its own on the computer (such as a Linux user service or a
+macOS launch agent) goes on, and the task does not list it. Stop it on that computer
+(`systemctl --user stop <name>` on Linux).
 If the outcome is unknown after a stop or move, check the last action before repeating it.

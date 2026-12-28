@@ -1,13 +1,17 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { engineQuestion, spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
+import {
+  ExecutionContainment,
+  executionScopeVariable,
+  linuxPlaces,
+} from "./execution-containment.js";
 import { LinuxExecutionCgroups, type ExecutionCgroupFs } from "./execution-cgroup.js";
 
 /**
@@ -303,6 +307,39 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.liveRoots("run_1")).resolves.toBe(1);
   });
 
+  it.runIf(process.platform === "linux")(
+    "says of a program in which folder it runs and on which port it answers",
+    async () => {
+      const folder = realpathSync(mkdtempSync(join(tmpdir(), "places-")));
+      const server = spawn(
+        process.execPath,
+        [
+          "-e",
+          "const s = require('net').createServer().listen(0, '127.0.0.1', () => console.log(s.address().port))",
+        ],
+        { cwd: folder, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      const quiet = spawn("sleep", ["60"], { cwd: homedir(), stdio: "ignore" });
+      try {
+        const port = await new Promise<string>((resolve) =>
+          server.stdout.once("data", (data: Buffer) => resolve(data.toString().trim())),
+        );
+        const gone = 2 ** 22 + 1;
+        await expect(linuxPlaces([server.pid!, quiet.pid!, gone])).resolves.toEqual(
+          new Map([
+            [server.pid, ` in ${folder}, port ${port}`],
+            [quiet.pid, " in ~"],
+            [gone, ""],
+          ]),
+        );
+      } finally {
+        server.kill();
+        quiet.kill();
+        rmdirSync(folder);
+      }
+    },
+  );
+
   it("names what an agent detached by its program and script, never by another argument", async () => {
     const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
     let supervisors = [20];
@@ -323,6 +360,7 @@ describe("ExecutionContainment.liveRoots", () => {
       listProcesses: async () => listed,
       supervisorPids: () => supervisors,
       processArguments,
+      processPlaces: async () => new Map([[35, " in ~/site, port 3000"]]),
     });
     const scope = containment.scope("run_1");
     // Linux: the engine is the supervisor's first child, and has a child of its own.
@@ -345,7 +383,7 @@ describe("ExecutionContainment.liveRoots", () => {
     await expect(containment.detached("run_1")).resolves.toEqual([
       { id: "detached:19@100000", program: "curl" },
       { id: "detached:34@100003", program: "python3.12" },
-      { id: "detached:35@100004", program: "node vitest" },
+      { id: "detached:35@100004", program: "node vitest in ~/site, port 3000" },
       { id: "detached:36@100005", program: "mysql" },
     ]);
 
@@ -359,6 +397,33 @@ describe("ExecutionContainment.liveRoots", () => {
     supervisors = [];
     listed.shift();
     await expect(containment.detached("run_1")).resolves.toHaveLength(1);
+  });
+
+  it("names every program beside an engine that several Runs share, also the first", async () => {
+    const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      listProcesses: async () => listed,
+      supervisorPids: () => [20],
+      processArguments: async (pids) => new Map(pids.map((pid) => [pid, ["/bin/job-" + pid]])),
+      processPlaces: async () => new Map(),
+    });
+    // The engine belongs to the Run that started it. Its supervisor adopts what any Run detaches.
+    const other = containment.scope("run_first");
+    const scope = containment.scope("run_1");
+    listed.push(
+      { identity: "20@100", pid: 20, ppid: 5, scope: null },
+      { identity: "21@110", pid: 21, ppid: 20, scope: other },
+      { identity: "30@200", pid: 30, ppid: 20, scope },
+    );
+    await expect(containment.detached("run_1")).resolves.toMatchObject([{ program: "job-30" }]);
+    listed.push({ identity: "31@210", pid: 31, ppid: 20, scope });
+    await expect(containment.detached("run_1")).resolves.toMatchObject([
+      { program: "job-30" },
+      { program: "job-31" },
+    ]);
+    await expect(containment.detached("run_first")).resolves.toEqual([]);
   });
 
   it("includes cgroup members that scrubbed their scope marker when counting liveRoots", async () => {

@@ -192,6 +192,30 @@ it("uses the current admission threshold for warm pressure", async () => {
   expect(retired).toEqual(["thr_1"]);
 });
 
+it("ends no program for a computer full of Runs, only where there is no room for a single one", async () => {
+  // Ten Runs on 16 GB: counted in full they need more than there is, with 6 GiB still free.
+  const required = 11 * runMemoryAllowanceBytes;
+  let available = 6 * gib;
+  const retired: string[] = [];
+  const pool = new WarmEnginePool({
+    availableMemory: () => available,
+    pinned: (engine) => engine.threadId.startsWith("build"),
+    retire: async (engine) => void retired.push(engine.threadId),
+  });
+  for (const threadId of ["build_1", "build_2", "idle"]) await pool.put({ threadId } as never);
+  await pool.relieveMemoryPressure(required);
+  expect(retired).toEqual(["idle"]);
+  available = runMemoryAllowanceBytes;
+  await pool.relieveMemoryPressure(required);
+  expect(retired).toEqual(["idle"]);
+  // Really short: the oldest goes, and the next one only if that was not enough.
+  available -= mib;
+  const relieved = pool.relieveMemoryPressure(required);
+  available += 200 * mib;
+  await relieved;
+  expect(retired).toEqual(["idle", "build_1"]);
+});
+
 it("pins work across idle deadlines and cache churn but still yields to memory pressure", async () => {
   vi.useFakeTimers();
   const retire = vi.fn(async () => undefined);

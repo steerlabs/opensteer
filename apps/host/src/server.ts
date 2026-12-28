@@ -107,7 +107,12 @@ import {
 } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { followingWork, leftCloudComputers, requirePersonalOwner } from "@opensteer/database";
+import {
+  followingWork,
+  leftCloudComputers,
+  requirePersonalOwner,
+  runningOnComputer,
+} from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -255,6 +260,7 @@ import {
   agentPhoneOutdatedReason,
   agentToolPayloadMaxSerializedBytes,
   automaticEngineUpdatesCapability,
+  leftWorkCapability,
   browserViewerCloseCodes,
   clientMacOwnerViewVersion,
   computerAppMaxFrameBytes,
@@ -2203,6 +2209,24 @@ export async function createHostServer(
       ]);
       return rpcSuccess({ ...work, devices: mainComputerDevices(machines) });
     },
+    "machines.workspaceRunning": async (_input, context) => {
+      const ownerId = requireRpcSession(context).user.id;
+      const { database } = dependencies.store;
+      await requirePersonalOwner(database, ownerId);
+      const workspace = await dependencies.managedWorkspace?.identify(database, ownerId);
+      // The main computer can be another one. And of one that is away, or doesn't list what an agent
+      // detached, nobody knows all that runs there.
+      if (
+        !workspace ||
+        !dependencies.runners
+          .identityForEnvironment(workspace.environmentId)
+          ?.capabilities.includes(leftWorkCapability)
+      )
+        return rpcSuccess({});
+      return rpcSuccess({
+        tasks: await runningOnComputer(database, ownerId, workspace.environmentId),
+      });
+    },
     "access.get": async (_input, context) =>
       rpcSuccess(
         await accessView(
@@ -2437,6 +2461,7 @@ export async function createHostServer(
     | "machines.wakeWorkspace"
     | "problems.get"
     | "mainComputer.change.preview"
+    | "machines.workspaceRunning"
     | "requests.list"
     | "requests.read"
     | "run.attempts.list"
@@ -4487,6 +4512,7 @@ export function advertisedCapabilities(
     "automation-reschedule-v1",
     "file-pieces-v1",
     "reply-folders-v1",
+    "workspace-running-v1",
     "chat-tasks-v1",
     "agent-access-v1",
     "company-v1",
@@ -4843,8 +4869,13 @@ export function attachRunnerSocket(
       }
       if (open) reports.delete(lane);
       open?.followed.resolve();
+      // A Run's end counts once the list of what it left running, sent before it, is kept.
+      const lists = /^(run|receipt):/u.test(lane)
+        ? [...lanes].flatMap(([key, kept]) => (key.startsWith("background:") ? [kept] : []))
+        : [];
       if (
         !enqueue(lane, item.frame.byteLength, async () => {
+          await Promise.all(lists);
           if (closing && (batch || message.type === "runner.power.sleeping")) return;
           if (batch && heartbeat === batch) heartbeat = undefined;
           if (message === pendingSleep) pendingSleep = undefined;

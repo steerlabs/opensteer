@@ -605,6 +605,49 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(button(page, "Wake computer").disabled).toBe(false);
   });
 
+  it("changes the size on the person's word, after naming what that ends", async () => {
+    const { page, update } = await currentCloud({});
+    expect(page.querySelector("#linux-size")).toBeNull();
+    const now = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    const next = { memoryGiB: 64, processors: 16, usdPerHour: 0.79 };
+    await update({ idleBlocker: "opensteer", size: { now, larger: next, mayGrowBig: false } });
+    expect(page.querySelector("#linux-size")?.textContent).toContain("16 GB, 4 processors");
+    expect(page.querySelector("#linux-growth")?.textContent).toContain("about $0.79 an hour");
+    await update({ size: { now, next, larger: next, mayGrowBig: true } });
+    expect(page.textContent).toContain("Bigger from its next start: 64 GB");
+    await act(async () => button(page, "Restart now").click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Possibly programs we can’t see");
+    expect(button(dialog, "Restart now").disabled).toBe(false);
+    // Once there is nothing to change to, nobody can agree to it any more.
+    await update({ size: { now: next, larger: next, mayGrowBig: true } });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // Without the leave it can't stay that big, and its owner can still make it small at once.
+    await update({ size: { now: next, next: now, larger: next, mayGrowBig: false } });
+    expect(page.querySelector("#linux-size")?.textContent).not.toContain("Stay big");
+    await act(async () => button(page, "Restart now").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Smaller from its");
+  });
+
+  it("lets its owner choose what extra computers may cost a day", async () => {
+    const { page, update } = await currentCloud({});
+    expect(page.querySelector("#linux-workers-day")).toBeNull();
+    const workers = { workerLimit: 32, workerAccess: { revision: 2, limit: 32 } };
+    await update({ ...workers, workersTodayUsd: 1.5, workerDayUsd: 10 });
+    expect(page.querySelector("#linux-workers")?.textContent).toContain("$1.50 of $10 today");
+    const choice = page.querySelector<HTMLSelectElement>("#linux-workers-day select")!;
+    expect(choice.value).toBe("10");
+    expect([...choice.options].map(({ text }) => text)).toEqual([
+      "$5",
+      "$10",
+      "$20",
+      "$50",
+      "$100",
+    ]);
+    await update({ ...workers, workerAccess: { revision: 3, limit: 0 }, workerDayUsd: 10 });
+    expect(page.querySelector("#linux-workers-day")).toBeNull();
+  });
+
   it("does not invent a sleeping computer when Ubuntu is absent", async () => {
     const { page } = await currentCloud({ noUbuntu: true });
     expect(page.textContent).toContain("Cloud Computer · 0.2.287");

@@ -230,6 +230,13 @@ const destinations: readonly SearchTarget[] = [
   },
   {
     section: "account",
+    label: "Size of the computer",
+    suffix: "/cloud-computer#linux-size",
+    keywords: "bigger memory processors may grow big restart now cost",
+    requires: "linux",
+  },
+  {
+    section: "account",
     label: "Extra computers for heavy work",
     suffix: "/cloud-computer#linux-workers",
     keywords: "workers parallel temporary tests builds cost",

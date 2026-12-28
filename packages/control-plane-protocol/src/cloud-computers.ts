@@ -535,6 +535,14 @@ export const LinuxWorkspaceChangeRequestSchema = z.strictObject({
       accessRevision: z.number().int().nonnegative(),
     }),
     z.strictObject({ kind: z.literal("connect") }),
+    // What the extra computers may cost a day.
+    z.strictObject({ kind: z.literal("worker-day"), usd: z.number().int().min(1).max(1000) }),
+    // The owner's leave for the two largest sizes. It changes no computer by itself.
+    z.strictObject({ kind: z.literal("growth"), big: z.boolean() }),
+    // Ends what runs there and starts Linux again in the size it wishes.
+    z.strictObject({ kind: z.literal("resize") }),
+    // Forgets that wish.
+    z.strictObject({ kind: z.literal("keep-size") }),
   ]),
 });
 export type LinuxWorkspaceChangeRequest = z.infer<typeof LinuxWorkspaceChangeRequestSchema>;
@@ -550,6 +558,13 @@ export const LinuxIdleBlockerSchema = z.enum([
   "opensteer",
   "unconfirmed",
 ]);
+
+/** A size of the computer, and about what an hour awake costs in it. */
+const linuxSize = z.object({
+  memoryGiB: z.number().int().positive(),
+  processors: z.number().int().positive(),
+  usdPerHour: z.number().positive(),
+});
 
 export const LinuxWorkspaceSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -578,6 +593,21 @@ export const LinuxWorkspaceSchema = z.object({
   idleBlocker: LinuxIdleBlockerSchema.optional(),
   // What that "program" is called, where the computer knows it. Display only.
   idleProgram: LinuxProgramNameSchema.optional().catch(undefined),
+  /**
+   * Its size now, the one it takes at its next stop, the largest it may wish, and the first
+   * and the largest of those that need its owner's leave.
+   */
+  size: z
+    .object({
+      now: linuxSize,
+      next: linuxSize.optional(),
+      big: linuxSize.optional(),
+      larger: linuxSize.optional(),
+      largest: linuxSize.optional(),
+      mayGrowBig: z.boolean(),
+    })
+    .optional()
+    .catch(undefined),
   activeWorkers: z.number().int().nonnegative(),
   workerLimit: z.number().int().nonnegative(),
   // Only opaque IDs and status cross the wire.
@@ -594,6 +624,8 @@ export const LinuxWorkspaceSchema = z.object({
     .optional(),
   /** What the temporary computers have cost since midnight in the owner's time zone. */
   workersTodayUsd: z.number().nonnegative().optional(),
+  /** No further extra computer starts once the day would cost more than about this. */
+  workerDayUsd: z.number().int().positive().optional().catch(undefined),
   // Owners can still revoke access when the provider ceiling drops to zero.
   workerAccess: z
     .object({

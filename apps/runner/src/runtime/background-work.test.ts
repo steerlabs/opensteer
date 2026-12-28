@@ -61,6 +61,24 @@ it("wakes its task once, until the Home has it", () => {
   tracker.close();
 });
 
+it("takes back the news a Stop makes unwanted, and names no Run that would hear more", () => {
+  const settled: string[] = [];
+  const tracker = new BackgroundWork(
+    () => Promise.resolve(),
+    (reportId) => settled.push(reportId),
+  );
+  const { threadId, runId } = { threadId: createId("thread"), runId: createId("run") };
+  tracker.bind("scope", { threadId, runId }, String);
+  tracker.tell({ reportId: "lost", runId, text: "", threadId, wakes: true });
+  tracker.tell({ reportId: "ended", runId, text: "", threadId, wakes: false });
+  tracker.stop(threadId);
+  expect(settled).toEqual(["lost"]);
+  expect(tracker.runOf(threadId)).toBeUndefined();
+  tracker.acknowledge("ended");
+  expect(settled).toEqual(["lost", "ended"]);
+  tracker.close();
+});
+
 it("says nothing more of a stopped task but what the stop ended", () => {
   const { tracker, sent, reports, publish, running, binding } = setup();
   publish({ ...running, id: "two", label: "build" });
@@ -69,9 +87,7 @@ it("says nothing more of a stopped task but what the stop ended", () => {
   sent.length = 0;
   publish({ type: "ended", id: "two", outcome: "completed", wake: "late" });
   tracker.retire("scope", true, "unused");
-  expect(reports()).toMatchObject([
-    { ...binding, text: "Stopped with the task.\n- build", wakes: false },
-  ]);
+  expect(reports()).toMatchObject([{ ...binding, text: "Stopped.\n- build", wakes: false }]);
   tracker.close();
 });
 
@@ -92,12 +108,16 @@ it("tells the task what ended without it, and never claims an unproven end", () 
     [true, "Stopped to free memory on this computer.\n- serve hidden"],
     [false, expect.stringMatching(/could not be confirmed.*\n- serve hidden/u)],
   ] as const) {
-    const { tracker, lists, reports, publish } = setup();
+    const { tracker, lists, reports, publish, binding } = setup();
     tracker.retiring("scope");
     publish({ type: "ended", id: "one", outcome: "cancelled" });
     tracker.retire("scope", proven, "Stopped to free memory on this computer.");
     expect(reports()).toMatchObject([{ text, wakes: false }]);
+    // It stays in the list, and so with whoever waits for its end, until that is proven.
+    expect(lists().at(-1)).toMatchObject({ items: proven ? [] : [{ label: "serve hidden" }] });
+    tracker.ended(binding.threadId);
     expect(lists().at(-1)).toMatchObject({ items: [] });
+    expect(reports()).toHaveLength(1);
     tracker.close();
   }
 });
@@ -122,6 +142,7 @@ it("lists what the agent detached, stays for none of it, and tells the task when
   ];
   expect(lists().at(-1)).toMatchObject({ items: both });
   expect(tracker.running("scope")).toBe(false);
+  expect(tracker.keepsEngine("scope")).toBe(true);
   expect(tracker.holdsComputer()).toBe(false);
   expect(tracker.canRestart()).toBe(true);
 
@@ -164,6 +185,69 @@ it("tells of all that ran when its engine began to end, whatever a late look fin
   tracker.close();
 });
 
+it("lets go of an engine once what its agent detached has ended", async () => {
+  const { tracker, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const look = vi
+    .fn<() => Promise<{ id: string; program: string }[] | undefined>>()
+    .mockResolvedValue([])
+    .mockResolvedValueOnce([{ id: "a", program: "build" }]);
+  await tracker.follow("scope", look);
+  expect(tracker.keepsEngine("scope")).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(tracker.keepsEngine("scope")).toBe(false);
+  tracker.close();
+});
+
+it("lists what it could not check, where a Stop reaches it, and holds the engine for it only briefly", async () => {
+  const { tracker, lists, publish, binding } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const look = vi
+    .fn<() => Promise<{ id: string; program: string }[] | undefined>>()
+    .mockResolvedValue(undefined);
+  // Nothing says that there is more than the engine, so nothing is made up.
+  const before = lists().length;
+  await tracker.follow("scope", look);
+  expect(lists()).toHaveLength(before);
+  expect(tracker.keepsEngine("scope")).toBe(false);
+  await tracker.follow("scope", look, true);
+  const shown = lists().at(-1)!;
+  expect(shown.items).toMatchObject([{ label: "Programs that could not be checked" }]);
+  expect(tracker.keepsEngine("scope")).toBe(true);
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  expect(tracker.keepsEngine("scope")).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(tracker.keepsEngine("scope")).toBe(false);
+  // Its task lists it until the engine ends or a look finds an answer.
+  expect(lists().at(-1)).toEqual(shown);
+  expect(tracker.stop(binding.threadId, shown.sequence)).toBe(true);
+  look.mockResolvedValue([]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(lists().at(-1)).toMatchObject({ items: [] });
+  tracker.close();
+});
+
+it("tells nothing of an engine that ends without an answer about what ran beside it", async () => {
+  const { tracker, reports, publish } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await tracker.follow("scope", async () => undefined);
+  tracker.retiring("scope");
+  tracker.retire("scope", true, "Stopped because the engine was idle.");
+  expect(reports()).toEqual([]);
+  tracker.close();
+});
+
+it("asks the Home every ten minutes whether what still runs may go on", async () => {
+  const { tracker, lists, publish } = setup();
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  expect(lists()).toHaveLength(3);
+  expect(lists()[2]).toEqual(lists()[0]);
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(lists()).toHaveLength(4);
+  tracker.close();
+});
+
 it("lets this Runner restart while only news that is on disk waits for the Home", async () => {
   const { tracker, publish, binding } = setup();
   publish({ type: "ended", id: "one", outcome: "completed" });
@@ -179,7 +263,10 @@ it("lets this Runner restart while only news that is on disk waits for the Home"
 
 it("continues the Run that started the work while another Run has the session", () => {
   const { tracker, reports, binding } = setup();
-  const publish = tracker.bind("scope", { ...binding, runId: createId("run") }, String);
+  const later = createId("run");
+  const publish = tracker.bind("scope", { ...binding, runId: later }, String);
+  expect(tracker.runOf(binding.threadId)).toBe(later);
+  expect(tracker.runOf(createId("thread"))).toBeUndefined();
   publish({ type: "running", id: "one", kind: "command", label: "still the first" });
   publish({ type: "ended", id: "one", outcome: "failed", wake: "build failed" });
   expect(reports()).toMatchObject([binding]);
@@ -201,6 +288,26 @@ it("keeps a server after its launching command exits, through a failed probe and
   await vi.advanceTimersByTimeAsync(30_000);
   expect(tracker.running("scope")).toBe(false);
   expect(lists().at(-1)).toMatchObject({ items: [] });
+  tracker.close();
+});
+
+it("shows a server once: by its program where that is known, else by its port", async () => {
+  const { tracker, publish, lists, reports } = setup();
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  const site = { id: "a", program: "python3 in ~/site, port 8000" };
+  await tracker.follow("scope", async () => [site]);
+  tracker.listen("scope", 8000, async () => 8000);
+  expect(tracker.running("scope")).toBe(true);
+  expect(lists().at(-1)).toMatchObject({ items: [{ label: site.program }] });
+  await tracker.follow("scope", async () => [{ id: "b", program: "worker in ~/site" }]);
+  expect(lists().at(-1)).toMatchObject({
+    items: [{ label: "Server listening on port 8000" }, { label: "worker in ~/site" }],
+  });
+  await tracker.follow("scope", async () => [site]);
+  tracker.retire("scope", true, "Stopped because the AI session ended.");
+  expect(reports()).toMatchObject([
+    { text: "Stopped because the AI session ended.\n- python3 in ~/site, port 8000" },
+  ]);
   tracker.close();
 });
 

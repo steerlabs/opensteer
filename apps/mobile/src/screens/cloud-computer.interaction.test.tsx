@@ -912,7 +912,12 @@ describe("Mobile Linux workspace settings", () => {
     expect(acted).toHaveBeenLastCalledWith(
       asked({ kind: "allow-workers", accessRevision: 0, limit: 4, durationHours: null }),
     );
-    await update({ workerAccess: { revision: 1, limit: 4 } });
+    await update({ workerAccess: { revision: 1, limit: 4 }, workerDayUsd: 10 });
+    // The phone can't change the limit. Whoever has only the phone reads where it can be.
+    expect(linux("workers")).toMatchObject({
+      detail:
+        "Tests and builds run on temporary computers, so this one stays free. Today: $0.42 of $10. You can change the daily limit in Opensteer on your Mac or PC.",
+    });
     await flip(false);
     expect(acted).toHaveBeenLastCalledWith(asked({ kind: "stop-workers", accessRevision: 1 }));
   });

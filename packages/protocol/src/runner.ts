@@ -467,6 +467,13 @@ const UpdateHarnessSchema = runnerCommandBase.extend({
  */
 export const automaticEngineUpdatesCapability = "automatic-engine-updates-v1" as const;
 
+/**
+ * The Runner lists with a task's background work also what its agent detached (`nohup`, `setsid`).
+ * Only where this is advertised can a Home say what ends with the computer. It may otherwise know
+ * of less than runs there.
+ */
+export const leftWorkCapability = "left-work-v1" as const;
+
 /** This computer's one automatic-updates preference. */
 const SetAutomaticEngineUpdatesSchema = runnerCommandBase.extend({
   enabled: z.boolean(),

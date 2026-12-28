@@ -556,6 +556,7 @@ function ComputerStatus({
           personalLinux={Boolean(computer.personalLinux)}
           pending={busy}
           submit={(request) => onAct({ action: "workspace", id: computer.id, request })}
+          readRunning={here ? hostClient.workspaceRunning : undefined}
         />
       ) : null}
       {workspaceFailure ? (

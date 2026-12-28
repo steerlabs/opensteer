@@ -773,7 +773,7 @@ describeStore("work that follows the main computer", (test) => {
       const moved = await now();
       expect(moved).toMatchObject({ environmentId: there.environmentId, backgroundWork: null });
       expect(moved.told).toHaveLength(1);
-      expect(JSON.stringify(moved.told[0]!.content)).toContain("It may still be running there.");
+      expect(JSON.stringify(moved.told[0]!.content)).toContain("It ends there now");
 
       // The message that waited starts at once, and its Run has the notice.
       expect((await f.store.claimCommand(next.command.id, "there"))?.command.environmentId).toBe(

@@ -2817,6 +2817,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     // A computer's placed tasks are counted in this read, from the tasks the preview holds.
     // The preview sends nothing anywhere; with a destination set it shows the bytes a Host would.
     "mainComputer.change.preview": async () => rpcSuccess(client.followingWork()),
+    "machines.workspaceRunning": async () => rpcSuccess({ tasks: client.runningTasks }),
     "problems.get": async () =>
       rpcSuccess({
         problems: client.problems,
@@ -6011,6 +6012,9 @@ export class MockHostClient implements HostClient {
       type: "thread.backgroundWork.stop",
     });
   }
+
+  readonly workspaceRunning = async (signal: AbortSignal) =>
+    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal })).tasks;
 
   async readBackgroundWork(threadId: string, signal: AbortSignal) {
     const { output } = unwrapRpcResult(
@@ -9318,6 +9322,11 @@ class MockHostState {
   mockMainComputer(scene: MockMainComputerScene): void {
     this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
   }
+
+  readonly runningTasks = [
+    { title: "Compare the two flights", working: true, programs: [] },
+    { title: "Landing page", working: false, programs: ["node server.js in ~/site, port 3000"] },
+  ];
 
   /** What a change of the main computer takes along: every task here, for none names a folder. */
   followingWork(): import("@opensteer/protocol/personal-sync").FollowingWork {

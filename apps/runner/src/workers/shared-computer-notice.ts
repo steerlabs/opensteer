@@ -11,9 +11,9 @@ export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
   existsSync(join(tools, "pcc_run.py"));
 
 const comesBack =
-  "Project changes come back. Other files, such as in /tmp, do not. The copy cannot reach local servers or databases.";
+  "Changes to the project and /tmp come back, except to a file also changed here. Name each /tmp file it needs. It cannot reach servers here.";
 const knownMemory =
-  "For at least 32 GiB, use `pcc run --memory-gib 32 -- <command>` (see `pcc run --help`). Check `pcc status` and tell the person the size. If offered, 8 GiB suits light serial work.";
+  "For 32 GiB use `pcc run --memory-gib 32 -- <command>` (see `pcc run --help`, `pcc status`) and tell the person. If offered, 8 GiB suits light serial work.";
 // One command for heavy work, whether or not the person lets it use other computers.
 const heavyElsewhere = [
   'Use `pcc run -- <command>` for a large typecheck, build or suite to avoid "Killed" (exit code 137).',
@@ -26,13 +26,13 @@ const heavyElsewhere = [
 // forty agents that was what filled the computer. So where others are to be had, name the small ones.
 const heavyAway = [
   'A type check, a build, a wide lint or more than three test files can crowd out other tasks ("Killed", exit code 137).',
-  "`pcc run -- <command>` uses a remote project copy with its installed packages. Several run at once.",
+  "`pcc run -- <command>` runs it on another computer, on a project copy with its installed packages. Several run at once.",
   comesBack,
   knownMemory,
 ].join(" ");
 // `-o` keeps a daemon the command leaves behind from holding the lock.
 const heavyInTurn =
-  'Other tasks run on this computer at the same time. `flock -o /tmp/heavy <command>` starts a heavy command (a test suite, a large typecheck or build) once no other task\'s heavy command runs. Side by side they miss test time limits or run out of memory ("Killed", exit code 137).';
+  '`flock -o /tmp/heavy <command>` starts a heavy command (a test suite, a large typecheck or build) once no other task\'s heavy command runs. Side by side they miss test time limits or run out of memory ("Killed", exit code 137).';
 
 /**
  * What a Run on a cloud computer cannot see for itself: that other tasks share it, where a heavy
@@ -42,11 +42,14 @@ const heavyInTurn =
  */
 export function sharedComputerNotice(workers: boolean, takesFolder: boolean): string {
   return [
+    "One person's tasks share this computer as one user: `pkill node` ends others' programs too.",
     takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn,
-    "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails, check `systemctl --user show <name> -p Result`. `oom-kill` means out of memory. Enabled services in ~/.config/systemd/user also start after reboot.",
-    "The computer sleeps when none of your programs and no container runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
-    "Link a dev server here in your reply, e.g. http://localhost:5173 with its actual port. For a terminal plugin (opensteer:plugins) use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. Keep `-O` so websites open in a browser here cannot type into the terminal. For an editor use `code-server`.",
+    "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails: `systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",
+    "The computer sleeps when no program or container runs. cron and timers do not wake it, an automation does (opensteer:automations).",
+    "Link a dev server in your reply, e.g. http://localhost:5173 with its port. For a terminal plugin (opensteer:plugins) use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. `-O` keeps websites from typing into it. Editor: `code-server`.",
     "`docker` needs `sudo`. Check `df -h /` before large writes. If full, show `du -xh -d1 ~` and ask before deleting.",
+    // What it answers says the price, when it takes effect, and to tell the person.
+    "Over 20 agents at once? First `pcc size big`.",
     workers &&
       !takesFolder &&
       "`pcc run -- <command>` runs a command on a temporary computer of its own, with this computer's files.",

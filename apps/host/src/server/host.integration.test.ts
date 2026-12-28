@@ -507,6 +507,7 @@ describe("Host signing keys", () => {
           "automation-reschedule-v1",
           "file-pieces-v1",
           "reply-folders-v1",
+          "workspace-running-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
           "agent-access-v1",
@@ -677,6 +678,7 @@ describe("Host signing keys", () => {
           "automation-reschedule-v1",
           "file-pieces-v1",
           "reply-folders-v1",
+          "workspace-running-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
           "agent-access-v1",
@@ -720,6 +722,7 @@ describe("rpc envelope", () => {
       readonly managedWorkspace?: HostServerTestOverrides["managedWorkspace"];
       readonly listPendingRunnerEnrollments?: OpensteerStore["listPendingRunnerEnrollments"];
       readonly listRunners?: OpensteerStore["listRunners"];
+      readonly identityForEnvironment?: (environmentId: string) => unknown;
     } = {},
   ) {
     const ownerId = fixtureOwnerId;
@@ -733,6 +736,7 @@ describe("rpc envelope", () => {
       channels: { relay: {}, service: {} } as never,
       discovery: testDiscovery,
       runners: {
+        identityForEnvironment: overrides.identityForEnvironment ?? (() => undefined),
         identityForRunner: () => undefined,
         isRunnerConnected: () => false,
         moduleReadiness: () => undefined,
@@ -788,6 +792,39 @@ describe("rpc envelope", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("names what runs on the Cloud Computer's own Linux only while that is connected", async () => {
+    const environmentId = createId("environment");
+    const authenticateSession = vi.fn(async () => testAuthenticatedSession(fixtureOwnerId));
+    const identityForEnvironment = vi.fn((_environmentId: string): unknown => ({
+      capabilities: ["left-work-v1"],
+    }));
+    const managedWorkspace = {
+      identify: async () => ({ environmentId, canWake: true }),
+      request: async () => {},
+    };
+    const ask = async (overrides: Parameters<typeof machinesServer>[0]) => {
+      const app = await machinesServer({ authenticateSession, ...overrides });
+      try {
+        return (await injectRpcRequest(app, "machines.workspaceRunning", {})).json();
+      } finally {
+        await app.close();
+      }
+    };
+    const connected = { managedWorkspace, identityForEnvironment };
+    expect(await ask(connected)).toEqual({ ok: true, data: { tasks: [] } });
+    expect(identityForEnvironment).toHaveBeenCalledWith(environmentId);
+    // Nobody can say it: it is away, or this Home has none, whatever its main computer runs.
+    expect(await ask({ managedWorkspace })).toEqual({ ok: true, data: {} });
+    expect(await ask({ identityForEnvironment })).toEqual({ ok: true, data: {} });
+    // Nor can a computer that doesn't list what an agent detached. A list without it would read as
+    // if nothing else ended.
+    expect(
+      await ask({ managedWorkspace, identityForEnvironment: () => ({ capabilities: [] }) }),
+    ).toEqual({ ok: true, data: {} });
+    authenticateSession.mockResolvedValue(testAuthenticatedSession(createId("user")));
+    expect(await ask(connected)).toMatchObject({ ok: false });
   });
 
   it("refuses an unauthenticated call inside the envelope the client parses", async () => {
