@@ -444,10 +444,7 @@ export function Sidebar({
       }).then(popUpOutcome(popUps)),
     [hostClient, popUps],
   );
-  const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(
-    quietSeenScope(directory.snapshot),
-    list.groups,
-  );
+  const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(hostClient);
   const tasksMovable = canArrangeTasks && view === "active";
   const touch = useMediaQuery("(any-pointer: coarse)");
   const canArrangeHere = touch && tasksMovable && presentation !== "hidden" && !searching;
@@ -1010,7 +1007,7 @@ export function Sidebar({
             count={row.count}
             current={row.current}
             groupId={row.groupId}
-            hasMore={list.hasMoreGroups ?? list.hasMore}
+            hasMore={list.hasMoreGroups}
             hostClient={hostClient}
             key={row.key}
             name={row.name}
@@ -1024,7 +1021,7 @@ export function Sidebar({
       case "empty":
         return (
           <li className="side-group__empty" data-motion-key={row.key} key={row.key}>
-            {taskGroupEmpty(list.hasMoreGroups ?? list.hasMore)}
+            {taskGroupEmpty(list.hasMoreGroups)}
           </li>
         );
       case "draft":
@@ -1120,7 +1117,7 @@ export function Sidebar({
         badges={presentations.badges}
         fallbackFocusRef={searchButtonRef}
         hasMore={list.hasMore}
-        readingGroups={list.hasMoreGroups === true}
+        readingGroups={list.hasMoreGroups}
         hostClient={hostClient}
         inputRef={searchRef}
         listsRef={listsRef}

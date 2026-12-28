@@ -25,12 +25,15 @@ import { clientScopeKey, type ClientScope } from "@opensteer/client/connections"
 import {
   findRoute,
   heldThread,
-  listItemRows,
+  pickableItems,
   rememberFreePick,
   sameTaskListSource,
   taskList,
   taskMark,
+  type HostClient,
   type HostSnapshot,
+  type TaskGroupRows,
+  type TaskListItem,
   type TaskRow,
 } from "@opensteer/client/host";
 import { useClientConnection, useHostSelector } from "@opensteer/client/react";
@@ -44,6 +47,7 @@ import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
 import { Popover, PopoverSheetHost } from "../popover.js";
 import { LayerDocument, WindowLayer } from "../window-layer.js";
 import { taskAt } from "../workspace/navigation.js";
+import { TaskGroupFold, useCollapsedTaskGroups } from "../workspace/task-group.js";
 import { ContactAvatar } from "../workspace/task-mark.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { hasImage, pointDraft, type Picked } from "./submit.js";
@@ -606,6 +610,7 @@ function PointComposer({
         <FoldToFit className="composer__footer point-footer">
           <PointDestination
             disabled={busy}
+            hostClient={hostClient}
             list={list}
             onChoose={(id) => {
               focusFieldNext.current = true;
@@ -931,12 +936,14 @@ function PickSheet({
  */
 function PointDestination({
   disabled,
+  hostClient,
   list,
   onChoose,
   task,
   threadId,
 }: {
   readonly disabled: boolean;
+  readonly hostClient: HostClient;
   readonly list: ReturnType<typeof taskList>;
   readonly onChoose: (threadId: string | null) => void;
   readonly task: TaskRow | undefined;
@@ -945,24 +952,32 @@ function PointDestination({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const anchor = useRef<HTMLButtonElement>(null);
+  const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(hostClient);
   const unavailable = threadId !== null && !task;
   const label = threadId === null ? "New task" : (task?.title ?? "Unavailable task");
   const icon: IconName = threadId === null ? "plus" : "reply";
   const needle = query.trim().toLocaleLowerCase();
   // The person's own order, chats and Pinned first, as the sidebar lists it.
-  const shown = (rows: readonly TaskRow[]) =>
-    rows.filter(
-      (row) =>
-        takesPoint(row) &&
-        (!needle ||
-          row.title.toLocaleLowerCase().includes(needle) ||
-          row.line.toLocaleLowerCase().includes(needle)),
-    );
+  const matches = (row: TaskRow, group: TaskGroupRows | null = null) =>
+    takesPoint(row) &&
+    (!needle ||
+      row.title.toLocaleLowerCase().includes(needle) ||
+      row.line.toLocaleLowerCase().includes(needle) ||
+      (group !== null && group.name.toLocaleLowerCase().includes(needle)));
   const sections = [
-    { title: "Chats", rows: shown(list.chats) },
-    { title: "Pinned", rows: shown(listItemRows(list.pinned)) },
-    { title: "Recent", rows: shown(listItemRows(list.items)) },
-  ].filter(({ rows }) => rows.length > 0);
+    {
+      title: "Chats",
+      items: list.chats
+        .filter((candidate) => matches(candidate))
+        .map((candidate): TaskListItem => ({
+          kind: "task",
+          id: candidate.threadId,
+          row: candidate,
+        })),
+    },
+    { title: "Pinned", items: pickableItems(list.pinned, matches) },
+    { title: "Tasks", items: pickableItems(list.items, matches) },
+  ].filter(({ items }) => items.length > 0);
   const dismiss = () => {
     setOpen(false);
     setQuery("");
@@ -1059,10 +1074,25 @@ function PointDestination({
                 </span>
               </button>
             )}
-            {sections.map(({ title, rows }) => (
+            {sections.map(({ title, items }) => (
               <div aria-label={title} className="picker__section" key={title} role="group">
                 <span className="picker__heading">{title}</span>
-                {rows.map(row)}
+                {items.map((item) =>
+                  item.kind === "task" ? (
+                    row(item.row)
+                  ) : (
+                    <TaskGroupFold
+                      collapsed={collapsedGroups.has(item.group.id)}
+                      current={item.group.rows.some((candidate) => candidate.threadId === threadId)}
+                      group={item.group}
+                      hasMore={list.hasMoreGroups}
+                      key={item.id}
+                      onCollapse={needle ? null : collapseGroup}
+                    >
+                      {item.group.rows.map(row)}
+                    </TaskGroupFold>
+                  ),
+                )}
               </div>
             ))}
             {needle && sections.length === 0 ? (

@@ -221,7 +221,7 @@ function groupSection(
       id: group.id,
       name: group.name,
       count: rows.length,
-      more: list.hasMoreGroups ?? list.hasMore,
+      more: list.hasMoreGroups,
       pinned: group.pinned,
       // A step past one task or group of the part of the list it stands in.
       up: taskGroupStep(list, group.id, -1) !== null,

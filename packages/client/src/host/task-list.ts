@@ -146,7 +146,7 @@ export interface TaskList {
   readonly running: number;
   /** Whether the Host holds more of these tasks than this client has read. */
   readonly hasMore: boolean;
-  readonly hasMoreGroups?: boolean;
+  readonly hasMoreGroups: boolean;
 }
 
 /** Everything a task list is drawn from, and nothing else. */
@@ -524,6 +524,18 @@ function arrange(
 /** The tasks of Pinned or of the rest, as they are drawn. */
 export function listItemRows(items: readonly TaskListItem[]): TaskRow[] {
   return items.flatMap((item) => (item.kind === "task" ? [item.row] : item.group.rows));
+}
+
+/** What a picker offers of a list: the tasks that pass, and only the groups that still hold one. */
+export function pickableItems(
+  items: readonly TaskListItem[],
+  picks: (row: TaskRow, group: TaskGroupRows | null) => boolean = () => true,
+): TaskListItem[] {
+  return items.flatMap((item): TaskListItem[] => {
+    if (item.kind === "task") return picks(item.row, null) ? [item] : [];
+    const rows = item.group.rows.filter((row) => picks(row, item.group));
+    return rows.length ? [{ ...item, group: { ...item.group, rows } }] : [];
+  });
 }
 
 /** The tasks of one section, in the order it draws them. */

@@ -1940,11 +1940,19 @@
    The rail sits under the group's mark, 18px inside the common row rim. */
 .side-group__empty,
 .side-task--grouped,
-.side-task[data-sort-place="group"] {
+.side-task[data-sort-place="group"],
+.picker-group__tasks > .picker__row {
   --branch-width: var(--space-8);
   --branch-rise: var(--space-2);
   --branch-center: 50%;
   --branch-color: var(--line-hover);
+  --branch-inset: calc(-1 * var(--branch-width));
+  --branch-foot: -1px;
+}
+
+.side-group__empty,
+.side-task--grouped,
+.side-task[data-sort-place="group"] {
   margin-inline-start: calc(var(--space-18) + var(--branch-width));
 }
 
@@ -1978,11 +1986,13 @@
 
 .side-task--grouped::before,
 .side-task--grouped:has(+ .side-task--grouped)::after,
-.side-group__empty::before {
+.side-group__empty::before,
+.picker-group__tasks > .picker__row::before,
+.picker-group__tasks > .picker__row:not(:last-child)::after {
   content: "";
   position: absolute;
   pointer-events: none;
-  inset-inline-start: calc(-1 * var(--branch-width));
+  inset-inline-start: var(--branch-inset);
   top: calc(-1 * var(--branch-rise));
   width: var(--branch-width);
   height: calc(var(--branch-center) + var(--branch-rise));
@@ -1991,17 +2001,52 @@
   border-end-start-radius: var(--space-4);
 }
 
-.side-task--grouped:has(+ .side-task--grouped)::after {
+.side-task--grouped:has(+ .side-task--grouped)::after,
+.picker-group__tasks > .picker__row:not(:last-child)::after {
   top: calc(var(--branch-center) - var(--space-4));
-  bottom: -1px;
+  bottom: var(--branch-foot);
   height: auto;
   border-bottom: 0;
   border-radius: 0;
 }
 
 .side-group__empty,
-.side-task--grouped:not(:has(+ .side-task--grouped)) {
+.side-task--grouped:not(:has(+ .side-task--grouped)),
+.picker-group__tasks {
   margin-bottom: var(--space-4);
+}
+
+/* A group in a compact picker (Switch task, Point): the same folder face and branch rail as the
+   sidebar, without its drag or management controls. */
+.picker-group__head {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.picker-group__head.picker__row--off {
+  color: var(--muted);
+}
+
+.picker-group__head[aria-current="true"] {
+  background-color: var(--fill-quiet);
+}
+
+.picker-group__head .side-chevron {
+  flex: none;
+  color: var(--muted-dim);
+}
+
+.picker-group__tasks > .picker__row {
+  position: relative;
+  --branch-rise: 0px;
+  --branch-foot: 0px;
+  width: calc(100% - var(--space-18) - var(--branch-width));
+  margin-inline-start: calc(var(--space-18) + var(--branch-width));
+  padding-inline-start: var(--space-8);
+}
+
+.picker-group__tasks > .picker__row:first-child {
+  --branch-rise: var(--space-4);
 }
 
 /* When the last task lifts, stop at the task that stays behind. */

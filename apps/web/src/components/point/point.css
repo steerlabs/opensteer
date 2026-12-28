@@ -284,8 +284,22 @@ body.point-window {
   height: 13px;
 }
 
-.point-destinations [aria-label="Working"] .picker__glyph {
-  color: var(--ember-dim);
+/* Point rows carry a check column on the left, so a group's folder mark lines up with the glyph
+   column (10px pad + 14px check + 8px gap = 32px; 16px mark centres at 40px) and child rows keep
+   their checks aligned in that same column while indenting past the branch rail. */
+.point-destinations .picker-group__head {
+  padding-inline-start: var(--space-32);
+}
+
+.point-destinations .picker-group__tasks > .picker__row {
+  width: 100%;
+  margin-inline-start: 0;
+  padding-inline-start: var(--space-10);
+  --branch-inset: var(--space-40);
+}
+
+.point-destinations .picker-group__tasks > .picker__row > .picker__glyph {
+  margin-inline-start: var(--space-24);
 }
 
 /* A pick, larger. */
