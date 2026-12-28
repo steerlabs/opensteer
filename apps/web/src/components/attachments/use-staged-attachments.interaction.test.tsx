@@ -128,6 +128,33 @@ const notes = {
   state: "ready",
 } as never;
 
+it.each(["", "Shared brief"])(
+  "keeps another window’s files with its words when both trays opened on %j",
+  async (initial) => {
+    if (initial) await composerDrafts.update(scope, { text: initial });
+    vi.mocked(stageAttachment).mockResolvedValue(notes);
+    const client = {
+      connection: fakeConnection(),
+      discardAttachment: vi.fn().mockResolvedValue(undefined),
+    } as unknown as HostClient;
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Tray client={client} />));
+
+    const other = {
+      text: "Count the rows in this CSV",
+      files: [{ mediaType: "text/csv", name: "records.csv", part: null, sizeBytes: 5 }],
+    };
+    await composerDrafts.update(scope, other);
+    await act(async () => files.add([new File(["abc"], "notes.txt", { type: "text/plain" })]));
+    await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+    const saved = () => composerDrafts.transaction((drafts) => drafts.read(scope));
+    expect(await saved()).toMatchObject(other);
+
+    act(() => files.remove(files.items[0]!.localId));
+    expect(await saved()).toMatchObject(other);
+  },
+);
+
 it("saves files for a second reply after the first draft was sent", async () => {
   vi.mocked(stageAttachment).mockResolvedValue(notes);
   const client = { connection: fakeConnection() } as unknown as HostClient;
