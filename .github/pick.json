@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["bash .github/drag.sh NEW-NO-SNAP new nosnap 1", "bash .github/drag.sh NEW-NO-SNAP-AFTER-WHEEL new late 1", "bash .github/drag.sh NEW new src 2"], "types": [], "lint": []}
