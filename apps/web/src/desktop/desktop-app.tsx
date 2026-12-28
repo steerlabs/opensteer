@@ -1,5 +1,6 @@
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
+import { leavingText } from "@opensteer/control-plane-protocol";
 import { desktopRefusalWords, type DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import {
   lazy,
@@ -43,6 +44,7 @@ import { placeCount, thisComputerLabel } from "./places.js";
 import { notUsedHereTitle } from "../components/places/desktop-first-screen-words.js";
 import { showWindow, StillWindow } from "./still-window.js";
 import { followSwitchToAMac } from "./switch-to-a-mac.js";
+import { useSwitchingAway } from "./switching-away.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
@@ -564,10 +566,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // A move onto this computer closes whatever was open, not a failure or the person: once it is
   // over, the place opens by itself again.
   const movingHere = Boolean(snapshot?.mainComputer?.move);
+  // The same goes for a move away from it.
+  const switchingAway = useSwitchingAway(hostClient, snapshot?.mainComputer?.handoff === "pending");
   useEffect(() => {
-    if (movingHere) visited.current.clear();
+    if (movingHere || switchingAway) visited.current.clear();
     else if (selectedId) visited.current.add(selectedId);
-  }, [movingHere, selectedId]);
+  }, [movingHere, selectedId, switchingAway]);
   const stopFollowingCheckout = cloud.stopFollowingCheckout;
   useEffect(() => {
     if (!following || !selection.id) return;
@@ -677,6 +681,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     !signingOut &&
     !snapshot.mainComputer?.move?.problem;
   const waiting = (view: ReactNode) => ({ waiting: view });
+  const stillSwitching = (view: ReactNode) => (switchingAway ? waiting(view) : view);
   const page =
     snapshot && places && !accessUnreadable && !snapshot.signOutState
       ? surface(snapshot, places)
@@ -814,18 +819,21 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         membership.membership.sessionState === "sign-in-again" ||
         selectedConnection?.status === "needs-sign-in")
     ) {
-      return (
+      const confirming = membership.membership.sessionState === "confirming";
+      const confirmFailed = membership.runner.state === "failed";
+      const view = (
         <DeviceSignInScreen
           bridge={bridge}
           deploymentId={selected.id}
           name={selected.name}
-          confirming={membership.membership.sessionState === "confirming"}
-          failed={membership.runner.state === "failed"}
+          confirming={confirming}
+          failed={confirmFailed}
           detail={membership.runner.detail}
           // Only an account that still has another Opensteer has one to choose instead.
           onChoose={placeCount(snapshot) > 1 ? () => setChooserFor(selected.id) : undefined}
         />
       );
+      return switchingAway && confirming && !confirmFailed ? waiting(view) : view;
     }
 
     if (personalLoadFailure && screen === null && snapshot.account.status !== "signed-in") {
@@ -970,8 +978,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       activeScreen === null
     )
       // The same step as opening it: what its clock has counted goes on.
-      return (
-        <Step key={`opening:${selectedConnection.id}`}>{() => connectionGate(hostClient)}</Step>
+      return stillSwitching(
+        <Step key={`opening:${selectedConnection.id}`}>{() => connectionGate(hostClient)}</Step>,
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
       if (isClientTooOldReason(selectedConnection.failure.code)) {
@@ -1072,7 +1080,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               operate(() => bridge.createPersonalDeployment(name ? { name } : {}));
             }
           : null;
-      if (snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
+      // The other computer isn't up or isn't listed yet, or this window goes back to it: nothing is
+      // out of reach, and nothing is to be set up here.
+      const switching =
+        switchingAway &&
+        !choosing &&
+        (Boolean(selected) ||
+          snapshot.deployments.every(({ statusInfo }) => statusInfo.status === "offline"));
+      if (!switching && snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
         return (
           <Step key={`welcome:${who}`}>
             {({ error, operate }) => (
@@ -1086,12 +1101,21 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           </Step>
         );
       }
-      const notice = chooserNotice(
+      const asked = chooserNotice(
         selectedConnection ?? placeAwaitingSignIn(snapshot),
         snapshot,
         bridge,
       );
-      return (
+      const waits = switching && !asked?.signIn;
+      const notice = waits
+        ? {
+            action: null,
+            body: leavingText.switching.detail,
+            signIn: false,
+            title: leavingText.switching.title,
+          }
+        : asked;
+      const chooser = (
         <DesktopChooser
           // A notice already says why the place it names could not open; its
           // attempt's own failure would only say it again.
@@ -1108,6 +1132,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           places={places}
         />
       );
+      return waits ? waiting(chooser) : chooser;
     }
 
     if (!hostClient || (!everReady && selectedConnection?.status !== "connected")) {
@@ -1136,7 +1161,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
       return !failed && (!hostClient || selectedConnection?.status === "connecting")
         ? waiting(opening)
-        : opening;
+        : stillSwitching(opening);
     }
 
     return signedInApp(selected);
