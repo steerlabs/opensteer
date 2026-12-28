@@ -1,3 +1,4 @@
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { createId } from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
@@ -227,8 +228,7 @@ it("drops a Request answered here at once, and an older list read never brings i
   disposals.push(f.client.subscribe(() => shown.push(f.ids())));
   const answering = f.client.dispatch({
     idempotencyKey: "request:answer:test",
-    expectedRevision: "1",
-    requestId: answered,
+    ...decisionForTest({ id: answered, reviewedRevision: "1" }),
     response: { answers: { choice: ["yes"] }, kind: "form" },
     type: "request.respond",
   });
@@ -359,8 +359,7 @@ it("puts back a Request whose answer the Host refuses while the app is behind, r
   const answer = () =>
     f.client.dispatch({
       idempotencyKey: `request:answer:${crypto.randomUUID()}`,
-      expectedRevision: "1",
-      requestId: target,
+      ...decisionForTest({ id: target, reviewedRevision: "1" }),
       response: { answers: { choice: ["yes"] }, kind: "form" },
       type: "request.respond",
     });
@@ -387,8 +386,7 @@ it("shows again on reattach a Request hidden only by an answer that never came b
   void f.client
     .dispatch({
       idempotencyKey: "request:answer:lost",
-      expectedRevision: "1",
-      requestId: target,
+      ...decisionForTest({ id: target, reviewedRevision: "1" }),
       response: { answers: { choice: ["yes"] }, kind: "form" },
       type: "request.respond",
     })

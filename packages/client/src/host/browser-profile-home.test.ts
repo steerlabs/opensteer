@@ -1,4 +1,4 @@
-import { requestDecision } from "./client.js";
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { describe, expect, it } from "vitest";
 import { createId, RequestSchema } from "@opensteer/core";
 import { browserAccessResponse, browserProfileHomeCommand } from "./browser-access.js";
@@ -48,7 +48,7 @@ describe("home-aware profile commands", () => {
       };
       const result = await client.rpc["commands.dispatch"]({
         type: "request.respond",
-        ...requestDecision(
+        ...decisionForTest(
           client.getSnapshot().waitingRequests.find((entry) => entry.request.id === request.id)!
             .request,
         ),
@@ -99,8 +99,7 @@ describe("home-aware profile commands", () => {
           {
             type: "request.respond",
             idempotencyKey: "approve",
-            expectedRevision: "0",
-            requestId: createId("request"),
+            ...decisionForTest({ id: createId("request"), reviewedRevision: "0" }),
             response: {
               kind: "external",
               value: { decision: "fulfilled", createProfile: { name: "Work", ...selection } },

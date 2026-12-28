@@ -1,6 +1,7 @@
-import { requestDecision, threadPlacementOptions } from "@opensteer/client/host";
+import { threadPlacementOptions } from "@opensteer/client/host";
 // @vitest-environment happy-dom
-import { controlledClientSession } from "@opensteer/client/test-support";
+import { AnswerView } from "../../test-support/answer-view.js";
+import { controlledClientSession, decisionForTest } from "@opensteer/client/test-support";
 import { DeviceIdSchema } from "@opensteer/core";
 import { authenticateAsync } from "expo-local-authentication";
 import { authorizeAiSharing } from "../ui/ai-sharing.js";
@@ -97,7 +98,7 @@ vi.mock("react-native", () => ({
     onChangeText?: (value: string) => void;
     [key: string]: unknown;
   }) => <input {...props} onChange={(event) => onChangeText?.(event.target.value)} />,
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: (props: React.ComponentProps<typeof AnswerView>) => <AnswerView {...props} />,
 }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_reason: unknown, fallback: string) => fallback,
@@ -287,6 +288,7 @@ const roots: Root[] = [];
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  vi.useRealTimers();
   document.body.replaceChildren();
   resetRequestSessionsForTests();
   vi.mocked(authenticateAsync).mockClear();
@@ -671,6 +673,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
         expect(button(`Sign in as same@example.com · ${host}`)).toBeDefined();
       }
       await click("Sign in as same@example.com · enterprise.github.com");
+      vi.advanceTimersByTime(1_000);
       expect(text()).toContain("Allow lets your agents sign in as same@example.com from now on.");
       await click("Allow");
       expect(dispatch).toHaveBeenCalledWith(
@@ -779,6 +782,20 @@ it("creates no profile for the agent where there is no room", async () => {
 });
 
 describe("RequestSheetContent external requests", () => {
+  it("leaves Not now in place while the sheet opens, then takes the tap", async () => {
+    const dispatch = vi.fn(async () => ({ type: "request.respond" }));
+    await render(surface(permissionRequest()), dispatch, {
+      machines: [buildMac({})],
+      elapsed: 999,
+    });
+    expect(button("Not now").disabled).toBe(false);
+    await click("Not now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await click("Not now");
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it("sends the person to the Mac for a permission, and opens nothing there", async () => {
     const request = permissionRequest();
     const dispatch = vi.fn(async () => ({ type: "request.respond" }));
@@ -896,6 +913,7 @@ describe("RequestSheetContent external requests", () => {
       await settle();
       expect(text()).toContain("Chrome on Mac isn’t connected");
       expect(text()).toContain("Or sign in another way.");
+      vi.advanceTimersByTime(1_000);
       expect(button("Sign in another way").disabled).toBe(false);
 
       await click("Sign in another way");
@@ -933,6 +951,9 @@ describe("RequestSheetContent external requests", () => {
 
     await click("Work Chrome");
     expect(text()).toContain("from Work Chrome.");
+    await click("Not now");
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
     expect(button("Allow").disabled).toBe(false);
 
     await click("Not now");
@@ -992,6 +1013,7 @@ async function render(
   dispatch: (command: { readonly type: string; readonly [key: string]: unknown }) => unknown,
   options: {
     readonly root?: Root;
+    readonly elapsed?: number;
     readonly canRespond?: boolean;
     readonly gate?: ThreadMutationGate;
     readonly inspect?: ReturnType<typeof vi.fn>;
@@ -1003,6 +1025,8 @@ async function render(
     readonly snapshot?: object;
   } = {},
 ): Promise<void> {
+  if (!vi.isFakeTimers())
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const session = controlledClientSession();
   if (options.canRespond === false) session.change({ network: "offline", phase: "recovering" });
   const container = document.createElement("div");
@@ -1051,6 +1075,7 @@ async function render(
       />,
     );
   });
+  vi.advanceTimersByTime(options.elapsed ?? 1_000);
 }
 
 let latest: () => Promise<void> = async () => undefined;
@@ -1593,7 +1618,7 @@ describe("RequestSheetScreen opened from a link", () => {
     } else {
       await host.dispatch({
         idempotencyKey: "settle",
-        ...requestDecision((await host.readRequest(threadId, settled))!),
+        ...decisionForTest((await host.readRequest(threadId, settled))!),
         response: { kind: "choice", optionId: "approve" },
         type: "request.respond",
       });
@@ -1646,6 +1671,7 @@ describe("RequestSheetScreen opened from a link", () => {
   });
 
   it("says still signed out only after a check that read the account", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const { container, host, target } = await open(settled, false, "signed-out");
     await vi.waitFor(() => expect(container.textContent).toContain("Try again"));
     // The account reads signed out here too.
@@ -1678,6 +1704,7 @@ describe("RequestSheetScreen opened from a link", () => {
           name === "harness.catalog.refresh" ? refresh : Reflect.get(target, name, receiver),
       }),
     });
+    vi.advanceTimersByTime(1_000);
     await click("Try again");
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(button("Try again").disabled).toBe(false));
@@ -1813,7 +1840,7 @@ describe("RequestSheetScreen opened from a link", () => {
     await act(async () =>
       host.dispatch({
         idempotencyKey: "answered-elsewhere",
-        ...requestDecision(waiting),
+        ...decisionForTest(waiting),
         response: { kind: "form", answers: { "operation-decision": ["deny"] } },
         type: "request.respond",
       }),
@@ -1834,7 +1861,7 @@ describe("RequestSheetScreen opened from a link", () => {
     const connectionId = waiting.originatingConnectionId!;
     await host.dispatch({
       idempotencyKey: "answered-before-the-link",
-      ...requestDecision(waiting),
+      ...decisionForTest(waiting),
       response: { kind: "form", answers: { "operation-decision": ["deny"] } },
       type: "request.respond",
     });

@@ -106,6 +106,7 @@ export function useQuestionAnswering(input: {
     step.kind !== "blocked" && !hasAnswer ? "Skip" : finishes ? "Answer" : "Next";
 
   const follow = (next: QuestionStep, busyId: string): void => {
+    if (!responder.delay.ready()) return;
     if (next.kind === "next") updateRequestSession(session, { questionIndex: next.index });
     else if (next.kind === "send") {
       // A file left unsent past its reservation goes up again first; the answer waits for it.
@@ -131,7 +132,7 @@ export function useQuestionAnswering(input: {
     responder,
     step,
     choose: (value) => {
-      if (session.responding) return;
+      if (session.responding || (!field.multiSelect && !responder.delay.ready())) return;
       void Haptics.selectionAsync();
       const chosen = chooseQuestionOption(field, draft, value);
       write(withQuestionDraft(session.questions, field.id, chosen));

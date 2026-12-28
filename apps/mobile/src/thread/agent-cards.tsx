@@ -1,3 +1,6 @@
+import { useAnswerDelay } from "@opensteer/client/react";
+import { answerEvents } from "./answer-place.js";
+import { useScreenShowing } from "./screen-showing.js";
 import { useSecondClock } from "./second-clock.js";
 import {
   accessModeOptions,
@@ -231,19 +234,24 @@ export function OperationRequestCard(props: {
 }): ReactNode {
   const { hostClient, item } = props;
   const { request, view } = item;
+  const delay = useAnswerDelay(request, useScreenShowing());
   const [showCalls, setShowCalls] = useState(false);
   const answer = useScreenAction<string, void>(hostClient, `request:${request.id}`, {
     ...answerSpec,
     execute: async (value) => {
-      if (view.answers === null) return;
+      const reviewed = delay.read();
+      if (!reviewed || view.answers === null) return;
       await hostClient.dispatch({
         type: "request.respond",
-        ...requestDecision(request),
+        ...requestDecision(reviewed),
         response: { kind: "form", answers: { [view.answers.fieldId]: [value] } },
         idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
       });
     },
   });
+  const respond = (value: string) => {
+    if (delay.ready()) void answer.run(value);
+  };
   return (
     <View style={styles.card} testID={`operation-request:${request.id}`}>
       <View style={styles.row}>
@@ -298,16 +306,16 @@ export function OperationRequestCard(props: {
         </AppText>
       ) : (
         <>
-          <View style={styles.answers}>
+          <View {...answerEvents(delay)} style={styles.answers}>
             <AnswerButton
               busy={answer.running}
               label={view.answers.deny.label}
-              onPress={() => void answer.run(view.answers!.deny.value)}
+              onPress={() => respond(view.answers!.deny.value)}
             />
             <AnswerButton
               busy={answer.running}
               label={view.answers.allow.label}
-              onPress={() => void answer.run(view.answers!.allow.value)}
+              onPress={() => respond(view.answers!.allow.value)}
               primary
             />
           </View>

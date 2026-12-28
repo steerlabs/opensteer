@@ -11,7 +11,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Locator } from "playwright-core";
 import { build } from "vite";
 
 const webRoot = path.resolve(import.meta.dirname, "..");
@@ -116,6 +116,19 @@ export class JourneyFailure extends Error {
 
 export function expectThat(observed: Record<string, unknown>, condition: boolean, failure: string) {
   if (!condition) throw new JourneyFailure(failure, observed);
+}
+
+/** Presses an answer until it counts: a press in the first second after its card is drawn does not. */
+export async function pressAnswer(answer: Locator, done: Locator): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    await answer.click({ timeout: 1_000 }).catch(() => undefined);
+    try {
+      return await done.waitFor({ timeout: 1_000 });
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+    }
+  }
 }
 
 /** A journey's checks: each runs once and is kept, passed or failed, with what it observed. */

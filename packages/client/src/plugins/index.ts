@@ -1,5 +1,5 @@
 import { homeFailureText } from "../host/failure-text.js";
-import { requestDecision } from "../host/client.js";
+import { requestDecision, type ReviewedRequest } from "../host/client.js";
 import cronstrue from "cronstrue";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { DeviceId, Request, RequestResponse } from "@opensteer/core";
@@ -390,7 +390,7 @@ export const confirmPluginWebhookRemoval = (
 /** Answers one of the three plugin Requests through the ordinary Request path. */
 export function respondToPluginRequest(
   client: PluginsHost,
-  request: Request,
+  request: ReviewedRequest,
   response: RequestResponse,
 ) {
   return client.dispatch({

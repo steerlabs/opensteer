@@ -28,13 +28,13 @@ import {
   type,
 } from "../theme.js";
 import { Markdown } from "../markdown/markdown.js";
-import { useArrivalGuard } from "../ui/arrival-guard.js";
 import { AppText } from "../ui/primitives.js";
 import { ActionLine } from "../ui/action-line.js";
 import { Symbol } from "../ui/symbol.js";
 import { AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
 import { AttachMenu } from "./attach-menu.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
+import { answerEvents } from "./answer-place.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { requestTitle } from "./docked-requests.js";
 import { questionHeading } from "./request-answers.js";
@@ -143,10 +143,6 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
     scroller.current?.scrollTo({ animated: false, y: 0 });
     scroller.current?.flashScrollIndicators();
   }, [index]);
-
-  // Arriving right above the composer, the card is under a thumb already on
-  // its way somewhere: a tap in its first moment never sends.
-  const settled = useArrivalGuard();
 
   const reason = session.pendingId === null ? props.disabledReason : null;
   const locked = session.pendingId !== null;
@@ -264,6 +260,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
           )}
           {choices.length === 0 ? null : (
             <View
+              {...answerEvents(responder.delay)}
               accessibilityRole={multi ? undefined : "radiogroup"}
               style={[styles.options, prompt === null && !several && styles.optionsAfterHead]}
             >
@@ -287,9 +284,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                     disabled={locked}
                     // Values are not required to be unique; their position is.
                     key={`${position}:${choice.value}`}
-                    onPress={() => {
-                      if (multi || settled()) question.choose(choice.value);
-                    }}
+                    onPress={() => question.choose(choice.value)}
                     style={({ pressed }) => [
                       styles.option,
                       chosen && styles.optionChosen,
@@ -401,6 +396,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
       props.onBackToMessage === undefined ? null : (
         <View style={styles.foot}>
           <AnswerRow
+            delay={responder.delay}
             leading={
               question.dismiss === null ? undefined : (
                 <Pressable

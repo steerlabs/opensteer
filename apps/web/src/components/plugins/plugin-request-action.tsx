@@ -1,3 +1,4 @@
+import { useWebAnswer, type ReviewedAnswer } from "../answer-place.js";
 import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Request, RequestResponse } from "@opensteer/core";
@@ -77,14 +78,15 @@ const ElicitationMessage = memo(function ElicitationMessage({ text }: { readonly
 });
 
 function useRespond(request: Request) {
+  const delay = useWebAnswer(request);
   const { hostClient } = useShell();
   const [pending, setPending] = useState<string | null>(null);
   const action = useAction(
     hostClient,
     {
       ...requestAnswer,
-      execute: async (response: RequestResponse) => {
-        await respondToPluginRequest(hostClient, request, response);
+      execute: async ({ response, reviewed }: ReviewedAnswer) => {
+        await respondToPluginRequest(hostClient, reviewed, response);
       },
       reconcile: async () =>
         (await requestStillPending(hostClient, request))
@@ -94,13 +96,15 @@ function useRespond(request: Request) {
     request.id,
   );
   const respond = (key: string, response: RequestResponse) => {
-    if (pending) return;
+    const reviewed = delay.read();
+    if (!reviewed || pending) return;
     setPending(key);
-    void action.run(response).finally(() => setPending(null));
+    void action.run({ response, reviewed }).finally(() => setPending(null));
   };
   return {
     pending,
     respond,
+    bind: delay.bind,
     line: action.line ? <ActionLine line={action.line} wrap /> : null,
   };
 }
@@ -115,7 +119,7 @@ function AccountAction({
   readonly view: Extract<PluginRequestView, { kind: "account" }>;
 }) {
   const { openPluginConnect } = useShell();
-  const { pending, respond, line } = useRespond(request);
+  const { pending, respond, line, bind } = useRespond(request);
   return (
     <>
       <ul className="connect-window__facts connect-window__facts--card">
@@ -126,7 +130,7 @@ function AccountAction({
             <ConnectFact fact={fact} key={fact.key} />
           ))}
       </ul>
-      <div className="action-buttons">
+      <div {...bind} className="action-buttons">
         <button
           className="btn btn--ghost"
           disabled={disabled || pending !== null}
@@ -158,7 +162,7 @@ function ApprovalAction({
   readonly request: Request;
   readonly view: Extract<PluginRequestView, { kind: "approval" }>;
 }) {
-  const { pending, respond, line } = useRespond(request);
+  const { pending, respond, line, bind } = useRespond(request);
   return (
     <>
       <p className="plugin-request__tool">
@@ -167,7 +171,7 @@ function ApprovalAction({
       <pre className="plugin-arguments" tabIndex={0}>
         {view.argumentsText}
       </pre>
-      <div className="action-buttons">
+      <div {...bind} className="action-buttons">
         <button
           className="btn btn--ghost"
           disabled={disabled || pending !== null}
@@ -199,7 +203,7 @@ function InputAction({
   readonly request: Request;
   readonly view: Extract<PluginRequestView, { kind: "input" }>;
 }) {
-  const { pending, respond, line } = useRespond(request);
+  const { pending, respond, line, bind } = useRespond(request);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const content = pluginInputContent(view.form, answers);
   const decision = pluginInputApprovalField(view.form);
@@ -228,7 +232,7 @@ function InputAction({
           onChange={setAnswers}
         />
       )}
-      <div className="action-buttons">
+      <div {...bind} className="action-buttons">
         <button
           className="btn btn--ghost"
           disabled={disabled || pending !== null}

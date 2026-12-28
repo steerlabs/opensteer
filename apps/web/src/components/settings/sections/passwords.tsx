@@ -1,4 +1,7 @@
-import { requestDecision } from "@opensteer/client/host";
+import { requestDecision, type ReviewedRequest } from "@opensteer/client/host";
+import { useAnswerGroup } from "@opensteer/client/react";
+import { useAnswerEvents } from "../../answer-place.js";
+import { useWindowInForeground } from "../../../ui-utils.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   mutationIdempotencyKey,
@@ -98,7 +101,6 @@ function PasswordsOnThisMac({
         ),
     [waiting],
   );
-  const waitingSignIns = signIns;
   useEffect(() => {
     live.current = true;
     return () => {
@@ -122,7 +124,7 @@ function PasswordsOnThisMac({
     });
   }
   const openPasswords = () => run("open", () => bridge.passwordsOpen());
-  const declineAll = () =>
+  const declineAll = (waitingSignIns: readonly ReviewedRequest[]) =>
     run("decline", async () => {
       await Promise.all(
         waitingSignIns.map(async (request) => {
@@ -167,7 +169,7 @@ function PasswordsOnThisMac({
         onOpen={openPasswords}
         onRetry={() => void read()}
         state={state}
-        waiting={waitingSignIns.length}
+        waiting={signIns}
       />
       <SettingsError message={error} />
     </>
@@ -183,12 +185,12 @@ function StateBody({
   waiting,
 }: {
   readonly busy: Busy;
-  readonly onDeclineAll: () => void;
+  readonly onDeclineAll: (requests: readonly ReviewedRequest[]) => void;
   readonly onOpen: () => void;
   readonly onRetry: () => void;
   readonly state: PasswordsSettingsState;
   /** Sign-in Requests waiting for the person. */
-  readonly waiting: number;
+  readonly waiting: readonly Request[];
 }) {
   switch (state.kind) {
     case "unsupported":
@@ -266,19 +268,10 @@ function StateBody({
                 title={passwordsPersonSaveLabel}
               />
             ) : null}
-            {waiting > 0 ? (
+            {waiting.length > 0 ? (
               <SettingsRow
-                action={
-                  <button
-                    className="btn btn--small"
-                    disabled={busy !== null}
-                    onClick={onDeclineAll}
-                    type="button"
-                  >
-                    {busy === "decline" ? passwordsDecliningAllAction : passwordsDeclineAllAction}
-                  </button>
-                }
-                detail={passwordsWaitingDetail(waiting)}
+                action={<DeclineAll busy={busy} onDecline={onDeclineAll} requests={waiting} />}
+                detail={passwordsWaitingDetail(waiting.length)}
                 title={passwordsWaitingLabel}
               />
             ) : null}
@@ -306,6 +299,33 @@ function StateBody({
         </>
       );
   }
+}
+
+function DeclineAll({
+  busy,
+  onDecline,
+  requests,
+}: {
+  readonly busy: Busy;
+  readonly onDecline: (requests: readonly ReviewedRequest[]) => void;
+  readonly requests: readonly Request[];
+}) {
+  const delay = useAnswerGroup(requests, useWindowInForeground());
+  const bind = useAnswerEvents(delay);
+  return (
+    <button
+      {...bind}
+      className="btn btn--small"
+      disabled={busy !== null}
+      onClick={() => {
+        const reviewed = delay.read();
+        if (reviewed) onDecline(reviewed);
+      }}
+      type="button"
+    >
+      {busy === "decline" ? passwordsDecliningAllAction : passwordsDeclineAllAction}
+    </button>
+  );
 }
 
 function Facts({

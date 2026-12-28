@@ -7,6 +7,7 @@ import {
   type QuestionDrafts,
   type QuestionStep,
   type RequestView,
+  type ReviewedRequest,
 } from "@opensteer/client/host";
 import type { RequestResponse } from "@opensteer/core";
 import { useSyncExternalStore } from "react";
@@ -80,7 +81,7 @@ export function resetQuestionSessionsForTests(): void {
 
 async function respond(
   hostClient: Pick<HostClient, "connection" | "dispatch">,
-  request: RequestView,
+  request: ReviewedRequest,
   sessionKey: string | null,
   response: RequestResponse,
   onConfirmed: () => void,
@@ -123,7 +124,7 @@ async function respond(
  */
 export function dismissQuestion(
   hostClient: Pick<HostClient, "connection" | "dispatch">,
-  request: RequestView,
+  request: ReviewedRequest,
   sessionKey: string | null,
   files: Pick<AnswerFiles, "discard">,
 ): Promise<void> {
@@ -157,7 +158,7 @@ export function answerStep(
  */
 export function advanceQuestion(
   hostClient: Pick<HostClient, "connection" | "dispatch">,
-  request: RequestView,
+  request: ReviewedRequest,
   sessionKey: string | null,
   drafts: QuestionDrafts,
   index: number,

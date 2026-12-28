@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { useExpiryClock } from "./use-expiry-clock.js";
 import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
@@ -45,6 +46,9 @@ export function CardUseRequestBody({
   const root = useRef<HTMLDivElement>(null);
   const name = useId();
   const stage = chooser.state?.stage;
+  const cards = chooser.state?.stage === "card-approval" ? chooser.state.cards : [];
+  const chosen = cards.length === 1 ? cards[0] : cards.find(({ id }) => id === chosenId);
+  const delay = useWebAnswer(request, JSON.stringify([stage, chosen?.id, chosen?.revision]));
   const mac = useVaultMacName(
     request.payload.kind === "browser.password-sign-in"
       ? request.payload
@@ -58,20 +62,19 @@ export function CardUseRequestBody({
       !root.current?.contains(active)
     )
       return;
-    root.current?.querySelector<HTMLElement>("input, button[data-forward]")?.focus();
+    root.current?.querySelector<HTMLElement>("input")?.focus();
   }, [stage]);
   if (request.payload.kind !== "browser.password-sign-in") return null;
   const payload = request.payload;
   const outcome = cardUseOutcome(request);
   if (outcome) return <p role="status">{outcome.text}</p>;
-  const cards = chooser.state?.stage === "card-approval" ? chooser.state.cards : [];
-  const chosen = cards.length === 1 ? cards[0] : cards.find(({ id }) => id === chosenId);
   // Asked with no card saved on the Mac: the card says so and offers only Not now.
   const nothingSaved = stage === "card-approval" && cards.length === 0;
   const expired = Date.parse(payload.expiresAt) <= now.getTime();
   const locked = disabled || busy || stage === "authorized";
   async function respond(allow: boolean) {
-    if (locked || (allow && (!chosen || expired || stage !== "card-approval"))) return;
+    const reviewed = delay.read();
+    if (!reviewed || locked || (allow && (!chosen || expired || stage !== "card-approval"))) return;
     setBusy(true);
     setError(null);
     declineKey.current ??= mutationIdempotencyKey(`card-use:${request.id}`);
@@ -85,7 +88,7 @@ export function CardUseRequestBody({
       execute: () =>
         client.dispatch({
           type: "browser.password-sign-in.respond",
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           idempotencyKey,
           decision:
             allow && chosen
@@ -112,7 +115,8 @@ export function CardUseRequestBody({
     }
   }
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.repeat || event.nativeEvent.isComposing) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Escape") {
       event.preventDefault();
       void respond(false);
@@ -178,13 +182,12 @@ export function CardUseRequestBody({
         </p>
       ) : null}
       {error ? <p role="alert">{error}</p> : null}
-      <div className="action-buttons">
+      <div {...delay.bind} className="action-buttons">
         <button className="btn" disabled={locked} onClick={() => void respond(false)}>
           {agentAskAnswers.notNow}
         </button>
         {chosen ? (
           <button
-            data-forward
             className="btn btn--primary"
             disabled={locked || expired}
             onClick={() => void respond(true)}

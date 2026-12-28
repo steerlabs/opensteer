@@ -66,6 +66,7 @@ export function AnswerBar(props: {
   const write = (typed: string) => question.type(typed.slice(0, requestAnswerMaxLength));
   return (
     <ComposerBar
+      answer={responder.delay}
       action={
         !hasAnswer &&
         draft.typed.trim() === "" &&

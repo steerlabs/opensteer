@@ -7,7 +7,7 @@ import {
   PluginLinkProposalSchema,
   PluginWebhookProposalSchema,
 } from "@opensteer/protocol";
-import type { HostClient } from "./client.js";
+import type { HostClient, ReviewedRequest } from "./client.js";
 import { mutationIdempotencyKey } from "./host-session-client.js";
 import { agentAskAnswers } from "./agent-ask.js";
 import {
@@ -524,7 +524,9 @@ export function commandApprovalKey(request: Pick<RequestView, "id" | "reviewedRe
  * The person's approval: the Request and the revision they reviewed. The Home runs the proposal
  * it stored, exactly; it refuses any that carries a value only the person types.
  */
-export function commandApproval(request: Pick<RequestView, "id" | "reviewedRevision" | "command">) {
+export function commandApproval(
+  request: Pick<ReviewedRequest, "id" | "reviewedRevision" | "command">,
+) {
   if (!request.command) throw new Error("Not a command Request.");
   return {
     type: "request.command.approve" as const,
@@ -534,7 +536,7 @@ export function commandApproval(request: Pick<RequestView, "id" | "reviewedRevis
 }
 
 function answer(
-  request: Pick<RequestView, "id" | "reviewedRevision">,
+  request: Pick<ReviewedRequest, "id" | "reviewedRevision">,
   idempotencyKey: string,
   value: string,
 ) {
@@ -548,7 +550,7 @@ function answer(
 
 /** The person's decline: any answer to a command Request declines it, as it always has. */
 export function commandDecline(
-  request: Pick<RequestView, "id" | "reviewedRevision">,
+  request: Pick<ReviewedRequest, "id" | "reviewedRevision">,
   idempotencyKey: string,
 ) {
   return answer(request, idempotencyKey, commandRequestAnswers.decline);
@@ -556,7 +558,7 @@ export function commandDecline(
 
 /** The person says they did it themselves on its own screen: the proposal itself never runs. */
 export function commandDoneMyself(
-  request: Pick<RequestView, "id" | "reviewedRevision">,
+  request: Pick<ReviewedRequest, "id" | "reviewedRevision">,
   idempotencyKey: string,
 ) {
   return answer(request, idempotencyKey, commandRequestAnswers.doneMyself);

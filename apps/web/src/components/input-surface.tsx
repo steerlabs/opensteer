@@ -1,4 +1,5 @@
 import { useShowsAsks } from "./asks-in-view.js";
+import { useWebAnswer, type ReviewedAnswer } from "./answer-place.js";
 import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
 import { commandRequestView, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -965,15 +966,16 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   const { hostClient } = useShell();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const { request } = surface;
+  const delay = useWebAnswer(request);
   // Approve and deny stay enabled offline; the answer says it wasn't sent, under the buttons.
   const answer = useAction(
     hostClient,
     {
       ...requestAnswer,
-      execute: (response: RequestResponse) =>
+      execute: ({ response, reviewed }: ReviewedAnswer) =>
         hostClient.dispatch({
           idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           response,
           type: "request.respond",
         }),
@@ -1008,9 +1010,10 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   }
 
   const respond = (response: RequestResponse, busyId: string) => {
-    if (pendingId || disabled) return;
+    const reviewed = delay.read();
+    if (!reviewed || pendingId || disabled) return;
     setPendingId(busyId);
-    void answer.run(response).finally(() => setPendingId(null));
+    void answer.run({ response, reviewed }).finally(() => setPendingId(null));
   };
   const line = answer.line ? <ActionLine line={answer.line} wrap /> : null;
 
@@ -1018,7 +1021,7 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
     return (
       <>
         <ChoiceRows
-          autoFocus
+          bind={delay.bind}
           onSelect={(option) => respond({ kind: "choice", optionId: option.id }, option.id)}
           options={request.presentation.options}
           pendingId={pendingId}
@@ -1030,6 +1033,7 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   return (
     <>
       <ActionForm
+        bind={delay.bind}
         request={request}
         onRespond={(response) => respond(response, "form")}
         pending={disabled || pendingId !== null}
@@ -1068,10 +1072,12 @@ function requestIcon(request: Request): IconName | null {
 /* ---- Forms: the request's own fields are the input ---- */
 
 export function ActionForm({
+  bind,
   request,
   onRespond,
   pending,
 }: {
+  bind?: ReturnType<typeof useWebAnswer>["bind"];
   request: Request;
   onRespond: (response: RequestResponse) => void;
   pending: boolean;
@@ -1102,7 +1108,7 @@ export function ActionForm({
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      submit();
+      if (!event.repeat) submit();
     }
   };
 
@@ -1179,7 +1185,7 @@ export function ActionForm({
           )}
         </div>
       ))}
-      <div className="action-buttons">
+      <div {...bind} className="action-buttons">
         <button
           className="btn btn--primary"
           disabled={!complete || pending}

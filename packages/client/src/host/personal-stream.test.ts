@@ -1,3 +1,4 @@
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/core";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
@@ -5541,8 +5542,7 @@ test("an answered secret form is sent and never kept in the client's state", asy
     await client.load();
     await client.dispatch({
       idempotencyKey: "request-secret:test",
-      expectedRevision: "1",
-      requestId,
+      ...decisionForTest({ id: requestId, reviewedRevision: "1" }),
       response: { answers: { token: ["do-not-retain"] }, kind: "form" },
       type: "request.respond",
     });

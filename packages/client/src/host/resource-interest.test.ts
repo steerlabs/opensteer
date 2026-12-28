@@ -1,3 +1,4 @@
+import { decisionForTest } from "../test-support/reviewed-request.js";
 import { createId } from "@opensteer/core";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { afterEach, expect, it, vi } from "vitest";
@@ -193,8 +194,10 @@ it("never holds a command that needs no resource behind a failing read, and boun
   await client.dispatch({
     type: "request.respond",
     idempotencyKey: "decline:test",
-    expectedRevision: "1",
-    requestId: "req_00000000-0000-4000-8000-000000000001" as never,
+    ...decisionForTest({
+      id: "req_00000000-0000-4000-8000-000000000001" as never,
+      reviewedRevision: "1",
+    }),
     response: { kind: "external", value: { decision: "declined" } },
   });
   expect(sent).toEqual(["request.respond"]);

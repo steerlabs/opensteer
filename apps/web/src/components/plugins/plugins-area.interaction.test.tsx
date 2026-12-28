@@ -59,6 +59,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   client?.dispose();
   document.body.replaceChildren();
@@ -173,6 +174,7 @@ it.each([
       },
     },
   });
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -190,6 +192,7 @@ it.each([
   expect(text()).toContain("Google Calendar");
   expect(text()).toContain("Review event");
   expect(button("Always for this tool")).toBeDefined();
+  vi.advanceTimersByTime(1_000);
   await press(label);
   expect(dispatch).toHaveBeenCalledWith(
     expect.objectContaining({

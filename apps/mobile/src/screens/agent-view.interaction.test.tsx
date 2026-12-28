@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { AnswerView } from "../../test-support/answer-view.js";
 
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -21,6 +22,7 @@ const state = vi.hoisted(() => {
     notifications: { enterView: vi.fn(() => leave), readingLatest: vi.fn() },
     scrollTo: vi.fn(),
     scrollToEnd: vi.fn(),
+    askTop: 240,
     resize: null as ((width: number, height: number) => void) | null,
     setOptions: vi.fn(),
     showTab: vi.fn(),
@@ -85,9 +87,10 @@ vi.mock("react-native", async () => {
       testID?: string;
     }) {
       useEffect(() => {
-        props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 240, width: 400, height: 80 } } });
+        const y = props.testID?.startsWith("agent-view-ask:") ? state.askTop : 240;
+        props.onLayout?.({ nativeEvent: { layout: { x: 0, y, width: 400, height: 80 } } });
       });
-      return <div data-testid={props.testID}>{props.children}</div>;
+      return <AnswerView {...props} />;
     },
     useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
   };
@@ -173,6 +176,8 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.host = null;
+  state.askTop = 240;
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
@@ -286,7 +291,40 @@ describe("a connected agent's one view on the phone", () => {
     expect(state.showTab).toHaveBeenCalledExactlyOnceWith("mock-tab-1-0");
   });
 
+  it("takes either answer once the same row has settled after the one above shrinks", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, state.askTop, 400, 80),
+    );
+    const client = scene();
+    const dispatch = vi.spyOn(client, "dispatch");
+    const agent = mockAgentWorkAgents.waiting;
+    await open(agent, client);
+    const button = (label: string) =>
+      [...document.querySelectorAll("button")].find((item) => item.textContent === label)!;
+    await vi.waitFor(() => expect(button("Allow once")).toBeDefined());
+    vi.advanceTimersByTime(1_000);
+    const row = byTestId(`agent-view-ask:${mockAgentOperationRequestId}`)[0]!;
+    state.askTop -= 72;
+    await act(async () => root!.render(screen(agent)));
+    expect(byTestId(`agent-view-ask:${mockAgentOperationRequestId}`)[0]).toBe(row);
+    await act(async () => button("Allow once").click());
+    vi.advanceTimersByTime(999);
+    expect(button("Allow once").disabled).toBe(false);
+    await act(async () => {
+      button("Allow once").click();
+      button("Don’t allow").click();
+    });
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "request.respond" }));
+    vi.advanceTimersByTime(1);
+    await act(async () => button("Don’t allow").click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "request.respond", requestId: mockAgentOperationRequestId }),
+    );
+  });
+
   it("puts what the agent asks at the view's foot, answered in place", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     const client = scene();
     const dispatch = vi.spyOn(client, "dispatch");
     await open(mockAgentWorkAgents.waiting, client);
@@ -303,6 +341,7 @@ describe("a connected agent's one view on the phone", () => {
     const allow = [...document.querySelectorAll("button")].find(
       (button) => button.textContent === "Allow once",
     )!;
+    vi.advanceTimersByTime(1_000);
     await act(async () => allow.click());
     await vi.waitFor(() =>
       expect(dispatch).toHaveBeenCalledWith(

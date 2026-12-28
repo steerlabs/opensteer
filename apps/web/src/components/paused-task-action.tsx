@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { mutationIdempotencyKey, pausedTaskView, requestDecision } from "@opensteer/client/host";
 import { useThreadRow } from "@opensteer/client/react";
 import type { Request, RequestSettlement } from "@opensteer/core";
@@ -37,8 +38,10 @@ export function PausedTaskAction({
   const { checkAgain, signIn } = view;
   const blocked = disabled || busy !== null;
 
+  const delay = useWebAnswer(request);
   async function decline() {
-    if (blocked) return;
+    const reviewed = delay.read();
+    if (!reviewed || blocked) return;
     setBusy("decline");
     setError(null);
     const outcome = await runAction(hostClient, {
@@ -48,7 +51,7 @@ export function PausedTaskAction({
       execute: () =>
         hostClient.dispatch({
           idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           response: { kind: "external", value: { decision: "declined" } },
           type: "request.respond",
         }),
@@ -70,7 +73,7 @@ export function PausedTaskAction({
   return (
     <div className="unified-ask">
       {view.note ? <ActionNote>{view.note}</ActionNote> : null}
-      <div className="unified-ask__actions">
+      <div {...delay.bind} className="unified-ask__actions">
         <button
           className="btn btn--ghost"
           disabled={blocked}

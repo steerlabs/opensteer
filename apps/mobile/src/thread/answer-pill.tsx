@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { answerEvents } from "./answer-place.js";
+import type { AnswerPlace } from "@opensteer/client/react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
@@ -15,6 +17,7 @@ export type AnswerPillTone = "primary" | "secondary" | "danger";
  * holds its width, and nothing beside it moves while the answer is sent.
  */
 export function AnswerPill(props: {
+  readonly delay?: AnswerPlace;
   readonly accessibilityHint?: string;
   readonly accessibilityLabel?: string;
   readonly busy?: boolean;
@@ -35,6 +38,7 @@ export function AnswerPill(props: {
   const primary = props.tone === "primary";
   return (
     <Pressable
+      {...(props.delay && answerEvents(props.delay))}
       accessibilityHint={props.accessibilityHint}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityRole="button"
@@ -87,11 +91,12 @@ export function AnswerPill(props: {
  * Too wide for the line, the answers wrap and stay against the trailing edge.
  */
 export function AnswerRow(props: {
+  readonly delay?: AnswerPlace;
   readonly children: ReactNode;
   readonly leading?: ReactNode;
 }): ReactNode {
   return (
-    <View style={styles.row}>
+    <View {...(props.delay && answerEvents(props.delay))} style={styles.row}>
       {props.leading === undefined ? null : <View style={styles.leading}>{props.leading}</View>}
       <View style={styles.answers}>{props.children}</View>
     </View>

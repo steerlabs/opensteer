@@ -1,3 +1,4 @@
+import { reviewedForTest } from "../test-support/reviewed-request.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
 import { allTools, decodePresenceProof, presenceHeader, readOnlyTools } from "@opensteer/core";
 import { AccessViewSchema } from "@opensteer/protocol";
@@ -198,11 +199,12 @@ describe("access in the Home client", () => {
         approve: "Always allow",
         decline: "Not now",
       });
-      const subject = presenceSubject(commandApproval(request), () => request.command!)!;
+      const reviewed = reviewedForTest(request);
+      const subject = presenceSubject(commandApproval(reviewed), () => request.command!)!;
       expect(subject.type).toBe("access.set");
       expect(presenceReason(subject, () => null)).toBe(accessCopy.confirmPlugin);
-      if (action === "approve") await client.dispatch(commandApproval(request));
-      if (action === "decline") await client.dispatch(commandDecline(request, "decline"));
+      if (action === "approve") await client.dispatch(commandApproval(reviewed));
+      if (action === "decline") await client.dispatch(commandDecline(reviewed, "decline"));
       if (action === "settings" && card.target.kind === "plugin")
         await saveAccess(client, view, { ...card.target, rule: "allow" });
       expect(requestOf(client)).toBeUndefined();
@@ -228,9 +230,10 @@ it.each(["approve", "decline", "settings", "refuse"])(
     expect(card.title).toBe(
       "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
     );
-    expect(presenceSubject(commandApproval(ask), () => ask.command!)?.type).toBe("access.set");
-    if (action === "approve") await client.dispatch(commandApproval(ask));
-    if (action === "decline") await client.dispatch(commandDecline(ask, "decline"));
+    const reviewed = reviewedForTest(ask);
+    expect(presenceSubject(commandApproval(reviewed), () => ask.command!)?.type).toBe("access.set");
+    if (action === "approve") await client.dispatch(commandApproval(reviewed));
+    if (action === "decline") await client.dispatch(commandDecline(reviewed, "decline"));
     if ((action === "settings" || action === "refuse") && card.target.kind === "app")
       await saveAccess(client, view, {
         ...card.target,

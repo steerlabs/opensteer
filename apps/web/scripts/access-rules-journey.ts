@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import type { MockHostClient } from "@opensteer/client/mock";
-import { openMockWeb, journeyChecks, finishJourney } from "./mock-web-journey.js";
+import { openMockWeb, journeyChecks, finishJourney, pressAnswer } from "./mock-web-journey.js";
 
 const directory =
   process.env.OPENSTEER_ACCESS_ARTIFACT_DIR ?? path.join(tmpdir(), "opensteer-access");
@@ -97,9 +97,8 @@ try {
           const allow = button("Always allow");
           await allow.click({ trial: true });
           await shot("task-ask");
-          await allow.click();
           const setting = page.getByRole("link", { name: "See the setting" });
-          await setting.waitFor();
+          await pressAnswer(allow, setting);
           assert.match(
             await page.locator("body").innerText(),
             /Keynote on Alex's MacBook Pro is now set to Allow/,
@@ -134,8 +133,10 @@ try {
           ).waitFor();
           await allow.click({ trial: true });
           await shot("agent-ask");
-          await button("Not now").click();
-          await text("Nothing was saved. It can ask again next time.").waitFor();
+          await pressAnswer(
+            button("Not now"),
+            text("Nothing was saved. It can ask again next time."),
+          );
           await shot("agent-declined");
           await open(task);
           await page.getByRole("link", { name: "Open Messages" }).click();

@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { agentAskAnswers, chromeSignInQuestion, requestDecision } from "@opensteer/client/host";
 import { useHostSelector, useTab, useTabIcon } from "@opensteer/client/react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -151,13 +152,21 @@ export function BrowserSignInRequestBody({
       ? allowed
       : null;
 
+  const delay = useWebAnswer(
+    request,
+    JSON.stringify(
+      pinned ? [pinned.sourceId] : [availability?.kind, chosen?.sourceId, chosen?.online],
+    ),
+  );
+
   /** `guarded` sends a `retry`: the Host delivers only while the site is still allowed with `sourceId`. */
   const respond = (
     decision: Decision,
     sourceId: BrowserSourceId | null = null,
     guarded = false,
   ) => {
-    if (answer || disabled || !payload) return;
+    const reviewed = delay.read();
+    if (!reviewed || answer || disabled || !payload) return;
     if (decision === "allow" && !sourceId) return;
     setAnswer(decision);
     setError(null);
@@ -174,7 +183,7 @@ export function BrowserSignInRequestBody({
                 ? { decision: "skip" }
                 : { decision: "decline" },
           idempotencyKey: mutationIdempotencyKey(`browser-sign-in:${request.id}`),
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           type: "browser.sign-in.respond",
         }),
     })
@@ -454,7 +463,7 @@ export function BrowserSignInRequestBody({
             requireUpdate={reconnecting.reconnectReason === "update-required"}
             targetName={reconnecting.name}
           />
-          <div className="sign-in-card__tray-actions">
+          <div {...delay.bind} className="sign-in-card__tray-actions">
             <button
               className="btn btn--small btn--ghost"
               onClick={() => setReconnecting(null)}
@@ -466,7 +475,7 @@ export function BrowserSignInRequestBody({
           </div>
         </div>
       ) : signedIn ? null : (
-        <div className="sign-in-card__foot">
+        <div {...delay.bind} className="sign-in-card__foot">
           {decline}
           {actions ? <div className="sign-in-card__answers">{actions}</div> : null}
         </div>

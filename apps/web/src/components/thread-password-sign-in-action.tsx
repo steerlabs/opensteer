@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { useExpiryClock } from "./use-expiry-clock.js";
 import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import {
@@ -125,17 +126,20 @@ export function PasswordSignInRequestBody({
   // One key per card: a decline whose reply was lost is retried, not repeated.
   const declineKey = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const forwardRef = useRef<HTMLButtonElement | null>(null);
   // Where the keyboard starts in a list of accounts: its filter or its first row.
   const listEntryRef = useRef<HTMLInputElement | null>(null);
   const now = useExpiryClock(pending ? payload?.expiresAt : undefined);
   const { state } = signIn;
   const stage = state?.stage ?? null;
+  const accounts: readonly PasswordSignInAccount[] =
+    state?.stage === "approval" ? state.accounts : [];
+  // Allow remembers the account, so of several the person always chooses one.
+  const chosen =
+    accounts.length === 1 ? accounts[0]! : (accounts.find(({ id }) => id === chosenId) ?? null);
+  const delay = useWebAnswer(request, JSON.stringify([stage, chosen?.id, chosen?.revision]));
   const mac = useVaultMacName(payload ?? { computerName: "", runnerId: "" });
 
-  // The forward action takes focus as its stage appears, so Return answers it,
-  // or the list does when there is an account to choose first, unless the
-  // person is typing somewhere else.
+  // Start at the list when the person needs to choose an account.
   useEffect(() => {
     if (stage !== "approval") return;
     const active = document.activeElement;
@@ -143,7 +147,7 @@ export function PasswordSignInRequestBody({
       (active instanceof HTMLTextAreaElement ||
         (active instanceof HTMLInputElement && active.type !== "radio")) &&
       !rootRef.current?.contains(active);
-    if (!typing) (listEntryRef.current ?? forwardRef.current)?.focus();
+    if (!typing) listEntryRef.current?.focus();
   }, [stage]);
 
   if (!payload) return <ActionNote alert>This sign-in request is invalid.</ActionNote>;
@@ -163,16 +167,12 @@ export function PasswordSignInRequestBody({
     );
   }
 
-  const accounts: readonly PasswordSignInAccount[] =
-    state?.stage === "approval" ? state.accounts : [];
-  // Allow remembers the account, so of several the person always chooses one.
-  const chosen =
-    accounts.length === 1 ? accounts[0]! : (accounts.find(({ id }) => id === chosenId) ?? null);
   const authorized = stage === "authorized";
   const expired = new Date(payload.expiresAt).getTime() <= now.getTime();
 
   function decline() {
-    if (busy !== null || disabled) return;
+    const reviewed = delay.read();
+    if (!reviewed || busy !== null || disabled) return;
     setBusy("decline");
     setError(null);
     declineKey.current ??= mutationIdempotencyKey(`password-sign-in:${request.id}`);
@@ -186,7 +186,7 @@ export function PasswordSignInRequestBody({
       execute: () =>
         client.dispatch({
           idempotencyKey,
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           type: "browser.password-sign-in.respond",
           decision: { kind: "decline" },
         }),
@@ -199,7 +199,8 @@ export function PasswordSignInRequestBody({
 
   function approve(remember: boolean) {
     const account = chosen;
-    if (!account || busy !== null || disabled) return;
+    const reviewed = delay.read();
+    if (!reviewed || !account || busy !== null || disabled) return;
     setBusy(remember ? "allow" : "once");
     setError(null);
     void runAction(client, {
@@ -209,7 +210,7 @@ export function PasswordSignInRequestBody({
       execute: () =>
         client.dispatch({
           type: "browser.password-sign-in.respond",
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           idempotencyKey: mutationIdempotencyKey(`password-sign-in:${request.id}`),
           decision: {
             kind: "approve",
@@ -239,7 +240,8 @@ export function PasswordSignInRequestBody({
   const forward = offer && chosen !== null ? () => approve(!oneTime) : null;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.repeat || event.nativeEvent.isComposing) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Escape" && stage === "approval") {
       event.preventDefault();
       decline();
@@ -335,7 +337,7 @@ export function PasswordSignInRequestBody({
             {passwordSignInExpiry(payload.expiresAt, now)}
           </span>
         )}
-        <div className="sign-in-card__answers">
+        <div {...delay.bind} className="sign-in-card__answers">
           <button className="btn" disabled={locked} onClick={decline} type="button">
             {busy === "decline" ? "Declining…" : agentAskAnswers.notNow}
           </button>
@@ -355,7 +357,6 @@ export function PasswordSignInRequestBody({
                 className="btn btn--primary"
                 disabled={locked || chosen === null}
                 onClick={() => approve(!oneTime)}
-                ref={forwardRef}
                 type="button"
               >
                 <Icon name="key" />

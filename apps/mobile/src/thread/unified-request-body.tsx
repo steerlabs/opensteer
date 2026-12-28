@@ -20,7 +20,7 @@ import {
   type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useHostSelector, useThreadRow } from "@opensteer/client/react";
+import { useHostSelector, useThreadRow, type AnswerPlace } from "@opensteer/client/react";
 import type { MachineSummary, RemovedDeviceSummary } from "@opensteer/protocol";
 import { useMemo, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -47,6 +47,7 @@ export interface UnifiedRequestBodyProps {
   readonly pendingId: string | null;
   readonly request: Request;
   readonly settlement: RequestSettlement;
+  readonly delay: AnswerPlace;
   readonly onDecline: () => void;
   /** The device this phone is there, or null: only on it can iOS be asked. */
   readonly hereId: string | null;
@@ -63,6 +64,7 @@ export function PausedTaskBody(props: {
   readonly request: Request;
   /** A `home-auth` settlement: the signed-out account the task could not run on. */
   readonly settlement: RequestSettlement;
+  readonly delay: AnswerPlace;
   readonly onDecline: () => void;
   /** This client's own sign-in for the account; absent where none can run. */
   readonly onSignIn?: () => void;
@@ -97,7 +99,7 @@ export function PausedTaskBody(props: {
           {view.note}
         </AppText>
       )}
-      <AnswerRow>
+      <AnswerRow delay={props.delay}>
         <AnswerPill
           busy={pendingId === "unified-decline"}
           disabled={pendingId !== null}
@@ -167,7 +169,7 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
         </AppText>
       ) : null}
 
-      <AnswerRow>
+      <AnswerRow delay={props.delay}>
         <AnswerPill
           busy={pendingId === "unified-decline"}
           disabled={pendingId !== null}

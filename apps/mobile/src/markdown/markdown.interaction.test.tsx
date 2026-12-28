@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { requestDecision } from "@opensteer/client/host";
+import { decisionForTest } from "@opensteer/client/test-support";
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -521,7 +521,7 @@ describe("References on a phone", () => {
     // Settled, the Request is no longer held: only the Host knows where it lives.
     await client.dispatch({
       idempotencyKey: "settle-launch",
-      ...requestDecision((await client.readRequest(launchThread, launch))!),
+      ...decisionForTest((await client.readRequest(launchThread, launch))!),
       response: { kind: "choice", optionId: "approve" },
       type: "request.respond",
     });

@@ -1,3 +1,4 @@
+import { useWebAnswer } from "./answer-place.js";
 import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
@@ -52,8 +53,10 @@ export function UnifiedRequestAction({
   const [declining, setDeclining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const delay = useWebAnswer(request);
   async function decline() {
-    if (declining || disabled) return;
+    const reviewed = delay.read();
+    if (!reviewed || declining || disabled) return;
     setDeclining(true);
     setError(null);
     const outcome = await runAction(hostClient, {
@@ -63,7 +66,7 @@ export function UnifiedRequestAction({
       execute: () =>
         hostClient.dispatch({
           idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
-          ...requestDecision(request),
+          ...requestDecision(reviewed),
           response: { kind: "external", value: { decision: "declined" } },
           type: "request.respond",
         }),
@@ -102,7 +105,7 @@ export function UnifiedRequestAction({
     <div className="unified-ask">
       {note ? <ActionNote>{note}</ActionNote> : null}
 
-      <div className="action-buttons">
+      <div {...delay.bind} className="action-buttons">
         <button
           className="btn"
           disabled={disabled || declining}
