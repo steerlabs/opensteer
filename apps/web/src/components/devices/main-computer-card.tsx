@@ -265,7 +265,8 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const view = runAgentsHere(snapshot, machineId, given);
   if (!view) return null;
   const { line, question, target } = view;
-  const detail = line ?? signInsAfterSwitch(snapshot, machineId);
+  const signIns = signInsAfterSwitch(snapshot, machineId);
+  const detail = line ?? signIns;
   const start = () => {
     setPending(true);
     setError(null);
@@ -322,6 +323,7 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
           title={<span id={titleId}>{question.title}</span>}
         >
           <p>{question.detail}</p>
+          {signIns ? <p>{signIns}</p> : null}
         </Dialog>
       ) : null}
     </>
