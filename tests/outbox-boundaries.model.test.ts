@@ -810,9 +810,7 @@ it.each(["web", "mobile"] as const)(
               platform === "mobile"
                 ? native.restoreMessage(scope, entry, isCurrent)
                 : browser.transaction((store) =>
-                    isCurrent()
-                      ? restoreComposerDraft(store, scope, entry, () => undefined)
-                      : "occupied",
+                    isCurrent() ? restoreComposerDraft(store, scope, entry, undefined) : "occupied",
                   ),
           },
         });
