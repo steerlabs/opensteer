@@ -35,14 +35,21 @@ it("finds a command for a need told in several words", async () => {
   expect((await find({ query: "plugins.account.unlink" }))[0]).toBe("plugins.account.unlink");
 });
 
-it("leaves out what matches clearly fewer of the words than the best", async () => {
-  const found = await find({ query: "connect plugin account login link" });
-  expect(found.length).toBeLessThanOrEqual(15);
-  // Each has one or two of the words; signing in to an AI account has most of them.
-  for (const type of ["thread.icon.set", "plugins.remove", "machine.rename"])
-    expect(found).not.toContain(type);
+it("keeps a single matching word even in a longer query", async () => {
+  expect(await find({ family: "ui", query: "activate preferred design" })).toEqual(["ui.activate"]);
+  expect(await find({ query: "auto" })).toContain("trigger.status.set");
+  expect(await find({ query: "plugins" })).toHaveLength(15);
   expect(await find({ query: "zzz qqq" })).toEqual([]);
   expect((await find({ query: "Use this interface" }))[0]).toBe("ui.activate");
+});
+
+it("matches word beginnings and ranks whole words ahead of prefixes", async () => {
+  const family = "plugins.account";
+  expect(await find({ family, query: "link" })).toEqual(["plugins.account.link"]);
+  expect(await find({ family, query: "unlink li" })).toEqual([
+    "plugins.account.unlink",
+    "plugins.account.link",
+  ]);
 });
 
 it("takes the first part of a command's name for its family", async () => {
@@ -54,7 +61,8 @@ it("says that a family holds nothing for a caller, not that there is none", asyn
   onTestFinished(() => void (access.now = whole));
   access.now = { scope: "selected", grant: { scope: "selected", tasks: true, resources: [] } };
   expect(await find({ family: "ui" })).toEqual([]);
-  // Nor is it offered what only has one word of its search in it, however often that is said.
+  expect(await find({ family: "ui", query: "activate preferred design" })).toEqual([]);
+  // "Use" in "Pause" does not count, even when repeated.
   for (const query of ["Use this interface", "Use this interface use"])
     expect(await find({ query })).toEqual([]);
   await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
