@@ -26,6 +26,7 @@ import {
   tile,
   type BrowserPageIcon,
 } from "@opensteer/shared/browserPage";
+import { linuxSettings, linuxSettingsAnchor } from "./portal-linux-settings.js";
 
 /**
  * The Opensteer website's Cloud Computer pages, in the words and order of the apps'
@@ -38,6 +39,7 @@ export const cloudComputerCheckoutPortalPath = "/cloud-computer/checkout";
 export const cloudComputerBillingPortalPath = "/cloud-computer/billing";
 export const cloudComputerWorkspacePortalPath = "/cloud-computer/workspace";
 export const cloudComputerWorkspaceAnchor = `${cloudComputerPortalPath}#linux-workspace`;
+export const cloudComputerSettingsAnchor = `${cloudComputerPortalPath}#${linuxSettingsAnchor}`;
 export const cloudComputerActionPortalPath = (action: "suspend" | "resume" | "delete") =>
   `/cloud-computer/${action}`;
 
@@ -309,7 +311,7 @@ export function cloudComputerLandingBody(input: {
     ...lead,
     content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
-    ${computer.status === "ready" && computer.workspace ? linuxWorkspace(computer.id, computer.workspace, personal) : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
+    ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux" })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>
     ${
       computer.given

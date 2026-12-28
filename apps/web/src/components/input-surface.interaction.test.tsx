@@ -1000,6 +1000,27 @@ describe("answering a question", () => {
     expect(sent()).toEqual([{ kind: "form", answers: { q: ["Run 2023 first"] } }]);
   });
 
+  it("sends all 16 answers including the first and last of 100 choices", async () => {
+    const options = Array.from({ length: 100 }, (_, i) => {
+      const label = `Option ${String(i + 1).padStart(3, "0")}`;
+      return { label, value: label };
+    });
+    const fields = Array.from({ length: 16 }, (_, i) =>
+      field(`question_${i + 1}`, { choices: options }),
+    );
+    const node = mount([question(fields, "person.question")]);
+    const expected: Record<string, string[]> = {};
+    for (const [i, item] of fields.entries()) {
+      const choice = i % 2 === 0 ? "Option 001" : "Option 100";
+      expected[item.id] = [choice];
+      expect(node.textContent).toContain(`Question ${i + 1} of 16`);
+      expect(node.querySelectorAll(".question__option")).toHaveLength(100);
+      readCard();
+      await act(async () => option(node, choice).click());
+    }
+    expect(sent()).toEqual([{ kind: "form", answers: expected }]);
+  });
+
   it("steps through several questions and sends them once, together", async () => {
     const node = mount([
       question([field("a", { multiSelect: true }), field("b", { choices: undefined })]),

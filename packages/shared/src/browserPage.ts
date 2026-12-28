@@ -430,6 +430,7 @@ transition:background-color var(--fast) var(--ease-out),border-color var(--fast)
 .form{display:grid;gap:12px}
 .field{display:flex;align-items:center;min-height:44px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--fill-quiet)}
 .field:focus-within{outline:2px solid var(--ember);outline-offset:2px}
+.field select{height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;outline:none}
 .field input{flex:1;width:0;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;outline:none}
 .fold > summary{display:inline-flex;align-items:center;gap:6px;min-height:var(--touch-target);color:var(--muted);font-size:13px;cursor:pointer;list-style:none}
 .fold > summary::-webkit-details-marker{display:none}
@@ -522,7 +523,7 @@ transition:border-color var(--fast) var(--ease-out),background-color var(--fast)
 .row__detail--warn{color:color-mix(in srgb,var(--amber) 70%,var(--text))}
 .row__trailing{flex:1 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .row__trailing > .btn,.row__trailing > form{flex:1 0 auto}
-.row__trailing > form{display:flex}
+.row__trailing > form{display:flex;gap:8px}
 .row__trailing > form > .btn{flex:1}
 .row__go{color:var(--muted)}
 .row__go .icon{width:16px;height:16px}

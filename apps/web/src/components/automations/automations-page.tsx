@@ -9,15 +9,10 @@ import {
   latestRun,
   sectionAutomations,
   upcomingReminderNote,
-  withAutomationWait,
-  taskMark,
-  threadInDirectory,
-  threadMark,
   watchState,
-  type HostSnapshot,
+  type ScheduleItem,
   type Tone,
 } from "@opensteer/client/host";
-import type { TriggerSummary } from "@opensteer/triggers";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
@@ -36,12 +31,7 @@ export function AutomationsPage() {
   const now = useMinuteClock();
   const { summaries, error, retry } = useAutomations(hostClient);
 
-  const sections = summaries
-    ? sectionAutomations(
-        summaries.map((summary) => withAutomationWait(summary, snapshot.environments)),
-        now,
-      )
-    : [];
+  const sections = sectionAutomations(summaries ?? [], now);
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Automations" />
@@ -92,10 +82,9 @@ export function AutomationsPage() {
                 {section.items.map(({ item, problem }) => (
                   <AutomationRow
                     key={item.id}
-                    machine={machineOf(snapshot, item.anchorThreadId)}
+                    machine={machineOf(snapshot, item.anchor.threadId)}
                     now={now}
                     problem={problem}
-                    snapshot={snapshot}
                     summary={item}
                   />
                 ))}
@@ -135,14 +124,12 @@ function AutomationRow({
   machine,
   now,
   problem,
-  snapshot,
   summary,
 }: {
   readonly machine: string | null;
   readonly now: number;
   readonly problem: string | null;
-  readonly snapshot: HostSnapshot;
-  readonly summary: TriggerSummary;
+  readonly summary: ScheduleItem;
 }) {
   const shape = automationShape(summary.source);
   const paused = summary.status === "paused" && !problem;
@@ -181,7 +168,10 @@ function AutomationRow({
                   ? `Set for ${formatMoment(summary.source.schedule.at, now, true)}`
                   : describeCadence(summary.source, machine)}
               </span>
-              <Where snapshot={snapshot} summary={summary} />
+              <span className="automation-row__where">
+                <TaskMark mark={summary.anchor.mark} size={16} />
+                {conversationName(summary.anchorThreadTitle)}
+              </span>
               {run && !paused && (run.tone === "bad" || run.tone === "warn") ? (
                 <State text={run.text} tone={run.tone} />
               ) : null}
@@ -198,26 +188,6 @@ function AutomationRow({
   );
 }
 
-/** Where it talks to you, by the mark the sidebar gives that conversation. */
-function Where({
-  snapshot,
-  summary,
-}: {
-  readonly snapshot: HostSnapshot;
-  readonly summary: TriggerSummary;
-}) {
-  const thread = threadInDirectory(summary.anchorThreadId, snapshot);
-  return (
-    <span className="automation-row__where">
-      <TaskMark
-        mark={thread ? taskMark(thread) : threadMark(summary.anchorThreadId, snapshot)}
-        size={16}
-      />
-      {conversationName(summary.anchorThreadTitle)}
-    </span>
-  );
-}
-
 /** The right-hand column: when it runs next, or what it is doing now. */
 function AutomationWhen({
   now,
@@ -226,7 +196,7 @@ function AutomationWhen({
 }: {
   readonly now: number;
   readonly paused: boolean;
-  readonly summary: TriggerSummary;
+  readonly summary: ScheduleItem;
 }) {
   if (paused) {
     return (

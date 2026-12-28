@@ -1,0 +1,127 @@
+import type { LinuxWorkspace } from "@opensteer/control-plane-protocol";
+import { describe, expect, it } from "vitest";
+import { linuxSettings, readLinuxForm } from "./portal-linux-settings.js";
+
+const id = "cc_00000000-0000-4000-8000-000000000001";
+const size = (memoryGiB: number, processors: number, usdPerHour: number) => ({
+  memoryGiB,
+  processors,
+  usdPerHour,
+});
+const [small, ordinary, large] = [size(16, 4, 0.26), size(32, 8, 0.43), size(64, 16, 0.79)];
+const workspace: LinuxWorkspace = {
+  state: "running",
+  revision: 7,
+  alwaysOn: false,
+  keys: [],
+  workerLimit: 32,
+  activeWorkers: 0,
+  workers: [],
+  workerAccess: { revision: 3, limit: 32 },
+  workersTodayUsd: 0.4,
+  workerDayUsd: 10,
+  size: { now: small, big: ordinary, larger: large, mayGrowBig: false },
+};
+const settings = (
+  fields: Partial<LinuxWorkspace> = {},
+  summary: "given" | "personal" | "linux" = "personal",
+) =>
+  linuxSettings({
+    id,
+    path: "/cloud-computer/workspace",
+    workspace: { ...workspace, ...fields },
+    summary,
+  });
+
+/** What each form of the page posts, as the server then reads it. */
+const requests = (html: string, picked?: string) =>
+  [...html.matchAll(/<form method="post" action="([^"]+)">(.*?)<\/form>/gsu)].map(
+    ([, path, form]) => {
+      expect(path).toBe("/cloud-computer/workspace");
+      const fields = [...form!.matchAll(/type="hidden" name="([^"]+)" value="([^"]*)"/gu)].map(
+        ([, name, value]) => [name, value],
+      );
+      const chosen = picked ?? /value="(\d+)" selected/u.exec(form!)?.[1];
+      const select = /<select name="([^"]+)"/u.exec(form!)?.[1];
+      const read = readLinuxForm(
+        Object.fromEntries(select ? [...fields, [select, chosen]] : fields),
+      );
+      expect(read).toMatchObject({ id, power: false, request: { revision: 7 } });
+      return read.request.change;
+    },
+  );
+
+describe("size and extra computers on the website", () => {
+  it("shows the size, its price and the limit a day, and asks for what the apps ask for", () => {
+    const html = settings();
+    expect(html).toContain("16 GB, 4 processors");
+    expect(html).toContain("It costs about $0.26 an hour while it runs.");
+    expect(html).toContain("$0.40 of $10 today");
+    expect(html).toContain('<option value="10" selected>$10</option>');
+    expect(html).not.toContain("Restart now");
+    expect(requests(html, "20")).toEqual([
+      { kind: "growth", big: true },
+      { kind: "stop-workers", accessRevision: 3 },
+      { kind: "worker-day", usd: 20 },
+    ]);
+  });
+
+  it("says what a restart ends before its button, and offers to stay as it is", () => {
+    const html = settings({
+      size: { now: small, next: ordinary, big: ordinary, larger: large, mayGrowBig: true },
+    });
+    const confirm =
+      /<details class="confirm"><summary[^>]*>Restart now<\/summary>(.*?)<\/details>/su;
+    const [, inside] = confirm.exec(html)!;
+    expect(inside).toContain("32 GB, 8 processors, about $0.43 an hour");
+    expect(inside).toContain("Tasks at work go on by themselves afterwards, and programs do not.");
+    expect(requests(inside!)).toEqual([{ kind: "resize" }]);
+    expect(requests(html.replace(confirm, "")).slice(0, 2)).toEqual([
+      { kind: "keep-size" },
+      { kind: "growth", big: false },
+    ]);
+    // Nothing runs that a restart could end, and its next start brings the size anyway.
+    const stopped = settings({
+      state: "stopped",
+      size: { now: small, next: ordinary, big: ordinary, mayGrowBig: false },
+    });
+    expect(stopped).not.toContain("Restart now");
+  });
+
+  it("turns extra computers on at once, and off only after saying what is lost", () => {
+    expect(
+      requests(settings({ size: undefined, workerAccess: { revision: 4, limit: 0 } })),
+    ).toEqual([{ kind: "allow-workers", accessRevision: 4, limit: 32, durationHours: null }]);
+    const working = settings({ size: undefined, activeWorkers: 1 });
+    expect(working).toMatch(
+      /<details class="confirm"><summary[^>]*>Turn off extra computers<\/summary>\s*<p class="lead">The commands running there now stop\./u,
+    );
+    expect(requests(working)).toEqual([
+      { kind: "worker-day", usd: 10 },
+      { kind: "stop-workers", accessRevision: 3 },
+    ]);
+  });
+
+  it("names no price for a computer that was given, and nothing where the Account says nothing", () => {
+    expect(settings({}, "given")).not.toContain("$");
+    expect(settings({ size: undefined, workerLimit: 0, workerAccess: undefined })).toBe("");
+  });
+
+  it("reads no change that its forms do not offer", () => {
+    const form = { id, revision: "7" };
+    for (const invalid of [
+      { ...form, action: "worker-day", usd: "0" },
+      { ...form, action: "worker-day", usd: "1001" },
+      { ...form, action: "worker-day", usd: "10.5" },
+      { ...form, action: "worker-day" },
+      { ...form, action: "allow-workers", accessRevision: "3", limit: "65" },
+      { ...form, action: "allow-workers", limit: "32" },
+      { ...form, action: "stop-workers" },
+      { ...form, action: "resize", usd: "10" },
+      { ...form, action: "availability" },
+      { ...form, action: "authorize", publicKey: "unused" },
+      { id, action: "resize" },
+    ])
+      expect(() => readLinuxForm(invalid), JSON.stringify(invalid)).toThrow();
+  });
+});

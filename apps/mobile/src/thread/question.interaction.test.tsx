@@ -493,6 +493,29 @@ describe("answering a question", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ backends: ["s3", "gcs"] }));
   });
 
+  it("sends all 16 answers including the first and last of 100 choices", async () => {
+    const options = Array.from({ length: 100 }, (_, i) => {
+      const label = `Option ${String(i + 1).padStart(3, "0")}`;
+      return { label, value: label };
+    });
+    const fields = Array.from({ length: 16 }, (_, i) => ({
+      ...refund,
+      id: `question_${i + 1}`,
+      prompt: `Item ${i + 1}?`,
+      choices: options,
+    }));
+    const dispatch = await render(asking(fields, "person.question"));
+    const expected: Record<string, string[]> = {};
+    for (const [i, item] of fields.entries()) {
+      const choice = i % 2 === 0 ? "Option 001" : "Option 100";
+      expected[item.id] = [choice];
+      expect(document.body.textContent).toContain(`Question ${i + 1} of 16`);
+      vi.advanceTimersByTime(1_000);
+      await tap(choice);
+    }
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered(expected));
+  });
+
   it("steps through several questions and sends them once, together", async () => {
     const dispatch = await render(asking([refund, backends, notify]));
     expect(document.body.textContent).toContain("Question 1 of 3");

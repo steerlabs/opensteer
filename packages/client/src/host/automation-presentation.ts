@@ -37,7 +37,8 @@ export function automationShape(source: TriggerSource): AutomationShape {
 }
 
 /** A manual run is separate from a scheduled reminder and would leave it armed. */
-export function showRunNow(source: TriggerSource): boolean {
+export function showRunNow(source: TriggerSource, pauseReason: string | null): boolean {
+  if (pauseReason) return false;
   const shape = automationShape(source);
   return shape === "repeating" || shape === "webhook";
 }
@@ -468,6 +469,21 @@ export function latestRun(
   }
 }
 
+export function runControl(
+  occurrence: TriggerOccurrence,
+): "Stop" | "Cancel" | "Mark unknown" | null {
+  if (occurrence.status === "pending") return "Cancel";
+  if (occurrence.status !== "running") return null;
+  if (occurrence.contactLostAt) return "Mark unknown";
+  if (
+    occurrence.error &&
+    typeof occurrence.error === "object" &&
+    "stopRequested" in occurrence.error
+  )
+    return null;
+  return occurrence.canStop && occurrence.event.source.kind === "manual" ? "Stop" : null;
+}
+
 export function runOutcome(
   occurrence: TriggerOccurrence,
   replyIn: string | null,
@@ -539,9 +555,12 @@ function stopEffects(kind: TriggerSummary["kind"]): string {
 }
 
 export function automationPauseNotice(
-  automation: Pick<TriggerSummary, "kind" | "status">,
+  automation: Pick<TriggerSummary, "kind" | "status" | "source">,
 ): string | undefined {
-  return automation.status === "active" ? `Pausing ${stopEffects(automation.kind)}` : undefined;
+  if (automation.status !== "active") return undefined;
+  return showRunNow(automation.source, null)
+    ? "Pausing stops everything it's doing now. You can still run it once yourself."
+    : `Pausing ${stopEffects(automation.kind)}`;
 }
 
 export function automationArchiveNotice(kind: TriggerSummary["kind"]): string {

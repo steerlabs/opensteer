@@ -11,7 +11,6 @@ export * from "./menu-bar.js";
 export * from "./on-this-mac.js";
 export * from "./cloud-computer.js";
 export * from "./linux-size.js";
-export * from "./linux-workers.js";
 export * from "./cloud-computer-copy.js";
 export * from "./menu-bar-copy.js";
 export { homeKindCopy, homeKindWords, type HomeKindWord } from "@opensteer/control-plane-protocol";

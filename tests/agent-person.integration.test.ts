@@ -396,7 +396,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const call = await connectAgent(token);
       const opened = await call("browser_use", {
         profileId: profile.id,
-        code: `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);`,
+        code: `const page = await newPage(${JSON.stringify(site.origin)}); await page.waitForLoad(); print(page.tabId);`,
         operationKey: "open-form",
       });
       expect(
@@ -944,7 +944,7 @@ it
       const call = await connectAgent(token);
       const opened = await call("browser_use", {
         profileId: profile.id,
-        code: `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);`,
+        code: `const page = await newPage(${JSON.stringify(site.origin)}); await page.waitForLoad(); print(page.tabId);`,
         operationKey: "open-form",
       });
       expect(opened.isError, JSON.stringify(opened.content)).not.toBe(true);
@@ -1127,7 +1127,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         "approval-required",
         workGrant,
       );
-      const openScript = `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);\n/* `;
+      const openScript = `const page = await newPage(${JSON.stringify(site.origin)}); await page.waitForLoad(); print(page.tabId);\n/* `;
       const reviewedOpen = {
         profileId: profile.id,
         code: openScript.padEnd(requestOperationCallsMaxLength - 2, "x") + "*/",
@@ -1193,7 +1193,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         () =>
           reviewedCall("browser_use", {
             profileId: profile.id,
-            code: `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);`,
+            code: `const page = await newPage(${JSON.stringify(site.origin)}); await page.waitForLoad(); print(page.tabId);`,
             operationKey: "reviewed-open",
           }),
         supervised.id,

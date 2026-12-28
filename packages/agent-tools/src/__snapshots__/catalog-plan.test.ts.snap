@@ -2956,13 +2956,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
-          "description": "A new task on this computer inherits your folder. Pass a path relative to Agent home or, with full access, an existing absolute path. Helpers on one job share it and can commit their own work; the \`code\` skill says how. For a separate job, make a git worktree, pass its folder and remove it once all its work is merged.",
+          "description": "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the \`code\` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
         },
         "groupId": {
-          "description": "The group it is listed in, a section of the person's task list and not a folder on disk: opensteer_state settings → taskGroups[].id.",
+          "description": "Task list section ID from task.groupId or, when available, opensteer_state settings → taskGroups[].id.",
           "pattern": "^tkg_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3351,7 +3351,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
-          "description": "A new task on this computer inherits your folder. Pass a path relative to Agent home or, with full access, an existing absolute path. Helpers on one job share it and can commit their own work; the \`code\` skill says how. For a separate job, make a git worktree, pass its folder and remove it once all its work is merged.",
+          "description": "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the \`code\` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string",
@@ -3693,8 +3693,8 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   ],
                   "type": "object",
                 },
-                "maxItems": 6,
-                "minItems": 2,
+                "maxItems": 100,
+                "minItems": 1,
                 "type": "array",
               },
               "question": {
@@ -3708,7 +3708,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             ],
             "type": "object",
           },
-          "maxItems": 4,
+          "maxItems": 16,
           "minItems": 1,
           "type": "array",
         },
@@ -4034,7 +4034,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. When hasMore is true, wait again after the last message.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

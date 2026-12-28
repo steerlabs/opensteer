@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { growthTitle, restartEnds, sizeView } from "@opensteer/client/computers";
+import { growthTitle, restartDetail, restartEnds, sizeView } from "@opensteer/client/computers";
 import type { RunningTask } from "@opensteer/client/host";
 import type {
   LinuxWorkspace,
@@ -144,8 +144,7 @@ function Restart({
       }
     >
       <p>
-        {becomes} It takes one to two minutes. Files stay. Tasks at work go on by themselves
-        afterwards, and programs do not.
+        {becomes} {restartDetail}
       </p>
       {!ends ? (
         <p role="status">Looking at what runs there…</p>

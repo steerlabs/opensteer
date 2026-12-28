@@ -102,6 +102,11 @@ integration("Cloud Computer website pages", () => {
     const current = workspaces.get(id);
     if (!current || current.revision !== request.revision)
       throw new ControlPlaneError("conflict", "private provider detail");
+    if (request.change.kind === "worker-day") {
+      const { usd } = request.change;
+      workspaces.set(id, { ...current, revision: current.revision + 1, workerDayUsd: usd });
+      return;
+    }
     const { autoWake: _sleeping, ...workspace } = current;
     workspaces.set(id, {
       ...workspace,
@@ -575,6 +580,55 @@ integration("Cloud Computer website pages", () => {
     );
     expect((await post(path, owner, { ...stop, revision: "9" })).status).toBe(303);
     expect((await page("/cloud-computer", owner)).body).toContain("Stopping Linux");
+  });
+
+  it("changes the daily limit for its owner alone, from its own page", async () => {
+    const owner = await signIn();
+    const other = await signIn();
+    await complete(owner.id, randomUUID());
+    const [computer] = await cloud.listForAccount(owner.id);
+    const id = computer!.id;
+    const { generation, now } = await heardHome(id, owner.id);
+    await database
+      .insertInto("cloudComputerHealth")
+      .values({ computerId: id, receivedAt: now, workspaceGeneration: generation, report: "{}" })
+      .execute();
+    workspaces.set(id, {
+      state: "running",
+      revision: 7,
+      alwaysOn: false,
+      keys: [],
+      activeWorkers: 0,
+      workerLimit: 32,
+      workers: [],
+      workerAccess: { revision: 3, limit: 32 },
+      workersTodayUsd: 0,
+      workerDayUsd: 10,
+    });
+    change.mockClear();
+    const path = "/cloud-computer/workspace";
+    const twenty = { id, revision: "7", action: "worker-day", usd: "20" };
+    expect((await page("/cloud-computer", owner)).body).toContain('value="10" selected');
+    expect((await post(path, { cookie: "" }, twenty)).headers.get("location")).toBe(
+      "/auth/sign-in?return=%2Fcloud-computer",
+    );
+    expect((await post(path, owner, twenty, { origin: publicOrigin.origin })).status).toBe(403);
+    expect((await post(path, other, twenty)).status).toBe(404);
+    for (const usd of ["0", "1001", "10.5", ""])
+      expect((await post(path, owner, { ...twenty, usd })).status, usd).toBe(400);
+    expect(change).not.toHaveBeenCalled();
+
+    const changed = await post(path, owner, twenty);
+    expect(changed.status).toBe(303);
+    expect(changed.headers.get("location")).toBe("/cloud-computer#linux-settings");
+    expect(change).toHaveBeenLastCalledWith(expect.anything(), id, {
+      revision: 7,
+      change: { kind: "worker-day", usd: 20 },
+    });
+    expect((await page("/cloud-computer", owner)).body).toContain('value="20" selected');
+    // An older tab shows a computer that is another by now.
+    expect((await post(path, owner, { ...twenty, usd: "50" })).status).toBe(409);
+    expect(workspaces.get(id)?.workerDayUsd).toBe(20);
   });
 
   it("suspends, resumes and deletes only after the typed word, for its owner alone", async () => {

@@ -1711,6 +1711,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     occurrenceId: TriggerOccurrenceIdSchema.optional(),
+    stopRunning: z.literal(true).optional(),
     triggerId: TriggerIdSchema,
     type: z.literal("trigger.cancel"),
   }),
@@ -2133,6 +2134,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ occurrence: TriggerOccurrenceViewSchema, type: z.literal("trigger.run") }),
   z.object({
     canceledOccurrenceIds: z.array(z.string().min(1)).max(100),
+    stoppingOccurrenceId: TriggerOccurrenceIdSchema.optional(),
     type: z.literal("trigger.cancel"),
   }),
   z.object({

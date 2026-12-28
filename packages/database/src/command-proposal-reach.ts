@@ -184,8 +184,12 @@ export async function closeLostConnectionProposals(
 export async function closeAutomationProposals(
   transaction: Transaction<DatabaseSchema>,
   triggerId: string,
+  occurrenceId?: string,
 ): Promise<void> {
-  const rows = await automationLineage(transaction, triggerId).select("id").orderBy("id").execute();
+  const rows = await automationLineage(transaction, triggerId, occurrenceId)
+    .select("id")
+    .orderBy("id")
+    .execute();
   await close(
     transaction,
     rows.map(({ id }) => id),
@@ -196,9 +200,10 @@ export async function closeAutomationProposals(
 export async function automationProposalThreads(
   transaction: Kysely<DatabaseSchema>,
   triggerId: string,
+  occurrenceId?: string,
 ): Promise<readonly ThreadId[]> {
   return (
-    await automationLineage(transaction, triggerId)
+    await automationLineage(transaction, triggerId, occurrenceId)
       .select("originatingThreadId")
       .where("originatingThreadId", "is not", null)
       .distinct()
@@ -206,22 +211,29 @@ export async function automationProposalThreads(
   ).flatMap(({ originatingThreadId }) => (originatingThreadId ? [originatingThreadId] : []));
 }
 
-function automationLineage(transaction: Kysely<DatabaseSchema>, triggerId: string) {
+function automationLineage(
+  transaction: Kysely<DatabaseSchema>,
+  triggerId: string,
+  occurrenceId?: string,
+) {
+  const selected = occurrenceId ? sql`and id = ${occurrenceId}` : sql``;
+  const watch = occurrenceId
+    ? sql``
+    : sql`or originating_watch_activation_id in (
+    select id from trigger_watch_activations where trigger_id = ${triggerId})`;
   return transaction
     .selectFrom("requests")
     .where("status", "=", "pending")
     .where("command", "is not", null)
     .where(
-      sql<boolean>`(originating_occurrence_id in (select id from trigger_occurrences where trigger_id = ${triggerId})
-        or originating_watch_activation_id in (select id from trigger_watch_activations where trigger_id = ${triggerId})
+      sql<boolean>`(originating_occurrence_id in (select id from trigger_occurrences where trigger_id = ${triggerId} ${selected})
+        ${watch}
         or originating_run_id in (
-          select runs.id from runs
-            join trigger_occurrences on trigger_occurrences.causal_chain_id = runs.causal_chain_id
-            where trigger_occurrences.trigger_id = ${triggerId}
+          with firings as (select causal_chain_id from trigger_occurrences where trigger_id = ${triggerId} ${selected})
+          select runs.id from runs join firings using (causal_chain_id)
           union
-          select thread_inputs.run_id from thread_inputs
-            join trigger_occurrences on trigger_occurrences.causal_chain_id = thread_inputs.causal_chain_id
-            where trigger_occurrences.trigger_id = ${triggerId} and thread_inputs.run_id is not null))`,
+          select thread_inputs.run_id from thread_inputs join firings using (causal_chain_id)
+          where thread_inputs.run_id is not null))`,
     );
 }
 
@@ -247,17 +259,17 @@ export async function automationLineageStands(
   const run = request.originatingRunId ?? null;
   if (!occurrence && !watch && !run) return true;
   const ended = await sql<{ readonly id: string }>`
-    select t.id from triggers t
-    where t.id in (
-      select trigger_id from trigger_occurrences where id = ${occurrence}
-      union select trigger_id from trigger_watch_activations where id = ${watch}
-      union select o.trigger_id from trigger_occurrences o
+    with origins as (
+      select trigger_id, error from trigger_occurrences where id = ${occurrence}
+      union all select trigger_id, null from trigger_watch_activations where id = ${watch}
+      union all select o.trigger_id, o.error from trigger_occurrences o
         join runs r on r.causal_chain_id = o.causal_chain_id where r.id = ${run}
-      union select o.trigger_id from trigger_occurrences o
+      union all select o.trigger_id, o.error from trigger_occurrences o
         join thread_inputs i on i.causal_chain_id = o.causal_chain_id where i.run_id = ${run}
     )
-    and (t.status = 'paused'
-      or (t.status = 'archived' and t.paused_by is distinct from 'system'))
+    select t.id from triggers t join origins on t.id = origins.trigger_id
+    where origins.error->>'stopRequested' = 'true' or t.status = 'paused'
+      or (t.status = 'archived' and t.paused_by is distinct from 'system')
     limit 1`.execute(database);
   return ended.rows.length === 0;
 }

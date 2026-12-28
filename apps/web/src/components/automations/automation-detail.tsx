@@ -1,27 +1,22 @@
 import { useWorkspaceView } from "../workspace/workspace-view.js";
 import { act as owned, failureWords } from "../use-action.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type FormEvent,
-} from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
+import { useSchedule } from "@opensteer/client/react";
 import { useParams } from "react-router";
 import {
   conversationName,
   mutationIdempotencyKey,
   schedulesClient,
   type HostClient,
+  type ScheduleDetail,
+  type ScheduleItem,
   type TriggerDetail,
 } from "@opensteer/client/host";
 import {
   TRIGGER_SCRIPT_UPDATE_REASON,
   triggerOccurrenceErrorMessage,
   type TriggerOccurrence,
-  type TriggerSummary,
 } from "@opensteer/triggers/models";
 import { AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { useShell } from "../app-shell.js";
@@ -41,8 +36,8 @@ import {
   reminderTimePassed,
   runOutcome,
   runOutput,
-  scheduleStatusWord,
   showRunNow,
+  runControl,
   describeEvent,
   describeRepeating,
   formatFullMoment,
@@ -51,7 +46,6 @@ import {
   inactiveWatchDescription,
   latestRun,
   placeAutomation,
-  withAutomationWait,
   watchState,
   type Tone,
 } from "@opensteer/client/host";
@@ -69,13 +63,9 @@ export function AutomationDetailPage() {
 function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
   const { hostClient, openMobileNavigation, snapshot } = useShell();
   const now = useMinuteClock();
-  const resource = useMemo(
-    () => schedulesClient(hostClient).detail(triggerId),
-    [hostClient, triggerId],
-  );
-  const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot);
-  const detail = state.data?.definition ?? null;
-  useWorkspaceView(detail && { screen: "automation", focusedId: detail.trigger.id });
+  const state = useSchedule(hostClient, triggerId);
+  const detail = state.data;
+  useWorkspaceView(detail && { screen: "automation", focusedId: detail.item.id });
   const error = state.error;
   const missing = state.status === "failed" && state.issue.code === "access-lost";
 
@@ -91,7 +81,12 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
               <span>{error}</span>
               <button
                 className="btn btn--small"
-                onClick={() => void resource.refresh().catch(() => undefined)}
+                onClick={() =>
+                  void schedulesClient(hostClient)
+                    .detail(triggerId)
+                    .refresh()
+                    .catch(() => undefined)
+                }
                 type="button"
               >
                 Try again
@@ -110,8 +105,8 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
         {detail ? (
           <AutomationView
             client={hostClient}
-            detail={detail}
-            machine={machineOf(snapshot, detail.trigger.anchorThreadId)}
+            schedule={detail}
+            machine={machineOf(snapshot, detail.item.anchor.threadId)}
             now={now}
           />
         ) : null}
@@ -129,52 +124,23 @@ function BackToAutomations() {
   );
 }
 
-/** The detail as a list row would describe it, so both say the same thing. */
-function summaryOf(detail: TriggerDetail): TriggerSummary {
-  const latest = detail.occurrences[0];
-  return {
-    ...detail.trigger,
-    anchorThreadTitle: detail.anchorThreadTitle,
-    latestOccurrence: latest
-      ? {
-          completedAt: latest.completedAt,
-          contactLostAt: latest.contactLostAt ?? null,
-          createdAt: latest.createdAt,
-          error: triggerOccurrenceErrorMessage(latest.error),
-          id: latest.id,
-          environmentId: latest.environmentId,
-          ...(latest.sent !== undefined ? { sent: latest.sent } : {}),
-          source: latest.event.source.kind,
-          status: latest.status,
-        }
-      : null,
-    source: detail.revision.source,
-    watch: detail.activation
-      ? { lastError: detail.activation.lastError, observed: detail.activation.observed }
-      : null,
-  };
-}
-
 function AutomationView({
   client,
-  detail,
+  schedule: { definition: detail, item: summary },
   machine,
   now,
 }: {
   readonly client: HostClient;
-  readonly detail: TriggerDetail;
+  readonly schedule: ScheduleDetail;
   readonly machine: string | null;
   readonly now: number;
 }) {
   const navigate = useAreaNavigate();
   const popUps = usePopUps();
   const { trigger } = detail;
-  const { snapshot } = useShell();
-  const summary = withAutomationWait(summaryOf(detail), snapshot.environments);
   const shape = automationShape(detail.revision.source);
   const archived = trigger.status === "archived";
-  const placement = archived ? null : placeAutomation(summary, now);
-  const problem = placement?.problem ?? null;
+  const problem = archived ? null : placeAutomation(summary, now).problem;
   const schedule =
     detail.revision.source.kind === "schedule" ? detail.revision.source.schedule : null;
   const needsRepair = reminderNeedsRepair(detail);
@@ -232,17 +198,8 @@ function AutomationView({
       return "Queued";
     });
 
-  const cancelRun = (occurrenceId: string) =>
-    act(async () => {
-      await client.dispatch({
-        idempotencyKey: mutationIdempotencyKey(`trigger-cancel:${trigger.id}`),
-        occurrenceId,
-        triggerId: trigger.id,
-        type: "trigger.cancel",
-      });
-      await refresh();
-      return "Canceled";
-    });
+  const cancelRun = (occurrence: TriggerOccurrence) =>
+    act(() => schedulesClient(client).endRun(occurrence));
 
   const archive = () =>
     act(async () => {
@@ -278,14 +235,17 @@ function AutomationView({
     });
 
   const canResume = trigger.status === "paused" && !elapsed && !needsRepair;
-  const pauseNotice = automationPauseNotice(trigger);
-  const canRun = showRunNow(summary.source);
+  const pauseNotice = automationPauseNotice(summary);
+  const canRun = showRunNow(summary.source, trigger.pauseReason);
+  const occupied = detail.occurrences.some(
+    ({ status }) => status === "running" || status === "pending",
+  );
 
   return (
     <>
       <PageHeader
         back={<BackToAutomations />}
-        description={statusSentence({ detail, machine, now, problem })}
+        description={statusSentence({ summary, machine, now, problem })}
         title={trigger.name}
       />
 
@@ -314,35 +274,27 @@ function AutomationView({
               <Icon name="clock" /> Change time
             </button>
           ) : null}
-          {canResume ? (
-            <button
-              className={`btn btn--small${problem ? " btn--primary" : ""}`}
-              disabled={pending}
-              onClick={() => void setStatus("active")}
-              type="button"
-            >
-              Resume
-            </button>
-          ) : null}
           {canRun ? (
             <button
               className="btn btn--small"
-              disabled={pending}
+              disabled={pending || occupied}
               onClick={() => void runNow()}
               type="button"
             >
               Run now
             </button>
           ) : null}
-          {trigger.status === "active" ? (
+          {trigger.status === "active" || canResume ? (
             <button
               aria-describedby={pauseNotice ? "automation-pause-note" : undefined}
-              className="btn btn--small"
-              disabled={pending}
-              onClick={() => void setStatus("paused")}
+              aria-disabled={pending}
+              className={`btn btn--small${canResume && problem ? " btn--primary" : ""}`}
+              onClick={(event) => {
+                if (!pending && event.detail < 2) void setStatus(canResume ? "active" : "paused");
+              }}
               type="button"
             >
-              Pause
+              {canResume ? "Resume" : "Pause"}
             </button>
           ) : null}
           <button
@@ -518,7 +470,7 @@ function AutomationView({
           detail={detail}
           disabled={pending || archived}
           now={now}
-          onCancel={(occurrenceId) => void cancelRun(occurrenceId)}
+          onCancel={(occurrence) => void cancelRun(occurrence)}
         />
       )}
 
@@ -533,25 +485,23 @@ function AutomationView({
  * says what; this sentence still says what the automation is.
  */
 function statusSentence(input: {
-  readonly detail: TriggerDetail;
+  readonly summary: ScheduleItem;
   readonly machine: string | null;
   readonly now: number;
   readonly problem: string | null;
 }): string {
-  const { detail, machine, now, problem } = input;
-  const { trigger } = detail;
-  const latest = detail.occurrences[0];
-  const source = detail.revision.source;
-  if (trigger.status === "archived") return "Archived. No new runs can start.";
+  const { summary, machine, now, problem } = input;
+  const { latestOccurrence: latest, source } = summary;
+  if (summary.status === "archived") return "Archived. No new runs can start.";
   if (latest?.status === "pending" && problem) return "Waiting to run.";
   if (latest?.status === "pending" || latest?.status === "running") {
-    const run = latestRun(summaryOf(detail).latestOccurrence, now);
+    const run = latestRun(latest, now);
     if (run?.text === "Waiting for its computer") return "Waiting for its computer to run it.";
     if (run) return `${run.text}.`;
   }
-  if (trigger.status === "paused") {
-    return trigger.pauseReason || source.kind === "watch"
-      ? `${scheduleStatusWord(trigger.status, trigger.pauseReason)}.`
+  if (summary.status === "paused") {
+    return summary.pauseReason || source.kind === "watch"
+      ? `${summary.statusWord}.`
       : "Paused. It won’t run automatically.";
   }
   if (
@@ -765,7 +715,7 @@ function RecentRuns({
   readonly detail: TriggerDetail;
   readonly disabled: boolean;
   readonly now: number;
-  readonly onCancel: (occurrenceId: string) => void;
+  readonly onCancel: (occurrence: TriggerOccurrence) => void;
 }) {
   return (
     <section aria-labelledby="automation-runs" className="automations-group">
@@ -814,10 +764,11 @@ function RunRow({
   readonly downstream: TriggerDetail["downstreamRuns"];
   readonly now: number;
   readonly occurrence: TriggerOccurrence;
-  readonly onCancel: (occurrenceId: string) => void;
+  readonly onCancel: (occurrence: TriggerOccurrence) => void;
 }) {
   const { snapshot } = useShell();
   const glyph = runGlyph[occurrence.status];
+  const control = runControl(occurrence);
   const reply = downstream[0];
   const error = triggerOccurrenceErrorMessage(occurrence.error);
   const output = runOutput(occurrence);
@@ -862,15 +813,14 @@ function RunRow({
           Open
         </AreaLink>
       ) : null}
-      {occurrence.status === "pending" ||
-      (occurrence.status === "running" && occurrence.contactLostAt) ? (
+      {control ? (
         <button
           className="btn btn--small"
           disabled={disabled}
-          onClick={() => onCancel(occurrence.id)}
+          onClick={() => onCancel(occurrence)}
           type="button"
         >
-          {occurrence.status === "running" ? "Mark unknown" : "Cancel"}
+          {control}
         </button>
       ) : null}
     </div>

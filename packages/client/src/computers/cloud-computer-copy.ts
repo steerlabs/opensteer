@@ -8,8 +8,16 @@ export {
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  growthTitle,
   personalLinuxStatus,
   personalComputerPower,
+  restartDetail,
+  sizeView,
+  workersDayChange,
+  workersDayDetail,
+  workersDayTitle,
+  workersTitle,
+  workersView,
   type CloudComputerCopyId,
 } from "@opensteer/control-plane-protocol";
 

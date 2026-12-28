@@ -1878,6 +1878,82 @@ describeStore("shaped agent task tools", (it) => {
     expect(await s.returns()).toHaveLength(1);
   });
 
+  async function helperWaitingForParent(storeFixture: StoreFixture, suffix: string) {
+    const s = await waitingTask(storeFixture, suffix);
+    const binding = await s.startWorker();
+    const thread = (await storeFixture.store.getThreadForOwner(s.task.threadId, s.f.userId))!;
+    const caller: RunCaller = {
+      ...s.caller,
+      thread,
+      key: `run:${s.task.runId}`,
+      claims: {
+        ...s.caller.claims,
+        threadId: thread.id,
+        runId: s.task.runId!,
+        bindingGeneration: binding.bindingGeneration,
+      },
+    };
+    const waitForMessage = (timeoutMs: number, checkLive?: () => Promise<void>) =>
+      s.product.opensteer_task_wait({
+        caller,
+        input: opensteer_task_wait.input.parse({
+          taskId: s.f.thread.id,
+          afterMessageId: s.f.turn.message.id,
+          timeoutMs,
+        }),
+        operationKey: randomUUID(),
+        ...(checkLive ? { checkLive } : {}),
+      });
+    return { ...s, waitForMessage };
+  }
+
+  it("lets a helper wait for its parent's next published message", async ({ storeFixture }) => {
+    const s = await helperWaitingForParent(storeFixture, "wait-parent-message");
+    const pending = s.waitForMessage(20_000, s.checkLive);
+    await s.afterRead(pending);
+    const messageId = createId("message");
+    await storeFixture.store.commitRunnerEvent({
+      environmentId: s.f.environmentId,
+      runnerBootId: s.f.runnerBootId,
+      runnerId: s.f.runnerId,
+      event: pendingEvent({
+        type: "assistant.message",
+        bindingGeneration: s.f.bindingGeneration,
+        environmentId: s.f.environmentId,
+        threadId: s.f.thread.id,
+        runId: s.f.run.id,
+        ordinal: 1,
+        data: {
+          messageId,
+          phase: "commentary",
+          content: [{ type: "text", text: "Use the second draft" }],
+        },
+      }),
+    });
+    await s.wake();
+    expect(await pending).toMatchObject({
+      status: "running",
+      afterMessageId: messageId,
+      items: [{ text: "Use the second draft" }],
+    });
+  });
+
+  it("tells a helper when its parent is waiting for it too", async ({ storeFixture }) => {
+    const s = await helperWaitingForParent(storeFixture, "wait-both-ways");
+    const parent = s.wait(20_000);
+    await s.afterRead(parent);
+    try {
+      expect(await s.waitForMessage(1)).toMatchObject({
+        status: "timed_out",
+        next: expect.stringContaining("waiting for you too"),
+      });
+    } finally {
+      await s.settle();
+      await s.wake();
+      expect(await parent).toMatchObject({ status: "settled", task: { result: "42" } });
+    }
+  });
+
   it("refuses self and ancestor waits", async ({ storeFixture }) => {
     const s = await waitingTask(storeFixture, "wait-ancestry");
     const wait = (threadId: Fixture["thread"]["id"], caller = s.caller) =>
@@ -1887,6 +1963,17 @@ describeStore("shaped agent task tools", (it) => {
         operationKey: randomUUID(),
       });
     await expect(wait(s.f.thread.id)).rejects.toThrow("Cannot wait on yourself");
+    await expect(
+      s.product.opensteer_task_wait({
+        caller: s.caller,
+        input: opensteer_task_wait.input.parse({
+          taskId: s.f.thread.id,
+          afterMessageId: s.f.turn.message.id,
+          timeoutMs: 1,
+        }),
+        operationKey: randomUUID(),
+      }),
+    ).rejects.toThrow("Cannot wait on yourself");
     const child = (await storeFixture.store.getThreadForOwner(s.task.threadId, s.f.userId))!;
     await expect(wait(s.f.thread.id, { ...s.caller, thread: child })).rejects.toThrow(
       "task you are working for",
@@ -2163,6 +2250,13 @@ describeStore("shaped agent task tools", (it) => {
         String(i),
       );
     }
+    // Visiting the same tab in another run must not take a second slot.
+    await place(
+      storeFixture,
+      { ...f, run: { ...f.run, id: runIds.at(-2)! } },
+      { kind: "browser", sessionId, surfaceId: BrowserSurfaceIdSchema.parse("tab-29") },
+      "Same tab, other run",
+    );
     const last = { ...f, run: { ...f.run, id: runIds.at(-1)! } };
     await place(
       storeFixture,

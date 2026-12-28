@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { attachmentMessageMaxCount } from "./attachments.js";
 import { ArtifactContentPartSchema, type ArtifactContentPart } from "./models.js";
-import { hasSecretRequestFields, requestTextMaxLength, type Request } from "./requests.js";
+import {
+  hasSecretRequestFields,
+  requestFormMaxChoices,
+  requestFormMaxFields,
+  requestTextMaxLength,
+  type Request,
+} from "./requests.js";
 import { utf8ByteLength, utf8Prefix } from "./tool-output.js";
 
 /** The files the person attached to one answer. */
@@ -21,11 +27,11 @@ export const AnsweredQuestionSchema = z.object({
     .array(
       z.object({
         prompt: z.string().max(requestTextMaxLength),
-        answer: z.array(z.string().max(100_000)).max(100),
+        answer: z.array(z.string().max(100_000)).max(requestFormMaxChoices),
         attachments: AnswerAttachmentsSchema.optional(),
       }),
     )
-    .max(16),
+    .max(requestFormMaxFields),
   /** Parts were cut to fit the thread; the Request still holds them whole. */
   truncated: z.literal(true).optional(),
 });
@@ -44,11 +50,11 @@ export const PendingQuestionSchema = z.object({
     .array(
       z.object({
         prompt: z.string().max(requestTextMaxLength),
-        options: z.array(PersonQuestionOptionSchema).max(100).optional(),
+        options: z.array(PersonQuestionOptionSchema).max(requestFormMaxChoices).optional(),
         multiSelect: z.literal(true).optional(),
       }),
     )
-    .max(16),
+    .max(requestFormMaxFields),
   truncated: z.literal(true).optional(),
 });
 export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;
@@ -60,13 +66,13 @@ export const SettledPersonQuestionSchema = z.object({
     .array(
       z.object({
         prompt: z.string().max(requestTextMaxLength),
-        options: z.array(PersonQuestionOptionSchema).max(100).optional(),
+        options: z.array(PersonQuestionOptionSchema).max(requestFormMaxChoices).optional(),
         multiSelect: z.literal(true).optional(),
-        answer: z.array(z.string().max(100_000)).max(100),
+        answer: z.array(z.string().max(100_000)).max(requestFormMaxChoices),
         attachments: AnswerAttachmentsSchema.optional(),
       }),
     )
-    .max(16),
+    .max(requestFormMaxFields),
   truncated: z.literal(true).optional(),
 });
 export type SettledPersonQuestion = z.infer<typeof SettledPersonQuestionSchema>;

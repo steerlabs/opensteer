@@ -284,6 +284,13 @@ function readConfig(text, source, directory) {
   return { ...data, mountPath, connection: readConnection(data, directory) };
 }
 
+// How the Account's own image starts (node-runtime in deploy/container/Containerfile), and how it
+// did until its programs were named by path. An extension's image may be of either time.
+const imageStarts = [
+  ["/usr/bin/tini", "--", "/usr/local/bin/node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+  ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+];
+
 function verifyImage({ image, revision: source, version, name }) {
   // Inspect the exact pulled digest, without running the image or logging private metadata.
   execFileSync("docker", ["pull", "--platform", "linux/amd64", image], { stdio: "ignore" });
@@ -310,12 +317,7 @@ function verifyImage({ image, revision: source, version, name }) {
       labels["io.opensteer.development"] === "false" &&
       hasPin("OPENSTEER_SOURCE_REVISION", source) &&
       hasPin("OPENSTEER_RELEASE_VERSION", version) &&
-      isDeepStrictEqual(entrypoint, [
-        "tini",
-        "--",
-        "node",
-        "/usr/local/bin/opensteer-entrypoint.mjs",
-      ]) &&
+      imageStarts.some((start) => isDeepStrictEqual(entrypoint, start)) &&
       isDeepStrictEqual(command, ["node", `dist-${name}/${name}-account.js`]),
     "Account extension digest, image role or release identity does not match",
   );
