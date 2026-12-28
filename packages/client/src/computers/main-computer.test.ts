@@ -275,6 +275,13 @@ describe("Opensteer resting, starting or paused", () => {
     ).toMatchObject({ title: "Switching to your Cloud Computer." });
   });
 
+  it("says how long they pause, as the Home knows it by its size", () => {
+    const detail = (scene: "moving-packing" | "moving-waiting", pause: "minute" | "minutes") =>
+      line({ mainComputer: { ...status(scene), pause } })!.detail;
+    expect(detail("moving-packing", "minute")).toBe("Agents pause for about a minute.");
+    expect(detail("moving-waiting", "minutes")).toBe("Agents pause for a few minutes.");
+  });
+
   it("goes on with one line until the Cloud Computer's own computer can work", () => {
     const starting = { title: "Starting your Cloud Computer.", detail: goesOn };
     const cloud = { identityConfig: { homeKind: "cloud-computer" } };
@@ -396,6 +403,18 @@ describe("Run your agents here, on a computer's own page", () => {
       detail:
         "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
     });
+    // How long agents pause, where the Home says it.
+    const { detail } = runAgentsHere(
+      {
+        identityConfig: { homeKind: "cloud-computer" } as HostSnapshot["identityConfig"],
+        machines: [air],
+        mainComputer: { ...status("ok"), pause: "minutes" },
+      },
+      air.id,
+    )!.question!;
+    expect(detail).toMatch(
+      /^Your task history moves to MacBook Air\. Your agents pause for a few minutes\. Your Cloud Computer turns off\./u,
+    );
     // One that Opensteer gave has no subscription.
     expect(page(air, "ok", "cloud-computer", cloud({ given: true }))!.question!.detail).toBe(
       "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",

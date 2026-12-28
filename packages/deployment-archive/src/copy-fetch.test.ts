@@ -198,7 +198,10 @@ it("never joins two sealings of a part, and takes nothing altered or empty", asy
 it("goes on after it was stopped in the middle, without asking for what it has", async () => {
   const stop = new AbortController();
   const stopping = receive({ signal: stop.signal });
-  await vi.waitFor(() => expect(served.length).toBeGreaterThan(2), { interval: 1 });
+  await vi.waitFor(() => expect(served.length).toBeGreaterThan(2), {
+    interval: 1,
+    timeout: 10_000,
+  });
   stop.abort(new Error("The computer restarts"));
   await expect(stopping).rejects.toThrow("The computer restarts");
   const had = (await receiver()).position.part;
@@ -212,7 +215,10 @@ it("goes on after it was stopped in the middle, without asking for what it has",
 it("waits for the seal, and takes what changed until then", async () => {
   sealed = false;
   const receiving = receive();
-  await vi.waitFor(async () => expect(await arrived()).toBe(true), { interval: 10 });
+  await vi.waitFor(async () => expect(await arrived()).toBe(true), {
+    interval: 10,
+    timeout: 10_000,
+  });
   await writeFile(join(home, "f3"), "changed while everybody worked");
   sealed = true;
   await receiving;

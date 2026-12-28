@@ -588,23 +588,34 @@ describe("Runner data directory lease", () => {
 
   it("tells an owner that an earlier Runner took over, and the other way round", async () => {
     const directory = await temporaryDirectory();
-    const paused = { ...timings, renewalIntervalMs: timings.staleAfterMs * 3 };
-    const owner = await RunnerDataDirectoryLock.acquire(directory, paused);
-    const lost = new Promise((resolve) => owner.onLost(resolve));
-    const earlier = await acquireAsEarlierRunner(directory);
+    // A long window, which no busy machine takes to notice one renewal.
+    const window = { ...timings, staleAfterMs: 2_000 };
+    /** What a sleep longer than the window leaves behind, without waiting for it. */
+    const runOut = () => {
+      const past = new Date(Date.now() - window.staleAfterMs * 4);
+      return utimes(lockPath(directory), past, past);
+    };
+
+    const owner = await acquireAsleep(() => RunnerDataDirectoryLock.acquire(directory, window));
+    const lost = new Promise((resolve) => owner.lock.onLost(resolve));
+    await runOut();
+    const earlier = await acquireAsEarlierRunner(directory, window);
+    owner.wake();
     await expect(lost).resolves.toBeInstanceOf(Error);
-    await owner.release();
-    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+    await owner.lock.release();
+    await expect(RunnerDataDirectoryLock.acquire(directory, window)).rejects.toThrow(
       "already using",
     );
     await earlier.release();
 
-    const pausedEarlier = await acquireAsEarlierRunner(directory, paused);
-    const earlierLost = new Promise<void>((resolve) => pausedEarlier.onLost(resolve));
-    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    const asleep = await acquireAsleep(() => acquireAsEarlierRunner(directory, window));
+    const earlierLost = new Promise<void>((resolve) => asleep.lock.onLost(resolve));
+    await runOut();
+    const successor = await RunnerDataDirectoryLock.acquire(directory, window);
+    asleep.wake();
     await earlierLost;
-    await pausedEarlier.release();
-    await expect(acquireAsEarlierRunner(directory)).rejects.toThrow("already using");
+    await asleep.lock.release();
+    await expect(acquireAsEarlierRunner(directory, window)).rejects.toThrow("already using");
     await successor.release();
   });
 });
@@ -622,6 +633,22 @@ async function writeAbandonedLock(path: string, ageMs: number): Promise<void> {
   if (ageMs > 0) {
     const past = new Date(Date.now() - ageMs);
     await utimes(path, past, past);
+  }
+}
+
+/** A Runner whose computer sleeps from now on: it renews nothing until `wake`, then once. */
+async function acquireAsleep<Lock>(
+  acquire: () => Promise<Lock>,
+): Promise<{ readonly lock: Lock; readonly wake: () => void }> {
+  let wake: (() => void) | undefined;
+  const interval = vi.spyOn(globalThis, "setInterval").mockImplementation(((renew: () => void) => {
+    wake = renew;
+    return setTimeout(() => undefined, 0);
+  }) as typeof setInterval);
+  try {
+    return { lock: await acquire(), wake: () => wake!() };
+  } finally {
+    interval.mockRestore();
   }
 }
 

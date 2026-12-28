@@ -599,6 +599,33 @@ describe("the plaintext container", () => {
     }
   });
 
+  it("doesn't pack a database again that travels alone, in the format every release reads", async () => {
+    const dump = Buffer.alloc(1024 * 1024, "packed already ");
+    await writeFile(join(root, "dump"), dump);
+    const alone: ArchiveManifest = { ...manifest, copied: true, trees: [] };
+    const output = new PassThrough();
+    const archived = buffer(output);
+    await packArchive(
+      {
+        manifest: alone,
+        databaseDumpPath: join(root, "dump"),
+        trees: [],
+        credentialKey: Buffer.alloc(32, 9),
+        spoolDirectory: root,
+      },
+      output,
+    );
+    const archive = await archived;
+    expect(archive.length).toBeGreaterThan(dump.length);
+    // Any gzip and tar open it, as they did before.
+    const listed: string[] = [];
+    await list({ input: archive, onEntry: ({ path }) => void listed.push(path) });
+    expect(listed).toEqual(["manifest.json", "database.dump", "keys/credential-key"]);
+    const read = await unpackPlain(Readable.from([archive]), join(root, "out"));
+    expect(read).toMatchObject({ manifest: alone, credentialKey: Buffer.alloc(32, 9) });
+    expect((await readFile(join(root, "out", "database.dump"))).equals(dump)).toBe(true);
+  });
+
   it("never overwrites a file already in a target", async () => {
     const archive = await sourceArchive();
     const out = join(root, "out");

@@ -319,6 +319,21 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     });
   });
 
+  it("says by its own size how long a switch pauses agents", async ({ storeFixture }) => {
+    const { database, createRunFixture } = storeFixture;
+    await createRunFixture("main-computer-pause");
+    await ensureMainComputerRow(database);
+    const row = (await readMainComputer(database))!;
+    // This made-up Home is small.
+    expect(mainComputerStatus(row)!.pause).toBe("minute");
+    const pause = (databaseBytes: string) => mainComputerStatus({ ...row, databaseBytes })!.pause;
+    expect(pause("299999999")).toBe("minute");
+    expect(pause("300000000")).toBe("minutes");
+    // Once it moved there is nothing to wait for here.
+    await recordSuperseded(database, { epoch: 2, at: new Date() });
+    expect(mainComputerStatus(await readMainComputer(database))).not.toHaveProperty("pause");
+  });
+
   it("fires no schedule while the Home may not start work, and fires it once it may", async ({
     storeFixture,
   }) => {

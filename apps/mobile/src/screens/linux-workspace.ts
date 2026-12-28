@@ -5,6 +5,8 @@ import {
   linuxWakeDetail,
   personalComputerPower,
   linuxWorkspaceTitles,
+  restartDetail,
+  sizeView,
   workersTitle,
   workersView,
 } from "@opensteer/client/computers";
@@ -13,6 +15,7 @@ import type {
   LinuxWorkspaceChangeRequest,
 } from "@opensteer/control-plane-protocol";
 import { Alert } from "react-native";
+import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 export function linuxWorkspaceSection(
@@ -182,6 +185,45 @@ export function linuxWorkspaceSection(
                     enabled: false,
                   }),
               },
+            ],
+          );
+        },
+      });
+  }
+
+  // What costs more is allowed on a computer, where its price stands beside it: larger sizes and
+  // a higher daily limit are not offered here.
+  const size = sizeView(workspace, !phoneShowsCloudComputerPrice);
+  if (size) {
+    const { keep, keepLabel, restart } = size;
+    rows.push({
+      key: "size",
+      kind: "text",
+      label: size.title,
+      ...(size.detail ? { detail: size.detail } : {}),
+    });
+    if (keep && keepLabel)
+      rows.push({
+        key: "keep-size",
+        kind: "button",
+        label: keepLabel,
+        disabled: waiting,
+        onPress: () => change(keep),
+      });
+    if (restart)
+      rows.push({
+        key: "resize",
+        kind: "button",
+        label: "Restart now",
+        disabled: waiting,
+        onPress: () => {
+          if (waiting) return;
+          Alert.alert(
+            "Restart now?",
+            `${size.detail} ${restartDetail} Opensteer on your Mac or PC lists what runs there now.`,
+            [
+              { text: "Cancel", style: "cancel" },
+              { text: "Restart now", style: "destructive", onPress: () => change(restart) },
             ],
           );
         },

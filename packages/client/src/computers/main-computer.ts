@@ -51,6 +51,8 @@ export const mainComputerCopy = {
     "Everything is still on {computer}. Try switching again after your Cloud Computer updates automatically.",
   "switch.resting": "Switching to {target}.",
   "switch.paused": "Agents are paused.",
+  "switch.pause.minute": "{agents} pause for about a minute.",
+  "switch.pause.minutes": "{agents} pause for a few minutes.",
   "switch.done": "Your agents run on {computer} now.",
   "switch.here": "Run your agents here",
   "switch.asleep": "Wake it to switch",
@@ -58,9 +60,9 @@ export const mainComputerCopy = {
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your task history moves to {computer}. {off}. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+    "Your task history moves to {computer}. {pause}{off}. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
   "switch.leavesGivenCloudDetail":
-    "Your task history moves to {computer}. {off}. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",
+    "Your task history moves to {computer}. {pause}{off}. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",
   "switch.cloudOff": "Your Cloud Computer turns off",
   "switch.cloudOffEnds": "Your Cloud Computer turns off, and programs still running on {them} end",
   "switch.cloudOffEndsKept":
@@ -300,6 +302,10 @@ export function mainComputerStopCommand({
   };
 }
 
+/** How long agents pause in a switch, where the Home knows it. */
+const pauseWords = ({ pause }: MainComputerStatus, agents: string) =>
+  pause ? mainComputerWords(`switch.pause.${pause}`, { agents }) : null;
+
 /** The one line above every message box while agents can't work, and for no other time. */
 export function mainComputerNotice(
   snapshot: Pick<
@@ -311,7 +317,7 @@ export function mainComputerNotice(
   if (status?.state === "moving")
     return {
       title: mainComputerWords("switch.resting", { target: mainComputerTargetName(status.target) }),
-      detail: mainComputerWords("switch.paused"),
+      detail: pauseWords(status, "Agents") ?? mainComputerWords("switch.paused"),
     };
   const paused = mainComputerPaused(status);
   if (paused) return paused;
@@ -408,6 +414,7 @@ export function runAgentsHere(
   const machine = snapshot.machines.find(({ id }) => id === machineId);
   const device = machine && mainComputerDevices([machine])[0];
   if (!device) return null;
+  const pause = pauseWords(status, "Your agents");
   return {
     line: device.state === "ready" ? null : mainComputerWords(`switch.${device.state}`),
     target: { kind: "device", deviceId: device.deviceId },
@@ -417,7 +424,11 @@ export function runAgentsHere(
             title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
             detail: mainComputerWords(
               cloud?.given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
-              { computer: machine.name, off: cloudTurnsOff(cloud) },
+              {
+                computer: machine.name,
+                pause: pause ? `${pause} ` : "",
+                off: cloudTurnsOff(cloud),
+              },
             ),
           }
         : null,

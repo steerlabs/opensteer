@@ -417,6 +417,7 @@ the wished size, also yours, and so does a moment in which nothing runs
 there, unless you keep the computer running. Nothing is stopped for it. In the
 same two places you see the size and its price, and **Restart now** changes it
 at once. On your Mac or PC it first names what that ends.
+The phone app shows the size and has **Restart now** too.
 Files stay, tasks at work go on by themselves, and programs left running end
 and are named to their tasks. More than 32 GB needs **May grow big**.
 

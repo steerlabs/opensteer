@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, readlink, rm, type FileHandle } from "node
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createGunzip, createGzip } from "node:zlib";
+import { constants, createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
 import {
   noFollowFlag,
@@ -120,7 +120,11 @@ export async function packArchive(
     yield zeroBlock;
     yield zeroBlock;
   };
-  await pipeline(entries, createGzip(), output);
+  // The dump is packed already. Once more takes longer than saving it, while everybody waits for a
+  // move, and saves nothing. Unpacked in the same format, so every release reads it.
+  const level =
+    input.trees.length > 0 ? constants.Z_DEFAULT_COMPRESSION : constants.Z_NO_COMPRESSION;
+  await pipeline(entries, createGzip({ level }), output);
   return report;
 }
 

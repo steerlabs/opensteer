@@ -31,7 +31,12 @@ volume_mounts() {
 
 restic_container() {
   local restic_image=${OPENSTEER_HOME_RESTIC_IMAGE:-restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76}
-  docker run --rm --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
+  local mode=(run --rm)
+  if [[ $1 == create ]]; then
+    mode=(create --label "org.opensteer.backup=$home_dir")
+    shift
+  fi
+  docker "${mode[@]}" --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
     --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
     --security-opt no-new-privileges:true --entrypoint /bin/sh \
     "${backup_mounts[@]}" --mount "type=bind,src=$staging,dst=/snapshot" \
@@ -126,10 +131,11 @@ check_backup_repository() {
 }
 
 backup_home() {
-  local snapshot_id completed_at
+  local snapshot_id completed_at upload_id
   check_backup_repository
   echo 'Stopping Home services to capture the database and files together.'
-  durable_marker "$home_dir/backup.resume"
+  printf '%s\n' "${staging##*/}" > "$staging/resume"
+  publish_file "$staging/resume" "$home_dir/backup.resume"
   resume_after_backup=true
   compose stop "${services[@]}"
   echo 'Saving the database.'
@@ -137,23 +143,37 @@ backup_home() {
   cp "$identity_secrets/"{auth_secret,environment_id} "$staging/"
   volume_mounts /snapshot/volumes ,readonly
   echo 'Uploading the encrypted snapshot.'
-  restic_container "$restic_script"'
+  # Keep the daemon's exact ID before starting it. Disconnecting the client
+  # does not stop a running container. Make restic itself receive the signal.
+  upload_id=$(restic_container create "$restic_script"'
     export RESTIC_PROGRESS_FPS=0.2
-    snapshot backup --json --host "$1" --tag opensteer-home --exclude=/snapshot/volumes/runner-data/private/reply-folders \
+    set -- backup --json --host "$1" --tag opensteer-home --exclude=/snapshot/volumes/runner-data/private/reply-folders \
       /snapshot/database.dump /snapshot/auth_secret /snapshot/environment_id /snapshot/volumes
-  ' "$hostname" | tee "$staging/restic-result.jsonl" | jq --unbuffered -r '
-    select(.message_type == "status") |
-    "Uploaded \((.percent_done // 0) * 100 | floor)% (\(.files_done // 0) of \(.total_files // 0) files)"'
+    if [ -f /backups/ca.pem ]; then set -- --cacert /backups/ca.pem "$@"; fi
+    exec restic --no-cache "$@"
+  ' "$hostname")
+  [[ $upload_id =~ ^[0-9a-f]{64}$ ]] || fail "Docker did not identify the backup container."
+  # Keep the lock with the supervisor and worker only. After a hard kill,
+  # maintenance can then run even while the Docker client is attached.
+  {
+    docker start --attach "$upload_id" | tee "$staging/restic-result.jsonl" | jq --unbuffered -r '
+      select(.message_type == "status") |
+      "Uploaded \((.percent_done // 0) * 100 | floor)% (\(.files_done // 0) of \(.total_files // 0) files)"'
+  } 9>&-
+  [[ $(docker wait "$upload_id") == 0 ]] || fail "The backup upload did not finish."
+  docker rm "$upload_id" >/dev/null
+  snapshot_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id' "$staging/restic-result.jsonl")
+  [[ $snapshot_id =~ ^[0-9a-f]{8,64}$ ]] || fail "Missing backup snapshot ID."
   completed_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-  snapshot_id=$(jq -ser '.[] | select(.message_type == "summary") | .snapshot_id | select(test("^[0-9a-f]{8,64}$"))' "$staging/restic-result.jsonl")
   printf 'snapshot %s saved\n' "$snapshot_id"
   echo 'Starting Home services.'
-  resume_after_backup=false
   if ! start_pod; then
+    resume_after_backup=false
     backup_failure restart-failed
     echo "Snapshot $snapshot_id was saved, but the Home did not start again. Start it with: sudo opensteer-home start" >&2
     return 1
   fi
+  resume_after_backup=false
   rm -f -- "$home_dir/backup.resume"
   if [[ $action == scheduled-backup ]]; then report_backup "$snapshot_id" "$completed_at"; fi
 }
@@ -347,17 +367,61 @@ restore_home() {
   restore_rollback
 }
 
+# The Home lock excludes another backup. Recovery also runs after a hard
+# kill, when the worker is gone and only Docker knows the container IDs.
+remove_backup_uploads() {
+  local ids id filter="label=org.opensteer.backup=$home_dir"
+  ids=$(docker ps -aq --no-trunc --filter "$filter") || return 1
+  [[ -n $ids ]] || return 0
+  while IFS= read -r id; do
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+    docker stop "$id" >/dev/null || true
+    docker rm -f "$id" >/dev/null || true
+  done <<< "$ids"
+  ids=$(docker ps -aq --no-trunc --filter "$filter") || return 1
+  [[ -z $ids ]]
+}
+
+finish_interrupted_backup() {
+  remove_backup_uploads ||
+    fail "Could not confirm the backup container is gone. The Home was left stopped. Maintenance will retry."
+  local directory summary id
+  directory=$(cat "$home_dir/backup.resume")
+  # Older releases wrote an empty marker. Never guess a staging directory.
+  if [[ $directory =~ ^backup\.[[:alnum:]]{6}$ && -d $home_dir/$directory && ! -L $home_dir/$directory ]]; then
+    summary="$home_dir/$directory/restic-result.jsonl"
+    if [[ ${1:-recovery} != failed && -f $summary && ! -L $summary ]]; then
+      id=$(jq -sr '.[] | select(.message_type == "summary") | .snapshot_id' "$summary" 2>/dev/null) || id=
+      if [[ $id =~ ^[0-9a-f]{8,64}$ ]]; then
+        echo "Check snapshot $id with sudo opensteer-home snapshots." >&2
+      else
+        echo "The backup was interrupted. It may already have been saved. Check with sudo opensteer-home snapshots." >&2
+      fi
+    fi
+    # The live worker still owns its files and reports cleanup below.
+    if [[ $# == 0 ]]; then
+      rm -rf -- "$home_dir/$directory" || echo 'Could not remove the unfinished files.' >&2
+    fi
+  fi
+}
+
 cleanup_backup() {
   local result=$?
-  trap - EXIT INT TERM HUP
-  if [[ -n ${backup_signal:-} ]]; then echo "The operation was stopped by $backup_signal." >&2; fi
+  trap '' INT TERM HUP
+  trap - EXIT
+  if $resume_after_backup; then
+    if [[ -z ${backup_signal:-} ]]; then echo 'The backup failed.' >&2; fi
+    finish_interrupted_backup "${backup_signal:-failed}"
+  fi
   if $cleanup_restore; then
     restore_rollback || echo 'Restore recovery is pending. The journal was retained.' >&2
   fi
-  rm -rf -- "$staging"
-  if ((result != 0)); then echo 'Its unfinished files were removed.' >&2; fi
+  if [[ -n $staging ]] && ! rm -rf -- "$staging"; then
+    echo 'Could not remove the unfinished files.' >&2
+    result=1
+  elif ((result != 0)); then echo 'Its unfinished files were removed.' >&2; fi
   if ${resume_after_backup:-false}; then
-    echo 'The backup did not finish after Home services were stopped. Starting them again.' >&2
+    echo 'Starting Home services again.' >&2
     if start_pod; then
       rm -f -- "$home_dir/backup.resume"
       echo 'Home services were started again.' >&2
@@ -367,6 +431,54 @@ cleanup_backup() {
     fi
   fi
   exit "$result"
+}
+
+backup_signals() {
+  trap 'backup_signal=SIGINT; exit 130' INT
+  trap 'backup_signal=SIGTERM; exit 143' TERM
+  trap 'backup_signal=SIGHUP; exit 129' HUP
+}
+
+# This job owns staging until its EXIT trap has finished recovering the Home.
+backup_operation() {
+  set +m
+  # Bash may unwind a function's locals before its EXIT handler. These
+  # belong to the worker process and live through its last cleanup.
+  staging= resume_after_backup=false cleanup_restore=false
+  trap cleanup_backup EXIT
+  backup_signals
+  if $interrupted; then exit 143; fi
+  staging=$(mktemp -d "$home_dir/backup.XXXXXX")
+  if [[ $action == snapshots ]]; then
+    [[ $# == 0 ]] || fail "Usage: opensteer-home snapshots"
+    restic_container "$restic_script"'snapshot snapshots --no-lock --host "$1" --tag opensteer-home' "$hostname"
+  elif [[ $action == restore ]]; then
+    restore_home "$@"
+  else
+    [[ $# == 0 ]] || fail "Usage: opensteer-home backup"
+    backup_home
+  fi
+  # Bash 3 can finish an asynchronous function without running its EXIT trap.
+  exit 0
+}
+
+interrupt_backup() {
+  # Report what the caller sent, before forwarding TERM to the worker.
+  if ! $interrupted; then echo "The operation was stopped by $1." >&2; fi
+  interrupted=true
+  if [[ -n $operation ]] && ! $forwarded; then
+    trap '' INT TERM HUP
+    forwarded=true
+    # Only this shell can assign another job number. Check the leader and
+    # use the exact number even if the current job changes before the signal.
+    local job leader='^\[([0-9]+)\][+ -]?[[:space:]]+([0-9]+)[[:space:]]'
+    while IFS= read -r job; do
+      if [[ $job =~ $leader && ${BASH_REMATCH[2]} == "$operation" ]]; then
+        kill -TERM "%${BASH_REMATCH[1]}" 2>/dev/null || true
+        break
+      fi
+    done <<<"$(jobs -l)"
+  fi
 }
 
 backup_command() {
@@ -385,7 +497,7 @@ backup_command() {
       fail "Managed Cloud Computers are restored through the Opensteer Account."
     fi
   fi
-  local backup_mounts=() volume_args=() project hostname staging resume_after_backup=false cleanup_restore=false restored volume_set identity_secrets
+  local backup_mounts=() volume_args=() project hostname restored volume_set identity_secrets
   if ! backup_config; then
     [[ $action == scheduled-backup ]] && return 0
     fail "Configure RESTIC_REPOSITORY_FILE, RESTIC_PASSWORD_FILE, AWS_ACCESS_KEY_ID_FILE, and AWS_SECRET_ACCESS_KEY_FILE."
@@ -395,34 +507,26 @@ backup_command() {
     project=$(compose_project)
     restore_state
   fi
-  staging=$(mktemp -d "$home_dir/backup.XXXXXX")
   rm -f -- "$home_dir/backup.failure"
-  # The EXIT trap must run while these local variables and the operation lock are in scope.
-  # Interruption and termination end it like any failure, so cleanup always runs.
-  (
-    trap cleanup_backup EXIT
-    trap 'backup_signal=SIGINT; exit 130' INT
-    trap 'backup_signal=SIGTERM; exit 143' TERM
-    trap 'backup_signal=SIGHUP; exit 129' HUP
-    if [[ $action == snapshots ]]; then
-      [[ $# == 0 ]] || fail "Usage: opensteer-home snapshots"
-      restic_container "$restic_script"'snapshot snapshots --no-lock --host "$1" --tag opensteer-home' "$hostname"
-    elif [[ $action == restore ]]; then
-      restore_home "$@"
-    else
-      [[ $# == 0 ]] || fail "Usage: opensteer-home backup"
-      backup_home
-    fi
-  ) &
-  local operation=$! status=0
-  # A signal to this command reaches the operation and the command it is running, which
-  # returns at once; the operation then cleans up before this command returns.
-  trap 'kill -TERM "$operation" 2>/dev/null; pkill -TERM -P "$operation" 2>/dev/null || true' INT TERM HUP
-  wait "$operation" || status=$?
-  while kill -0 "$operation" 2>/dev/null; do
-    status=0
+  # Give the operation and its pipelines a private job. Keep the operation
+  # lock through cleanup, even when the parent is interrupted repeatedly.
+  local operation= status=0 interrupted=false forwarded=false shell_flags=$-
+  trap 'interrupt_backup SIGINT' INT
+  trap 'interrupt_backup SIGTERM' TERM
+  trap 'interrupt_backup SIGHUP' HUP
+  set -m
+  backup_operation "$@" </dev/null &
+  operation=$!
+  [[ $shell_flags == *m* ]] || set +m
+  if $interrupted; then
+    interrupt_backup
+  else
     wait "$operation" || status=$?
-  done
+  fi
+  if $interrupted; then
+    wait "$operation" 2>/dev/null || true
+    status=143
+  fi
   trap - INT TERM HUP
   if [[ $action == scheduled-backup ]] && declare -F record_backup_result >/dev/null; then
     if ((status == 0)); then
