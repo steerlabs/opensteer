@@ -380,12 +380,13 @@ function cleanupProject(name, extraVolumes = []) {
       .split("\n")
       .filter((volume) => staged.test(volume)),
   );
+  // After a restore, this project's containers use the staged project's volumes.
+  if (ids.length) docker(["rm", "-f", ...ids]);
   for (const stage of new Set(
     volumes.filter((volume) => staged.test(volume)).map((volume) => volume.split("_")[0]),
   )) {
     cleanupProject(stage);
   }
-  if (ids.length) docker(["rm", "-f", ...ids]);
   if (networks.length) docker(["network", "rm", ...networks]);
   const remaining = new Set(docker(["volume", "ls", "-q"]).split("\n"));
   const owned = [...new Set([...volumes, ...extraVolumes])].filter((volume) =>
