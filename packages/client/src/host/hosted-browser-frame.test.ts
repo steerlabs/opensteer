@@ -336,4 +336,105 @@ describe("HostedBrowserFrame", () => {
     expect(release).toHaveBeenCalledOnce();
     expect(host.load).not.toHaveBeenCalled();
   });
+
+  it("preopen warms admission before mount and serves the held ticket immediately on click without a second /open", async () => {
+    vi.useFakeTimers();
+    const ticket = deferred<HostedOpenResult>();
+    const open = vi.fn(() => ticket.promise);
+    const phases: string[] = [];
+    const frame = new HostedBrowserFrame(
+      { browserId: "second-profile", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+
+    // Committed pointerdown before HostedBrowserView mounts.
+    frame.preopen();
+    expect(open).toHaveBeenCalledOnce();
+    // Repeated preopen is a no-op.
+    frame.preopen();
+    expect(open).toHaveBeenCalledOnce();
+
+    // Ticket arrives before click mounts the frame: held cleanly, no error, no load.
+    ticket.resolve({
+      url: "https://run.opensteer.test/source/slot-2/browser.html?door=preopened1",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phases).toEqual([]);
+
+    // Click mounts and shows the frame (even without a tab resume): loads preopened ticket
+    // immediately with NO second /open and NO hijacked ?tab= parameter.
+    const host = makeHost();
+    frame.mount(host);
+    frame.visibility(true, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledOnce();
+    expect(host.load).toHaveBeenCalledOnce();
+    const loadedUrl = (host.load as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
+    expect(loadedUrl).toContain("door=preopened1");
+    expect(loadedUrl).not.toContain("tab=");
+  });
+
+  it("preopen fails closed with offline retry if held ticket matches host.parent origin", async () => {
+    vi.useFakeTimers();
+    const open = vi.fn(async () => ({
+      url: "https://app.opensteer.test/source/slot-2/browser.html?door=same-origin",
+    }));
+    const phases: string[] = [];
+    const frame = new HostedBrowserFrame(
+      { browserId: "second-profile", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.preopen();
+    await vi.advanceTimersByTimeAsync(0);
+    const host = makeHost({ parent: "https://app.opensteer.test" });
+    frame.mount(host);
+    frame.visibility(true, true, "tab-2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.load).not.toHaveBeenCalled();
+    expect(phases.at(-1)).toBe("offline");
+  });
+
+  it("preopen joins an in-flight request when clicked before reply, and never retries on an abandoned wait", async () => {
+    vi.useFakeTimers();
+    const inFlight = deferred<HostedOpenResult>();
+    const open = vi.fn(() => inFlight.promise);
+    const frame = new HostedBrowserFrame(
+      { browserId: "second-profile", watch: false },
+      makeHome(open),
+      () => {},
+      () => {},
+      () => {},
+    );
+    frame.preopen();
+    const host = makeHost();
+    frame.mount(host);
+    frame.visibility(true, true, "tab-2");
+    // Must reuse the single in-flight preopen call.
+    expect(open).toHaveBeenCalledOnce();
+    inFlight.resolve({
+      url: "https://run.opensteer.test/source/slot-2/browser.html?door=joined1",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.load).toHaveBeenCalledOnce();
+    expect((host.load as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toContain("door=joined1");
+
+    // Abandoned preopen that gets {waiting} must NOT schedule retries while unmounted/hidden.
+    const abandonedOpen = vi.fn(async () => ({ waiting: "opening" as const }));
+    const frame2 = new HostedBrowserFrame(
+      { browserId: "abandoned", watch: false },
+      makeHome(abandonedOpen),
+      () => {},
+      () => {},
+      () => {},
+    );
+    frame2.preopen();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(abandonedOpen).toHaveBeenCalledOnce();
+  });
 });

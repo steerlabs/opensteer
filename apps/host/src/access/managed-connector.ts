@@ -52,7 +52,7 @@ export class ManagedConnector {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #again = false;
-  #closed = false;
+  readonly #closing = new AbortController();
 
   constructor(options: {
     readonly remoteAccess: Pick<
@@ -83,7 +83,7 @@ export class ManagedConnector {
   }
 
   start(): void {
-    if (this.#closed || this.#running || this.#timer) return;
+    if (this.#closing.signal.aborted || this.#running || this.#timer) return;
     this.#schedule(0);
   }
 
@@ -98,12 +98,12 @@ export class ManagedConnector {
 
   /** Runs one step now: starts the connector when it is not running, then reports its liveness. */
   async tick(): Promise<void> {
-    if (this.#closed) return;
+    if (this.#closing.signal.aborted) return;
     let startedAt: number | undefined;
     if (!this.#child) {
       const credential = await this.#remoteAccess.ensureManagedConnect(this.#localOrigin);
       // Not linked to its Account yet (a Cloud Computer before its claim): nothing to connect.
-      if (!credential || this.#closed) return;
+      if (!credential || this.#closing.signal.aborted) return;
       await this.#launch(credential.tunnelToken);
       startedAt = Date.now();
     }
@@ -113,16 +113,16 @@ export class ManagedConnector {
       const child = this.#child;
       ready = child ? await this.#ready(child.metricsPort) : false;
       if (child && ready) child.wasReady = true;
-      if (ready || !child || this.#closed) break;
+      if (ready || !child || this.#closing.signal.aborted) break;
       if (startedAt === undefined || Date.now() - startedAt > connectorStartupMs) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    if (this.#closed) return;
+    if (this.#closing.signal.aborted) return;
     await this.#remoteAccess.publishManagedProjection(ready ? "ready" : "offline");
   }
 
   async close(): Promise<void> {
-    this.#closed = true;
+    this.#closing.abort();
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     await this.#running?.catch(() => undefined);
@@ -136,7 +136,7 @@ export class ManagedConnector {
         .catch((error: unknown) => this.#onError(error))
         .finally(() => {
           this.#running = undefined;
-          if (!this.#closed) this.#schedule(this.#again ? 0 : this.#intervalMs);
+          if (!this.#closing.signal.aborted) this.#schedule(this.#again ? 0 : this.#intervalMs);
           this.#again = false;
         });
     }, delayMs);
@@ -153,9 +153,11 @@ export class ManagedConnector {
       [
         "tunnel",
         "--no-autoupdate",
+        // Within this time it tells Cloudflare that it goes. With none it can't, and for some
+        // seconds requests still go to a connector that is no more, also once the next one is up.
         // The Host is stopping too; long-lived tunnel sockets cannot drain on their own.
         "--grace-period",
-        "0s",
+        "1s",
         "--loglevel",
         "warn",
         "--metrics",
@@ -200,7 +202,7 @@ export class ManagedConnector {
       const response = await this.#fetch(`http://127.0.0.1:${metricsPort}/ready`, {
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.any([this.#closing.signal, AbortSignal.timeout(5_000)]),
       });
       await response.body?.cancel();
       return response.status === 200;

@@ -412,6 +412,7 @@ export function managedWorkspaceComputer(
     confirmed?: boolean;
   };
   const departures = new Map<RunnerId, Departure>();
+  const ending = new AbortController();
   function expectBack({ runnerId, connectionGeneration }: Connection, reason: Departure["reason"]) {
     const prior = departures.get(runnerId);
     // Repeated wake requests must never move the estimate or the deadline.
@@ -451,7 +452,8 @@ export function managedWorkspaceComputer(
       return;
     if (stop.confirmed === undefined) {
       stop.confirmed = false;
-      void post(row.idempotencyKey, AbortSignal.timeout(quietMs), managedWorkspaceStatusPath)
+      const signal = AbortSignal.any([ending.signal, AbortSignal.timeout(quietMs)]);
+      void post(row.idempotencyKey, signal, managedWorkspaceStatusPath)
         .catch(() => undefined)
         .then((response) => {
           if (departures.get(row.runnerId) !== stop) return;
@@ -478,6 +480,7 @@ export function managedWorkspaceComputer(
       if (prior && prior.generation < connectionGeneration) departures.delete(runnerId);
     },
     close() {
+      ending.abort();
       departures.clear();
     },
     stopping(connection: Connection, updating: boolean) {

@@ -1827,19 +1827,19 @@ describe("LocalRunnerService", () => {
       }
     });
 
-    it("tries again with each refusal of its Runner, however long the Host takes", async () => {
+    it("goes on trying however long the Host takes, with one refusal of its Runner or more", async () => {
       const device = await restored(Array.from({ length: 7 }, () => missing));
       try {
-        for (const attempts of [3, 6]) {
-          device.refuse();
-          await eventually(async () => {
-            await device.state();
-            return device.attempts() === attempts;
-          });
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
         device.refuse();
-        await eventually(() => device.attempts() === 8);
+        await eventually(async () => {
+          await device.state();
+          return device.attempts() >= 4;
+        });
+        device.refuse();
+        await eventually(async () => {
+          await device.state();
+          return device.attempts() === 8;
+        });
         expect(await device.state()).toBe("ready");
         expect(device.seen).not.toContain("sign-in-again");
       } finally {
@@ -1877,8 +1877,11 @@ describe("LocalRunnerService", () => {
   });
 
   describe("when Opensteer switches to another computer", () => {
-    /** A Mac that is a device of an Opensteer of the account, signed in and bound there. */
-    async function device() {
+    /**
+     * A Mac that is a device of an Opensteer of the account, signed in and bound there. `answers`
+     * are what the computer it switched to says to each bind before it takes one.
+     */
+    async function device(answers: Error[] = [], bindRetryDelaysMs = [5, 5]) {
       const directory = await temporaryDirectory();
       const targets = mutableTargetAuthority();
       const account = {
@@ -1896,6 +1899,12 @@ describe("LocalRunnerService", () => {
       });
       let session = fresh();
       const running = fixture(await configuration(directory), targets, undefined, undefined, {
+        bindReply: async () => {
+          const answer = running.children.length > 1 ? answers.shift() : undefined;
+          if (answer) throw answer;
+          return undefined;
+        },
+        bindRetryDelaysMs,
         clearDeploymentSession: async () => {
           cleared += 1;
           session = fresh();
@@ -1973,6 +1982,87 @@ describe("LocalRunnerService", () => {
         }
       },
     );
+
+    it("waits for a new computer that is still starting, and takes its 401 meanwhile for no loss", async () => {
+      const { child, close, deploymentId, running, state, switched } = await device(
+        Array.from({ length: 6 }, () => new HostTransportError("unreachable")),
+      );
+      const seen = new Set<string | undefined>();
+      try {
+        switched();
+        await eventually(() => hasStopMessage(child));
+        child.emit("exit", 0);
+        await eventually(() => running.children.length === 2);
+        const there = childAt(running.children, 1);
+        connect(there);
+        await eventually(() => running.host.binds.length === 2);
+        // Longer than the few tries whose pace is given: nothing else begins them anew here.
+        await eventually(async () => {
+          seen.add(await state());
+          // Told after the last try signed it in, it would be a real loss.
+          if (running.host.binds.length === 8) return true;
+          // It has no session of this Mac's yet, and says so to everything else.
+          await running.service.sessionLost(deploymentId);
+          return false;
+        });
+        await eventually(async () => (await state()) === "ready");
+        expect(seen).not.toContain("sign-in-again");
+        expect(seen).not.toContain("confirming");
+        expect(hasStopMessage(there)).toBe(false);
+      } finally {
+        await close();
+      }
+    });
+
+    /** It has switched, and the first try to sign in there failed. The next one is a minute away. */
+    async function waitingForTheNextTry() {
+      const mac = await device([new HostTransportError("unreachable")], [60_000]);
+      mac.switched();
+      await eventually(() => hasStopMessage(mac.child));
+      mac.child.emit("exit", 0);
+      await eventually(() => mac.running.children.length === 2);
+      const there = childAt(mac.running.children, 1);
+      connect(there);
+      await eventually(() => mac.running.host.binds.length === 2);
+      await mac.connected();
+      return { ...mac, there };
+    }
+
+    it("hears of a loss again once the person's own try has signed it in", async () => {
+      const { close, deploymentId, lose, running, state, there } = await waitingForTheNextTry();
+      try {
+        await running.service.retryDeviceConnection({ deploymentId });
+        expect(running.host.binds).toHaveLength(3);
+        await eventually(async () => (await state()) === "ready");
+        await lose(there);
+        expect(await state()).not.toBe("ready");
+        expect(running.host.binds).toHaveLength(3);
+      } finally {
+        await close();
+      }
+    });
+
+    it("hears of a loss again once it was removed and added anew", async () => {
+      const { close, deploymentId, lose, running, state, there } = await waitingForTheNextTry();
+      try {
+        const removed = running.service.markRemoved(deploymentId);
+        await eventually(() => hasStopMessage(there));
+        there.emit("exit", 0);
+        await removed;
+        await running.service.setUpDevice({ deploymentId, runnerName: "Studio Mac" });
+        const added = running.service.start(startInput(deploymentId));
+        await eventually(() => running.children.length === 3);
+        const anew = childAt(running.children, 2);
+        connect(anew);
+        await added;
+        await running.service.bindDeviceSession(deploymentId);
+        await eventually(async () => (await state()) === "ready");
+        await lose(anew);
+        expect(await state()).not.toBe("ready");
+      } finally {
+        await close();
+      }
+    });
 
     it("loses nothing where another computer refuses it before the account names that one", async () => {
       const { child, close, deploymentId, running, state, switched } = await device();

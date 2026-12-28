@@ -18,6 +18,22 @@ import {
   type MachineRunnerInput,
 } from "./machines.js";
 
+const offlineRunners = {
+  identityForRunner: () => undefined,
+  asleepSince: () => null,
+  agentsStoppedSince: () => null,
+};
+const detachedScreen = {
+  activeScreenRunnerId: () => undefined,
+  screenDriverLiveState: (): never => {
+    throw new Error("Unexpected Mac for a direct screen");
+  },
+  screenAttachment: () => null,
+  deviceStatus: () => null,
+  displayStream: () => null,
+  status: () => null,
+};
+
 const ready: MachineModuleSummary = { checkedAt: null, detail: null, readiness: "ready" };
 
 function runner(overrides: Partial<MachineRunnerInput> = {}): MachineRunnerInput {
@@ -407,6 +423,7 @@ describe("Machines projection", () => {
                 selfRunnerId: null,
                 screenStatus: null,
                 screenConnected: false,
+                displayStreamSupported: false,
                 phoneAccess: null,
               },
             ]
@@ -1144,6 +1161,7 @@ it("projects a detached screen Device without borrowing its Mac's modules or rea
         ],
         screenStatus: null,
         screenConnected: false,
+        displayStreamSupported: false,
         phoneAccess: "read-write",
       },
     ],
@@ -1190,6 +1208,7 @@ it("preserves the self Device descriptor when adding stored Device identity", ()
         selfRunnerId: id,
         screenStatus: null,
         screenConnected: false,
+        displayStreamSupported: false,
         phoneAccess: null,
       },
     ],
@@ -1258,6 +1277,7 @@ it.each([false, true])(
           selfRunnerId: macId,
           screenStatus: null,
           screenConnected: false,
+          displayStreamSupported: false,
           phoneAccess: null,
         },
         {
@@ -1283,6 +1303,7 @@ it.each([false, true])(
           selfRunnerId: null,
           screenStatus: null,
           screenConnected,
+          displayStreamSupported: false,
           screenAsleep: true,
           phoneAccess: "read-write",
         },
@@ -1335,7 +1356,6 @@ it.each([
     const [machine] = projectMachines({
       access: new Map(),
       apps: new Map(),
-      computerUseDisplayStreamSupported: new Map([[id, displaySupported]]),
       deploymentOwnsMainComputer: false,
       pendingRunners: [],
       runners: [helper],
@@ -1355,6 +1375,8 @@ it.each([
           ],
           screenStatus: null,
           screenConnected: true,
+          displayStreamSupported: displaySupported,
+          androidInputSupported: displaySupported,
           screenApps: [androidScreenApp(state, detail)],
           phoneAccess: "read-write",
         },
@@ -1400,7 +1422,6 @@ describe("an Android phone, one device whose screen helper drives it directly", 
     return projectMachines({
       access: new Map(),
       apps: new Map(),
-      computerUseDisplayStreamSupported: new Map([[phoneId, true]]),
       deploymentOwnsMainComputer: true,
       pendingRunners: input.pendingRunners ?? [],
       runners: [...(app ? [app] : []), helper],
@@ -1431,6 +1452,8 @@ describe("an Android phone, one device whose screen helper drives it directly", 
           ],
           screenStatus: null,
           screenConnected,
+          displayStreamSupported: true,
+          androidInputSupported: true,
           screenApps:
             input.screenApps !== undefined
               ? input.screenApps
@@ -1572,31 +1595,88 @@ describe("an Android phone, one device whose screen helper drives it directly", 
     expect(machines.map(({ id }) => id)).toEqual([phoneId, "ren_iphone"]);
   });
 
-  it("summarises no Mac for an Android phone's screen helper", () => {
-    const { screenDriver, view } = projectDeviceDrivers(
-      { id: phoneId, platform: "android" },
-      [{ deviceId: phoneId, role: "screen", runnerId: helperId, generation: 3, detachedAt: null }],
-      {
-        screenDriverLiveState: () => {
-          throw new Error("An Android phone has no Mac to ask.");
-        },
-      },
-      () => "Opensteer Screen Control",
-    );
-    expect(screenDriver).toMatchObject({ runnerId: helperId });
-    expect(view).toEqual({
-      selfRunnerId: null,
-      drivers: [
-        {
-          role: "screen",
-          runnerId: helperId,
-          generation: 3,
-          attached: true,
-          runnerName: "Opensteer Screen Control",
-        },
-      ],
-    });
-  });
+  it.each([
+    ["read-write", {}, "ready", "ready"],
+    ["read", {}, "ready", "unavailable"],
+    [null, {}, "unavailable", "unavailable"],
+    ["read-write", { sharedInput: undefined }, "ready", "unavailable"],
+    ["read-write", { phoneOwnerControl: undefined }, "ready", "unavailable"],
+    ["read-write", { connection: 2 }, "unavailable", "unavailable"],
+    ["read-write", { generation: 4 }, "unavailable", "unavailable"],
+    ["read-write", { runnerId: appId }, "unavailable", "unavailable"],
+    ["read-write", { video: false, generation: 4 }, "unavailable", "unavailable"],
+    ["read-write", { video: false }, "unsupported", "unsupported"],
+  ] as const)(
+    "reads only the current helper's view and input with %s access and %o",
+    (phoneAccess, changes, viewState, inputState) => {
+      const { sharedInput, phoneOwnerControl, connection, generation, runnerId, video } = {
+        video: true,
+        sharedInput: 1 as const,
+        phoneOwnerControl: 1 as const,
+        connection: 1,
+        generation: 3,
+        runnerId: helperId,
+        ...changes,
+      };
+      const helper = androidHelper({ id: helperId });
+      const device = androidPhone(phoneId);
+      const hub = {
+        ...detachedScreen,
+        status: () => [androidScreenApp("ready")],
+        screenAttachment: () => ({ runnerId, generation, connectionGeneration: connection }),
+        displayStream: (target: string) =>
+          !video
+            ? ("unsupported" as const)
+            : target === phoneId
+              ? {
+                  fence: { runnerId, connectionGeneration: connection } as never,
+                  route: { deviceId: phoneId, runnerId, generation } as never,
+                  ...(sharedInput ? { sharedInput } : {}),
+                  ...(phoneOwnerControl ? { phoneOwnerControl } : {}),
+                }
+              : null,
+      };
+      const view = projectDeviceDrivers(
+        device,
+        [
+          {
+            deviceId: phoneId,
+            role: "screen",
+            runnerId: helperId,
+            generation: 3,
+            detachedAt: null,
+          },
+        ],
+        hub,
+        new Map([[helperId, { name: helper.name, connectionGeneration: 1, revokedAt: null }]]),
+        { ...offlineRunners, identityForRunner: () => ({ connectionGeneration: 1 }) as never },
+      );
+      const [phone] = projectMachines({
+        access: new Map(),
+        apps: new Map(),
+        deploymentOwnsMainComputer: false,
+        pendingRunners: [],
+        runners: [helper],
+        threadsByEnvironment: new Map(),
+        devices: [
+          {
+            device,
+            ...view,
+            phoneAccess,
+          },
+        ],
+      });
+      expect(DeviceMachineSummarySchema.parse(phone).phoneDisplay).toMatchObject({
+        view: { state: viewState },
+        input: { state: inputState },
+      });
+      if (!video)
+        expect(phone?.phoneDisplay?.control.state).toBe(generation === 3 ? "ready" : "unavailable");
+      if (!view.screenConnected) expect(phone?.computerUse?.state).toBe("unavailable");
+      expect(view.drivers).toMatchObject([{ role: "screen", runnerId: helperId, attached: true }]);
+      expect(view.screenDrivers).toBeUndefined();
+    },
+  );
 });
 
 it("projects a Mac whose person stopped agents on it as stopped, and the iPhone it drives too", () => {
@@ -1657,6 +1737,7 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
         selfRunnerId: macId,
         screenStatus: null,
         screenConnected: false,
+        displayStreamSupported: false,
         phoneAccess: null,
       },
       {
@@ -1682,6 +1763,7 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
         selfRunnerId: null,
         screenStatus: null,
         screenConnected: true,
+        displayStreamSupported: false,
         screenStopped: true,
         phoneAccess: "read-write",
       },
@@ -1788,6 +1870,7 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
           powerVersion: 1,
         },
         screenConnected: true,
+        displayStreamSupported: false,
         phoneAccess: "read-write",
       },
     ],
@@ -1870,6 +1953,7 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
           powerVersion: null,
         },
         screenConnected: true,
+        displayStreamSupported: false,
         phoneAccess: "read-write",
       },
     ],
@@ -1885,12 +1969,44 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
   });
 });
 
+it("keeps an iPhone's recovery report only for its current Mac and connection", () => {
+  const deviceId = createId("device");
+  const runnerId = createId("runner");
+  const current = { runnerId, connectionGeneration: 2, driverGeneration: 3 };
+  const read = (change: Partial<typeof current>) => {
+    const hub = {
+      ...detachedScreen,
+      activeScreenRunnerId: () => runnerId,
+      screenDriverLiveState: () => ({
+        active: true,
+        online: true,
+        transport: null,
+        availability: undefined,
+      }),
+      screenAttachment: () => ({ runnerId, generation: 3, connectionGeneration: 2 }),
+      deviceStatus: () => ({ ...current, deviceId, wake: true, ...change }) as never,
+      displayStream: () => "unsupported" as const,
+    };
+    return projectDeviceDrivers(
+      { id: deviceId, platform: "ios" },
+      [{ deviceId, role: "screen", runnerId, generation: 3, detachedAt: null }],
+      hub,
+      new Map([[runnerId, { name: "Mac", connectionGeneration: 2, revokedAt: null }]]),
+      { ...offlineRunners, identityForRunner: () => ({ connectionGeneration: 2 }) as never },
+    ).screenStatus;
+  };
+  expect(read({})?.wake).toBe(true);
+  expect(read({ runnerId: createId("runner") })).toBeNull();
+  expect(read({ connectionGeneration: 1 })).toBeNull();
+  expect(read({ driverGeneration: 1 })).toBeNull();
+});
+
 it("keeps each paired Mac’s own presence separate from the active screen", () => {
   const deviceId = createId("device");
   const active = createId("runner");
   const second = createId("runner");
   const binding = { deviceId, role: "screen" as const, detachedAt: null };
-  const { view } = projectDeviceDrivers(
+  const view = projectDeviceDrivers(
     { id: deviceId, platform: "ios" },
     [
       { ...binding, runnerId: second, generation: 1 },
@@ -1898,6 +2014,7 @@ it("keeps each paired Mac’s own presence separate from the active screen", () 
       { ...binding, runnerId: createId("runner"), generation: 3, detachedAt: new Date() },
     ],
     {
+      ...detachedScreen,
       activeScreenRunnerId: () => active,
       screenDriverLiveState: (id, runner, generation) => {
         expect(id).toEqual(deviceId);
@@ -1918,7 +2035,11 @@ it("keeps each paired Mac’s own presence separate from the active screen", () 
             };
       },
     },
-    (id) => (id === active ? "Studio" : "Laptop"),
+    new Map([
+      [active, { name: "Studio", connectionGeneration: 2, revokedAt: null }],
+      [second, { name: "Laptop", connectionGeneration: 1, revokedAt: null }],
+    ]),
+    offlineRunners,
   );
   expect(view.drivers).toMatchObject([{ runnerId: active }]);
   expect(view.screenDrivers).toMatchObject([
@@ -2009,6 +2130,7 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     selfRunnerId: phoneRunnerId,
     screenStatus: attached ? screenStatus : null,
     screenConnected: attached,
+    displayStreamSupported: false,
     phoneAccess: attached ? ("read" as const) : null,
   });
   const project = (attached: boolean) =>
@@ -2037,6 +2159,7 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
           selfRunnerId: macId,
           screenStatus: null,
           screenConnected: false,
+          displayStreamSupported: false,
           phoneAccess: null,
         },
         phoneDevice(attached),

@@ -420,6 +420,7 @@ export function AgentDockBar(props: {
         )}
         {control === null ? null : (
           <DockButton
+            key={control.kind}
             busy={props.busy}
             hint={control.detail}
             label={phoneSentence(

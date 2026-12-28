@@ -178,7 +178,10 @@ export class PluginHosting {
       let current = await this.#plugin(ownerId, appId, "shareable");
       const hosted = current.hosted;
       // The cloud's own state: a copy it archived while unshared wakes rather than sleeps.
-      const cloud = hosted ? await hostedApps.get(appId).catch(() => null) : null;
+      const cloud = hosted
+        ? await hostedApps.get(appId, this.#hostedClosing.signal).catch(() => null)
+        : null;
+      this.#hostedClosing.signal.throwIfAborted();
       const status = cloud?.status ?? hosted?.status;
       if (!hosted || status === "archived" || (!hosted.live && !hosted.operation)) {
         const blocker = await hostedApps.blocker();
@@ -430,7 +433,7 @@ export class PluginHosting {
   /** Writes the cloud's record of a plugin that has no cloud copy here, when the cloud has one. */
   async #adoptDraft(ownerId: UserId, appId: AppId): Promise<void> {
     if ((await this.#plugins.get(ownerId, appId))?.hosted) return;
-    const draft = await this.#options.hostedApps.get(appId);
+    const draft = await this.#options.hostedApps.get(appId, this.#hostedClosing.signal);
     await this.#hosting.upsertHostedDeployment(ownerId, appId, hostedRecord(draft));
     this.#options.changed(ownerId, appId);
   }
@@ -986,10 +989,12 @@ export class PluginHosting {
     // not answer now leaves the attempt open for the next try, and only its confirmed "none"
     // removes the app's copy.
     if (current === undefined && ownerId)
-      current = await this.#options.hostedApps.get(appId).catch((error: unknown) => {
-        if (error instanceof OpensteerError && error.code === "not_found") return null;
-        throw error;
-      });
+      current = await this.#options.hostedApps
+        .get(appId, this.#hostedClosing.signal)
+        .catch((error: unknown) => {
+          if (error instanceof OpensteerError && error.code === "not_found") return null;
+          throw error;
+        });
     if (outcome === "cancelled" && !interrupted && !status.previewOnly && ownerId) {
       const operation = (await this.#hosting.get(ownerId, appId))?.operation;
       if (operation?.cancelling && operation.operationId === attemptId)
@@ -1373,7 +1378,7 @@ export class PluginHosting {
         const id = command.operationId;
         const deadline = Date.now() + (command.waitMs ?? 0);
         for (;;) {
-          const status = await client.operation(app.id, id);
+          const status = await client.operation(app.id, id, this.#hostedClosing.signal);
           result.operation = {
             id,
             state: status?.state ?? "unknown",
@@ -1389,10 +1394,12 @@ export class PluginHosting {
           await this.#readmitCommandActor(actor, ownerId, command);
         }
       }
-      const summary = await client.get(app.id).catch((error: unknown) => {
-        if (error instanceof OpensteerError && error.code === "not_found") return null;
-        throw error;
-      });
+      const summary = await client
+        .get(app.id, this.#hostedClosing.signal)
+        .catch((error: unknown) => {
+          if (error instanceof OpensteerError && error.code === "not_found") return null;
+          throw error;
+        });
       if (summary) {
         if (app.hosted && summary.hostedAppId !== app.hosted.deploymentId) throw notFound();
         result.hosted = hostedView(hostedRecord(summary), summary.releases);
@@ -1406,7 +1413,7 @@ export class PluginHosting {
         )
           result.pendingOperationId = pending;
         if (command.logs) {
-          const report = await client.logs(app.id);
+          const report = await client.logs(app.id, this.#hostedClosing.signal);
           if (
             report.hostedAppId !== summary.hostedAppId ||
             (report.releaseId !== summary.releases?.current?.id && report.releaseId != null)
@@ -1436,7 +1443,7 @@ export class PluginHosting {
         message: "This app is not hosted in the cloud.",
       });
     }
-    const result = await this.#options.hostedApps.logs(app.id);
+    const result = await this.#options.hostedApps.logs(app.id, this.#hostedClosing.signal);
     return {
       deploymentId: AppHostedDeploymentIdSchema.parse(result.hostedAppId),
       logs: result.logs,
@@ -1517,7 +1524,7 @@ export class PluginHosting {
     let releases: HostedAppSummary["releases"];
     if (options?.refreshCloud && hostedAvailable && hosted && !hosted.operation) {
       const remote = await this.#options.hostedApps
-        .get(pluginId, AbortSignal.timeout(2_000))
+        .get(pluginId, AbortSignal.any([this.#hostedClosing.signal, AbortSignal.timeout(2_000)]))
         .catch(() => null);
       if (remote?.hostedAppId === hosted.deploymentId) {
         const byId = new Map(remote.access.map((entry) => [entry.accessId, entry]));
@@ -1657,6 +1664,10 @@ export class PluginHosting {
           const held = this.#followHeld.get(appId);
           if (held?.version === version && held.until > Date.now())
             return this.#followLater(held.until);
+          const current = await this.#options.hostedApps
+            .get(appId, this.#hostedClosing.signal)
+            .catch(() => null);
+          if (this.#hostedClosing.signal.aborted) return;
           await this.#deployLocked(
             { kind: "person", ownerId },
             {
@@ -1664,10 +1675,7 @@ export class PluginHosting {
               pluginId: appId,
               idempotencyKey: `follow:${randomUUID()}`,
               version,
-              ...retainedRelease(
-                (await this.#options.hostedApps.get(appId).catch(() => null))?.releases,
-                version,
-              ),
+              ...retainedRelease(current?.releases, version),
             },
           ).then(
             () => this.#followHeld.delete(appId),

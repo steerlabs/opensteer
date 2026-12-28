@@ -9,6 +9,7 @@ import { useRunPageView } from "@opensteer/client/react";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMediaQuery } from "../../ui-utils.js";
+import { isCommittedPrimaryPress, preopenHostedTab } from "../browser/preopen-hosted.js";
 import { Icon } from "../icon.js";
 import { LastPictureChip } from "../last-picture-chip.js";
 import {
@@ -128,6 +129,15 @@ export const RunPage = memo(function RunPage({
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<HTMLButtonElement | null>(null);
+  // Opening a task whose Run is actively working in a running hosted browser tab
+  // warms its one-time admission ticket ahead of clicking the page. Never wakes sleeping tabs.
+  const actingHostedTabId =
+    visible && acting && place?.kind === "page" && place.destination?.kind === "tab"
+      ? place.placeKey
+      : null;
+  useEffect(() => {
+    if (actingHostedTabId) preopenHostedTab(hostClient, actingHostedTabId);
+  }, [actingHostedTabId, hostClient]);
   useLayoutEffect(() => {
     if (visible && focusPage.current) viewRef.current?.focus({ preventScroll: true });
     focusPage.current = false;
@@ -167,6 +177,10 @@ export const RunPage = memo(function RunPage({
         onClick={() => {
           if (unfoldsHere) onUnfold();
           else if (destination) nav.showPlace(destination, { byPerson: true });
+        }}
+        onPointerDown={(event) => {
+          if (!unfoldsHere && destination && isCommittedPrimaryPress(event))
+            preopenHostedTab(hostClient, place.placeKey);
         }}
         ref={viewRef}
         title={placeName(place)}

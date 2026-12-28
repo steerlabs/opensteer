@@ -26,6 +26,7 @@ async function connector(
     ensureManagedConnect: vi.fn(async () => credential),
     publishManagedProjection: vi.fn(async () => undefined),
   };
+  const readiness = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
   const subject = new ManagedConnector({
     directory,
     localOrigin: "http://127.0.0.1:4100",
@@ -36,7 +37,7 @@ async function connector(
     remoteAccess: remoteAccess as unknown as ConstructorParameters<
       typeof ManagedConnector
     >[0]["remoteAccess"],
-    fetch: vi.fn(async () => new Response(null, { status: 200 })),
+    fetch: readiness,
     spawn: ((_binary: string, args: readonly string[]) => {
       launches.push([...args]);
       const child = spawn(process.execPath, ["-e", script()], {
@@ -46,10 +47,35 @@ async function connector(
       return child;
     }) as unknown as typeof spawn,
   });
-  return { children, directory, endings, launches, remoteAccess, subject };
+  return { children, directory, endings, launches, readiness, remoteAccess, subject };
 }
 
 describe("ManagedConnector", () => {
+  it("ends a stalled readiness check before stopping the connector", async () => {
+    const { children, readiness, remoteAccess, subject } = await connector({
+      tunnelToken: "token",
+    });
+    const checking = Promise.withResolvers<AbortSignal>();
+    const reply = Promise.withResolvers<Response>();
+    readiness.mockImplementationOnce(async (_, init) => {
+      const signal = init!.signal!;
+      checking.resolve(signal);
+      signal.addEventListener("abort", () => reply.reject(signal.reason), { once: true });
+      return reply.promise;
+    });
+    subject.start();
+    const signal = await checking.promise;
+    const closing = subject.close();
+    try {
+      expect(signal.aborted).toBe(true);
+    } finally {
+      reply.resolve(new Response());
+      await closing;
+    }
+    expect(remoteAccess.publishManagedProjection).not.toHaveBeenCalled();
+    expect(children[0]?.signalCode).toBe("SIGTERM");
+  });
+
   it("connects nothing before its Account links it", async () => {
     const { launches, remoteAccess, subject } = await connector(null);
     await subject.tick();
@@ -91,6 +117,8 @@ describe("ManagedConnector", () => {
     expect(launches).toHaveLength(1);
     expect(launches[0]).toEqual(expect.arrayContaining(["run", "--token-file", tokenFile]));
     expect(launches[0]).not.toContain("tunnel-token-value");
+    // The grace period is also the time limit of its goodbye to Cloudflare (its registration client).
+    expect(launches[0]?.[launches[0].indexOf("--grace-period") + 1]).toBe("1s");
     expect(remoteAccess.publishManagedProjection).toHaveBeenLastCalledWith("ready");
 
     // A running connector is only checked, not started again.

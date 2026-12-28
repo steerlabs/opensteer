@@ -1,18 +1,9 @@
 import { asleepToolFailure } from "@opensteer/client/computers";
 import type { ToolEntry } from "@opensteer/client/host";
-import { useNavigation } from "@react-navigation/native";
 import { useContext, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { AsleepMoment } from "../computers/cloud-suggestion.js";
-import { useHostSelector } from "@opensteer/client/react";
-import type { HostClient } from "@opensteer/client/host";
-import {
-  selectHomeDeploymentId,
-  selectHomeExposure,
-  selectHomeKind,
-  usePhoneHome,
-} from "../computers/home-kind.js";
 import { space } from "../theme.js";
+import { AppText } from "../ui/primitives.js";
 import { TranscriptComputersContext } from "./computer-use-line.js";
 import { traceIndent } from "./trace-styles.js";
 
@@ -26,49 +17,16 @@ export function asleepToolsOf(entries: readonly Entry[]): ToolEntry[] {
   );
 }
 
-/**
- * Under a step whose Device was asleep: "Couldn't reach {device}: asleep", and on a Mac Home
- * only, the Cloud Computer suggestion with Not now.
- */
+/** Under a failed step, name the Device the Home couldn't reach. */
 export function AsleepActivityLine(props: { readonly tool: ToolEntry }): ReactNode {
   const computers = useContext(TranscriptComputersContext);
   const failure = asleepToolFailure(props.tool, computers?.machines ?? []);
   if (failure === null) return null;
-  return computers === null ? (
-    <View style={styles.line}>
-      <AsleepMoment
-        homeKind={null}
-        line={failure.line}
-        lineAlways
-        moment={`tool:${props.tool.callId}`}
-        onOpenCloudComputer={() => undefined}
-      />
-    </View>
-  ) : (
-    <WithHome hostClient={computers.hostClient} line={failure.line} tool={props.tool} />
-  );
-}
-
-function WithHome(props: {
-  readonly hostClient: HostClient;
-  readonly line: string;
-  readonly tool: ToolEntry;
-}): ReactNode {
-  const navigation = useNavigation();
-  const home = usePhoneHome({
-    exposure: useHostSelector(props.hostClient, selectHomeExposure),
-    homeKind: useHostSelector(props.hostClient, selectHomeKind),
-    deploymentId: useHostSelector(props.hostClient, selectHomeDeploymentId),
-  }).kind;
   return (
     <View style={styles.line}>
-      <AsleepMoment
-        homeKind={home.kind}
-        line={props.line}
-        lineAlways
-        moment={`tool:${props.tool.callId}`}
-        onOpenCloudComputer={() => navigation.navigate("CloudComputer")}
-      />
+      <AppText role="secondary" tone="muted">
+        {failure.line}
+      </AppText>
     </View>
   );
 }

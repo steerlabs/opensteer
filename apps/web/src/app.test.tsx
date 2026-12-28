@@ -487,6 +487,7 @@ function installWindow(
       ...page,
       assign,
       hash: "",
+      origin: `${page.protocol}//${page.hostname}`,
       pathname: "/",
       replace: vi.fn(),
       search: "",

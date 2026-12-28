@@ -1782,16 +1782,17 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         };
         mac.partialActGate = reply.promise;
         if (!sent) await stop();
-        const act = () =>
+        const act = (operationId?: string) =>
           mcp.callToolResult(
             "token",
             "computer_use",
             {
+              ...(operationId ? { operationId } : {}),
               computerId: s.computerId,
               app: apps.notes.bundleId,
               code: 'print("private-before-stop"); try { await w.key("cmd+a"); } catch {} print("private-after-stop");',
             },
-            { operationKey: "chip-stop" },
+            { operationKey: operationId ? randomUUID() : "chip-stop" },
           );
         const acting = act();
         if (sent) {
@@ -1801,7 +1802,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         }
         const answer = await acting;
         expect(answer.isError).toBe(true);
-        expect(ToolFailureSchema.parse(answer.structuredContent)).toMatchObject({
+        const receipt = ToolFailureSchema.parse(answer.structuredContent);
+        expect(receipt).toMatchObject({
+          operationId: expect.any(String),
           error: {
             code: "stopped_by_person",
             message: "The person stopped this work.",
@@ -1814,12 +1817,20 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           ending: "stopped",
         });
         expect(JSON.stringify(answer)).not.toContain("private-");
-        expect((await act()).structuredContent).toMatchObject({
-          status: sent ? "unknown" : "refused",
-          ending: "stopped",
-        });
-        expect(mac.actReceivedCount).toBe(Number(sent));
         const row = await s.operation("chip-stop");
+        // The live reply may be lost. Either way of reading the receipt must stand on its own.
+        for (const operationId of [undefined, receipt.operationId]) {
+          const replay = (await act(operationId)).structuredContent;
+          expect(replay).toMatchObject({
+            status: sent ? "unknown" : "refused",
+            ending: "stopped",
+            ...(sent
+              ? { next: expect.stringContaining("may have happened") }
+              : { error: { next: expect.stringContaining("Ask the person") } }),
+          });
+          expect(JSON.stringify(replay)).not.toContain("Resume");
+        }
+        expect(mac.actReceivedCount).toBe(Number(sent));
         expect(row).toMatchObject({
           state: sent ? "unknown" : "refused",
           ending: "stopped",

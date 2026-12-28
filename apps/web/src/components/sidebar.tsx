@@ -93,6 +93,7 @@ import { LoadingRows } from "./loading-rows.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
 import { VoiceButton } from "./voice.js";
 import { voiceRowKey } from "./voice-cursor.js";
+import { isCommittedPrimaryPress, preopenHostedTab } from "./browser/preopen-hosted.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
@@ -2234,6 +2235,10 @@ const TabRow = memo(function TabRow({
         onBlur={() => highlight.set(null)}
         onClick={() => onOpen(place)}
         onFocus={() => highlight.set({ placeKey, threadId: null, threadIds: occupantIds })}
+        onPointerDown={(event) => {
+          if (!active && !unavailable && !place.asleep && isCommittedPrimaryPress(event))
+            preopenHostedTab(hostClient, place.key);
+        }}
         onKeyDown={(event) => {
           if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
           event.preventDefault();
