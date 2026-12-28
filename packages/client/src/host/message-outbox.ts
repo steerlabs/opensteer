@@ -110,16 +110,18 @@ export interface MessageOutboxStorage {
   /**
    * What this device still keeps for the same person in the same Opensteer under another key, the
    * one that Opensteer had before it moved. `waits`: this same sign-in kept it before the key was
-   * known, so nothing has happened to it.
+   * known, so nothing has happened to it. `again`: it came along with a move already, to a sign-in
+   * at the same Opensteer that another one has followed.
    */
   beforeMove?(scope: ClientScope): Promise<readonly KeptElsewhere[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
 }
-interface KeptElsewhere {
+export interface KeptElsewhere {
   readonly place: ClientScope;
   readonly entry: StoredMessage;
   readonly waits: boolean;
+  readonly again: boolean;
 }
 /**
  * Puts a taken-back message in the durable draft it was written in, above any words
@@ -287,7 +289,7 @@ function withMessagesBeforeMove({
 >): MessageOutboxOptions["legacy"] {
   if (!storage.beforeMove) return legacy;
   const own = new Set<string>();
-  const left = new Map<string, Omit<KeptElsewhere, "waits">>();
+  const left = new Map<string, Pick<KeptElsewhere, "entry" | "place">>();
   let place: string | null = null;
   /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
   let looked = false;
@@ -311,16 +313,15 @@ function withMessagesBeforeMove({
             await storage.beforeMove!(scope).catch(() => null)
           : null;
       const kept = found?.length ? await signInsKept?.().catch(() => null) : null;
-      for (const { place, entry, waits } of found ?? [])
-        if (!own.has(entry.localId))
-          left.set(entry.localId, {
-            place,
-            entry: waits
-              ? entry
-              : kept?.has(entry.signIn ?? place.loginId)
-                ? stillWaiting(entry)
-                : unconfirmed(entry),
-          });
+      for (const { place, entry, waits, again } of found ?? []) {
+        if (own.has(entry.localId)) continue;
+        // The sign-in it was written under goes with it: this computer may sign in there once more.
+        const signIn = entry.signIn ?? place.loginId;
+        // Nor by itself where the one it came to was ended, here by signing out or from elsewhere.
+        const stands = kept?.has(signIn) && (!again || kept.has(place.loginId));
+        const comes = stands ? stillWaiting(entry) : unconfirmed(entry);
+        left.set(entry.localId, { place, entry: waits ? entry : { ...comes, signIn } });
+      }
       looked ||= found?.length === 0;
       known = looked || found !== null;
       return [...held, ...[...left.values()].map(({ entry }) => entry)];
