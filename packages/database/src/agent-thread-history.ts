@@ -142,7 +142,7 @@ export async function readAgentThreadRecent(
           cross join lateral (
             select body, position, id from transcript_items
             where run_id=recent.run_id and visible and kind='place'
-            order by position desc,id desc limit 8
+            order by position desc,id desc limit 10
           ) place
           order by place.position desc,place.id desc
         `.execute(tx)
