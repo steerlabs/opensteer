@@ -148,6 +148,7 @@ app.on("before-quit", () => prepareShutdown());
 const shutdown = new DesktopShutdown({
   application: {
     on: app.on.bind(app),
+    once: app.once.bind(app),
     exit: (code) => {
       const exitCode = code || (fatalErrors.length ? 1 : 0);
       artifacts.json("shutdown.json", { code: exitCode, fatalErrors });
