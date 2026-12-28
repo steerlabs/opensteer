@@ -5,14 +5,14 @@ name: Switch on a Mac (trial)
 # left, without starting the app again? Built like `mac-journeys.yml`.
 on:
   push:
-    branches: ["try/switch-on-mac", "ci-win/play/switch-2"]
+    branches: ["try/switch-on-mac", "ci-win/play/switch-2", "ci-win/play/switch-12"]
   workflow_dispatch: null
 
 permissions:
   contents: read
 
 concurrency:
-  group: play-switch
+  group: play-switch-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
