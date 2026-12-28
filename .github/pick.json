@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["pnpm --filter @opensteer/runner build:native-fs > /dev/null; pnpm --filter @opensteer/runner build:native-fs:test > /dev/null; pnpm --filter @opensteer/desktop build:process-supervisor > /dev/null", "bash .github/state.sh"], "types": [], "lint": []}
