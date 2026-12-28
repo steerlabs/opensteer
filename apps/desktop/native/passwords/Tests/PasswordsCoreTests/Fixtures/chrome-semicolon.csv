@@ -1,3 +1,0 @@
-name;url;username;password;note
-example.com;https://example.com/;alice@example.com;test-password-123;
-example.org;https://example.org/login;bob@example.org;"semi;colon";note, with comma

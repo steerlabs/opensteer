@@ -1,4 +1,0 @@
-{
-  "platforms": ["android"],
-  "android": { "modules": ["com.opensteer.phoneconnection.PhoneConnectionModule"] }
-}

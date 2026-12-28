@@ -1,5 +1,0 @@
-{
-  "platforms": ["apple", "android"],
-  "apple": { "modules": ["NotificationPreviewModule"] },
-  "android": { "modules": ["com.opensteer.notificationpreview.NotificationPreviewModule"] }
-}

@@ -1,9 +1,0 @@
-interface:
-  display_name: "Opensteer Memory"
-  short_description: "Know the person"
-  default_prompt: "Use $opensteer:memory to remember, correct or forget something about the person."
-dependencies:
-  tools:
-    - type: "mcp"
-      value: "opensteer"
-      description: "Opensteer task and automation tools"

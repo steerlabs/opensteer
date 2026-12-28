@@ -1,0 +1,19 @@
+name: Fetch a build (trial)
+on:
+  push:
+    branches: ["ci-win/fetch/**"]
+permissions:
+  actions: read
+jobs:
+  fetch:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          s=$(date +%s); gh run download 52371859699 -R steerlabs/opensteer -n desktop-beta -D "$RUNNER_TEMP/b"; echo "fetched in $(( $(date +%s) - s )) s"
+          cd "$RUNNER_TEMP/b"; find . -type f -exec ls -l {} +; f=$(find . -name Opensteer-mac-arm64.zip); shasum -a 256 "$f"
