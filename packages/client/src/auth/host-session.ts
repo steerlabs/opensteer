@@ -24,6 +24,8 @@ import {
 import { type HostOAuthState, type NativeOAuthManager } from "./native-oauth.js";
 
 const defaultRecoveryCooldownMs = 30_000;
+/** The first pause after a try that got no answer; each further one in a row doubles it. */
+const unansweredCooldownMs = 2_000;
 
 type AccountBrokeredSessionListener = (deploymentIds: readonly string[]) => void;
 
@@ -340,7 +342,7 @@ export class HostSession implements HostSessionRecovery {
   readonly #recoveryCooldownMs: number;
   readonly #recoveryFailures = new Map<
     string,
-    { readonly at: number; readonly outcome: HostSessionRecoveryOutcome }
+    { readonly at: number; readonly outcome: HostSessionRecoveryOutcome; readonly pauseMs: number }
   >();
   readonly #unsubscribeAccount: () => void;
   readonly #unsubscribeOAuth: () => void;
@@ -527,7 +529,7 @@ export class HostSession implements HostSessionRecovery {
       );
     }
     const failure = this.#recoveryFailures.get(key);
-    if (failure && this.#now() - failure.at < this.#recoveryCooldownMs) return failure.outcome;
+    if (failure && this.#now() - failure.at < failure.pauseMs) return failure.outcome;
     const recovery = (async () => {
       if (!this.#isCurrent(key)) return "unavailable" as const;
       const recovered = await this.#recoverExact(attachment, epoch);
@@ -545,7 +547,16 @@ export class HostSession implements HostSessionRecovery {
         this.#recoveryFailures.delete(key);
         this.#notifySessionEstablished(attachment);
       } else {
-        this.#recoveryFailures.set(key, { at: this.#now(), outcome });
+        // A no is asked again after the whole pause. A computer that Opensteer has just switched to
+        // may only need some seconds more, and then nobody should wait for the rest of it.
+        const pauseMs =
+          outcome === "unavailable"
+            ? Math.min(
+                this.#recoveryCooldownMs,
+                failure?.outcome === "unavailable" ? failure.pauseMs * 2 : unansweredCooldownMs,
+              )
+            : this.#recoveryCooldownMs;
+        this.#recoveryFailures.set(key, { at: this.#now(), outcome, pauseMs });
       }
       return outcome;
     });
