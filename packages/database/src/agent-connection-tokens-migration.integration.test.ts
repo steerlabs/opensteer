@@ -56,7 +56,8 @@ it("moves each connected agent's bearer in as an access token that keeps its end
     .execute();
   const row = (id: string) => rows.find((entry) => entry.id === id);
   expect(row(live)).toMatchObject({ connectedAt: expect.any(Date), expiresAt: end });
-  expect(row(revoked)).toMatchObject({ connectedAt: expect.any(Date), revokedCause: null });
+  // It ended before causes were kept: a later step gives it the one that ends nothing it left.
+  expect(row(revoked)).toMatchObject({ connectedAt: expect.any(Date), revokedCause: "restored" });
   expect(row(unfinished)).toMatchObject({ connectedAt: null });
   expect(await database.selectFrom("agentConnectionTokens").selectAll().execute()).toEqual([
     {
