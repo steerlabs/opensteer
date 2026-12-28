@@ -49,7 +49,8 @@ describe("the phone's main computer rows", () => {
   });
 
   it("says before the press what has to be signed in to there, and nothing of it after", () => {
-    const signIns = "Sign in to Codex after switching";
+    const signIns =
+      "Codex isn’t signed in on your Cloud Computer. Tasks that use it wait until you sign in there.";
     const first = (scene: Parameters<typeof mockMainComputerStatus>[0]) =>
       words(
         mainComputerRows({
@@ -151,11 +152,11 @@ describe("Run your agents here, on a computer's own page", () => {
     const rows = (line: string | null) =>
       runAgentsHereSection(
         { line, question: null, target },
-        "Sign in to Codex after switching",
+        "Codex isn’t signed in on Alex’s Air.",
         onSwitch,
       )!.rows;
     const [ready] = rows(null);
-    expect(ready).toMatchObject({ detail: "Sign in to Codex after switching" });
+    expect(ready).toMatchObject({ detail: "Codex isn’t signed in on Alex’s Air." });
     expect(ready?.label).toBe("Run your agents here");
     if (ready?.kind === "button") ready.onPress();
     expect(onSwitch).toHaveBeenCalledExactlyOnceWith(target);
