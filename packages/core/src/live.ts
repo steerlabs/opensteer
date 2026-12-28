@@ -154,20 +154,6 @@ export function liveStreamKeyId(key: LiveStreamKey): string {
   }
 }
 
-export function liveStreamKeyOf(item: LiveItem): LiveStreamKey {
-  switch (item.stream) {
-    case "placement":
-    case "assistant":
-      return { stream: item.stream };
-    case "reasoning":
-      return { blockId: item.blockId, stream: "reasoning" };
-    case "tool":
-      return { callId: item.callId, stream: "tool" };
-    case "node":
-      return { nodeId: item.nodeId, stream: "node" };
-  }
-}
-
 /**
  * The newest `liveStreamTextMaxLength` units of a stream after an append. Both
  * ends of the wire keep the same tail, so a replace from either side is exact.
