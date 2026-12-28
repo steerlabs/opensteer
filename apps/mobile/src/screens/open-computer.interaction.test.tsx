@@ -268,7 +268,7 @@ describe("Use a different account", () => {
     const [title, detail, buttons] = state.alert.mock.calls[0] as [string, string, Button[]];
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     expect(detail).toBe(
-      "This iPhone is removed from Studio Mac. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Studio Mac.",
+      "When Studio Mac receives the sign-out request, this iPhone is removed. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents stay on Studio Mac.",
     );
     expect(buttons.map((choice) => [choice.text, choice.style])).toEqual([
       ["Cancel", "cancel"],

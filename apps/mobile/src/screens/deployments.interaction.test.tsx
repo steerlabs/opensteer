@@ -642,7 +642,7 @@ describe("DeploymentsScreen", () => {
     const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     expect(detail).toBe(
-      "The Opensteer app on this iPhone signs out of Studio Mac. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Studio Mac.",
+      "When Studio Mac receives the sign-out request, this iPhone stays listed only if screen control is set up. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents stay on Studio Mac.",
     );
     expect(buttons?.map((button) => [button.text, button.style])).toEqual([
       ["Cancel", "cancel"],
@@ -779,7 +779,7 @@ describe("DeploymentsScreen", () => {
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
     // It can't be reached, so the agents wait there: never that they keep running.
     expect(detail).toBe(
-      "This iPhone is removed from Tim's MacBook Pro. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Tim's MacBook Pro.",
+      "When Tim's MacBook Pro receives the sign-out request, this iPhone is removed. Browser profiles kept on this iPhone for it are deleted. You may need to restart the app to finish deleting them. Your agents stay on Tim's MacBook Pro.",
     );
     expect(buttons?.map((button) => [button.text, button.style])).toEqual([
       ["Cancel", "cancel"],
