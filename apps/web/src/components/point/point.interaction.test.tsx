@@ -351,6 +351,65 @@ it("sends to a task chosen in the Send to sheet, or back to a new task", async (
   expect(send().getAttribute("aria-label")).toBe("Ask");
 });
 
+it("shows folders in Send to, shares folds with the sidebar, and opens matches during search without saving", async () => {
+  await mount("/", { shell });
+  const [first, second] = pointTasks(taskList(client.getSnapshot()));
+  await act(async () => {
+    const sales = await client.createTaskGroup("Sales");
+    await client.createTaskGroup("Empty");
+    await client.moveTaskGroup(sales, { pinned: true, after: null });
+    await client.placeTask(first!.threadId, { pinned: false, groupId: sales, after: null });
+    await client.placeTask(second!.threadId, {
+      pinned: false,
+      groupId: sales,
+      after: first!.threadId,
+    });
+  });
+
+  // Fold Sales in the sidebar first.
+  const sideSales = () =>
+    [...document.querySelectorAll<HTMLElement>(".side-group")]
+      .find((group) => group.querySelector(".side-group__name")?.textContent === "Sales")!
+      .querySelector<HTMLButtonElement>(".side-group__main")!;
+  await click(sideSales());
+  expect(sideSales().getAttribute("aria-expanded")).toBe("false");
+
+  await pick();
+  await click(destination());
+  const menu = sheet()!;
+  const pinned = menu.querySelector<HTMLElement>('.picker__section[aria-label="Pinned"]')!;
+  expect(pinned).not.toBeNull();
+  expect(menu.querySelector('.picker__section[aria-label="Tasks"]')).not.toBeNull();
+  expect(menu.querySelector('.picker__section[aria-label="Recent"]')).toBeNull();
+  expect(menu.querySelector('.picker-group__head[title="Empty"]')).toBeNull();
+
+  // Sales starts folded in Point, matching the sidebar.
+  const salesButton = () =>
+    pinned.querySelector<HTMLButtonElement>('.picker-group__head[title="Sales"]')!;
+  expect(salesButton().getAttribute("aria-expanded")).toBe("false");
+  expect(pinned.querySelectorAll('[role="menuitemradio"]')).toHaveLength(0);
+
+  // Searching by folder name auto-opens Sales as a plain non-focusable heading without changing saved fold.
+  const search = menu.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+  await typeInto(search, "sales");
+  const searchHead = sheet()!.querySelector<HTMLElement>('.picker-group__head[title="Sales"]')!;
+  expect(searchHead.tagName).toBe("DIV");
+  expect(searchHead.querySelector(".side-chevron")).toBeNull();
+  expect(
+    [...sheet()!.querySelectorAll<HTMLElement>('.picker-group__tasks [role="menuitemradio"]')].map(
+      (row) => row.title,
+    ),
+  ).toEqual([first!.title, second!.title]);
+
+  // Clearing search restores the saved fold; toggling it in Point syncs back to the sidebar.
+  await typeInto(search, "");
+  expect(salesButton().getAttribute("aria-expanded")).toBe("false");
+  expect(sideSales().getAttribute("aria-expanded")).toBe("false");
+  await click(salesButton());
+  expect(salesButton().getAttribute("aria-expanded")).toBe("true");
+  expect(sideSales().getAttribute("aria-expanded")).toBe("true");
+});
+
 it("sends selected text as a quote ahead of the question, even on a model that can't see images", async () => {
   await mount(
     (source) => {

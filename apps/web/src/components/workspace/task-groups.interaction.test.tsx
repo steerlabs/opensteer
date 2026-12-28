@@ -160,6 +160,38 @@ describe("a group's fold", () => {
     expect(toggle("Sales").hasAttribute("aria-current")).toBe(false);
     expect(row(groups.tasks[1]!)).not.toBeNull();
   });
+
+  it("follows cross-tab storage events and still folds in memory when storage writes fail", async () => {
+    await mount("/");
+    let groups!: Awaited<ReturnType<typeof grouped>>;
+    await act(async () => void (groups = await grouped(client)));
+    await settle();
+    await click(toggle("Sales"));
+    const key = collapsedKeys()[0]!;
+    expect(toggle("Sales").getAttribute("aria-expanded")).toBe("false");
+
+    // Another tab changes the key and fires a storage event.
+    await act(async () => {
+      localStorage.setItem(key, JSON.stringify([groups.hiring]));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(toggle("Sales").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle("Hiring").getAttribute("aria-expanded")).toBe("false");
+
+    // Blocked storage still folds for the current session instead of becoming a dead button.
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+    try {
+      await click(toggle("Sales"));
+      expect(toggle("Sales").getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      spy.mockRestore();
+      // Restore cleanly into storage so the in-memory fallback clears for later tests.
+      await click(toggle("Sales"));
+    }
+    expect(toggle("Sales").getAttribute("aria-expanded")).toBe("true");
+  });
 });
 
 it("wears a task's row: a mark, its name, then its count and state, stepping back as its tasks do", async () => {

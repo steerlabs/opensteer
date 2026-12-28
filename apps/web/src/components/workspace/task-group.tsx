@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   taskGroupNameKey,
   taskGroupNameMaxLength,
@@ -6,13 +17,16 @@ import {
   type TaskGroupView,
 } from "@opensteer/core";
 import {
+  quietSeenScope,
   taskGroupDeletion,
   taskGroupOffer,
+  taskGroupState,
   taskGroupStep,
   taskGroupWords,
   taskList,
   type HostClient,
   type TaskGroupPlacement,
+  type TaskGroupRows,
   type TaskGroupState,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
@@ -27,52 +41,84 @@ import { TaskMark, TaskState } from "./task-mark.js";
 import { useRowHold } from "./use-row-hold.js";
 import type { RowSortHandle } from "./use-row-sort.js";
 
-const collapsedKey = (scope: string) => `opensteer.task-groups-collapsed:${scope}`;
+const collapsedPrefix = "opensteer.task-groups-collapsed:";
+const collapsedKey = (scope: string) => `${collapsedPrefix}${scope}`;
+const emptyCollapsed: ReadonlySet<string> = new Set();
+const collapsedListeners = new Set<() => void>();
+// Only holds a fold when localStorage cannot (blocked/full, or before scope loads); cleared on any
+// successful write or cross-tab storage event so localStorage remains the single truth.
+let unpersistedCollapsed: { readonly scope: string | null; readonly raw: string } | null = null;
 
-/**
- * The groups this browser draws collapsed, per Deployment and person, and a way to change one. A
- * convenience only: each device folds its own list, and a blocked store draws every group open.
- */
-export function useCollapsedTaskGroups(
-  scope: string | null,
-  groups: readonly { readonly id: string }[],
-): readonly [ReadonlySet<string>, (groupId: string, collapsed: boolean) => void] {
-  const [held, setHeld] = useState(() => ({ scope, collapsed: readCollapsed(scope) }));
-  // Read in render, not after it, so a new viewer never sees the last one's list fold.
-  if (held.scope !== scope) setHeld({ scope, collapsed: readCollapsed(scope) });
-  const known = useRef(groups);
-  known.current = groups;
-  const setCollapsed = useCallback(
-    (groupId: string, collapsed: boolean) =>
-      setHeld((previous) => {
-        // A group deleted since, on any device, is forgotten with the next change.
-        const next = new Set(
-          known.current
-            .map(({ id }) => id)
-            .filter((id) => (id === groupId ? collapsed : previous.collapsed.has(id))),
-        );
-        try {
-          if (previous.scope)
-            localStorage.setItem(collapsedKey(previous.scope), JSON.stringify([...next]));
-        } catch {
-          // Not saved, the group is open again after a reload; nothing else depends on it.
-        }
-        return { ...previous, collapsed: next };
-      }),
-    [],
-  );
-  return [held.collapsed, setCollapsed];
+function subscribeCollapsed(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith(collapsedPrefix)) {
+      unpersistedCollapsed = null;
+      listener();
+    }
+  };
+  collapsedListeners.add(listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    collapsedListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
-function readCollapsed(scope: string | null): ReadonlySet<string> {
+function readCollapsedRaw(scope: string | null): string | null {
+  if (unpersistedCollapsed?.scope === scope) return unpersistedCollapsed.raw;
+  if (!scope) return null;
   try {
-    const stored: unknown = JSON.parse(
-      (scope && localStorage.getItem(collapsedKey(scope))) || "[]",
-    );
+    return localStorage.getItem(collapsedKey(scope));
+  } catch {
+    return null;
+  }
+}
+
+function parseCollapsed(raw: string | null): ReadonlySet<string> {
+  if (!raw) return emptyCollapsed;
+  try {
+    const stored: unknown = JSON.parse(raw);
     return new Set(Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : []);
   } catch {
-    return new Set();
+    return emptyCollapsed;
   }
+}
+
+/**
+ * The groups this browser draws collapsed, per Deployment and person, shared by every surface
+ * that shows the task list. A convenience only: each device folds its own list, and if storage
+ * cannot be written folds still apply until reload.
+ */
+export function useCollapsedTaskGroups(
+  hostClient: HostClient,
+): readonly [ReadonlySet<string>, (groupId: string, collapsed: boolean) => void] {
+  const scope = useHostSelector(hostClient, quietSeenScope);
+  const read = useCallback(() => readCollapsedRaw(scope), [scope]);
+  const raw = useSyncExternalStore(subscribeCollapsed, read, read);
+  const collapsed = useMemo(() => parseCollapsed(raw), [raw]);
+  const setCollapsed = useCallback(
+    (groupId: string, on: boolean) => {
+      const held = parseCollapsed(readCollapsedRaw(scope));
+      // A group deleted since, on any device, is forgotten with the next change.
+      const next = (hostClient.getSnapshot().taskGroups ?? [])
+        .map(({ id }) => id)
+        .filter((id) => (id === groupId ? on : held.has(id)));
+      const serialized = JSON.stringify(next);
+      if (scope) {
+        try {
+          localStorage.setItem(collapsedKey(scope), serialized);
+          unpersistedCollapsed = null;
+        } catch {
+          unpersistedCollapsed = { scope, raw: serialized };
+        }
+      } else {
+        unpersistedCollapsed = { scope, raw: serialized };
+      }
+      for (const listener of collapsedListeners) listener();
+    },
+    [hostClient, scope],
+  );
+  return [collapsed, setCollapsed];
 }
 
 export interface TaskMenuPoint {
@@ -229,15 +275,16 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           title={name}
           type="button"
         >
-          <TaskMark mark={groupMark} quiet={quiet} size={20} />
-          <span className="side-group__label">
-            <span className="side-group__name">{name}</span>
-            <span aria-hidden className={collapsed ? "side-chevron" : "side-chevron is-expanded"}>
-              <Icon name="chevron-right" />
-            </span>
-          </span>
-          {collapsed && count ? <span className="side-group__count">{count}</span> : null}
-          {collapsed && <HiddenState asking={asking} unread={unread} working={working} />}
+          <GroupFace
+            asking={asking}
+            collapsed={collapsed}
+            count={count}
+            name={name}
+            quiet={quiet}
+            size={20}
+            unread={unread}
+            working={working}
+          />
         </button>
       </h3>
       {arranging ? (
@@ -341,6 +388,92 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
 const noGroups: readonly TaskGroupView[] = [];
 /** A group's own mark: a folder on the neutral tile, as its tasks wear theirs. */
 const groupMark = { icon: "folder", color: null } as const;
+
+/** A group's folder mark, name, chevron, and (while collapsed) count and hidden state. */
+function GroupFace({
+  asking = 0,
+  chevron = true,
+  collapsed,
+  count = null,
+  name,
+  quiet = false,
+  size,
+  unread = false,
+  working = false,
+}: Partial<TaskGroupState> & {
+  readonly chevron?: boolean;
+  readonly collapsed: boolean;
+  readonly count?: string | null;
+  readonly name: string;
+  readonly quiet?: boolean;
+  readonly size: 16 | 20;
+}) {
+  return (
+    <>
+      <TaskMark mark={groupMark} quiet={quiet} size={size} />
+      <span className="side-group__label">
+        <span className="side-group__name">{name}</span>
+        {chevron ? (
+          <span aria-hidden className={collapsed ? "side-chevron" : "side-chevron is-expanded"}>
+            <Icon name="chevron-right" />
+          </span>
+        ) : null}
+      </span>
+      {collapsed && count ? <span className="side-group__count">{count}</span> : null}
+      {collapsed ? <HiddenState asking={asking} unread={unread} working={working} /> : null}
+    </>
+  );
+}
+
+/**
+ * A group's heading and tasks inside a compact picker (Switch task, Point): the same folder mark,
+ * fold, count and hidden state as the sidebar, without its drag or management menus. Passing
+ * `onCollapse={null}` draws it open as a plain heading (while searching).
+ */
+export function TaskGroupFold({
+  children,
+  collapsed,
+  current,
+  group,
+  hasMore,
+  onCollapse,
+}: {
+  readonly children: ReactNode;
+  readonly collapsed: boolean;
+  readonly current: boolean;
+  readonly group: TaskGroupRows;
+  readonly hasMore: boolean;
+  readonly onCollapse: ((groupId: string, collapsed: boolean) => void) | null;
+}) {
+  if (!onCollapse) {
+    return (
+      <div aria-label={group.name} className="picker-group" role="group">
+        <div className="picker__row picker__row--off picker-group__head" title={group.name}>
+          <GroupFace chevron={false} collapsed={false} name={group.name} size={16} />
+        </div>
+        <div className="picker-group__tasks">{children}</div>
+      </div>
+    );
+  }
+  const state = taskGroupState(collapsed ? group.rows : []);
+  const { count, label } = taskGroupWords(group.name, group.rows.length, hasMore, state);
+  return (
+    <div aria-label={group.name} className="picker-group" role="group">
+      <button
+        aria-current={collapsed && current ? "true" : undefined}
+        aria-expanded={!collapsed}
+        aria-label={collapsed && current ? `${label}, contains current task` : label}
+        className="picker__row picker-group__head"
+        onClick={() => onCollapse(group.id, !collapsed)}
+        title={group.name}
+        type="button"
+      >
+        <GroupFace {...state} collapsed={collapsed} count={count} name={group.name} size={16} />
+      </button>
+      {collapsed ? null : <div className="picker-group__tasks">{children}</div>}
+    </div>
+  );
+}
 
 /** What a collapsed group hides that the person would want to know, the most pressing thing first. */
 function HiddenState({ asking, unread, working }: TaskGroupState) {

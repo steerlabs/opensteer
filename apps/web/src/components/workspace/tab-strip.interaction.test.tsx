@@ -9,6 +9,7 @@ import {
   history,
   isMockPage,
   mount,
+  settle,
   tabSearch,
   until,
 } from "./workspace.interaction.test-support.js";
@@ -233,5 +234,120 @@ describe("the way to another task", () => {
     expect(document.querySelector(".conv-header--area .conv-header__menu")).toBeNull();
     await click(element(`.conv-header--area ${button}`));
     expect(document.querySelector(".task-switcher")).toBeTruthy();
+  });
+
+  it("shows folders in Pinned and Tasks, skips empty ones, and shares fold state with the sidebar", async () => {
+    const [page] = pages();
+    await mount(`/${tabSearch(page!)}`);
+    const open = taskList(client.getSnapshot()).open.filter((row) => !row.done);
+    const [first, second, third] = open;
+    let sales!: string;
+    let hiring!: string;
+    let empty!: string;
+    await act(async () => {
+      sales = await client.createTaskGroup("Sales");
+      hiring = await client.createTaskGroup("Hiring");
+      empty = await client.createTaskGroup("Empty");
+      await client.moveTaskGroup(sales, { pinned: true, after: null });
+      await client.placeTask(first!.threadId, { pinned: false, groupId: sales, after: null });
+      await client.placeTask(second!.threadId, {
+        pinned: false,
+        groupId: sales,
+        after: first!.threadId,
+      });
+      await client.placeTask(third!.threadId, { pinned: false, groupId: hiring, after: null });
+    });
+    await settle();
+
+    // Put the sidebar away and open Switch task from the conversation bar.
+    await click(element('[aria-label="Collapse sidebar"]'));
+    await until("The strip never came", () => expect(element(".tab-strip")).toBeTruthy());
+    await click(element(`.conv-header ${button}`));
+
+    const pinned = element('.task-switcher__section[aria-label="Pinned"]');
+    const tasks = element('.task-switcher__section[aria-label="Tasks"]');
+    const groupButton = (section: Element, name: string) =>
+      [...section.querySelectorAll<HTMLButtonElement>(".picker-group__head")].find(
+        (head) => head.title === name,
+      ) ?? null;
+
+    const salesHead = groupButton(pinned, "Sales")!;
+    expect(salesHead).not.toBeNull();
+    expect(salesHead.getAttribute("aria-expanded")).toBe("true");
+    expect(groupButton(tasks, "Hiring")).not.toBeNull();
+    // Empty groups are omitted from the picker.
+    expect(groupButton(pinned, "Empty")).toBeNull();
+    expect(groupButton(tasks, "Empty")).toBeNull();
+    expect(
+      [...pinned.querySelectorAll<HTMLElement>(".task-switcher__row")].map((row) => row.title),
+    ).toEqual([first!.title, second!.title]);
+
+    // Fold Sales in the switcher: popover stays open, child rows hide, count shows.
+    await click(salesHead);
+    expect(document.querySelector(".task-switcher")).not.toBeNull();
+    expect(groupButton(pinned, "Sales")!.getAttribute("aria-expanded")).toBe("false");
+    expect(pinned.querySelectorAll(".task-switcher__row")).toHaveLength(0);
+    expect(groupButton(pinned, "Sales")!.querySelector(".side-group__count")?.textContent).toBe(
+      "2",
+    );
+
+    // Bring the sidebar back: Sales is already folded there, and folding Hiring keeps Sales folded.
+    await click(element(".tab-strip .sidebar__restore"));
+    await until("The strip never left", () =>
+      expect(document.querySelector(".tab-strip")).toBeNull(),
+    );
+    const sideToggle = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>(".side-group")]
+        .find((group) => group.querySelector(".side-group__name")?.textContent === name)!
+        .querySelector<HTMLButtonElement>(".side-group__main")!;
+    expect(sideToggle("Sales").getAttribute("aria-expanded")).toBe("false");
+    expect(sideToggle("Hiring").getAttribute("aria-expanded")).toBe("true");
+    await click(sideToggle("Hiring"));
+    expect(sideToggle("Sales").getAttribute("aria-expanded")).toBe("false");
+    expect(sideToggle("Hiring").getAttribute("aria-expanded")).toBe("false");
+
+    // Reopen the switcher: both sidebar folds appear, and an empty-only Pinned hides its heading.
+    await act(async () => {
+      await client.moveTaskGroup(sales, { pinned: false, after: null });
+      await client.moveTaskGroup(empty, { pinned: true, after: null });
+    });
+    await settle();
+    await click(element('[aria-label="Collapse sidebar"]'));
+    await until("The strip never came", () => expect(element(".tab-strip")).toBeTruthy());
+    // Putting the sidebar back cleared the switcher's open state rather than reopening it.
+    expect(document.querySelector(".task-switcher")).toBeNull();
+    await click(element(`.conv-header ${button}`));
+    expect(document.querySelector('.task-switcher__section[aria-label="Pinned"]')).toBeNull();
+    const reopenedTasks = element('.task-switcher__section[aria-label="Tasks"]');
+    expect(groupButton(reopenedTasks, "Sales")!.getAttribute("aria-expanded")).toBe("false");
+    expect(groupButton(reopenedTasks, "Hiring")!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("marks a folded folder as current when it holds the open task", async () => {
+    putAway();
+    const task = quietTask();
+    await mount(`/tasks/${task.threadId}`);
+    let sales!: string;
+    await act(async () => {
+      sales = await client.createTaskGroup("Sales");
+      await client.moveTaskGroup(sales, { pinned: true, after: null });
+      await client.placeTask(task.threadId, { pinned: false, groupId: sales, after: null });
+    });
+    await settle();
+    await click(element(`.conv-header ${button}`));
+    const head = () =>
+      element<HTMLButtonElement>('.task-switcher .picker-group__head[title="Sales"]');
+    expect(head().hasAttribute("aria-current")).toBe(false);
+    await click(head());
+    expect(head().getAttribute("aria-expanded")).toBe("false");
+    expect(head().getAttribute("aria-current")).toBe("true");
+    expect(head().getAttribute("aria-label")).toContain("contains current task");
+    await click(head());
+    expect(head().hasAttribute("aria-current")).toBe(false);
+    expect(
+      element(`.task-switcher .task-switcher__row[title="${CSS.escape(task.title)}"]`).getAttribute(
+        "aria-current",
+      ),
+    ).toBe("true");
   });
 });

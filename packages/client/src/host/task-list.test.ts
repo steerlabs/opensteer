@@ -38,6 +38,7 @@ import {
   taskList,
   taskAfter,
   listItemRows,
+  pickableItems,
   taskGroupStep,
   taskOutOfGroup,
   taskPlacementNow,
@@ -1632,6 +1633,70 @@ describe("arranging the list", () => {
     expect(titles(listItemRows(list.pinned))).toEqual(["Pinned"]);
     expect(listItemRows(list.items)).toEqual([
       expect.objectContaining({ title: "Done and unread", pinned: false }),
+    ]);
+  });
+
+  it("pickableItems filters tasks in place, drops empty groups, and passes each row's drawn group", () => {
+    const sales: TaskGroup = { id: createId("taskGroup"), name: "Sales", orderKey: "2" };
+    const empty: TaskGroup = { id: createId("taskGroup"), name: "Empty", orderKey: "4" };
+    const list = taskList({
+      ...snapshot([
+        {
+          ...entry(1, "Pinned copy", "idle", 1, 1),
+          thread: {
+            ...entry(1, "Pinned copy", "idle", 1, 1).thread,
+            pinned: true,
+            groupId: sales.id,
+            orderKey: "1",
+          },
+        },
+        {
+          ...entry(2, "Lead follow-up", "idle", 2, 2),
+          thread: {
+            ...entry(2, "Lead follow-up", "idle", 2, 2).thread,
+            groupId: sales.id,
+            orderKey: "2",
+          },
+        },
+        {
+          ...entry(3, "Pilot review", "idle", 3, 3),
+          thread: {
+            ...entry(3, "Pilot review", "idle", 3, 3).thread,
+            groupId: sales.id,
+            orderKey: "4",
+          },
+        },
+        {
+          ...entry(4, "Loose task", "idle", 4, 4),
+          thread: { ...entry(4, "Loose task", "idle", 4, 4).thread, orderKey: "6" },
+        },
+      ]),
+      taskGroups: [sales, empty],
+    });
+    const shape = (items: readonly TaskListItem[]) =>
+      items.map((item) =>
+        item.kind === "task"
+          ? item.row.title
+          : `${item.group.name}[${item.group.rows.map((row) => row.title).join(",")}]`,
+      );
+    // Default predicate drops empty groups while keeping populated ones in order.
+    expect(shape(pickableItems(list.items))).toEqual([
+      "Sales[Lead follow-up,Pilot review]",
+      "Loose task",
+    ]);
+    // Matching by group name hits tasks drawn inside the group, never a pinned task drawn outside it.
+    const inSales = (row: TaskRow, group: { readonly name: string } | null) =>
+      group?.name === "Sales" || row.title.includes("Sales");
+    expect(shape(pickableItems(list.pinned, inSales))).toEqual([]);
+    expect(shape(pickableItems(list.items, inSales))).toEqual([
+      "Sales[Lead follow-up,Pilot review]",
+    ]);
+    // Filtering out every row inside a group drops the group itself.
+    expect(shape(pickableItems(list.items, (row) => row.title.includes("Pilot")))).toEqual([
+      "Sales[Pilot review]",
+    ]);
+    expect(shape(pickableItems(list.items, (row) => row.title === "Loose task"))).toEqual([
+      "Loose task",
     ]);
   });
 });

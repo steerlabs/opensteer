@@ -1,19 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   listedRowThreadId,
-  listItemRows,
+  pickableItems,
   sameTaskListSource,
   taskList,
   threadMark,
   type HostClient,
   type HostSnapshot,
   type TaskList,
+  type TaskListItem,
   type TaskRow,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { useSidebarPutAway } from "../sidebar-chrome.js";
+import { TaskGroupFold, useCollapsedTaskGroups } from "./task-group.js";
 import { ContactAvatar, TaskMark, TaskState, WorkingRing, taskStateWords } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
@@ -35,7 +37,9 @@ export function TasksButton({
   const putAway = useSidebarPutAway();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
-  if (phone || !(putAway || drawer)) return null;
+  const shown = !phone && (putAway || drawer);
+  if (!shown && open) setOpen(false);
+  if (!shown) return null;
   return (
     <>
       <button
@@ -43,7 +47,7 @@ export function TasksButton({
         aria-haspopup="dialog"
         aria-label="Switch task"
         className="icon-btn"
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => setOpen((value) => !value)}
         ref={button}
         title="Switch task"
         type="button"
@@ -90,6 +94,7 @@ function TaskSwitcher({
   const { dock, nav } = useWorkspace();
   const select = useMemo(personTasks, []);
   const list = useHostSelector(hostClient, select);
+  const [collapsedGroups, collapseGroup] = useCollapsedTaskGroups(hostClient);
   const selectListed = useCallback(
     (snapshot: HostSnapshot) => (threadId ? listedRowThreadId(snapshot, threadId) : null),
     [threadId],
@@ -103,30 +108,49 @@ function TaskSwitcher({
       document.querySelector<HTMLElement>("[data-composer-input]")?.focus(),
     );
   };
-  const section = (label: string, rows: readonly TaskRow[]) =>
-    rows.length === 0 ? null : (
+  const taskRow = (row: TaskRow) => (
+    <TaskSwitcherRow
+      current={row.threadId === currentThreadId}
+      hostClient={hostClient}
+      key={row.threadId}
+      onChoose={() => choose(nav.threadPath(row.threadId))}
+      row={row}
+    />
+  );
+  const section = (label: string, items: readonly TaskListItem[]) =>
+    items.length === 0 ? null : (
       <div aria-label={label} className="task-switcher__section" role="group">
         <p aria-hidden className="picker__heading">
           {label}
         </p>
-        {rows.map((row) => (
-          <TaskSwitcherRow
-            current={row.threadId === currentThreadId}
-            hostClient={hostClient}
-            key={row.threadId}
-            onChoose={() => choose(nav.threadPath(row.threadId))}
-            row={row}
-          />
-        ))}
+        {items.map((item) =>
+          item.kind === "task" ? (
+            taskRow(item.row)
+          ) : (
+            <TaskGroupFold
+              collapsed={collapsedGroups.has(item.group.id)}
+              current={item.group.rows.some((row) => row.threadId === currentThreadId)}
+              group={item.group}
+              hasMore={list.hasMoreGroups}
+              key={item.id}
+              onCollapse={collapseGroup}
+            >
+              {item.group.rows.map(taskRow)}
+            </TaskGroupFold>
+          ),
+        )}
       </div>
     );
   return (
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
         {/* In the list's own order: a task asking the person shows its dot, not a new place. */}
-        {section("Chats", list.chats)}
-        {section("Pinned", listItemRows(list.pinned))}
-        {section("Tasks", listItemRows(list.items))}
+        {section(
+          "Chats",
+          list.chats.map((row): TaskListItem => ({ kind: "task", id: row.threadId, row })),
+        )}
+        {section("Pinned", pickableItems(list.pinned))}
+        {section("Tasks", pickableItems(list.items))}
       </div>
       <button
         aria-keyshortcuts="Meta+N"
@@ -190,17 +214,11 @@ function TaskSwitcherRow({
 }
 
 /** The person's own task list, worked out again only when what it is drawn from changed. */
-export function personTasks(): (
-  snapshot: HostSnapshot,
-) => Pick<TaskList, "chats" | "pinned" | "items"> {
-  let source: HostSnapshot | null = null;
-  let list: Pick<TaskList, "chats" | "pinned" | "items"> = { chats: [], pinned: [], items: [] };
+export function personTasks(): (snapshot: HostSnapshot) => TaskList {
+  let cached: { readonly source: HostSnapshot; readonly list: TaskList } | null = null;
   return (snapshot) => {
-    if (source === null || !sameTaskListSource(source, snapshot)) {
-      source = snapshot;
-      const { chats, pinned, items } = taskList(snapshot);
-      list = { chats, pinned, items };
-    }
-    return list;
+    if (cached === null || !sameTaskListSource(cached.source, snapshot))
+      cached = { source: snapshot, list: taskList(snapshot) };
+    return cached.list;
   };
 }
