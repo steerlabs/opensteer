@@ -288,6 +288,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         hostedBrowserLogoutNotifyMigrationName,
         "0270_retained_history_indexes",
         "0271_company_connection",
+        "0272_agent_access_notices",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

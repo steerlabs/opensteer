@@ -3,6 +3,7 @@
  "minimumServedApiVersion": 80,
  "capabilities": {
   "rpc automaticModels.get": "automatic-models-v1",
+  "command connection.notice.dismiss": "agent-access-v1",
   "rpc company.get": "company-v1",
   "command company.join": "company-v1",
   "command company.cancel": "company-v1",
@@ -12023,6 +12024,30 @@
     "type",
     "idempotencyKey",
     "machineId"
+   ],
+   "additionalProperties": false
+  },
+  "command connection.notice.dismiss": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "connection.notice.dismiss"
+    },
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "noticeId": {
+     "type": "string",
+     "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+   },
+   "required": [
+    "type",
+    "idempotencyKey",
+    "noticeId"
    ],
    "additionalProperties": false
   },
@@ -100849,6 +100874,39 @@
           ]
          }
         },
+        "agentAccessNotices": {
+         "maxItems": 100,
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "id": {
+            "type": "string",
+            "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+           },
+           "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+           },
+           "occurredAt": {
+            "type": "string",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+            "format": "date-time"
+           },
+           "agentConnectionId": {
+            "type": "string",
+            "pattern": "^mcn_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+           }
+          },
+          "required": [
+           "id",
+           "body",
+           "occurredAt",
+           "agentConnectionId"
+          ]
+         }
+        },
         "removedDevices": {
          "maxItems": 400,
          "type": "array",
@@ -132329,6 +132387,18 @@
     "type"
    ]
   },
+  "command connection.notice.dismiss": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "connection.notice.dismiss"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
   "command machine.session.bind": {
    "type": "object",
    "properties": {
@@ -135126,6 +135196,10 @@
       "lastUsedAt",
       "expiresAt"
      ]
+    },
+    "accessNoticeId": {
+     "type": "string",
+     "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     }
    },
    "required": [
@@ -135196,6 +135270,10 @@
      "type": "string",
      "const": "connection.authorize"
     },
+    "accessNoticeId": {
+     "type": "string",
+     "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "completionPath": {
      "type": "string",
      "format": "starts_with",
@@ -135231,6 +135309,10 @@
     "type": {
      "type": "string",
      "const": "connection.token.create"
+    },
+    "accessNoticeId": {
+     "type": "string",
+     "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "connection": {
      "type": "object",
@@ -138561,6 +138643,10 @@
     "type": {
      "type": "string",
      "const": "channel.chat.create"
+    },
+    "accessNoticeId": {
+     "type": "string",
+     "pattern": "^ntf_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     }
    },
    "required": [
@@ -143026,6 +143112,10 @@
        "minLength": 1,
        "maxLength": 180
       },
+      "agentConnectionId": {
+       "type": "string",
+       "pattern": "^mcn_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
       "deviceId": {
        "anyOf": [
         {
@@ -143055,6 +143145,7 @@
         "reply-published",
         "request-opened",
         "run-failed",
+        "agent-access",
         "device-connected"
        ]
       },

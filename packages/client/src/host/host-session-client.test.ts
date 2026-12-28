@@ -13,6 +13,7 @@ import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host
 import { HostTransportError } from "../connections/host-transport-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { shouldShowAccessNotice, sendWithAccessNotice } from "./agent-access-notices.js";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
 
 it("does not reopen conversation readers for a late screen event after switching Homes", () => {
@@ -404,6 +405,184 @@ describe("personal connection admission", () => {
       }
     },
   );
+
+  it("keeps live access alerts in every other window even when they beat the reply", async () => {
+    const host = new MockPersonalHost();
+    const here = createId("notification");
+    const elsewhere = createId("notification");
+    const connection = createId("agentConnection");
+    const options = {
+      baseUrl: "http://scoped-host",
+      webSocketFactory: host.connect,
+      fetch: host.fetch,
+    };
+    const first = new HttpHostClient({
+      ...options,
+      fetch: async (input, init) => {
+        if (!String(input).endsWith("/commands.dispatch")) return host.fetch(input, init);
+        for (const id of [here, elsewhere])
+          for (const socket of host.sockets)
+            socket.deliver({
+              type: "host.notification",
+              notification: {
+                id,
+                agentConnectionId: connection,
+                kind: "agent-access",
+                body: "“Helper” connected",
+                title: "Access",
+                occurredAt: new Date().toISOString(),
+                threadId: null,
+                messageId: null,
+                requestId: null,
+                runId: null,
+              },
+            });
+        return Response.json({
+          ok: true,
+          data: {
+            type: "connection.authorize",
+            completionPath: "/oauth/mcp/complete?done",
+            accessNoticeId: here,
+          },
+        });
+      },
+    });
+    const other = new HttpHostClient(options);
+    const shownHere: string[] = [];
+    const shownThere: string[] = [];
+    for (const [client, shown] of [
+      [first, shownHere],
+      [other, shownThere],
+    ] as const) {
+      client.subscribeNotifications((row) => {
+        void Promise.resolve(shouldShowAccessNotice(client, row)).then((allowed) => {
+          if (allowed) shown.push(row.id);
+        });
+      });
+    }
+    try {
+      await Promise.all([first.load(), other.load()]);
+      await first.dispatch({
+        type: "connection.authorize",
+        requestId: "r".repeat(43),
+        idempotencyKey: "access-approval",
+        decision: {
+          kind: "approve",
+          label: "Helper",
+          accessMode: "auto",
+          grant: { scope: "everything" },
+        },
+      });
+      await vi.waitFor(() => expect(shownThere).toEqual([here, elsewhere]));
+      expect(shownHere).toEqual([elsewhere]);
+    } finally {
+      first.dispose();
+      other.dispose();
+      host.dispose();
+    }
+  });
+
+  it.each(["sign out", "dispose"])(
+    "forgets access decisions and pending replies on %s",
+    async (end) => {
+      const host = new MockPersonalHost();
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        webSocketFactory: host.connect,
+        fetch: host.fetch,
+      });
+      const command = {
+        type: "connection.authorize",
+        requestId: "r".repeat(43),
+        idempotencyKey: "approval",
+        decision: {
+          kind: "approve",
+          label: "Helper",
+          accessMode: "auto",
+          grant: { scope: "everything" },
+        },
+      } as const;
+      const result = {
+        type: command.type,
+        completionPath: "/oauth/mcp/complete?done",
+        accessNoticeId: createId("notification"),
+      };
+      const held = Promise.withResolvers<void>();
+      try {
+        await client.load();
+        await sendWithAccessNotice(client, command, async () => result);
+        expect(shouldShowAccessNotice(client, { id: result.accessNoticeId })).toBe(false);
+        const late = { ...result, accessNoticeId: createId("notification") };
+        const pending = sendWithAccessNotice(client, command, async () => {
+          await held.promise;
+          return late;
+        });
+        const pendingNotice = { id: late.accessNoticeId };
+        const previous = shouldShowAccessNotice(client, pendingNotice);
+        expect(previous).toBeInstanceOf(Promise);
+        if (end === "sign out") {
+          for (const socket of host.sockets)
+            socket.deliver({
+              type: "host.error",
+              error: { code: "forbidden", retryable: false, message: "Signed out" },
+            });
+          await vi.waitFor(() =>
+            expect(client.getSnapshot().session).toBe("authentication-required"),
+          );
+        } else client.dispose();
+        expect(shouldShowAccessNotice(client, { id: result.accessNoticeId })).toBe(true);
+        expect(shouldShowAccessNotice(client, pendingNotice)).toBe(true);
+        expect(await previous).toBe(false);
+        held.resolve();
+        await pending;
+        expect(shouldShowAccessNotice(client, pendingNotice)).toBe(true);
+      } finally {
+        held.resolve();
+        client.dispose();
+        host.dispose();
+      }
+    },
+  );
+
+  it("clears access notices when a Home sends a machine snapshot without them", async () => {
+    const host = new MockPersonalHost();
+    const notice = {
+      id: createId("notification"),
+      agentConnectionId: createId("agentConnection"),
+      body: "“Helper” connected",
+      occurredAt: new Date().toISOString(),
+    };
+    let include = true;
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: host.connect,
+      fetch: async (input, init) => {
+        const response = await host.fetch(input, init);
+        if (
+          !include ||
+          !new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith(
+            "/resources.detail.get",
+          )
+        )
+          return response;
+        const result = await response.json();
+        if (result.data?.data?.kind === "machine") result.data.data.agentAccessNotices = [notice];
+        return Response.json(result);
+      },
+    });
+    const release = client.watchPersonalResource("machine", () => {});
+    try {
+      await client.load();
+      await vi.waitFor(() => expect(client.getSnapshot().agentAccessNotices).toEqual([notice]));
+      include = false;
+      await client.refresh({ resources: ["machine"] });
+      expect(client.getSnapshot().agentAccessNotices).toEqual([]);
+    } finally {
+      release();
+      client.dispose();
+      host.dispose();
+    }
+  });
 
   it("admits a scoped connection before a ready-gated action and names its computer", async () => {
     const host = new MockPersonalHost();

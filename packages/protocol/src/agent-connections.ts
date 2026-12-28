@@ -363,3 +363,11 @@ export const AgentConnectionAttemptSchema = z.object({
   signInStartedAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type AgentConnectionAttempt = z.infer<typeof AgentConnectionAttemptSchema>;
+
+/** The name in the person's list and in a notice about this connection. */
+export function connectedAgentDisplayName(
+  connection: Pick<AgentConnection, "label" | "clientName">,
+  verifiedHeading: string | null,
+): string {
+  return verifiedHeading ?? (connection.label.trim() || connection.clientName.trim());
+}

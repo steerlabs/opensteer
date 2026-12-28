@@ -50,6 +50,7 @@ export interface ClaimedNotificationDelivery {
   readonly deviceId: string;
   readonly expiresAt: Date;
   readonly kind: AccountNotificationKind;
+  readonly agentConnectionId?: string | null;
   readonly messageId?: string | null;
   readonly leaseToken: string;
   readonly notificationId: NotificationId;
@@ -328,7 +329,7 @@ export class ControlPlaneNotificationStore {
         query = query.where("installationId", "not in", [...excluded]);
       }
       query =
-        publication.kind === "device-connected"
+        publication.kind === "device-connected" || publication.kind === "agent-access"
           ? query.where((eb) =>
               eb.or([eb("approvalsEnabled", "=", true), eb("runOutcomesEnabled", "=", true)]),
             )
@@ -357,6 +358,7 @@ export class ControlPlaneNotificationStore {
           deviceId: device.id,
           expiresAt: window.expiresAt,
           kind: publication.kind,
+          agentConnectionId: publication.agentConnectionId ?? null,
           messageId: publication.messageId ?? null,
           nextAttemptAt: window.now,
           notificationId: publication.notificationId,
@@ -439,6 +441,7 @@ export class ControlPlaneNotificationStore {
     return this.#database.transaction().execute(async (transaction) => {
       const rows = await this.#due(transaction, now)
         .select([
+          "notificationDeliveries.agentConnectionId as agentConnectionId",
           "notificationDeliveries.preview as preview",
           "notificationDevices.installationId as installationId",
           "notificationDeliveries.attempts as attempts",
@@ -489,6 +492,7 @@ export class ControlPlaneNotificationStore {
           deviceId: row.deviceId,
           expiresAt: row.expiresAt,
           kind: row.kind,
+          agentConnectionId: row.agentConnectionId,
           messageId: row.messageId,
           leaseToken,
           notificationId: row.notificationId,

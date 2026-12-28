@@ -78,6 +78,7 @@ import {
 } from "@opensteer/protocol";
 import { BrowserPasskeyOfferSchema } from "@opensteer/protocol/passkeys";
 import type { Clock } from "@opensteer/shared/clock";
+import type { ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { createHash, generateKeyPairSync, randomUUID, verify, type KeyObject } from "node:crypto";
@@ -9102,15 +9103,17 @@ it("admits paged listing and exact resume only inside an agent's own session", a
 });
 
 it.each([
-  ["retained", "device-restarting", { form: "laptop", platform: "macos" }],
-  ["lost", "device-restarting", { form: "laptop", platform: "linux" }],
-  ["retained", "transport-disconnected", { form: "phone", platform: "ios" }],
-  ["retained", "primary-lost", { form: "phone", platform: "android" }],
-  ["lost-during-open", "lease-expired", { form: "phone", platform: "ios" }],
-  ["lost-during-open", "transport-disconnected", { form: "phone", platform: "android" }],
+  ["retained", "device-restarting", { form: "laptop", platform: "macos" }, false],
+  ["lost", "device-restarting", { form: "laptop", platform: "linux" }, false],
+  ["retained", "transport-disconnected", { form: "phone", platform: "ios" }, false],
+  ["retained", "transport-disconnected", { form: "phone", platform: "ios" }, true],
+  ["retained", "primary-lost", { form: "phone", platform: "android" }, false],
+  ["retained", "primary-lost", { form: "phone", platform: "android" }, true],
+  ["lost-during-open", "lease-expired", { form: "phone", platform: "ios" }, false],
+  ["lost-during-open", "transport-disconnected", { form: "phone", platform: "android" }, false],
 ] as const)(
-  "handles loss of a person's browser stream without repeating initial navigation (%s after %s on %j)",
-  async (outcome, loss, device) => {
+  "handles loss of a person's browser stream without repeating initial navigation (%s after %s on %j, own pages: %s)",
+  async (outcome, loss, device, ownPages) => {
     const keys = generateKeyPairSync("ed25519");
     const ownerId = createId("user");
     const runnerId = createId("runner");
@@ -9118,6 +9121,8 @@ it.each([
     const initialUrl = "https://example.test/form";
     const homeAddresses = { origins: ["https://home.example.test"], loopbackPorts: [4310] };
     const updatedAddresses = { ...homeAddresses, loopbackPorts: [4311] };
+    const accountOrigins = ["https://account.example.test"];
+    let current: ThisHomeAddresses = { ...homeAddresses, accountOrigins };
     const hostFrames: unknown[] = [];
     eligibleRunners.set(runnerId, "Test computer");
     const tickets: ReturnType<typeof verifyTicket>[] = [];
@@ -9167,6 +9172,7 @@ it.each([
         privateKey: keys.privateKey,
         homeAddresses: () => homeAddresses,
       }),
+      homeAddresses: () => current,
       tabs: tabs.store,
       tabPlaces: { write: async () => false, notice: () => {} },
       targetResolver: router,
@@ -9276,6 +9282,7 @@ it.each([
               actorClaim: 1,
               tabRestoreVersion: 1,
               ...(sameBoot ? { personTransportReattach: 1 } : {}),
+              ...(ownPages ? { ownPages: 1 } : {}),
             },
           },
         },
@@ -9326,13 +9333,14 @@ it.each([
     });
     expect(tickets[0]!.reattach).toBeUndefined();
     expect(tickets[0]!.homeAddresses).toEqual(device.form === "phone" ? undefined : homeAddresses);
+    if (ownPages) expect(hostFrames[0]).toEqual({ type: "home.addresses", homeAddresses: current });
     service.sendHomeAddresses(updatedAddresses);
     const [tab] = await service.savedPages(ownerId, session.id);
     expect(tab).toMatchObject({ url: initialUrl });
     const navigations = () =>
       original.page.cdpSession.sent.filter((command) => command.method === "Page.navigate");
     await vi.waitFor(() => expect(navigations()).toHaveLength(1));
-    if (device.form === "phone") {
+    if (device.form === "phone" && !ownPages) {
       expect(hostFrames).not.toContainEqual(expect.objectContaining({ type: "home.addresses" }));
     } else {
       await vi.waitFor(() =>
@@ -9347,7 +9355,15 @@ it.each([
 
     await first.restart();
     if (outcome === "lost") await original.runtime.shutdown();
+    // The Home moves to another address while the device is away.
+    current = { origins: ["https://moved.example.test"], loopbackPorts: [4310], accountOrigins };
+    service.sendHomeAddresses(current);
+    hostFrames.length = 0;
     const reconnected = await attachRunner(2, replacement.runtime).result;
+    if (ownPages)
+      await vi.waitFor(() =>
+        expect(hostFrames[0]).toEqual({ type: "home.addresses", homeAddresses: current }),
+      );
     expect(tickets[1]).toMatchObject({ reattach: true, sessionId: session.id });
     expect(tickets[1]!.homeAddresses).toEqual(device.form === "phone" ? undefined : homeAddresses);
     expect(tickets[1]!.nonce).not.toBe(tickets[0]!.nonce);
@@ -13732,6 +13748,91 @@ describe("work under a connection's authority never uses the clipboard or change
         }),
       ),
     ).rejects.toThrow("BrowserService lock-order violation");
+  });
+
+  it("tells the addresses before it attaches an agent that came while the session was starting", async () => {
+    const sent: Array<{ type: string }> = [];
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: (data: string, _options: unknown, callback: (error?: Error) => void) => {
+        sent.push(JSON.parse(data));
+        callback();
+      },
+      close: () => socket.emit("close", 1000, Buffer.from("closed")),
+    });
+    const sessionId = createBrowserSessionId();
+    const facts = Promise.withResolvers<{ runs: number; pinned: never[]; keepAwake: boolean }>();
+    const reading = Promise.withResolvers<void>();
+    const homeAddresses = {
+      origins: ["https://home.example.test"],
+      loopbackPorts: [4310],
+      accountOrigins: ["https://account.example.test"],
+    };
+    const broker = new HostedBrowserBroker({
+      socket,
+      sessionId,
+      groupId: sessionId,
+      holdsHomeAddresses: true,
+      ownPages: true,
+      homeAddressesWhenReady: () => homeAddresses,
+      readSessionState: () => {
+        reading.resolve();
+        return facts.promise;
+      },
+      personUse: { tabs: new Set(), ended: false },
+      savedTabIds: [],
+      profileId: null,
+      surfaceState: 1,
+      sharedControl: true,
+      connectTimeoutMs: 1000,
+      passkeys: false,
+      onState: async (state: string) => ({ state }),
+      onTerminal: () => undefined,
+      onTabsChanged: () => undefined,
+      onRecordsChanged: () => undefined,
+      onPageChanged: () => undefined,
+    } as unknown as ConstructorParameters<typeof HostedBrowserBroker>[0]);
+    cleanups.push(async () => {
+      socket.emit("close", 1000, Buffer.from("closed"));
+    });
+    const emit = (message: unknown) =>
+      socket.emit("message", Buffer.from(JSON.stringify(message)), false);
+    emit({
+      type: "browser.snapshot",
+      sessionId,
+      access: "read-write",
+      state: "ready",
+      dialog: null,
+      surfaceState: 1,
+      targetedStreamingVersion: 1,
+    });
+    const publisher = new KeyedStreamPublisher({
+      ids: () => [],
+      read: () => undefined,
+      meta: () => ({ activeId: null, inventoryRevision: 1 }),
+      targetBytes: 64 * 1024,
+      envelopeBytes: 256,
+    });
+    for (let stream = publisher.next(); stream; stream = publisher.next()) {
+      emit({ type: "browser.tabs", stream });
+      publisher.settled(stream, true);
+    }
+    const ready = broker.ready();
+    await reading.promise;
+    await broker.sendHostCommand({
+      type: "agent.attach",
+      sessionId,
+      attachmentId: randomUUID(),
+      actorToken: randomUUID(),
+      backend: "actions",
+    });
+    const later = () => sent.filter(({ type }) => type !== "session.saved");
+    expect(later()).toEqual([
+      { type: "home.addresses", homeAddresses },
+      expect.objectContaining({ type: "agent.attach" }),
+    ]);
+    facts.resolve({ runs: 0, pinned: [], keepAwake: false });
+    await ready;
   });
 
   it("refuses to treat an undefined or stateless onState result as confirmed ready (PH5)", async () => {

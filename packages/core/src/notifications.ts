@@ -2,6 +2,7 @@ import { canonicalBase64urlBytes, canonicalBase64urlByteLength } from "@openstee
 import { z } from "zod";
 import { DeviceIdSchema } from "./devices.js";
 import {
+  AgentConnectionIdSchema,
   MessageIdSchema,
   NotificationIdSchema,
   RequestIdSchema,
@@ -22,6 +23,7 @@ export const NotificationKindSchema = z.enum([
   "reply-published",
   "request-opened",
   "run-failed",
+  "agent-access",
   "device-connected",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
@@ -45,6 +47,7 @@ export const notificationBodyMaxCharacters = 180;
  */
 export const NotificationViewSchema = z.object({
   body: z.string().min(1).max(notificationBodyMaxCharacters),
+  agentConnectionId: AgentConnectionIdSchema.optional(),
   deviceId: DeviceIdSchema.nullable().optional(),
   id: NotificationIdSchema,
   kind: NotificationKindSchema,
@@ -56,6 +59,16 @@ export const NotificationViewSchema = z.object({
   title: z.string().min(1).max(notificationTitleMaxCharacters),
 });
 export type NotificationView = z.infer<typeof NotificationViewSchema>;
+
+/** Personal notices stay available for a week, including on a device that was offline. */
+export const personalNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+
+export const AgentAccessNoticeSchema = NotificationViewSchema.pick({
+  id: true,
+  body: true,
+  occurredAt: true,
+}).extend({ agentConnectionId: AgentConnectionIdSchema });
+export type AgentAccessNotice = z.infer<typeof AgentAccessNoticeSchema>;
 
 /**
  * How many Accounts one publication may name. Together with the per-Account

@@ -271,6 +271,7 @@ import {
   companyConnectionMigrationName,
 } from "./company-connection-migration.js";
 export { companyConnectionMigrationName };
+export const agentAccessNoticesMigrationName = "0272_agent_access_notices";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -2053,6 +2054,20 @@ export function migrationProvider(options?: {
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
               [retainedHistoryIndexesMigrationName]: { up: applyRetainedHistoryIndexes },
               [companyConnectionMigrationName]: { up: applyCompanyConnection },
+              [agentAccessNoticesMigrationName]: {
+                async up(database) {
+                  await sql`
+                    create table agent_access_notices (
+                      id text primary key,
+                      agent_connection_id text not null references agent_connections(id) on delete cascade,
+                      body text not null,
+                      occurred_at timestamptz not null
+                    );
+                    create index agent_access_notices_recent on agent_access_notices (occurred_at desc);
+                    create index agent_access_notices_connection on agent_access_notices (agent_connection_id);
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

@@ -2136,12 +2136,12 @@ export async function reachesTarget(
  * May this admitted execution know of a browser page at this address? Two rules, one answer:
  * - A page on an extension's address does not exist to a connection's work (its own work and
  *   the Runs of its tasks).
- * - A page on an address of this Home (`ThisHomeAddressSet`: its canonical origin, its remote
- *   route, loopback on its own ports) does not exist to any agent's work, a connected agent's
- *   (`agent`) or a Run of the person's own agents (`native`): a tab an agent drives may not be on
- *   it, so it is neither listed, opened nor reached there, and reads exactly as an absent page or
- *   a refused address.
- *   `home` is the set of Home addresses to check. A recorded place keeps only a site.
+ * - A page where the person acts as themselves (`ThisHomeAddressSet.isPersons`: this Home's
+ *   canonical origin, its remote route, loopback on its own ports, and its Account) does not exist
+ *   to any agent's work, a connected agent's (`agent`) or a Run of the person's own agents
+ *   (`native`): it is neither listed, opened nor reached there, and reads exactly as an absent
+ *   page or a refused address.
+ *   `home` is the set of addresses to check. A recorded place keeps only a site.
  * The person sees every page.
  */
 export function authorizePageAddress(
@@ -2155,7 +2155,7 @@ export function authorizePageAddress(
   home: ThisHomeAddressSet | null = null,
 ): boolean {
   if (execution.agentConnection !== null && isExtensionUrl(url)) return false;
-  return execution.actor === "person" || home === null || !home.includes(url);
+  return execution.actor === "person" || home === null || !home.isPersons(url);
 }
 
 /**

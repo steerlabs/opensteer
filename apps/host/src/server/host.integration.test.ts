@@ -509,6 +509,7 @@ describe("Host signing keys", () => {
           "reply-folders-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
+          "agent-access-v1",
           "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -678,6 +679,7 @@ describe("Host signing keys", () => {
           "reply-folders-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
+          "agent-access-v1",
           "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -1044,7 +1046,7 @@ describe("rpc envelope", () => {
         type: "connection.revoke",
       });
       expect(revoked.statusCode, revoked.body).toBe(200);
-      expect(revoke).toHaveBeenCalledWith(ownerId, connectionId);
+      expect(revoke).toHaveBeenCalledWith(ownerId, connectionId, { dismissNotices: true });
       expect(publishConnectionsChanged).toHaveBeenCalledExactlyOnceWith(ownerId);
       const approved = await injectRpcRequest(app, "commands.dispatch", {
         decision: allowWith(everythingAgentGrant, { accessMode: "auto" }),

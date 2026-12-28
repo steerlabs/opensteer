@@ -10,6 +10,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  agentAccessNotices,
   personalSignInCopies,
   readPersonalSettings,
   isEligibleBrowserRunner,
@@ -140,7 +141,7 @@ export class PersonalResources {
       if (kind === "machine") {
         const asOf = new Date();
         const includeFirstPageMeta = !after && !input.id;
-        const [rows, notices, removedDevices] = await Promise.all([
+        const [rows, notices, accessNotices, removedDevices] = await Promise.all([
           readMachineResourceKeys(tx, ownerId, {
             ...afterId,
             ...targetId,
@@ -149,6 +150,13 @@ export class PersonalResources {
           }),
           includeFirstPageMeta
             ? store.listDeviceConnectedNotices(ownerId, asOf)
+            : Promise.resolve(undefined),
+          includeFirstPageMeta
+            ? agentAccessNotices(tx, ownerId, asOf)
+                .orderBy("agentAccessNotices.occurredAt", "desc")
+                .orderBy("agentAccessNotices.id")
+                .limit(100)
+                .execute()
             : Promise.resolve(undefined),
           includeFirstPageMeta
             ? store.listRemovedDevices({ ownerId, includeDeployment: true })
@@ -177,6 +185,14 @@ export class PersonalResources {
                   deviceId: notice.deviceId,
                   name: notice.name,
                   connectedAt: notice.connectedAt.toISOString(),
+                })),
+              }
+            : {}),
+          ...(accessNotices
+            ? {
+                agentAccessNotices: accessNotices.map((row) => ({
+                  ...row,
+                  occurredAt: row.occurredAt.toISOString(),
                 })),
               }
             : {}),

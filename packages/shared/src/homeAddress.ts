@@ -10,20 +10,39 @@ export interface ThisHomeAddresses {
   readonly origins: readonly string[];
   readonly loopbackPorts: readonly number[];
   readonly appHostSuffix?: string | undefined;
+  /**
+   * The Account this Home belongs to, its sign-in and its portal: where the person lets apps in,
+   * and buys and deletes what is theirs. No address of the Home's. The person uses its pages in any
+   * browser, and no agent does (`isPersons`). Whole origins, as a script on any page of one could
+   * ask for its others.
+   */
+  readonly accountOrigins?: readonly string[] | undefined;
 }
 
 /**
  * The one wire form of a Home's addresses, for every ticket, frame and command that carries them;
  * undefined when the Home has none to tell.
  */
-export function homeAddressesOnWire(
-  home: ThisHomeAddresses,
-): { origins: string[]; loopbackPorts: number[]; appHostSuffix?: string } | undefined {
-  if (!home.origins.length && !home.loopbackPorts.length && !home.appHostSuffix) return undefined;
+export function homeAddressesOnWire(home: ThisHomeAddresses):
+  | {
+      origins: string[];
+      loopbackPorts: number[];
+      appHostSuffix?: string;
+      accountOrigins?: string[];
+    }
+  | undefined {
+  if (
+    !home.origins.length &&
+    !home.loopbackPorts.length &&
+    !home.appHostSuffix &&
+    !home.accountOrigins?.length
+  )
+    return undefined;
   return {
     origins: [...home.origins],
     loopbackPorts: [...home.loopbackPorts],
     ...(home.appHostSuffix ? { appHostSuffix: home.appHostSuffix } : {}),
+    ...(home.accountOrigins?.length ? { accountOrigins: [...home.accountOrigins] } : {}),
   };
 }
 
@@ -47,25 +66,27 @@ export function isThisHomeAddress(value: unknown, home: ThisHomeAddresses): bool
 /**
  * One Home's addresses, prepared once so the test is cheap where it runs often.
  *
- * Doors where a tab an agent drives meets it (the same doors as an extension's page, listed at
- * `isExtensionUrl`):
- * 1. The Home: rule 1's `authorizePageAddress` (for any agent's work, a connected agent's or the
- *    person's own agent's), called by `tab-authority.ts` for every page target and tab open.
- * 2. The router (`portable-session-cdp-router.ts`): an agent's `Page.navigate`,
- *    `Target.createTarget` and history navigation are refused as an unsafe address; a target on a
- *    Home address is not listed, attached or named; a channel whose main frame commits one ends.
- * 3. The runtime's own commands (`controller.ts`): `Opensteer.listTabs`, `resumeTab`, the fills
- *    and the agent's picture answer as for a tab that is not there.
- * 4. The browsers: Electron (`electron-browser-launcher.ts`) refuses an agent-controlled page's
- *    navigation, frame navigation, redirect and window open to a Home address and sends no cookie
- *    from it to one (`browser-session-policy.ts`).
+ * Two questions are asked of it:
+ * 1. `includesReported`: is it this Home's? A browser the Home owns loads such a page for nobody,
+ *    the person included, and so never holds the Home's session cookie: Electron
+ *    (`browser-session-policy.ts`) and the browser runtime (`playwright-launcher.ts`).
+ * 2. `isPersons`: does the person act as themselves there, at the Home or the Account? No agent
+ *    meets such a page. The router every agent's work passes asks it, whatever browser is behind
+ *    (`portable-session-cdp-router.ts`, `own-pages.ts`), at the doors `isExtensionUrl` lists, and
+ *    for cookies; so do the runtime's own commands (`controller.ts`) and the Home for a tab's
+ *    address (`resource-access.ts` `authorizePageAddress`, called by `tab-authority.ts`).
  */
 export class ThisHomeAddressSet {
   readonly #origins: ReadonlySet<string>;
   readonly #ports: ReadonlySet<number>;
   readonly #appHostSuffix: string | undefined;
+  readonly #accountOrigins: ReadonlySet<string>;
+  /** Hosts whose cookies are the person's sign-in at the Account or the Home. */
+  readonly #cookieHosts: ReadonlySet<string>;
   /** Substrings one of the Home's addresses must contain, in a browser's canonical form. */
   readonly #needles: readonly string[];
+  /** The Account's hosts: what one of its addresses contains in that form. */
+  readonly #accountNeedles: readonly string[];
 
   constructor(home: ThisHomeAddresses) {
     const origins = new Set<string>();
@@ -93,11 +114,55 @@ export class ThisHomeAddressSet {
     this.#ports = ports;
     this.#appHostSuffix = suffix;
     this.#needles = [...needles];
+    this.#accountOrigins = new Set(
+      (home.accountOrigins ?? []).flatMap((value) => canonicalOrigin(value) ?? []),
+    );
+    this.#accountNeedles = [...this.#accountOrigins].map((origin) => new URL(origin).hostname);
+    // On loopback a cookie is every local server's (M4), a developer's own included, and the
+    // Home's is in no browser it owns: none of its pages loads there.
+    this.#cookieHosts = new Set(
+      [...origins, ...this.#accountOrigins]
+        .map((origin) => new URL(origin).hostname)
+        .filter((host) => !isLoopbackUrlHostname(host)),
+    );
   }
 
-  /** No address is this Home's. */
+  /** There is no address to look for. */
   get empty(): boolean {
-    return this.#needles.length === 0;
+    return this.#needles.length === 0 && this.#accountOrigins.size === 0;
+  }
+
+  /**
+   * Whether an address is one where the person acts as themselves: this Home's, or the Account's.
+   * No agent is given such a page, its cookies or its requests, in any browser
+   * (`@opensteer/browser-core` `OwnPages`), while the person uses it as any other.
+   */
+  isPersons(value: unknown): boolean {
+    if (this.includesReported(value)) return true;
+    if (this.empty || typeof value !== "string") return false;
+    const lower = value.toLowerCase();
+    if (!this.personsNeedles.some((needle) => lower.includes(needle))) return false;
+    return isAt(value, this.#accountOrigins, this.#cookieHosts, 0);
+  }
+
+  /** Whether a cookie set or deleted for this domain is sent to one of those sites too. */
+  reachesPersonsCookies(domain: string): boolean {
+    const host = domain.trim().toLowerCase().replace(/^\./u, "").replace(/\.$/u, "");
+    if (host === "") return false;
+    const apps = this.#appHostSuffix ? [`.${this.#appHostSuffix.replace(/^\./u, "")}`] : [];
+    return (
+      this.hasPersonsCookies(host) ||
+      [...this.#cookieHosts, ...apps].some((site) => site.endsWith(`.${host}`))
+    );
+  }
+
+  /** Whether a cookie of this domain (as a browser reports it) is the person's sign-in there. */
+  hasPersonsCookies(domain: string): boolean {
+    const host = domain.trim().toLowerCase().replace(/^\./u, "").replace(/\.$/u, "");
+    return (
+      this.#cookieHosts.has(host) ||
+      (this.#appHostSuffix !== undefined && isUnderAppHostSuffix(host, this.#appHostSuffix))
+    );
   }
 
   /** The Home's origins, normalized; what a browser blocks requests to. */
@@ -114,6 +179,11 @@ export class ThisHomeAddressSet {
     return this.#needles;
   }
 
+  /** As `reportedNeedles`, for every address `isPersons` may hold. */
+  get personsNeedles(): readonly string[] {
+    return [...this.#needles, ...this.#accountNeedles];
+  }
+
   /** The loopback ports that are this Home's. */
   get loopbackPorts(): readonly number[] {
     return [...this.#ports];
@@ -124,12 +194,18 @@ export class ThisHomeAddressSet {
     return this.#appHostSuffix;
   }
 
+  /** The Account's origins, when the Home belongs to one. */
+  get accountOrigins(): readonly string[] {
+    return [...this.#accountOrigins];
+  }
+
   /** The data form, for the wire. */
   toJSON(): ThisHomeAddresses {
     return {
       origins: this.origins,
       loopbackPorts: this.loopbackPorts,
       ...(this.#appHostSuffix ? { appHostSuffix: this.#appHostSuffix } : {}),
+      ...(this.#accountOrigins.size ? { accountOrigins: this.accountOrigins } : {}),
     };
   }
 
@@ -276,6 +352,31 @@ function escapeRegex(value: string): string {
 }
 
 const loopbackNeedles = ["localhost", "127.", "[::1]", "[::ffff:", "0.0.0.0", "[::]"];
+
+/**
+ * Whether an address is on one of these origins, or at any port or scheme of one of these hosts,
+ * which a browser sends the same cookies: its web sockets and a wrapper's inner address included.
+ */
+function isAt(
+  value: string,
+  origins: ReadonlySet<string>,
+  hosts: ReadonlySet<string>,
+  depth: number,
+): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (depth < 4 && ["view-source:", "blob:", "filesystem:"].includes(url.protocol))
+    return isAt(url.pathname, origins, hosts, depth + 1);
+  const scheme =
+    url.protocol === "ws:" ? "http:" : url.protocol === "wss:" ? "https:" : url.protocol;
+  const host = url.hostname.endsWith(".") ? url.hostname.slice(0, -1) : url.hostname;
+  if (scheme !== "http:" && scheme !== "https:") return false;
+  return hosts.has(host) || origins.has(`${scheme}//${host}${url.port ? `:${url.port}` : ""}`);
+}
 
 function canonicalOrigin(value: string): string | null {
   try {

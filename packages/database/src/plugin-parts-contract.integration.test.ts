@@ -3,6 +3,7 @@ import {
   beforePluginCutover,
   historicalPluginParts,
   resultsThrough,
+  withAgentAccessNotices,
 } from "./migration-replay.test-support.js";
 import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -308,14 +309,16 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     },
   });
   const connectionId = `mcn_${randomUUID()}`;
-  await new AgentConnectionStore(database).createToken({
-    userId: home.userId,
-    connectionId,
-    tokenHash: randomBytes(32).toString("hex"),
-    label: "Fixture",
-    accessMode: "approval-required",
-    grant: { scope: "everything" },
-  });
+  await withAgentAccessNotices(database, () =>
+    new AgentConnectionStore(database).createToken({
+      userId: home.userId,
+      connectionId,
+      tokenHash: randomBytes(32).toString("hex"),
+      label: "Fixture",
+      accessMode: "approval-required",
+      grant: { scope: "everything" },
+    }),
+  );
   const native = {
     backend: "mcp",
     generation: 1,
@@ -599,14 +602,16 @@ it.each([
   const stdio = [...estate].find(([, entry]) => entry.kind === "stdio")![0];
   if (defect === "attempt" || defect === "grant") {
     const connectionId = `mcn_${randomUUID()}`;
-    await new AgentConnectionStore(database).createToken({
-      userId: home.userId,
-      connectionId,
-      tokenHash: randomBytes(32).toString("hex"),
-      label: "Fixture",
-      accessMode: "auto",
-      grant: { scope: "everything" },
-    });
+    await withAgentAccessNotices(database, () =>
+      new AgentConnectionStore(database).createToken({
+        userId: home.userId,
+        connectionId,
+        tokenHash: randomBytes(32).toString("hex"),
+        label: "Fixture",
+        accessMode: "auto",
+        grant: { scope: "everything" },
+      }),
+    );
     if (defect === "attempt")
       await database
         .insertInto("pluginServerAttempts")

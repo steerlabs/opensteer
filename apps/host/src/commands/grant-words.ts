@@ -12,6 +12,7 @@ import {
   threadAccessModeAtMost,
   type AgentGrant,
   type AgentGrantResource,
+  type AgentGrantTarget,
   type DesktopAppIdentity,
   type ThreadAccessMode,
   type ToolScope,
@@ -21,6 +22,10 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   accessChangeTarget,
   accessNames,
+  controlWarning,
+  gainsControl,
+  controlWords,
+  toolLimitWords,
   type AccessChange,
   type AccessTarget,
 } from "@opensteer/protocol";
@@ -122,6 +127,29 @@ export async function connectionWords(
   const only = grant?.value.scope === "selected";
   const first = !before && grant !== undefined;
   const given = first ? [...more, ...kept] : more;
+  const warnings = new Set<string>();
+  // Also where the words say only that it keeps its access: under a new agent it may do more with it.
+  const held = before?.grant ?? none;
+  const delta = agentGrantBeyond(change.after.grant, held);
+  if (delta.everything) warnings.add(controlWords.everything);
+  for (const row of delta.resources) {
+    let target: AgentGrantTarget | null = row.kind === "device-thing" ? row : null;
+    if (row.kind === "device-apps") warnings.add(controlWords.apps);
+    if (row.kind === "device") {
+      const { deviceId } = row;
+      const platform = (await card.find({ kind: "device", id: deviceId }))?.platform;
+      if (platform === "ios" || platform === "android")
+        target = { kind: "device-thing", deviceId, thing: "screen" };
+      else if (platform === "macos" || platform === "windows" || platform === "linux") {
+        if (!agentGrantHolds(held, { kind: "device-apps", deviceId }))
+          warnings.add(controlWords.apps);
+      } else warnings.add(controlWords.everything);
+    }
+    if (target && gainsControl(held, change.after.grant, target)) {
+      const warning = controlWarning(target);
+      if (warning) warnings.add(warning);
+    }
+  }
   const widens = [
     ...(given.length ? block(first ? "It could use" : "It could also use", given) : []),
     ...(raised ? how : []),
@@ -140,6 +168,7 @@ export async function connectionWords(
     gives: widens[0] ?? null,
     lines: [
       ...widens.slice(1),
+      ...(warnings.has(controlWords.everything) ? [controlWords.everything] : warnings),
       ...(raised ? [] : how),
       ...(lost.length ? block("It would lose", lost) : []),
       ...(!first && kept.length ? block("It keeps", kept) : []),
@@ -535,7 +564,7 @@ export const accessLimitWords = (
   tools
     .map((scope) =>
       (kind === "app" || kind === "screen") && scope.kind === "readOnly"
-        ? ", only to look at"
+        ? controlWords.readOnly
         : `, with ${scopeWords(new Sent(scope), words)}`,
     )
     .join("");
@@ -573,7 +602,13 @@ export async function accessChangeWords(
   const itself: string[] = [];
   const others: string[] = [];
   const { changes, kept, own: then } = accessEffects(change.value, saved);
+  const warnings = new Set<string>();
   for (const { after, before, own } of changes) {
+    if (after.decision === "allow") {
+      const warning = controlWarning(after.thing, after.tools);
+      if (warning && (before.decision !== "allow" || !controlWarning(before.thing, before.tools)))
+        warnings.add(warning);
+    }
     if (own && rule) {
       // Of the thing itself, only what those lines don't say, such as a limit it had and keeps.
       const set = standing(after.thing, rule, ...(tools ? [tools] : []));
@@ -601,6 +636,7 @@ export async function accessChangeWords(
     ...(await still("ask", "be allowed only after asking you")),
   ];
   const changing = (changes: readonly string[]) => [
+    ...warnings,
     ...less,
     ...card.laterLine(),
     ...(changes.length ? ["This would change too", ...changes] : []),
@@ -688,8 +724,8 @@ function scopeWords(scope: Sent<ToolScope>, words: EntryWords): string {
   const names = (scope as Sent<typeof value>).at("names");
   words.say(names);
   return names.value.length
-    ? `only these of its tools: ${list(each(names).map((name) => words.quoted(name)))}`
-    : "none of its tools";
+    ? toolLimitWords.selected + list(each(names).map((name) => words.quoted(name)))
+    : toolLimitWords.none;
 }
 
 type DeviceTarget = Exclude<AccessTarget, { readonly kind: "plugin" | "device" | "app" }>;

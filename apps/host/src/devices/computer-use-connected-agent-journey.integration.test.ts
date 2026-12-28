@@ -1,3 +1,4 @@
+import { controlWords } from "@opensteer/protocol";
 import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { discoverHandler } from "../mcp/handlers/discover.js";
 import {
@@ -1110,7 +1111,8 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           .where("id", "=", pending.requestId as RequestId)
           .executeTakeFirstOrThrow();
         expect(request.presentation).toMatchObject({
-          title: `Let “\u2068Test agent\u2069” use Notes (${apps.notes.bundleId}) on ${mac}?`,
+          title: `Let “Test agent” use Notes (${apps.notes.bundleId}) on ${mac}?`,
+          detail: expect.stringContaining(controlWords.apps),
         });
         expect(s.world.fakeMac.frames.filter((frame) => frame.operation === "act")).toEqual([]);
         await s.answer(pending.requestId as string, "allow");
@@ -1176,7 +1178,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         .where("id", "=", pending.requestId as RequestId)
         .executeTakeFirstOrThrow();
       expect(request.presentation).toMatchObject({
-        title: `Let “\u2068Test agent\u2069” use Notes (${apps.notes.bundleId}) on ${mac}?`,
+        title: `Let “Test agent” use Notes (${apps.notes.bundleId}) on ${mac}?`,
       });
       expect(request.presentation.title).not.toContain(label);
       expect(request.presentation).toMatchObject({
@@ -1200,7 +1202,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       expect(pending.status).toBe("pending");
       expect(await s.world.store.requests.get(pending.requestId as RequestId)).toMatchObject({
         presentation: {
-          title: `Let “\u2068Test agent\u2069” use ${capped} (${apps.notes.bundleId}) on ${mac}?`,
+          title: `Let “Test agent” use ${capped} (${apps.notes.bundleId}) on ${mac}?`,
         },
       });
     } finally {

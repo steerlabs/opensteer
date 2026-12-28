@@ -40,6 +40,7 @@ class PreviewNotificationTest {
       listOf(
         Triple("team-message", "channelId", "channel"),
         Triple("team-notice", "noticeId", "notice"),
+        Triple("agent-access", "", "agents/connection"),
         Triple("request-opened", "", "needs-you"),
         Triple("future-kind", "futureId", "future"),
       )

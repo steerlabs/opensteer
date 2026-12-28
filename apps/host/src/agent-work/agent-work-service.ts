@@ -64,6 +64,8 @@ import {
   type ExecutionGrantTarget,
   type OpensteerStore,
 } from "@opensteer/database";
+import { controlWarning } from "@opensteer/protocol";
+import { quotedName } from "@opensteer/protocol/command-review";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { AgentLiveWork, type AgentWorkGeneration } from "./agent-live-work.js";
@@ -113,21 +115,18 @@ function directOperationAction(tool: string, target: string): string {
   }
 }
 
-function quoteIsolatedOutsideName(value: string): string {
-  const safe = value
-    .replace(/[\u201C\u201F\u301D\u301E]/gu, "\u2018")
-    .replace(/[\u201D\u201E\u301F]/gu, "\u2019")
-    .replace(/[\u0022\uFF02]/gu, "\u0027");
-  return `“\u2068${safe}\u2069”`;
-}
-
-export function directOperationCopy(tool: string, target: OperationReviewTarget, agent: string) {
+export function directOperationCopy(
+  tool: string,
+  target: OperationReviewTarget,
+  agent: string,
+  effect: "read" | "write" = "write",
+) {
   const phone = target.grant.kind === "device-thing" && target.grant.thing === "screen";
   const device = target.device?.name;
   const action =
     directOperationAction(tool, target.name) +
     (tool === "computer_use" && device && !phone ? ` on ${device}` : "");
-  const quotedAgent = quoteIsolatedOutsideName(agent);
+  const quotedAgent = quotedName(agent);
   const title =
     tool === "browser_connect" || tool === "computer_use" || tool === "plugin_call"
       ? `Let ${quotedAgent} ${action}?`
@@ -135,9 +134,11 @@ export function directOperationCopy(tool: string, target: OperationReviewTarget,
   const context = device ? (phone ? device : `${target.name} · ${device}`) : null;
   const scope =
     tool === "browser_connect" && target.grant.kind === "browser-profile"
-      ? " It can control its own pages and access every cookie and signed-in site in this profile."
-      : "";
-  const sentence = `${quotedAgent} wants to ${action}.${scope}`;
+      ? "It can control its own pages and access every cookie and signed-in site in this profile."
+      : tool === "computer_use" && effect === "write"
+        ? controlWarning(target.grant)
+        : null;
+  const sentence = `${quotedAgent} wants to ${action}.${scope ? ` ${scope}` : ""}`;
   return { title, summary: context ? `${context}\n${sentence}` : sentence };
 }
 
@@ -1061,7 +1062,7 @@ export class AgentWorkService {
       generation: row.generation,
       grantTarget: agentOperationGrantTarget(operation.target),
       ...(operation.question ? { presentation: await operation.question() } : {}),
-      copy: (agent) => directOperationCopy(row.tool, row.target, agent),
+      copy: (agent) => directOperationCopy(row.tool, row.target, agent, row.effect),
     });
     this.#changed(asked.userId, [asked.connectionId]);
     return asked;

@@ -1,4 +1,5 @@
 import {
+  AgentConnectionIdSchema,
   DeploymentIdSchema,
   EventIdSchema,
   HostInstanceIdSchema,
@@ -55,6 +56,7 @@ export type AccountNotificationKind = z.infer<typeof AccountNotificationKindSche
  */
 export const HostNotificationPublicationSchema = z
   .strictObject({
+    agentConnectionId: AgentConnectionIdSchema.optional(),
     deploymentId: DeploymentIdSchema,
     eventId: EventIdSchema,
     excludeInstallationIds: z
@@ -88,15 +90,21 @@ export const HostNotificationPublicationSchema = z
     threadId: ThreadIdSchema.nullable(),
   })
   .superRefine((publication, context) => {
+    const access = publication.kind === "agent-access";
+    const notice = access || publication.kind === "device-connected";
     if (
       publication.threadId === null &&
-      ((publication.kind !== "request-opened" && publication.kind !== "device-connected") ||
+      ((publication.kind !== "request-opened" && !notice) ||
         publication.requestId !== null ||
         publication.runId !== null ||
         publication.messageId != null)
     )
       context.addIssue({ code: "custom", message: "Notification target does not match its kind" });
-    if (publication.kind === "device-connected" && publication.threadId !== null) {
+    if (
+      (notice && publication.threadId !== null) ||
+      access !== (publication.agentConnectionId !== undefined) ||
+      (access && publication.excludeInstallationIds?.length)
+    ) {
       context.addIssue({ code: "custom", message: "Notification target does not match its kind" });
     }
     const seen = new Set<string>();

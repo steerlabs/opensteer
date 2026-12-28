@@ -831,9 +831,12 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
     const home = new ThisHomeAddressSet({
       origins: ["http://127.0.0.1:4310", "https://route.example.com"],
       loopbackPorts: [4310],
+      accountOrigins: ["https://accounts.example.com"],
     });
+    const onOwnPage = vi.fn((_webContentsId: number) => undefined);
     applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
       homeAddresses: () => home,
+      onOwnPage,
       downloads: { accept: vi.fn() },
       pagePolicyPreloadPath: "/policy.cjs",
     });
@@ -846,8 +849,18 @@ describe("no page of a browser the Home owns loads one of the Home's addresses, 
       before({ method: "GET", ...details }, (response) => (answer = response));
       return answer;
     };
-    return { ask, takeHomeRefusal };
+    return { ask, onOwnPage, takeHomeRefusal };
   };
+
+  it("has the agents leave a tab before the person's Account loads there, a tab's own page alone", async () => {
+    const { ask, onOwnPage } = await policy();
+    const url = "https://accounts.example.com/consent";
+    expect(ask({ url, resourceType: "mainFrame", webContentsId: 7 })).toEqual({ cancel: false });
+    expect(onOwnPage.mock.calls).toEqual([[7]]);
+    ask({ url, resourceType: "xhr", webContentsId: 7 });
+    ask({ url: "https://web.test/", resourceType: "mainFrame", webContentsId: 7 });
+    expect(onOwnPage).toHaveBeenCalledOnce();
+  });
 
   it("refuses every request to it: a page, a popup, a frame, a redirect hop, a worker and a service worker, the person's and an agent's alike", async () => {
     const { ask, takeHomeRefusal } = await policy();

@@ -14,11 +14,18 @@ export {
   standardCdpBufferedMaxBytes,
   standardCdpMaxPending,
 } from "./standard-cdp-limits.js";
-import { ThisHomeAddressSet, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
+import {
+  ThisHomeAddressSet,
+  noHomeAddresses,
+  type ThisHomeAddresses,
+} from "@opensteer/shared/homeAddress";
 import { contextScopedCdpMethods } from "./cdp-context.js";
 export { contextScopedCdpMethods };
 import { CdpProductIsolation } from "./cdp-product-isolation.js";
 import { ConnectionExtensionIsolation, isExtensionUrl } from "./connection-extension-isolation.js";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import { OwnPages, OwnRequests, clearsAllCookies, readsCookies } from "./own-pages.js";
+export { OwnDocumentGates, ownDocumentPatterns, type OwnPageSession } from "./own-pages.js";
 import { answerTooLargeMessage, boundedJsonSize, type JsonSizeBudget } from "./bounded-json.js";
 import { utf8Size } from "./bytes.js";
 import {
@@ -95,16 +102,26 @@ export interface CdpChannel {
   /** Trusted runtime cleanup, including on an agent channel; never an agent command. */
   cancelDragging?(): Promise<unknown>;
   close(): Promise<void>;
+  /** For a transport whose `close` does not wait for the browser: settles once the browser ended it. */
+  gone?(): Promise<void>;
   onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void;
   send(method: string, parameters?: CdpParameters): Promise<unknown>;
 }
 
+/**
+ * Ends every agent's session on a page that is about to be the person's own. Settles once the
+ * browser has ended them; rejects where that can't be asked of it, and then the page is not loaded.
+ */
+export type LeaveToPerson = (targetId: string) => Promise<void>;
+
 export interface BrowserCdpBackend {
   /**
    * This Home's addresses, as the Home last told this browser: no page, frame, worker or service
-   * worker of any of its profiles loads one, the person's or an agent's (G1).
+   * worker of any of its profiles loads one, the person's or an agent's (G1). A page that is about
+   * to load one where the person acts as themselves (`isPersons`) waits for `leave`, by its target:
+   * no agent is on it any more when it loads, nor anything one prepared for the next document.
    */
-  setHomeAddresses?(home: ThisHomeAddressSet): void | Promise<void>;
+  setHomeAddresses?(home: ThisHomeAddressSet, leave: LeaveToPerson): void | Promise<void>;
   readonly protectProductWorlds?: boolean;
   /** The browser keeps the profile's Chrome extensions and answers CDP's `Extensions` domain. */
   readonly extensions?: boolean;
@@ -215,6 +232,7 @@ interface AttachedChannel {
   readonly parentSessionId?: string;
   readonly childClaim?: TargetClaim;
   readonly extensionIsolation?: ConnectionExtensionIsolation;
+  readonly ownRequests: OwnRequests;
   readonly virtualSessionId: string;
 }
 
@@ -317,18 +335,29 @@ interface ConnectionState extends TargetRoot {
   nextSequence: number;
 }
 
+/** How long an agent waits to hear where a page is that set out for one of Opensteer's own. */
+const arrivesMs = 2_000;
+
+function originOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).origin : url;
+}
+
 /** On a session's root, the browser's and the profile's own domains, which need no page (G6). */
 const sessionRootDomains =
   /^(?:Browser|SystemInfo|Storage|Extensions|Tracing|IO|Tethering|Memory)\./u;
 
 const standardJsonBudget = { maxBytes: Infinity, maxDepth: 32, maxEntries: 16_384 };
 
-/** Whether any string in a (bounded) CDP value is an extension's address. */
-function mentionsExtensionUrl(value: unknown, depth: number): boolean {
-  if (typeof value === "string") return isExtensionUrl(value);
+/** Whether any string in a (bounded) CDP value is an address `hides` keeps back. */
+function mentionsHiddenUrl(
+  value: unknown,
+  hides: (url: unknown) => boolean,
+  depth: number,
+): boolean {
+  if (typeof value === "string") return hides(value);
   if (depth > 16 || value === null || typeof value !== "object") return false;
   for (const entry of Array.isArray(value) ? value : Object.values(value))
-    if (mentionsExtensionUrl(entry, depth + 1)) return true;
+    if (mentionsHiddenUrl(entry, hides, depth + 1)) return true;
   return false;
 }
 
@@ -377,7 +406,9 @@ function isWorkerShared(type: unknown): boolean {
   return type === "shared_worker" || type === "service_worker";
 }
 
+const requestUnavailable = "That request is not available here.";
 const maximumSessionFilesPerCommand = 64;
+const maximumCookiesPerCommand = 500;
 const maximumUnclaimedPages = 256;
 
 // Meta subset of Playwright 1.62.1 server/macEditingCommands.ts (without Cocoa colons).
@@ -416,6 +447,13 @@ const windowsEditingCodes = new Map([
 export class SessionCdpRouter {
   readonly #ports: SessionCdpRouterPorts;
   readonly #backend: BrowserCdpBackend;
+  /** Opensteer's own pages, as the Home last told this browser which they are. */
+  #own = new OwnPages(new ThisHomeAddressSet(noHomeAddresses));
+  /** Each page's address as last reported, and those that set out for one of Opensteer's own. */
+  readonly #addresses = new Map<string, string>();
+  readonly #leaving = new Map<string, symbol>();
+  /** Sessions an agent has let go of that wait for their last answers, and how each ends at once. */
+  readonly #ending = new Map<AttachedChannel, () => Promise<void>>();
   readonly #limits: SessionCdpRouterLimits;
   readonly #browserRootLimits: SessionCdpRouterLimits;
   readonly #ownerByTargetId = new Map<string, TargetClaim>();
@@ -647,11 +685,102 @@ export class SessionCdpRouter {
   }
 
   /**
-   * This Home's addresses, from the attach ticket or a route change: the browser's state (G1).
-   * Settles once the browser refuses them.
+   * This Home's addresses and its Account's, from the attach ticket or a route change: from now on
+   * no agent here is given a page on one (`OwnPages`), and a browser the Home owns loads none of
+   * the Home's (G1). Settles once the browser refuses those.
    */
   async setHomeAddresses(home: ThisHomeAddresses): Promise<void> {
-    await this.#backend.setHomeAddresses?.(new ThisHomeAddressSet(home));
+    const set = new ThisHomeAddressSet(home);
+    this.#own = new OwnPages(set);
+    await this.#backend.setHomeAddresses?.(set, (targetId) => this.#setOut(targetId));
+  }
+
+  /** A page sets out for one of Opensteer's own: the agents leave it before it loads. */
+  async #setOut(targetId: string): Promise<void> {
+    this.#leaving.set(targetId, Symbol(targetId));
+    const left = [...this.#sessions.values()].map(({ session }) =>
+      this.#leaveToPerson(session, targetId),
+    );
+    for (const [attached, end] of this.#ending)
+      if (attached.physicalTargetId === targetId) left.push(end());
+    await Promise.all(left);
+  }
+
+  /**
+   * Refuses an agent a page that is on one of Opensteer's own, or on its way there. One that set
+   * out may never arrive, stopped or answered with a file: a page under way answers nothing until
+   * it is somewhere, so its answer says where it is, however long the way took.
+   */
+  async #assertNotWithPerson(targetId: string, channel: CdpChannel): Promise<void> {
+    const gone = () => new SessionCdpRouterError("not_found", "The target is no longer available.");
+    if (this.#own.hides(this.#addresses.get(targetId))) throw gone();
+    const leaving = this.#leaving.get(targetId);
+    if (!leaving) return;
+    const { frameTree } = asRecord(
+      await withTimeout(channel.send("Page.getFrameTree", {}), arrivesMs, { timeoutError: gone }),
+    );
+    const { url } = asRecord(asRecord(frameTree).frame);
+    if (typeof url !== "string" || this.#own.hides(url) || this.#leaving.get(targetId) !== leaving)
+      throw gone();
+    this.#leaving.delete(targetId);
+  }
+
+  /**
+   * An address kept from an agent's work: one of Opensteer's own pages, from any agent's; an
+   * extension's, from a connected agent's. The runtime's own commands ask it too.
+   */
+  hides(url: unknown, connection: boolean): boolean {
+    return this.#own.hides(url) || (connection && isExtensionUrl(url));
+  }
+
+  /** The person is on one of Opensteer's own pages: every agent's session there ends, at once. */
+  async #leaveToPerson(session: BrowserSessionState, targetId: string): Promise<void> {
+    const ended: (Promise<void> | undefined)[] = [];
+    for (const connection of session.connections)
+      for (const attached of connection.channels.values()) {
+        if (attached.physicalTargetId !== targetId) continue;
+        attached.extensionIsolation?.markCompromised();
+        ended.push(this.#endChannel(connection, attached, true, true));
+      }
+    await Promise.all(ended);
+  }
+
+  /** Every cookie of the profile goes but the person's sign-in to Opensteer. */
+  async #clearCookies(
+    method: string,
+    parameters: CdpParameters | undefined,
+    send: (method: string, parameters?: CdpParameters) => Promise<unknown>,
+  ): Promise<unknown> {
+    const [read, write] = method.startsWith("Storage.")
+      ? ["Storage.getCookies", "Storage.setCookies"]
+      : ["Network.getAllCookies", "Network.setCookies"];
+    // Theirs are never taken out, so nothing that breaks off half way can lose them.
+    if (this.#own.home.empty) return send(method, parameters);
+    const before = await send(read!, parameters);
+    const cookies = this.#own.expired(before);
+    if (cookies.length === 0) return {};
+    const drop = (some: typeof cookies) => send(write!, { ...parameters, cookies: some });
+    for (let from = 0; from < cookies.length; from += maximumCookiesPerCommand) {
+      const some = cookies.slice(from, from + maximumCookiesPerCommand);
+      // A browser takes all of a list or none: one it can't name again keeps no other from going.
+      await drop(some).catch(async () => {
+        for (const cookie of some) await drop([cookie]).catch(() => undefined);
+      });
+    }
+    // It may also take one and mean another, so what is left tells.
+    if (this.#own.anySurvive(before, await send(read!, parameters)))
+      throw new SessionCdpRouterError("conflict", "Some cookies could not be cleared.");
+    return {};
+  }
+
+  /** What a command that reads or clears the profile's cookies came to, the person's left out. */
+  async #sendKeepingOwn(
+    method: string,
+    parameters: CdpParameters | undefined,
+    send: (method: string, parameters?: CdpParameters) => Promise<unknown>,
+  ): Promise<unknown> {
+    if (clearsAllCookies.has(method)) return this.#clearCookies(method, parameters, send);
+    return this.#own.without(await send(method, parameters));
   }
 
   async close(): Promise<void> {
@@ -884,6 +1013,7 @@ export class SessionCdpRouter {
     this.#assertOpen();
     const state = this.#commandState(sessionId, command.scriptAttachmentId);
     validateCommand(command, this.#sessionLimits(state).maxCommandBytes);
+    this.#assertNotOwn(command);
     assertSafeNavigationUrl(
       command.parameters?.url,
       true,
@@ -1085,7 +1215,9 @@ export class SessionCdpRouter {
               ? connectionMethodRefusal(command.method)
               : "Remote CDP does not manage browser downloads.",
           );
-        const result = await this.#backend.send(command.method, command.parameters);
+        const result = await this.#sendKeepingOwn(command.method, command.parameters, (m, p) =>
+          this.#backend.send(m, p),
+        );
         this.#assertResultSize(
           result,
           this.#sessionLimits(state).maxResultBytes,
@@ -1147,7 +1279,9 @@ export class SessionCdpRouter {
           ? await this.#sendAttachedCommand(state, command, beforeActivity, release)
           : command.method.startsWith("Target.")
             ? await this.#sendTargetCommand(state, command, alias)
-            : await this.#backend.send(command.method, command.parameters);
+            : await this.#sendKeepingOwn(command.method, command.parameters, (m, p) =>
+                this.#backend.send(m, p),
+              );
     this.#assertResultSize(
       result,
       this.#sessionLimits(state).maxResultBytes,
@@ -1362,9 +1496,9 @@ export class SessionCdpRouter {
             );
           return this.#attachTarget(state, targetId, targetInfo, undefined, root, connection);
         }
-        if (connection) {
+        if (connection || !this.#own.home.empty) {
           const claim = this.#assertOwnedTarget(state, targetId);
-          await this.#readTargetInfo(state, targetId, claim, undefined, true);
+          await this.#readTargetInfo(state, targetId, claim, undefined, connection);
           this.#assertCurrentClaim(state, targetId, claim);
         }
         return this.#attachTarget(state, targetId, undefined, undefined, root, connection);
@@ -1416,8 +1550,15 @@ export class SessionCdpRouter {
             let ready = Promise.resolve();
             for (const targetId of state.session.ownedTargetIds) {
               ready =
-                this.#autoAttachTarget(state, targetId, ready, root)?.then(() => undefined) ??
-                ready;
+                this.#autoAttachTarget(state, targetId, ready, root)?.then(
+                  () => undefined,
+                  // A page that closed meanwhile, or that the person has to themselves, keeps the
+                  // agent from none of the others.
+                  (error: unknown) => {
+                    if (!(error instanceof SessionCdpRouterError) || error.code !== "not_found")
+                      throw error;
+                  },
+                ) ?? ready;
             }
             root.autoReady = ready;
           }
@@ -1554,10 +1695,11 @@ export class SessionCdpRouter {
   ): CdpParameters | undefined {
     const targetId = readString(info, "targetId");
     if (!targetId || !this.#canReach(state, targetId)) return;
-    if (connection && isExtensionUrl(info.url)) {
+    if (this.hides(info.url, connection)) {
       // An event's or a reply's projection is where a connection learns a target is an
       // extension's: from here its id is named to this state nowhere (G2).
-      if (state.connection) this.#setTargetVisibility(state, targetId, false);
+      if (state.connection || this.#own.hides(info.url))
+        this.#setTargetVisibility(state, targetId, false);
       return;
     }
     const projected: Record<string, unknown> = {
@@ -1589,7 +1731,9 @@ export class SessionCdpRouter {
         delete projected.parentFrameId;
     }
     if (state.connection) this.#confineFrameIds(state, projected);
-    if (state.connection) this.#setTargetVisibility(state, targetId, true);
+    // Also a page any agent was kept from while the person was alone on it.
+    if (state.connection || state.hiddenTargets.has(targetId))
+      this.#setTargetVisibility(state, targetId, true);
     return projected;
   }
 
@@ -1739,6 +1883,8 @@ export class SessionCdpRouter {
       this.#assertCurrentClaim(state, targetId, claim);
       if (current && !current())
         throw new SessionCdpRouterError("not_found", "Browser auto-attach ended.");
+      await this.#assertNotWithPerson(targetId, channel);
+      this.#assertCurrentClaim(state, targetId, claim);
       assertRoot();
       if (state.standard) this.#assertChannelCapacity(state);
     } catch (error) {
@@ -1760,10 +1906,11 @@ export class SessionCdpRouter {
         ? {
             extensionIsolation: new ConnectionExtensionIsolation(
               `agent-world:${virtualSessionId}:`,
-              { targetId },
+              { targetId, hides: (url) => this.#own.hides(url) },
             ),
           }
         : {}),
+      ownRequests: new OwnRequests(),
       removeListener: () => undefined,
       pageEnabled: false,
       agentRuntimeEnabled: false,
@@ -1835,11 +1982,15 @@ export class SessionCdpRouter {
         (!owner && this.#workByTarget.has(targetId)) ||
         (state.standard && state.channels.size + state.aliases.size >= standardCdpMaxPending) ||
         (isWorkerShared(info.type) && (this.#exclusive !== state || attached.connection)) ||
-        (attached.connection && isExtensionUrl(info.url))
+        this.hides(info.url, attached.connection)
       ) {
         void attached.channel
           .send("Target.detachFromTarget", { sessionId: physicalSessionId })
           .catch(() => undefined);
+        // A frame in a process of its own, on a page the person has to themselves: its parent's
+        // agent heard it leave and would wait for it to come back.
+        if (info.type === "iframe" && this.#own.hides(info.url))
+          this.#frameGone(state, attached, targetId);
         return;
       }
       const childClaim = this.#claimTarget(state, targetId, {
@@ -1871,10 +2022,15 @@ export class SessionCdpRouter {
           ? {
               extensionIsolation: new ConnectionExtensionIsolation(
                 `agent-world:${childSessionId}:`,
-                { targetId, isWorker: info.type !== "iframe" },
+                {
+                  targetId,
+                  isWorker: info.type !== "iframe",
+                  hides: (url) => this.#own.hides(url),
+                },
               ),
             }
           : {}),
+        ownRequests: new OwnRequests(),
         virtualSessionId: childSessionId,
         pageEnabled: false,
         agentRuntimeEnabled: false,
@@ -1916,6 +2072,28 @@ export class SessionCdpRouter {
       void this.#endChannel(state, child);
       return;
     }
+    const heard = attached.ownRequests.observe(this.#own, method, parameters);
+    // Nothing of the person's own page waits for an agent that is not told of it.
+    if (heard.length === 0 && method.startsWith("Fetch."))
+      this.#releaseRequest(attached, method, parameters);
+    for (const event of heard) this.#tell(state, attached, event.method, event.parameters);
+  }
+
+  #tell(
+    state: ConnectionState,
+    attached: AttachedChannel,
+    method: string,
+    parameters: CdpParameters,
+  ): void {
+    const frame = asRecord(parameters.frame);
+    if (
+      (method === "Page.frameNavigated" || method === "Page.documentOpened") &&
+      !frame.parentId &&
+      this.#own.hides(frame.url)
+    ) {
+      void this.#leaveToPerson(state.session, attached.physicalTargetId);
+      return;
+    }
     if (attached.extensionIsolation) {
       const outcome = attached.extensionIsolation.observeEvent(method, parameters);
       if (outcome.action === "compromised") {
@@ -1923,10 +2101,38 @@ export class SessionCdpRouter {
         return;
       }
       if (outcome.action === "drop") return;
+      if (outcome.action === "frame-gone") {
+        this.#frameGone(state, attached, outcome.frameId);
+        return;
+      }
       if (!attached.agentRuntimeEnabled && method.startsWith("Runtime.")) return;
       parameters = outcome.params;
     }
     this.#appendEvent(state, method, parameters, attached.virtualSessionId);
+  }
+
+  #frameGone(state: ConnectionState, attached: AttachedChannel, frameId: string): void {
+    this.#appendEvent(
+      state,
+      "Page.frameDetached",
+      { frameId, reason: "remove" },
+      attached.virtualSessionId,
+    );
+  }
+
+  #releaseRequest(attached: AttachedChannel, method: string, paused: CdpParameters): void {
+    const { requestId } = paused;
+    const answered = paused.responseStatusCode !== undefined || paused.responseErrorReason;
+    const release =
+      method === "Fetch.authRequired"
+        ? attached.channel.send("Fetch.continueWithAuth", {
+            requestId,
+            authChallengeResponse: { response: "Default" },
+          })
+        : attached.channel.send(answered ? "Fetch.continueResponse" : "Fetch.continueRequest", {
+            requestId,
+          });
+    void release.catch(() => undefined);
   }
 
   /** History traversal follows the navigation rule: the entry's address passes `Page.navigate`'s. */
@@ -1951,7 +2157,8 @@ export class SessionCdpRouter {
     const entry = Array.isArray(entries)
       ? entries.find((candidate: unknown) => asRecord(candidate).id === entryId)
       : undefined;
-    if (!entry) throw new SessionCdpRouterError("not_found", "No such navigation history entry.");
+    if (!entry || this.#own.hides(asRecord(entry).url))
+      throw new SessionCdpRouterError("not_found", "No such navigation history entry.");
     assertSafeNavigationUrl(
       asRecord(entry).url,
       false,
@@ -1977,6 +2184,18 @@ export class SessionCdpRouter {
         ? connectionMethodRefusal(command.method)
         : undefined);
     if (refusal) throw new SessionCdpRouterError("forbidden", refusal);
+    this.#assertNotOwn(command);
+  }
+
+  /** One of Opensteer's own pages, or its cookie, is not there for an agent to act on. */
+  #assertNotOwn(command: Pick<CdpCommand, "method" | "parameters">): void {
+    // A read of cookies is answered without the person's, whatever else it asked for.
+    if (readsCookies.test(command.method)) return;
+    const { method, parameters } = command;
+    if (!this.#own.isNamedBy(parameters) && !this.#own.isChangedBy(method, parameters)) return;
+    throw new SessionCdpRouterError("not_found", "That page is not available here.", {
+      unsent: true,
+    });
   }
 
   /** Whether a standard client's command is outside its lists, as its admission below reads them. */
@@ -2179,6 +2398,11 @@ export class SessionCdpRouter {
     release?: () => void,
   ): Promise<unknown> {
     const attached = this.#admitAttachedCommand(state, command);
+    const namesOwnRequest = () =>
+      attached.ownRequests.isNamedBy(this.#own, command.method, command.parameters);
+    if (namesOwnRequest())
+      throw new SessionCdpRouterError("not_found", requestUnavailable, { unsent: true });
+    attached.ownRequests.sent(command.method);
     if (command.method === "Page.bringToFront") {
       return this.#activateTarget(state, attached.physicalTargetId);
     }
@@ -2307,9 +2531,10 @@ export class SessionCdpRouter {
         // Once handed off, this transport settles the call even on detach.
         // Neither a channel nor a connection close should override its answer.
         if (attached.channel.endPending) release?.();
-        return attached.channel.send(
+        return this.#sendKeepingOwn(
           command.method,
           agentObjectGroups(parameters, attached.virtualSessionId),
+          (method, params) => attached.channel.send(method, params),
         );
       };
       return command.dispatchInput ? command.dispatchInput(forward) : forward();
@@ -2319,6 +2544,10 @@ export class SessionCdpRouter {
     const answered = await (command.replyBudget || attached.channel.endPending
       ? tracked()
       : whileOpen(attached.pending, tracked));
+    // What was still told on the way there counts no more either.
+    attached.ownRequests.sent(command.method);
+    // It may have gone on to one of the person's pages after the command set out.
+    if (namesOwnRequest()) throw new SessionCdpRouterError("not_found", requestUnavailable);
     if (isolation && attached.agentRuntimeEnabling === command) {
       delete attached.agentRuntimeEnabling;
       attached.agentRuntimeEnabled = true;
@@ -2383,10 +2612,35 @@ export class SessionCdpRouter {
     }
 
     const owner = this.#sessions.get(this.#ownerByTargetId.get(targetId)?.sessionId ?? "");
+    let left = false;
+    if (method === "Target.targetDestroyed") {
+      this.#addresses.delete(targetId);
+      this.#leaving.delete(targetId);
+    } else if (typeof info.url === "string") {
+      const before = this.#addresses.get(targetId);
+      this.#addresses.set(targetId, info.url);
+      const own = this.#own.hides(info.url);
+      // It arrived, or went elsewhere: a page can give itself another address of its own origin
+      // while it is on its way, never one of another.
+      if (own || (before !== undefined && originOf(before) !== originOf(info.url)))
+        this.#leaving.delete(targetId);
+      left = !own && this.#own.hides(before);
+      if (own && owner) void this.#leaveToPerson(owner.session, targetId);
+    }
     if (owner) {
       for (const state of owner.session.connections)
-        for (const root of this.#targetRoots(state))
-          this.#discover(state, method, parameters, root);
+        for (const root of this.#targetRoots(state)) {
+          // The person left Opensteer's own page: the tab is there again for whoever has them all.
+          const back = left && info.type === "page";
+          this.#discover(
+            state,
+            back && state.standard ? "Target.targetCreated" : method,
+            parameters,
+            root,
+          );
+          if (back)
+            void this.#autoAttachTarget(state, targetId, undefined, root)?.catch(() => undefined);
+        }
     } else this.#trackUnclaimedPage(method, targetId, parameters);
     if (method === "Target.targetDestroyed") this.#releaseTarget(targetId);
   }
@@ -2441,12 +2695,11 @@ export class SessionCdpRouter {
           seen.has(targetId) ||
           !this.#canReach(state, targetId) ||
           !targetMatchesFilter(asRecord(parameters.targetInfo), root.discoveryFilter) ||
-          (state.connection && isExtensionUrl(asRecord(parameters.targetInfo).url))
+          this.hides(asRecord(parameters.targetInfo).url, state.connection)
         ) {
           if (
-            state.connection &&
             this.#canReach(state, targetId) &&
-            isExtensionUrl(asRecord(parameters.targetInfo).url)
+            this.hides(asRecord(parameters.targetInfo).url, state.connection)
           ) {
             this.#setTargetVisibility(state, targetId, false);
           }
@@ -2459,15 +2712,14 @@ export class SessionCdpRouter {
         const info = asRecord(parameters.targetInfo);
         // A connection learns a target went to an extension's page even if it never discovered
         // it (one of its own channels may be on it), so that target is hidden from it alike.
-        if (state.connection && isExtensionUrl(info.url) && this.#canReach(state, targetId)) {
+        if (this.hides(info.url, state.connection) && this.#canReach(state, targetId)) {
           this.#setTargetVisibility(state, targetId, false);
           return;
         }
         if (
-          !state.connection ||
           method !== "Target.targetInfoChanged" ||
           !state.hiddenTargets.has(targetId) ||
-          isExtensionUrl(info.url) ||
+          this.hides(info.url, state.connection) ||
           !this.#canReach(state, targetId) ||
           !targetMatchesFilter(info, root.discoveryFilter)
         )
@@ -2476,6 +2728,14 @@ export class SessionCdpRouter {
         method = "Target.targetCreated";
         parameters = { targetInfo: info };
       } else if (method === "Target.targetDestroyed") seen.delete(targetId);
+      else if (this.#own.hides(asRecord(parameters.targetInfo).url)) {
+        // Its events say what its lists do: the tab is gone, until the person leaves that page.
+        seen.delete(targetId);
+        this.#setTargetVisibility(state, targetId, true);
+        this.#appendEvent(state, "Target.targetDestroyed", { targetId }, root.aliasId);
+        this.#setTargetVisibility(state, targetId, false);
+        return;
+      }
     }
     this.#appendEvent(state, method, parameters, root.aliasId);
   }
@@ -2629,6 +2889,8 @@ export class SessionCdpRouter {
     state: ConnectionState,
     attached: AttachedChannel,
     forceDetachEvent = false,
+    // The physical session ends without waiting for the commands still in it.
+    atOnce = false,
   ): Promise<void> | undefined {
     if (state.channels.get(attached.virtualSessionId) !== attached) return;
     state.channels.delete(attached.virtualSessionId);
@@ -2650,7 +2912,7 @@ export class SessionCdpRouter {
     const descendants: Promise<void>[] = [];
     for (const child of state.channels.values()) {
       if (child.channel instanceof ChildCdpChannel && child.channel.parent === attached.channel) {
-        const closing = this.#endChannel(state, child);
+        const closing = this.#endChannel(state, child, false, atOnce);
         if (closing) descendants.push(closing);
       }
     }
@@ -2662,16 +2924,23 @@ export class SessionCdpRouter {
     attached.channel.endPending?.();
     rejectPending(attached.pending, ended);
     attached.ended.abort(ended);
+    let closing: Promise<void> | undefined;
     const close = () =>
-      attached.channel
+      (closing ??= attached.channel
         .close()
-        .catch((error: unknown) => console.error("CDP channel cleanup failed", error));
+        .catch((error: unknown) => console.error("CDP channel cleanup failed", error)));
+    const end = () => close().then(() => attached.channel.gone?.());
     const work = this.#workByTarget.get(attached.physicalTargetId);
     const closure = this.#trackPhysicalWork(state, () =>
-      (state.standard || state.script) && (work?.size || descendants.length)
+      !atOnce && (state.standard || state.script) && (work?.size || descendants.length)
         ? Promise.allSettled([...descendants, ...(work ?? [])]).then(close)
-        : close(),
+        : atOnce
+          ? end()
+          : close(),
     );
+    this.#ending.set(attached, end);
+    const forget = () => void this.#ending.delete(attached);
+    void closure.then(forget, forget);
     const claim = attached.childClaim;
     if (
       claim &&
@@ -2791,7 +3060,7 @@ export class SessionCdpRouter {
   #connectionMayHearBrowserEvent(state: ConnectionState, parameters: CdpParameters): boolean {
     const subject = readString(parameters, "targetId") ?? readString(parameters, "frameId");
     if (subject !== null && !this.#mayName(state, subject)) return false;
-    return !mentionsExtensionUrl(parameters, 0);
+    return !mentionsHiddenUrl(parameters, (url) => this.hides(url, true), 0);
   }
 
   #nestedMethod(state: ConnectionState, method: string): string {

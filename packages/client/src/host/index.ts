@@ -1,5 +1,6 @@
 export * from "./access-modes.js";
 export * from "./agent-grant-coverage.js";
+export { shouldShowAccessNotice } from "./agent-access-notices.js";
 export * from "./window-tab-again.js";
 export * from "./assignment-presentation.js";
 export * from "./attachment-stage.js";

@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { NotificationPreviewEnvelope } from "@opensteer/core";
 import type { AccountNotificationKind } from "@opensteer/control-plane-protocol";
 import {
+  buildMobileAgentDeepLink,
+  AgentConnectionIdSchema,
   buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
   buildMobileAskDeepLink,
@@ -18,7 +20,7 @@ interface NotificationPhrase {
    * than their Thread drop whatever the Host sent beside it, so a stray
    * identifier can neither move the anchor nor make the link unbuildable.
    */
-  readonly anchor: "devices" | "message" | "request" | "thread";
+  readonly anchor: "agent" | "devices" | "message" | "request" | "thread";
   readonly title: string;
 }
 
@@ -38,6 +40,7 @@ const notificationPhrases: Readonly<Record<AccountNotificationKind, Notification
     title: "Opensteer",
   },
   "run-failed": { anchor: "thread", body: "Opensteer couldn't finish", title: "Opensteer" },
+  "agent-access": { anchor: "agent", body: "An agent got access", title: "Opensteer" },
   "device-connected": { anchor: "devices", body: "A new device connected", title: "Opensteer" },
   "report-published": {
     anchor: "message",
@@ -74,6 +77,7 @@ export function notificationMessage(input: {
     readonly expiresAt: Date;
   };
   readonly kind: AccountNotificationKind;
+  readonly agentConnectionId?: string | null;
   readonly messageId?: string | null;
   readonly requestId: string | null;
   readonly threadId: string | null;
@@ -82,7 +86,8 @@ export function notificationMessage(input: {
   const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
   const threadless =
     (input.kind === "request-opened" && input.threadId === null) ||
-    input.kind === "device-connected";
+    phrase.anchor === "devices" ||
+    phrase.anchor === "agent";
   const threadId = threadless ? null : ThreadIdSchema.parse(input.threadId);
   const requestId =
     phrase.anchor !== "request" || input.requestId === null
@@ -96,11 +101,16 @@ export function notificationMessage(input: {
     body: phrase.body,
     data: {
       deepLink:
-        input.kind === "device-connected"
-          ? buildMobileDevicesDeepLink(deploymentId)
-          : threadId === null
-            ? buildMobileAskDeepLink(deploymentId, requestId)
-            : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
+        phrase.anchor === "agent"
+          ? buildMobileAgentDeepLink(
+              deploymentId,
+              AgentConnectionIdSchema.parse(input.agentConnectionId),
+            )
+          : phrase.anchor === "devices"
+            ? buildMobileDevicesDeepLink(deploymentId)
+            : threadId === null
+              ? buildMobileAskDeepLink(deploymentId, requestId)
+              : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
       deploymentId,
       ...(input.preview
         ? {
@@ -140,7 +150,7 @@ export function notificationCollapseId(input: {
           input.kind,
           input.kind === "request-opened"
             ? (input.requestId ?? input.notificationId)
-            : input.kind === "device-connected"
+            : input.kind === "device-connected" || input.kind === "agent-access"
               ? input.notificationId
               : input.threadId,
         ]),

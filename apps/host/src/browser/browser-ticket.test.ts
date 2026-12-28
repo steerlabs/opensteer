@@ -55,14 +55,15 @@ describe("BrowserAttachTicketSigner", () => {
   });
   it("carries the current Home addresses when the runtime supports them, independently of actor", () => {
     const keys = generateKeyPairSync("ed25519");
+    const account = { accountOrigins: ["https://accounts.example.com"] };
     let home = { origins: ["https://home.example.com"], loopbackPorts: [4310] };
-    const supplier = vi.fn(() => home);
+    const supplier = vi.fn(() => ({ ...home, ...account }));
     const signer = new BrowserAttachTicketSigner({
       keyId: "home",
       privateKey: keys.privateKey,
       homeAddresses: supplier,
     });
-    const claimsOf = (actor: "agent" | "person", homeAddresses = false) =>
+    const claimsOf = (actor: "agent" | "person", homeAddresses = false, ownPages = false) =>
       BrowserAttachTicketClaimsSchema.parse(
         JSON.parse(
           Buffer.from(
@@ -71,6 +72,7 @@ describe("BrowserAttachTicketSigner", () => {
                 creationOrigin: "agent",
                 actor,
                 homeAddresses,
+                ownPages,
                 access: "read-write",
                 identity: { kind: "fresh" },
                 runtimeId: "browser",
@@ -84,6 +86,8 @@ describe("BrowserAttachTicketSigner", () => {
       );
     expect(claimsOf("agent", true).homeAddresses).toEqual(home);
     expect(claimsOf("person", true).homeAddresses).toEqual(home);
+    // Only a runtime that says it takes the Account's is given it: an older one refuses the ticket.
+    expect(claimsOf("agent", true, true).homeAddresses).toEqual({ ...home, ...account });
     supplier.mockClear();
     const phone = claimsOf("person");
     expect(phone.actor).toBe("person");

@@ -1,3 +1,4 @@
+import { forgetAccessNotices, sendWithAccessNotice } from "./agent-access-notices.js";
 import { releaseWorkspaceBrowsers } from "./browser-controller.js";
 import { listAutomations } from "./list-automations.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
@@ -2129,6 +2130,8 @@ export class HttpHostClient {
     releaseWorkspaceBrowsers(this);
     this.#viewerGeneration++;
     if (!sameSession) {
+      forgetAccessNotices(this);
+      this.#deliveredNotifications.clear();
       this.#sessionGeneration++;
       this.#admittedSession = null;
       if (this.initialSavedState) this.connection.setLocalScope(null);
@@ -3031,6 +3034,7 @@ export class HttpHostClient {
             data.machines,
             (row) => row.id,
           ),
+          ...(!append ? { agentAccessNotices: data.agentAccessNotices ?? [] } : {}),
           ...(!append && data.notices !== undefined
             ? { deviceConnectedNotices: data.notices }
             : {}),
@@ -4545,16 +4549,18 @@ export class HttpHostClient {
         ),
       deviceName: (deviceId) =>
         this.#snapshot.machines.find((machine) => machine.id === deviceId)?.name ?? null,
-      send: async (presence) =>
-        unwrapRpcResult(
-          await this.rpc["commands.dispatch"](
-            command,
-            expectedSessionId || presence
-              ? {
-                  ...(expectedSessionId ? { expectedSessionId } : {}),
-                  ...(presence ? { presence } : {}),
-                }
-              : undefined,
+      send: (presence) =>
+        sendWithAccessNotice(this, command, async () =>
+          unwrapRpcResult(
+            await this.rpc["commands.dispatch"](
+              command,
+              expectedSessionId || presence
+                ? {
+                    ...(expectedSessionId ? { expectedSessionId } : {}),
+                    ...(presence ? { presence } : {}),
+                  }
+                : undefined,
+            ),
           ),
         ),
     });
@@ -4563,6 +4569,8 @@ export class HttpHostClient {
   dispose(): void {
     if (this.#disposed) return;
     releaseWorkspaceBrowsers(this);
+    forgetAccessNotices(this);
+    this.#deliveredNotifications.clear();
     this.#disposed = true;
     this.#activeThreadId = null;
     this.#observedThreads.clear();
@@ -6618,6 +6626,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     identityConfig: null,
     machines: [],
     deviceConnectedNotices: [],
+    agentAccessNotices: [],
     removedDevices: [],
     ownerProfile: null,
     revision: 0,

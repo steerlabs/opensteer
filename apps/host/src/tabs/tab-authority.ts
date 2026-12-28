@@ -31,6 +31,7 @@ import {
   assertTaskScriptScope,
   executionAccess,
   authorizePageAddress,
+  homeAddressesOf,
   type AgentConnectionAuthority,
   requirePersonalOwner,
   effectiveDeviceOwner,
@@ -256,11 +257,16 @@ function tabTargetAuthority(
       !agentGrantAllows(selected.grant, { kind: "browser-profile", profileId }, required)
     )
       return false;
-    // Rule 1's page rule: to a connection's work a page on an extension's address does not exist.
+    // Rule 1's page rule: to a connection's work a page on an extension's address does not exist,
+    // nor to any agent's one where the person acts as themselves.
     if (
       target.kind === "page" &&
       "url" in target &&
-      !authorizePageAddress({ agentConnection: lineage }, target.url)
+      !authorizePageAddress(
+        { agentConnection: lineage, actor: actor.kind === "person" ? "person" : "agent" },
+        target.url,
+        homeAddressesOf(database),
+      )
     )
       return false;
     if (actor.kind === "person" && "id" in target && required === "read") return true;
@@ -466,7 +472,12 @@ export async function deniedTabRows(
   if (connection?.grant.scope !== "selected") {
     // Membership edits may close even an offline or removed target. They must
     // still leave engine tabs alone, including for tasks without a connection.
-    const denied = new Set(connection ? rows.filter(isHumanGuest).map((row) => row.id) : []);
+    const home = homeAddressesOf(database);
+    const denied = new Set(
+      rows
+        .filter((row) => (connection && isHumanGuest(row)) || home.isPersons(row.url))
+        .map((row) => row.id),
+    );
     const ids = [...new Set(rows.flatMap((row) => (row.profileId ? [row.profileId] : [])))];
     if (ids.length) {
       const engines = await database

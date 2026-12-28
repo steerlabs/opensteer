@@ -1,20 +1,25 @@
-import { createId, DeviceIdSchema } from "@opensteer/core";
+import { createId, DeviceIdSchema, RequestIdSchema } from "@opensteer/core";
 import {
   admitCommand,
+  agentAccessNotices,
   AgentConnectionStore,
   deviceConnectedNoticeLifetimeMs,
   NotificationStore,
+  resumeAgent,
+  stopAgent,
   type NotificationTransition,
 } from "@opensteer/database";
 import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { testRunnerDescriptor } from "@opensteer/database/test-support/store";
 import { hashRunnerEnrollmentToken, runnerPublicKeyFingerprint } from "@opensteer/runner-auth";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   startPrivateMachineHost,
   type MachineAccessHost,
 } from "../runtime/private-machine-host.test-support.js";
+import { connectAgent } from "../runtime/connected-agent.test-support.js";
+import { openRealtime } from "../runtime/machine-access-protocol.test-support.js";
 import { testRpcData } from "./test-host-api-request.js";
 
 let clone: TestDatabase;
@@ -68,6 +73,274 @@ async function enrollMac(name = "Signed in Mac") {
   });
   return { ...keys, runnerId, environmentId };
 }
+
+it("tells both owner sessions and keeps the notice out of a full access agent’s reads and commands", async () => {
+  const first = await openRealtime(host, host.ownerHeaders, ["machine"]);
+  const second = await openRealtime(host, host.ownerHeaders, ["machine"]);
+  const agent = await connectAgent(host, { scope: "everything" });
+  try {
+    const [notice] = await agentAccessNotices(
+      host.store.database,
+      host.ownerId,
+      new Date(),
+    ).execute();
+    expect(notice).toMatchObject({
+      agentConnectionId: agent.id,
+      body: "“Data app agent” can now use everything you allow",
+    });
+    await host.runtime.notifications.drain();
+    for (const session of [first, second]) {
+      await vi.waitFor(() =>
+        expect(session.messages.filter((row) => row.type === "host.notification")).toEqual([
+          expect.objectContaining({
+            notification: expect.objectContaining({
+              id: notice!.id,
+              kind: "agent-access",
+              agentConnectionId: agent.id,
+              body: notice!.body,
+            }),
+          }),
+        ]),
+      );
+    }
+    for (const area of ["settings", "devices", "connections", "requests", "view"]) {
+      const state = await agent.call("opensteer_state", { area });
+      expect(state.isError, area).not.toBe(true);
+      expect(JSON.stringify(state)).not.toContain(notice!.id);
+      expect(JSON.stringify(state)).not.toContain(notice!.body);
+      expect(JSON.stringify(state)).not.toContain("agentAccessNotices");
+    }
+    const type = "connection.notice.dismiss";
+    const offered = await agent.call("opensteer_commands", { family: "connections" });
+    expect(offered.isError).not.toBe(true);
+    expect(JSON.stringify(offered)).not.toContain(type);
+    expect(
+      (await agent.call("opensteer_command", { command: { type, noticeId: notice!.id } })).isError,
+    ).toBe(true);
+    expect((await agent.call("opensteer_state", { area: "notices" })).isError).toBe(true);
+    // Even ending its own access must leave the person the notice.
+    await agent.call("opensteer_command", {
+      command: { type: "connection.revoke", connectionId: agent.id },
+    });
+    await vi.waitFor(async () => {
+      const receipt = await host.store.database
+        .selectFrom("commandAttempts")
+        .select("settledAt")
+        .where("type", "=", "connection.revoke")
+        .executeTakeFirstOrThrow();
+      expect(receipt.settledAt).not.toBeNull();
+    });
+    const ended = await host.store.database
+      .selectFrom("agentConnections")
+      .select("revokedAt")
+      .where("id", "=", agent.id)
+      .executeTakeFirstOrThrow();
+    expect(ended.revokedAt).not.toBeNull();
+    // An agent working for the person can take an ended connection off the list.
+    await new AgentConnectionStore(host.store.database).remove(host.ownerId, agent.id);
+    expect(
+      await agentAccessNotices(host.store.database, host.ownerId, new Date()).execute(),
+    ).toEqual([notice]);
+  } finally {
+    await agent.close();
+    await first.close();
+    await second.close();
+  }
+});
+
+it("answers a direct change with exactly its own notice and leaves an approved proposal visible", async () => {
+  const dispatch = host.api["commands.dispatch"];
+  const created = await dispatch({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "approval-required",
+    grant: { scope: "selected", tasks: false, resources: [] },
+    idempotencyKey: randomUUID(),
+  });
+  expect(created.ok).toBe(true);
+  if (!created.ok || created.data.type !== "connection.token.create")
+    throw new Error("Missing connection");
+  const connectionId = created.data.connection.id;
+  const read = () =>
+    agentAccessNotices(host.store.database, host.ownerId, new Date()).where(
+      "agentConnectionId",
+      "=",
+      connectionId,
+    );
+  const first = await read().executeTakeFirstOrThrow();
+  expect(created.data.accessNoticeId).toBe(first.id);
+  const update = await dispatch({
+    type: "connection.update",
+    connectionId,
+    expectedRevision: 1,
+    grant: { scope: "selected", tasks: true, resources: [] },
+    idempotencyKey: randomUUID(),
+  });
+  const second = await read()
+    .where("agentAccessNotices.id", "!=", first.id)
+    .executeTakeFirstOrThrow();
+  expect(update).toMatchObject({ ok: true, data: { accessNoticeId: second.id } });
+  const agent = await connectAgent(host, { scope: "selected", tasks: true, resources: [] });
+  try {
+    const proposal = await agent.call("opensteer_command", {
+      command: {
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "everything" },
+      },
+    });
+    expect(proposal.structuredContent).toMatchObject({ status: "pending" });
+    const requestId = RequestIdSchema.parse(proposal.structuredContent?.requestId);
+    const approved = await dispatch({
+      type: "request.command.approve",
+      requestId,
+      expectedRevision: (await host.store.requests.revision(requestId))!,
+      idempotencyKey: randomUUID(),
+    });
+    expect(approved.ok).toBe(true);
+    const added = await agentAccessNotices(host.store.database, host.ownerId, new Date())
+      .where("agentConnectionId", "=", agent.id)
+      .where("body", "=", "“Data app agent” can now use everything you allow")
+      .executeTakeFirstOrThrow();
+    expect(JSON.stringify(approved)).not.toContain(added.id);
+    const outcome = await agent.call("opensteer_request_read", { requestId });
+    expect(outcome.isError).not.toBe(true);
+    expect(JSON.stringify(outcome)).not.toContain(added.id);
+  } finally {
+    await agent.close();
+  }
+});
+
+it("records one notice for a new agent and each grant of a new place, even on the approving device", async () => {
+  const read = async () => {
+    const page = await host.api["resources.detail.get"]({ kind: "machine" });
+    if (!page.ok || page.data.data.kind !== "machine") throw new Error("Missing machines");
+    return page.data.data.agentAccessNotices!;
+  };
+  const db = host.store.database;
+  const connections = new AgentConnectionStore(db);
+  const token = {
+    userId: host.ownerId,
+    connectionId: createId("agentConnection"),
+    label: "Helper",
+    accessMode: "full-access" as const,
+    grant: { scope: "selected", tasks: false, resources: [] } as const,
+    tokenHash: randomUUID(),
+  };
+  const { connection } = await connections.createToken(token);
+  expect((await connections.createToken(token)).created).toBe(false);
+  const first = await read();
+  expect(first).toEqual([
+    expect.objectContaining({ agentConnectionId: connection.id, body: "“Helper” connected" }),
+  ]);
+  const device = DeviceIdSchema.parse((await enrollMac("Laptop")).runnerId);
+  const grant = {
+    scope: "selected",
+    tasks: true,
+    resources: [{ kind: "device", deviceId: device }],
+  } as const;
+  const update = (expectedRevision: number, next: typeof connection.grant) =>
+    connections.update(host.ownerId, {
+      connectionId: connection.id,
+      expectedRevision,
+      grant: next,
+    });
+  await update(1, { ...token.grant, tasks: true });
+  await update(2, grant);
+  await update(3, {
+    ...grant,
+    resources: [...grant.resources, { kind: "guest-browser", deviceId: device }],
+  });
+  await update(4, { ...token.grant, tasks: true });
+  await update(5, grant);
+  await expect(update(5, { scope: "everything" })).rejects.toMatchObject({ code: "conflict" });
+  const notices = await read();
+  expect(notices.map((row) => row.body)).toEqual([
+    "“Helper” can now use “Laptop”",
+    "“Helper” can now use “Laptop”",
+    "“Helper” can now use your tasks",
+    "“Helper” connected",
+  ]);
+  expect(new Set(notices.map((row) => row.id)).size).toBe(4);
+  const owner = { userId: host.ownerId, connectionId: connection.id };
+  await connections.update(host.ownerId, {
+    connectionId: connection.id,
+    expectedRevision: 6,
+    accessMode: "approval-required",
+  });
+  await stopAgent(db, owner);
+  await resumeAgent(db, owner);
+  expect(await read()).toEqual(notices);
+  const notice = notices[0]!;
+  const event = { type: "agentAccess", noticeId: notice.id, ownerUserId: host.ownerId } as const;
+  const notifications = new NotificationStore(db);
+  expect(await notifications.decide(event)).toEqual([
+    expect.objectContaining({
+      userId: host.ownerId,
+      connectionId: null,
+      view: expect.objectContaining({ ...notice, kind: "agent-access", threadId: null }),
+    }),
+  ]);
+  expect(
+    await agentAccessNotices(
+      db,
+      host.ownerId,
+      new Date(Date.now() + deviceConnectedNoticeLifetimeMs),
+    ).execute(),
+  ).toEqual([]);
+  const command = {
+    type: "connection.notice.dismiss",
+    noticeId: notice.id,
+    idempotencyKey: randomUUID(),
+  } as const;
+  expect(
+    (
+      await admitCommand(db, {
+        ownerUserId: host.ownerId,
+        subject: { kind: "connection", agentConnectionId: connection.id },
+        command,
+      })
+    ).answer,
+  ).toBe("not_found");
+  await testRpcData(host.origin, "commands.dispatch", command, { headers: host.ownerHeaders });
+  expect(await read()).toEqual(notices.slice(1));
+  expect(await notifications.decide(event)).toEqual([]);
+  await testRpcData(
+    host.origin,
+    "commands.dispatch",
+    {
+      type: "connection.revoke",
+      connectionId: connection.id,
+      idempotencyKey: randomUUID(),
+    },
+    { headers: host.ownerHeaders },
+  );
+  expect(await read()).toEqual([]);
+});
+
+it("checks that the recipient still owns the Home before telling them", async () => {
+  const db = host.store.database;
+  const agent = await connectAgent(host, { scope: "everything" });
+  try {
+    const notice = await agentAccessNotices(db, host.ownerId, new Date()).executeTakeFirstOrThrow();
+    const other = await host.store.createUser("Other");
+    await db
+      .updateTable("agentConnections")
+      .set({ userId: other })
+      .where("id", "=", agent.id)
+      .execute();
+    expect(
+      await new NotificationStore(db).decide({
+        type: "agentAccess",
+        ownerUserId: other,
+        noticeId: notice.id,
+      }),
+    ).toEqual([]);
+  } finally {
+    await agent.close();
+  }
+});
 
 it("records one connected notice per joining Mac/phone, Android screen helper's phone included, excludes main/reconnect, and lets only the person dismiss it", async () => {
   const target = await enrollMac("Tim's iMac");

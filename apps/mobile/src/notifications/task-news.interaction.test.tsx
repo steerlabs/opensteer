@@ -6,7 +6,8 @@ import { createId, type NotificationView } from "@opensteer/core";
 import { agentRequestQuestion, taskList } from "@opensteer/client/host";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, expect, it, vi } from "vitest";
-import type { PopUp } from "../ui/pop-up.js";
+import { useAgentAccessNoticeIn } from "@opensteer/client/react";
+import { usePopUps, type PopUp } from "../ui/pop-up.js";
 import { MobileNotifications } from "./mobile-notifications.js";
 import type { MobileNotificationPort } from "./notification-port.js";
 import type { NotificationData } from "./notification-routing.js";
@@ -51,6 +52,52 @@ afterEach(() => {
 });
 
 const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
+function AccessNotice({ client }: { client: MockHostClient }) {
+  useAgentAccessNoticeIn(
+    usePopUps(),
+    client,
+    () => {},
+    () => () => {},
+  );
+  return null;
+}
+
+it("keeps a new chat’s notice for another phone and for a reload, without closing it here", async () => {
+  const phone = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats-empty") });
+  const other = new MockHostClient({ latencyMs: 0 });
+  const reload = new MockHostClient({ latencyMs: 0 });
+  clients.push(phone, other, reload);
+  for (const reader of [other, reload])
+    vi.spyOn(reader, "getSnapshot").mockImplementation(phone.getSnapshot);
+  root = createRoot(document.createElement("div"));
+  const show = (client: MockHostClient) =>
+    act(async () => root!.render(<AccessNotice client={client} />));
+  await show(phone);
+  const dashboard = await phone.rpc["channels.get"]({});
+  if (!dashboard.ok) throw new Error("No messaging accounts");
+  await act(async () => {
+    await phone.dispatch({
+      type: "channel.chat.create",
+      accountId: dashboard.data.accounts[0]!.id,
+      conversation: null,
+      senders: "owner",
+      accessMode: "approval-required",
+      grant: { scope: "selected", tasks: true, resources: [] },
+      idempotencyKey: "chat-here",
+    });
+  });
+  const [notice] = phone.getSnapshot().agentAccessNotices!;
+  expect(notice).toBeDefined();
+  expect(state.shown.size).toBe(0);
+  await show(other);
+  expect([...state.shown.values()]).toMatchObject([{ title: notice!.body }]);
+  await show(phone);
+  expect(state.shown.size).toBe(0);
+  await show(reload);
+  expect([...state.shown.values()]).toMatchObject([{ title: notice!.body }]);
+  expect(phone.getSnapshot().agentAccessNotices).toEqual([notice]);
+});
+
 async function open() {
   const client = new MockHostClient({
     latencyMs: 0,

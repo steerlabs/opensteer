@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { commandRequestView, type RequestView } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockAgentPhoneAccessRequest } from "@opensteer/client/mock";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +65,7 @@ const headline = "Change what the connected agent “Research” can use on ever
 const cardRoom = (phone: LayoutPhone) =>
   phone.window.height - phone.header - phone.insets.bottom - 73;
 
-async function draw(phone: LayoutPhone, fontScale: number, kind: "access" | "full") {
+async function draw(phone: LayoutPhone, fontScale: number, kind: "access" | "full" | "screen") {
   Object.assign(layoutWindow, phone.window, { fontScale });
   host = new MockHostClient({ accessAsks: "files", latencyMs: 0 });
   await host.load();
@@ -83,7 +83,10 @@ async function draw(phone: LayoutPhone, fontScale: number, kind: "access" | "ful
         }
       : {}),
   };
-  const request = { ...asked, command } as unknown as RequestView;
+  const request =
+    kind === "screen"
+      ? mockAgentPhoneAccessRequest
+      : ({ ...asked, command } as unknown as RequestView);
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -103,6 +106,22 @@ async function draw(phone: LayoutPhone, fontScale: number, kind: "access" | "ful
   const frames = await layout(container, { ...phone.window, width: phone.window.width - 16 });
   return { container, frames };
 }
+
+it("fits the screen warning and both answers at the narrowest width", async () => {
+  const phone = layoutPanes[0]!;
+  const { container, frames } = await draw(phone, 1, "screen");
+  const card = frames.frame(container.firstElementChild!);
+  for (const label of [
+    "It sees the whole screen and taps as you, in every app.",
+    "Not now",
+    "Always allow",
+  ]) {
+    const box = frames.frame(textElement(container, label));
+    expect(box.x).toBeGreaterThanOrEqual(card.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(card.y + card.height);
+  }
+});
 
 describe.each(["access", "full"] as const)("a long %s card over a composer", (kind) => {
   const title = kind === "full" ? headline : "Let this task use files and commands";

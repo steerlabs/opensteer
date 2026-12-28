@@ -21,6 +21,8 @@ interface IssueBrowserAttachTicketInput {
   /** Whom the attachment acts for; only for a runtime that reads it. */
   readonly actor?: "agent" | "person" | undefined;
   readonly homeAddresses?: boolean;
+  /** The runtime takes the Account's origin with them (`modules.browser.ownPages`). */
+  readonly ownPages?: boolean;
   readonly operationExpiresAt?: string;
   readonly remainingBudgetMs?: number;
   readonly passkeys?: 1;
@@ -94,7 +96,9 @@ export class BrowserAttachTicketSigner {
   issue(input: IssueBrowserAttachTicketInput): string {
     const issuedAt = this.#clock();
     const home = input.homeAddresses === true ? this.#homeAddresses?.() : undefined;
-    const wire = home && homeAddressesOnWire(home);
+    const wire =
+      home &&
+      homeAddressesOnWire(input.ownPages === true ? home : { ...home, accountOrigins: undefined });
     const claims: RuntimeBrowserAttachTicketClaims = BrowserAttachTicketClaimsSchema.parse({
       access: input.access,
       ...(input.standardCdp ? { standardCdp: input.standardCdp } : {}),

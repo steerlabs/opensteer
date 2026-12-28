@@ -74,9 +74,11 @@ export class DesktopNotificationPresenter {
     }
 
     const threadKey =
-      target.kind === "device-connected"
-        ? `${target.deploymentId}:device:${target.deviceId ?? target.notificationId}`
-        : `${target.deploymentId}:${target.threadId}`;
+      target.kind === "agent-access"
+        ? `${target.deploymentId}:${target.notificationId}`
+        : target.kind === "device-connected"
+          ? `${target.deploymentId}:device:${target.deviceId ?? target.notificationId}`
+          : `${target.deploymentId}:${target.threadId}`;
     const notification = this.#createNotification({ body: target.body, title: target.title });
     const release = () => {
       if (this.#open.get(threadKey) === notification) this.#open.delete(threadKey);
@@ -474,6 +476,9 @@ export class DesktopNotificationService {
     const target = DesktopNotificationTargetSchema.safeParse({
       body: notification.body,
       deploymentId: DeploymentIdSchema.parse(deploymentId),
+      ...(notification.agentConnectionId
+        ? { agentConnectionId: notification.agentConnectionId }
+        : {}),
       ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
       kind: notification.kind,
       messageId: notification.messageId,
