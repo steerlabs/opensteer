@@ -40,7 +40,7 @@ import {
   type TreeLook,
 } from "./container.js";
 import { makeLink } from "./links.js";
-import { type ArchiveTreeRoot } from "./manifest.js";
+import { type ArchiveTreeRoot, type CopiedTreeRoot } from "./manifest.js";
 import { SealedArchiveError, openArchive, sealArchive } from "./sealing.js";
 
 /**
@@ -234,6 +234,8 @@ export interface TreeCopySenderOptions extends CopyIdentity {
   /** A private folder of this copy alone; another start with the same one goes on. */
   readonly stateDirectory: string;
   readonly partBytes?: number;
+  /** Runs before each look over the trees, under the seal the look is taken under. */
+  readonly beforeLook?: (seal: string | null) => Promise<void>;
   /** How long to leave the disk alone after a look that took so long, while nobody waits for it. */
   readonly restMs?: (lookMs: number) => number;
 }
@@ -318,9 +320,9 @@ export class TreeCopySender {
     return this.#heldBytes;
   }
 
-  /** The bytes of all the files the copy brings, once a first look has counted them. */
+  /** The bytes of all the files the copy brings, once a first look has counted them; more may come. */
   get totalBytes(): number | null {
-    return this.#totalBytes;
+    return this.#totalBytes === null ? null : Math.max(this.#totalBytes, this.#sentBytes);
   }
 
   /**
@@ -712,6 +714,7 @@ export class TreeCopySender {
     seen: Set<string>,
     passedOver: readonly string[],
   ): AsyncGenerator<Buffer> {
+    await this.#options.beforeLook?.(look.seal);
     // Under a seal somebody waits: then one look over everything has to do.
     if (this.#totalBytes === null && look.seal === null) {
       yield* this.#goAhead(watch, ahead);
@@ -759,7 +762,7 @@ export interface TreeCopyReceiverOptions extends CopyIdentity {
    * Where each tree arrives: a folder of this copy alone, in a folder that exists. Whatever is there
    * without this copy's state goes.
    */
-  readonly directories: Readonly<Partial<Record<ArchiveTreeRoot, string>>>;
+  readonly directories: Readonly<Partial<Record<CopiedTreeRoot, string>>>;
   /** A private folder of this copy alone, on the same filesystem as the trees. */
   readonly stateDirectory: string;
 }

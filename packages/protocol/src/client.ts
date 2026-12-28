@@ -479,6 +479,16 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("host.pong"),
     nonce: z.string().max(255),
   }),
+  /** This socket takes `client.send`. Said first, and only to an app that asked in the URL. */
+  z.object({ ...clientMessageBase, type: z.literal("host.sends") }),
+  /** The answer HTTP would give to that `client.send`. */
+  z.object({
+    ...clientMessageBase,
+    type: z.literal("host.send.result"),
+    id: z.uuid(),
+    status: z.int(),
+    body: z.string(),
+  }),
   z.object({
     ...clientMessageBase,
     type: z.literal("host.error"),

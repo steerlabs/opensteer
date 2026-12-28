@@ -30,11 +30,11 @@ export type MainComputerRow = Selectable<MainComputerTable> & {
 };
 
 /**
- * Up to here a switch pauses agents for about a minute; every GB of database adds about another on
- * an ordinary line, which the Home doesn't know.
+ * Up to here a switch pauses agents for about a minute. The database travels before it; what is left
+ * is reading it in on the other computer, which takes about half a minute for every GB.
  */
 const switchPause = (databaseBytes: string): "minute" | "minutes" =>
-  Number(databaseBytes) < 300_000_000 ? "minute" : "minutes";
+  Number(databaseBytes) < 1_000_000_000 ? "minute" : "minutes";
 
 const databaseBytes = sql<string>`pg_database_size(current_database())::text`;
 

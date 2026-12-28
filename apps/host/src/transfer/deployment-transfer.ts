@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, constants as fsConstants } from "node:fs";
+import { createReadStream, constants as fsConstants, createWriteStream } from "node:fs";
 import {
   link,
   lstat,
@@ -86,6 +86,7 @@ import {
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
 import { arrivedHostCopy, type ArrivedHostCopy } from "./arrived-copies.js";
+import { restoreDatabaseAhead, type DatabaseLooksSent } from "./database-ahead.js";
 
 /**
  * The archive needs a newer Opensteer than this one: its database was migrated further, or made
@@ -229,6 +230,8 @@ export async function exportDeployment(
     readonly hostVersion?: string;
     /** The move's copies brought every tree: the archive carries the database and the key. */
     readonly copied?: boolean;
+    /** The looks at the database, where the copies brought it too (`DatabaseAhead`). */
+    readonly databaseLooks?: () => Promise<DatabaseLooksSent | null>;
     /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
     readonly archiveId?: ArchiveId;
     /**
@@ -343,12 +346,14 @@ export async function exportDeployment(
     const dumpPath = join(work, "database.dump");
     // From before the snapshot until the last tree is read, no file a row in it refers to goes.
     releaseDeletions = archivedTreeDeletions.hold();
-    await dumpDatabase({
-      binDirectory,
-      connection: postgresConnection(config.databaseUrl),
-      outputPath: dumpPath,
-      signal: reading.signal,
-    });
+    const looks = options.copied ? ((await options.databaseLooks?.()) ?? null) : null;
+    if (looks === null)
+      await dumpDatabase({
+        binDirectory,
+        connection: postgresConnection(config.databaseUrl),
+        output: createWriteStream(dumpPath, { flags: "wx", mode: 0o600 }),
+        signal: reading.signal,
+      });
     const spool = join(work, "spool");
     await mkdir(spool, { mode: 0o700 });
     // The snapshot must agree on where Agent home was: a handover that finished meanwhile moved it.
@@ -369,6 +374,7 @@ export async function exportDeployment(
     });
     const manifest: ArchiveManifest = {
       ...described,
+      ...(looks === null ? {} : { database: { ...described.database, looks } }),
       ...(options.copied ? { copied: true as const } : {}),
       trees: archiveTreeRoots.filter(
         (root) => !options.copied && (root !== "host/ui-builds" || interfaces.length > 0),
@@ -641,7 +647,7 @@ export async function adoptDeployment(
     const compressions = await sql<{ lz4: boolean }>`
       select 'lz4' = any(enumvals) as lz4 from pg_settings where name = 'default_toast_compression'
     `.execute(database);
-    await restoreDatabase({
+    const restore = {
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       dump: join(work, "database.dump"),
@@ -649,8 +655,24 @@ export async function adoptDeployment(
       withoutIndexes:
         manifest.database.latestMigration === [...known].at(-1) ? [messageSearchIndexName] : [],
       lz4: compressions.rows[0]?.lz4 === true,
-    });
-    await rm(join(work, "database.dump"));
+    };
+    const { looks } = manifest.database;
+    if (looks === undefined) await restoreDatabase(restore);
+    else {
+      if (!arrived || !("sealed" in archive))
+        throw new Error("Only a move's sealed archive opens the database that came before it");
+      const { archiveId, deploymentId } = manifest;
+      await restoreDatabaseAhead(
+        {
+          folder: arrived.database,
+          sent: looks,
+          archive: { archiveId, deploymentId, dataKey: archive.dataKey.toString("base64") },
+        },
+        restore,
+        config.databaseUrl,
+      );
+    }
+    await rm(restore.dump);
     for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);

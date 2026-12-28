@@ -100,11 +100,7 @@ import {
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
-import {
-  registerMoveCopies,
-  type MoveCopies,
-  type MoveCopyOffer,
-} from "./main-computer/move-copies.js";
+import { registerMoveCopies, type MoveCopyOffer } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import {
@@ -427,6 +423,7 @@ import {
   createContext as createHostApiContext,
   installPersonalVersionGate,
   registerHostApi,
+  socketSends,
 } from "./server/host-api-registration.js";
 import { unversionedRoute } from "./server/unversioned-route.js";
 import { normalizeHostError } from "./server/http-errors.js";
@@ -513,7 +510,7 @@ export interface HostServerDependencies {
   /** The sealed archive of the move this Home is sealed for, once written. */
   /** A move's copies, and what of them is offered (`registerMoveCopies`). */
   readonly moveCopies?: {
-    readonly copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "heardSameName" | "next">;
+    readonly copies: Parameters<typeof registerMoveCopies>[1];
     readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
   };
   readonly transferArchive?: (
@@ -4297,6 +4294,7 @@ export async function createHostServer(
         attachPersonalSocket({
           accountGrantId,
           socket,
+          dispatchSend: socketSends(app, request),
           logFailure: (error) =>
             request.log.warn(
               {

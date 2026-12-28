@@ -18,6 +18,7 @@
     "./test-support/personal": "./src/personal-fixture.test-support.ts",
     "./test-support/released-home": "./src/released-home.test-support.ts",
     "./connection": "./src/connection.ts",
+    "./looks": "./src/database-looks.ts",
     "./agent-directory-verification": "./src/agent-directory-verification.ts",
     "./attachment-store": "./src/attachment-store.ts",
     "./test-support/personal-run": "./src/personal-run-fixture.test-support.ts",

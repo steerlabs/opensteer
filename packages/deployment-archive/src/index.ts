@@ -60,6 +60,7 @@ export {
   CopyNoRoomError,
   copyAnswerHeader,
   copyContinuesRunsHeader,
+  copyDatabaseHeader,
   copyMigrationHeader,
   copySameNameHeader,
   receiveCopy,

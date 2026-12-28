@@ -252,7 +252,7 @@ export class BrowserPreferences {
     if (!keys.some((key) => current.includes(key))) return;
     this.pinnedItems = current.filter((key) => !keys.includes(key));
   }
-  /** Calls back whenever `pinnedItems`, `browserChoice` or `suggestsManager` may read differently. */
+  /** Calls back whenever pins, browser choice, search suggestions or manager suggestions change. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     // Another window's preferences are heard only while someone here is listening; without anyone,
@@ -262,16 +262,20 @@ export class BrowserPreferences {
         const pinPrefix = this.#pinPrefix();
         const choiceKey = this.#choiceKey();
         const legacyChoiceKey = this.#legacyChoiceKey();
+        const suggestionsKey = this.#key();
         const pinsChanged = key === null || (pinPrefix !== null && key.startsWith(pinPrefix));
         const choiceChanged =
           key === null ||
           (choiceKey !== null && key === choiceKey) ||
           (legacyChoiceKey !== null && key === legacyChoiceKey);
         const managerChanged = key === null || key === this.#managerKey();
-        if (!pinsChanged && !choiceChanged && !managerChanged) return;
+        const suggestionsChanged =
+          key === null || (suggestionsKey !== null && key === suggestionsKey);
+        if (!pinsChanged && !choiceChanged && !managerChanged && !suggestionsChanged) return;
         if (pinsChanged) this.#pinned = null;
         if (managerChanged) this.#suggestsManager = null;
         if (choiceChanged) this.#choiceLoaded = false;
+        if (suggestionsChanged) this.#suggesting = null;
         this.#notify();
       });
     return () => {
@@ -283,6 +287,7 @@ export class BrowserPreferences {
         // Drop the in-memory copies only when storage can supply them again on the next mount.
         if (this.#storedPins() !== null) this.#pinned = null;
         if (this.#readStoredChoice() !== undefined) this.#choiceLoaded = false;
+        if (this.#readStoredSuggesting() !== undefined) this.#suggesting = null;
       }
     };
   };
@@ -326,15 +331,22 @@ export class BrowserPreferences {
       ? `opensteer.pinned.v1:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}:`
       : null;
   }
+  #readStoredSuggesting(): boolean | null | undefined {
+    const key = this.#key();
+    if (!key || !this.storage) return undefined;
+    try {
+      const stored = this.storage.getItem(key);
+      return stored === null ? null : stored !== "false";
+    } catch {
+      /* Storage can be disabled by the person. */
+      return undefined;
+    }
+  }
   get showSearchSuggestions(): boolean {
-    if (this.#suggesting === null)
-      try {
-        const key = this.#key();
-        const stored = key ? this.storage?.getItem(key) : null;
-        if (stored != null) this.#suggesting = stored !== "false";
-      } catch {
-        /* Storage can be disabled by the person. */
-      }
+    if (this.#suggesting === null) {
+      const stored = this.#readStoredSuggesting();
+      if (stored !== null && stored !== undefined) this.#suggesting = stored;
+    }
     return this.#suggesting ?? true;
   }
   set showSearchSuggestions(enabled: boolean) {
@@ -345,6 +357,7 @@ export class BrowserPreferences {
     } catch {
       /* The in-memory preference still applies for this session. */
     }
+    this.#notify();
   }
   #managerKey(): string | null {
     return this.#scope

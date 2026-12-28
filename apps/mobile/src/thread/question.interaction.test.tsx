@@ -282,8 +282,14 @@ async function render(
   };
   await redraw();
   // Past the moment a card ignores taps for, having just arrived under a thumb.
-  vi.advanceTimersByTime(options.elapsed ?? 1_000);
+  elapse(options.elapsed ?? 1_000);
   return dispatch;
+}
+
+function elapse(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
 }
 
 function control(label: string): HTMLButtonElement {
@@ -350,6 +356,20 @@ describe("answering a question", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ refund: ["leave"] }));
   });
 
+  it("leaves dimmed options unchecked until a fresh tap is safe", async () => {
+    const dispatch = await render(asking([backends]), { elapsed: 0 });
+    elapse(999);
+    expect(control("S3").disabled).toBe(true);
+    await tap("S3");
+    expect(checked("S3")).toBe(false);
+    elapse(1);
+    expect(control("S3").disabled).toBe(false);
+    expect(checked("S3")).toBe(false);
+    await tap("S3");
+    expect(checked("S3")).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("ignores a tap that lands as the card arrives", async () => {
     const dispatch = await render(asking([refund]), { elapsed: 0 });
     await tap("Leave it for now");
@@ -366,14 +386,14 @@ describe("answering a question", () => {
       }
     };
     await show(false);
-    vi.advanceTimersByTime(2_000);
+    elapse(2_000);
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
     await show(true);
-    vi.advanceTimersByTime(999);
+    elapse(999);
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+    elapse(1);
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledOnce();
   });
@@ -382,7 +402,7 @@ describe("answering a question", () => {
     const dispatch = await render(asking([refund]), { elapsed: 0, touches: true });
     const row = control("Leave it for now").parentElement!;
     touch(row, "touchstart", 1, [1]);
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     touch(row, "touchstart", 2, [1, 2]);
     touch(row, "touchend", 2, [1]);
     await Promise.resolve();
@@ -392,7 +412,7 @@ describe("answering a question", () => {
     await Promise.resolve();
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(0);
+    elapse(0);
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledOnce();
   });
@@ -404,12 +424,12 @@ describe("answering a question", () => {
     const row = control("Leave it for now").parentElement!;
     touch(row, "touchstart", 3, [3]);
     await tap("Next question");
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     touch(row, "touchend", 3, []);
     await Promise.resolve();
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(0);
+    elapse(0);
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledOnce();
   });
@@ -418,7 +438,7 @@ describe("answering a question", () => {
     const dispatch = await render(asking([{ ...refund, id: "first", required: false }, refund]));
     touch(control("Leave it for now").parentElement!, "touchstart", 3, [3]);
     await tap("Next question");
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
     const row = control("Leave it for now").parentElement!;
@@ -432,15 +452,15 @@ describe("answering a question", () => {
     const dispatch = await render(asking([refund]), { elapsed: 0, touches: true });
     const row = control("Leave it for now").parentElement!;
     touch(row, "touchstart", 1, [1]);
-    vi.advanceTimersByTime(1);
+    elapse(1);
     touch(row, "touchend", 1, []);
     touch(row, "touchstart", 1, [1]);
-    vi.advanceTimersByTime(0);
-    vi.advanceTimersByTime(1_000);
+    elapse(0);
+    elapse(1_000);
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
     touch(row, "touchend", 1, []);
-    vi.advanceTimersByTime(0);
+    elapse(0);
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledOnce();
   });
@@ -454,7 +474,7 @@ describe("answering a question", () => {
     await tap("Dismiss");
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(900);
+    elapse(900);
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ refund: ["leave"] }));
   });
@@ -510,7 +530,7 @@ describe("answering a question", () => {
       const choice = i % 2 === 0 ? "Option 001" : "Option 100";
       expected[item.id] = [choice];
       expect(document.body.textContent).toContain(`Question ${i + 1} of 16`);
-      vi.advanceTimersByTime(1_000);
+      elapse(1_000);
       await tap(choice);
     }
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered(expected));
@@ -525,7 +545,9 @@ describe("answering a question", () => {
     expect(control("Next").getAttribute("data-kind")).toBe("next");
     await tap("Next");
     expect(document.body.textContent).toContain("Question 2 of 3");
-    vi.advanceTimersByTime(1_000);
+    expect(checked("S3")).toBe(false);
+    elapse(1_000);
+    await tap("S3");
     await tap("Next");
     expect(document.body.textContent).toContain("Question 3 of 3");
     expect(document.querySelector("textarea")?.placeholder).toBe("Type your answer…");
@@ -535,7 +557,7 @@ describe("answering a question", () => {
     await tap("Next question");
     await tap("Answer");
     expect(dispatch).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     await tap("Answer");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       answered({ backends: ["s3"], notify: ["The release channel"], refund: ["send"] }),
@@ -561,7 +583,7 @@ describe("answering a question", () => {
     await render(asking([backends]), { elapsed: 0, onStop: stop });
     await tap("Stop this run");
     expect(stop).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     await type("   ");
     expect(control("Stop this run")).toBeDefined();
     await tap("S3");
@@ -648,7 +670,7 @@ describe("answering a question", () => {
   it("takes a typed answer in the card where no composer stands", async () => {
     const dispatch = await render(asking([notify]), { composer: false });
     await type("Maya");
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     await tap("Answer");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ notify: ["Maya"] }));
   });
@@ -662,7 +684,7 @@ describe("answering a question", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Question 2 of 2 · Optional");
     expect(control("Skip").disabled).toBe(false);
-    vi.advanceTimersByTime(1_000);
+    elapse(1_000);
     await tap("Skip");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ q1: ["send"] }));
   });

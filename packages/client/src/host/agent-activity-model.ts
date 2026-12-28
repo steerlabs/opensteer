@@ -1366,7 +1366,9 @@ export function workSummary(turn: Turn): WorkSummary | null {
   if (run?.status === "queued" && turn.inputQueuePaused) return { label: "Queued", state };
   if (state !== "settled") {
     if (!turnWorking(turn)) return { label: liveLabel(turn, state), state };
-    const since = turn.since ?? run?.startedAt ?? run?.createdAt;
+    const start = turn.since ?? run?.startedAt ?? run?.createdAt;
+    const waited = start ? waitingTime(turn.work)(Date.parse(start)) : 0;
+    const since = start && waited ? new Date(Date.parse(start) + waited).toISOString() : start;
     return { label: "Working", ...(since ? { since } : {}), state, working: true };
   }
   // Use the whole run when its clock is known, falling back to the visible step span.
@@ -1518,6 +1520,14 @@ function workDuration(
     if (last < first) return null;
     spans.splice(0, spans.length, [first, last]);
   }
+  const waited = waitingTime(work);
+  let elapsed = 0;
+  for (const [start, end] of spans) elapsed += end - start - waited(start, end);
+  return formatDuration(elapsed);
+}
+
+/** Count overlapping waits once, across successive runs or up to the live clock. */
+function waitingTime(work: readonly WorkEntry[]) {
   const waits = work
     .flatMap((entry) =>
       entry.kind === "request" && entry.waitedSince !== undefined
@@ -1526,21 +1536,20 @@ function workDuration(
     )
     .filter(([from, to]) => to > from)
     .sort(([a], [b]) => a - b);
-  let elapsed = 0;
   let index = 0;
-  for (const [start, end] of spans) {
+  return (start: number, end = Infinity) => {
+    let waited = 0;
     let counted = start;
     while (index < waits.length) {
       const [from, to] = waits[index]!;
       if (from >= end) break;
-      elapsed += Math.max(0, from - counted);
+      waited += Math.max(0, Math.min(to, end) - Math.max(counted, from));
       counted = Math.max(counted, to);
       if (to > end) break;
       index++;
     }
-    elapsed += Math.max(0, end - counted);
-  }
-  return formatDuration(elapsed);
+    return waited;
+  };
 }
 
 function countNoun(count: number, noun: string): string {

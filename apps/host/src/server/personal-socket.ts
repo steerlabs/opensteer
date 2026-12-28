@@ -11,6 +11,7 @@ import {
   personalClientFrameMaxBytes,
   personalSocketBudget,
   ScopedClientMessageSchema,
+  type ScopedClientMessage,
 } from "@opensteer/protocol/personal-sync";
 import { unsupportedVersionCloseCode, type HostToClientMessage } from "@opensteer/protocol";
 import { z } from "zod";
@@ -29,6 +30,8 @@ const credentialRenewalCloseCode = 1001;
 /** How long before the handshake deadline the session is checked again. */
 const sessionRecheckLeadMilliseconds = 60_000;
 const socketBudget = personalSocketBudget;
+/** Messages of one socket under way at once. An app has four, and its Stops. */
+const socketSendLimit = 16;
 /**
  * What the app's socket offers to compress with (`permessage-deflate`). A task's cut is 20 to 50 KB
  * of JSON, which far from the Home takes two or three round trips where a tenth of it takes one.
@@ -69,6 +72,12 @@ export function attachPersonalSocket(options: {
    * the handshake is checked before it is enforced.
    */
   reauthenticate?: () => Promise<AuthenticatedHostSession["session"] | null>;
+  /** Runs a message sent on this socket, for an app that asked whether it may. */
+  dispatchSend?:
+    | ((
+        message: Extract<ScopedClientMessage, { type: "client.send" }>,
+      ) => Promise<{ readonly status: number; readonly body: string }>)
+    | null;
   /** The app versions this Host serves; its own window unless a test states another. */
   serves?: ServedApiVersions;
 }) {
@@ -96,6 +105,7 @@ export function attachPersonalSocket(options: {
   let expires = deadline(session);
   installWebSocketLiveness(socket);
   let attached = false;
+  let sending = 0;
   const send = async (
     data: string,
     guard: () => boolean,
@@ -252,6 +262,7 @@ export function attachPersonalSocket(options: {
           sync.attach(message);
           return;
         }
+        if (options.dispatchSend) void sink.send({ type: "host.sends" }).catch(() => undefined);
         options.refreshOwner();
         if (message.interests.includes("machine")) options.probeMachines();
         if (message.expectedSessionId && message.expectedSessionId !== session.id) {
@@ -297,6 +308,23 @@ export function attachPersonalSocket(options: {
         case "client.anchor":
           sync.anchor(message);
           break;
+        case "client.send": {
+          if (!options.dispatchSend) throw new Error("This socket takes no messages");
+          // Not awaited: pings are answered meanwhile. The work goes on when the socket dies; the
+          // app then sends the message again under its key.
+          const { id } = message;
+          if (sending >= socketSendLimit) {
+            socket.close(4009, "Personal socket is over capacity");
+            break;
+          }
+          sending++;
+          void options
+            .dispatchSend(message)
+            .then((answer) => sink.send({ type: "host.send.result", id, ...answer }))
+            .catch(() => socket.close(1011, "Message answer failed"))
+            .finally(() => sending--);
+          break;
+        }
       }
     } catch {
       socket.close(1008, "Invalid personal sync message");

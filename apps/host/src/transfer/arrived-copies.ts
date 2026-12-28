@@ -8,8 +8,10 @@ import {
   arrive,
   arriveAgentHome,
   arrivedCopy,
+  copiedDatabaseRoot,
   type ArchiveDirectoryMode,
   type ArchiveTreeRoot,
+  type CopiedTreeRoot,
 } from "@opensteer/deployment-archive";
 import { OpensteerError } from "@opensteer/core";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
@@ -24,8 +26,11 @@ function arrival(folder: string, archiveId: string) {
   return {
     folder: own,
     directories: Object.fromEntries(
-      archiveCopyRoots.host.map((root) => [root, join(own, root.replace("/", "-"))]),
-    ) as Partial<Record<ArchiveTreeRoot, string>>,
+      [...archiveCopyRoots.host, copiedDatabaseRoot].map((root) => [
+        root,
+        join(own, root.replace("/", "-")),
+      ]),
+    ) as Partial<Record<CopiedTreeRoot, string>>,
     stateDirectory: join(own, "state"),
   };
 }
@@ -125,6 +130,8 @@ export interface ArrivedHostCopy {
   readonly directoryModes: readonly ArchiveDirectoryMode[];
   /** Copies one tree to `target`, which must not exist; one the source did not have is empty. */
   copyTree(root: ArchiveTreeRoot, target: string): Promise<void>;
+  /** Where the database is (`restoreDatabaseAhead`), if the source sent it this way. */
+  readonly database: string;
 }
 
 /** The Home's own files of this archive's move, all of them, or a refusal. */
@@ -140,7 +147,11 @@ export async function arrivedHostCopy(
       message: "The files of this move have not all arrived on this computer yet",
     });
   return {
-    directoryModes: copy.directoryModes,
+    // The database's own folder goes nowhere: what is in it is read in.
+    directoryModes: copy.directoryModes.filter(
+      ({ root }) => (root as CopiedTreeRoot) !== copiedDatabaseRoot,
+    ),
+    database: from.directories[copiedDatabaseRoot]!,
     async copyTree(root, target) {
       await mkdir(target, { mode: 0o700 });
       await copyInto(from.directories[root]!, target).catch((error: NodeJS.ErrnoException) => {

@@ -89,9 +89,10 @@ export function usePluginConnect(input: {
   const accounts = useConnectedAccounts(client, connected !== null);
   const latest = useRef({ onConnected, onReviewChanged });
   latest.current = { onConnected, onReviewChanged };
+  const completed = done !== undefined;
   useEffect(() => {
-    if (connected !== null) latest.current.onConnected();
-  }, [connected]);
+    if (completed) latest.current.onConnected();
+  }, [completed]);
   /** Agreeing is the first screen's, so a plugin that asks for something else goes back to it. */
   const reviewAgain = useCallback(() => {
     latest.current.onReviewChanged();

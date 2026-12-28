@@ -1,3 +1,4 @@
+import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ it.skipIf(process.platform === "win32")(
       const dumping = dumpDatabase({
         binDirectory: join(root, "bin"),
         connection: { host: "127.0.0.1", port: 9, user: "nobody", database: "none" },
-        outputPath: join(root, "dump"),
+        output: createWriteStream(join(root, "dump")),
         signal: unwanted.signal,
       });
       dumping.catch(() => undefined);

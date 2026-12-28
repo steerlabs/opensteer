@@ -20,6 +20,7 @@ import {
   credentialKeyBytes,
   type ArchiveManifest,
   type ArchiveTreeRoot,
+  type CopiedTreeRoot,
 } from "./manifest.js";
 import { makeLink } from "./links.js";
 import { openArchive, type SealedArchiveHeader } from "./sealing.js";
@@ -43,7 +44,7 @@ export class ArchiveFormatError extends Error {
 }
 
 export interface ArchiveTreeSource {
-  readonly root: ArchiveTreeRoot;
+  readonly root: CopiedTreeRoot;
   /** The directory on this computer. It must exist: a missing one fails the export. */
   readonly directory: string;
   /**
@@ -64,7 +65,7 @@ export interface ArchiveTreeStream {
 
 export interface ArchiveWriteInput {
   readonly manifest: ArchiveManifest;
-  /** A finished `pg_dump --format=custom` file. */
+  /** A finished `pg_dump --format=custom` file; not read where the manifest says copies brought it. */
   readonly databaseDumpPath: string;
   readonly trees: readonly (ArchiveTreeSource | ArchiveTreeStream)[];
   readonly credentialKey: Buffer;
@@ -106,11 +107,13 @@ export async function packArchive(
   const entries = async function* (): AsyncGenerator<Buffer> {
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
     yield* bufferEntry(archiveManifestEntry, manifestBytes, 0o600);
-    const dump = await open(input.databaseDumpPath, fsConstants.O_RDONLY | noFollowFlag());
-    try {
-      yield* handleEntry(archiveDatabaseEntry, dump, (await dump.stat()).size, 0o600);
-    } finally {
-      await dump.close();
+    if (manifest.database.looks === undefined) {
+      const dump = await open(input.databaseDumpPath, fsConstants.O_RDONLY | noFollowFlag());
+      try {
+        yield* handleEntry(archiveDatabaseEntry, dump, (await dump.stat()).size, 0o600);
+      } finally {
+        await dump.close();
+      }
     }
     for (const tree of input.trees)
       yield* "tree" in tree
@@ -151,7 +154,7 @@ export async function* buffers(source: AsyncIterable<Uint8Array>): AsyncGenerato
 }
 
 /** An entry's place inside `root`, or a refusal: nothing outside it, nothing but plain names. */
-export function treeSegments(path: string, root: ArchiveTreeRoot): readonly string[] {
+export function treeSegments(path: string, root: CopiedTreeRoot): readonly string[] {
   if (path !== root && !path.startsWith(`${root}/`))
     throw new ArchiveFormatError(`${path} is outside the ${root} tree`);
   const relative = path.slice(root.length + 1);
@@ -445,7 +448,7 @@ function filePrint(stat: BigIntStats): string {
 }
 
 interface TreeWalkContext {
-  readonly root: ArchiveTreeRoot;
+  readonly root: CopiedTreeRoot;
   readonly spool: string;
   readonly report: ArchiveWriteReport;
   readonly look: TreeLook | undefined;
@@ -977,7 +980,7 @@ async function unpackEntries(
       if (!result.success) throw new ArchiveFormatError("The archive manifest is not valid");
       manifest = result.data;
       staging = await onManifest(manifest);
-      stage = "database";
+      stage = manifest.database.looks === undefined ? "database" : "trees";
       continue;
     }
     if (stage === "database") {

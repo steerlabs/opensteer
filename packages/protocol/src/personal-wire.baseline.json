@@ -18329,6 +18329,53 @@
    ],
    "additionalProperties": false
   },
+  "client frame client.send": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "client.send"
+    },
+    "id": {
+     "type": "string",
+     "format": "uuid",
+     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "command": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "thread.start",
+        "thread.sendMessage",
+        "run.interrupt",
+        "thread.stop",
+        "node.stop"
+       ]
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "additionalProperties": {}
+    },
+    "expectedSessionId": {
+     "type": "string",
+     "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "presence": {
+     "type": "string",
+     "maxLength": 16384
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "command"
+   ],
+   "additionalProperties": false
+  },
   "client frame client.ping": {
    "type": "object",
    "properties": {
@@ -143517,6 +143564,46 @@
    "required": [
     "type",
     "nonce"
+   ]
+  },
+  "host frame host.sends": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "host.sends"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "host frame host.send.result": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "host.send.result"
+    },
+    "id": {
+     "type": "string",
+     "format": "uuid",
+     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "status": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991
+    },
+    "body": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "status",
+    "body"
    ]
   },
   "host frame host.error": {

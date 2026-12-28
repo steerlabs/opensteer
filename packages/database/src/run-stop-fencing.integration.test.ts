@@ -681,7 +681,7 @@ integration.sequential("Run stop fencing", () => {
         kind: "request",
         createdAt: resolvedAt!.toISOString(),
         waitedSince: waitingSince,
-        view: { status: "cancelled", title: "Continue?", preview: "Cancelled · run-ended" },
+        view: { status: "cancelled", title: "Continue?", preview: "Cancelled · The task ended" },
       }),
     ]);
     const older = await readTranscriptPage(database, { ...read, cursor: newest.nextBefore });

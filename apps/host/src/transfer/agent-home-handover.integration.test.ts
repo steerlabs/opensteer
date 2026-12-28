@@ -402,6 +402,12 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     const written = join(source.personal!.agentHome, "AGENTS.md");
     const last = await readFile(written, "utf8");
     await writeFile(written, "not yet\n");
+    const before = hosts.at(-1)!.runtime.store.database;
+    await sql`create table if not exists went_ahead (id text primary key, text text)`.execute(
+      before,
+    );
+    await sql`insert into went_ahead values ('changed', 'before'), (${`${transferId} removed`}, 'before')
+      on conflict (id) do nothing`.execute(before);
     await state.writeChange({ ...offer, step: "copying" });
     const deployment = await hosts
       .at(-1)!
@@ -432,6 +438,21 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       async () => expect(await readFile(join(there, "AGENTS.md"), "utf8")).toBe("not yet\n"),
       { timeout: 20_000, interval: 50 },
     );
+    // The database is on its way too: what is written, changed and removed from here on comes later.
+    const { database } = hosts.at(-1)!.runtime.store;
+    const looks = join(
+      source.dataDirectory,
+      "main-computer-transfers",
+      transferId,
+      "database/looks",
+    );
+    await vi.waitFor(async () => expect(await readdir(looks)).toContain("0"), {
+      timeout: 20_000,
+      interval: 50,
+    });
+    await sql`insert into went_ahead values (${`${transferId} new`}, 'new')`.execute(database);
+    await sql`update went_ahead set text = ${transferId} where id = 'changed'`.execute(database);
+    await sql`delete from went_ahead where id = ${`${transferId} removed`}`.execute(database);
     // Somebody goes on writing: that comes with the last look, after the seal.
     await writeFile(written, last);
     await writeFile(join(source.dataDirectory, "attachments", "note.txt"), "attached\n");
@@ -473,6 +494,19 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       // Without the files that came first the archive alone is refused, and nothing is adopted.
       await expect(adopt()).rejects.toThrow(/have not all arrived/u);
       const adopted = await adopt(arrived);
+      // The database came with them, with all that was written since; the archive carried only the key.
+      expect(adopted.manifest.database.looks?.last).toBeGreaterThanOrEqual(1);
+      const here = createDatabase({ connectionString: target.databaseUrl, maxConnections: 1 });
+      try {
+        const { rows } = await sql<{ id: string; text: string }>`select id, text from went_ahead
+          where id = 'changed' or id like ${`${transferId}%`} order by id`.execute(here);
+        expect(rows).toEqual([
+          { id: "changed", text: transferId },
+          { id: `${transferId} new`, text: "new" },
+        ]);
+      } finally {
+        await here.destroy();
+      }
       expect(await readFile(join(target.dataDirectory, "attachments", "note.txt"), "utf8")).toBe(
         "attached\n",
       );

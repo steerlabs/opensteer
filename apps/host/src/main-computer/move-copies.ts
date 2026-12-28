@@ -13,8 +13,10 @@ import type { DeploymentId } from "@opensteer/core";
 import {
   CopyLostError,
   ServedCopy,
+  copiedDatabaseRoot,
   copyAnswerHeader,
   copyContinuesRunsHeader,
+  copyDatabaseHeader,
   copyMigrationHeader,
   copySameNameHeader,
   sameNamesIn,
@@ -27,7 +29,12 @@ import { apiRead } from "@opensteer/shared/browserCookies";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { notFound, sameToken, transferFolder } from "./transfer-archive.js";
+import {
+  DatabaseAhead,
+  type DatabaseAheadOptions,
+  type DatabaseLooksSent,
+} from "../transfer/database-ahead.js";
+import { notFound, sameToken, transferFolder, writeFailureLasts } from "./transfer-archive.js";
 
 /** What a move's copies are sealed and served with, from the move's record. */
 export interface MoveCopyOffer {
@@ -65,6 +72,8 @@ export interface CopySource {
     position: CopyPosition,
     state: Pick<MoveCopyOffer, "seal" | "ahead">,
   ): Promise<CopyAnswerPart>;
+  /** Every look at the database up to the last under this seal, if it goes with this copy. */
+  databaseLooks?(seal: string): Promise<DatabaseLooksSent | null>;
   /** Ends what is being read; the copy stays on disk for the next start. */
   close(): Promise<void>;
 }
@@ -76,12 +85,30 @@ export async function localCopy(input: {
   readonly offer: MoveCopyOffer;
   readonly name: TransferCopyName;
   readonly trees: TreeCopySenderOptions["trees"];
+  /** The database goes with this copy, to a target that takes it so. */
+  readonly database?: Omit<DatabaseAheadOptions, "archive" | "folder">;
   readonly partBytes?: number;
   readonly restMs?: (lookMs: number) => number;
 }): Promise<CopySource> {
-  const { dataDirectory, deploymentId, offer, name, ...options } = input;
+  const { dataDirectory, database, deploymentId, offer, name, trees, ...options } = input;
+  const folder = join(transferFolder(dataDirectory, offer.transferId), "database");
+  const { archiveId, dataKey } = offer;
+  const ahead =
+    database &&
+    new DatabaseAhead({ ...database, folder, archive: { archiveId, dataKey, deploymentId } });
+  // Files may go ahead for days before anybody starts the move; the database begins with it.
+  let started = !offer.ahead;
   const copy = await ServedCopy.open({
     ...options,
+    trees: ahead
+      ? [
+          ...trees,
+          { root: copiedDatabaseRoot, directory: DatabaseAhead.tree(folder), optional: true },
+        ]
+      : trees,
+    beforeLook: async (seal) => {
+      if (started) await ahead?.look(seal);
+    },
     archiveId: offer.archiveId,
     deploymentId,
     name,
@@ -91,11 +118,19 @@ export async function localCopy(input: {
   });
   return {
     get progress() {
-      return copy.progress;
+      const { progress } = copy;
+      // Rested before the database is on its way too, the archive would have to carry all of it.
+      return ahead && started && !ahead.begun ? { ...progress, caughtUp: false } : progress;
     },
-    close: () => copy.close(),
+    ...(ahead ? { databaseLooks: (seal: string) => ahead.sent(seal) } : {}),
+    close: async () => void (await Promise.all([ahead?.close(), copy.close()])),
     async next(position, state) {
-      const next = await copy.next(position, state);
+      started ||= !state.ahead;
+      const next = await copy.next(position, state).catch(async (error: unknown) => {
+        // The disk filled up meanwhile. Without the database the files may still have room.
+        if (writeFailureLasts(error) === "disk-full") await ahead?.giveUp(error);
+        throw error;
+      });
       if (next === "making" || next.kind !== "part") return next;
       return {
         ...next,
@@ -138,6 +173,11 @@ class ServedMove {
   /** Since `begin`: who asked, and how often each copy had been looked over by then. */
   readonly askedAgain = new Set<TransferCopyName>();
   readonly looksBefore = new Map<TransferCopyName, number>();
+  /** By copy, what its target has taken of the part under way, which comes after `held` bytes. */
+  readonly going = new Map<
+    TransferCopyName,
+    { readonly digest: string; readonly held: number; taken: number }
+  >();
 
   constructor(transferId: string) {
     this.transferId = transferId;
@@ -161,6 +201,8 @@ export class MoveCopies {
   #tooOldFor: string | undefined;
   /** The move whose target said that it goes on with the Runs that are cut off here. */
   #continuesRunsFor: string | undefined;
+  /** The move whose target said that it takes the database with the copy `host`. */
+  #takesDatabaseFor: string | undefined;
   /** The move whose target can't have two of a copy's names. */
   #sameName: ({ readonly transferId: string } & SameName) | undefined;
 
@@ -211,6 +253,25 @@ export class MoveCopies {
   /** Whether the target of this move said so since this start. */
   continuesRuns(transferId: string): boolean {
     return this.#continuesRunsFor === transferId;
+  }
+
+  /** Hears that the target of a move takes the database with the copy `host` (`copyDatabaseHeader`). */
+  heardItTakesDatabase(transferId: string): void {
+    this.#takesDatabaseFor = transferId;
+  }
+
+  /** Whether the target of this move said so since this start. */
+  takesDatabase(transferId: string): boolean {
+    return this.#takesDatabaseFor === transferId;
+  }
+
+  /**
+   * Every look at the database up to the last under this seal, where it went with the copy `host`;
+   * null where the archive has to carry it.
+   */
+  async databaseLooks(transferId: string, seal: string): Promise<DatabaseLooksSent | null> {
+    if (this.#move?.transferId !== transferId) return null;
+    return (await this.#move.open.get("host")?.databaseLooks?.(seal)) ?? null;
   }
 
   /** Whether every copy's target has asked for a part of this move since this start. */
@@ -272,15 +333,19 @@ export class MoveCopies {
   }
 
   /**
-   * The bytes of the files the targets confirmed to hold, of how many; null until every copy has
-   * counted its own, or where a source can't say.
+   * The bytes of the files the targets confirmed to hold or are taking now, of how many; null until
+   * every copy has counted its own, or where a source can't say. A part may be one file of an hour.
    */
   get confirmed(): { readonly held: number; readonly total: number } | null {
     let [held, total] = [0, 0];
     for (const name of transferCopyNames) {
       const progress = this.#move?.open.get(name)?.progress;
       if (progress?.heldBytes === undefined || progress.totalBytes === null) return null;
-      held += progress.heldBytes;
+      const going = this.#move?.going.get(name);
+      const taken = going?.held === progress.heldBytes ? going.taken : 0;
+      // A part that only takes files away makes less of what is there.
+      const part = Math.max(0, progress.sentBytes - progress.heldBytes);
+      held += progress.heldBytes + Math.min(taken, part);
       total += progress.totalBytes;
     }
     return { held, total };
@@ -303,19 +368,31 @@ export class MoveCopies {
     move.askedAgain.add(name);
     // Whoever asks waits a little after this answer, as it never does after "making".
     if (offer.ahead && (await this.#options.spareNetwork?.())) return { kind: "unchanged" };
-    const next = await (await this.#source(move, offer, name)).next(position, offer);
-    if (next === "making" || next.kind !== "part") return next;
+    const source = await this.#source(move, offer, name);
+    const next = await source.next(position, offer);
+    if (next === "making") return next;
+    // The part before it is whole there, also one that left as many bytes as there were.
+    if (next.kind !== "part" || move.going.get(name)?.digest !== next.digest)
+      move.going.delete(name);
+    if (next.kind !== "part") return next;
     return {
       ...next,
-      read: async (start, signal) => this.#counting(name, await next.read(start, signal)),
+      read: async (start, signal) => {
+        const bytes = await next.read(start, signal);
+        const { digest } = next;
+        const going = { digest, held: source.progress.heldBytes ?? 0, taken: start };
+        move.going.set(name, going);
+        return this.#counting(name, going, bytes);
+      },
     };
   }
 
   /** The same bytes, each piece of which says that their target still takes them. */
-  #counting(name: TransferCopyName, bytes: Readable): Readable {
+  #counting(name: TransferCopyName, going: { taken: number }, bytes: Readable): Readable {
     const taken = new Transform({
-      transform: (chunk, _encoding, done) => {
+      transform: (chunk: Buffer, _encoding, done) => {
         this.#asks[name] += 1;
+        going.taken += chunk.byteLength;
         done(null, chunk);
       },
     });
@@ -374,7 +451,10 @@ const PositionSchema = z.strictObject({
  */
 export function registerMoveCopies(
   app: FastifyInstance,
-  copies: Pick<MoveCopies, "heard" | "heardItContinuesRuns" | "heardSameName" | "next">,
+  copies: Pick<
+    MoveCopies,
+    "heard" | "heardItContinuesRuns" | "heardItTakesDatabase" | "heardSameName" | "next"
+  >,
   offered: (transferId: string) => Promise<MoveCopyOffer | null>,
 ): void {
   app.get<{ Params: { transferId: string; copy: string } }>(
@@ -399,6 +479,8 @@ export function registerMoveCopies(
       // Its own files are fetched by the Home itself; Agent home may be by a newer Runner.
       if (name.data === "host" && request.headers[copyContinuesRunsHeader] === "1")
         copies.heardItContinuesRuns(offer.transferId);
+      if (name.data === "host" && request.headers[copyDatabaseHeader] === "1")
+        copies.heardItTakesDatabase(offer.transferId);
       const sameName = request.headers[copySameNameHeader];
       if (typeof sameName === "string")
         copies.heardSameName(offer.transferId, name.data, sameNamesIn(sameName));

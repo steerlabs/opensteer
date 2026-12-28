@@ -178,6 +178,7 @@ interface PluginOAuthServiceOptions {
     consent: PluginConsent;
     settlementSessionId?: string;
   }) => Promise<void>;
+  changed?: (owner: UserId) => void;
 }
 
 export class PluginOAuthService {
@@ -362,7 +363,9 @@ export class PluginOAuthService {
   async saveOwnApp(input: Parameters<PluginService["saveOAuthApp"]>[0], owner: UserId) {
     await this.assertOwner(owner);
     await this.#oneAddressSince(owner);
-    return this.options.plugins.saveOAuthApp(input, ownerCaller);
+    const client = await this.options.plugins.saveOAuthApp(input, ownerCaller);
+    this.options.changed?.(owner);
+    return client;
   }
   async #ownAppCallback(
     client: z.infer<typeof PluginOAuthBeginSchema>["client"],

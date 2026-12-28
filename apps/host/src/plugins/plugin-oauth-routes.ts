@@ -109,6 +109,7 @@ export async function ownerPluginOAuthCommand(
     { client: command.client },
     { caller: "personal", mode: "automatic" },
   );
+  oauth.options.changed?.(owner);
   return { type: command.type };
 }
 export function registerPluginOAuthRoutes(

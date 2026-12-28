@@ -327,8 +327,8 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     // This made-up Home is small.
     expect(mainComputerStatus(row)!.pause).toBe("minute");
     const pause = (databaseBytes: string) => mainComputerStatus({ ...row, databaseBytes })!.pause;
-    expect(pause("299999999")).toBe("minute");
-    expect(pause("300000000")).toBe("minutes");
+    expect(pause("999999999")).toBe("minute");
+    expect(pause("1000000000")).toBe("minutes");
     // Once it moved there is nothing to wait for here.
     await recordSuperseded(database, { epoch: 2, at: new Date() });
     expect(mainComputerStatus(await readMainComputer(database))).not.toHaveProperty("pause");

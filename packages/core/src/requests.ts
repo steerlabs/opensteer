@@ -1316,14 +1316,25 @@ export function requestSettlementLabel(
   return decision ? `${decision} on ${request.settlementProvenance.deviceLabel}` : null;
 }
 
+const cancellationLabels: Record<RequestCancellationReason, string> = {
+  "run-ended": "The task ended",
+  "process-lost": "The agent disconnected",
+  "source-closed": "The request was closed",
+  "thread-archived": "The task was put away",
+  "task-deleted": "The task was deleted",
+  "resource-deleted": "The resource was removed",
+  "authority-revoked": "Access was removed",
+  "plugin-interrupted": "Plugin execution was interrupted",
+  "plugin-expired": "Plugin request expired",
+};
+
 export function requestOutcomeText(request: Request): string {
   if (request.status === "pending") return "Pending";
   if (request.status === "cancelled") {
-    if (request.cancellationReason === "plugin-interrupted")
-      return "Cancelled · Plugin execution was interrupted";
-    if (request.cancellationReason === "plugin-expired")
-      return "Cancelled · Plugin request expired";
-    return `Cancelled · ${request.cancellationReason}`;
+    const reason = request.cancellationReason;
+    return Object.hasOwn(cancellationLabels, reason)
+      ? `Cancelled · ${cancellationLabels[reason]}`
+      : "Cancelled";
   }
   if (request.status === "withdrawn") return "Withdrawn";
   if (request.command) {

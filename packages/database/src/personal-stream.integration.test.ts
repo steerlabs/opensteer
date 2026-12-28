@@ -667,7 +667,11 @@ test("keeps pending Requests in the overlay and writes one terminal receipt when
         requestKind: "harness.input",
         createdAt: ended.completedAt.toISOString(),
         waitedSince: request.createdAt,
-        view: { title: "May I publish?", status: "cancelled", preview: "Cancelled · run-ended" },
+        view: {
+          title: "May I publish?",
+          status: "cancelled",
+          preview: "Cancelled · The task ended",
+        },
       }),
     ]);
     expect(await readTranscriptItem(database, { ...read, itemId: open.id })).toMatchObject({
@@ -693,7 +697,7 @@ test("projects the exact decision and provenance on compact Request receipts", a
     ({ kind: "external", ...(decision ? { value: { decision } } : {}) }) as const;
   const variants: readonly [string, Partial<Request>][] = [
     [
-      "Cancelled · source-closed",
+      "Cancelled · The request was closed",
       { status: "cancelled", cancellationReason: "source-closed", resolvedBy: null },
     ],
     ["Declined", { status: "declined", response: choice(decline.id) }],
