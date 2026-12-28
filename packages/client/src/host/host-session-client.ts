@@ -1933,9 +1933,13 @@ export class HttpHostClient {
       placeQueue = undefined;
       this.#runPlaces.flush();
     };
+    let removed = false;
     const release = detail.transcript.subscribe(() => {
       const state = detail.transcript.getSnapshot();
-      if (state.removed) {
+      // Asked again, the old answer stays until the new one: the Home may have made it since.
+      if (state.removed && removed) return;
+      removed = state.removed;
+      if (removed) {
         clearPlaces();
         this.#removeTask(threadId);
         this.#clearDetailReads(threadId, true);

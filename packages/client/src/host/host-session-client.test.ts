@@ -1059,6 +1059,59 @@ it("reads a task once the Home has made it, in every view that was open before",
   }
 });
 
+it("keeps a task the Home just made while its view asks for it again", async () => {
+  const host = new MockPersonalHost();
+  // What the Home tells over its connection waits here while the test holds it.
+  let held: (() => void)[] | null = null;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: host.fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const deliver = socket.deliver.bind(socket);
+      socket.deliver = (frame) => {
+        if (held) held.push(() => deliver(frame));
+        else deliver(frame);
+      };
+      return socket;
+    },
+  });
+  try {
+    const threadId = createId("thread");
+    await client.load();
+    client.activateThread(threadId);
+    await vi.waitFor(() => expect(client.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    const seed = host.client.getSnapshot();
+    const harness = seed.harnesses[0]!;
+    held = [];
+    await client.dispatch({
+      type: "thread.start",
+      threadId,
+      content: [{ type: "text", text: "Start task" }],
+      idempotencyKey: crypto.randomUUID(),
+      environmentId: harness.environmentId,
+      execution: {
+        harnessInstanceId: harness.id,
+        modelSelection: seed.threads[0]!.modelSelection,
+      },
+    });
+    const drawn = () => client.getSnapshot().threads.some(({ id }) => id === threadId);
+    expect(drawn()).toBe(true);
+    const seen: boolean[] = [];
+    client.subscribe(() => seen.push(drawn()));
+    // The list names the task, the view asks again, and only then the Home shows it.
+    await vi.waitFor(() => {
+      held!.splice(0).forEach((tell) => tell());
+      expect(client.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true);
+    });
+    expect(seen).not.toHaveLength(0);
+    expect(seen).not.toContain(false);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 describe("mutation session fencing", () => {
   it("sends the Host AuthSessionId rather than a mobile viewLoginId in x-opensteer-expected-session", async () => {
     const host = new MockPersonalHost();
