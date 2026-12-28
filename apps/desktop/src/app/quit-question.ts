@@ -30,12 +30,7 @@ type ParentWindow = Pick<
   "center" | "show" | "showInactive" | "isDestroyed" | "destroy"
 >;
 
-/**
- * Quit Opensteer's question. Parented, so macOS shows it as a sheet that waits
- * without blocking main and that the shutdown's signal can dismiss; an
- * unparented one cannot be. The parent goes with the question.
- */
-export function parentedQuitQuestion(options: {
+interface QuitMessageWindow {
   /** Brings the app forward to ask; absent where a system prompt may have the keyboard. */
   readonly focus?: () => void;
   readonly createParent: () => ParentWindow;
@@ -43,32 +38,62 @@ export function parentedQuitQuestion(options: {
     parent: ParentWindow,
     options: MessageBoxOptions,
   ) => Promise<{ readonly response: number }>;
-  /** Told once the question is showing, for a journey that dismisses it. */
+  /** Told once the message is showing, for a journey that dismisses it. */
   readonly shown?: () => void;
-}): (question: QuitQuestion, signal: AbortSignal) => Promise<boolean> {
-  return async ({ message, detail, cancel }, signal) => {
-    signal.throwIfAborted();
-    options.focus?.();
-    const parent = options.createParent();
-    try {
-      parent.center();
-      if (options.focus) parent.show();
-      else parent.showInactive();
-      const answer = options.showMessageBox(parent, {
-        type: "warning",
-        buttons: [menuBarWords("menubar.quit"), cancel ?? menuBarWords("common.cancel")],
-        defaultId: 1,
-        cancelId: 1,
-        message,
-        detail: menuBarPlatformText(detail, process.platform),
-        signal,
-      });
-      options.shown?.();
-      const { response } = await answer;
-      signal.throwIfAborted();
-      return response === 0;
-    } finally {
-      if (!parent.isDestroyed()) parent.destroy();
-    }
-  };
+}
+
+/**
+ * Parented, so macOS shows the message as a sheet that waits without blocking
+ * main and that the shutdown's signal can dismiss; an unparented one stops the
+ * app until it is answered. The parent goes with the message.
+ */
+async function parentedMessage(
+  options: QuitMessageWindow,
+  message: MessageBoxOptions & { readonly signal: AbortSignal },
+): Promise<number> {
+  message.signal.throwIfAborted();
+  options.focus?.();
+  const parent = options.createParent();
+  try {
+    parent.center();
+    if (options.focus) parent.show();
+    else parent.showInactive();
+    const answer = options.showMessageBox(parent, message);
+    options.shown?.();
+    const { response } = await answer;
+    message.signal.throwIfAborted();
+    return response;
+  } finally {
+    if (!parent.isDestroyed()) parent.destroy();
+  }
+}
+
+/** Quit Opensteer's question. */
+export function parentedQuitQuestion(
+  options: QuitMessageWindow,
+): (question: QuitQuestion, signal: AbortSignal) => Promise<boolean> {
+  return async ({ message, detail, cancel }, signal) =>
+    (await parentedMessage(options, {
+      type: "warning",
+      buttons: [menuBarWords("menubar.quit"), cancel ?? menuBarWords("common.cancel")],
+      defaultId: 1,
+      cancelId: 1,
+      message,
+      detail: menuBarPlatformText(detail, process.platform),
+      signal,
+    })) === 0;
+}
+
+/** Says that Opensteer didn't quit. Rejects where this can't be shown either. */
+export function parentedQuitFailure(
+  options: QuitMessageWindow,
+  signal: AbortSignal,
+): () => Promise<unknown> {
+  return () =>
+    parentedMessage(options, {
+      type: "error",
+      message: menuBarWords("menubar.quit.failed"),
+      detail: menuBarWords("menubar.quit.failedBody"),
+      signal,
+    });
 }

@@ -23,7 +23,17 @@ import {
   type TranscriptState,
 } from "./thread-transcript-store.js";
 
+type ContextRead = { readonly messageId: string } | "earlier" | "later" | null;
+
 export interface ThreadViewState {
+  readonly messageContext?:
+    | {
+        readonly messageId: string;
+        readonly entries: readonly TranscriptEntry[];
+        readonly earlier: boolean;
+        readonly later: boolean;
+      }
+    | undefined;
   readonly entries: readonly TranscriptEntry[];
   readonly requests: readonly RequestView[];
   readonly runQueue: readonly RunQueueEntry[];
@@ -54,6 +64,8 @@ export const emptyThreadView: ThreadViewState = {
 };
 
 export interface ThreadViewSource {
+  /** Read around a link or a search result, or close it and return to the live tail. */
+  readMessageContext?(ask: ContextRead, wanted?: () => boolean): Promise<boolean>;
   getSnapshot(): ThreadViewState;
   subscribe(listener: () => void): () => void;
 }
@@ -117,6 +129,38 @@ export class TranscriptBodies {
   }
 }
 
+/** A reader may have walked all the way back already. Keep the reveal local to the hit,
+ * even if a single turn spans thousands of rows. A chat page with gaps needs the Host. */
+function loadedContext(state: TranscriptState, messageId: string) {
+  const { historyIds, items, cursorScope } = state;
+  if (!cursorScope || state.chatFrom || !state.through) return;
+  const at = historyIds.findIndex((id) => {
+    const row = items.get(id);
+    return row?.kind === "message" && row.messageId === messageId;
+  });
+  if (at < 0) return;
+  const start = Math.max(0, at - 25);
+  const rows = historyIds.slice(start, at + 26).map((id) => items.get(id)!);
+  if (rows.some((row) => "deferredWork" in row && row.deferredWork)) return;
+  const runIds = new Set(rows.map((row) => row.runId));
+  const runs = [...items.values()].filter((row) => row.kind === "run" && runIds.has(row.runId));
+  const cursor = (row: TranscriptItem) => ({
+    ...cursorScope!,
+    beforeId: row.id,
+    beforePosition: row.position,
+  });
+  return {
+    kind: "page" as const,
+    ...cursorScope,
+    revision: state.through,
+    items: rows,
+    runs,
+    hasMore: start > 0 || !!state.snapshot?.nextBefore,
+    nextBefore: start ? cursor(rows[0]!) : (state.snapshot?.nextBefore ?? null),
+    nextAfter: start + rows.length < historyIds.length ? cursor(rows.at(-1)!) : null,
+  };
+}
+
 export class ScopedThreadReader implements ThreadViewSource {
   readonly #detail: ObservedDetail;
   readonly #rpc: HostApiClient;
@@ -140,6 +184,7 @@ export class ScopedThreadReader implements ThreadViewSource {
   #requestCut: RequestSummaries | undefined;
   readonly #reviewedRevisions = new Map<string, string>();
   #rows: ReadonlyMap<string, TranscriptItem> | undefined;
+  #messageContext: TranscriptState["messageContext"];
   #liveRows: ReadonlyMap<string, TranscriptItem> | undefined;
   #durableIds: string[] = [];
   #durableEntries: TranscriptEntry[] = [];
@@ -221,6 +266,19 @@ export class ScopedThreadReader implements ThreadViewSource {
         this.#durableIds.push(id);
         this.#durableEntries.push(entry);
       }
+    }
+    let messageContext = this.#view.messageContext;
+    const context = state.messageContext;
+    if (context !== this.#messageContext) {
+      this.#messageContext = context;
+      messageContext = context && {
+        messageId: context.messageId,
+        earlier: context.before !== null,
+        later: context.after !== null,
+        entries: placeRunCards({ ...context, activeIds: new Set() }).flatMap(
+          (id) => transcriptCard(context.items.get(id)!) ?? [],
+        ),
+      };
     }
     let entries = this.#view.entries;
     if (changed || this.#liveRows !== state.liveItems) {
@@ -314,6 +372,7 @@ export class ScopedThreadReader implements ThreadViewSource {
           )
         : this.#view.requests;
     if (
+      messageContext !== this.#view.messageContext ||
       entries !== this.#view.entries ||
       requests !== this.#view.requests ||
       runQueue !== this.#view.runQueue ||
@@ -330,6 +389,7 @@ export class ScopedThreadReader implements ThreadViewSource {
       state.synchronized !== this.#view.synchronized
     ) {
       this.#publish({
+        messageContext,
         entries,
         requests,
         runQueue,
@@ -472,6 +532,67 @@ export class ScopedThreadReader implements ThreadViewSource {
   #afterRepair() {
     for (const [kind, depth] of this.#overlayDepth)
       if (depth > 0) void this.#requestOverlays(kind, true).catch(() => undefined);
+  }
+
+  async readMessageContext(ask: ContextRead, wanted?: () => boolean): Promise<boolean> {
+    const key = "history:context";
+    const transcript = this.#detail.transcript;
+    this.#reads.stop(key);
+    if (ask === null) {
+      transcript.closeMessageContext();
+      return true;
+    }
+    let landed = false;
+    await this.#reads.request(
+      key,
+      async (read) => {
+        if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
+          return;
+        if (wanted?.() === false) return;
+        if (typeof ask === "object" && transcript.selectMessageContext(ask.messageId)) {
+          landed = true;
+          return;
+        }
+        const state = transcript.getSnapshot();
+        const context = state.messageContext;
+        const before = ask === "earlier" ? context?.before : null;
+        const after = ask === "later" ? context?.after : null;
+        if (typeof ask === "string" && !before && !after) return;
+        const token = transcript.beginRead();
+        try {
+          const page =
+            (typeof ask === "object" ? loadedContext(state, ask.messageId) : undefined) ??
+            (await this.#page(
+              read.signal,
+              before ?? null,
+              typeof ask === "object" ? { aroundMessageId: ask.messageId } : after ? { after } : {},
+            ));
+          if (!read.current() || wanted?.() === false) return;
+          if (page.kind === "history-reset" && !page.anchorUnavailable) {
+            this.#detail.recut();
+            return;
+          }
+          const outcome =
+            page.kind === "page" ? transcript.installMessageContext(page, ask, token) : "moved";
+          if (outcome === "stale") {
+            this.#reads.changed(key);
+            return;
+          }
+          if (outcome !== "installed") {
+            throw new HostClientRequestError({
+              code: "not_found",
+              message: "The requested message is unavailable.",
+              status: 404,
+            });
+          }
+          landed = true;
+        } finally {
+          transcript.endRead(token);
+        }
+      },
+      { observed: () => !this.#disposed, retry: false },
+    );
+    return landed;
   }
 
   /**
@@ -752,6 +873,8 @@ export class ScopedThreadReader implements ThreadViewSource {
     signal: AbortSignal,
     before: TranscriptOrderCursor | null,
     options?: {
+      readonly aroundMessageId?: string;
+      readonly after?: TranscriptOrderCursor;
       readonly acceptDeferredWork?: boolean;
       readonly throughItemId?: string;
       readonly view?: "work" | "chat";
@@ -763,6 +886,8 @@ export class ScopedThreadReader implements ThreadViewSource {
     const query = {
       threadId: scope.threadId,
       ...(before ? { before } : {}),
+      ...(options?.after ? { after: options.after } : {}),
+      ...(options?.aroundMessageId ? { aroundMessageId: options.aroundMessageId } : {}),
       ...(options?.acceptDeferredWork ? { acceptDeferredWork: true } : {}),
       ...(options?.throughItemId ? { throughItemId: options.throughItemId } : {}),
       ...(options?.view ? { view: options.view } : {}),
@@ -776,10 +901,23 @@ export class ScopedThreadReader implements ThreadViewSource {
     const page = unwrapRpcResult(result);
     if (page.kind === "page") {
       const nodeId = scope.kind === "node" ? scope.nodeId : null;
-      const expected = before ?? this.#detail.transcript.getSnapshot().snapshot?.nextBefore;
+      const expected =
+        before ?? options?.after ?? this.#detail.transcript.getSnapshot().cursorScope;
+      const last = page.items.at(-1);
+      const after = page.nextAfter;
       const boundary = page.nextBefore;
       const first = page.items[0];
       if (
+        (after &&
+          (!last ||
+            after.threadId !== scope.threadId ||
+            after.nodeId !== nodeId ||
+            after.beforeId !== last.id ||
+            after.beforePosition !== last.position ||
+            (expected &&
+              (after.viewerId !== expected.viewerId ||
+                after.epoch !== expected.epoch ||
+                after.deploymentId !== expected.deploymentId)))) ||
         page.threadId !== scope.threadId ||
         page.nodeId !== nodeId ||
         page.items.some((item, i) => {
@@ -899,7 +1037,7 @@ export class ScopedThreadReader implements ThreadViewSource {
   async body(itemId: string) {
     const { scope, controller } = this.#detail;
     const state = this.#detail.transcript.getSnapshot();
-    const item = state.items.get(itemId);
+    const item = state.items.get(itemId) ?? state.messageContext?.items.get(itemId);
     if (!controller || !state.synchronized || !item) return;
     const key = this.#bodyKey(itemId);
     const cached = this.#bodies.get(key, item.revision);
@@ -919,7 +1057,7 @@ export class ScopedThreadReader implements ThreadViewSource {
     if (
       controller.signal.aborted ||
       state.generation !== current.generation ||
-      current.items.get(itemId) !== item ||
+      (current.items.get(itemId) ?? current.messageContext?.items.get(itemId)) !== item ||
       value.threadId !== scope.threadId ||
       value.nodeId !== item.nodeId ||
       value.item.id !== itemId ||

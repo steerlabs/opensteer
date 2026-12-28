@@ -42,7 +42,12 @@ import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { assertMessageLogin, disposeMessageOutbox } from "./message-outbox.js";
 import { nameConnectionFromHost } from "./host-connection.js";
 import type { TranscriptItem } from "@opensteer/protocol/transcript";
-import { MessageIdSchema, utf8ByteLength, type AuthSessionId } from "@opensteer/core";
+import {
+  compareTaskPlace,
+  MessageIdSchema,
+  utf8ByteLength,
+  type AuthSessionId,
+} from "@opensteer/core";
 import type { PersonalStreamCache } from "./personal-stream-cache.js";
 import { withThreadState } from "./optimistic-command-patches.js";
 import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scoped-thread-reader.js";
@@ -189,7 +194,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
+import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -199,7 +204,7 @@ import {
 } from "./lifecycle.js";
 import { PlaceActivityStore } from "./place-activity.js";
 import { placeByKey } from "./places.js";
-import { compareTaskOrder, mergeTaskEntries } from "./task-entries.js";
+import { compareTaskOrder, mergeTaskEntries, taskOrderKeyOf } from "./task-entries.js";
 import { listRowId, TaskGroupChanges, type TaskGroupChange } from "./task-groups.js";
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
@@ -414,9 +419,13 @@ export class HttpHostClient {
   #shellCut = 0;
   /** Open tasks read past the shell's settled window, the cut they extend, and where they go on. */
   #openPages: OpenTaskPages | undefined;
-  /** Running and waiting tasks past the shell's active window, and where they go on. */
+  /** Active tasks and group members beyond the initial list, each with its own cursor. */
   #activePages: readonly TaskEntry[] = [];
   #activeCursor: string | null = null;
+  #groupedCursor: string | null = null;
+  #groupedPages: readonly TaskEntry[] = [];
+  #newGroupRows: readonly TaskEntry[] = [];
+  #legacyGroups = false;
   /** Done as the Host counted it, read to `#doneDepth`, stamped with what it was read against. */
   #donePages:
     | {
@@ -444,6 +453,7 @@ export class HttpHostClient {
         readonly tasks: ReadonlyMap<string, unknown>;
         readonly openPages: unknown;
         readonly activePages: readonly TaskEntry[];
+        readonly groupedPages: readonly TaskEntry[];
         readonly byId: Map<string, TaskEntry>;
         readonly open: readonly TaskEntry[];
         readonly active: readonly TaskEntry[];
@@ -1752,7 +1762,7 @@ export class HttpHostClient {
   getCachedTranscriptItem(threadId: string, itemId: string, nodeId?: string) {
     const scope = this.#detailScope(threadId, nodeId);
     const state = scope && this.#stream.peekDetail(scope)?.transcript.getSnapshot();
-    const item = state?.items.get(itemId);
+    const item = state?.items.get(itemId) ?? state?.messageContext?.items.get(itemId);
     if (!scope || !state?.synchronized || !item) return;
     return this.#bodies.peek(transcriptBodyKey(scope, state.generation, itemId), item.revision);
   }
@@ -2102,12 +2112,16 @@ export class HttpHostClient {
     this.#browserUsageAllStaleAt = ++this.#browserUsageEpoch;
     this.#browserUses.clear();
     this.#deniedAssignments.clear();
-    for (const key of ["open", "active", "done", "done-count"]) this.#taskReads.stop(key);
+    for (const key of ["open", "active", "groups", "done", "done-count"]) this.#taskReads.stop(key);
     if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
     this.#doneCountTimer = undefined;
     this.#openPages = undefined;
     this.#activePages = [];
     this.#activeCursor = null;
+    this.#groupedCursor = null;
+    this.#groupedPages = [];
+    this.#newGroupRows = [];
+    this.#legacyGroups = false;
     this.#donePages = undefined;
     this.#doneCount = undefined;
     this.#doneChangedAt = -1n;
@@ -2398,10 +2412,30 @@ export class HttpHostClient {
       // loaded, from the new cut's cursors. Until then the old pages stay on screen; where this
       // cut needs no page, nothing would replace them, so they go now.
       this.#shellCut++;
+      if (this.#openPages && this.#removedTasks.size) {
+        this.#openPages = {
+          ...this.#openPages,
+          entries: this.#openPages.entries.filter(
+            ({ thread }) => !this.#removedTasks.has(thread.id),
+          ),
+        };
+      }
       this.#removedTasks.clear();
+      this.#legacyGroups =
+        shell.groupedNextBefore === undefined || shell.ungroupedNextBefore === undefined;
       if (!this.#needsOpenPage(undefined, shell)) this.#openPages = undefined;
       this.#activePages = [];
       this.#activeCursor = shell.activeNextBefore;
+      this.#groupedCursor = this.#legacyGroups ? null : (shell.groupedNextBefore ?? null);
+      this.#newGroupRows = [];
+      // Carry forward only rows still visible to this viewer, including those displaced
+      // from the first page. A page from before a removal must not bring its row back.
+      this.#groupedPages =
+        this.#groupedCursor !== null && !forgot
+          ? (this.#snapshot.tasks?.entries ?? []).filter(
+              ({ thread }) => thread.groupId && isOpenTask(thread, "settled"),
+            )
+          : [];
     }
     if ((replaced || attached) && this.#doneCount) {
       // A new cut (an attach, a repair, a history reset) may stand on a different history: the
@@ -2861,9 +2895,33 @@ export class HttpHostClient {
       this.#snapshot.personalSettings === null &&
       snapshot.personalSettings !== null &&
       snapshot.can?.createTasks === false;
+    const learnedGroups = !this.#snapshot.taskGroups?.length && !!snapshot.taskGroups?.length;
     if (snapshot !== this.#snapshot) this.#update(snapshot);
     // The person's groups arrive with their settings, and ask for more of the list (`#openTarget`).
-    if (first.kind === "settings") this.#requestTaskReads();
+    if (first.kind === "settings") {
+      // A resumed shell can supply group cursors to a Home with no ordered groups.
+      if (this.#groupedCursor !== null && !snapshot.taskGroups?.length) this.#useOrdinaryPages();
+      else if (this.#groupedCursor !== null) {
+        if (learnedGroups) {
+          // Show more may already have used the combined cursor while settings were unavailable.
+          // Keep its rows on screen until their ordinary replacements arrive.
+          if (this.#openPages) {
+            this.#groupedPages = mergeTaskEntries(
+              this.#groupedPages,
+              this.#openPages.entries.filter(
+                ({ thread }) => thread.groupId && !this.#removedTasks.has(thread.id),
+              ),
+            );
+            this.#openPages = { ...this.#openPages, cut: -1 };
+          }
+          if (!this.#stream.shell.getSnapshot().snapshot?.ungroupedNextBefore)
+            this.#openPages = undefined;
+          this.#taskReads.changed("open");
+        }
+        this.#publishTasks();
+      }
+      this.#requestTaskReads();
+    }
     if (justOpened) this.#stream.repairShell();
   }
 
@@ -3339,7 +3397,10 @@ export class HttpHostClient {
   /** Every Run whose browser use this Thread shows: its own, and its tasks' workers'. */
   #browserUsageRunIds(threadId: string): ReadonlySet<string> {
     const runIds = new Set<string>();
-    for (const entry of this.#reader(threadId)?.getSnapshot().entries ?? []) {
+    const view = this.#reader(threadId)?.getSnapshot();
+    for (const entry of view?.messageContext
+      ? [...view.entries, ...view.messageContext.entries]
+      : (view?.entries ?? [])) {
       if ("runId" in entry && entry.runId) runIds.add(entry.runId);
       if (entry.kind === "assignment") {
         runIds.add(entry.assignment.initialRunId);
@@ -3586,8 +3647,10 @@ export class HttpHostClient {
   #checkBrowserUsageRuns(): void {
     for (const threadId of [this.#activeThreadId, ...this.#observedThreads.keys()]) {
       if (!threadId || !this.#browserUsageRead.has(threadId)) continue;
-      const transcript = this.#reader(threadId)?.getSnapshot().entries ?? [];
+      const view = this.#reader(threadId)?.getSnapshot();
+      const transcript = view?.entries ?? [];
       const sources = [
+        view?.messageContext,
         transcript.length,
         transcript[0]?.id,
         transcript.at(-1)?.id,
@@ -4748,7 +4811,7 @@ export class HttpHostClient {
   loadEarlierTasks(): Promise<void> {
     this.#openDepth = Math.max(
       this.#openDepth,
-      settledEntries(this.#snapshot.tasks).length + taskPageSize,
+      this.#settledRows(this.#pagesInCut()) + taskPageSize,
     );
     return this.#requestOpen();
   }
@@ -4757,13 +4820,9 @@ export class HttpHostClient {
   readonly #tasksObserved = () =>
     !this.#disposed && this.#stream.ready && this.#visibility !== "background";
 
-  /**
-   * How many settled open tasks the list reads. A group shows its own tasks from anywhere in the
-   * person's order, so a person who has groups is read their whole open list, up to a bound only
-   * a list nothing ever leaves would reach.
-   */
+  // Older Homes send a single cursor for all settled tasks, including those in groups.
   #openTarget() {
-    return this.#snapshot.taskGroups?.length
+    return this.#legacyGroups && this.#snapshot.taskGroups?.length
       ? Math.max(this.#openDepth, groupedTaskDepth)
       : this.#openDepth;
   }
@@ -4777,6 +4836,14 @@ export class HttpHostClient {
     if (this.#activeCursor !== null && !this.#taskReads.busy("active"))
       void this.#taskReads
         .request("active", (read) => this.#readActive(read), { observed: this.#tasksObserved })
+        .catch(() => undefined);
+    if (
+      this.#groupedCursor !== null &&
+      this.#snapshot.taskGroups?.length &&
+      !this.#taskReads.busy("groups")
+    )
+      void this.#taskReads
+        .request("groups", (read) => this.#readGroups(read), { observed: this.#tasksObserved })
         .catch(() => undefined);
     if (
       this.#doneDepth > 0 &&
@@ -4922,9 +4989,16 @@ export class HttpHostClient {
    */
   #needsOpenPage(
     pages: OpenTaskPages | undefined,
-    shell: { readonly nextBefore: string | null },
+    shell: {
+      readonly nextBefore: string | null;
+      readonly ungroupedNextBefore?: string | null | undefined;
+    },
   ): string | null {
-    const next = pages ? (pages.window.hasMore ? pages.window.nextBefore : null) : shell.nextBefore;
+    const next = pages
+      ? pages.window.hasMore
+        ? pages.window.nextBefore
+        : null
+      : this.#ordinaryCursor(shell);
     return next !== null && this.#settledRows(pages) < this.#openTarget() ? next : null;
   }
 
@@ -4940,6 +5014,17 @@ export class HttpHostClient {
     return ids.size;
   }
 
+  #ordinaryCursor(shell: {
+    readonly nextBefore: string | null;
+    readonly ungroupedNextBefore?: string | null | undefined;
+  }) {
+    return this.#legacyGroups ||
+      !this.#snapshot.taskGroups?.length ||
+      shell.ungroupedNextBefore === undefined
+      ? shell.nextBefore
+      : shell.ungroupedNextBefore;
+  }
+
   /** Reads every running and waiting task past the shell's active window. */
   async #readActive(read: FencedRead) {
     while (this.#activeCursor !== null) {
@@ -4947,6 +5032,23 @@ export class HttpHostClient {
       if (!read.current()) return;
       this.#activePages = mergeTaskEntries(this.#activePages, page.entries);
       this.#activeCursor = page.window.hasMore ? page.window.nextBefore : null;
+      this.#publishTasks();
+    }
+  }
+
+  /** Publish and advance together. After a repair retain the visible rows until this
+   * cut has covered the whole group list, even if one of its pages needs a retry. */
+  async #readGroups(read: FencedRead) {
+    while (this.#groupedCursor !== null) {
+      const page = await this.#taskPage({ before: this.#groupedCursor }, read);
+      if (!read.current()) return;
+      this.#groupedCursor = page.window.hasMore ? page.window.nextBefore : null;
+      const replacing = this.#groupedPages !== this.#newGroupRows && this.#groupedPages.length > 0;
+      this.#newGroupRows = mergeTaskEntries(this.#newGroupRows, page.entries);
+      this.#groupedPages =
+        replacing && this.#groupedCursor !== null
+          ? mergeTaskEntries(this.#groupedPages, page.entries)
+          : this.#newGroupRows;
       this.#publishTasks();
     }
   }
@@ -4985,14 +5087,40 @@ export class HttpHostClient {
     }
   }
 
+  #useOrdinaryPages() {
+    this.#legacyGroups = true;
+    this.#groupedCursor = null;
+    this.#groupedPages = [];
+    this.#newGroupRows = [];
+    this.#openPages = undefined;
+    this.#taskReads.stop("groups");
+    this.#taskReads.changed("open");
+    this.#publishTasks();
+  }
+
   /** One page of tasks, as entries; a shell row newer than the page's cut stands for its own. */
   async #taskPage(
     input: { readonly done?: true; readonly active?: true; readonly before?: string },
     read: FencedRead,
   ) {
-    const page = unwrapRpcResult(
-      await this.rpc["tasks.page"]({ ...input, limit: taskPageSize }, { signal: read.signal }),
+    const reply = await this.rpc["tasks.page"](
+      { ...input, limit: taskPageSize },
+      { signal: read.signal },
     );
+    // A saved cut can resume on a Home which only knows its original all-tasks cursor.
+    if (
+      !reply.ok &&
+      reply.error.code === "bad_request" &&
+      read.current() &&
+      !this.#legacyGroups &&
+      !input.active &&
+      !input.done &&
+      input.before
+    ) {
+      this.#useOrdinaryPages();
+      this.#requestTaskReads();
+    }
+    const page = unwrapRpcResult(reply);
     // A page from a cut since replaced touches nothing, the shared thread state included.
     if (!read.current())
       return { entries: [], window: page.window, asOfSequence: page.asOfSequence };
@@ -5059,12 +5187,15 @@ export class HttpHostClient {
     const shell = state.snapshot!;
     const { open, active } = this.#openLists(state, delta);
     const window = this.#pagesInCut()?.window ?? {
-      nextBefore: shell.nextBefore,
-      hasMore: shell.nextBefore !== null,
+      nextBefore: this.#ordinaryCursor(shell),
+      hasMore: this.#ordinaryCursor(shell) !== null,
     };
     const done = this.#donePages;
     return {
       tasks: {
+        hasMoreGroups:
+          this.#activeCursor !== null ||
+          (this.#legacyGroups ? window.hasMore : this.#groupedCursor !== null),
         entries: open,
         window: { ...window, totalItems: open.length, byteCount: 0, itemCount: open.length },
       },
@@ -5106,6 +5237,7 @@ export class HttpHostClient {
       delta!.tasks === cache.tasks &&
       cache.openPages === this.#openPages &&
       cache.activePages === this.#activePages &&
+      cache.groupedPages === this.#groupedPages &&
       size === state.tasks.size
     ) {
       const open = [...cache.open];
@@ -5122,9 +5254,11 @@ export class HttpHostClient {
           ? this.#shellEntry(row)
           : this.#removedTasks.has(id)
             ? undefined
-            : [...(this.#openPages?.entries ?? []), ...this.#activePages].find(
-                ({ thread }) => thread.id === id,
-              );
+            : [
+                ...(this.#openPages?.entries ?? []),
+                ...this.#activePages,
+                ...this.#groupedPages,
+              ].find(({ thread }) => thread.id === id);
         if (!entry) continue;
         cache.byId.set(id, entry);
         if (isOpenTask(entry.thread)) insert(open, entry);
@@ -5142,6 +5276,7 @@ export class HttpHostClient {
       ...[...state.tasks.values()].map((row) => this.#shellEntry(row)),
       ...paged(this.#openPages?.entries ?? []),
       ...paged(this.#activePages),
+      ...paged(this.#groupedPages),
     ])
       if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, entry);
     const open = [...byId.values()]
@@ -5152,6 +5287,7 @@ export class HttpHostClient {
       tasks: state.tasks,
       openPages: this.#openPages,
       activePages: this.#activePages,
+      groupedPages: this.#groupedPages,
       byId,
       open,
       active,
@@ -5240,19 +5376,22 @@ export class HttpHostClient {
     this.#update(this.#snapshot);
     let answeredAt: string | null = null;
     try {
-      const result = await this.#inTurn({
-        type: "thread.place",
-        threadId: ThreadIdSchema.parse(threadId),
-        pinned: placement.pinned,
-        after: placement.after === null ? null : listRowId(placement.after),
-        ...(placement.groupId === undefined
-          ? {}
-          : {
-              groupId:
-                placement.groupId === null ? null : TaskGroupIdSchema.parse(placement.groupId),
-            }),
-        idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
-      });
+      const result = await this.#inTurn(
+        {
+          type: "thread.place",
+          threadId: ThreadIdSchema.parse(threadId),
+          pinned: placement.pinned,
+          after: placement.after === null ? null : listRowId(placement.after),
+          ...(placement.groupId === undefined
+            ? {}
+            : {
+                groupId:
+                  placement.groupId === null ? null : TaskGroupIdSchema.parse(placement.groupId),
+              }),
+          idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
+        },
+        placement.step,
+      );
       if (result.type !== "thread.place") throw new Error("Place command mismatch.");
       answeredAt = result.asOfSequence;
     } finally {
@@ -5260,12 +5399,70 @@ export class HttpHostClient {
     }
   }
 
-  /** Sends a change to the person's list once every one before it has been answered. */
-  #inTurn(command: ClientCommandInput): Promise<HostApiCommandOutput> {
-    const generation = this.#viewerGeneration;
-    const sent = this.#arranging.then(() => {
+  /** A group can stand beyond the loaded tasks. A relative move needs its real neighbour,
+   * unlike dropping on an explicit target. Resolve it inside the list command queue. */
+  async #resolveStep(
+    command: ClientCommandInput,
+    step: -1 | 1,
+    generation: number,
+  ): Promise<ClientCommandInput> {
+    if (
+      (command.type !== "task.group.move" && command.type !== "thread.place") ||
+      !this.#snapshot.taskGroups?.length
+    )
+      return command;
+    const id = command.type === "task.group.move" ? command.groupId : command.threadId;
+    if (command.type === "thread.place" && command.groupId) return command;
+    const group = this.#snapshot.taskGroups.find((g) => g.id === id);
+    const task = this.#snapshot.tasks?.entries.find((entry) => entry.thread.id === id)?.thread;
+    const moved = group ?? task;
+    if (!moved) throw new Error("This row is no longer in the list.");
+    const place = {
+      id,
+      orderKey: group?.orderKey ?? taskOrderKeyOf(task!),
+      pinned: moved.pinned ?? false,
+    };
+    while (this.#snapshot.tasks?.window.hasMore) {
+      const shell = this.#stream.shell.getSnapshot();
+      // A member beyond this row does not locate the next row outside its group.
+      const lastId = shell.snapshot?.recentTaskIds.findLast((id) => {
+        const row = shell.tasks.get(id);
+        return row && (row.pinned || !row.groupId);
+      });
+      const last =
+        this.#pagesInCut()?.entries.findLast(({ thread }) => thread.pinned || !thread.groupId)
+          ?.thread ?? (lastId ? shell.tasks.get(lastId) : undefined);
+      if (
+        last &&
+        compareTaskPlace(
+          { id: last.id, orderKey: taskOrderKeyOf(last), pinned: last.pinned ?? false },
+          place,
+        ) > 0
+      )
+        break;
+      const before = this.#snapshot.tasks.window.nextBefore;
+      await this.loadEarlierTasks();
       this.#requireViewer(generation);
-      return this.dispatch(command);
+      if (this.#snapshot.tasks?.window.nextBefore === before)
+        throw new Error("Could not read the tasks beside this row.");
+    }
+    // A preceding step may itself have filled in the gap since this one was requested.
+    // Optimistic placements include this move and can include a later one as well.
+    const list = taskList({ ...this.#snapshot, taskPlacements: new Map() });
+    const next = group ? taskGroupStep(list, id, step) : taskStep(list, id, step);
+    if (!next || next.pinned !== command.pinned)
+      throw new Error("The list changed during this move.");
+    return { ...command, after: next.after === null ? null : listRowId(next.after) };
+  }
+
+  /** Sends a change to the person's list once every one before it has been answered. */
+  #inTurn(command: ClientCommandInput, step?: -1 | 1): Promise<HostApiCommandOutput> {
+    const generation = this.#viewerGeneration;
+    const sent = this.#arranging.then(async () => {
+      this.#requireViewer(generation);
+      const move = step ? await this.#resolveStep(command, step, generation) : command;
+      this.#requireViewer(generation);
+      return this.dispatch(move);
     });
     this.#arranging = sent.catch(() => undefined);
     return sent;
@@ -5389,10 +5586,13 @@ export class HttpHostClient {
     let answeredAt: string | null = null;
     try {
       const made = this.#taskGroups.make(change, async () => {
-        const result = await this.#inTurn(command);
+        const result = await this.#inTurn(command, placed[0]?.[1].step);
         if (!("taskGroups" in result)) throw new Error("Group command mismatch.");
         return result;
       });
+      // A following relative move reads the order this answer installed, even before
+      // the settings stream catches up. Include that install in the command queue.
+      this.#arranging = made.catch(() => undefined);
       show();
       const result = await made;
       // A task's new key comes with the shell; a group's came with this answer.
@@ -6799,12 +6999,6 @@ function toThreadSummary(
     unread: false,
     updatedAt: thread.updatedAt,
   };
-}
-
-/** Pages in a freshly read prefix share their continuation; newer Thread data wins duplicates. */
-/** The recent window holds open tasks with no active work. */
-function settledEntries(list: TaskListState | null) {
-  return (list?.entries ?? []).filter(({ thread }) => isOpenTask(thread, "settled"));
 }
 
 /** Rows a task page asks for: the Host's page size, within its response budget. */

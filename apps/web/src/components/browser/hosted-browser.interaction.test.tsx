@@ -222,6 +222,153 @@ it("opens the cloud page in a local profile and a local page in the cloud", asyn
   expect(client.getSnapshot().tabs.get(browser.id("one"))?.url).toBe("https://example.org/read");
 });
 
+it("opens a cloud page in a ready local profile directly on this Mac even while its Host placement is unavailable", async () => {
+  vi.clearAllMocks();
+  const browserId = "cloud-local-open";
+  const tabId = hostedTabId(browserId, "one");
+  const cloudRunnerId = createId("runner");
+  const cloudProfileId = createId("browserProfile");
+  const localSessionId = "bsn_00000000-0000-4000-8000-000000000001";
+  let macRunnerId = "";
+  let personalId = "";
+  let deploymentId = "";
+  const localUpdate = vi.fn(async () => ({ revision: 0, sessionId: localSessionId }));
+  const bridge = {
+    setBadgeCount: vi.fn(async () => undefined),
+    getLocalExecutionStatus: vi.fn(async () => ({
+      available: true,
+      computerName: "Mac mini",
+      deploymentId,
+      platform: "macos",
+      runner: {
+        detail: "Running.",
+        enrolled: true,
+        environmentId: null,
+        runnerId: macRunnerId,
+        state: "running",
+      },
+      schemaVersion: 5,
+    })),
+    onLocalExecutionStatusChanged: () => () => undefined,
+    browserPresentation: {
+      isLocal: vi.fn(async () => true),
+      windowFocused: vi.fn(async () => true),
+      localProfiles: vi.fn(async () => ({
+        deploymentId,
+        runnerId: macRunnerId,
+        profileIds: [personalId],
+      })),
+      onEvent: () => () => undefined,
+      update: localUpdate,
+      present: vi.fn(async () => ({ revision: 0, presentationId: "pres-local" })),
+      acquireOverlay: vi.fn(async () => ({ overlayId: "overlay-local" })),
+      releaseOverlay: vi.fn(async () => undefined),
+      dismiss: vi.fn(async () => undefined),
+    },
+  };
+  vi.stubGlobal("opensteerDesktop", bridge);
+  await mount(
+    (source) => {
+      const base = source.getSnapshot();
+      deploymentId = base.deploymentId!;
+      const personal = base.browserProfiles.find((p) => p.name === "Personal")!;
+      personalId = personal.id;
+      macRunnerId = personal.homeRunnerId!;
+      const sample = pageTab(source);
+      const tab = TabSchema.parse({
+        ...sample.tab,
+        tabId,
+        usedBy: [],
+        groupId: null,
+        profile: { profileId: cloudProfileId, name: "Cloud" },
+        computer: { name: "Cloud Computer", computerId: cloudRunnerId },
+        title: "Cloud",
+        url: "https://example.org/",
+      });
+      source.upsertLocalTab(tab);
+      source.browserPreferences.pickBrowser({ kind: "profile", profileId: cloudProfileId });
+      const originalSnapshot = source.getSnapshot.bind(source);
+      let lastRaw: ReturnType<typeof originalSnapshot> | undefined;
+      let cachedSnapshot: ReturnType<typeof originalSnapshot> | undefined;
+      vi.spyOn(source, "getSnapshot").mockImplementation(() => {
+        const current = originalSnapshot();
+        if (current !== lastRaw) {
+          lastRaw = current;
+          cachedSnapshot = {
+            ...current,
+            browserProfiles: [
+              ...current.browserProfiles,
+              { id: cloudProfileId, name: "Cloud", homeRunnerId: cloudRunnerId },
+            ],
+            browserPlacements: [
+              ...current.browserPlacements.map((placement) =>
+                placement.runnerId === macRunnerId ? { ...placement, available: false } : placement,
+              ),
+              {
+                kind: "runner",
+                runnerId: cloudRunnerId,
+                label: "Cloud Computer",
+                runtimeId: null,
+                available: true,
+                environmentIds: [],
+                hosted: { browserId, computerId: cloudRunnerId, profileId: cloudProfileId },
+              },
+            ],
+          };
+        }
+        return cachedSnapshot!;
+      });
+      Object.assign(source.rpc, {
+        "browser.hosted.open": async () => ({
+          ok: true,
+          data: { url: "https://frame.example/source/slot-3/?door=once" },
+        }),
+        "browser.hosted.hint": async () => ({
+          ok: true,
+          data: { layout: base.tabs.layout, tabs: [tab], closeTabIds: [] },
+        }),
+      });
+      return "/" + tabSearch({ key: tabId });
+    },
+    {
+      shell: {
+        desktopBridge: bridge as never,
+        desktopDeployment: {
+          access: "owner",
+          activeOrigin: "https://cloud.example",
+          canonicalOrigin: "https://cloud.example",
+          id: "dep_00000000-0000-4000-8000-000000000001",
+          kind: "personal",
+          lastUsedAt: null,
+          name: "Cloud Computer",
+          onThisComputer: false,
+          routes: [],
+        } as never,
+      },
+    },
+  );
+  await until("the hosted page was never drawn", () =>
+    element('[data-browser-tab="' + tabId + '"]'),
+  );
+  await settle(50);
+  const remoteOpen = vi.spyOn(client, "openTab");
+  await openIn("Personal");
+  await until("Open this page in did not launch directly on the local desktop runtime", () =>
+    expect(localUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        localPage: expect.objectContaining({
+          type: "open",
+          deploymentId,
+          runnerId: macRunnerId,
+          profileId: personalId,
+          url: "https://example.org/read",
+        }),
+      }),
+    ),
+  );
+  expect(remoteOpen).not.toHaveBeenCalled();
+});
+
 it("names the cloud profile and computer even when signed out", async () => {
   const { page } = await hostedWorkspace(undefined, {
     code: "unauthorized",
@@ -934,3 +1081,33 @@ it.each(["choice", "field", "passive"])(
     );
   },
 );
+
+it("shows the known address in the toolbar at once while the browser is still opening", async () => {
+  const { page, open, browser } = await hostedWorkspace();
+  open.mockResolvedValue({ ok: true, data: { waiting: "opening" } });
+  // Re-opening an existing tab: place already knows its URL before tabs list returns.
+  await act(async () => receive({ t: "open", reason: "session" }));
+  await settle(50);
+  expect(element(".browser-stage .place-state").textContent).toBe("Opening your browser…");
+  expect(element<HTMLInputElement>('[aria-label="Search or enter address"]', page).value).toBe(
+    "https://example.org/read",
+  );
+  // Pending address has not been loaded or verified yet: never show a security indicator.
+  expect(
+    page.querySelector('[aria-label="Not secure"], [aria-label="Page unavailable"]'),
+  ).toBeNull();
+  // Pending new-tab launch also exposes its openingUrl before tabs arrive, without security state.
+  let created!: Promise<unknown>;
+  await act(async () => {
+    created = browser.create("http://example.org/second");
+  });
+  expect(browser.openingUrl).toBe("http://example.org/second");
+  expect(
+    page.querySelector('[aria-label="Not secure"], [aria-label="Page unavailable"]'),
+  ).toBeNull();
+  await act(async () => {
+    browser.cancel();
+    await expect(created).rejects.toThrow();
+  });
+  expect(browser.openingUrl).toBeUndefined();
+});

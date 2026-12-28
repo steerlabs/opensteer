@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { parentedQuitQuestion, quitQuestionParentOptions } from "./quit-question.js";
+import {
+  parentedQuitFailure,
+  parentedQuitQuestion,
+  quitQuestionParentOptions,
+} from "./quit-question.js";
 
 function fixture(answer: Promise<{ response: number }>) {
   const parent = {
@@ -16,13 +20,9 @@ function fixture(answer: Promise<{ response: number }>) {
   };
   const showMessageBox = vi.fn(() => answer);
   const shown = vi.fn();
-  const ask = parentedQuitQuestion({
-    focus: vi.fn(),
-    createParent: () => parent,
-    showMessageBox,
-    shown,
-  });
-  return { ask, parent, showMessageBox, shown };
+  const createParent = vi.fn(() => parent);
+  const window = { focus: vi.fn(), createParent, showMessageBox, shown };
+  return { ask: parentedQuitQuestion(window), createParent, parent, showMessageBox, shown, window };
 }
 const question = { message: "Quit Opensteer?", detail: "Agents can’t use this Mac." };
 
@@ -78,4 +78,26 @@ it("asks nothing once the shutdown began", async () => {
   shutdown.abort(new Error("already quitting"));
   await expect(ask(question, shutdown.signal)).rejects.toThrow("already quitting");
   expect(showMessageBox).not.toHaveBeenCalled();
+});
+
+it("says that Quit failed as a sheet too, so that the app goes on behind it", async () => {
+  const read = Promise.withResolvers<{ response: number }>();
+  const { createParent, parent, showMessageBox, window } = fixture(read.promise);
+  const { signal } = new AbortController();
+  const telling = parentedQuitFailure(window, signal)();
+  // Without a parent macOS stops the whole app until somebody presses OK.
+  expect(showMessageBox).toHaveBeenCalledWith(
+    parent,
+    expect.objectContaining({ type: "error", message: "Opensteer didn’t quit", signal }),
+  );
+  expect(parent.destroy).not.toHaveBeenCalled();
+  read.resolve({ response: 0 });
+  await telling;
+  expect(parent.destroy).toHaveBeenCalledOnce();
+
+  createParent.mockImplementationOnce(() => {
+    throw new Error("no window");
+  });
+  await expect(parentedQuitFailure(window, signal)()).rejects.toThrow("no window");
+  expect(showMessageBox).toHaveBeenCalledOnce();
 });

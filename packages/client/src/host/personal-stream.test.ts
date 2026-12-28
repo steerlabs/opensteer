@@ -764,6 +764,148 @@ test("a page read across a new history epoch cuts the scope again and reads on f
   reader.dispose();
 });
 
+test("Find reads a distant message in one page and keeps the live tail separate", async () => {
+  const f = fixture();
+  f.syncShell();
+  const cut = f.detailSnapshot([{ ...item, position: "20000" }]);
+  expect(
+    f.stream.receive({
+      ...cut,
+      snapshot: { ...cut.snapshot, nextBefore: { ...cursor, beforePosition: "20000" } },
+    }),
+  ).toBe(true);
+  expect(f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence: "1" })).toBe(
+    true,
+  );
+  const around = { ...item, id: "linked", messageId: createId("message"), position: "2" };
+  const edge = { ...cursor, beforeId: around.id, beforePosition: around.position };
+  const beside = (position: string) => ({
+    ...around,
+    id: position,
+    position,
+    messageId: createId("message"),
+  });
+  const before = beside("1"),
+    after = beside("3");
+  const page = (row: TranscriptItem, anchor: boolean) => ({
+    ok: true,
+    data: {
+      kind: "page",
+      threadId,
+      nodeId: null,
+      revision: "1",
+      hasMore: anchor,
+      nextBefore: anchor ? edge : null,
+      nextAfter: anchor ? edge : null,
+      items: [row],
+      anchorItemId: anchor ? around.id : null,
+    },
+  });
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(page(around, true))
+    .mockResolvedValueOnce(page(before, false))
+    .mockResolvedValueOnce(page(after, false));
+  const reader = new ScopedThreadReader(
+    f.detail,
+    { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
+    new TranscriptBodies(),
+  );
+  const tail = reader.getSnapshot().entries;
+  const top = f.detail.transcript.getSnapshot().snapshot?.nextBefore;
+  await expect(reader.readMessageContext({ messageId: around.messageId })).resolves.toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls[0]![0]).toEqual({ threadId, aroundMessageId: around.messageId });
+  const context = () => reader.getSnapshot().messageContext;
+  expect(context()?.entries.map((x) => x.id)).toEqual([around.messageId]);
+  await reader.readMessageContext("earlier");
+  await reader.readMessageContext("later");
+  expect(read.mock.calls[1]![0]).toEqual({ threadId, before: edge });
+  expect(read.mock.calls[2]![0]).toEqual({ threadId, after: edge });
+  expect(context()?.entries.map((x) => x.id)).toEqual([
+    before.messageId,
+    around.messageId,
+    after.messageId,
+  ]);
+  // A second hit on this page stays available even if the next network read would fail.
+  await expect(reader.readMessageContext({ messageId: after.messageId })).resolves.toBe(true);
+  expect(context()?.messageId).toBe(after.messageId);
+  await expect(reader.readMessageContext({ messageId: around.messageId })).resolves.toBe(true);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(context()).toMatchObject({ earlier: false, later: false });
+  expect(reader.getSnapshot().entries).toBe(tail);
+  expect(f.detail.transcript.getSnapshot().snapshot?.nextBefore).toEqual(top);
+  // Incoming work continues at the foot. An edit or withdrawal reaches the other page too.
+  const next = {
+    ...item,
+    id: "fresh",
+    messageId: createId("message"),
+    position: "20001",
+    revision: "2",
+  };
+  const update = (id: string, value?: TranscriptItem) => ({
+    entityKind: "item",
+    entityId: id,
+    ...(value ? { operation: "upsert", value } : { operation: "remove" }),
+  });
+  f.stream.receive({
+    ...f.address,
+    type: "host.changes",
+    fromSequence: "1",
+    throughSequence: "2",
+    changes: [
+      update(next.id, next),
+      update(around.id, { ...around, revision: "2", view: { preview: "Changed" } }),
+      update(before.id),
+    ].map((row, ordinal) => ({ ...row, ordinal, sequence: "2" })),
+  });
+  expect(context()?.entries.map((x) => x.id)).toEqual([around.messageId, after.messageId]);
+  expect(context()?.entries[0]).toMatchObject({ body: "Changed" });
+  expect(reader.getSnapshot().entries.at(-1)?.id).toBe(next.messageId);
+  f.stream.receive({
+    ...f.address,
+    type: "host.changes",
+    fromSequence: "2",
+    throughSequence: "3",
+    changes: [{ ...update(before.id, { ...before, revision: "3" }), ordinal: 0, sequence: "3" }],
+  });
+  expect(context()?.entries.map((x) => x.id)).toEqual([
+    before.messageId,
+    around.messageId,
+    after.messageId,
+  ]);
+  f.stream.receive({
+    ...f.address,
+    type: "host.changes",
+    fromSequence: "3",
+    throughSequence: "4",
+    changes: [
+      {
+        ...update(after.id, { ...after, revision: "4", position: "20002" }),
+        ordinal: 0,
+        sequence: "4",
+      },
+    ],
+  });
+  expect(context()?.entries.map((x) => x.id)).toEqual([before.messageId, around.messageId]);
+  const other = beside("4");
+  expect(await reader.readMessageContext({ messageId: other.messageId }, () => false)).toBe(false);
+  expect(context()?.messageId).toBe(around.messageId);
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  read.mockImplementationOnce(() => pending.promise);
+  const cancelled = reader.readMessageContext({ messageId: other.messageId });
+  await reader.readMessageContext(null);
+  pending.resolve(page(other, false));
+  expect(await cancelled).toBe(false);
+  expect(context()).toBeUndefined();
+  read.mockResolvedValueOnce(page(item, false));
+  await expect(reader.readMessageContext({ messageId: around.messageId })).rejects.toMatchObject({
+    code: "not_found",
+  });
+  expect(context()).toBeUndefined();
+  reader.dispose();
+});
+
 test("a link opened while the scope resubscribes waits for its cut and extends backward to the target", async () => {
   const f = fixture();
   f.syncShell();
@@ -849,65 +991,75 @@ test("a live reset keeps only the streams it names: every other stream's text an
   expect(f.detail.text.get("node:c"), "a held frame of a closed stream applied").toBeUndefined();
 });
 
-test("a history page the store refused (its change journal overflowed) is read again, not reported done", async () => {
-  const f = fixture();
-  f.syncShell();
-  f.syncDetail();
-  const linked = { ...item, id: "linked", messageId: createId("message"), position: "0" };
-  const answers: ((value: unknown) => void)[] = [];
-  const read = vi.fn(() => new Promise((resolve) => answers.push(resolve)));
-  const reader = new ScopedThreadReader(
-    f.detail,
-    { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
-    new TranscriptBodies(),
-  );
-  const page = {
-    ok: true,
-    data: {
-      kind: "page",
-      threadId,
-      nodeId: null,
-      revision: "1",
-      hasMore: false,
-      nextBefore: null,
-      nextAfter: null,
-      items: [linked, item],
-    },
-  };
-  let settled = false;
-  const jump = reader.loadEarlier({ throughItemId: linked.messageId }).then(() => (settled = true));
-  await vi.waitFor(() => expect(answers).toHaveLength(1));
-  // More changes land while the page flies than the store keeps for it.
-  for (let frame = 0; frame < 16; frame++) {
-    const accepted = f.stream.receive({
-      ...f.address,
-      type: "host.changes",
-      fromSequence: String(1 + frame),
-      throughSequence: String(2 + frame),
-      changes: Array.from({ length: 128 }, (_, index) => ({
-        entityKind: "item",
-        entityId: `busy:${frame}:${index}`,
-        operation: "upsert",
-        sequence: String(2 + frame),
-        ordinal: index,
-        value: {
-          ...item,
-          id: `busy:${frame}:${index}`,
-          messageId: createId("message"),
-          position: String(10 + frame * 128 + index),
-        },
-      })),
-    } as never);
-    expect(accepted).toBe(true);
-  }
-  answers[0]!(page);
-  await vi.waitFor(() => expect(answers, "the refused page was never read again").toHaveLength(2));
-  expect(settled).toBe(false);
-  answers[1]!(page);
-  await jump;
-  expect(f.detail.transcript.getSnapshot().items.has(linked.id)).toBe(true);
-  reader.dispose();
-});
+test.each(["history", "context"])(
+  "reads a %s page again when the change journal overflowed",
+  async (kind) => {
+    const f = fixture();
+    f.syncShell();
+    f.syncDetail();
+    const linked = { ...item, id: "linked", messageId: createId("message"), position: "0" };
+    const answers: ((value: unknown) => void)[] = [];
+    const read = vi.fn(() => new Promise((resolve) => answers.push(resolve)));
+    const reader = new ScopedThreadReader(
+      f.detail,
+      { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
+      new TranscriptBodies(),
+    );
+    const page = {
+      ok: true,
+      data: {
+        kind: "page",
+        threadId,
+        nodeId: null,
+        revision: "1",
+        hasMore: false,
+        nextBefore: null,
+        nextAfter: null,
+        items: [linked, item],
+      },
+    };
+    let settled = false;
+    const jump = (
+      kind === "context"
+        ? reader.readMessageContext({ messageId: linked.messageId })
+        : reader.loadEarlier({ throughItemId: linked.messageId })
+    ).then(() => (settled = true));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    // More changes land while the page flies than the store keeps for it.
+    for (let frame = 0; frame < 16; frame++) {
+      const accepted = f.stream.receive({
+        ...f.address,
+        type: "host.changes",
+        fromSequence: String(1 + frame),
+        throughSequence: String(2 + frame),
+        changes: Array.from({ length: 128 }, (_, index) => ({
+          entityKind: "item",
+          entityId: `busy:${frame}:${index}`,
+          operation: "upsert",
+          sequence: String(2 + frame),
+          ordinal: index,
+          value: {
+            ...item,
+            id: `busy:${frame}:${index}`,
+            messageId: createId("message"),
+            position: String(10 + frame * 128 + index),
+          },
+        })),
+      } as never);
+      expect(accepted).toBe(true);
+    }
+    answers[0]!(page);
+    await vi.waitFor(() =>
+      expect(answers, "the refused page was never read again").toHaveLength(2),
+    );
+    expect(settled).toBe(false);
+    answers[1]!(page);
+    await jump;
+    const state = f.detail.transcript.getSnapshot();
+    expect((kind === "context" ? state.messageContext : state)?.items.has(linked.id)).toBe(true);
+    reader.dispose();
+  },
+);
 
 describe("backward history extension and deferred work", () => {
   it("extends backward across multiple pages until a turn boundary arrives", async () => {
@@ -4218,7 +4370,142 @@ describe("task lists from the shell and its pages", () => {
     }
   });
 
-  it("reads the whole open list once the person has groups, and only then", async () => {
+  it.each([null, "members", "rollback", "oldSettings", "retry"])(
+    "keeps group paging separate from Show more (%s)",
+    async (groupedNextBefore) => {
+      const settled = Array.from({ length: 25 }, (_, index) => ({
+        ...task,
+        id: createId("thread"),
+        status: "idle" as const,
+        askedAt: minutesBefore(index),
+      }));
+      const host = scriptedHost({
+        tasks: settled,
+        lists: {
+          recentTaskIds: settled.map(({ id }) => id),
+          nextBefore: "ordinary",
+          groupedNextBefore,
+          ungroupedNextBefore: groupedNextBefore === "oldSettings" ? null : "loose",
+        },
+      });
+      const seed = new MockHostClient({ latencyMs: 0 }).getSnapshot();
+      const sales = { id: createId("taskGroup"), name: "Sales", orderKey: "8" };
+      const member = { id: createId("thread"), askedAt: minutesBefore(2_000), groupId: sales.id };
+      const loose = { id: createId("thread"), askedAt: minutesBefore(26) };
+      const reads: string[] = [];
+      const active = Promise.withResolvers<void>();
+      const refresh = Promise.withResolvers<void>();
+      const client = scriptedClient(host, async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/resources.detail.get"))
+          return Response.json({
+            ok: true,
+            data: {
+              revision: "1",
+              data: {
+                kind: "settings",
+                settings: seed.personalSettings,
+                quietTaskDays: seed.quietTaskDays,
+                executionPreferences: seed.executionPreferences,
+                ...(groupedNextBefore === "oldSettings" ? {} : { taskGroups: [sales] }),
+              },
+              next: null,
+            },
+          });
+        if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+        const before = JSON.parse(url.searchParams.get("input") ?? "{}").before as string;
+        reads.push(before);
+        if (before === "active") await active.promise;
+        if (before === "repair") await refresh.promise;
+        if (before === "retry")
+          return taskPageResponse(host, [member], { nextBefore: "page2", totalItems: 2 });
+        if (before === "page2") {
+          if (reads.filter((r) => r === "page2").length === 1)
+            return Response.json({
+              ok: false,
+              error: { code: "internal", message: "Busy", retryable: true },
+            });
+          return taskPageResponse(host, [{ ...member, id: createId("thread") }], {
+            nextBefore: null,
+            totalItems: 2,
+          });
+        }
+        if (before === "rollback")
+          return Response.json({
+            ok: false,
+            error: { code: "bad_request", message: "Invalid cursor.", retryable: false },
+          });
+        return taskPageResponse(
+          host,
+          before === "members" || before === "repair"
+            ? [member]
+            : [loose, ...(before === "ordinary" ? [member] : [])],
+          {
+            nextBefore: null,
+            totalItems: 27,
+          },
+        );
+      });
+      try {
+        await client.load();
+        expect(reads).toEqual([]);
+        await client.refresh({ resources: ["settings"] });
+        const list = () => taskList(client.getSnapshot());
+        if (groupedNextBefore === "oldSettings") {
+          expect(list().hasMore).toBe(true);
+          await client.loadEarlierTasks();
+          expect(reads).toEqual(["ordinary"]);
+          expect(list().open.some((row) => row.threadId === member.id)).toBe(true);
+          return;
+        }
+        if (groupedNextBefore === "retry") {
+          await vi.waitFor(() => expect(list().groups[0]?.rows).toHaveLength(2), { timeout: 4000 });
+          expect(reads).toEqual(["retry", "page2", "page2"]);
+          return;
+        }
+        await vi.waitFor(() =>
+          expect(list().groups[0]?.rows.map(({ threadId }) => threadId)).toEqual(
+            groupedNextBefore ? [member.id] : [],
+          ),
+        );
+        if (groupedNextBefore === "rollback") {
+          expect(reads).toEqual(["rollback", "ordinary"]);
+          expect(list().hasMore).toBe(false);
+          return;
+        }
+        expect(reads).toEqual(groupedNextBefore ? ["members"] : []);
+        expect(list().hasMoreGroups).toBe(false);
+        expect(list().hasMore).toBe(true);
+        if (groupedNextBefore) {
+          host.repairShell(settled, {
+            recentTaskIds: settled.map(({ id }) => id),
+            nextBefore: "ordinary",
+            groupedNextBefore: "repair",
+            ungroupedNextBefore: "loose",
+            activeNextBefore: "active",
+          });
+          await vi.waitFor(() =>
+            expect(reads).toEqual(expect.arrayContaining(["active", "repair"])),
+          );
+          expect(list().groups[0]?.rows.map((row) => row.threadId)).toEqual([member.id]);
+          expect(list().hasMoreGroups).toBe(true);
+          refresh.resolve();
+          active.resolve();
+          await vi.waitFor(() => expect(list().hasMoreGroups).toBe(false));
+        }
+        await client.loadEarlierTasks();
+        expect(reads.at(-1)).toBe("loose");
+        expect(list().open.filter(({ threadId }) => threadId === member.id)).toHaveLength(
+          groupedNextBefore ? 1 : 0,
+        );
+        expect(list().open.some(({ threadId }) => threadId === loose.id)).toBe(true);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
+  it("reads groups from an older Home using ordinary open pages", async () => {
     const settled = Array.from({ length: 25 }, (_, index) => ({
       ...task,
       id: createId("thread"),

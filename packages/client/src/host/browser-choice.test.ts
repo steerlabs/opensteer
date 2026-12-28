@@ -469,6 +469,76 @@ describe("resolveBrowserChoice (3-rule model)", () => {
     expect(air?.device).toBeNull();
     expect(main?.device?.name).toBe("Studio Mac");
   });
+
+  it("does not borrow a Cloud Computer's hosted browser availability for local profiles or Guest", () => {
+    const cloudRunner = "rnr_00000000-0000-4000-8000-000000000099";
+    const cloudDeviceId = "dev_00000000-0000-4000-8000-000000000099";
+    const cloudProfile = "bpr_00000000-0000-4000-8000-000000000099";
+    const unknownRunner = "rnr_00000000-0000-4000-8000-000000000088";
+    const unknownProfile = "bpr_00000000-0000-4000-8000-0000000000a8";
+    const hostedPlacement = {
+      ...makePlacement(cloudRunner, "Cloud Computer", true),
+      hosted: { browserId: "cloud-1", profileId: cloudProfile, computerId: cloudDeviceId },
+    };
+    const here: BrowserHere = { runnerId: null, local: false };
+    const base = {
+      browserProfiles: [
+        { id: cloudProfile, name: "Cloud", homeRunnerId: cloudRunner },
+        { id: airProfileId, name: "MacBook Air", homeRunnerId: secondRunner },
+        { id: unhomedId, name: "Legacy", homeRunnerId: null },
+        { id: unknownProfile, name: "Orphan", homeRunnerId: unknownRunner },
+      ],
+      machines: [
+        makeMachine(cloudRunner, cloudDeviceId, "Cloud Computer", { kind: "home" }),
+        makeMachine(secondRunner, secondDeviceId, "MacBook Air", { status: "online" }),
+      ],
+    };
+
+    // Mac is online (e.g. just reconnected) before its browser stream attaches: only Cloud is available.
+    const beforeBrowserAttach = makeSnapshot({
+      ...base,
+      browserPlacements: [hostedPlacement],
+    });
+    const availability = (snapshot: BrowserChoiceSnapshot) =>
+      Object.fromEntries(
+        browserChoices(snapshot, here).map((choice) => [
+          choice.presentation.name,
+          choice.available,
+        ]),
+      );
+    expect(availability(beforeBrowserAttach)).toEqual({
+      Cloud: true,
+      "MacBook Air": false,
+      Legacy: false,
+      Orphan: false,
+    });
+
+    // Mac's browser stream attached but is still unadmitted (available: false): Guest stays unavailable.
+    const pendingAdmission = makeSnapshot({
+      ...base,
+      browserPlacements: [hostedPlacement, makePlacement(secondRunner, "MacBook Air", false)],
+    });
+    expect(availability(pendingAdmission)).toEqual({
+      Cloud: true,
+      "MacBook Air": false,
+      Legacy: false,
+      Orphan: false,
+      Guest: false,
+    });
+
+    // Once Mac's browser placement is admitted: Mac profile, Legacy, and Guest become available; Orphan stays false.
+    const admitted = makeSnapshot({
+      ...base,
+      browserPlacements: [hostedPlacement, makePlacement(secondRunner, "MacBook Air", true)],
+    });
+    expect(availability(admitted)).toEqual({
+      Cloud: true,
+      "MacBook Air": true,
+      Legacy: true,
+      Orphan: false,
+      Guest: true,
+    });
+  });
 });
 
 describe("replyLinkTarget", () => {

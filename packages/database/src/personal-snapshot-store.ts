@@ -127,6 +127,10 @@ export async function buildPersonalShellSnapshot(
     tasks: window.tasks.map((task) => taskView(task, task.work)),
     recentTaskIds: window.recent,
     activeTaskIds: window.active,
+    ungroupedNextBefore: window.ungroupedNextBefore
+      ? encodeTaskCursor(window.ungroupedNextBefore)
+      : null,
+    groupedNextBefore: window.groupedNextBefore ? encodeTaskCursor(window.groupedNextBefore) : null,
     activeNextBefore: window.activeNextBefore ? encodeTaskCursor(window.activeNextBefore) : null,
     taskCounts: window.taskCounts,
     nextBefore: window.recentNextBefore ? encodeTaskCursor(window.recentNextBefore) : null,

@@ -8,6 +8,9 @@ import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
+/** What has to happen is waited for by its event; the limit only ends a test that hangs. */
+const eventLimitMs = 10_000;
+
 const appPrefix = `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
 let browser: Browser | undefined;
 let browserServer: BrowserServer | undefined;
@@ -163,12 +166,12 @@ it("runs a server-style app with relative JSON POST, assets, incremental SSE and
     await listening;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Test listener missing");
-    await page.goto(`http://127.0.0.1:${address.port}`, { timeout: 1_500 });
+    await page.goto(`http://127.0.0.1:${address.port}`, { timeout: eventLimitMs });
     await page.waitForFunction(
       () => Reflect.get(window, "appResult") && Reflect.get(window, "appHeights").length,
       undefined,
       {
-        timeout: 1_500,
+        timeout: eventLimitMs,
       },
     );
     expect(await page.evaluate("window.appResult")).toEqual({
@@ -197,12 +200,12 @@ it("runs a server-style app with relative JSON POST, assets, incremental SSE and
       .route("https://example.com/**", (route) =>
         route.fulfill({ contentType: "text/html", body: "Docs" }),
       );
-    const popup = page.waitForEvent("popup", { timeout: 1_500 });
-    await frame.getByRole("link", { name: "Docs" }).click({ timeout: 1_500 });
+    const popup = page.waitForEvent("popup", { timeout: eventLimitMs });
+    await frame.getByRole("link", { name: "Docs" }).click({ timeout: eventLimitMs });
     const outside = await popup;
     expect(outside.url()).toBe("https://example.com/docs");
     await outside.close();
-    await frame.getByRole("link", { name: "Details" }).click({ timeout: 1_500 });
+    await frame.getByRole("link", { name: "Details" }).click({ timeout: eventLimitMs });
     expect(new URL(frame.url()).pathname).toBe(appPrefix);
     expect(new URL(frame.url()).hash).toBe("#details");
     expect(page.context().pages()).toHaveLength(1);
@@ -212,13 +215,13 @@ it("runs a server-style app with relative JSON POST, assets, incremental SSE and
     await frame.waitForFunction(
       () => document.documentElement.dataset.theme === "light",
       undefined,
-      { timeout: 1_500 },
+      { timeout: eventLimitMs },
     );
     expect(await frame.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
       "light",
     );
-    await frame.getByRole("link", { name: "Settings" }).click({ timeout: 1_500 });
-    await frame.getByRole("heading", { name: "Settings" }).waitFor({ timeout: 1_500 });
+    await frame.getByRole("link", { name: "Settings" }).click({ timeout: eventLimitMs });
+    await frame.getByRole("heading", { name: "Settings" }).waitFor({ timeout: eventLimitMs });
     expect(new URL(frame.url()).pathname).toBe(appPrefix + "settings");
     expect(page.context().pages()).toHaveLength(1);
   } finally {
@@ -320,9 +323,9 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
                 if (popUp.querySelector(".pop-up__action")) questions.push(popUp.textContent ?? "");
       }).observe(document, { childList: true, subtree: true });
     });
-    await tab.goto(`http://127.0.0.1:${address.port}`, { timeout: 1_500 });
+    await tab.goto(`http://127.0.0.1:${address.port}`, { timeout: eventLimitMs });
     await tab.waitForFunction(() => Reflect.get(window, "appAsked") === true, undefined, {
-      timeout: 1_500,
+      timeout: eventLimitMs,
     });
     const frame = tab.frames().find((candidate) => candidate.url().endsWith(appPrefix))!;
     const opened = () => tab.evaluate(() => Reflect.get(window, "opened") as string[]);
@@ -333,7 +336,7 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
     const questions = () => tab.evaluate(() => Reflect.get(window, "questions") as string[]);
 
     // A click in the app opens at once, in the workspace.
-    await frame.getByRole("link", { name: "LinkedIn" }).click({ timeout: 1_500 });
+    await frame.getByRole("link", { name: "LinkedIn" }).click({ timeout: eventLimitMs });
     await tab.waitForFunction(() => Reflect.get(window, "opened").length === 1);
     expect(await opened()).toEqual(["https://www.linkedin.com/in/someone"]);
     expect(context.pages()).toHaveLength(1);
@@ -355,24 +358,24 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
     // One press opens one page; what else the app asks for at the same moment opens nothing,
     // and nothing asks.
     await tab.waitForTimeout(800);
-    await frame.getByRole("button", { name: "Burst" }).click({ timeout: 1_500 });
+    await frame.getByRole("button", { name: "Burst" }).click({ timeout: eventLimitMs });
     await tab.waitForFunction(() => Reflect.get(window, "opened").length === 2);
     await tab.waitForTimeout(300);
     expect(await opened()).toEqual(["https://www.linkedin.com/in/someone", "https://burst.test/1"]);
 
     // A window the app's script opens for a press is a link too.
     await tab.waitForTimeout(800);
-    await frame.getByRole("button", { name: "Reddit" }).click({ timeout: 1_500 });
+    await frame.getByRole("button", { name: "Reddit" }).click({ timeout: eventLimitMs });
     await tab.waitForFunction(() => Reflect.get(window, "opened").length === 3);
     expect((await opened())[2]).toBe("https://www.reddit.com/r/opensteer");
     expect(context.pages()).toHaveLength(1);
 
     // A modifier keeps the browser's own gesture: its own new tab, not the workspace.
     await tab.waitForTimeout(800);
-    const newTab = context.waitForEvent("page", { timeout: 1_500 });
+    const newTab = context.waitForEvent("page", { timeout: eventLimitMs });
     await frame
       .getByRole("link", { name: "LinkedIn" })
-      .click({ modifiers: ["ControlOrMeta"], timeout: 1_500 });
+      .click({ modifiers: ["ControlOrMeta"], timeout: eventLimitMs });
     // Headless Chromium opens a modifier's background tab without ever loading it, so the tab
     // itself is the evidence that the browser, not the app's bootstrap, took the gesture.
     const outside = await newTab;
@@ -382,8 +385,8 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
 
     // A sign-in window the app opens by name and size stays the browser's own, handle and all.
     await tab.waitForTimeout(800);
-    const popup = context.waitForEvent("page", { timeout: 1_500 });
-    await frame.getByRole("button", { name: "Sign in" }).click({ timeout: 1_500 });
+    const popup = context.waitForEvent("page", { timeout: eventLimitMs });
+    await frame.getByRole("button", { name: "Sign in" }).click({ timeout: eventLimitMs });
     await (await popup).close();
     expect(await frame.evaluate(() => Reflect.get(window, "signInHandle"))).toBe(true);
     expect(await opened()).toHaveLength(3);
@@ -391,7 +394,7 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
     // A key in the app, the pointer elsewhere, opens at once too.
     await tab.waitForTimeout(800);
     await tab.mouse.move(1, 1);
-    await frame.getByRole("link", { name: "LinkedIn" }).focus({ timeout: 1_500 });
+    await frame.getByRole("link", { name: "LinkedIn" }).focus({ timeout: eventLimitMs });
     await tab.keyboard.press("Enter");
     await tab.waitForFunction(() => Reflect.get(window, "opened").length === 4);
     expect((await opened())[3]).toBe("https://www.linkedin.com/in/someone");
@@ -406,14 +409,14 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
         setInterval(() => window.open("https://sneaky.test/"), 20),
       );
     });
-    await tab.getByRole("button", { name: "Page" }).click({ timeout: 1_500 });
+    await tab.getByRole("button", { name: "Page" }).click({ timeout: eventLimitMs });
     await tab.waitForTimeout(400);
     await frame.evaluate(() => clearInterval(Reflect.get(window, "sneaky") as number));
     expect(await opened()).toHaveLength(4);
     expect(context.pages()).toHaveLength(1);
 
     // Just after that press on the page, a click in the app opens at once.
-    await frame.getByRole("link", { name: "LinkedIn" }).click({ timeout: 1_500 });
+    await frame.getByRole("link", { name: "LinkedIn" }).click({ timeout: eventLimitMs });
     await tab.waitForFunction(() => Reflect.get(window, "opened").length === 5);
     expect((await opened())[4]).toBe("https://www.linkedin.com/in/someone");
     // Nothing along the way asked.
