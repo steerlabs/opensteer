@@ -674,16 +674,13 @@ export class ProductToolHandlers {
       ...(connectionAuthority ? { connectionAuthority } : {}),
     });
     if (!recent) throw hiddenTarget("task is unavailable to this user");
-    const seen = new Set<string>();
-    const references = recent.places.flatMap((place) => {
-      const key = `${place.runId}:${place.tabId}`;
-      if (seen.has(key)) return [];
-      seen.add(key);
-      return [{ threadId: thread.id, ...place }];
-    });
-    const recentPlaces = (await this.#readableTabPlaces(caller, references))
-      .slice(0, 10)
-      .map(({ runId, tabId, title, site }) => ({ runId, tabId, title, site }));
+    const readable = await this.#readableTabPlaces(caller, recent.places);
+    const recentPlaces: typeof recent.places = [];
+    for (const { runId, tabId, title, site } of readable) {
+      if (recentPlaces.some((place) => place.tabId === tabId)) continue;
+      recentPlaces.push({ runId, tabId, title, site });
+      if (recentPlaces.length === 10) break;
+    }
     const reachedPending: Request[] = [];
     for (const request of recent.pendingRequests ?? [])
       if (await this.#reaches(caller, request)) reachedPending.push(request);
