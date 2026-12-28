@@ -51,8 +51,12 @@ let unpersistedCollapsed: { readonly scope: string | null; readonly raw: string 
 
 function subscribeCollapsed(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(collapsedPrefix)) {
+    if (event.key === null) {
       unpersistedCollapsed = null;
+      listener();
+    } else if (event.key.startsWith(collapsedPrefix)) {
+      if (unpersistedCollapsed?.scope && event.key === collapsedKey(unpersistedCollapsed.scope))
+        unpersistedCollapsed = null;
       listener();
     }
   };
@@ -107,7 +111,7 @@ export function useCollapsedTaskGroups(
       if (scope) {
         try {
           localStorage.setItem(collapsedKey(scope), serialized);
-          unpersistedCollapsed = null;
+          if (unpersistedCollapsed?.scope === scope) unpersistedCollapsed = null;
         } catch {
           unpersistedCollapsed = { scope, raw: serialized };
         }

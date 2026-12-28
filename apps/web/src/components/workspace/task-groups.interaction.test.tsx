@@ -185,6 +185,13 @@ describe("a group's fold", () => {
     try {
       await click(toggle("Sales"));
       expect(toggle("Sales").getAttribute("aria-expanded")).toBe("false");
+      // A storage event for another scope must not wipe this scope's unsaved fold.
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: "opensteer.task-groups-collapsed:other:user" }),
+        );
+      });
+      expect(toggle("Sales").getAttribute("aria-expanded")).toBe("false");
     } finally {
       spy.mockRestore();
       // Restore cleanly into storage so the in-memory fallback clears for later tests.
