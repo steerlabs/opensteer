@@ -82,9 +82,9 @@ it("leaves the proof in the receipt even when a renewal of a sign-in ends at onc
   expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(proof);
 });
 
-describe.runIf(process.platform === "darwin" || process.platform === "linux")(
-  "Runner shutdown",
-  () => {
+describe.runIf(process.platform === "darwin" || process.platform === "linux").each([true, false])(
+  "Runner shutdown (receipt requested: %s)",
+  (withReceipt) => {
     let directory: string;
     let receipt: string;
     let child: ChildProcess;
@@ -115,7 +115,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
             OPENSTEER_RUNNER_KIND: "local",
             OPENSTEER_RUNNER_MODULES: "agents",
             OPENSTEER_RUNNER_NAME: "Stop trial",
-            OPENSTEER_RUNNER_SHUTDOWN_RECEIPT: receipt,
+            ...(withReceipt ? { OPENSTEER_RUNNER_SHUTDOWN_RECEIPT: receipt } : {}),
           },
           stdio: ["ignore", "ignore", "inherit", "pipe"],
         },
@@ -132,14 +132,16 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       home.close();
     });
 
-    it("proves Stop and exits while a native worker is blocked", async () => {
-      await writeFile(receipt, "restarting");
+    it("releases the lock, writes any requested proof and exits while a native worker is blocked", async () => {
+      if (withReceipt) await writeFile(receipt, "restarting");
       child.kill("SIGTERM");
       await expect(once(child, "exit")).resolves.toEqual([null, "SIGTERM"]);
-      expect(JSON.parse(await readFile(receipt, "utf8"))).toMatchObject({
-        termination: "proven",
-        unconfirmedScopes: [],
-      });
+      if (withReceipt) {
+        expect(JSON.parse(await readFile(receipt, "utf8"))).toMatchObject({
+          termination: "proven",
+          unconfirmedScopes: [],
+        });
+      } else await expect(stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
     });
   },
