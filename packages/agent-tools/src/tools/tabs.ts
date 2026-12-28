@@ -45,7 +45,7 @@ export const directInput = {
 export const scriptInput = {
   ...directInput,
   operationKey: directInput.operationKey.describe(
-    "Use the Request ID to resume an approved script once. Connected agents can also supply their own key.",
+    "Use the Request ID to resume an approved script once.",
   ),
   reason: directInput.reason.describe(
     "Why this change is needed. Shown to the person during review.",
