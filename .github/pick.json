@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/client/src/host", "packages/client/src/computers"], "integration": [], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": ["all"]}
