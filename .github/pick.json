@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["node --check scripts/verify-home-deployment.mjs", "pnpm exec prettier --check scripts/verify-home-deployment.mjs scripts/verify-home-deployment-support.mjs", "pnpm exec tsx --test scripts/verify-home-deployment-support.test.mjs"], "types": [], "lint": []}
