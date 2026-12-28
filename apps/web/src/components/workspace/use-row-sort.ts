@@ -208,7 +208,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   /** The tiles above the list, where it has them and a row may join them now. */
   readonly shelf?: SortShelf<Model, Row, Slot, Move> | null;
   /** Applies a move: the list shows it from the render this call is made in. */
-  readonly send: (move: Move) => void;
+  readonly send: (move: Move, direction?: -1 | 1) => void;
   readonly announce: (words: string) => void;
 }): {
   readonly lift: SortLift<Model, Row> | null;
@@ -697,7 +697,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
       const list = latest.current.list.current;
       if (list) latest.current.motion.current?.hold(rowPositions(list), key);
       latest.current.announce(plan.words(pick, slots[slot]!));
-      latest.current.send(chosen);
+      latest.current.send(chosen, direction);
     },
     held: () => drag.current?.lifted === true,
   }).current;

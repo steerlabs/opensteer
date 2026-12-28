@@ -4217,7 +4217,142 @@ describe("task lists from the shell and its pages", () => {
     }
   });
 
-  it("reads the whole open list once the person has groups, and only then", async () => {
+  it.each([null, "members", "rollback", "oldSettings", "retry"])(
+    "keeps group paging separate from Show more (%s)",
+    async (groupedNextBefore) => {
+      const settled = Array.from({ length: 25 }, (_, index) => ({
+        ...task,
+        id: createId("thread"),
+        status: "idle" as const,
+        askedAt: minutesBefore(index),
+      }));
+      const host = scriptedHost({
+        tasks: settled,
+        lists: {
+          recentTaskIds: settled.map(({ id }) => id),
+          nextBefore: "ordinary",
+          groupedNextBefore,
+          ungroupedNextBefore: groupedNextBefore === "oldSettings" ? null : "loose",
+        },
+      });
+      const seed = new MockHostClient({ latencyMs: 0 }).getSnapshot();
+      const sales = { id: createId("taskGroup"), name: "Sales", orderKey: "8" };
+      const member = { id: createId("thread"), askedAt: minutesBefore(2_000), groupId: sales.id };
+      const loose = { id: createId("thread"), askedAt: minutesBefore(26) };
+      const reads: string[] = [];
+      const active = Promise.withResolvers<void>();
+      const refresh = Promise.withResolvers<void>();
+      const client = scriptedClient(host, async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/resources.detail.get"))
+          return Response.json({
+            ok: true,
+            data: {
+              revision: "1",
+              data: {
+                kind: "settings",
+                settings: seed.personalSettings,
+                quietTaskDays: seed.quietTaskDays,
+                executionPreferences: seed.executionPreferences,
+                ...(groupedNextBefore === "oldSettings" ? {} : { taskGroups: [sales] }),
+              },
+              next: null,
+            },
+          });
+        if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+        const before = JSON.parse(url.searchParams.get("input") ?? "{}").before as string;
+        reads.push(before);
+        if (before === "active") await active.promise;
+        if (before === "repair") await refresh.promise;
+        if (before === "retry")
+          return taskPageResponse(host, [member], { nextBefore: "page2", totalItems: 2 });
+        if (before === "page2") {
+          if (reads.filter((r) => r === "page2").length === 1)
+            return Response.json({
+              ok: false,
+              error: { code: "internal", message: "Busy", retryable: true },
+            });
+          return taskPageResponse(host, [{ ...member, id: createId("thread") }], {
+            nextBefore: null,
+            totalItems: 2,
+          });
+        }
+        if (before === "rollback")
+          return Response.json({
+            ok: false,
+            error: { code: "bad_request", message: "Invalid cursor.", retryable: false },
+          });
+        return taskPageResponse(
+          host,
+          before === "members" || before === "repair"
+            ? [member]
+            : [loose, ...(before === "ordinary" ? [member] : [])],
+          {
+            nextBefore: null,
+            totalItems: 27,
+          },
+        );
+      });
+      try {
+        await client.load();
+        expect(reads).toEqual([]);
+        await client.refresh({ resources: ["settings"] });
+        const list = () => taskList(client.getSnapshot());
+        if (groupedNextBefore === "oldSettings") {
+          expect(list().hasMore).toBe(true);
+          await client.loadEarlierTasks();
+          expect(reads).toEqual(["ordinary"]);
+          expect(list().open.some((row) => row.threadId === member.id)).toBe(true);
+          return;
+        }
+        if (groupedNextBefore === "retry") {
+          await vi.waitFor(() => expect(list().groups[0]?.rows).toHaveLength(2), { timeout: 4000 });
+          expect(reads).toEqual(["retry", "page2", "page2"]);
+          return;
+        }
+        await vi.waitFor(() =>
+          expect(list().groups[0]?.rows.map(({ threadId }) => threadId)).toEqual(
+            groupedNextBefore ? [member.id] : [],
+          ),
+        );
+        if (groupedNextBefore === "rollback") {
+          expect(reads).toEqual(["rollback", "ordinary"]);
+          expect(list().hasMore).toBe(false);
+          return;
+        }
+        expect(reads).toEqual(groupedNextBefore ? ["members"] : []);
+        expect(list().hasMoreGroups).toBe(false);
+        expect(list().hasMore).toBe(true);
+        if (groupedNextBefore) {
+          host.repairShell(settled, {
+            recentTaskIds: settled.map(({ id }) => id),
+            nextBefore: "ordinary",
+            groupedNextBefore: "repair",
+            ungroupedNextBefore: "loose",
+            activeNextBefore: "active",
+          });
+          await vi.waitFor(() =>
+            expect(reads).toEqual(expect.arrayContaining(["active", "repair"])),
+          );
+          expect(list().groups[0]?.rows.map((row) => row.threadId)).toEqual([member.id]);
+          expect(list().hasMoreGroups).toBe(true);
+          refresh.resolve();
+          active.resolve();
+          await vi.waitFor(() => expect(list().hasMoreGroups).toBe(false));
+        }
+        await client.loadEarlierTasks();
+        expect(reads.at(-1)).toBe("loose");
+        expect(list().open.filter(({ threadId }) => threadId === member.id)).toHaveLength(
+          groupedNextBefore ? 1 : 0,
+        );
+        expect(list().open.some(({ threadId }) => threadId === loose.id)).toBe(true);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
+  it("reads groups from an older Home using ordinary open pages", async () => {
     const settled = Array.from({ length: 25 }, (_, index) => ({
       ...task,
       id: createId("thread"),
