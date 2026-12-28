@@ -123,6 +123,8 @@ export function formatRequestOperationDetail(input: {
 export const requestLabelMaxLength = 160;
 /** The longest an option's description, or a form choice's text, may be, in UTF-16 units. */
 export const requestChoiceTextMaxLength = 2_000;
+export const requestFormMaxFields = 16;
+export const requestFormMaxChoices = 100;
 
 const requestOptionShape = {
   description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
@@ -148,7 +150,7 @@ export const RequestFormChoiceSchema = z.strictObject(requestFormChoiceShape);
 const RequestFormChoiceViewSchema = z.object(requestFormChoiceShape);
 
 const requestFormFieldShape = {
-  choices: z.array(RequestFormChoiceSchema).max(100).optional(),
+  choices: z.array(RequestFormChoiceSchema).max(requestFormMaxChoices).optional(),
   /**
    * The person may type their own answer instead of choosing. A field without
    * choices is always typed, so this only changes one that offers them.
@@ -174,13 +176,13 @@ const requestFormFieldShape = {
 export const RequestFormFieldSchema = z.strictObject(requestFormFieldShape);
 const RequestFormFieldViewSchema = z.object({
   ...requestFormFieldShape,
-  choices: z.array(RequestFormChoiceViewSchema).max(100).optional(),
+  choices: z.array(RequestFormChoiceViewSchema).max(requestFormMaxChoices).optional(),
 });
 export type RequestFormField = z.infer<typeof RequestFormFieldSchema>;
 
 export const RequestFormAnswersSchema = z.record(
   RequestIdentifierSchema,
-  z.array(z.string().max(100_000)).max(100),
+  z.array(z.string().max(100_000)).max(requestFormMaxChoices),
 );
 export type RequestFormAnswers = z.infer<typeof RequestFormAnswersSchema>;
 
@@ -325,7 +327,7 @@ const requestPresentationVariants = [
     plugin: pluginContext.optional(),
     detail: z.string().max(requestTextMaxLength).optional(),
     detailFormat: z.enum(["plain"]).optional(),
-    fields: z.array(RequestFormFieldSchema).min(1).max(16),
+    fields: z.array(RequestFormFieldSchema).min(1).max(requestFormMaxFields),
     kind: z.literal("form"),
     title: z.string().trim().min(1).max(requestTitleMaxLength),
   }),
@@ -351,7 +353,7 @@ const RequestPresentationViewSchema = z.discriminatedUnion("kind", [
   z.object({
     ...requestPresentationVariants[1].shape,
     plugin: pluginContextView,
-    fields: z.array(RequestFormFieldViewSchema).min(1).max(16),
+    fields: z.array(RequestFormFieldViewSchema).min(1).max(requestFormMaxFields),
   }),
   z.object({
     ...requestPresentationVariants[2].shape,

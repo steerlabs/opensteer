@@ -3,6 +3,8 @@ import { defineAgentTool } from "../registry.js";
 import {
   PersonMessageSchema,
   requestChoiceTextMaxLength,
+  requestFormMaxChoices,
+  requestFormMaxFields,
   requestLabelMaxLength,
   requestTextMaxLength,
   requestTitleMaxLength,
@@ -46,10 +48,6 @@ export const show_to_person = defineAgentTool({
   capability: "tabs",
 });
 
-/** The most questions one ask may hold, and the most answers one question may offer. */
-export const askPersonQuestionLimit = 4;
-export const askPersonOptionLimit = 6;
-
 const AskPersonOptionSchema = z.strictObject({
   label: z
     .string()
@@ -67,7 +65,7 @@ function singleAnswerQuestion(customByDefault: boolean) {
       options: z
         .array(AskPersonOptionSchema)
         .min(1)
-        .max(askPersonOptionLimit)
+        .max(requestFormMaxChoices)
         .optional()
         .describe("Omit for an open question."),
       custom: z.boolean().optional(),
@@ -129,7 +127,7 @@ export const ask_person = defineAgentTool({
       .max(requestTextMaxLength)
       .optional()
       .describe("Markdown shown above the questions"),
-    questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
+    questions: z.array(AskPersonQuestionSchema).min(1).max(requestFormMaxFields),
     taskId: directInput.taskId,
     operationKey: OperationKeySchema.optional(),
     operationId: directInput.operationId,

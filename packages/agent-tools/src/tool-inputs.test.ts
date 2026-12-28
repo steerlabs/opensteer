@@ -14,6 +14,30 @@ function tool(name: AgentToolName) {
   return spec;
 }
 describe("Opensteer tool inputs", () => {
+  it("offers the full form of 16 questions and 100 choices per question", () => {
+    const ask = tool("ask_person");
+    const options = Array.from({ length: 100 }, (_, i) => ({ label: String(i + 1) }));
+    const questions = Array.from({ length: 16 }, (_, i) => ({
+      question: `Item ${i + 1}?`,
+      options,
+    }));
+    const full = { title: "Choose", questions };
+    expect(ask.input.safeParse(full).success).toBe(true);
+    expect(ask.input.safeParse({ ...full, questions: [...questions, questions[0]] }).success).toBe(
+      false,
+    );
+    const single = { ...full, questions: [questions[0]] };
+    const connected = connectionCallInput(ask);
+    expect(connected.safeParse(full).success).toBe(false);
+    expect(connected.safeParse(single).success).toBe(true);
+    for (const schema of [ask.input, connected])
+      expect(
+        schema.safeParse({
+          title: "Choose",
+          questions: [{ question: "Item?", options: [...options, { label: "101" }] }],
+        }).success,
+      ).toBe(false);
+  });
   it("accepts one suggestion only alongside a typed answer", () => {
     const ask = tool("ask_person");
     const connected = connectionCallInput(ask);
