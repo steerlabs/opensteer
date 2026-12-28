@@ -95,7 +95,7 @@ export function LinuxWorkspaceSettings({
   const failed = state === "failed";
   const sleeping = state === "stopped" && workspace.autoWake;
   const actionClass = power ? "" : "linux-workspace-action";
-  const keepRunning = power ? "Keep it running" : "Keep Linux running";
+  const keepRunning = power?.keepRunning ?? "Keep Linux running";
   const availability =
     power && (power.tone === "good" || sleeping || given || waiting)
       ? sleeping && !alwaysOn
