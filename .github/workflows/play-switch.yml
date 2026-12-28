@@ -17,10 +17,17 @@ concurrency:
 
 jobs:
   switch:
-    name: there and back, with an agent at work
+    # ordinary: there and back, with an agent at work on the computer that is left.
+    # refused: a third computer and a browser, while the new Home refuses sign-ins for 30 seconds.
+    name: ${{ matrix.scene }}
     runs-on: macos-26
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [ordinary, refused]
     env:
+      SWITCH_SCENE: ${{ matrix.scene }}
       SWITCH_ADDRESS: 192.88.99.10
       SWITCH_DOMAIN: switch.opensteer.example
       # PostgreSQL's socket path may have 104 bytes at most.
@@ -60,6 +67,9 @@ jobs:
         run: |
           touch "$HOME/.opensteer-test-guest"
           bash tests/switch-on-mac/prepare.sh "$RUNNER_TEMP/resources"
+      - name: Take a browser for the second device
+        if: matrix.scene == 'refused'
+        run: pnpm exec playwright-core install --only-shell chromium
       - name: Switch there and back
         timeout-minutes: 25
         env:
@@ -71,7 +81,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: play-switch-${{ github.sha }}
+          name: play-switch-${{ matrix.scene }}-${{ github.sha }}
           path: ${{ runner.temp }}/switch
           if-no-files-found: ignore
           retention-days: 7

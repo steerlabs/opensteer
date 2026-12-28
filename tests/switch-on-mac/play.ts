@@ -23,7 +23,13 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { _electron as electron, type ElectronApplication, type Page } from "playwright-core";
+import {
+  _electron as electron,
+  chromium,
+  type Browser,
+  type ElectronApplication,
+  type Page,
+} from "playwright-core";
 import { loadControlPlaneConfig } from "../../apps/control-plane/src/config.js";
 import { startControlPlane } from "../../apps/control-plane/src/server/runtime.js";
 import { harnessDriverLabel } from "../../packages/core/src/harness-catalog.js";
@@ -135,7 +141,7 @@ class Computer {
   readonly name: string;
   readonly folder: string;
   readonly log: string[] = [];
-  constructor(readonly letter: "A" | "B") {
+  constructor(readonly letter: "A" | "B" | "C") {
     this.name = `Computer ${letter}`;
     this.folder = path.join(root, letter);
   }
@@ -303,6 +309,8 @@ class Computer {
 let deployment = "";
 const a = new Computer("A");
 const b = new Computer("B");
+const c = new Computer("C");
+const refusedScene = process.env.SWITCH_SCENE === "refused";
 const verdict: Record<string, unknown> = {};
 
 const execution = (computer: Computer) => ({
@@ -342,7 +350,7 @@ async function giveModel(home: Computer, on: Computer): Promise<void> {
       driverKind: "claude",
       environmentId: on.environmentId,
       // The engine's first account on each computer. A switch takes the one for the other.
-    name: harnessDriverLabel("claude"),
+      name: harnessDriverLabel("claude"),
       sourceId: "anthropic-compatible",
       stateKind: "isolated",
     },
@@ -360,8 +368,56 @@ async function giveModel(home: Computer, on: Computer): Promise<void> {
   say(on.name, "has its AI account");
 }
 
+/** A browser of the same person, without a window: signed in to the account, then in Opensteer. */
+class WebPage {
+  readonly letter = "web";
+  readonly name = "The web page";
+  browser!: Browser;
+  shown!: Page;
+  async start(): Promise<void> {
+    this.browser = await chromium.launch();
+    const context = await this.browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { height: 820, width: 1180 },
+    });
+    this.shown = await context.newPage();
+    await this.shown.goto(`${accountOrigin}/sign-in/app-review`);
+    await this.shown.locator("input[name=email]").first().fill(journeyAccount.email);
+    await this.shown.locator("input[type=password]").first().fill(journeyAccount.password);
+    await this.shown.locator('form[action$="/sign-in/app-review"] button').first().click();
+    await this.shown.waitForLoadState();
+    await this.shown
+      .goto(`https://portal.${domain}/auth/sign-in?silent=1`, { waitUntil: "domcontentloaded" })
+      .catch(() => undefined);
+    await until("Opensteer in the browser", 60_000, async () =>
+      (await this.text()).includes("What do you want to get done"),
+    );
+    say(this.name, "is in Opensteer");
+  }
+  page(): Promise<Page> {
+    return Promise.resolve(this.shown);
+  }
+  async text(): Promise<string> {
+    return (await this.shown.evaluate(() => document.body.innerText)).replace(/\s+/gu, " ");
+  }
+  async picture(name: string): Promise<void> {
+    await this.shown
+      ?.screenshot({ path: path.join(out, `${name}-web.png`), timeout: 10_000 })
+      .catch(() => undefined);
+  }
+  async answers(): Promise<boolean> {
+    return this.shown.evaluate(async () => {
+      const response = await fetch("/v1/rpc/personal.shell.get", {
+        headers: { "x-opensteer-api-current": "81", "x-opensteer-api-version": "81" },
+      });
+      return response.ok;
+    });
+  }
+}
+const web = new WebPage();
+
 /** What a person sees in that window, one line for each change. */
-function watch(computer: Computer): () => void {
+function watch(computer: Pick<Computer, "letter" | "text"> | WebPage): () => void {
   let going = true;
   let before = "";
   void (async () => {
@@ -617,6 +673,103 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
   say(word, "done:", JSON.stringify(result));
 }
 
+/** One switch that everybody else only watches: who is in Opensteer again by itself, and after how long. */
+async function switchWatched(
+  word: string,
+  from: Computer,
+  to: Computer,
+  refuseSeconds: number,
+): Promise<void> {
+  const result: Record<string, unknown> = {};
+  verdict[word] = result;
+  const refusals = path.join(root, "refused.jsonl");
+  const lineOf = (what: string) =>
+    existsSync(refusals)
+      ? readFileSync(refusals, "utf8")
+          .split("\n")
+          .find((line) => line.includes(`"REFUSING":"${what}"`))
+      : undefined;
+  if (refuseSeconds)
+    writeFileSync(
+      path.join(root, "refuse.json"),
+      JSON.stringify({ id: word, path: "/v1/auth/", seconds: refuseSeconds }),
+    );
+  say(word, "beside Switch:", await besideSwitch(from, to));
+  const stepsEnd = steps(word, from, to);
+  await (
+    await from.page()
+  )
+    .getByRole("button", { name: /^(Switch|Run your agents here)$/u })
+    .first()
+    .click({ timeout: 30_000 });
+  const pressed = Date.now();
+  say(word, "Switch pressed on", from.name);
+  await until("agents rest", 240_000, async () =>
+    (await from.text()).includes("Agents are paused"),
+  );
+  for (const one of [a, b, c, web]) await one.picture(`${word}-1-pause`);
+  let asked = false;
+  await until(`${to.name} is the main computer`, 300_000, async () => {
+    const standing = (await to.snapshot()).mainComputer;
+    if (!asked && standing?.move?.problem === "sign-in") {
+      asked = true;
+      say(word, to.name, "asks for the sign-in");
+      await to.signIn("Sign in");
+    }
+    return standing?.here === "main" && !standing.move;
+  });
+  const changed = Date.now();
+  result.mainAfterSeconds = Math.round((changed - pressed) / 100) / 10;
+  say(word, to.name, "is the main computer,", result.mainAfterSeconds, "s after the press");
+  // Nobody presses anything from here on.
+  const again = async (who: Computer | WebPage) => {
+    const answers =
+      who instanceof WebPage
+        ? () => who.answers()
+        : () => who.ask("personal.shell.get").then(() => true);
+    const fine = async () =>
+      (await answers()) &&
+      !/Sign in again|sign-in .{0,30}ended|isn[’']t available|can[’']t be reached|Reconnecting|Checking this computer/iu.test(
+        await who.text(),
+      );
+    const began = await until(`${who.name} is in Opensteer again`, 240_000, async () => {
+      if (!(await fine())) return false;
+      await pause(3_000);
+      return (await fine()) && Date.now() - 3_000;
+    }).catch((error: unknown) => String(error).slice(0, 200));
+    const text = await who.text().catch(String);
+    say(
+      word,
+      who.name,
+      typeof began === "number" ? "is in Opensteer again" : began,
+      "|",
+      text.slice(0, 160),
+    );
+    if (typeof began !== "number") return { byItself: false, shows: text.slice(0, 300) };
+    const ended = lineOf("ends");
+    const at = ended && (JSON.parse(ended) as { at: string }).at;
+    const day = new Date().toISOString().slice(0, 11);
+    return {
+      byItself: true,
+      secondsAfterTheChange: Math.round((began - changed) / 100) / 10,
+      ...(refuseSeconds && at
+        ? { secondsAfterTheRefusals: Math.round((began - Date.parse(`${day}${at}Z`)) / 100) / 10 }
+        : {}),
+    };
+  };
+  const others = [from, c, web];
+  const came = await Promise.all(others.map(again));
+  others.forEach((who, index) => (result[who.letter] = came[index]));
+  result.refusalsBegan = lineOf("begins") ?? null;
+  result.refusalsEnded = lineOf("ends") ?? null;
+  stepsEnd();
+  for (const one of [a, b, c, web]) await one.picture(`${word}-2-after`);
+  say(word, "done:", JSON.stringify(result));
+}
+
+/** The refused scene is played to its end: what follows belongs to the other one. */
+class SceneOver extends Error {}
+
 const postgres = await startJourneyPostgres({
   binDirectory: path.join(runtime, "postgres", "bin"),
   dataDirectory: path.join(root, "account-postgres"),
@@ -652,6 +805,7 @@ try {
       `SWITCH_ADDRESS=${address}`,
       `SWITCH_DOMAIN=${domain}`,
       `SWITCH_LOG=${path.join(root, "refused.jsonl")}`,
+      `SWITCH_REFUSE=${path.join(root, "refuse.json")}`,
       `SWITCH_TLS=${path.join(root, "tls")}`,
       process.execPath,
       path.join(import.meta.dirname, "front.mjs"),
@@ -713,14 +867,15 @@ try {
   });
   await b.start();
   await b.setUp("Add this computer");
+  const joined = async (count: number) =>
+    until(`${count} computers`, 60_000, async () => {
+      const { machines } = await a.ask<{
+        machines: { kind?: string; name: string; selfRunnerId?: string | null }[];
+      }>("machines.list");
+      return machines.filter((row) => row.selfRunnerId).length >= count ? machines : null;
+    });
 
-  const machines = await until("both computers", 60_000, async () => {
-    const { machines } = await a.ask<{
-      machines: { kind?: string; selfRunnerId?: string | null }[];
-    }>("machines.list");
-    return machines.filter((row) => row.selfRunnerId).length >= 2 ? machines : null;
-  });
-  for (const row of machines)
+  for (const row of await joined(2))
     if (row.selfRunnerId)
       await a.act("machine.rename", {
         machineId: row.selfRunnerId,
@@ -732,6 +887,20 @@ try {
       computer.environmentId = all.find(({ name }) => name === computer.name)?.id ?? "";
     return a.environmentId && b.environmentId;
   });
+  if (refusedScene) {
+    await c.start();
+    await c.setUp("Add this computer");
+    for (const row of await joined(3))
+      if (row.selfRunnerId && row.name !== a.name && row.name !== b.name)
+        await a.act("machine.rename", { machineId: row.selfRunnerId, name: c.name });
+    await web.start();
+    for (const one of [a, b, c, web]) await one.picture("0-ready");
+    const stop = [a, b, c, web].map((one) => watch(one));
+    await switchWatched("refused", a, b, 30);
+    await switchWatched("ordinary", b, a, 0);
+    for (const end of stop) end();
+    throw new SceneOver();
+  }
   await giveModel(a, a);
   await until("a first task on Computer A", 60_000, () => startTask(a, a, "RUN: echo first"));
   await pause(4_000);
@@ -747,13 +916,14 @@ try {
   await switchOver("back", b, a);
   for (const end of stop) end();
 } catch (error) {
-  failure = error;
-  say(
-    "STOPPED:",
-    error instanceof Error ? (error.stack ?? error.message).slice(0, 1_500) : String(error),
-  );
-  for (const computer of [a, b])
-    if (computer.app) {
+  if (!(error instanceof SceneOver)) failure = error;
+  if (failure)
+    say(
+      "STOPPED:",
+      error instanceof Error ? (error.stack ?? error.message).slice(0, 1_500) : String(error),
+    );
+  for (const computer of [a, b, c])
+    if (failure && computer.app) {
       await computer.picture("stopped");
       say(
         computer.name,
@@ -762,7 +932,8 @@ try {
       );
     }
 } finally {
-  for (const computer of [a, b])
+  await web.browser?.close().catch(() => undefined);
+  for (const computer of [a, b, c])
     if (computer.app) {
       writeFileSync(path.join(out, `app-${computer.letter}.log`), masked(computer.log.join("")));
       const logs = path.join(computer.folder, "data", "logs");
@@ -810,4 +981,14 @@ const good = (part: unknown) => {
     result.leftComputerItWas === true
   );
 };
-process.exit(!failure && good(verdict.there) && good(verdict.back) ? 0 : 1);
+const everybodyBack = (part: unknown) => {
+  const result = part as Record<string, { byItself?: boolean }> | undefined;
+  return (
+    ["C", "web"].every((who) => result?.[who]?.byItself === true) &&
+    (result?.A?.byItself ?? result?.B?.byItself) === true
+  );
+};
+const passed = refusedScene
+  ? everybodyBack(verdict.refused) && everybodyBack(verdict.ordinary)
+  : good(verdict.there) && good(verdict.back);
+process.exit(!failure && passed ? 0 : 1);

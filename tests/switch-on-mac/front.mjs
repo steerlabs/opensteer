@@ -10,6 +10,7 @@ const {
   SWITCH_DOMAIN: domain,
   SWITCH_LOG: file,
   SWITCH_TLS: tls,
+  SWITCH_REFUSE: refuse,
 } = process.env;
 const port = (host) => (host === `account.${domain}` || host === `portal.${domain}` ? 4142 : 4171);
 const name = (incoming) => (incoming.headers.host ?? "").split(":")[0];
@@ -25,10 +26,40 @@ const log = (entry) =>
     file,
     `${JSON.stringify({ at: new Date().toISOString().slice(11, 23), ...entry })}\n`,
   );
+// The scene "refused": from the moment the old Home's address answers nothing, every request to a Home
+// under one path is answered 404 for so many seconds, as while the new one is only just starting.
+let refusing = null;
+setInterval(() => {
+  try {
+    const asked = JSON.parse(readFileSync(refuse, "utf8"));
+    if (refusing?.id !== asked.id) refusing = { ...asked, began: 0, ended: false };
+  } catch {
+    refusing = null;
+  }
+  if (refusing?.began && !refusing.ended && Date.now() - refusing.began > refusing.seconds * 1000) {
+    refusing.ended = true;
+    log({ REFUSING: "ends" });
+  }
+}, 100).unref();
+const gone = (incoming) => {
+  if (!refusing || refusing.began || port(name(incoming)) !== 4171) return;
+  refusing.began = Date.now();
+  log({ REFUSING: "begins", path: refusing.path, seconds: refusing.seconds });
+};
+const refused = (incoming) =>
+  refusing?.began &&
+  !refusing.ended &&
+  port(name(incoming)) === 4171 &&
+  incoming.url.startsWith(refusing.path);
 const server = createServer(
   { cert: readFileSync(`${tls}/leaf.pem`), key: readFileSync(`${tls}/leaf.key`) },
   (incoming, outgoing) => {
     const path = incoming.url.split("?")[0].slice(0, 90);
+    if (refused(incoming)) {
+      log({ refused: path, by: (incoming.headers["user-agent"] ?? "").slice(0, 24) });
+      outgoing.writeHead(404, { "content-type": "text/plain" }).end("not here");
+      return;
+    }
     const forward = request(
       {
         agent: false,
@@ -39,6 +70,7 @@ const server = createServer(
         port: port(name(incoming)),
       },
       (answer) => {
+        if (answer.statusCode >= 500) gone(incoming);
         if (answer.statusCode >= 400)
           log({ host: name(incoming).split(".")[0].slice(0, 16), path, status: answer.statusCode });
         outgoing.writeHead(answer.statusCode, answer.headers);

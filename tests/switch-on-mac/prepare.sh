@@ -74,7 +74,7 @@ cp "$here/start.mjs" "$repository/apps/desktop/dist/switch-start.mjs"
 # The engine, once, with the vendor's own installer; each computer gets a copy in its home folder.
 mkdir -p "$root/engine"
 HOME="$root/engine" bash -c 'curl -fsSL https://claude.ai/install.sh | bash' >/dev/null
-for letter in A B; do
+for letter in A B C; do
   home="$root/$letter/home"
   mkdir -p "$home/.local/bin" "$home/.local/share" "$root/$letter/data" "$root/$letter/tmp"
   # The app takes a data folder only when nobody else can read it.
