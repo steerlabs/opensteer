@@ -108,7 +108,12 @@ export function browserChoices(
     })),
     ...(guestSupported ? [{ kind: "guest" as const }] : []),
   ];
-  const anyBrowser = snapshot.browserPlacements.some((placement) => placement.available);
+  const anyLocalBrowser = snapshot.browserPlacements.some(
+    (placement) => placement.available && !placement.hosted,
+  );
+  const anyGuestBrowser = snapshot.browserPlacements.some(
+    (placement) => placement.available && browserCapabilities(placement).guest,
+  );
 
   return identities.map((identity): StartPageProfileChoice => {
     const presentation = browserIdentity(
@@ -121,7 +126,7 @@ export function browserChoices(
         presentation,
         device: null,
         away: null,
-        available: here.local || (connected && anyBrowser),
+        available: here.local || (connected && anyGuestBrowser),
       };
     }
     const profile = snapshot.browserProfiles.find(({ id }) => id === identity.profileId);
@@ -149,9 +154,9 @@ export function browserChoices(
         presentation.available &&
         (hosted
           ? hosted.placement.available
-          : home
-            ? away === null && (placement ? placement.available : anyBrowser)
-            : anyBrowser));
+          : homeRunnerId !== null
+            ? away === null && (placement?.available ?? false)
+            : anyLocalBrowser));
     return {
       identity,
       presentation,
