@@ -757,6 +757,25 @@ describe("One schedule", () => {
     },
   );
 
+  it("shows the unknown effect of a reminder above its recent runs", async () => {
+    const f = host();
+    const summary = await named(f, "Reminder: renew passport");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        occurrences: [{ ...detail.occurrences[0]!, status: "unknown", exitCode: 3, error: null }],
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Recent runs", "the reminder never loaded");
+    expect(screen.textContent?.split("Recent runs")[0]).toContain(
+      "It ended without saying whether its effect happened (exit 3).",
+    );
+    expect(screen.textContent).not.toMatch(/lost contact|Change time/i);
+  });
+
   it("shows Archived even if the last scheduled run succeeded", async () => {
     const f = host();
     const summary = await named(f, "Reminder: renew passport");

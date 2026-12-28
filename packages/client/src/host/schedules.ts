@@ -44,6 +44,8 @@ export interface ScheduleItem {
   readonly statusWord: string;
   readonly nextFireAt: string | null;
   readonly latestOccurrence: TriggerSummary["latestOccurrence"];
+  /** The Home can name the task even when it is outside the loaded directory. */
+  readonly anchorThreadTitle: string;
   readonly anchor: ScheduleAnchor;
   readonly timing: string;
   readonly source: TriggerSource;
@@ -93,6 +95,7 @@ function scheduleItem(
     source: summary.source,
     updatedAt: summary.updatedAt,
     watch: summary.watch,
+    anchorThreadTitle: summary.anchorThreadTitle,
     anchor: {
       threadId: summary.anchorThreadId,
       visible: thread !== null,
@@ -127,7 +130,11 @@ export function scheduleDetail(
     anchorThreadTitle: detail.anchorThreadTitle,
     source: detail.revision.source,
     watch: detail.activation
-      ? { observed: detail.activation.observed, lastError: detail.activation.lastError }
+      ? {
+          observed: detail.activation.observed,
+          lastError: detail.activation.lastError,
+          contactLostAt: detail.activation.contactLostAt ?? null,
+        }
       : null,
     latestOccurrence: latest
       ? {
@@ -137,6 +144,8 @@ export function scheduleDetail(
           status: latest.status,
           createdAt: latest.createdAt,
           completedAt: latest.completedAt,
+          contactLostAt: latest.contactLostAt ?? null,
+          exitCode: latest.exitCode,
           error: triggerOccurrenceErrorMessage(latest.error),
           source: latest.event.source.kind,
         }
@@ -268,8 +277,9 @@ export class ScheduleResource<Wire, Data> {
     return this.#listeners.size > 0;
   }
   getSnapshot = (): ScheduleState<Data> => {
-    const source = this.resource.getSnapshot(),
-      snapshot = this.client.getSnapshot();
+    const source = this.resource.getSnapshot();
+    if (source.status !== "ready" && source === this.#source) return this.#state;
+    const snapshot = this.client.getSnapshot();
     const projection = JSON.stringify([
       snapshot.threads.map(({ id, title, icon, color }) => [id, title, icon, color]),
       snapshot.tasks,
