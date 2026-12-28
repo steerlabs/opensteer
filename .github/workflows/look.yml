@@ -1,0 +1,75 @@
+name: Look at a Beta (trial)
+on:
+  push:
+    branches: ["ci-win/look/**"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: look-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  look:
+    name: look
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: The app
+        id: app
+        background: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/look/fetch.sh v0.2.364-insider 9b989360ee7e83aa58d6f9c1ca6ea569cc9730dcf6622fa096428726f11e54f2 run:52407986867 -
+      - uses: ./.github/actions/ci-setup
+      - name: What drives it
+        run: |
+          (cd apps/desktop && node node_modules/electron/install.js)
+          pnpm exec playwright-core install --only-shell chromium
+          swiftc -O -o "$RUNNER_TEMP/ax" tests/look/ax.swift
+      - name: Wait for the app
+        wait: app
+      - name: Part one, an agent connected to the end
+        id: one
+        timeout-minutes: 15
+        env:
+          SWITCH_ADDRESS: 192.88.99.10
+          SWITCH_DOMAIN: switch.opensteer.example
+          LOOK_RESOURCES: ${{ runner.temp }}/res-new
+        run: |
+          touch "$HOME/.opensteer-test-guest"
+          bash tests/switch-on-mac/scene.sh lookone
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: look-one
+          path: |
+            ${{ runner.temp }}/look
+            ${{ runner.temp }}/switch/lookone
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: The signed app as it is
+        if: ${{ !cancelled() && steps.one.outcome != 'skipped' }}
+        run: bash tests/look/signed.sh
+      - name: Part two, on data of the last Beta
+        if: ${{ !cancelled() && steps.one.outcome != 'skipped' }}
+        timeout-minutes: 15
+        env:
+          SWITCH_ADDRESS: 192.88.99.10
+          SWITCH_DOMAIN: switch.opensteer.example
+          LOOK_RESOURCES: ${{ runner.temp }}/res-new
+        run: |
+          touch "$HOME/.opensteer-test-guest"
+          bash tests/switch-on-mac/scene.sh looktwo
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: look-two
+          path: |
+            ${{ runner.temp }}/look
+            ${{ runner.temp }}/switch/looktwo
+          if-no-files-found: ignore
+          retention-days: 7
