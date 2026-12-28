@@ -1,0 +1,53 @@
+name: Look at a Beta (trial)
+on:
+  push:
+    branches: ["ci-win/look/**"]
+permissions:
+  contents: read
+concurrency:
+  group: look-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  look:
+    name: look
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: The app
+        id: app
+        background: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/look/fetch.sh v0.2.361-insider fad39bd4b29a489923117f54e459b530ab00eaac0f102785852e446cc8dccf01 v0.2.361-insider fad39bd4b29a489923117f54e459b530ab00eaac0f102785852e446cc8dccf01
+      - uses: ./.github/actions/ci-setup
+      - name: What drives it
+        run: |
+          (cd apps/desktop && node node_modules/electron/install.js)
+          swiftc -O -o "$RUNNER_TEMP/ax" tests/look/ax.swift
+      - name: Wait for the app
+        wait: app
+      - name: The signed app as it is
+        run: bash tests/look/signed.sh
+      - name: The same code in a plain Electron
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          SWITCH_ADDRESS: 192.88.99.10
+          SWITCH_DOMAIN: switch.opensteer.example
+          LOOK_RESOURCES: ${{ runner.temp }}/res-new
+        run: |
+          touch "$HOME/.opensteer-test-guest"
+          bash tests/switch-on-mac/scene.sh look
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: look-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/look
+            ${{ runner.temp }}/switch/look
+          if-no-files-found: ignore
+          retention-days: 7
