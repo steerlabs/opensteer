@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/client/src/host/host-session-client.test.ts", "packages/client/src/host/message-outbox.test.ts", "apps/web/src/components/workspace/workspace-unsent-drafts.interaction.test.tsx"], "integration": [], "browser": [], "journeys": [], "command": [], "types": [], "lint": []}
