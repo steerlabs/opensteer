@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/client", "packages/control-plane-protocol", "packages/orchestration/src/realtime-hub.test.ts", "tests/home-recipe-updates.test.ts"], "integration": ["apps/host/src/runtime/managed-home.integration.test.ts"], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": ["all"]}
