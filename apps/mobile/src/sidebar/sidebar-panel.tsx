@@ -675,7 +675,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
   );
-  const doneCount = model?.done?.total ?? list?.done.length ?? 0;
   const movedCount =
     model === null || seen === null || model.quietScope === null
       ? 0
@@ -981,9 +980,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {rest.length === 0 && pinned.length === 0 ? (
                   <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
-                      {doneCount === 0 && !loaded.list.hasMore
-                        ? "Ask your agent for something and it shows up here while it works."
-                        : "You’re all caught up."}
+                      No tasks to show here.
                     </AppText>
                   </Arrive>
                 ) : null}
@@ -1025,19 +1022,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           </View>
         );
       },
-      // Where finished and scheduled work is, at the end of Tasks. Done shows once it holds
-      // something; Scheduled is always offered, since scheduled work does not wait on Done.
       done:
         loaded === null ? null : (
           <Arrive order={arrival.deepest} progress={progress}>
-            {doneCount === 0 && movedCount === 0 ? null : (
-              <DoneLine
-                count={doneCount}
-                moved={movedCount}
-                onOpen={actions.onOpenDone}
-                onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
-              />
-            )}
+            <DoneLine
+              moved={movedCount}
+              onOpen={actions.onOpenDone}
+              onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
+            />
             <ScheduledLine onOpen={actions.onOpenScheduled} />
           </Arrive>
         ),
@@ -1070,7 +1062,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       compact,
       deploymentId,
       destination,
-      doneCount,
       doneRows,
       earlierFailed,
       hostClient,
@@ -1371,7 +1362,6 @@ function PersonButton(props: {
  * the Host just moved there for the reader add a "+N" that names them.
  */
 function DoneLine(props: {
-  readonly count: number;
   readonly moved: number;
   readonly onOpen: () => void;
   readonly onOpenMoved: () => void;
@@ -1385,7 +1375,7 @@ function DoneLine(props: {
   return (
     <View style={[styles.done, pressed && styles.pressed]}>
       <Pressable
-        accessibilityLabel={`Done, ${props.count} ${props.count === 1 ? "task" : "tasks"}`}
+        accessibilityLabel="Done"
         accessibilityRole="button"
         style={styles.doneOpen}
         {...press}
@@ -1413,16 +1403,6 @@ function DoneLine(props: {
           </AppText>
         </Pressable>
       )}
-      <Pressable
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={styles.doneCount}
-        {...press}
-      >
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="body" style={styles.count}>
-          {String(props.count)}
-        </AppText>
-      </Pressable>
     </View>
   );
 }
@@ -1699,12 +1679,6 @@ const styles = StyleSheet.create({
     marginTop: space[4],
     minHeight: 48,
   },
-  doneCount: {
-    alignSelf: "stretch",
-    cursor: "pointer",
-    justifyContent: "center",
-    paddingEnd: space[12],
-  },
   doneOpen: {
     alignItems: "center",
     alignSelf: "stretch",
@@ -1750,6 +1724,7 @@ const styles = StyleSheet.create({
   moved: {
     backgroundColor: color.emberWash,
     borderRadius: radius.full,
+    marginEnd: space[12],
     paddingHorizontal: space[6],
     paddingVertical: 1,
   },

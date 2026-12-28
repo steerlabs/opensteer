@@ -1187,8 +1187,6 @@ export function taskWaitingReason(
 export interface DoneTaskList {
   /** Newest Done first. A Done task with something unread waits in Ready instead. */
   readonly rows: readonly TaskRow[];
-  /** Every Done task the Host holds for this list, read or not. */
-  readonly total: number;
   readonly hasMore: boolean;
 }
 
@@ -1207,7 +1205,7 @@ export function doneTaskList(snapshot: TaskListSource, deploymentId?: string): D
         (right.doneAt ?? "").localeCompare(left.doneAt ?? "") ||
         right.threadId.localeCompare(left.threadId),
     );
-  return { rows, total: list.window.totalItems, hasMore: list.window.hasMore };
+  return { rows, hasMore: list.window.hasMore };
 }
 
 export interface DoneDay {
