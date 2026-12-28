@@ -2404,7 +2404,7 @@
     "apps/host/src/threads/sleeping-computer-attachment.integration.test.ts": 9630,
     "apps/host/src/threads/transcript-files.integration.test.ts": 28332,
     "apps/host/src/transfer/agent-home-handover.integration.test.ts": 54875,
-    "apps/host/src/transfer/database-looks.integration.test.ts": 15000,
+    "apps/host/src/transfer/database-looks.integration.test.ts": 147000,
     "apps/host/src/transfer/deployment-transfer-mac-plugins.integration.test.ts": 37485,
     "apps/host/src/transfer/deployment-transfer.integration.test.ts": 231555,
     "apps/host/src/transfer/following-work.integration.test.ts": 56036,
