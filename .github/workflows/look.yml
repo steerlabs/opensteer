@@ -1,0 +1,56 @@
+name: Look at a Beta (trial)
+on:
+  push:
+    branches: ["ci-win/look/**"]
+permissions:
+  contents: read
+concurrency:
+  group: look-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  draft:
+    name: can a run read a draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t=v0.1.947-insider; gh release view $t --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft
+          s=$(date +%s); gh release download $t --repo "$GITHUB_REPOSITORY" --pattern Opensteer-mac-arm64.zip; echo "download $(( $(date +%s) - s )) s"; sha256sum Opensteer-mac-arm64.zip
+  look:
+    name: look
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: The app
+        id: app
+        background: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/look/fetch.sh v0.2.361-insider fad39bd4b29a489923117f54e459b530ab00eaac0f102785852e446cc8dccf01
+      - uses: ./.github/actions/ci-setup
+      - name: What drives it
+        run: |
+          (cd apps/desktop && node node_modules/electron/install.js)
+          swiftc -O -o "$RUNNER_TEMP/ax" tests/look/ax.swift
+      - name: Wait for the app
+        wait: app
+      - name: The signed app as it is
+        run: bash tests/look/signed.sh
+      - name: The same code in a plain Electron
+        if: ${{ !cancelled() }}
+        run: pnpm exec tsx tests/look/plain.ts
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: look-${{ github.sha }}
+          path: ${{ runner.temp }}/look
+          if-no-files-found: ignore
+          retention-days: 7
