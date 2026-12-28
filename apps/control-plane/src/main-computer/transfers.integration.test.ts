@@ -43,18 +43,27 @@ integration("moving an Opensteer to another computer", () => {
   let clock = new Date();
   const now = () => clock;
   const provider = new MemoryConnectProvider();
-  /** Fails the next tunnel deletions, as a crash or an outage between the flip and its cut-off. */
-  let failDeletes = 0;
+  /** Fails the next cut-offs, as a crash or an outage between the flip and its cut-off. */
+  let failCutOffs = 0;
+  const unavailable = () => {
+    if (failCutOffs === 0) return;
+    failCutOffs -= 1;
+    throw new Error("Cloudflare is unavailable");
+  };
+  const realRotate = provider.rotateConnectorToken.bind(provider);
+  provider.rotateConnectorToken = async (...input) => {
+    unavailable();
+    return realRotate(...input);
+  };
   const realDelete = provider.delete.bind(provider);
   provider.delete = async (input) => {
-    if (failDeletes > 0) {
-      failDeletes -= 1;
-      throw new Error("Cloudflare is unavailable");
-    }
+    unavailable();
     return realDelete(input);
   };
+  const notKept: unknown[] = [];
   const connect = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.main-computer.test.invalid",
+    onTunnelNotKept: (error) => notKept.push(error),
   });
   const transfers = new DeploymentTransferService(database, {
     operationKey: randomBytes(32).toString("base64url"),
@@ -79,7 +88,7 @@ integration("moving an Opensteer to another computer", () => {
   });
   beforeEach(async () => {
     clock = new Date();
-    failDeletes = 0;
+    failCutOffs = 0;
     await resetDatabase(database);
   });
   afterAll(async () => {
@@ -440,15 +449,23 @@ integration("moving an Opensteer to another computer", () => {
     });
   });
 
-  it("revokes the former Mac's Connect tunnel at the flip, and the new Mac provisions its own", async () => {
+  it("locks the former Mac out of the tunnel at the flip, and the new Mac goes on with it: the address is never gone", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
     const former = await store.authenticateHostCredential(bearer(credential));
-    await connect.provision(former, host.deploymentId, {
+    const before = await connect.provision(former, host.deploymentId, {
       hostInstanceId: host.hostInstanceId,
       localOrigin: "http://127.0.0.1:4310",
       operationId: `cop_${crypto.randomUUID()}` as never,
     });
+    const resource = () =>
+      database
+        .selectFrom("deploymentConnectResources")
+        .select(["state", "handoffOperationId", "tunnelId", "dnsRecordId", "localOrigin"])
+        .where("deploymentId", "=", host.deploymentId)
+        .executeTakeFirstOrThrow();
+    const { tunnelId, dnsRecordId } = await resource();
+    provider.calls.length = 0;
     await publishConnectRoute(database, host.deploymentId);
     const begun = await transfers.begin(bearer(credential), {
       ...fence(host),
@@ -464,13 +481,13 @@ integration("moving an Opensteer to another computer", () => {
     const target = testHost(host.deploymentId);
     const completed = await transfers.complete(begun.transferId, completionRequest(claim, target));
 
-    const resource = await database
-      .selectFrom("deploymentConnectResources")
-      .select(["state", "handoffOperationId"])
-      .where("deploymentId", "=", host.deploymentId)
-      .executeTakeFirstOrThrow();
-    expect(resource).toEqual({ state: "revoked", handoffOperationId: null });
-    expect(provider.calls.at(-1)).toMatchObject({ call: "delete" });
+    expect(await resource()).toMatchObject({
+      state: "ready",
+      handoffOperationId: null,
+      tunnelId,
+      dnsRecordId,
+    });
+    expect(provider.calls.map(({ call }) => call)).toEqual(["rotateConnectorToken"]);
     await expect(
       connect.provision(former, host.deploymentId, {
         hostInstanceId: host.hostInstanceId,
@@ -479,13 +496,82 @@ integration("moving an Opensteer to another computer", () => {
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
     const current = await store.authenticateHostCredential(bearer(completed.deploymentCredential));
-    await expect(
-      connect.provision(current, host.deploymentId, {
-        hostInstanceId: target.hostInstanceId,
+    const after = await connect.provision(current, host.deploymentId, {
+      hostInstanceId: target.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4320",
+      operationId: `cop_${crypto.randomUUID()}` as never,
+    });
+    expect(after).toMatchObject({
+      hostInstanceId: target.hostInstanceId,
+      routeOrigin: before.routeOrigin,
+    });
+    // The same tunnel, which leads to the new Mac's Host now, with a secret the former never had.
+    expect(after.tunnelToken).not.toBe(before.tunnelToken);
+    expect(after.connectorCredentialGeneration).toBeGreaterThan(
+      before.connectorCredentialGeneration,
+    );
+    expect(await resource()).toMatchObject({
+      tunnelId,
+      dnsRecordId,
+      localOrigin: "http://127.0.0.1:4320",
+    });
+    expect(provider.calls.map(({ call }) => call)).toEqual(["rotateConnectorToken", "ensure"]);
+  });
+
+  it("deletes the tunnel and makes it anew where it can't be kept", async () => {
+    for (const how of ["gone", "refused", "revoking"] as const) {
+      const owner = await insertAccount(database);
+      const { host, credential } = await insertMacDeployment(database, owner);
+      const former = await store.authenticateHostCredential(bearer(credential));
+      const before = await connect.provision(former, host.deploymentId, {
+        hostInstanceId: host.hostInstanceId,
         localOrigin: "http://127.0.0.1:4310",
         operationId: `cop_${crypto.randomUUID()}` as never,
-      }),
-    ).resolves.toMatchObject({ hostInstanceId: target.hostInstanceId });
+      });
+      if (how === "gone")
+        await provider.delete({
+          deploymentId: host.deploymentId,
+          hostname: new URL(before.routeOrigin).hostname,
+        });
+      await database
+        .updateTable("deploymentConnectResources")
+        .set({
+          handoffOperationId: `cop_${crypto.randomUUID()}` as never,
+          ...(how === "revoking"
+            ? {
+                operationExpiresAt: new Date(),
+                operationId: `cop_${crypto.randomUUID()}` as never,
+                operationKind: "revoke" as const,
+                state: "error" as const,
+              }
+            : {}),
+        })
+        .where("deploymentId", "=", host.deploymentId)
+        .execute();
+      provider.calls.length = 0;
+      notKept.length = 0;
+      if (how === "refused") failCutOffs = 1;
+      const after = await connect.provision(former, host.deploymentId, {
+        hostInstanceId: host.hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+        operationId: `cop_${crypto.randomUUID()}` as never,
+      });
+      expect(after.routeOrigin).toBe(before.routeOrigin);
+      expect(after.tunnelToken).not.toBe(before.tunnelToken);
+      // And why is said, except where a revoke was owed anyway.
+      expect(notKept.map(String)).toEqual(
+        {
+          gone: ["Error: Cloudflare resource was not found"],
+          refused: ["Error: Cloudflare is unavailable"],
+          revoking: [],
+        }[how],
+      );
+      expect(provider.calls.map(({ call }) => call)).toEqual([
+        ...(how === "gone" ? ["rotateConnectorToken"] : []),
+        "delete",
+        "ensure",
+      ]);
+    }
   });
 
   it("owes the former connector's cut-off when it fails at the flip: the next provision and the sweep settle it first", async () => {
@@ -510,7 +596,8 @@ integration("moving an Opensteer to another computer", () => {
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
-    failDeletes = 3;
+    // The lockout and the deletion instead of it; the sweep's; the next provision's.
+    failCutOffs = 4;
     // The flip commits whatever the cut-off does; the cut-off stays owed on the resource.
     const completed = await transfers.complete(begun.transferId, completionRequest(claim, target));
     const owed = () =>

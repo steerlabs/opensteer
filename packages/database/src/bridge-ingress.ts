@@ -8,7 +8,7 @@ import {
   type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
-import { OpensteerError, type ThreadId, type UserId } from "@opensteer/core";
+import { OpensteerError, trimMessageText, type ThreadId, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { channelSource, enqueueChannelConversationStatus } from "./channel-deliveries.js";
 import { admitBridgeSender } from "./bridge-admission.js";
@@ -36,6 +36,7 @@ export type BridgeIngressDecision =
       readonly taskId: ThreadId | null;
       readonly sender: { readonly displayName: string; readonly externalUserId: string };
       readonly text: string;
+      readonly occurredAt: string;
     };
 
 const linkCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -55,9 +56,23 @@ function normalizedCode(text: string): string | null {
 /** The plain text of a chat message; anything else it carried is named, never forwarded. */
 export function chatMessageText(event: NormalizedChannelEvent): string {
   const parts = event.content.map((part) =>
-    part.type === "text" ? part.text : `[${part.type} not forwarded from the chat]`,
+    part.type === "text"
+      ? part.text
+      : `[${part.type === "artifact" ? part.name.trim() || "file" : part.type} not forwarded from the chat]`,
   );
-  return parts.join("\n").trim();
+  return trimMessageText(parts.join("\n"));
+}
+
+/** Only the written text parts of a chat message, without lines naming attached files. */
+function chatMessageWords(event: NormalizedChannelEvent): string {
+  const parts: string[] = [];
+  for (const part of event.content) if (part.type === "text") parts.push(part.text);
+  return trimMessageText(parts.join("\n"));
+}
+
+/** Whether a chat message's written words alone are a stop command. */
+export function isChatStopWord(event: NormalizedChannelEvent): boolean {
+  return stopWord.test(chatMessageWords(event).trim());
 }
 
 /**
@@ -189,13 +204,14 @@ export async function decideBridgeIngress(
     if (admitted.kind === "refused") return ignore(admitted.reason);
     const { bridge, conversation } = admitted;
     // Too old to act on: the person who may speak hears that, and may send it again.
-    if (input.stale) {
+    const late = async (reason: string) => {
       await enqueueChannelConversationStatus(tx, {
         conversationId: conversation.id,
         text: chatNotices.late,
       });
-      return ignore(input.stale);
-    }
+      return ignore(reason);
+    };
+    if (input.stale) return late(input.stale);
     const task = conversation.threadId
       ? await tx
           .selectFrom("threads")
@@ -209,9 +225,25 @@ export async function decideBridgeIngress(
       task.removedAt === null &&
       task.status !== "archived" &&
       task.originConnectionId === bridge.id;
-    const stop = stopWord.test(text);
+    const stop = isChatStopWord(event);
     if (stop && !open) return ignore("Nothing is running here to stop");
     if (!stop && !text) return ignore("The message had nothing to send");
+    if (!stop && open) {
+      // Both sent in this chat, so its clock tells which came first. A Stop pressed in Opensteer
+      // holds the task, and this message with it.
+      const stopped = await tx
+        .selectFrom("commands")
+        .select("id")
+        .where("threadId", "=", task.id)
+        .where("type", "=", "thread.stop")
+        .where(
+          sql<boolean>`(authority_source->'chat'->>'occurredAt')::timestamptz
+            > ${event.occurredAt}::timestamptz`,
+        )
+        .limit(1)
+        .executeTakeFirst();
+      if (stopped) return late("The task was stopped after this message was sent");
+    }
     return {
       kind: "work",
       action: stop ? "interrupt" : open ? "send" : "create",
@@ -222,17 +254,20 @@ export async function decideBridgeIngress(
       taskId: open ? task.id : null,
       sender: { displayName: event.actor.displayName, externalUserId: event.actor.externalUserId },
       text,
+      occurredAt: event.occurredAt,
     };
   });
 }
 
 /**
- * The two lines a sender who may speak is told when their message starts nothing. Neither says
- * why, so nothing about the Home leaves in them; anyone who may not speak is told nothing.
+ * The lines a sender who may speak is told about their message in the chat. None says anything
+ * internal about the Home; anyone who may not speak is told nothing.
  */
 export const chatNotices = {
+  filesNotRead: "Opensteer can't open files sent here yet. Add them in Opensteer instead.",
   late: "This message arrived too late to act on. Send it again if you still need it.",
   notStarted: "Opensteer couldn't start this. Open Opensteer to see why.",
+  stopped: "This task is stopped. Open Opensteer to continue.",
 } as const;
 
 type ChatAdmission =
@@ -353,28 +388,9 @@ export async function declineBridgeIngress(
     await finishIngress(tx, ingress.id, "ignored", input.reason);
     // Only a sender who may still speak here, now, hears the line; anyone else hears nothing.
     const event = NormalizedChannelEventSchema.safeParse(ingress.event);
-    const bridge = await tx
-      .selectFrom("bridgeConversations")
-      .innerJoin("agentConnections", "agentConnections.id", "bridgeConversations.bridgeId")
-      .select(["agentConnections.id", "agentConnections.userId"])
-      .where("bridgeConversations.id", "=", input.conversationId)
-      .executeTakeFirst();
-    if (
-      !event.success ||
-      !bridge ||
-      (
-        await admitBridgeSender(tx, {
-          ownerUserId: bridge.userId,
-          bridgeId: bridge.id,
-          externalUserId: event.data.actor.externalUserId,
-        })
-      ).kind !== "admitted"
-    )
-      return;
-    await enqueueChannelConversationStatus(tx, {
-      conversationId: input.conversationId,
-      text: chatNotices.notStarted,
-    });
+    if (event.success) {
+      await enqueueNoticeIfAdmitted(tx, input.conversationId, event.data, chatNotices.notStarted);
+    }
   });
 }
 
@@ -412,7 +428,7 @@ export async function recordBridgeIngress(
   await commitPersonalMutation(database, async (tx) => {
     const ingress = await tx
       .selectFrom("channelIngressEvents")
-      .select("id")
+      .select(["id", "event"])
       .where("id", "=", input.ingressId)
       .where("status", "=", "leased")
       .where("claimTokenHash", "=", digest(input.claimToken))
@@ -426,7 +442,63 @@ export async function recordBridgeIngress(
       .where("id", "=", input.conversationId)
       .execute();
     await finishIngress(tx, ingress.id, "adopted", null);
+    const event = NormalizedChannelEventSchema.safeParse(ingress.event);
+    if (!event.success) return;
+    if (event.data.content.some((part) => part.type === "artifact"))
+      await enqueueNoticeIfAdmitted(tx, input.conversationId, event.data, chatNotices.filesNotRead);
+    if (!isChatStopWord(event.data) && (await heldUnsaid(tx, input.taskId, input.conversationId)))
+      await enqueueNoticeIfAdmitted(tx, input.conversationId, event.data, chatNotices.stopped);
   });
+}
+
+/** Whether a Stop holds the task and its chat hasn't been told since. */
+async function heldUnsaid(
+  tx: Transaction<DatabaseSchema>,
+  taskId: ThreadId,
+  conversationId: ChannelConversationId,
+): Promise<boolean> {
+  const held = await tx
+    .selectFrom("threads")
+    .select("id")
+    .where("id", "=", taskId)
+    .where("inputQueuePaused", "=", true)
+    .where("inputQueuePausedBy", "is not", null)
+    .where(
+      sql<boolean>`not exists (select 1 from bridge_deliveries told
+        where told.conversation_id = ${conversationId} and told.kind = 'status'
+          and told.content->0->>'text' = ${chatNotices.stopped}
+          and told.created_at >= coalesce((select max(created_at) from commands
+            where thread_id = threads.id and type in ('thread.stop', 'run.interrupt')), '-infinity'))`,
+    )
+    .executeTakeFirst();
+  return held !== undefined;
+}
+
+/** Queue a status line in this transaction only if the message's sender may still write here. */
+async function enqueueNoticeIfAdmitted(
+  tx: Transaction<DatabaseSchema>,
+  conversationId: ChannelConversationId,
+  event: NormalizedChannelEvent,
+  text: string,
+): Promise<void> {
+  const bridge = await tx
+    .selectFrom("bridgeConversations")
+    .innerJoin("agentConnections", "agentConnections.id", "bridgeConversations.bridgeId")
+    .select(["agentConnections.id", "agentConnections.userId"])
+    .where("bridgeConversations.id", "=", conversationId)
+    .executeTakeFirst();
+  if (
+    !bridge ||
+    (
+      await admitBridgeSender(tx, {
+        ownerUserId: bridge.userId,
+        bridgeId: bridge.id,
+        externalUserId: event.actor.externalUserId,
+      })
+    ).kind !== "admitted"
+  )
+    return;
+  await enqueueChannelConversationStatus(tx, { conversationId, text });
 }
 
 async function finishIngress(

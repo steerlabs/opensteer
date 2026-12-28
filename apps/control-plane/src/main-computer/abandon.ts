@@ -94,7 +94,7 @@ async function decideAbandon(
   if (!deployment) throw new ControlPlaneError("not_found", "Deployment was not found");
   const resource = await tx
     .selectFrom("deploymentConnectResources")
-    .select(["state", "handoffOperationId"])
+    .select(["state", "handoffOperationId", "operationKind"])
     .where("deploymentId", "=", deploymentId)
     // FOR UPDATE: Deleting the Deployment cascades to this Connect resource.
     .forUpdate()
@@ -136,12 +136,21 @@ async function decideAbandon(
     .where("deploymentId", "=", deploymentId)
     .execute();
   if (resource && resource.state !== "revoked") {
-    if (!resource.handoffOperationId)
+    // Owed as a revoke, whoever settles it: nobody goes on with this tunnel and its address.
+    if (!resource.handoffOperationId || resource.operationKind !== "revoke") {
+      const operationId = ConnectOperationIdSchema.parse(`cop_${randomUUID()}`);
       await tx
         .updateTable("deploymentConnectResources")
-        .set({ handoffOperationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`) })
+        .set({
+          handoffOperationId: operationId,
+          operationExpiresAt: now,
+          operationId,
+          operationKind: "revoke",
+          state: "deleting",
+        })
         .where("deploymentId", "=", deploymentId)
         .execute();
+    }
     return { step: "revoke-connect" };
   }
 

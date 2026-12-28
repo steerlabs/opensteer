@@ -168,6 +168,7 @@ function cloudflareApi(): typeof globalThis.fetch {
       const row = tunnels.get(match[1]!);
       const rest = match[2];
       if (rest === "/connections" && method === "DELETE") return row ? ok(null) : gone();
+      if (rest === "/connections" && method === "GET") return row ? ok([]) : gone();
       if (!row) return gone();
       if (rest === "/configurations") return ok({ version: 1 });
       if (rest === "/token") return ok(`token-${row.id}-${row.secret}`.padEnd(48, "t"));

@@ -5715,9 +5715,23 @@ async function deliverAssignmentReturnTransaction(
   // An explicit cancellation already answered the parent. A child stopped independently
   // has a result Run and needs to tell the parent it will not finish. Stop holds an ordinary
   // parent's queue; a chat's goes on, so there what the person stopped waits for its next turn
-  // instead of starting one.
+  // instead of starting one. So does a task's after a Stop from its linked chat, and that of every
+  // task the Stop reached below: whatever it had handed out by then waits, also a result just on
+  // its way back. The Stop stands at each of them (`stopTask`), however its work was handed out.
+  const stoppedFromChat = await transaction
+    .selectFrom("commands")
+    .select("id")
+    .where("threadId", "=", parent.id)
+    .where("type", "=", "thread.stop")
+    .where(
+      sql<boolean>`(authority_source->'chat' is not null or authority_source->>'fromChat' = 'true')`,
+    )
+    .where("createdAt", ">=", assignment.createdAt)
+    .limit(1)
+    .executeTakeFirst();
   const policy =
     parent.doneAt ||
+    stoppedFromChat ||
     (assignment.status === "cancelled" &&
       (!assignment.resultRunId ||
         (parent.chat && (await runStoppedByPerson(transaction, assignment.resultRunId)))))
@@ -6982,6 +6996,8 @@ export async function delegateThreadInTransaction(
       childRunId: queued.run.id,
       childThreadId: threadId,
       completedAt: null,
+      // When it is handed out, not when the transaction began: a Stop from a chat compares.
+      createdAt: sql<Date>`clock_timestamp()`,
       finishedAt: null,
       id: assignmentId,
       initialInputMessageId: queued.message.id,

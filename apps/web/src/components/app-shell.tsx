@@ -104,6 +104,7 @@ import { useChromeConnectEnvironment } from "./chrome/chrome-environment.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import {
   WorkspaceProvider,
+  useConversationShown,
   useWorkspace,
   drawerQuery,
   type LocalMachine,
@@ -1587,8 +1588,8 @@ interface OpenConversation {
 }
 
 function ConversationShown({ at }: { readonly at: { current: OpenConversation } }) {
-  const { dock, phone, work } = useWorkspace();
-  const shown = !work || phone || dock.open;
+  const { dock } = useWorkspace();
+  const shown = useConversationShown();
   useEffect(() => {
     at.current = { shown, show: dock.show };
   }, [at, dock.show, shown]);

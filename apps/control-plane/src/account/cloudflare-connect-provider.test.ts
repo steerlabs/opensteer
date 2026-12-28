@@ -265,7 +265,7 @@ describe("CloudflareConnectProvider", () => {
           config_src: "cloudflare",
         });
       }
-      if (url.endsWith("/connections")) return envelope({});
+      if (url.endsWith("/connections")) return envelope(init?.method === "GET" ? [] : {});
       if (url.endsWith("/token")) return envelope("v".repeat(64));
       throw new Error(`unexpected ${url}`);
     });
@@ -291,8 +291,51 @@ describe("CloudflareConnectProvider", () => {
         ConnectOperationIdSchema.parse("cop_11111111-1111-4111-8111-111111111111"),
       ),
     ).resolves.toBe("v".repeat(64));
-    expect(methods).toEqual(["GET", "PATCH", "DELETE", "GET", "GET", "PATCH", "DELETE", "GET"]);
+    const once = ["GET", "PATCH", "DELETE", "GET", "GET"];
+    expect(methods).toEqual([...once, ...once]);
     expect(rotationSecrets).toEqual([rotationSecrets[0], rotationSecrets[0]]);
+  });
+
+  it("gives out the new token only once nobody with the old one is attached", async () => {
+    const attached = [
+      { id: "connector", conns: [{ colo_name: "iad01" }, { is_pending_reconnect: true }] },
+    ];
+    for (const looks of [[attached, [{ id: "connector", conns: [] }]], [attached, null], []]) {
+      const asked: string[] = [];
+      const goes = looks.length > 0;
+      const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        asked.push(`${init?.method} ${url.split("/").at(-1)}`);
+        if (url.endsWith(`/cfd_tunnel/${tunnelId}`))
+          return envelope({
+            id: tunnelId,
+            name: `opensteer-${deploymentId.slice(4)}`,
+            config_src: "cloudflare",
+          });
+        if (url.endsWith("/connections"))
+          return envelope(
+            init?.method === "GET" ? (looks.length > 0 ? looks.shift() : attached) : {},
+          );
+        if (url.endsWith("/token")) return envelope("v".repeat(64));
+        throw new Error(`unexpected ${url}`);
+      });
+      const rotated = createProvider(fetch).rotateConnectorToken(
+        {
+          dnsRecordId,
+          hostname,
+          tunnelId,
+          tunnelName: `opensteer-${deploymentId.slice(4)}`,
+        },
+        ConnectOperationIdSchema.parse("cop_11111111-1111-4111-8111-111111111111"),
+      );
+      if (goes) await expect(rotated).resolves.toBe("v".repeat(64));
+      else
+        await expect(rotated).rejects.toThrow(
+          "still attached (1 connectors, 2 connections, 1 pending)",
+        );
+      expect(asked.includes("GET token")).toBe(goes);
+      expect(asked.filter((call) => call === "GET connections")).toHaveLength(goes ? 2 : 5);
+    }
   });
 
   it("derives different rotation secrets for the same operation ID on different tunnels", async () => {
@@ -313,7 +356,7 @@ describe("CloudflareConnectProvider", () => {
           config_src: "cloudflare",
         });
       }
-      if (url.endsWith("/connections")) return envelope({});
+      if (url.endsWith("/connections")) return envelope(init?.method === "GET" ? [] : {});
       if (url.endsWith("/token")) return envelope("v".repeat(64));
       throw new Error(`unexpected ${init?.method} ${url}`);
     });

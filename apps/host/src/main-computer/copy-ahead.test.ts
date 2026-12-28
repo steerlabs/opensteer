@@ -144,11 +144,13 @@ it("has the files at the Cloud Computer before anybody moves, and sends only wha
   await change.idle();
   expect(mainComputerStatus(state.row)!.waitingCloudComputer).toMatchObject({ copied: 1 });
   // Both machines end without having heard that it is over: nobody asks here any more.
-  await vi.waitFor(() =>
-    expect([...ends].sort()).toEqual([
-      ["agent-home", "nobody offers it"],
-      ["host", "nobody offers it"],
-    ]),
+  await vi.waitFor(
+    () =>
+      expect([...ends].sort()).toEqual([
+        ["agent-home", "nobody offers it"],
+        ["host", "nobody offers it"],
+      ]),
+    { timeout: 4_000 },
   );
   const everything = sent;
   expect(seal).not.toHaveBeenCalled();

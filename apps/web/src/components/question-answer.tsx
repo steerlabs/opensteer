@@ -35,6 +35,7 @@ import {
   dismissQuestion,
   updateQuestionSession,
   useAnswersInComposer,
+  useQuestionDraft,
   useQuestionSession,
   useQuestionSessionKey,
 } from "./question-session.js";
@@ -71,7 +72,7 @@ export function QuestionBody({
 }) {
   const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
-  const session = useQuestionSession(sessionKey);
+  const session = useQuestionDraft(request, sessionKey);
   const delay = useWebAnswer(request, String(session.index));
   const inComposer = useAnswersInComposer(scope, sessionKey);
   const files = useAnswerFiles(request);

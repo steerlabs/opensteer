@@ -1424,19 +1424,28 @@ async function applyRunnerControl(
 }
 /**
  * What was waiting when the person pressed Stop waits for them. Not in a chat: Stop ends what it is
- * doing, and held, its own wakes would wait unseen until the person wrote again.
+ * doing, and held, its own wakes would wait unseen until the person wrote again. For the same
+ * reason a Stop sent from a linked chat holds a task only if a message waits: also one on its way
+ * into the stopped Run, which comes back when that ends.
  */
 export async function pauseThreadQueueForStop(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
   requestedBy: UserId,
+  fromLinkedChat = false,
 ) {
+  const holds = fromLinkedChat
+    ? sql`input_queue_paused or not chat and exists (select 1 from thread_inputs waiting
+        where waiting.thread_id = threads.id and waiting.policy <> 'report'
+          and waiting.state in ('pending', 'claimed')
+          and not exists (select 1 from runs where runs.seed_input_id = waiting.message_id))`
+    : sql`input_queue_paused or not chat`;
   await transaction
     .updateTable("threads")
     .set({
-      inputQueuePaused: sql<boolean>`input_queue_paused or not chat`,
+      inputQueuePaused: sql<boolean>`${holds}`,
       // A hold the Home put there, such as after a usage limit, becomes the Stop's.
-      inputQueuePausedBy: sql<UserId | null>`case when input_queue_paused or not chat
+      inputQueuePausedBy: sql<UserId | null>`case when ${holds}
         then coalesce(input_queue_paused_by, ${requestedBy}) end`,
       // Stop is the later word than any schedule to go on when a limit resets, whoever made it.
       limitRecovery: sql<null>`case when limit_recovery->>'autoResume' = 'true' then null

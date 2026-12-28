@@ -132,6 +132,12 @@ export async function startControlPlane(
             : {}),
         }),
       {
+        // The reason alone: it names no Opensteer, tunnel or address.
+        onTunnelNotKept: (error) =>
+          (logger ?? console).warn(
+            { reason: error instanceof Error ? error.message : "unknown" },
+            "A tunnel could not be kept at a switch and is made anew",
+          ),
         managedConnectDomain: config.connectDomain,
         ...(config.legacyManagedConnectDomains
           ? {

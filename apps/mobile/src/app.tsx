@@ -312,6 +312,7 @@ function mobileClient(): MobileRoot {
       }),
       registration,
     }),
+    lifecycle,
     port,
     registration,
   });

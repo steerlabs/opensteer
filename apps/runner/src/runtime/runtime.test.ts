@@ -5180,6 +5180,54 @@ describe("RunnerRuntime", () => {
   );
 
   it.each([
+    ["cannot be named, either", undefined, [["Programs that could not be checked"]]],
+    ["can be named", [{ id: "detached:9@1", program: "build" }], [["build"]]],
+    ["has ended by then", [], []],
+  ])(
+    "keeps the engine of a task whose background work cannot be counted, when it %s",
+    async (_when, detached, listed) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const session = Object.assign(new FakeHarnessSession(), {
+        engineProcess: "own" as const,
+        releaseForReuse: async () => true,
+      });
+      const stop = vi.spyOn(session, "stop");
+      const driver = new FakeHarnessDriver("uncounted-work-test", () => session);
+      driver.capabilities = { ...driver.capabilities, warmReuse: true };
+      registry.registerDriver(driver);
+      const containment = new ExecutionContainment({
+        bootId: "uncounted-work",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      // As with a program under sudo, every look at the count stays open.
+      vi.spyOn(containment, "liveRoots").mockResolvedValue("unverifiable");
+      vi.spyOn(containment, "detached").mockResolvedValue(detached);
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      runtime.setHostBackgroundWork(true);
+      const command = executeCommand(environmentId, driver.kind);
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, {
+          send: async (report) => void messages.push(report),
+        });
+        await waitUntil(
+          () => runtime.activeRunIds().length === 0 && hasEvent(messages, "run.completed"),
+        );
+        expect(stop).not.toHaveBeenCalled();
+        const lists = messages.flatMap((sent) =>
+          sent.type === "runner.background-work" ? [sent.items.map(({ label }) => label)] : [],
+        );
+        expect(lists).toEqual(listed);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each([
     [true, "Stopped."],
     [false, "Stopped because the AI session ended."],
   ])(

@@ -8,7 +8,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { settleAssignmentAfterRun } from "./assignment-store.js";
 import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { applyAdmittedTaskStopInterrupt, pauseThreadQueueForStop } from "./command-store.js";
@@ -251,7 +251,12 @@ export function stopTask(
           (thread.inputQueuePausedBy !== null && !thread.limitRecovery?.autoResume)
         )
           continue;
-        await pauseThreadQueueForStop(tx, thread.id, input.requestedBy);
+        await pauseThreadQueueForStop(
+          tx,
+          thread.id,
+          input.requestedBy,
+          input.authoritySource.chat !== undefined,
+        );
         await projectThreadState(tx, thread.id, new Date());
         await publishThreadSummary(tx, thread.id);
       }
@@ -321,6 +326,8 @@ export function stopTask(
           id,
           actorPrincipalId: await principalIdForUser(tx, input.requestedBy),
           authoritySource: jsonValue(input.authoritySource),
+          // As late as it is made: what the Stop waited for may have handed out work it reaches.
+          createdAt: sql<Date>`clock_timestamp()`,
           dispatcherId: null,
           environmentId: null,
           idempotencyKey: input.idempotencyKey,
@@ -333,6 +340,38 @@ export function stopTask(
           type: input.type,
         })
         .execute();
+      // The Stop also stands at every task below that it reached, so that what comes back to one
+      // later needs to look nowhere else, whoever had handed out its work.
+      const reached = scope.threadIds.filter((threadId) => threadId !== input.threadId);
+      if (reached.length) {
+        const actorPrincipalId = await principalIdForUser(tx, input.requestedBy);
+        await tx
+          .insertInto("commands")
+          .values(
+            reached.map((threadId) => ({
+              id: createId("command"),
+              actorPrincipalId,
+              authoritySource: jsonValue({
+                kind: "platform",
+                cause: "task-stop",
+                commandId: id,
+                ...(input.authoritySource.chat === undefined ? {} : { fromChat: true }),
+              }),
+              createdAt: sql<Date>`clock_timestamp()`,
+              dispatcherId: null,
+              environmentId: null,
+              idempotencyKey: `task-stop:${id}:${threadId}`,
+              lastError: null,
+              payload: jsonValue({ edges: [], runs: [] } satisfies TaskStopLedger),
+              requestedBy: input.requestedBy,
+              runId: null,
+              status: "succeeded" as const,
+              threadId,
+              type: input.type,
+            })),
+          )
+          .execute();
+      }
       return { ...receipt(interrupted, false), interruptCommands, revokedGrants };
     },
     (error) => error instanceof TransactionScopeChanged,

@@ -611,9 +611,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   useEffect(() => {
     notifications.readingLatest(
       { kind: "task", deploymentId, threadId: props.threadId },
-      focused && atTail,
+      focused && appForeground && atTail,
     );
-  }, [atTail, deploymentId, focused, notifications, props.threadId]);
+  }, [appForeground, atTail, deploymentId, focused, notifications, props.threadId]);
 
   const inputQueue = threadDetail.inputQueue;
   const waiting = useWaitingInputs(hostClient, threadId, false);

@@ -27,6 +27,7 @@ import { deriveSurface, TabStore } from "@opensteer/client/host";
 import { InputSurface, RequestStack } from "./input-surface.js";
 import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
+import { clearLocalDraftsAndSetup } from "./places/place-account.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
@@ -86,6 +87,7 @@ const shell = vi.hoisted(() => ({
   },
   snapshot: {
     deploymentId: "deployment",
+    sessionId: "test-login",
     deploymentShape: { kind: "personal" },
     machines: [
       {
@@ -535,6 +537,7 @@ describe("answering a question", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     resetQuestionSessionsForTests();
+    sessionStorage.clear();
     localStorage.clear();
   });
 
@@ -928,6 +931,82 @@ describe("answering a question", () => {
     expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
   });
 
+  it("forgets open and previous answers in memory and tab storage on sign-out", async () => {
+    const first = question([field("q", { choices: undefined })]);
+    const second = question([field("q", { choices: undefined })]);
+    const node = mount([first]);
+    type(answerField(node), "First draft");
+    draw([second]);
+    type(answerField(node), "Second draft");
+    sessionStorage.setItem("unrelated", "keep");
+
+    await act(async () => clearLocalDraftsAndSetup());
+    expect(answerField(node).value).toBe("");
+    draw([first]);
+    expect(answerField(node).value).toBe("");
+    expect(sessionStorage.length).toBe(1);
+    expect(sessionStorage.getItem("unrelated")).toBe("keep");
+  });
+
+  it("restores an answer when the same person signs in again without signing out", () => {
+    const asked = question([field("q", { choices: undefined })]);
+    type(answerField(mount([asked])), "Unfinished");
+    act(() => root.unmount());
+    resetQuestionSessionsForTests();
+    const original = shell.snapshot.sessionId;
+    try {
+      shell.snapshot.sessionId = "renewed-login";
+      expect(answerField(mount([asked])).value).toBe("Unfinished");
+      expect(sent()).toEqual([]);
+    } finally {
+      shell.snapshot.sessionId = original;
+    }
+  });
+
+  it("keeps a saved answer out of another person's view and a revised question", () => {
+    const asked = question([field("q", { choices: undefined })]);
+    type(answerField(mount([asked])), "Original draft");
+    act(() => root.unmount());
+    resetQuestionSessionsForTests();
+    const original = shell.snapshot.user;
+    try {
+      shell.snapshot.user = { id: "other" };
+      const node = mount([asked]);
+      expect(answerField(node).value).toBe("");
+      type(answerField(node), "Other draft");
+      shell.snapshot.user = original;
+      draw([{ ...asked, reviewedRevision: "2" }]);
+      expect(answerField(node).value).toBe("");
+      draw([asked]);
+      expect(answerField(node).value).toBe("Original draft");
+      expect(sent()).toEqual([]);
+    } finally {
+      shell.snapshot.user = original;
+    }
+  });
+
+  it("recovers a draft after a reload without a page exit event and never sends it on its own", async () => {
+    const asked = question([field("q", { choices: undefined })]);
+    const node = mount([asked]);
+    type(answerField(node), "Pine needles by East Creek");
+    act(() => root.unmount());
+    resetQuestionSessionsForTests();
+    const restored = mount([asked]);
+    expect(answerField(restored).value).toBe("Pine needles by East Creek");
+    expect(sent()).toEqual([]);
+    await act(async () => answerButton(restored).click());
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Pine needles by East Creek"] } }]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it("forgets an answer the person erased", () => {
+    const node = mount([question([field("q", { choices: undefined })])]);
+    type(answerField(node), "Unfinished");
+    expect(sessionStorage.length).toBe(1);
+    type(answerField(node), "");
+    expect(sessionStorage.length).toBe(0);
+  });
+
   it("answers one question with one tap, and the message box becomes the answer", async () => {
     const node = mount([question([field("q")])]);
     expect(answerField(node).placeholder).toBe("Type your own answer…");
@@ -1258,6 +1337,8 @@ describe("answering a question", () => {
       setter.call(tokenInput, "secret-value");
       tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.length).toBe(0);
     const sendButton = [...node.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent === "Send",
     )!;

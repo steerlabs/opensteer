@@ -5,6 +5,7 @@ import {
 } from "@opensteer/client/computers";
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
 import { composerDrafts } from "../composer-drafts.js";
+import { clearQuestionDrafts } from "../question-drafts.js";
 import { forgetSavedState } from "../../host/personal-checkpoint-storage.js";
 import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
@@ -110,6 +111,7 @@ function sameMemberships(before: Memberships, after: Memberships) {
  */
 export async function clearLocalDraftsAndSetup(): Promise<void> {
   forgetAddThisMac();
+  clearQuestionDrafts();
   discardAllStagedFiles();
   await Promise.all([composerDrafts.clearAll().catch(() => {}), forgetSavedState()]);
 }

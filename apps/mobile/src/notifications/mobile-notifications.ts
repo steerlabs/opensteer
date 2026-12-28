@@ -1,3 +1,4 @@
+import type { ClientLifecycle } from "@opensteer/client/host";
 import type { MobileNotificationPort, OpenedNotification } from "./notification-port.js";
 import { sameView, shouldPresentNotification, type VisibleView } from "./notification-routing.js";
 import type { NotificationsIntro } from "./notifications-intro.js";
@@ -17,6 +18,7 @@ export class MobileNotifications {
   readonly intro: NotificationsIntro | null;
   readonly registration: PushRegistration;
 
+  readonly #lifecycle: Pick<ClientLifecycle, "getSnapshot"> | null;
   readonly #port: MobileNotificationPort;
   #visible: VisibleView | null = null;
   /** Whether the open view is showing its latest activity, not older history. */
@@ -27,9 +29,11 @@ export class MobileNotifications {
 
   constructor(options: {
     readonly intro?: NotificationsIntro;
+    readonly lifecycle?: Pick<ClientLifecycle, "getSnapshot">;
     readonly port: MobileNotificationPort;
     readonly registration: PushRegistration;
   }) {
+    this.#lifecycle = options.lifecycle ?? null;
     this.#port = options.port;
     this.intro = options.intro ?? null;
     this.registration = options.registration;
@@ -37,7 +41,9 @@ export class MobileNotifications {
     // arrives before the handler exists is discarded by the platform, not
     // queued — and `start` has to wait for this device's storage first.
     this.#port.presentWhen((payload) =>
-      shouldPresentNotification(payload, this.#visible, this.#atLatest, this.#toldBy),
+      this.#lifecycle?.getSnapshot().visibility === "background"
+        ? true
+        : shouldPresentNotification(payload, this.#visible, this.#atLatest, this.#toldBy),
     );
   }
 

@@ -88,7 +88,7 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
     }
     const page = outcome.value;
     const words = searchQuery(trimmed);
-    const hits = page.messages.map((message) => ({
+    const hits = [...page.messages].reverse().map((message) => ({
       id: message.id,
       author: message.author,
       createdAt: message.createdAt,

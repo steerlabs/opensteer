@@ -215,7 +215,7 @@ export function TasksPane(props: {
     append("Snoozed", list.snoozed.filter(shown), "open");
     append("Done", list.done.filter(shown), "done");
   }
-  const hits = useTaskSearch(hostClient, doneOnly ? "" : query);
+  const { matches: hits, emptyText } = useTaskSearch(hostClient, doneOnly ? "" : query);
   // By name the Home also finds tasks that no row above shows, loaded or not.
   const listed = new Set(rows.flatMap((item) => (item.kind === "task" ? [item.row.threadId] : [])));
   for (const [title, found] of [
@@ -237,11 +237,14 @@ export function TasksPane(props: {
       rows.push({
         key: "empty",
         kind: "empty",
-        text: moreAsked
-          ? `No matches in loaded tasks for “${query.trim()}”. Show more to search older tasks.`
-          : list.hasMoreGroups
-            ? `No matches in loaded tasks for “${query.trim()}”.`
-            : `No tasks match “${query.trim()}”.`,
+        text: emptyText(
+          `No matches in loaded tasks for “${query.trim()}”.`,
+          moreAsked
+            ? `No matches in loaded tasks for “${query.trim()}”. Show more to search older tasks.`
+            : list.hasMoreGroups
+              ? `No matches in loaded tasks for “${query.trim()}”.`
+              : `No tasks match “${query.trim()}”.`,
+        ),
       });
     } else {
       rows.push({

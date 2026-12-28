@@ -81,10 +81,9 @@ function ThreadFind(props: {
           ...(before === undefined ? {} : { before }),
         })
         .then((page) => {
+          const hits = [...page.messages].reverse();
           setResults((current) =>
-            before !== undefined && current !== null
-              ? [...current, ...page.messages]
-              : page.messages,
+            before !== undefined && current !== null ? [...current, ...hits] : hits,
           );
           setNextBefore(page.window.nextBefore ?? null);
         })

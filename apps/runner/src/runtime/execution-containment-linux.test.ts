@@ -321,10 +321,10 @@ it("X1: retries when a member vanishes in each of the first three passes and pro
  * read of its stat (still running) and of its environ (refused: Linux has cleared its address
  * space) cannot be told from a live process the Runner may not read. A point-in-time reading of
  * /proc cannot prove absence against such races, and every rule that turns "unreadable" into
- * "ended" adds a way to be falsely clean. So the execution is unverifiable: its warm engine is not
- * kept (the next Run starts cold, with a launch directory of its own), and a Stop at that moment
- * says it could not be confirmed. Both are the conservative answer; a falsely confirmed end is
- * the one this code must never give.
+ * "ended" adds a way to be falsely clean. So the execution is unverifiable: a warm engine is kept
+ * with it only as something that could not be checked, which its task lists, and a Stop at that
+ * moment says it could not be confirmed. Both are the conservative answer; a falsely confirmed end
+ * is the one this code must never give.
  */
 it("answers unverifiable when a Run's process dies between its stat and its environ reads", async () => {
   vi.useFakeTimers();

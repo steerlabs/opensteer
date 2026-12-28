@@ -137,6 +137,8 @@ const neverClose = process.argv.includes("--never-close");
 const holdCloseFile = process.argv
   .find((argument) => argument.startsWith("--hold-close-file="))
   ?.slice("--hold-close-file=".length);
+// Opt-in: one of the person's MCP servers begins to start and never says that it is ready.
+const silentServer = process.argv.includes("--silent-server");
 // Opt-in: hold mcpServerStatus/list on a resumed thread until this file appears.
 const holdMcpStatusFile = process.argv
   .find((argument) => argument.startsWith("--hold-mcp-status-file="))
@@ -824,6 +826,26 @@ function handleClientMethod(message) {
           appendFileSync(process.env.FAKE_CODEX_TRUST_WRITE_PATH, "mutated\n");
         }
         send({ method: "thread/started", params: { thread: { id: threadId } } });
+        if (silentServer)
+          for (const [name, status] of [
+            ["silent", "starting"],
+            ["quick", "starting"],
+            ["quick", "ready"],
+          ])
+            send({ method: "mcpServer/startupStatus/updated", params: { threadId, name, status } });
+        if (silentServer)
+          for (const [status, after] of [
+            ["starting", 0],
+            ["ready", 40],
+          ])
+            setTimeout(
+              () =>
+                send({
+                  method: "mcpServer/startupStatus/updated",
+                  params: { threadId, name: "late", status },
+                }),
+              after,
+            );
         send({
           id: message.id,
           result: {

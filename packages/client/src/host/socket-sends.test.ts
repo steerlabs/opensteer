@@ -220,6 +220,58 @@ it("never repeats a Stop of a whole task, which names no Run", async () => {
   expect(overHttp).toEqual([]);
 });
 
+it("sends a Stop of a whole task once, as soon as the connection it is waiting for is back", async () => {
+  const { client, host, link, overHttp, sends, threadId } = await phone({ offers: true });
+  link.httpDead = true;
+  for (const socket of host.sockets) socket.close();
+  const stopped = client.stopTask(threadId);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await stopped;
+  expect(sends.map(({ command }) => command.type)).toEqual(["thread.stop"]);
+  expect(overHttp).toEqual([]);
+});
+
+it("says after five seconds that a Stop of a whole task did not go out, having sent nothing", async () => {
+  const { client, host, link, overHttp, sends, threadId } = await phone({ offers: true });
+  link.dead = true;
+  for (const socket of host.sockets) socket.close();
+  let failed: unknown;
+  void client.stopTask(threadId).catch((error: unknown) => (failed = error));
+  await vi.advanceTimersByTimeAsync(4_900);
+  expect(failed).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(failed).toBeInstanceOf(Error);
+  link.dead = false;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([...sends, ...overHttp]).toEqual([]);
+});
+
+it("sends no Stop of a whole task from a phone that slept meanwhile", async () => {
+  const { client, host, link, overHttp, sends, threadId } = await phone({ offers: true });
+  for (const socket of host.sockets) socket.close();
+  link.dead = true;
+  const failed = client.stopTask(threadId).catch((error: unknown) => error);
+  // The clock went on for an hour while no timer ran.
+  vi.setSystemTime(Date.now() + 3_600_000);
+  link.dead = false;
+  for (const socket of host.sockets) socket.close();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(await failed).toBeInstanceOf(Error);
+  expect([...sends, ...overHttp]).toEqual([]);
+});
+
+it("gives up a Stop of a whole task at once when the app lets go of this Home", async () => {
+  const { client, host, link, threadId } = await phone({ offers: true });
+  link.dead = true;
+  for (const socket of host.sockets) socket.close();
+  let failed: unknown;
+  void client.stopTask(threadId).catch((error: unknown) => (failed = error));
+  await vi.advanceTimersByTimeAsync(100);
+  client.dispose();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(failed).toBeInstanceOf(Error);
+});
+
 it.each(["the sign-in ends", "the app lets go of this Home"] as const)(
   "gives up a waiting Stop when %s",
   async (ending) => {

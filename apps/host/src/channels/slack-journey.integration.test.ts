@@ -428,8 +428,7 @@ describe("Slack on bridges, end to end", () => {
 
   it('5. raises a Request in Opensteer and posts only its link; a chat "yes" is input', async () => {
     slack.socket().deliver(dm("needs-you", "Read my email", 30));
-    // After the chat's "stop" the task's queue is paused, as Stop pauses it anywhere: the message
-    // is taken and waits, and only the person resumes it, in Opensteer. A chat only reduces.
+    // Nothing was waiting when the chat said "stop", so the task isn't held: this message runs.
     await ingressSettled("needs-you", "adopted");
     expect(
       await storeFixture.database
@@ -437,20 +436,7 @@ describe("Slack on bridges, end to end", () => {
         .select("inputQueuePaused")
         .where("id", "=", dmTask)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ inputQueuePaused: true });
-    expect(
-      await storeFixture.database
-        .selectFrom("runs")
-        .select("id")
-        .where("threadId", "=", dmTask)
-        .where("status", "=", "queued")
-        .execute(),
-    ).toEqual([]);
-    await store.resumeThreadInputQueue({
-      idempotencyKey: "journey-resume",
-      requestedBy: personal.userId,
-      threadId: dmTask,
-    });
+    ).toEqual({ inputQueuePaused: false });
     const run = await nextRun(dmBridge.id);
     expect(run.threadId).toBe(dmTask);
     await beginRun(run);
@@ -482,7 +468,8 @@ describe("Slack on bridges, end to end", () => {
     expect(line.text).toContain(run.threadId);
     expect(line).toMatchObject({ channel: dmChannelId, threadTs: null });
     // A "yes" in the chat is a message to the task, never an answer to what it asked.
-    slack.socket().deliver(dm("yes", "yes, allow it", 31));
+    // It arrives as it was written, with its first line indented.
+    slack.socket().deliver(dm("yes", "\n    yes:\n        allow it\n", 31));
     await ingressSettled("yes", "adopted");
     expect(await storeFixture.store.requests.get(request.id)).toMatchObject({
       status: "pending",
@@ -496,7 +483,7 @@ describe("Slack on bridges, end to end", () => {
         .orderBy("threadInputs.createdAt", "desc")
         .limit(1)
         .executeTakeFirstOrThrow(),
-    ).toMatchObject({ content: [expect.objectContaining({ text: "yes, allow it" })] });
+    ).toMatchObject({ content: [expect.objectContaining({ text: "    yes:\n        allow it" })] });
   }, 120_000);
 
   it("4. retries only a rate limit, never posts twice, and Disconnect leaves the uncertain uncertain", async () => {

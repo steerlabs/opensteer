@@ -215,6 +215,8 @@ export interface BridgeChatSource {
   readonly revision: number;
   /** Who wrote it on the provider: whether that is the person is read, never claimed. */
   readonly sender: { readonly displayName: string; readonly externalUserId: string };
+  /** When it was sent, by the provider's clock. */
+  readonly occurredAt?: string;
 }
 export type ThreadInputSource =
   | {

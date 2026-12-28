@@ -1,5 +1,6 @@
 import { OpensteerError } from "@opensteer/core";
 import {
+  meetsMinimumVersion,
   startMcpServerSignIn,
   type HarnessAuthenticationResult,
   type HarnessAuthenticationStart,
@@ -11,13 +12,18 @@ import { isRecord } from "@opensteer/shared/isRecord";
 export interface CodexMcpClient {
   request(
     method: string,
-    params: { readonly [key: string]: string | null },
+    params: { readonly [key: string]: string | boolean | null },
     timeoutMs?: number,
   ): Promise<unknown>;
 }
 
-/** Codex answers once every server has started or failed. */
+/** Codex answers once every server has started or failed, so a silent one holds back all others. */
 const listTimeoutMs = 35_000;
+/** After this long each server is asked by itself as well, which starts it a second time. */
+const wholeListAloneMs = 3_000;
+const oneServerSeconds = 10;
+/** An older Codex ignores the name, and would make every server look silent. */
+const asksByNameFrom = "0.159.0";
 /** Pages are only a safety bound: Codex answers with every server at once unless asked otherwise. */
 const maxPages = 16;
 
@@ -52,9 +58,73 @@ function reported(server: unknown, off: ReadonlySet<string>): HarnessMcpServer |
   };
 }
 
+interface CodexMcpListInput {
+  readonly off: readonly string[];
+  readonly ownNames: ReadonlySet<string>;
+  readonly version?: string | undefined;
+}
+
 export async function listCodexMcpServers(
   client: CodexMcpClient,
-  input: { readonly off: readonly string[]; readonly ownNames: ReadonlySet<string> },
+  input: CodexMcpListInput,
+): Promise<readonly HarnessMcpServer[]> {
+  const whole = listAtOnce(client, input);
+  if (!input.version || !meetsMinimumVersion(input.version, asksByNameFrom)) return whole;
+  const after = (ms: number) =>
+    new Promise<undefined>((resolve) => {
+      setTimeout(() => resolve(undefined), ms).unref();
+    });
+  const soon = await Promise.race([whole, after(wholeListAloneMs)]);
+  if (soon) return soon;
+  // The settings do not name a plugin's servers, so the whole list has all this time to come first.
+  const named = Promise.all([listByName(client, input), after(oneServerSeconds * 1_000)]);
+  return Promise.race([
+    whole,
+    named.then(
+      ([servers]) => servers,
+      () => whole,
+    ),
+  ]);
+}
+
+/** What the person's settings name, each asked by itself. */
+async function listByName(
+  client: CodexMcpClient,
+  input: CodexMcpListInput,
+): Promise<readonly HarnessMcpServer[]> {
+  const off = new Set(input.off);
+  const answer = await client.request("config/read", { includeLayers: false }, listTimeoutMs);
+  const config = isRecord(answer) && isRecord(answer.config) ? answer.config : {};
+  const names = Object.entries(isRecord(config.mcp_servers) ? config.mcp_servers : {})
+    .filter(([name, set]) => !input.ownNames.has(name) && !(isRecord(set) && set.enabled === false))
+    .map(([name]) => name);
+  const servers = await Promise.all(
+    names.map(async (name) => {
+      const silent = { name, toolsError: `It didn't answer within ${oneServerSeconds} seconds` };
+      if (off.has(name) && codexCanLeaveOutMcpServer(name)) return reported(silent, off);
+      const status = await client
+        .request(
+          "mcpServerStatus/list",
+          { cursor: null, detail: "toolsAndAuthOnly", serverName: name },
+          oneServerSeconds * 1_000,
+        )
+        .catch((error: unknown) => {
+          if (!(error instanceof OpensteerError) || error.code !== "timeout") throw error;
+          return { data: [silent] };
+        });
+      const data = isRecord(status) && Array.isArray(status.data) ? status.data : [];
+      const own: unknown = data.find((entry) => isRecord(entry) && entry.name === name);
+      return reported(own, off);
+    }),
+  );
+  const shown = servers.filter((server) => server !== undefined);
+  if (shown.length === 0) throw new Error("Codex reported none of the servers it was asked for");
+  return shown;
+}
+
+async function listAtOnce(
+  client: CodexMcpClient,
+  input: CodexMcpListInput,
 ): Promise<readonly HarnessMcpServer[]> {
   const off = new Set(input.off);
   const servers: HarnessMcpServer[] = [];

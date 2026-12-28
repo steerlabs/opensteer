@@ -1,6 +1,6 @@
 import { recoverLostRunTransaction } from "./run-recovery.js";
 import { setThreadLimitRecovery, admitUsageLimitResume } from "./usage-limit-recovery-store.js";
-import { threadPathLinks, jsonValue } from "./store-primitives.js";
+import { lockCommandIdempotency, threadPathLinks, jsonValue } from "./store-primitives.js";
 import { cancelAssignmentInTransaction } from "./assignment-store.js";
 import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -2132,6 +2132,217 @@ describeStore("Assignment result delivery", (it) => {
       if (chat) expect(await s.returns()).toMatchObject([{ policy: "report" }]);
     },
   );
+
+  it.for([
+    ["at-work", "is still at work", "two levels"],
+    ["answered", "has just answered", "two levels"],
+    ["at-work", "is still at work", "three levels"],
+    ["answered", "has just answered", "three levels"],
+  ] as const)(
+    "starts nothing again $2 down after a Stop from a linked chat (the helper $1), and hands out new work after it",
+    async ([helperState, , depth], { storeFixture }) => {
+      const s = await deliveryFixture(
+        storeFixture,
+        `linked-chat-stop-${helperState}-${depth.slice(0, 3)}`,
+      );
+      const { environmentId, runnerBootId, runnerId, userId } = s.f;
+      const task = s.f.thread.id;
+      let origin: Parameters<typeof s.delegate>[1];
+      let laterTurn: { bindingGeneration: number; runId: RunId; threadId: ThreadId } | undefined;
+      if (depth === "three levels") {
+        // A later turn of a worker whose own assignment is over hands out the work, so that
+        // assignment isn't named as the one above.
+        const lead = await s.delegate("Run the launch");
+        await lead.settle("The launch is planned.");
+        await s.store.enqueueThreadInput({
+          requestedBy: userId,
+          threadId: lead.thread.id,
+          idempotencyKey: "later-turn",
+          policy: "queue",
+          source: { kind: "human" },
+          content: [{ type: "text", text: "Have the release planned, too" }],
+        });
+        const later = await s.database
+          .selectFrom("runs")
+          .select("id")
+          .where("threadId", "=", lead.thread.id)
+          .where("status", "=", "queued")
+          .executeTakeFirstOrThrow();
+        const { bindingGeneration } = await startPersonalQueuedRunFixture(
+          s.store,
+          later.id,
+          runnerBootId,
+        );
+        origin = { kind: "run", parentRunId: later.id, parentThreadId: lead.thread.id };
+        laterTurn = { bindingGeneration, runId: later.id, threadId: lead.thread.id };
+      }
+      const worker = await s.delegate("Plan the release", origin);
+      const helper = await s.delegate("Check the licences", {
+        kind: "run",
+        parentRunId: worker.run.id,
+        parentThreadId: worker.thread.id,
+      });
+      // Nobody above the helper has anything to do until it answers.
+      await worker.settle("Waiting for the licences.");
+      if (laterTurn)
+        await s.store.commitRunnerEvent({
+          environmentId,
+          runnerBootId,
+          runnerId,
+          event: pendingEvent({
+            environmentId,
+            ...laterTurn,
+            ordinal: 1,
+            type: "run.completed",
+            data: { status: "completed" },
+          }),
+        });
+      if (helperState === "answered") await helper.settle("All licences are fine.");
+      const stop = {
+        type: "thread.stop" as const,
+        idempotencyKey: "stop",
+        threadId: task,
+        requestedBy: userId,
+        subject: { kind: "person" as const },
+        authoritySource: {
+          kind: "mcp" as const,
+          callerKind: "connection" as const,
+          callerKey: "connection:linked-chat",
+          chat: { occurredAt: new Date().toISOString() },
+        },
+      };
+      const { threadIds } = await s.store.taskStopScope(stop);
+      expect(threadIds).toEqual(expect.arrayContaining([task, worker.thread.id]));
+      const { interruptCommands } = (await s.store.stopTask(stop, new Set(threadIds)))!;
+      for (const { id } of interruptCommands) await s.store.claimCommand(id, `claim-${id}`);
+      const interrupted = {
+        type: "run.interrupted" as const,
+        data: { status: "interrupted" as const },
+      };
+      const ordinal = async (runId: RunId) =>
+        (
+          await s.database
+            .selectFrom("runs")
+            .select("nextRunnerOrdinal")
+            .where("id", "=", runId)
+            .executeTakeFirstOrThrow()
+        ).nextRunnerOrdinal;
+      await s.store.commitRunnerEvent({
+        environmentId,
+        runnerBootId,
+        runnerId,
+        event: pendingEvent({
+          environmentId,
+          threadId: task,
+          runId: s.f.run.id,
+          bindingGeneration: s.f.bindingGeneration,
+          ordinal: await ordinal(s.f.run.id),
+          ...interrupted,
+        }),
+      });
+      if (helperState === "at-work")
+        await helper.emit({ ordinal: await ordinal(helper.run.id), ...interrupted });
+      const queued = async () =>
+        (
+          await s.database
+            .selectFrom("runs")
+            .select(["id", "threadId"])
+            .where("threadId", "in", threadIds)
+            .where("status", "in", ["queued", "starting", "running", "waiting"])
+            .execute()
+        ).map(({ id, threadId }) => ({ id, threadId }));
+      await s.store.drainPendingAssignmentReturns();
+      await s.store.drainPendingAssignmentReturns();
+      expect(await queued()).toEqual([]);
+
+      // The person's next message goes on, and so does whatever it hands to the same worker.
+      await s.store.enqueueThreadInput({
+        requestedBy: userId,
+        threadId: task,
+        idempotencyKey: "go-on",
+        policy: "queue",
+        source: { kind: "human" },
+        content: [{ type: "text", text: "Only the plan, please" }],
+      });
+      const [next] = await queued();
+      expect(await queued()).toEqual([{ id: next!.id, threadId: task }]);
+      await startPersonalQueuedRunFixture(s.store, next!.id, runnerBootId);
+      await s.store.enqueueThreadInput({
+        requestedBy: userId,
+        threadId: worker.thread.id,
+        idempotencyKey: "new-work",
+        policy: "queue",
+        source: { kind: "agent", runId: next!.id },
+        content: [{ type: "text", text: "Write the plan without the licences" }],
+      });
+      expect((await queued()).map(({ threadId }) => threadId).sort()).toEqual(
+        [task, worker.thread.id].sort(),
+      );
+    },
+  );
+
+  it("dates a Stop and a hand-out when they are made, however long they waited their turn", async ({
+    storeFixture,
+  }) => {
+    // Which of the two came first decides whether a result may start its task again.
+    const s = await deliveryFixture(storeFixture, "waited");
+    const { userId } = s.f;
+    const now = async () =>
+      (await sql<{ at: Date }>`select clock_timestamp() as at`.execute(s.database)).rows[0]!.at;
+    /** `write` begins and then waits. What it writes is later than the time this returns. */
+    const waiting = async <T>(key: string, write: () => Promise<T>) => {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const blocker = s.database.transaction().execute(async (tx) => {
+        await lockCommandIdempotency(tx, userId, key);
+        held.resolve();
+        await byDeadline(release.promise, "It was never let go on");
+      });
+      await byDeadline(held.promise, "Its turn was never taken");
+      const written = write();
+      void written.catch(() => {});
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await sql`select 1 from pg_stat_activity
+            where datname = current_database() and wait_event = 'advisory'`.execute(s.database);
+          expect(rows).not.toEqual([]);
+        });
+        const since = await now();
+        release.resolve();
+        return { since, value: await written };
+      } finally {
+        release.resolve();
+        await Promise.allSettled([blocker, written]);
+      }
+    };
+
+    const early: string[] = [];
+    const handedOut = await waiting("waited-Plan the release", () =>
+      s.delegate("Plan the release"),
+    );
+    if (Date.parse(handedOut.value.assignment.createdAt) < handedOut.since.getTime())
+      early.push("hand-out");
+
+    const stop = {
+      type: "thread.stop" as const,
+      idempotencyKey: "stop",
+      threadId: s.f.thread.id,
+      requestedBy: userId,
+      subject: { kind: "person" as const },
+      authoritySource: { kind: "user-session" as const, userId },
+    };
+    const { threadIds } = await s.store.taskStopScope(stop);
+    const { since } = await waiting("stop", () => s.store.stopTask(stop, new Set(threadIds)));
+    const stops = await s.database
+      .selectFrom("commands")
+      .select(["threadId", "createdAt"])
+      .where("type", "=", "thread.stop")
+      .execute();
+    expect(stops.map(({ threadId }) => threadId).sort()).toEqual([...threadIds].sort());
+    for (const { createdAt, threadId } of stops)
+      if (createdAt < since) early.push(threadId === stop.threadId ? "Stop" : "Stop at a worker");
+    expect(early).toEqual([]);
+  });
 
   it("goes on in a chat when a subtask is cut short by anything but Stop", async ({
     storeFixture,

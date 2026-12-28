@@ -17,6 +17,7 @@ import {
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
+  trimMessageText,
 } from "@opensteer/core";
 import { TranscriptItemIdSchema } from "@opensteer/protocol/transcript";
 
@@ -157,7 +158,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .describe("Authorized page/app/phone content to forward; IDs in text do not attach it."),
       message: z
         .string()
-        .trim()
+        .overwrite(trimMessageText)
         .min(1)
         .max(64 * 1_024),
       title: z
@@ -244,7 +245,7 @@ export const opensteer_task_send = defineAgentTool({
         ),
       message: z
         .string()
-        .trim()
+        .overwrite(trimMessageText)
         .min(1)
         .max(256 * 1_024),
       taskId: ThreadIdSchema,

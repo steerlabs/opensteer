@@ -43,7 +43,6 @@ import {
   TranscriptFileAccess,
   taskFolderRoot,
   transcriptTaskRoot,
-  transcriptRelativeToAgentHome,
 } from "./transcript-file-access.js";
 import { createTranscriptFileServices } from "./transcript-files.js";
 
@@ -80,14 +79,16 @@ async function fixture(computer?: { asleep: boolean; readonly wake: () => Promis
     const admit = vi.fn((c: { userId: UserId; threadId: ThreadId | null }) =>
       admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
     );
+    const taskFolder = vi.fn((userId: UserId, place: FileSearchInput["place"]) =>
+      taskFolderRoot(f.database, userId, place),
+    );
     const access = new TranscriptFileAccess({
       home,
       attachments,
       outputImageStore,
       admit,
       taskRoot: (context, runId) => transcriptTaskRoot(f.database, context, runId),
-      taskFolder: (userId, place) => taskFolderRoot(f.database, userId, place),
-      relativeToAgentHome: (c) => transcriptRelativeToAgentHome(f.database, c),
+      taskFolder,
       outputImages: (i) => resolveThreadOutputImages(f.database, i),
       outputImage: (i) => readThreadOutputImage(f.database, i),
     });
@@ -109,6 +110,7 @@ async function fixture(computer?: { asleep: boolean; readonly wake: () => Promis
       home,
       access,
       admit,
+      taskFolder,
       attachments,
       actor: { userId: task.userId, sessionId: "fixture-session" },
       close: async () => {
@@ -682,8 +684,8 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
         f.actor,
       ),
     ).toMatchObject({ status: "ok", sizeBytes: 9 });
-    // A task on another computer works in that computer's own folder: the same relative path
-    // there is a different file, so it is not shown from Agent home. An absolute path still is.
+    // A task on another computer works in that computer's own folder: links there open from
+    // that computer, never from Agent home.
     await f.enablePersonalRemoteAccess();
     const runnerId = createId("runner");
     const environmentId = createId("environment");
@@ -760,13 +762,26 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
     expect(
       await f.files.open({ threadId: away.thread.id, source: { ...remoteFile, path: p } }, f.actor),
     ).toEqual({ status: "unavailable" });
-    const resolve = vi.spyOn(f.home, "resolvePath");
+    // Without a Run, the Home still finds the task's folder on its own computer.
+    const openedWithoutRun = await f.files.open(
+      { threadId: away.thread.id, source: { kind: "path", path: "note.txt" } },
+      f.actor,
+    );
+    expect(openedWithoutRun).toMatchObject({
+      status: "ok",
+      preview: { kind: "text", text: "remote note" },
+    });
+    if (openedWithoutRun.status !== "ok") throw Error("Missing remote file without run");
     expect(
-      await f.files.open(
-        { threadId: away.thread.id, source: { kind: "path", path: "note.txt" } },
-        f.actor,
-      ),
-    ).toEqual({ status: "unavailable" });
+      Buffer.from(
+        (
+          await f.files.content(
+            { threadId: away.thread.id, resource: openedWithoutRun.resource },
+            f.actor,
+          )
+        ).bytes,
+      ).toString(),
+    ).toBe("remote note");
     // `~` is that computer's home too: its `~/note.txt` is not the Home computer's.
     expect(
       await f.files.open(
@@ -774,9 +789,11 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
         f.actor,
       ),
     ).toEqual({ status: "unavailable" });
-    expect(resolve).not.toHaveBeenCalled();
-    // Where the task runs is asked once for every link it shows, and not at all for absolute ones.
-    const where = vi.spyOn(f.access.options, "relativeToAgentHome");
+    expect(
+      await f.files.open({ threadId: away.thread.id, source: { kind: "path", path: p } }, f.actor),
+    ).toEqual({ status: "unavailable" });
+    // Where the task runs is asked once for all links without a Run, and not at all when each names a Run.
+    f.taskFolder.mockClear();
     const context = { threadId: away.thread.id, userId: f.task.userId };
     expect(
       await f.access.resolveMany(
@@ -784,13 +801,10 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
         context,
       ),
     ).toEqual([null, null, null]);
-    expect(where).toHaveBeenCalledTimes(1);
-    where.mockClear();
-    await f.access.resolveMany([{ kind: "path", path: p }], context);
-    expect(where).not.toHaveBeenCalled();
-    expect(
-      await f.files.open({ threadId: away.thread.id, source: { kind: "path", path: p } }, f.actor),
-    ).toMatchObject({ status: "ok", sizeBytes: 9 });
+    expect(f.taskFolder).toHaveBeenCalledTimes(1);
+    f.taskFolder.mockClear();
+    await f.access.resolveMany([remoteFile], context);
+    expect(f.taskFolder).not.toHaveBeenCalled();
     // A change of main computer moves Agent home, but leaves the other workspace in place.
     await f.database
       .updateTable("personalSettings")
@@ -801,14 +815,14 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
       computerId: runnerId,
       path: f.homePath,
     });
-    for (const path of ["note.txt", join(f.task.agentHome.path, "note.txt")]) {
-      expect(
-        await f.files.open(
-          { threadId: f.task.threadId, source: { kind: "path", runId: f.task.run.id, path } },
-          f.actor,
-        ),
-      ).toMatchObject({ status: "ok", preview: { kind: "text", text: "home note" } });
-    }
+    for (const path of ["note.txt", join(f.task.agentHome.path, "note.txt")])
+      for (const run of [{ runId: f.task.run.id }, {}])
+        expect(
+          await f.files.open(
+            { threadId: f.task.threadId, source: { kind: "path", ...run, path } },
+            f.actor,
+          ),
+        ).toMatchObject({ status: "ok", preview: { kind: "text", text: "home note" } });
     expect(
       await f.files.open({ threadId: away.thread.id, source: remoteFile }, f.actor),
     ).toMatchObject({ status: "ok", preview: { kind: "text", text: "remote note" } });
