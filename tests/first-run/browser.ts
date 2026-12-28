@@ -108,6 +108,9 @@ export async function signInAtAccount(input: {
   signIn.fields.set("password", input.password);
   const consentPage = await submit(signIn);
   if (!consentPage.page) throw new Error("Signing in left the account service before consent");
+  // A second computer of the same account: the app has its consent already and gets its answer now.
+  if (/<meta\b[^>]*http-equiv="refresh"/iu.test(consentPage.page.html))
+    return { callback: pageRefresh(consentPage.page).toString(), visited };
   const consent = pageForm(consentPage.page, "/consent");
   consent.fields.set("decision", "accept");
   const done = await submit(consent);
