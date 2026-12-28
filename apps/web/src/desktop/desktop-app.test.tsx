@@ -2543,6 +2543,47 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
+  it("says that Opensteer switches computers, for a minute, until the other one can be opened", async () => {
+    let revision = 1;
+    const ready = { ...cloudRow(), availableActions: ["select" as const] };
+    const starting = { ...cloudRow("offline"), id: ready.id };
+    const left = (deployments: DeploymentAccessDeployment[], handoff?: "pending") =>
+      snapshot({
+        account: ada as never,
+        deployments,
+        mainComputer: standing(handoff ? { handoff } : {}),
+        revision: revision++,
+      });
+    const heading = () => document.querySelector("h1")?.textContent;
+    // The window was in this Opensteer, which has the same number wherever it runs.
+    const mac = await app({ ...left([ready]), selectedDeploymentId: ready.id });
+    await mac.emit(left([], "pending"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // The account still names this computer, or no longer: there is nothing to set up here.
+      await mac.emit(left([]));
+      expect(heading()).toBe("Opensteer is switching computers");
+      expect(mac.text()).toContain("It’ll be back in a moment.");
+      const buttons = [...mac.container.querySelectorAll("button")].map((one) => one.textContent);
+      expect(buttons).toEqual(["Switch account"]);
+      // It is listed there, and starts.
+      await mac.emit(left([starting]));
+      expect(heading()).toBe("Opensteer is switching computers");
+      await act(async () => vi.advanceTimersByTime(60_000));
+      expect(heading()).toBe("Opensteer isn’t available right now");
+      expect(mac.button("Try again")).toBeDefined();
+      // Up again within the minute, it opens by itself.
+      await mac.emit(left([], "pending"));
+      await mac.emit(left([starting]));
+      expect(mac.bridge.select).not.toHaveBeenCalled();
+      await mac.emit(left([ready]));
+      expect(mac.bridge.select).toHaveBeenCalledWith({ deploymentId: ready.id });
+    } finally {
+      vi.useRealTimers();
+      await mac.close();
+    }
+  });
+
   it("opens by itself again once Opensteer moved here, though this window was in it before", async () => {
     let revision = 1;
     const place: DeploymentAccessDeployment = { ...cloudRow(), availableActions: ["select"] };
