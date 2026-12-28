@@ -241,9 +241,11 @@ describe("An agent whose connection to a cloud browser ends", () => {
     expect(heard.refused).toEqual(["503 Service Unavailable"]);
     expect(isError).toBe(true);
     // As for access lost at any other moment: not a word about whether the browser opened.
-    expect(structuredContent?.error).toMatchObject({
-      code: "conflict",
-      message: "The browser page attachment has ended.",
+    expect(structuredContent).toEqual({
+      status: "failed",
+      operationId: expect.any(String),
+      next: "It failed. Its details were withheld because this agent's access changed. Check the current state before trying again.",
+      isError: true,
     });
   });
 

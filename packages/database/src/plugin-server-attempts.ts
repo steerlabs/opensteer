@@ -6,6 +6,7 @@ import {
   admitCommand,
   admitExecution,
   admitPluginHomeSource,
+  commandAccessChangedMessage,
   commandNotFoundMessage,
   type AuthoritySubject,
 } from "./resource-access.js";
@@ -34,10 +35,7 @@ export async function admitPluginServerCommand(
   if (admission.answer === "now" && admission.execution) return admission.execution;
   throw new OpensteerError({
     code: admission.answer === "ask" ? "forbidden" : "not_found",
-    message:
-      admission.answer === "ask"
-        ? "This agent's access changed before the change was made."
-        : commandNotFoundMessage,
+    message: admission.answer === "ask" ? commandAccessChangedMessage : commandNotFoundMessage,
     ...(admission.answer === "ask" ? { reason: "authority-changed" } : {}),
   });
 }

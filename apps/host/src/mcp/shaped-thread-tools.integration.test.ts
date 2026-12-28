@@ -2918,7 +2918,17 @@ describeStore("shaped agent task tools", (it) => {
       }),
       operationKey: randomUUID(),
     });
-    const connectionId = createId("agentConnection");
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const { id: connectionId } = await connections.create({
+      userId: f.userId,
+      label: "Agent",
+      clientName: "Agent",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(connectionId, { accessHash: "2".repeat(64) });
     const connection: AgentCaller = {
       kind: "connection",
       grant: { scope: "everything" },
