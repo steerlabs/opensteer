@@ -1,4 +1,4 @@
-import { cantOpenText } from "@opensteer/control-plane-protocol";
+import { cantOpenText, leavingText } from "@opensteer/control-plane-protocol";
 import { companyGateReason } from "@opensteer/protocol";
 import {
   classifyClientFailure,
@@ -363,6 +363,8 @@ export function mainComputerAwayFor(
   options: { readonly home?: AwayHome } = {},
 ): MainComputerAwayWords | null {
   const issue = state.issue;
+  const leaving = leavingWords(issue);
+  if (leaving && state.showInterruption && state.phase !== "ready") return leaving;
   const asleep = state.asleep ?? issue?.asleep;
   const away =
     state.showInterruption &&
@@ -372,6 +374,18 @@ export function mainComputerAwayFor(
     (state.route ?? issue.route) !== "same-computer" &&
     ((options.home ?? "computer") !== "computer" || state.signedOut === true || asleep !== false);
   return away ? mainComputerAwayWords(state.name, state.signedOut === true, options) : null;
+}
+
+/** The Home said why it goes away for a moment; `ConnectionController` ends this after a minute. */
+function leavingWords(issue: ClientIssue | null): MainComputerAwayWords | null {
+  if (issue?.code !== "connection") return null;
+  return issue.reason === "updating" || issue.reason === "switching"
+    ? leavingText[issue.reason]
+    : null;
+}
+function leavingPresentation(issue: ClientIssue): ClientIssuePresentation | null {
+  const words = leavingWords(issue);
+  return words && { title: words.title, detail: words.detail, action: null };
 }
 
 /** A sleeping or paused computer comes back by itself; a server or a Cloud Computer is retried. */
@@ -414,6 +428,8 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     action: ClientIssuePresentation["action"] = null,
     detail: string | null = null,
   ): ClientIssuePresentation => ({ title, detail, action });
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"
@@ -628,6 +644,8 @@ export function presentConnectionGate(
       detail: null,
       action: null,
     };
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   const route = state.route ?? issue.route ?? null;
   const sameComputer = route === "same-computer";
   const value = {
@@ -709,6 +727,8 @@ export function presentConnectionDetail(
 ): ClientIssuePresentation {
   const name = clientDisplayName(issue.name, issue.target);
   const subject = clientDisplayName(issue.name, issue.target, true);
+  const leaving = leavingPresentation(issue);
+  if (leaving) return leaving;
   switch (issue.code) {
     case "connection":
       return issue.reason === "offline"

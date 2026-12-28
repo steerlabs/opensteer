@@ -17,6 +17,7 @@ import {
   type MessageOutboxStorage,
   type ConsumedDraftRevision,
   type MessageOutboxWrite,
+  type KeptElsewhere,
   type StoredMessage,
 } from "./message-outbox.js";
 
@@ -347,7 +348,7 @@ export function createMessageOutboxStorage(
     return saved;
   };
   const beforeMove = async (scope: ClientScope) => {
-    const found: { place: ClientScope; entry: StoredMessage; waits: boolean }[] = [];
+    const found: KeptElsewhere[] = [];
     for (const name of await records.keys!()) {
       if (!name.startsWith(keyPrefix) || name === key(scope)) continue;
       try {
@@ -357,13 +358,21 @@ export function createMessageOutboxStorage(
         if (
           key(place) !== name ||
           place.deploymentId !== scope.deploymentId ||
-          place.viewerId !== scope.viewerId ||
-          // Without a move only the sign-in differs, and a message is private to its sign-in.
-          !(moved(place, scope) || sameSignIn(place, scope))
+          place.viewerId !== scope.viewerId
         )
           continue;
         const waits = sameSignIn(place, scope);
-        for (const entry of parse(place, raw).entries) found.push({ place, entry, waits });
+        const comes = waits || moved(place, scope);
+        for (const entry of parse(place, raw).entries) {
+          // Without a move only the sign-in differs, and a message is private to its sign-in. One
+          // that came along with a move and still waits is not: a computer can sign in there twice.
+          const again =
+            !comes &&
+            place.authorityKey === scope.authorityKey &&
+            Boolean(entry.migrated && entry.signIn) &&
+            (entry.phase === "waiting" || entry.phase === "sending");
+          if (comes || again) found.push({ place, entry, waits, again });
+        }
       } catch {
         // A record no one can read keeps nothing else from coming back.
       }

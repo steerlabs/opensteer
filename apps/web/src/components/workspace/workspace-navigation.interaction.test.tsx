@@ -1197,7 +1197,10 @@ describe("a missing task", () => {
       return `/tasks/${missingId}${tabSearch(pageTab(source))}`;
     });
     const unavailable = () => element(".ref-unavailable").textContent;
-    expect(unavailable()).toContain("This isn't available");
+    // As soon as this device has read what it still has to send.
+    await until("The missing task was never said", () =>
+      expect(unavailable()).toContain("This isn't available"),
+    );
     expect(unavailable()).toContain("may have been deleted");
     await act(async () => client.mockMainComputer("restored"));
     expect(unavailable()).toContain("between the backup and the restore");

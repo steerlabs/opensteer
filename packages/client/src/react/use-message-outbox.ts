@@ -35,12 +35,19 @@ export function useTaskStarts(outbox: MessageOutbox | null): typeof noStarts {
   return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
 }
 
-/** The start this device holds for the task a view shows (`taskStart`); null shows none. */
+/**
+ * The start this device holds for the task a view shows (`taskStart`): null shows none, undefined
+ * says that what this device holds isn't read yet.
+ */
 export function useTaskStart(
   outbox: MessageOutbox | null,
   threadId: string | null,
-): StoredMessage | null {
-  const read = () => (outbox && threadId ? taskStart(outbox.getSnapshot(), threadId) : null);
+): StoredMessage | null | undefined {
+  const read = () => {
+    if (!outbox || !threadId) return null;
+    const held = outbox.getSnapshot();
+    return taskStart(held, threadId) ?? (held.loading ? undefined : null);
+  };
   return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
 }
 

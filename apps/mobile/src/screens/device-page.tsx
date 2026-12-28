@@ -157,6 +157,13 @@ function DevicePage(props: {
   const sessionOwners = useComputerSessionOwners(props.hostClient, sessions);
   /** False while the Home can't be reached: how the device is now is then not known. */
   const live = useShowsLive(props.hostClient.connection);
+  const signIns = useHostSelector(
+    props.hostClient,
+    useCallback(
+      (snapshot: HostSnapshot) => signInsAfterSwitch(snapshot, props.machineId),
+      [props.machineId],
+    ),
+  );
   const rules = useAccessSettings(props.hostClient, "device:" + props.machineId);
   const openAccess = useOpenAccess(props.deploymentId);
   const tasks = useOpenTask(props.deploymentId, props.hostClient);
@@ -675,12 +682,7 @@ function DevicePage(props: {
   }
 
   const flagged = attention();
-  const switching = runAgentsHere(
-    props.hostClient.getSnapshot(),
-    machine.id,
-    home.computer?.given === true,
-  );
-  const signIns = switching && signInsAfterSwitch(props.hostClient.getSnapshot(), machine.id);
+  const switching = runAgentsHere(props.hostClient.getSnapshot(), machine.id, home.computer);
   const agentsHere = runAgentsHereSection(switching, signIns, (target) => {
     const start = () =>
       run(() =>
@@ -694,7 +696,7 @@ function DevicePage(props: {
     else
       confirm({
         title: question.title,
-        message: question.detail,
+        message: [question.detail, signIns].filter(Boolean).join("\n\n"),
         confirm: mainComputerWords("switch.action"),
         onConfirm: start,
       });

@@ -4,7 +4,7 @@ import { splitLocalMessages, waitingMessageRows } from "./message-delivery-view.
 import { visibleTranscript } from "./transcript.js";
 import type { TranscriptEntry } from "./client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createId } from "@opensteer/core";
+import { createId, opensteerMovedReason } from "@opensteer/core";
 import {
   createMessageOutbox,
   projectMessageOutbox,
@@ -103,6 +103,39 @@ describe("app lifetime message delivery", () => {
     await outbox.restoreDraft("first");
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toEqual(["first", "second"]);
+    expect(outbox.getSnapshot().messages).toEqual([]);
+    outbox.dispose();
+  });
+  it("goes on waiting when the computer it is sent to says that Opensteer has moved", async () => {
+    vi.useFakeTimers();
+    const refusal = (reason: string, retryable: boolean) =>
+      new HostClientRequestError({
+        code: "conflict",
+        message: "Opensteer moves",
+        reason,
+        retryable,
+        status: 409,
+      });
+    // Switching, then moved while that computer still runs, then the new one.
+    const answers = [refusal("home-waiting", true), refusal(opensteerMovedReason, false)];
+    const sent: string[] = [];
+    const outbox = createMessageOutbox({
+      session: controlledClientSession(),
+      storage: storage().port,
+      drafts: { restore: async () => "restored" },
+      dispatch: async (cmd) => {
+        const refused = answers.shift();
+        if (refused) throw refused;
+        sent.push(cmd.idempotencyKey);
+        return { messageId: "message", threadId: "thr_acknowledged" };
+      },
+    });
+    await outbox.enqueue(command("in the pause"));
+    await vi.advanceTimersByTimeAsync(0);
+    while (answers.length) await vi.advanceTimersByTimeAsync(500);
+    expect(outbox.getSnapshot().messages).toMatchObject([{ phase: "waiting" }]);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(sent).toEqual(["in the pause"]);
     expect(outbox.getSnapshot().messages).toEqual([]);
     outbox.dispose();
   });
@@ -209,7 +242,8 @@ describe("app lifetime message delivery", () => {
           attempted: false,
           phase: "waiting",
         });
-      return { go, home, open, outbox, put, sent, session, signIns, store };
+      const answer = (value: boolean) => (answers = value);
+      return { answer, go, home, open, outbox, put, sent, session, signIns, store };
     }
     const rows = (outbox: MessageOutbox) =>
       outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
@@ -226,6 +260,53 @@ describe("app lifetime message delivery", () => {
       await go(moved(home));
       expect(sent).toHaveLength(2);
       outbox.dispose();
+    });
+    describe("when its computer signs in there once more before it went out", () => {
+      const again = (home: ClientScope, name = "signed in once more") => ({
+        ...moved(home),
+        loginId: clientLoginId(name),
+      });
+      /** It has come along to the first sign-in there, and waits. */
+      async function arrived() {
+        const it = await waiting();
+        const first = moved(it.home);
+        it.signIns.kept = new Set([it.home.loginId, first.loginId]);
+        it.answer(false);
+        await it.go(first);
+        expect(rows(it.outbox)).toEqual([["in the pause", "waiting", undefined]]);
+        it.answer(true);
+        return { ...it, first };
+      }
+      it("comes along, and goes out by itself while both sign-ins are known", async () => {
+        const { go, home, outbox, sent, store } = await arrived();
+        await go(again(home));
+        expect(sent).toEqual(["in the pause"]);
+        expect(rows(outbox)).toEqual([]);
+        expect(store.records.size).toBe(0);
+        outbox.dispose();
+      });
+      it("is shown and not sent where either of them was ended", async () => {
+        for (const ended of ["first", "home"] as const) {
+          const it = await arrived();
+          it.signIns.kept = new Set([(ended === "first" ? it.home : it.first).loginId]);
+          await it.go(again(it.home));
+          expect(rows(it.outbox), ended).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+          expect(it.sent, ended).toEqual([]);
+          // Refused now, it is as private to its sign-in as any other.
+          await it.go(again(it.home, "another day"));
+          expect(rows(it.outbox), ended).toEqual([]);
+          expect(it.sent, ended).toEqual([]);
+          it.outbox.dispose();
+        }
+      });
+      it("never comes to someone else", async () => {
+        const { first, go, home, outbox, sent, signIns } = await arrived();
+        signIns.kept = new Set([home.loginId, first.loginId]);
+        await go({ ...again(home), viewerId: "someone else" });
+        expect(rows(outbox)).toEqual([]);
+        expect(sent).toEqual([]);
+        outbox.dispose();
+      });
     });
     it("knows its sign-in by the name the Opensteer has for it, as on a phone", async () => {
       const session = clientLoginId("the session at the Home");
@@ -306,11 +387,13 @@ describe("app lifetime message delivery", () => {
       session.change({ phase: "recovering" });
       await go(moved(home));
       expect(rows(outbox)).toEqual([]);
-      expect(outbox.getSnapshot().loading).toBe(false);
+      // It says so: nobody may call a task missing that it is about to send.
+      expect(outbox.getSnapshot().loading).toBe(true);
       expect(store.records.size).toBe(1);
       session.change({ phase: "ready", readyRevision: 2 });
       await vi.advanceTimersByTimeAsync(0);
       expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(outbox.getSnapshot().loading).toBe(false);
       expect(sent).toEqual([]);
       outbox.dispose();
     });
@@ -1046,15 +1129,23 @@ it("surfaces a full legacy queue and imports the remainder when a slot is freed"
   });
   try {
     await vi.advanceTimersByTimeAsync(0);
-    expect(outbox.getSnapshot()).toMatchObject({ loading: false, issue: null });
+    // The Home hasn't said yet who this is.
+    expect(outbox.getSnapshot()).toMatchObject({ loading: true, issue: null });
     expect(outbox.getSnapshot().messages).toHaveLength(48);
     expect(legacy.size).toBe(1);
     outbox.observe([{ id: "existing-message", clientSendKey: "legacy-0" }]);
-    session.change({ phase: "ready", readyRevision: 2 });
+    // Ready is enough, whether or not the connection counts it.
+    session.change({ phase: "ready" });
     await vi.advanceTimersByTimeAsync(0);
     expect(outbox.getSnapshot().messages).toHaveLength(48);
     expect(outbox.getSnapshot().messages.some((row) => row.localId === "legacy-48")).toBe(true);
     expect(legacy.size).toBe(0);
+    expect(outbox.getSnapshot().loading).toBe(false);
+    // Read once, it stays so while the connection is lost.
+    session.change({ phase: "recovering", visibility: "background" });
+    session.change({ visibility: "foreground" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outbox.getSnapshot().loading).toBe(false);
   } finally {
     outbox.dispose();
   }

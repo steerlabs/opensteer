@@ -421,6 +421,8 @@ export class MainComputerMove {
   #again = false;
   #transferChanged = false;
   #retry = 0;
+  /** How often it looked while the agents rest, since the move last went on. */
+  #restingLooks = 0;
   #cancelTimer: (() => void) | null = null;
   #cancelLook: (() => void) | null = null;
   #looks: ChangeLooks | null = null;
@@ -1024,6 +1026,8 @@ export class MainComputerMove {
     this.#retry = 0;
     if (outcome === "again") this.#again = true;
     // Nothing offered yet, everything here, or offered no longer: the Account says how it goes on.
+    // With everything here the agents rest already, and the last of it comes in a moment.
+    else if (outcome === "done") this.#lookWhileResting();
     else this.#schedule(this.#pollMilliseconds);
   }
 
@@ -1180,10 +1184,11 @@ export class MainComputerMove {
     if (state === "superseded") return this.#stop(record);
     // Completion is the Account naming this Host; the next pass reads it.
     this.#problem = null;
-    this.#schedule(this.#pollMilliseconds);
+    this.#lookWhileResting();
   }
 
   async #write(record: MoveRecord): Promise<MoveRecord> {
+    this.#restingLooks = 0;
     await this.#ports.files.writeRecord(record);
     this.#record = record;
     return record;
@@ -1291,6 +1296,12 @@ export class MainComputerMove {
     this.#retry = 0;
     this.#cancelTimer?.();
     this.#cancelTimer = null;
+  }
+
+  /** The agents rest and everybody waits for the next look: every second, for a minute. */
+  #lookWhileResting(): void {
+    this.#restingLooks += 1;
+    this.#schedule(Math.min(this.#pollMilliseconds, this.#restingLooks > 60 ? Infinity : 1_000));
   }
 
   #schedule(ms: number): void {

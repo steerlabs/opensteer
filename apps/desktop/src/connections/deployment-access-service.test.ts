@@ -4043,6 +4043,28 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("still hands over while no list names a place, neither this computer nor the other", async () => {
+    const here = {
+      ...deployment({ onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const mac = mainComputer({ deployments: [here], personal: readyPersonalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await mac.service.handoff(here.id, async () => {
+      mac.fixture.replaceCatalog({ deployments: [], selectedDeploymentId: null });
+      mac.fixture.emitPersonal({ ...personalStatus, deploymentId: null, state: "stopped" });
+      await settle();
+      expect(mac.service.snapshot()).toMatchObject({
+        deployments: [],
+        mainComputer: { elsewhere: null, handoff: "pending" },
+      });
+      mac.fixture.emitJoined([here.id]);
+    });
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    mac.service.dispose();
+  });
+
   it("opens the window again on the computer Opensteer moved away from", async () => {
     const elsewhere = deployment({ source: "account" });
     const here = {

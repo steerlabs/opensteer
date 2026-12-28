@@ -11,6 +11,7 @@ import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   companyCapability,
   companyGateReason,
+  homeLeavingCloseCode,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
 import type {
@@ -36,7 +37,7 @@ import {
   ClientOperationError,
   unrefTimer,
 } from "../connections/operation-error.js";
-import { HostTransportError } from "../connections/host-transport-error.js";
+import { homeLeavingReasons, HostTransportError } from "../connections/host-transport-error.js";
 import { HostResponseDeadline } from "../connections/host-response-deadline.js";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { assertMessageLogin, disposeMessageOutbox } from "./message-outbox.js";
@@ -194,7 +195,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
+import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -1933,11 +1934,16 @@ export class HttpHostClient {
       placeQueue = undefined;
       this.#runPlaces.flush();
     };
+    let removed = false;
     const release = detail.transcript.subscribe(() => {
       const state = detail.transcript.getSnapshot();
-      if (state.removed) {
+      // Asked again, the old answer stays until the new one: the Home may have made it since.
+      if (state.removed && removed) return;
+      removed = state.removed;
+      if (removed) {
         clearPlaces();
-        this.#removeTask(threadId);
+        // One the Home hasn't made yet isn't a removed one: what its start answers still counts.
+        if (heldThread(this.#snapshot, threadId)) this.#removeTask(threadId);
         this.#clearDetailReads(threadId, true);
         const threads = this.#snapshot.threads.filter(({ id }) => id !== threadId);
         const lookups = Object.entries(this.#snapshot.threadLookups)
@@ -6083,6 +6089,12 @@ export class HttpHostClient {
       if (event.code === 4401 || (event.code === 4003 && event.reason === "Session ended"))
         this.#expireSession();
       else if (event.code === 4403) this.#socketFailed(sessionRefusal(403));
+      else if (event.code === homeLeavingCloseCode)
+        this.#socketFailed(
+          new HostTransportError("unreachable", {
+            reason: homeLeavingReasons[event.reason === "switching" ? "switching" : "updating"],
+          }),
+        );
       else {
         if (event.code !== unsupportedVersionCloseCode) {
           failed();

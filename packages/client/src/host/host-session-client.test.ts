@@ -5,6 +5,7 @@ import { createClientAction } from "../actions/client-action.js";
 import {
   expectedMutationSessionHeader,
   lastTabIcon,
+  homeLeavingCloseCode,
   unsupportedVersionCloseCode,
 } from "@opensteer/protocol";
 import type { ScopedClientMessage } from "@opensteer/protocol/personal-sync";
@@ -766,6 +767,38 @@ describe("personal connection admission", () => {
     }
   });
 
+  it.each([
+    { said: "updating", hears: "updating" },
+    { said: "switching", hears: "switching" },
+    // A word from a newer Home is no reason to doubt the code.
+    { said: "something newer", hears: "updating" },
+  ])("hears why its Home goes away ($said), and forgets it once it is back", async (word) => {
+    const host = new MockPersonalHost();
+    const sockets: MockPersonalSocket[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: () => {
+        const socket = host.connect() as MockPersonalSocket;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const leave = () =>
+      sockets.at(-1)!.emit("close", { code: homeLeavingCloseCode, reason: word.said });
+    const issue = () => client.connection.getSnapshot().issue;
+    try {
+      await client.load();
+      expect(client.connection.getSnapshot().phase).toBe("ready");
+      leave();
+      await vi.waitFor(() => expect(issue()).toMatchObject({ reason: word.hears }));
+      await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(1));
+      await vi.waitFor(() => expect(client.connection.getSnapshot().phase).toBe("ready"));
+      expect(issue()).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("attempts personal attach even while OS reports offline, promotes network on ready, and aborts the old path on handover", async () => {
     const listeners = new Set<(network: ClientNetworkState, path: ClientNetworkPath) => void>();
     const change = (state: ClientNetworkState, path: ClientNetworkPath) =>
@@ -1201,6 +1234,59 @@ it("reads a task once the Home has made it, in every view that was open before",
   } finally {
     client.dispose();
     other.dispose();
+    host.dispose();
+  }
+});
+
+it("keeps a task the Home just made while its view asks for it again", async () => {
+  const host = new MockPersonalHost();
+  // What the Home tells over its connection waits here while the test holds it.
+  let held: (() => void)[] | null = null;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: host.fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const deliver = socket.deliver.bind(socket);
+      socket.deliver = (frame) => {
+        if (held) held.push(() => deliver(frame));
+        else deliver(frame);
+      };
+      return socket;
+    },
+  });
+  try {
+    const threadId = createId("thread");
+    await client.load();
+    client.activateThread(threadId);
+    await vi.waitFor(() => expect(client.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    const seed = host.client.getSnapshot();
+    const harness = seed.harnesses[0]!;
+    held = [];
+    await client.dispatch({
+      type: "thread.start",
+      threadId,
+      content: [{ type: "text", text: "Start task" }],
+      idempotencyKey: crypto.randomUUID(),
+      environmentId: harness.environmentId,
+      execution: {
+        harnessInstanceId: harness.id,
+        modelSelection: seed.threads[0]!.modelSelection,
+      },
+    });
+    const drawn = () => client.getSnapshot().threads.some(({ id }) => id === threadId);
+    expect(drawn()).toBe(true);
+    const seen: boolean[] = [];
+    client.subscribe(() => seen.push(drawn()));
+    // The list names the task, the view asks again, and only then the Home shows it.
+    await vi.waitFor(() => {
+      held!.splice(0).forEach((tell) => tell());
+      expect(client.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true);
+    });
+    expect(seen).not.toHaveLength(0);
+    expect(seen).not.toContain(false);
+  } finally {
+    client.dispose();
     host.dispose();
   }
 });
