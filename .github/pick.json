@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["pnpm --filter @opensteer/desktop build:process-supervisor > /dev/null; pnpm exec vitest run apps/mobile packages/client"], "types": [], "lint": []}
