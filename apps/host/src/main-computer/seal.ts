@@ -26,6 +26,7 @@ export interface MainComputerSealPorts {
   readonly endAppSessions?: () => Promise<void>;
   /** Restarts the work-starting loops: what waited goes on. */
   readonly wakeWork: () => void;
+  /** How long Runs may take to end on their own: 10 seconds. */
   readonly graceMs?: number;
   readonly stopGraceMs?: number;
   readonly pollMs?: number;
@@ -94,7 +95,7 @@ export class MainComputerSeal {
     await this.#ports.state.seal({ transferId, at: new Date(this.#now()) });
     this.#ports.fence?.(true);
     await this.#ports.stopWork?.();
-    if (!(await this.#settledWithin(this.#ports.graceMs ?? 30_000, signal))) {
+    if (!(await this.#settledWithin(this.#ports.graceMs ?? 10_000, signal))) {
       signal?.throwIfAborted();
       const { runs } = await this.#ports.inFlight();
       for (const run of runs) {
