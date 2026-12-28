@@ -275,8 +275,8 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cloud = useCloudComputer(useCloudComputerAccount()).views;
-  const given = cloud !== null && currentCloudComputer(cloud.computers)?.given === true;
-  const view = runAgentsHere(snapshot, machineId, given);
+  const leaves = cloud && currentCloudComputer(cloud.computers);
+  const view = runAgentsHere(snapshot, machineId, leaves);
   const signIns = useSignInsAfterSwitch(machineId);
   if (!view) return null;
   const { line, question, target } = view;

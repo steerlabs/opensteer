@@ -2,6 +2,7 @@ import {
   cantOpenText,
   type CantOpenReason,
   type CantOpenText,
+  type CloudComputerView,
   type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import { clientDisplayName } from "../feedback/client-issue.js";
@@ -57,9 +58,13 @@ export const mainComputerCopy = {
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your task history moves to {computer}. Your Cloud Computer turns off and its subscription ends. Unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+    "Your task history moves to {computer}. {off}. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
   "switch.leavesGivenCloudDetail":
-    "Your task history moves to {computer}. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
+    "Your task history moves to {computer}. {off}. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it, and you can’t turn it on again yourself. Opensteer support can, within 30 days. After that, they can be deleted.",
+  "switch.cloudOff": "Your Cloud Computer turns off",
+  "switch.cloudOffEnds": "Your Cloud Computer turns off, and programs still running on {them} end",
+  "switch.cloudOffEndsKept":
+    "Your Cloud Computer turns off, even with {setting} on, and programs still running on {them} end",
   "starting.title": "Starting your Cloud Computer.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
@@ -376,11 +381,22 @@ export interface RunAgentsHereView {
   readonly question: { readonly title: string; readonly detail: string } | null;
 }
 
+/** That it turns off, and what ends with it: nothing more where its Linux was never started. */
+function cloudTurnsOff(cloud: CloudComputerView | null): string {
+  const linux = cloud?.status === "ready" ? cloud.workspace : undefined;
+  if (!cloud || !linux || linux.state === "available") return mainComputerWords("switch.cloudOff");
+  const extra = linux.activeWorkers;
+  return mainComputerWords(linux.alwaysOn ? "switch.cloudOffEndsKept" : "switch.cloudOffEnds", {
+    setting: cloud.personalLinux ? "Keep computer running" : "Keep Linux running",
+    them: extra ? `it and on ${extra} extra ${extra === 1 ? "computer" : "computers"}` : "it",
+  });
+}
+
 export function runAgentsHere(
   snapshot: Pick<HostSnapshot, "identityConfig" | "machines" | "mainComputer">,
   machineId: string,
-  /** The Cloud Computer it leaves was given by Opensteer: there is no subscription to end. */
-  given = false,
+  /** The Cloud Computer it leaves, where the app knows it. */
+  cloud: CloudComputerView | null = null,
 ): RunAgentsHereView | null {
   const status = snapshot.mainComputer;
   if (status?.state !== "ok" || status.change) return null;
@@ -395,8 +411,8 @@ export function runAgentsHere(
         ? {
             title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
             detail: mainComputerWords(
-              given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
-              { computer: machine.name },
+              cloud?.given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
+              { computer: machine.name, off: cloudTurnsOff(cloud) },
             ),
           }
         : null,
