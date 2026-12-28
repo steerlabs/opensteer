@@ -40,6 +40,7 @@ import {
   assertHomeTakesChanges,
   assertRequestOriginMayContinue,
   lineageEndedMessage,
+  meetsConnectionFloor,
   readLiveAgentConnectionRow,
   type ExecutionGrantTarget,
 } from "./resource-access.js";
@@ -1374,9 +1375,33 @@ export async function refuseUnsentHandedOffAgentOperation(
 }
 
 /**
+ * Whether an operation's connection still has the access the operation was admitted under; more
+ * access since takes nothing back. `lock` holds it so, `FOR SHARE` like the hand-off itself.
+ */
+export async function operationAccessHeld(
+  database: Kysely<DatabaseSchema>,
+  operation: Pick<AgentOperationRow, "connectionId" | "grantRevision" | "mode" | "userId">,
+  { lock = false }: { readonly lock?: boolean } = {},
+): Promise<boolean> {
+  const connection = await readLiveAgentConnectionRow(
+    database,
+    operation.userId,
+    operation.connectionId,
+    lock,
+    { acting: false },
+  );
+  return (
+    connection !== undefined &&
+    meetsConnectionFloor(connection, operation.grantRevision, operation.mode)
+  );
+}
+
+/**
  * The terminal outcome of a handed-off operation; `unknown` is never retried. An unknown one
  * carries why it ended where the Home knows it (`ending`); the evidence a Disconnect reads
- * (`terminalEvidenceAt`, `contactLostAt`) is the same whatever the cause.
+ * (`terminalEvidenceAt`, `contactLostAt`) is the same whatever the cause. Its summary is kept
+ * while its connection has the access it ran under. `homeWords`: the summary is the Home's own
+ * sentence and says nothing of the work.
  */
 export async function settleAgentOperation(
   database: Kysely<DatabaseSchema>,
@@ -1384,9 +1409,22 @@ export async function settleAgentOperation(
   outcome: Exclude<AgentOperationOutcome, "refused">,
   summary: Readonly<Record<string, unknown>> | null,
   ending: AgentOperationEnding | null = null,
+  { homeWords = false }: { readonly homeWords?: boolean } = {},
 ): Promise<AgentOperationRow | null> {
   const state: AgentOperationState = outcome;
   return commitPersonalMutation(database, async (tx) => {
+    const operation =
+      summary && !homeWords
+        ? await tx
+            .selectFrom("agentOperations")
+            .select(["connectionId", "grantRevision", "mode", "userId"])
+            .where("id", "=", id)
+            .executeTakeFirst()
+        : undefined;
+    const kept =
+      homeWords || (operation && (await operationAccessHeld(tx, operation, { lock: true })))
+        ? summary
+        : null;
     const now = new Date();
     // The agent's open work was busy until this moment: its quiet limit counts from here, not
     // from the call's start, so work approved late or running long never closes early. Its row
@@ -1414,7 +1452,7 @@ export async function settleAgentOperation(
           // The executor ran in this process and has returned: that is the end of the attempt.
           terminalEvidenceAt: now,
           ...(outcome === "unknown" ? { contactLostAt: now, ending } : {}),
-          resultSummary: summary ? jsonValue(summary) : null,
+          resultSummary: kept ? jsonValue(kept) : null,
         })
         .where("id", "=", id)
         .where("state", "=", "handed-off")

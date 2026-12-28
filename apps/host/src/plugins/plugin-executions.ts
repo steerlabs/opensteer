@@ -768,7 +768,10 @@ export class PluginExecutions {
           .where("terminalEvidenceAt", "is", null)
           .executeTakeFirst();
         if (settled.numUpdatedRows !== 1n) return false;
-        if (operation) await settleAgentOperation(tx, operation.id, "failed", { reason });
+        if (operation)
+          await settleAgentOperation(tx, operation.id, "failed", { reason }, null, {
+            homeWords: true,
+          });
         return true;
       });
       if (ended) this.#changes.emit(row.id);

@@ -37,6 +37,7 @@ import {
   AgentOperationIdSchema,
   OpensteerError,
   hiddenTarget,
+  hiddenTargetMessage,
   formatReferenceLink,
   ToolBlockedError,
   ThreadIdSchema,
@@ -60,9 +61,12 @@ import {
   agentOperationGrantTarget,
   agentWorkOpen,
   connectionAfterChange,
+  commandAccessChangedMessage,
+  connectionChangeSince,
   findAgentOperation,
   AgentStopped,
   liveAgentConnection,
+  operationAccessHeld,
   shownDeviceThings,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
@@ -216,6 +220,12 @@ interface McpCall {
   ended?: Promise<AgentAccessChange>;
 }
 
+/** The Home's fixed words for what an access does not reach, and the code each goes with. */
+const accessRefusalCodes: ReadonlyMap<string, string> = new Map([
+  [hiddenTargetMessage, "not_found"],
+  [commandAccessChangedMessage, "access_changed"],
+]);
+
 /**
  * The one rule for a call answered after its authority ended or changed: its answer is its
  * receipt, never its content. The receipt is the operation's true status, its operationId when it
@@ -224,7 +234,7 @@ interface McpCall {
  * Home's words alone.
  */
 async function receiptAfterAccessChange(
-  result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>,
+  result: { readonly content?: unknown; readonly structuredContent?: unknown },
   change: AgentAccessChange,
   commandEffect?: McpCall["commandEffect"],
 ) {
@@ -242,12 +252,16 @@ async function receiptAfterAccessChange(
   const receipt = result.structuredContent as Record<string, unknown> | undefined;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
   const status = receipt?.status;
-  if (commandEffect || !operationId)
-    return agentToolFailureResult({
-      code: "access_changed",
-      message: words.message,
-      next: words.next,
-    });
+  if (commandEffect || !operationId) {
+    // A refusal by the changed access itself, in the Home's fixed words, says it already.
+    const refused = z.object({ message: z.string() }).safeParse(receipt?.error).data?.message;
+    const code = change === "changed" ? accessRefusalCodes.get(refused ?? "") : undefined;
+    return agentToolFailureResult(
+      code && refused
+        ? { code, message: refused, next: null }
+        : { code: "access_changed", message: words.message, next: words.next },
+    );
+  }
   const identity = { operationId };
   // The Home's own ending sentences, kept where the work said one of them; nothing else of it.
   const error = z
@@ -1184,12 +1198,60 @@ export class OpensteerMcpService {
     return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller, true);
   }
 
+  /** Every answer to a tool call, given as its caller stands now (`receiptAfterAccessChange`). */
   async #callToolResult(
     name: string,
     args: unknown,
     identity: Parameters<OpensteerMcpService["callToolResult"]>[3],
     resolveCaller: () => Promise<AgentCaller>,
     pluginHome = false,
+  ) {
+    const call: { caller?: AgentCaller; commandEffect?: McpCall["commandEffect"] } = {};
+    const result = await this.#toolResult(
+      name,
+      args,
+      {
+        ...identity,
+        observeCommandEffect: (type, readStatus) => {
+          // Both ways a receipt is made read the same status, once.
+          let status: ReturnType<typeof readStatus> | undefined;
+          const read = () => (status ??= readStatus());
+          call.commandEffect = [type, read];
+          identity.observeCommandEffect?.(type, read);
+        },
+      },
+      resolveCaller,
+      pluginHome,
+      (admitted) => (call.caller = admitted),
+    );
+    const change = call.caller && (await this.#changeSince(call.caller, name));
+    return change ? receiptAfterAccessChange(result, change, call.commandEffect) : result;
+  }
+
+  /**
+   * What happened to the access a connected agent's call was admitted with; one that can't be
+   * read has ended.
+   */
+  async #changeSince(caller: AgentCaller, tool: string): Promise<AgentAccessChange | null> {
+    const database = this.options.store.database;
+    if (caller.kind !== "connection" || !database) return null;
+    return connectionChangeSince(database, caller.userId, {
+      agentConnectionId: caller.connectionId,
+      grantRevision: caller.grantRevision,
+      accessMode: caller.accessMode,
+    }).catch((error: unknown) => {
+      this.options.onToolError?.(error, tool);
+      return "ended" as const;
+    });
+  }
+
+  async #toolResult(
+    name: string,
+    args: unknown,
+    identity: Parameters<OpensteerMcpService["callToolResult"]>[3],
+    resolveCaller: () => Promise<AgentCaller>,
+    pluginHome: boolean,
+    admitted: (caller: AgentCaller) => void,
   ) {
     let tool = toolNamed(name);
     const present =
@@ -1243,6 +1305,7 @@ export class OpensteerMcpService {
           },
           pluginHome,
           delivery,
+          admitted,
         ),
         signal,
       );
@@ -1412,6 +1475,7 @@ export class OpensteerMcpService {
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
     pluginHome = false,
     delivery?: RequestDelivery,
+    admitted?: (caller: AgentCaller) => void,
   ): Promise<Record<string, unknown> | string> {
     let caller = identity.caller ?? (await authenticate());
     // Stop holds for every call a connected agent makes, a repeat of a finished one included,
@@ -1423,6 +1487,7 @@ export class OpensteerMcpService {
         caller = await connectionAsItStands(this.options.store.database, caller);
       else if (caller.stopped) throw new AgentStopped();
     }
+    admitted?.(caller);
     const found = toolNamed(name, caller);
     if (!found) throw await this.#unknownToolFor(caller, name);
     const tool = found;
@@ -1518,6 +1583,8 @@ export class OpensteerMcpService {
             status === "completed" && name === "ask_person" && row.requestId
               ? await this.options.store.requests.get(row.requestId)
               : null;
+          if (request && !(await operationAccessHeld(database, row)))
+            return { ...base, status, next: agentWithheldNext("completed", "changed") };
           const answer =
             request?.status === "fulfilled" && request.response?.kind === "form"
               ? request.response.answers.question_1?.[0]

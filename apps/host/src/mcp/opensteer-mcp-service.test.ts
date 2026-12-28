@@ -997,6 +997,69 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
+  for (const name of ["opensteer_task_wait", "opensteer_request_read"] as const)
+    it(`answers ${name} as the agent's access stands when it ends`, async () => {
+      const stub = standingDatabase();
+      const f = await httpFixture(stub.database);
+      const caller = f.callers.get("connection")!;
+      const live = (grantRevision: number) => liveStanding(caller.accessMode, grantRevision);
+      const gates: (() => void)[] = [];
+      const found = createId("request");
+      f.handlers[name] = async () => {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        const request = { id: found, kind: "person.question" };
+        return (
+          name === "opensteer_task_wait"
+            ? { status: "running", items: [], hasMore: false, pendingRequest: request }
+            : { request: { ...request, status: "pending", createdAt: new Date().toISOString() } }
+        ) as never;
+      };
+      const client = await connect(f.url, "connection");
+      // Only the row changes: nothing tells the Home's sessions of it.
+      const answer = async (standing: Record<string, unknown>) => {
+        stub.state.standing = live(1);
+        const answered = client.callTool({
+          name,
+          arguments:
+            name === "opensteer_task_wait"
+              ? { taskId: f.thread.id }
+              : { requestId: createId("request"), waitMs: 1_000 },
+        });
+        await vi.waitFor(() => expect(gates).toHaveLength(1));
+        stub.state.standing = standing;
+        gates.shift()!();
+        return answered;
+      };
+      try {
+        for (const standing of [live(1), live(2)])
+          expect(JSON.stringify(await answer(standing))).toContain(found);
+        for (const [standing, message] of [
+          [
+            { ...live(2), connectionState: "ended", cleanupReason: "revoked" },
+            "The person disconnected this agent.",
+          ],
+          [
+            {
+              ...live(2),
+              grant: { scope: "selected", tasks: true, resources: [] },
+              cleanupMinimumGrantRevision: 2,
+              cleanupMaximumMode: caller.accessMode,
+            },
+            "The person changed this agent's access.",
+          ],
+        ] as const) {
+          const result = await answer(standing);
+          expect(JSON.stringify(result)).not.toContain(found);
+          expect(result.structuredContent).toMatchObject({
+            error: { code: "access_changed", message },
+          });
+        }
+      } finally {
+        for (const resolve of gates) resolve();
+        await client.close();
+        await f.service.close();
+      }
+    });
   it("counts in-flight detached servers and frees revoked sessions", async () => {
     const stub = standingDatabase();
     const f = await httpFixture(stub.database);

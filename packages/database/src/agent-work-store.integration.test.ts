@@ -320,6 +320,47 @@ describeStore("a connected agent's work, and the person's Stop", (it) => {
     ]);
   });
 
+  it("keeps a settled operation's summary while its connection has the access it ran under, and its end always", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connections, connect, admit } = await setup(storeFixture);
+    const connectionId = await connect();
+    const work = await openAgentWork(database, { userId: f.userId, connectionId });
+    const run = async (operationKey: string) => {
+      const { operation } = await admit(work, operationKey);
+      const running = await handOffAgentOperation(database, {
+        userId: f.userId,
+        agentConnectionId: connectionId,
+        generation: work.generation,
+        reviewed: await decideAgentOperation(database, operation, { by: "full-access" }),
+      });
+      return running!.id;
+    };
+    const settled = async (id: AgentOperationRow["id"]) => {
+      await settleAgentOperation(database, id, "completed", { lines: 1 });
+      return database
+        .selectFrom("agentOperations")
+        .select(["state", "resultSummary", "terminalEvidenceAt"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    };
+    const [before, lowered, ended] = [
+      await run("before"),
+      await run("lowered"),
+      await run("ended"),
+    ];
+    const end = { state: "completed", terminalEvidenceAt: expect.any(Date) };
+    expect(await settled(before)).toEqual({ ...end, resultSummary: { lines: 1 } });
+    await connections.update(f.userId, {
+      connectionId,
+      expectedRevision: 1,
+      accessMode: "approval-required",
+    });
+    expect(await settled(lowered)).toEqual({ ...end, resultSummary: null });
+    await connections.revoke(f.userId, connectionId);
+    expect(await settled(ended)).toEqual({ ...end, resultSummary: null });
+  });
+
   it("ends quiet work's operation waiting on the person as its ask expired, the rest as quiet", async ({
     storeFixture,
   }) => {

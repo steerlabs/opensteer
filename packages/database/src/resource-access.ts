@@ -49,6 +49,7 @@ import {
   minThreadAccessMode,
   OpensteerError,
   raisedBeforeEffect,
+  type AgentAccessChange,
   type AgentConnectionId,
   type AgentGrant,
   type AgentGrantResource,
@@ -1087,6 +1088,33 @@ export async function connectionAfterChange(
 }
 
 /**
+ * What happened to a connection since `held` was read from it, from the one statement of its
+ * standing; null while nothing of it was taken back (`meetsConnectionFloor`), even for a moment.
+ */
+export async function connectionChangeSince(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  held: Pick<AgentConnectionAuthority, "agentConnectionId" | "grantRevision" | "accessMode">,
+): Promise<AgentAccessChange | null> {
+  const now = await readLiveAgentConnectionRow(
+    database,
+    ownerUserId,
+    held.agentConnectionId,
+    false,
+    { acting: false },
+  );
+  if (!now) {
+    const after = await connectionAfterChange(database, ownerUserId, held.agentConnectionId);
+    if (after === "live") return "changed";
+    return after === "revoked" ? "disconnected" : after === "expired" ? "expired" : "ended";
+  }
+  return meetsConnectionFloor(now, held.grantRevision, held.accessMode) &&
+    threadAccessModeAtMost(held.accessMode, now.accessMode)
+    ? null
+    : "changed";
+}
+
+/**
  * The connection delegated work may still run for: live, and still granted Tasks. Its work is the
  * person's tasks', which Stop does not reach.
  */
@@ -1105,7 +1133,10 @@ export async function liveDelegatingConnection(
 }
 
 export function meetsConnectionFloor(
-  connection: Awaited<ReturnType<typeof liveAgentConnection>>,
+  connection: Pick<
+    Awaited<ReturnType<typeof liveAgentConnection>>,
+    "cleanupMinimumGrantRevision" | "cleanupMaximumMode"
+  >,
   revision: number | null,
   mode: ThreadAccessMode | null,
 ): boolean {
@@ -3054,6 +3085,8 @@ export async function commandCallerHolder(
 }
 
 export const commandNotFoundMessage = "That item is unavailable.";
+export const commandAccessChangedMessage =
+  "This agent's access changed before the change was made.";
 
 /**
  * At commit, inside the effect's transaction: the command must still be `now` for this agent, on
@@ -3071,7 +3104,7 @@ export async function assertCommandAdmitted(
   throw new OpensteerError({
     code: "forbidden",
     reason: "authority-changed",
-    message: "This agent's access changed before the change was made.",
+    message: commandAccessChangedMessage,
   });
 }
 

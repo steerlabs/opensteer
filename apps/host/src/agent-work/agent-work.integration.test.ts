@@ -4,8 +4,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   AgentConnectionIdSchema,
+  AgentOperationIdSchema,
   BrowserSessionIdSchema,
   DeviceIdSchema,
+  RequestIdSchema,
   ToolBlockedError,
   agentOperationEndingSentence,
   agentOperationEndingWords,
@@ -37,6 +39,7 @@ import type { RealtimeHub } from "@opensteer/orchestration";
 import { expect, vi } from "vitest";
 import pg from "pg";
 import { sql } from "kysely";
+import { z } from "zod";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
 import { randomUUID } from "node:crypto";
@@ -53,6 +56,7 @@ import {
   BrowserToolHandlers,
   type BrowserToolPorts,
 } from "../mcp/handlers/browser.js";
+import { AgentPersonTools } from "../mcp/handlers/agent-person.js";
 import { ScreenTools } from "../mcp/handlers/screens.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
@@ -137,6 +141,8 @@ async function setUp(
 
     readonly profiles?: BrowserToolPorts["profiles"];
     readonly commands?: CommandTools;
+    /** Whether it can ask the person. */
+    readonly person?: true;
     /** Its open screens, answering as an app would. */
     readonly screens?: ConstructorParameters<typeof ScreenTools>[0]["realtime"];
     readonly authorizeShow?: TabServicePort["authorizeShow"];
@@ -220,6 +226,17 @@ async function setUp(
         }
       : {}),
     ...(options.discoverSources ? { discoverSources: options.discoverSources } : {}),
+    ...(options.person
+      ? {
+          agentPerson: new AgentPersonTools({
+            agentWork,
+            tabs,
+            store: storeFixture.store,
+            browser: {} as never,
+            logins: {} as never,
+          }),
+        }
+      : {}),
     browserProfiles: [{ id: profile, name: "Work", home: null }],
     tabHandlers: new TabToolHandlers(tabs, agentWork),
     browser: new BrowserToolHandlers({
@@ -270,6 +287,26 @@ async function setUp(
       execute: ({ signal }) => recorded.execute(signal),
     });
   return { f, agentWork, told, url, agent, call, ok, direct, ...recorded };
+}
+
+/** Saves a change to the agent's access (null: Disconnect) and carries nothing of it out. */
+async function save(
+  storeFixture: Fixture,
+  s: Pick<Awaited<ReturnType<typeof setUp>>, "f" | "agent">,
+  change: Pick<Parameters<AgentConnectionStore["update"]>[1], "grant" | "accessMode"> | null,
+) {
+  const connections = new AgentConnectionStore(storeFixture.database);
+  if (!change) return connections.revoke(s.f.userId, s.agent.id);
+  const { grantRevision } = await storeFixture.database
+    .selectFrom("agentConnections")
+    .select("grantRevision")
+    .where("id", "=", s.agent.id)
+    .executeTakeFirstOrThrow();
+  return connections.update(s.f.userId, {
+    connectionId: s.agent.id,
+    expectedRevision: grantRevision,
+    ...change,
+  });
 }
 
 describeStore("a connected agent's direct work", (it) => {
@@ -1941,13 +1978,18 @@ describeStore("a connected agent's direct work", (it) => {
       expect(JSON.stringify(result)).not.toMatch(/Work|Other|items/u);
     });
 
-  for (const [state, cut] of [
-    ["completed", "Disconnect"],
-    ["completed", "a narrowed grant"],
-    ["failed", "Disconnect"],
-    ["unknown", "Disconnect"],
+  for (const [state, cut, how] of [
+    ["completed", "Disconnect", "carried out"],
+    ["completed", "a narrowed grant", "carried out"],
+    ["failed", "Disconnect", "carried out"],
+    ["unknown", "Disconnect", "carried out"],
+    ["completed", "Disconnect", "saved"],
+    ["completed", "a narrowed grant", "saved"],
+    ["completed", "a lowered mode", "saved"],
+    ["completed", "a grant narrowed and given back", "saved"],
+    ["failed", "Disconnect", "saved"],
   ] as const)
-    it(`answers a ${state} script that returns after ${cut} with its receipt alone`, async ({
+    it(`answers a ${state} script that returns after ${cut} is ${how} with its receipt alone`, async ({
       storeFixture,
     }) => {
       const s = await setUp(storeFixture, `in-window-${state}-${cut.replaceAll(" ", "-")}`);
@@ -1974,16 +2016,21 @@ describeStore("a connected agent's direct work", (it) => {
         // The change reaches the agent's work before its stop reaches the work: the work ends in
         // between (here, with no stop at all).
         const change = commands(storeFixture, s.f.userId);
-        if (cut === "Disconnect") await change.revoke(s.agent.id);
-        else
-          await change.update(s.agent.id, {
-            grant: { scope: "selected", tasks: false, resources: [] },
-          });
+        const changed =
+          cut === "a lowered mode"
+            ? { accessMode: "approval-required" as const }
+            : { grant: { scope: "selected" as const, tasks: false, resources: [] } };
+        if (how === "saved") {
+          await save(storeFixture, s, cut === "Disconnect" ? null : changed);
+          if (cut === "a grant narrowed and given back")
+            await save(storeFixture, s, { grant: granted });
+        } else if (cut === "Disconnect") await change.revoke(s.agent.id);
+        else await change.update(s.agent.id, changed);
         held.release();
         const result = await running;
         const row = await storeFixture.database
           .selectFrom("agentOperations")
-          .select(["id", "state"])
+          .select(["id", "state", "resultSummary", "terminalEvidenceAt"])
           .where("operationKey", "=", "in-window")
           .executeTakeFirstOrThrow();
         expect(row.state).toBe(state);
@@ -2012,11 +2059,129 @@ describeStore("a connected agent's direct work", (it) => {
         expect(JSON.stringify(result)).not.toMatch(
           /private-script-output|private-reply|private-failure|"done"|summary|profileId/u,
         );
+        // Its end is written down all the same, so the change finishes.
+        expect(row).toMatchObject({ resultSummary: null, terminalEvidenceAt: expect.any(Date) });
+        await change.effects.driveCleanups();
+        expect(
+          await storeFixture.database
+            .selectFrom("agentConnections")
+            .select("cleanupCompletedAt")
+            .where("id", "=", s.agent.id)
+            .executeTakeFirstOrThrow(),
+        ).toEqual({ cleanupCompletedAt: expect.any(Date) });
       } finally {
         held.release();
         await running.catch(() => undefined);
       }
     });
+
+  it("answers a script in full when the agent's access was only widened while it ran", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "in-window-widened");
+    const held = s.holdNext();
+    const running = s.call("browser_use", { ...script, operationKey: "in-window" });
+    try {
+      await held.started;
+      await save(storeFixture, s, {
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [
+            { kind: "browser-profile", profileId: profile },
+            { kind: "browser-profile", profileId: other },
+          ],
+        },
+      });
+      held.release();
+      const result = await running;
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ status: "completed", profileId: profile });
+      expect(JSON.stringify(result)).not.toContain("withheld");
+    } finally {
+      held.release();
+      await running.catch(() => undefined);
+    }
+  });
+
+  it("answers a read that ends after a Disconnect is saved with the Home's words alone", async ({
+    storeFixture,
+  }) => {
+    const store = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<void>();
+    const s = await setUp(storeFixture, "in-window-read", {
+      discoverSources: {
+        tabs: {
+          project: async () => {
+            reading.resolve();
+            await store.promise;
+            return { tabs: [], layout: { revision: 0, items: [] } };
+          },
+        },
+      },
+    });
+    const discovered = s.call("discover", { id: createId("tab") });
+    try {
+      await reading.promise;
+      await save(storeFixture, s, null);
+      store.resolve();
+      expect((await discovered).structuredContent).toEqual({
+        error: {
+          code: "access_changed",
+          message: "The person disconnected this agent.",
+          next: null,
+        },
+      });
+    } finally {
+      store.resolve();
+      await discovered.catch(() => undefined);
+    }
+  });
+
+  it("answers a question again while the agent has the access it asked under", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "question-again", { person: true });
+    const question = {
+      title: "Pick a day",
+      questions: [{ question: "When should it arrive?" }],
+      operationKey: "ask",
+    };
+    const asked = z
+      .object({
+        status: z.literal("pending"),
+        operationId: AgentOperationIdSchema,
+        requestId: RequestIdSchema,
+      })
+      .parse((await s.call("ask_person", question)).structuredContent);
+    const revision = await storeFixture.store.requests.revision(asked.requestId);
+    await s.agentWork.respond({
+      requestId: asked.requestId,
+      expectedRevision: revision!,
+      resolvedBy: s.f.userId,
+      response: { kind: "form", answers: { question_1: ["Tuesday"] } },
+    });
+    const again = async () => (await s.call("ask_person", question)).structuredContent;
+    expect(await again()).toMatchObject({ status: "completed", answer: "Tuesday" });
+    const resources = [{ kind: "browser-profile" as const, profileId: profile }];
+    await save(storeFixture, s, {
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [...resources, { kind: "browser-profile", profileId: other }],
+      },
+    });
+    expect(await again()).toMatchObject({ status: "completed", answer: "Tuesday" });
+    await save(storeFixture, s, { grant: { scope: "selected", tasks: false, resources } });
+    const receipt = {
+      status: "completed",
+      operationId: asked.operationId,
+      next: "It completed. Its result was withheld because this agent's access changed. Do not repeat it.",
+    };
+    expect(await again()).toEqual(receipt);
+    await commands(storeFixture, s.f.userId).effects.driveCleanups();
+    expect(await again()).toEqual(receipt);
+  });
 
   it("replays a stored operation only while its target is in the grant; outside it, it reads as no operation at all", async ({
     storeFixture,
@@ -2323,8 +2488,9 @@ describeStore("a connected agent's direct work", (it) => {
       byKey.filter(standaloneProfileQuery),
       `byId total=${byId.length}, byKey total=${byKey.length}`,
     ).toHaveLength(0);
-    expect(byId.length).toBe(5);
-    expect(byKey.length).toBe(5);
+    // The last one reads the agent's access once more, as every answer does.
+    expect(byId.length).toBe(6);
+    expect(byKey.length).toBe(6);
   });
 
   it("records the cause a recheck read when the Disconnect reached the database before its stop", async ({
