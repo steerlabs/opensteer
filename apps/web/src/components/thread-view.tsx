@@ -226,7 +226,8 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   useEffect(() => {
     if (heldBack) backToNewTask();
   }, [heldBack]);
-  const missing = thread === null && threadId !== null && lookup === "missing";
+  // One this device still sends is not missing: it only can't be drawn before the computers are read.
+  const missing = thread === null && start === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
     hostClient.activateThread(threadId);
