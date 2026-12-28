@@ -322,7 +322,7 @@ export class ProductToolHandlers {
   readonly #assertAccessMode: ProductAccessModeCheck;
   readonly #commands: CommandService;
   readonly #requestResponseVault: RequestResponseVault | undefined;
-  readonly #questionNotices: Pick<TaskQuestionNotices, "wait"> | undefined;
+  readonly #questionNotices: Pick<TaskQuestionNotices, "wait" | "isWaitingFor"> | undefined;
   readonly #execution: AgentExecution;
   readonly #isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
   readonly #takesWork: (environmentId: EnvironmentId) => boolean;
@@ -357,7 +357,7 @@ export class ProductToolHandlers {
     readonly assertAccessMode: ProductAccessModeCheck;
     readonly commands: CommandService;
     readonly requestResponseVault?: RequestResponseVault;
-    readonly questionNotices?: Pick<TaskQuestionNotices, "wait">;
+    readonly questionNotices?: Pick<TaskQuestionNotices, "wait" | "isWaitingFor">;
     readonly execution: AgentExecution;
     readonly isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
     /** Connected, or asleep and woken by the Home for the work it is given. */
@@ -2355,7 +2355,8 @@ export class ProductToolHandlers {
     const assignment = assignmentId ? await this.#visibleAssignment(caller, assignmentId) : null;
     if (assignmentId && !assignment) throw hiddenTarget("delegation is unavailable");
     const threadId = assignment?.workerThreadId ?? input.taskId!;
-    await this.#assertWaitTarget(caller, threadId);
+    const waitingForMessage = !assignment && input.afterMessageId !== undefined;
+    await this.#assertWaitTarget(caller, threadId, waitingForMessage);
     // Watching its own task's messages holds that task's return too: it reads the result at the end.
     const held = assignment?.id ?? own;
     const waitId = held
@@ -2424,7 +2425,7 @@ export class ProductToolHandlers {
             const thread = await this.#store.readTask(threadId, caller.userId);
             if (!thread) throw hiddenTarget("task is unavailable");
 
-            await this.#assertWaitTarget(caller, threadId);
+            await this.#assertWaitTarget(caller, threadId, waitingForMessage);
             await withDatabaseTransaction(this.#store.database, (tx) =>
               assertThreadCaller(tx, threadCallerAuthority(caller)),
             );
@@ -2569,6 +2570,10 @@ export class ProductToolHandlers {
               ? {
                   next: [
                     waitTimedOutText,
+                    caller.kind === "run" &&
+                    this.#questionNotices?.isWaitingFor(threadId, caller.thread.id)
+                      ? "The other task is waiting for you too."
+                      : undefined,
                     workspaceReturn
                       ? returnHint(workspaceReturn)
                       : this.#isEnvironmentConnected(target.environmentId)
@@ -2658,13 +2663,14 @@ export class ProductToolHandlers {
       .executeTakeFirst();
     return row?.id;
   }
-  async #assertWaitTarget(caller: AgentCaller, threadId: Thread["id"]) {
+  async #assertWaitTarget(caller: AgentCaller, threadId: Thread["id"], waitingForMessage: boolean) {
     if (caller.kind === "connection") return;
     let current: Thread["id"] | null = callerThread(caller).id;
+    if (current === threadId) throw badRequest("Cannot wait on yourself");
+    // A parent can publish a message while its helper is still working.
+    if (waitingForMessage) return;
     const visited = new Set<string>();
     while (current && !visited.has(current)) {
-      if (current === threadId)
-        throw badRequest("Cannot wait on yourself or a task you are working for");
       visited.add(current);
       const assigned = await this.#store.database
         .selectFrom("delegations")
@@ -2673,6 +2679,10 @@ export class ProductToolHandlers {
         .where(runLiveAssignment())
         .executeTakeFirst();
       current = assigned?.parentThreadId ?? null;
+      if (current === threadId)
+        throw badRequest(
+          "Cannot wait for a task you are working for to finish. Use afterMessageId for messages.",
+        );
     }
   }
   async #reachableThread(caller: AgentCaller, threadId?: Thread["id"]) {
