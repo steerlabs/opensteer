@@ -1,18 +1,7 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index a2f40465dea70eb75ddc4ebcee44d907b743ff54..f4a44aa465d2ca9701f8fcccacc86d991933efbc 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -37306,7 +37306,8 @@ var init_crConnection = __esm({
-           throw new Error(`Session already detached. Most likely the page has been closed.`);
-         if (!this._parentSession)
-           throw new Error("Root session cannot be closed");
--        await this._sendMayFail("Runtime.runIfWaitingForDebugger");
-+        // The page's answer can stay out for as long as a dialog is open or a navigation is under way; the browser takes both in this order.
-+        void this._sendMayFail("Runtime.runIfWaitingForDebugger");
-         await this._parentSession.send("Target.detachFromTarget", { sessionId: this._sessionId });
-         this.dispose();
-       }
-@@ -42285,8 +42286,9 @@ var init_browserType = __esm({
+@@ -42285,8 +42285,9 @@
              await browser._defaultContext.loadDefaultContext(progress2);
            return browser;
          } catch (error) {
@@ -24,7 +13,7 @@ index a2f40465dea70eb75ddc4ebcee44d907b743ff54..f4a44aa465d2ca9701f8fcccacc86d99
            throw error;
          }
        }
-@@ -42412,8 +42414,8 @@ ${updatedLog}`);
+@@ -42412,8 +42413,8 @@
            }
            return { browserProcess, artifactsDir: prepared.artifactsDir, userDataDir: prepared.userDataDir, transport, wsEndpoint };
          } catch (error) {
@@ -35,7 +24,7 @@ index a2f40465dea70eb75ddc4ebcee44d907b743ff54..f4a44aa465d2ca9701f8fcccacc86d99
            throw error;
          }
        }
-@@ -60023,22 +60025,27 @@ var init_browserServerImpl = __esm({
+@@ -60023,22 +60024,27 @@
            rewriteErrorMessage(e, `${e.message} Failed to launch browser.${log2}`);
            throw e;
          }
@@ -79,7 +68,7 @@ index a2f40465dea70eb75ddc4ebcee44d907b743ff54..f4a44aa465d2ca9701f8fcccacc86d99
        }
      };
    }
-@@ -66416,6 +66423,11 @@ var init_browserType2 = __esm({
+@@ -66416,6 +66422,11 @@
          const context = BrowserContext2.from(result2.context);
          await context._initializeHarFromOptions(options.recordHar);
          await this._instrumentation.runAfterCreateBrowserContext(context);

@@ -202,7 +202,7 @@ patchedDependencies:
     hash: c7fade98d6c8d15cc92ae597d1ccefe0906f08490aceca6f54c811ba0ff67494
     path: patches/expo-symbols@58.0.4.patch
   playwright-core@1.66.0:
-    hash: 0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c
+    hash: 2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d
     path: patches/playwright-core@1.66.0.patch
   react-native-screens@4.30.0:
     hash: 81c48beecf9d7f8b129f87497bf50a0371dd7c772729f17b414ff16523c492ac
@@ -286,7 +286,7 @@ importers:
         version: 8.23.0
       playwright-core:
         specifier: 1.66.0
-        version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
+        version: 1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d)
       prettier:
         specifier: 3.9.6
         version: 3.9.6
@@ -365,7 +365,7 @@ importers:
         version: 0.29.4
       playwright-core:
         specifier: 1.66.0
-        version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
+        version: 1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d)
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -416,7 +416,7 @@ importers:
         version: 1.5.2
       playwright-core:
         specifier: 1.66.0
-        version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
+        version: 1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d)
       ws:
         specifier: 'catalog:'
         version: 8.23.1
@@ -909,7 +909,7 @@ importers:
         version: 8.1.1
       playwright-core:
         specifier: 1.66.0
-        version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
+        version: 1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d)
       quickjs-emscripten-core:
         specifier: 0.32.0
         version: 0.32.0
@@ -1490,7 +1490,7 @@ importers:
         version: 21.0.4
       playwright-core:
         specifier: 1.66.0
-        version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
+        version: 1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d)
       tsx:
         specifier: 'catalog:'
         version: 4.23.11
@@ -18892,7 +18892,7 @@ snapshots:
       pvutils: 1.2.0
       tslib: 2.8.1
 
-  playwright-core@1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c): {}
+  playwright-core@1.66.0(patch_hash=2e6ab271ba79b4c63d983cdc4ec01270faf98ed573e6fc36667360fedb9aac8d): {}
 
   plist@5.0.1:
     dependencies:
