@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
@@ -1624,17 +1625,21 @@ it("answers every one of many tool calls a script starts at once, and frees thos
     expect(most).toBeLessThanOrEqual(16);
     hold = true;
     let refused = 0;
-    const held = Promise.all(
-      Array.from({ length: 300 }, async () => {
-        const status = await call();
-        if (status === 503) refused++;
-        return status;
-      }),
-    );
+    const held: Promise<number>[] = [];
+    for (let index = 0; index < 300; index++) {
+      held.push(
+        call().then((status) => {
+          if (status === 503) refused++;
+          return status;
+        }),
+      );
+      // macOS keeps 128 new connections waiting and resets the others: let the relay take each one.
+      await nextTurn();
+    }
     // Sixteen under way and 256 waiting; a loop that has lost its way is refused beyond that.
     await vi.waitFor(() => expect([open, refused]).toEqual([16, 28]), { timeout: 5_000 });
     relay.suspend();
-    const ended = await held;
+    const ended = await Promise.all(held);
     expect(ended.filter((status) => status === 200)).toEqual([]);
   } finally {
     await relay.close();
