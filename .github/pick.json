@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["apps/desktop/src/connections/deployment-access-service.test.ts", "apps/web/src/desktop/desktop-app.test.tsx", "apps/web/src/components/workspace/workspace-unsent-drafts.interaction.test.tsx"], "integration": [], "browser": [], "journeys": [], "command": [], "types": [], "lint": []}
