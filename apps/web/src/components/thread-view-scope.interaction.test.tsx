@@ -534,6 +534,33 @@ describe("what the open task shows of itself", () => {
     );
   });
 
+  it("shows the full removal warning in the task while its temporary computer is offline", async () => {
+    await open(expenses);
+    const snapshot = fixture.host.getSnapshot();
+    const environmentId = snapshot.threads.find(({ id }) => id === expenses)!.environmentId;
+    const environment = snapshot.environments.find(({ id }) => id === environmentId)!;
+    const machine = snapshot.machines.find(
+      (entry) => entry.selfRunnerId === environment.runnerId || entry.id === environment.runnerId,
+    )!;
+    expect(machine).toBeDefined();
+    fixture.publish((next) => ({
+      ...next,
+      environments: next.environments.map((item) =>
+        item.id === environmentId
+          ? { ...item, kind: "local", status: "disconnected", connected: false }
+          : item,
+      ),
+      machines: next.machines.map((item) =>
+        item.id === machine.id ? { ...item, lifecycle: "temporary", status: "offline" } : item,
+      ),
+    }));
+    await until("missing temporary computer warning", () =>
+      expect(element(".composer-notices").textContent).toContain(
+        "Reconnect if offline. After 10 minutes offline, Opensteer can remove it and mark unfinished work failed.",
+      ),
+    );
+  });
+
   it("follows its computer's connection and whether it is the Voice Thread", async () => {
     await open(expenses);
     const environmentId = fixture.host
