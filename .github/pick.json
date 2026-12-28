@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["apps/web/src/components/workspace/workspace-unsent-drafts.interaction.test.tsx"], "integration": [], "browser": [], "journeys": [], "command": ["rm -f .github/pick.json .github/workflows/picked-tests.yml; pnpm format:check"], "types": [], "lint": []}
