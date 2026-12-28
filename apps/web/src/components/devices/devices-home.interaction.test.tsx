@@ -294,16 +294,15 @@ describe("Devices: the main computer card", () => {
     </>
   );
 
+  // The mock's tasks use Codex, and a sign-in stays where it was made.
+  const waits =
+    "Codex isn’t signed in on your Cloud Computer. Tasks that use it wait until you sign in there.";
   it.each([
-    // The mock's tasks use Codex, and a sign-in stays where it was made.
-    [
-      "cloud-copying",
-      "Cloud ComputerCopying your files · Sign in to Codex after switchingStop copyingSwitch",
-    ],
-    ["cloud-ready", "Cloud ComputerSign in to Codex after switchingSwitch"],
+    ["cloud-copying", `Cloud ComputerCopying your files · ${waits}Stop copyingSwitch`],
+    ["cloud-ready", `Cloud Computer${waits}Switch`],
     [
       "cloud-stayed",
-      /^Cloud ComputerCouldn’t switch\. Free up space on .+\. Sign in to Codex after switchingSwitch$/u,
+      new RegExp(`^Cloud ComputerCouldn’t switch\\. Free up space on .+\\. ${waits}Switch$`, "u"),
     ],
   ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
     const { container } = await render(both, { main, onThisComputer: true });
