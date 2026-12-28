@@ -2115,6 +2115,28 @@ describeStore("shaped agent task tools", (it) => {
     expect(seen!.places).toBeUndefined();
   });
 
+  it("returns ten distinct recent tabs from one run even after revisits", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("shaped-place-revisits");
+    const s = setup(storeFixture, f);
+    const sessionId = createBrowserSessionId();
+    for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7]) {
+      await place(
+        storeFixture,
+        f,
+        {
+          kind: "browser",
+          sessionId,
+          surfaceId: BrowserSurfaceIdSchema.parse(`revisit-${i}`),
+        },
+        String(i),
+      );
+    }
+    const newest = [7, 8, 9, 6, 5, 4, 3, 2, 1, 0];
+    expect((await s.read({})).recentPlaces.map((p) => p.title)).toEqual(newest.map(String));
+  });
+
   it("bounds recent places to the newest 25 Runs, deduplicates them, and returns the newest ten", async ({
     storeFixture,
   }) => {
@@ -2163,6 +2185,13 @@ describeStore("shaped agent task tools", (it) => {
         String(i),
       );
     }
+    // The same tab in an earlier run must not take a second slot.
+    await place(
+      storeFixture,
+      { ...f, run: { ...f.run, id: runIds.at(-2)! } },
+      { kind: "browser", sessionId, surfaceId: BrowserSurfaceIdSchema.parse("tab-29") },
+      "Same tab, other run",
+    );
     const last = { ...f, run: { ...f.run, id: runIds.at(-1)! } };
     await place(
       storeFixture,
