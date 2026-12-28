@@ -132,7 +132,7 @@ export function useQuestionAnswering(input: {
     responder,
     step,
     choose: (value) => {
-      if (session.responding || (!field.multiSelect && !responder.delay.ready())) return;
+      if (session.responding || !responder.delay.ready()) return;
       void Haptics.selectionAsync();
       const chosen = chooseQuestionOption(field, draft, value);
       write(withQuestionDraft(session.questions, field.id, chosen));

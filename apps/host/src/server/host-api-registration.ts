@@ -16,7 +16,8 @@ import {
 } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { OpensteerError, unsupportedVersionReason } from "@opensteer/core";
-import { attachmentMaxBytes } from "@opensteer/core";
+import { attachmentMaxBytes, presenceHeader } from "@opensteer/core";
+import { socketSendsParameter, type ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import {
   apiCurrentQueryParameter,
   apiVersionQueryParameter,
@@ -576,6 +577,46 @@ export interface HostApiRegistrationOptions {
     data: unknown,
     context: HostApiServerContext,
   ) => Promise<unknown>;
+}
+
+/** What belongs to a socket's upgrade, or to one call alone, and not to the messages sent on it. */
+const notOfMessages = new RegExp(
+  `^(?:connection|keep-alive|upgrade|te|trailer|transfer-encoding|expect|accept-encoding|content-.*|sec-websocket-.*|${expectedMutationSessionHeader}|${presenceHeader})$`,
+  "u",
+);
+
+/**
+ * Puts a message that arrives on an app's live socket through the door of `commands.dispatch` with the
+ * socket's own credential: sign-in, origin, version, presence and replay are checked there anew, and
+ * only there. Null for an app that did not ask in its URL, or whose address is not known: the address
+ * decides whom a proxy's headers are believed from, so it is read once, while the socket has one.
+ */
+export function socketSends(app: FastifyInstance, handshake: FastifyRequest) {
+  const { remoteAddress } = handshake.socket;
+  const asked = new URL(handshake.url, "http://localhost").searchParams.has(socketSendsParameter);
+  if (!asked || remoteAddress === undefined) return null;
+  const headers = Object.fromEntries(
+    Object.entries(handshake.headers).filter(([name]) => !notOfMessages.test(name)),
+  );
+  return async (
+    message: Extract<ScopedClientMessage, { type: "client.send" }>,
+  ): Promise<{ readonly status: number; readonly body: string }> => {
+    const answer = await app.inject({
+      method: "POST",
+      url: "/v1/rpc/commands.dispatch",
+      remoteAddress,
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        ...(message.expectedSessionId
+          ? { [expectedMutationSessionHeader]: message.expectedSessionId }
+          : {}),
+        ...(message.presence ? { [presenceHeader]: message.presence } : {}),
+      },
+      payload: message.command,
+    });
+    return { status: answer.statusCode, body: answer.body };
+  };
 }
 
 export function carryWebSocketVersion(request: FastifyRequest): void {

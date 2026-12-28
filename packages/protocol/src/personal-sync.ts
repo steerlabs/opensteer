@@ -55,6 +55,11 @@ import {
 /** The app's build version. The attach frame carries the version negotiated with its Home. */
 export const scopedPersonalApiVersion = hostApiVersion;
 export const personalClientFrameMaxBytes = 32 * 1024;
+/**
+ * An app asks in its socket's URL whether this Home takes messages on it, and a Home that does says
+ * `host.sends`. One from before says nothing, and the app goes on over HTTP.
+ */
+export const socketSendsParameter = "opensteer_sends";
 export const personalChangesFrameMaxBytes = 512 * 1024;
 export const personalLiveFrameMaxBytes = 16 * 1024;
 export const personalShellFrameMaxBytes = 128 * 1024;
@@ -201,6 +206,28 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("client.workspace.result"),
     id: z.uuid(),
     result: WorkspaceResultSchema,
+  }),
+  /**
+   * One command of the person's on the live socket, answered by `host.send.result`. It is the call
+   * `commands.dispatch` with the headers that call would carry, and passes the same door.
+   */
+  z.strictObject({
+    type: z.literal("client.send"),
+    id: z.uuid(),
+    command: z.looseObject({
+      type: z.enum([
+        "thread.start",
+        "thread.sendMessage",
+        "run.interrupt",
+        "thread.stop",
+        "node.stop",
+      ]),
+    }),
+    expectedSessionId: AuthSessionIdSchema.optional(),
+    presence: z
+      .string()
+      .max(16 * 1024)
+      .optional(),
   }),
   z.strictObject({ type: z.literal("client.ping"), nonce: z.string().min(1).max(256) }),
 ]);

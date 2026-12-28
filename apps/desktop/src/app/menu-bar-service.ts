@@ -279,13 +279,16 @@ export class DesktopMenuBarService {
       asked.set(id, answer);
       return answer;
     };
+    const selected = this.#options.selected();
     await Promise.allSettled([
-      published(this.#readShown(hostedHome, deviceHomes, this.#options.selected(), machines)),
+      published(this.#readShown(hostedHome, deviceHomes, selected, machines)),
       published(this.#readHosted(hostedHome, machines)),
       ...[...homes].map((deploymentId) => published(this.#readName(deploymentId))),
       this.#readKeepAwake([...deviceHomes, ...(hostedHome ? [hostedHome] : [])], machines),
     ]);
     this.#options.onHostedRead?.(this.#hostedRead);
+    if ((this.#options.selected()?.deploymentId ?? null) !== (selected?.deploymentId ?? null))
+      await this.#refresh();
   }
 
   /**
@@ -400,10 +403,12 @@ export class DesktopMenuBarService {
         hosted: false,
         machines: machines(selected.deploymentId),
       });
-      this.#read = read;
+      if ((this.#options.selected()?.deploymentId ?? null) === selected.deploymentId)
+        this.#read = read;
     } catch {
       this.#options.log("desktop.menu-bar.host-read-failed", {});
-      this.#read = null;
+      if ((this.#options.selected()?.deploymentId ?? null) === selected.deploymentId)
+        this.#read = null;
     }
   }
 }

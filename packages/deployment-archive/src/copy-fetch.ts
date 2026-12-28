@@ -20,6 +20,11 @@ export const copyMigrationHeader = "x-opensteer-latest-migration";
  * that says nothing they end at the source, as a Stop ends them: it could not go on with them.
  */
 export const copyContinuesRunsHeader = "x-opensteer-continues-runs";
+/**
+ * Said with each request by a target that reads in the database from the copy `host`
+ * (`copiedDatabaseRoot`). For one that says nothing the archive carries it.
+ */
+export const copyDatabaseHeader = "x-opensteer-takes-database";
 
 /**
  * Said by a target whose disk takes two names of the copy for one: which two. The source ends the
@@ -193,6 +198,7 @@ async function fetchPart(
         authorization: `Bearer ${downloadToken}`,
         "accept-encoding": "identity",
         [copyContinuesRunsHeader]: "1",
+        [copyDatabaseHeader]: "1",
         ...(latestMigration ? { [copyMigrationHeader]: latestMigration } : {}),
         // Only of the very file it began with: a part sealed again comes whole.
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),

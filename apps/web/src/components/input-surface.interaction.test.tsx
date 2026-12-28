@@ -605,6 +605,20 @@ describe("answering a question", () => {
     return event.defaultPrevented;
   }
 
+  it("keeps question choices dimmed and unselected until a fresh press is safe", async () => {
+    const node = mount([question([field("q")])], 0);
+    const row = option(node, "Batches");
+    readCard(999);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => row.click());
+    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(sent()).toEqual([]);
+    readCard(1);
+    expect(row.getAttribute("aria-disabled")).toBe("false");
+    await act(async () => row.click());
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+  });
+
   it("leaves focus off the first choice and accepts a press at one second", async () => {
     const asked = request({
       kind: "choice",

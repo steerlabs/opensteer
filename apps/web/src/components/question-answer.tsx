@@ -169,6 +169,7 @@ export function QuestionBody({
             return (
               <button
                 aria-checked={chosen}
+                aria-disabled={!delay.armed || busy}
                 className={`action-row question__option${chosen ? " action-row--selected" : ""}`}
                 disabled={busy}
                 key={choice.value}

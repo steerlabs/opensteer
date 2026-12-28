@@ -9,6 +9,7 @@ import {
   ResolvedRequestEventSchema,
   createId,
   formatRequestOperationDetail,
+  requestOutcomeText,
   requestOperationCallsHeading,
   requestOperationCallsMaxLength,
   requestOperationContextMaxLength,
@@ -247,6 +248,25 @@ function pendingApproval() {
     status: "pending",
   } as const;
 }
+
+it.each([
+  ["run-ended", "Cancelled · The task ended"],
+  ["process-lost", "Cancelled · The agent disconnected"],
+  ["plugin-expired", "Cancelled · Plugin request expired"],
+  ["new-reason", "Cancelled"],
+  ["constructor", "Cancelled"],
+])("shows a readable cancellation for %s", (reason, expected) => {
+  const cancelled = RequestSchema.parse({
+    ...pendingApproval(),
+    status: "cancelled",
+    cancellationReason: "run-ended",
+    resolvedAt: createdAt,
+  });
+  // A newer Home may know a reason this client has never seen.
+  expect(requestOutcomeText({ ...cancelled, cancellationReason: reason } as typeof cancelled)).toBe(
+    expected,
+  );
+});
 
 describe("Request contracts", () => {
   it("keeps the settlement session server-side while projecting its device label", () => {

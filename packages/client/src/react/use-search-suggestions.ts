@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { parseNavigationInput } from "../host/navigation-input.js";
 import { unwrapRpcResult } from "../host/rpc-result.js";
@@ -17,7 +17,10 @@ const canSuggest = (snapshot: HostSnapshot) => snapshot.connection === "connecte
 
 /** Whether searches are suggested here now: the Home is reached and the person keeps them on. */
 export function useSuggestsSearches(client: HostClient): boolean {
-  return useHostSelector(client, canSuggest) && client.browserPreferences.showSearchSuggestions;
+  const preferences = client.browserPreferences;
+  const read = () => preferences.showSearchSuggestions;
+  const enabled = useSyncExternalStore(preferences.subscribe, read, read);
+  return useHostSelector(client, canSuggest) && enabled;
 }
 
 /**
@@ -53,6 +56,7 @@ export function useSearchSuggestions(
     const waited = performance.now() - (lastRequest.get(client) ?? -Infinity);
     const timer = setTimeout(
       () => {
+        if (!client.browserPreferences.showSearchSuggestions) return;
         lastRequest.set(client, performance.now());
         void client.rpc["browser.searchSuggestions.get"]({ query })
           .then(unwrapRpcResult)

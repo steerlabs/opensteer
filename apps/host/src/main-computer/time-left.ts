@@ -12,7 +12,7 @@ function spoken(minutes: number): number {
 }
 
 /**
- * How long a move's files still take, only from what the other computer confirmed to hold. Nothing
+ * How long a move's files still take, only from what the other computer holds or takes. Nothing
  * is said before there is enough to measure, while nothing arrives, or after this computer slept.
  * Once everything known is there nobody knows how much changed meanwhile, so the last word stays
  * for a moment, and a last minute is said only once.

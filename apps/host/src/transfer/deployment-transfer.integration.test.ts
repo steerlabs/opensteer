@@ -1764,6 +1764,9 @@ it(
           ]);
         // Both receivers go away when the first copy rests. No handover or installation.
         await expect(fetchBoth()).resolves.toEqual([8, 8]);
+        await expect(stat(join(scratch, "arrived", archiveId, "host-database"))).rejects.toThrow(
+          "ENOENT",
+        );
         expect(offered).toMatchObject({ resting: true });
         expect(ready).toBeNull();
         expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
@@ -1833,6 +1836,13 @@ it(
           }),
         );
         expect(unpackedMove.manifest.archiveId).toBe(moved.manifest.archiveId);
+        // Its database went with the files, once the move was started and not before.
+        const { looks } = unpackedMove.manifest.database;
+        expect(looks?.last).toBeGreaterThanOrEqual(1);
+        await expect(stat(join(moveStage, "database.dump"))).rejects.toThrow("ENOENT");
+        expect(
+          (await readdir(join(scratch, "arrived", archiveId, "host-database"))).map(Number).sort(),
+        ).toEqual(Array.from({ length: looks!.last + 1 }, (_, look) => look));
         expect(unpackedMove.credentialKey.equals(credentialKey)).toBe(true);
       } finally {
         await runtime.close();

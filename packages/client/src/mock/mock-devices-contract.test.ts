@@ -499,7 +499,10 @@ it("withdraws what a task asked for on a device that is removed", async () => {
     expect(machines.some(({ id }) => id === mockMacBookDeviceId)).toBe(false);
     expect(waitingRequests.some((entry) => entry.request.id === request.id)).toBe(false);
     expect(transcripts[request.originatingThreadId!]).toContainEqual(
-      expect.objectContaining({ requestId: request.id, outcome: "Cancelled · resource-deleted" }),
+      expect.objectContaining({
+        requestId: request.id,
+        outcome: "Cancelled · The resource was removed",
+      }),
     );
   } finally {
     asked.dispose();

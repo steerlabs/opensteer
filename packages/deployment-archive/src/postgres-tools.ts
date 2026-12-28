@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 /** Where a tool connects: never a URL with its password on a command line. */
@@ -56,7 +57,7 @@ function run(
   tool: "pg_dump" | "pg_restore",
   args: readonly string[],
   connection: PostgresConnection,
-  io: { readonly outputPath?: string; readonly settings?: string; readonly signal?: AbortSignal },
+  io: { readonly output?: Writable; readonly settings?: string; readonly signal?: AbortSignal },
 ): Promise<void> {
   io.signal?.throwIfAborted();
   // The password reaches the tool by environment only; nothing else of ours goes with it.
@@ -70,7 +71,7 @@ function run(
   };
   const child = spawn(join(binDirectory, tool), args, {
     env: environment,
-    stdio: ["ignore", io.outputPath ? "pipe" : "ignore", "pipe"],
+    stdio: ["ignore", io.output ? "pipe" : "ignore", "pipe"],
   });
   let stderr = "";
   child.stderr!.setEncoding("utf8");
@@ -82,14 +83,8 @@ function run(
     child.once("close", (code) => resolve(code));
   });
   const transfers: Promise<void>[] = [];
-  if (io.outputPath)
-    transfers.push(
-      pipeline(
-        child.stdout!,
-        createWriteStream(io.outputPath, { flags: "wx" }),
-        io.signal ? { signal: io.signal } : {},
-      ),
-    );
+  if (io.output)
+    transfers.push(pipeline(child.stdout!, io.output, io.signal ? { signal: io.signal } : {}));
   return Promise.all([exited, ...transfers]).then(
     ([code]) => {
       if (code !== 0) throw new PostgresToolError(tool, code, stderr);
@@ -106,14 +101,15 @@ function run(
 }
 
 /**
- * One consistent snapshot of the whole database in custom format, written to `outputPath`
- * (which must not exist). `pg_dump` reads in one repeatable-read transaction and takes only
+ * One consistent snapshot of the whole database in custom format, written to `output`. `pg_dump` reads in one repeatable-read transaction and takes only
  * share locks, so a live Home keeps writing while it runs.
  */
 export function dumpDatabase(input: {
   readonly binDirectory: string;
   readonly connection: PostgresConnection;
-  readonly outputPath: string;
+  readonly output: Writable;
+  /** Another connection's open snapshot to read instead of one of its own (`pg_export_snapshot`). */
+  readonly snapshot?: string;
   /** Ends it at once; what is written until then is of no use. */
   readonly signal?: AbortSignal;
 }): Promise<void> {
@@ -123,6 +119,7 @@ export function dumpDatabase(input: {
     [
       ...connectionArguments(input.connection),
       `--dbname=${input.connection.database}`,
+      ...(input.snapshot ? [`--snapshot=${input.snapshot}`] : []),
       "--format=custom",
       // A move waits for this: twice as fast as the usual level and hardly larger. Only zlib is in
       // every PostgreSQL that writes or reads a dump; the Mac app's is built without the others.
@@ -131,7 +128,7 @@ export function dumpDatabase(input: {
       "--no-privileges",
     ],
     input.connection,
-    { outputPath: input.outputPath, ...(input.signal ? { signal: input.signal } : {}) },
+    { output: input.output, ...(input.signal ? { signal: input.signal } : {}) },
   );
 }
 
@@ -159,7 +156,7 @@ export async function restoreDatabase(input: {
     if (input.withoutIndexes?.length) {
       await rm(list, { force: true });
       await run(input.binDirectory, "pg_restore", ["--list", input.dump], input.connection, {
-        outputPath: list,
+        output: createWriteStream(list, { flags: "wx", mode: 0o600 }),
       });
       const entries = (await readFile(list, "utf8")).split("\n");
       const left = input.withoutIndexes.map((name) => ` INDEX public ${name} `);

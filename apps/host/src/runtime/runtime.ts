@@ -5626,6 +5626,7 @@ export async function createHostRuntime(
           }
         : {}),
       accountLinked: (input) => pluginTools.accountLinked(input),
+      changed: (owner) => pluginsChanged(owner),
     });
     // An external agent's direct work: its open work, operations and the person's answers to them.
     let reportAgentWorkError: (error: unknown) => void = () => {};
@@ -6064,6 +6065,18 @@ export async function createHostRuntime(
               offer,
               name,
               trees: copiedTrees(name, dataDirectory, (await homeWithAgents()).path),
+              ...(name === "host" &&
+              config.postgresBinDirectory &&
+              moveCopies.takesDatabase(offer.transferId)
+                ? {
+                    database: {
+                      databaseUrl: config.databaseUrl,
+                      binDirectory: config.postgresBinDirectory,
+                      onError: (error: unknown) =>
+                        app.log.warn({ err: error }, "The database can't go ahead of this move"),
+                    },
+                  }
+                : {}),
             }),
       // Not a computer from before copies, nor one that is not connected.
       reach: async (target, signal) => {
@@ -6550,6 +6563,13 @@ export async function createHostRuntime(
                   exportDeployment(config, output, {
                     ...exportOptions,
                     credentialKey: readExportCredentialKey,
+                    databaseLooks: async () => {
+                      const seal = offeredMoveCopies(
+                        await readMainComputer(database),
+                        input.transferId,
+                      )?.seal;
+                      return seal ? moveCopies.databaseLooks(input.transferId, seal) : null;
+                    },
                     ...(agentHomeTree ? { agentHomeTree } : {}),
                   }),
               }),

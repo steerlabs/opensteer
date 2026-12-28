@@ -1099,12 +1099,22 @@ export default defineApp({ user: { accounts: { service: service.many() } } }, as
     const by = author === "catalog" ? { author } : {};
     const { id: pluginId, slug, requirements } = await install(name, files, by);
     const slot = { plugin: pluginId, requirement: "service", scope: "user" as const };
+    const linked: string[] = [];
     const link = async (label: string) => {
       const { provider } = requirements.accounts.service!;
       const account = { provider, method: "key", label, fields: { token: label } };
       const { id } = await service.createApiKeyAccount(account, owner);
       const consent = await service.reviewAccountLink(slot, owner);
+      const before = registry.requests.length;
       await service.linkAccount({ ...slot, account: id, consent }, owner);
+      linked.push(id);
+      // Linking runs the plugin's code twice with every account: to list its tools, and right after
+      // the link is there to look for webhooks. No test may take either for a look of its own.
+      await waitForValue(() => {
+        const listed = registry.requests.slice(before).flatMap((r) => r.split("/listed/").slice(1));
+        const twice = (account: string) => listed.filter((id) => id === account).length >= 2;
+        return Promise.resolve(linked.every(twice) || undefined);
+      }, 20_000);
       return id as string;
     };
     const choose = (

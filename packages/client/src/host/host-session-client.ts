@@ -9,6 +9,7 @@ import { sameFields, transcriptWork } from "./thread-scope.js";
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
+  expectedMutationSessionHeader,
   companyCapability,
   companyGateReason,
   homeLeavingCloseCode,
@@ -30,6 +31,7 @@ import {
   type ConnectionController,
   type ConnectionLease,
   type ConnectionPresentation,
+  onReached,
   probeAnsweredByFrames,
 } from "../connections/connection-controller.js";
 import {
@@ -38,7 +40,10 @@ import {
   unrefTimer,
 } from "../connections/operation-error.js";
 import { homeLeavingReasons, HostTransportError } from "../connections/host-transport-error.js";
-import { HostResponseDeadline } from "../connections/host-response-deadline.js";
+import {
+  HostResponseDeadline,
+  hostResponseHeadersTimeoutMs,
+} from "../connections/host-response-deadline.js";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { assertMessageLogin, disposeMessageOutbox } from "./message-outbox.js";
 import { nameConnectionFromHost } from "./host-connection.js";
@@ -55,9 +60,12 @@ import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scope
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
 import {
+  personalClientFrameMaxBytes,
   personalDetailFrameMaxBytes,
   personalShellSettledTasks,
   readScopedHostMessage,
+  ScopedClientMessageSchema,
+  socketSendsParameter,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
@@ -192,7 +200,7 @@ import {
 import { trackSnapshot, type SnapshotReader } from "./host-snapshot-store.js";
 import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
-import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
+import { createHttpHostApiClient, hostRpcGetRequest, isHostRpcCall } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
@@ -237,6 +245,8 @@ type Timer = ReturnType<typeof globalThis.setTimeout>;
 const handshakeDiagnosticCooldownMs = 0;
 const handshakeDiagnosticDeadlineMs = 5_000;
 const realtimeAttachDeadlineMs = 15_000;
+/** How long a socket may say nothing at all after a message went out on it. */
+const sendAnswerDeadlineMs = 5_000;
 
 interface SocketEventMap {
   close: CloseEvent;
@@ -383,6 +393,16 @@ export class HttpHostClient {
   readonly #beforeAttach: HttpHostClientOptions["beforeAttach"];
   readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
+  /** This socket's Home takes messages on it (`host.sends`), and those it has not answered. */
+  #takesSends = false;
+  readonly #sends = new Map<
+    string,
+    { resolve(answer: Response): void; reject(error: unknown): void }
+  >();
+  /** Ends each Stop that still waits for an answer. */
+  readonly #runStops = new Set<() => void>();
+  /** Frames received, of any socket: news since a message is a sign of life, whatever the clock. */
+  #framesReceived = 0;
   #handshakeDiagnostic:
     { readonly controller: AbortController; readonly explicit: boolean } | undefined;
   #handshakeDiagnosticAfter = 0;
@@ -1133,7 +1153,7 @@ export class HttpHostClient {
           sessionId: this.#snapshot.sessionId,
         };
         try {
-          const response = await this.#fetch(input, init);
+          const response = await (this.#sendOnSocket(input, init) ?? this.#fetch(input, init));
           rpcOrigins.set(response, origin);
           return response;
         } catch (error) {
@@ -1467,7 +1487,10 @@ export class HttpHostClient {
         admitted.scopeKey === clientScopeKey(currentScope)
         ? admitted.sessionId
         : undefined
-      : parsedCommand.type === "thread.start" || parsedCommand.type === "thread.sendMessage"
+      : parsedCommand.type === "thread.start" ||
+          parsedCommand.type === "thread.sendMessage" ||
+          parsedCommand.type === "run.interrupt" ||
+          parsedCommand.type === "node.stop"
         ? this.#snapshot.sessionId
         : undefined;
     if (login) assertMessageLogin(login, expectedSessionId ? currentScope : null);
@@ -4170,12 +4193,59 @@ export class HttpHostClient {
       node.status !== "running"
     )
       throw new Error("This subagent cannot be stopped.");
-    await this.dispatch({
+    await this.#dispatchRunStop({
       type: "node.stop",
       nodeId: ExecutionNodeIdSchema.parse(nodeId),
       threadId,
       runId: RunIdSchema.parse(node.runId),
       idempotencyKey: mutationIdempotencyKey("node-stop"),
+    });
+  }
+
+  /**
+   * Stop means now. One Run is stopped once, however often its Stop arrives, so a phone sends it again
+   * each time it reaches the Home, until one is answered: neither a dead socket nor a dead HTTP
+   * connection holds it up. It ends with the sign-in it was pressed under. A Stop of a whole task is
+   * never repeated: it names no Run, and a late copy would end work begun after the press.
+   */
+  #dispatchRunStop(
+    command: Extract<ClientCommandInput, { type: "run.interrupt" | "node.stop" }>,
+  ): Promise<HostApiCommandOutput> {
+    if (!this.#realtimeLiveness) return this.dispatch(command);
+    const pressedUnder = this.#snapshot.sessionId;
+    const answer = Promise.withResolvers<HostApiCommandOutput>();
+    let failure: unknown = new HostTransportError("unreachable");
+    let unanswered = 0;
+    const over = () =>
+      this.#disposed ||
+      this.#snapshot.sessionId !== pressedUnder ||
+      this.connection.getSnapshot().phase === "blocked";
+    const offline = () => !unanswered && this.connection.getSnapshot().network === "offline";
+    const giveUp = () => answer.reject(failure);
+    const send = () => {
+      if (over()) return giveUp();
+      unanswered++;
+      this.dispatch(command).then(answer.resolve, (error: unknown) => {
+        unanswered--;
+        failure = error;
+        const reached = !unanswered && this.connection.getSnapshot().phase === "ready";
+        if (!classifyClientFailure(error).retryable || over() || offline() || reached) giveUp();
+      });
+    };
+    const releases = [
+      onReached(this.connection, send),
+      this.connection.subscribe(() => {
+        if (over() || offline()) giveUp();
+      }),
+    ];
+    const limit = setTimeout(giveUp, hostResponseHeadersTimeoutMs);
+    unrefTimer(limit);
+    this.#runStops.add(giveUp);
+    send();
+    return answer.promise.finally(() => {
+      for (const release of releases) release();
+      clearTimeout(limit);
+      this.#runStops.delete(giveUp);
     });
   }
 
@@ -4191,15 +4261,19 @@ export class HttpHostClient {
     const thread = this.#snapshot.threads.find((item) => item.id === threadId);
     if (!thread) throw new Error("Thread not found.");
     const detail = this.#reader(threadId)?.getSnapshot();
-    const run = threadStopTarget({ runQueue: detail?.synchronized ? detail.runQueue : [], thread });
-    if (!run) {
+    // Until the task's state is confirmed, its list of Runs is empty and says nothing of the one a
+    // screen names. The Home decides then: it stops that Run, or says that it has ended.
+    const runId = detail?.synchronized
+      ? threadStopTarget({ runQueue: detail.runQueue, thread })?.id
+      : expectedRunId;
+    if (!runId) {
       if (expectedRunId !== undefined) return;
       throw new Error("This Thread has nothing to stop.");
     }
-    if (expectedRunId !== undefined && run.id !== expectedRunId) return;
-    const result = await this.dispatch({
+    if (expectedRunId !== undefined && runId !== expectedRunId) return;
+    const result = await this.#dispatchRunStop({
       idempotencyKey: mutationIdempotencyKey("interrupt"),
-      runId: run.id,
+      runId: RunIdSchema.parse(runId),
       threadId,
       type: "run.interrupt",
     });
@@ -4581,6 +4655,7 @@ export class HttpHostClient {
     forgetAccessNotices(this);
     this.#deliveredNotifications.clear();
     this.#disposed = true;
+    for (const giveUp of this.#runStops) giveUp();
     this.#activeThreadId = null;
     this.#observedThreads.clear();
     this.#resetHandshakeDiagnostic();
@@ -6038,6 +6113,7 @@ export class HttpHostClient {
     });
     socket.addEventListener("message", ({ data }) => {
       if (this.#socket !== socket || handshakeFailed || typeof data !== "string") return;
+      this.#framesReceived++;
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       const wireBytes = utf8ByteLength(data);
       if (wireBytes > personalDetailFrameMaxBytes) {
@@ -6138,6 +6214,9 @@ export class HttpHostClient {
     this.#probe?.abort();
     const socket = this.#socket;
     this.#socket = null;
+    this.#takesSends = false;
+    // Each may have arrived. The outbox sends it again under its key, which the Home accepts once.
+    for (const { reject } of this.#sends.values()) reject(new HostTransportError("unreachable"));
     this.#stopAnswering();
     this.#quietLiveWork();
     this.#stream.disconnect();
@@ -6187,6 +6266,12 @@ export class HttpHostClient {
     switch (message.type) {
       case "host.pong":
         if (message.nonce === this.#probe?.nonce) this.#probe.finish();
+        break;
+      case "host.sends":
+        this.#takesSends = true;
+        break;
+      case "host.send.result":
+        this.#sends.get(message.id)?.resolve(socketAnswer(message));
         break;
       case "host.error":
         if (!message.error.retryable && message.error.code === "forbidden") this.#expireSession();
@@ -6321,6 +6406,7 @@ export class HttpHostClient {
 
   #expireSession() {
     if (this.#disposed || this.#snapshot.session === "authentication-required") return;
+    for (const giveUp of this.#runStops) giveUp();
     if (this.connection.getSnapshot().issue?.code !== "sign-in") this.connection.invalidateScope();
     this.#closeSocket();
     this.#stream.clear(true);
@@ -6367,7 +6453,78 @@ export class HttpHostClient {
   #webSocketUrl(path: string): string {
     const url = new URL(path, this.#baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    // A phone asks. Elsewhere HTTP and the socket do not die in silence.
+    if (path === "/v1/realtime" && this.#realtimeLiveness)
+      url.searchParams.set(socketSendsParameter, "1");
     return setApiVersionQuery(url).toString();
+  }
+
+  /**
+   * A message leaves on the live socket when its Home takes it there. A phone's HTTP connection can be
+   * dead without a word, and only on one and the same connection does an answer to "are you there?"
+   * speak for the message as well. Null leaves the call to HTTP.
+   */
+  #sendOnSocket(input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> | null {
+    const socket = this.#socket;
+    if (
+      !this.#takesSends ||
+      socket?.readyState !== 1 ||
+      !(input instanceof URL) ||
+      !isHostRpcCall(input, "commands.dispatch") ||
+      typeof init?.body !== "string"
+    )
+      return null;
+    const headers = new Headers(init.headers);
+    const expectedSessionId = headers.get(expectedMutationSessionHeader);
+    const presence = headers.get(presenceHeader);
+    const id = crypto.randomUUID();
+    const message = ScopedClientMessageSchema.safeParse({
+      type: "client.send",
+      id,
+      command: JSON.parse(init.body) as unknown,
+      ...(expectedSessionId ? { expectedSessionId } : {}),
+      ...(presence ? { presence } : {}),
+    });
+    // Any other command, and a message too long for one frame.
+    if (!message.success) return null;
+    const frame = JSON.stringify(message.data);
+    if (utf8ByteLength(frame) > personalClientFrameMaxBytes) return null;
+    const answer = Promise.withResolvers<Response>();
+    const aborted = () => answer.reject(init.signal?.reason);
+    init.signal?.addEventListener("abort", aborted, { once: true });
+    this.#sends.set(id, answer);
+    try {
+      socket.send(frame);
+      this.#askAfterSend(socket);
+    } catch (cause) {
+      answer.reject(new HostTransportError("unreachable", { cause }));
+    }
+    return answer.promise
+      .finally(() => {
+        this.#sends.delete(id);
+        init.signal?.removeEventListener("abort", aborted);
+      })
+      .then((response) =>
+        // The socket's credential ran out before its session did. Refused at the door, so nothing
+        // of it began, and HTTP renews what it sends.
+        response.status === 401 ? this.#fetch(input, init) : response,
+      );
+  }
+
+  /** The person waits for this message now: a socket without a sign of life is replaced soon. */
+  #askAfterSend(socket: WebSocketClient): void {
+    const before = this.#framesReceived;
+    socket.send(JSON.stringify({ type: "client.ping", nonce: crypto.randomUUID() }));
+    unrefTimer(
+      setTimeout(() => {
+        if (
+          this.#socket === socket &&
+          this.#framesReceived === before &&
+          this.#visibility === "foreground"
+        )
+          this.#socketFailed(new HostTransportError("timed-out"), "Message unanswered");
+      }, sendAnswerDeadlineMs),
+    );
   }
 
   /**
@@ -6596,6 +6753,17 @@ export class HttpHostClient {
     }
     this.#checkBrowserUsageRuns();
   }
+}
+
+/** The answer as `fetch` gives one, without a stream: a phone's own `Response` cannot read text. */
+function socketAnswer(answer: { readonly status: number; readonly body: string }): Response {
+  return {
+    ok: answer.status >= 200 && answer.status < 300,
+    status: answer.status,
+    headers: new Headers({ "content-type": "application/json" }),
+    body: null,
+    arrayBuffer: async () => new TextEncoder().encode(answer.body).buffer,
+  } as unknown as Response;
 }
 
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {

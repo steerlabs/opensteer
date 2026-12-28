@@ -3175,6 +3175,17 @@ describe("task replies", () => {
     expect(turnOpen(earlier, true)).toBe(true);
   });
 
+  it("keeps the live clock and the final duration consistent after overlapping questions", () => {
+    const waits = [
+      request({ waitedSince: at(2), createdAt: at(12) }),
+      request({ waitedSince: at(6), createdAt: at(15) }),
+    ];
+    const [live] = readTurns([run({ status: "running" }), ...waits]);
+    const [done] = readTurns([run({ endedAt: at(20), replyMessageId: "reply" }), ...waits]);
+    expect(workSummary(live!)?.since).toBe(at(13));
+    expect(workSummary(done!)?.label).toBe("Worked for 7s");
+  });
+
   it("uses the full run duration minus the union of time spent waiting for input", () => {
     const reply = message({ createdAt: at(20) });
     const [turn] = readTurns([

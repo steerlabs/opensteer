@@ -81,6 +81,12 @@ export const archiveTreeRoots = [
   "agent-home",
 ] as const;
 export type ArchiveTreeRoot = (typeof archiveTreeRoots)[number];
+/**
+ * One more tree of the copy `host`, for a target that takes it (`copyDatabaseHeader`): the database
+ * as it was once, and what each look after that found changed. No archive carries it as a tree.
+ */
+export const copiedDatabaseRoot = "host/database";
+export type CopiedTreeRoot = ArchiveTreeRoot | typeof copiedDatabaseRoot;
 
 /** The copies a move makes of an Opensteer's trees: each goes to the computer that keeps it. */
 export const archiveCopies = ["host", "agent-home"] as const;
@@ -125,6 +131,16 @@ export const ArchiveManifestSchema = z.strictObject({
       .string()
       .regex(/^\d{4}_[a-z0-9_]+$/u)
       .max(256),
+    /**
+     * The copies brought the database too (`copiedDatabaseRoot`), and the archive carries none: the
+     * number of the last look at it, and the digest over every look's file in their order.
+     */
+    looks: z
+      .strictObject({
+        last: z.number().int().min(1),
+        chain: z.string().regex(/^[0-9a-f]{64}$/u),
+      })
+      .optional(),
   }),
 });
 export type ArchiveManifest = z.infer<typeof ArchiveManifestSchema>;

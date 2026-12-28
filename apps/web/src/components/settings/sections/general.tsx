@@ -4,7 +4,7 @@ import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
 import { InterfaceGroup } from "./interface.js";
 import { ProblemsGroup } from "./problems.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { QuietTaskDaysSchema, type QuietTaskDays } from "@opensteer/core";
 import {
   chatStanding,
@@ -172,7 +172,11 @@ export function NotificationsRow() {
 
 function SearchSuggestionsRow() {
   const { hostClient } = useShell();
-  const [enabled, setEnabled] = useState(hostClient.browserPreferences.showSearchSuggestions);
+  const preferences = hostClient.browserPreferences;
+  const enabled = useSyncExternalStore(
+    preferences.subscribe,
+    () => preferences.showSearchSuggestions,
+  );
   return (
     <SettingsRow
       id="settings-suggestions"
@@ -183,8 +187,7 @@ function SearchSuggestionsRow() {
           label="Show search suggestions"
           checked={enabled}
           onChange={(next) => {
-            hostClient.browserPreferences.showSearchSuggestions = next;
-            setEnabled(next);
+            preferences.showSearchSuggestions = next;
           }}
         />
       }

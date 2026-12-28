@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import type { RequestView, ReviewedRequest } from "../host/client.js";
 import { commandApproveArmMs } from "../host/command-request.js";
 
@@ -19,7 +19,14 @@ function tick() {
 function answerPlace(visible: boolean) {
   const rows = new Set<() => void>();
   let since = Infinity;
+  let armed = false;
+  const listeners = new Set<() => void>();
   return {
+    armed: () => armed,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     readyAt() {
       for (const measure of rows) measure();
       return rows.size ? since + commandApproveArmMs : Infinity;
@@ -51,6 +58,11 @@ function answerPlace(visible: boolean) {
           since = now;
           box = next;
         }
+        const nextArmed = now >= since + commandApproveArmMs;
+        if (armed !== nextArmed) {
+          armed = nextArmed;
+          for (const listener of listeners) listener();
+        }
         last = now;
         lastWall = wall;
       };
@@ -74,9 +86,13 @@ export type AnswerPress = number | "Space" | `pointer:${number}`;
 
 function useAnswerPlace(visible: boolean, identity: string) {
   const presses = useRef(new Map<AnswerPress, number>());
-  const { ref, readyAt } = useMemo(() => answerPlace(visible), [visible, identity]);
+  const { ref, readyAt, subscribe, armed } = useMemo(
+    () => answerPlace(visible),
+    [visible, identity],
+  );
   return {
     ref,
+    armed: useSyncExternalStore(subscribe, armed, armed),
     begin(id: AnswerPress, repeat = false) {
       const start = performance.now();
       readyAt();

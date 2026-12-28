@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -401,6 +402,74 @@ describe("a part that another computer sends through here", () => {
       await vi.waitFor(() => expect(stream.destroyed).toBe(true));
       await close();
     }
+  });
+
+  it("counts what its target takes of a part that isn't whole over there yet", async () => {
+    const copy = (heldBytes: number, sentBytes: number) => ({
+      caughtUp: false,
+      completed: null,
+      looks: 1,
+      heldBytes,
+      sentBytes,
+      totalBytes: sentBytes,
+    });
+    const progress = { host: copy(10, 110), "agent-home": copy(5, 5) };
+    const streams = [new PassThrough(), new PassThrough()];
+    let digest = "d".repeat(64);
+    const moving = new MoveCopies({
+      open: async (_offer, name) => ({
+        get progress() {
+          return progress[name];
+        },
+        close: async () => {},
+        next: async () => ({
+          kind: "part",
+          digest,
+          // Sealed it is a little larger than its files.
+          sizeBytes: 103,
+          final: false,
+          read: async () => streams.shift()!,
+        }),
+      }),
+      reach: async () => true,
+      agentHome: async () => "/home/me/Opensteer",
+      migrations: [],
+    });
+    const next = await moving.next(offer!, "host", first);
+    await moving.next(offer!, "agent-home", first);
+    if (next === "making" || next.kind !== "part") throw new Error("There is no part");
+    expect(moving.confirmed).toEqual({ held: 15, total: 115 });
+
+    const [broken, going] = streams;
+    const signal = new AbortController().signal;
+    (await next.read(0, signal)).on("error", () => undefined).resume();
+    broken!.write(Buffer.alloc(60));
+    await vi.waitFor(() => expect(moving.confirmed!.held).toBe(75));
+    broken!.destroy();
+    // The line broke; the target goes on after what it had written down.
+    (await next.read(50, signal)).resume();
+    expect(moving.confirmed!.held).toBe(65);
+    going!.end(Buffer.alloc(53));
+    await vi.waitFor(() => expect(moving.confirmed!.held).toBe(115));
+    // It says that the part is whole there: counted once.
+    progress.host = copy(110, 110);
+    expect(moving.confirmed).toEqual({ held: 115, total: 115 });
+
+    // One part puts a file in another's place, as large as that; the next one brings 40 more.
+    const again = await moving.next(offer!, "host", first);
+    if (again === "making" || again.kind !== "part") throw new Error("There is no part");
+    const same = new PassThrough();
+    streams.splice(0, streams.length, same);
+    const gone = once((await again.read(0, signal)).resume(), "end");
+    same.end(Buffer.alloc(103));
+    await gone;
+    progress.host = copy(110, 150);
+    digest = "e".repeat(64);
+    await moving.next(offer!, "host", first);
+    expect(moving.confirmed).toEqual({ held: 115, total: 155 });
+    // And one that only takes files away.
+    progress.host = copy(110, 30);
+    expect(moving.confirmed!.held).toBe(115);
   });
 
   it("hears its target for as long as the bytes of one large part go out", async () => {

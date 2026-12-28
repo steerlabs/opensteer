@@ -83,10 +83,7 @@ export function PluginConnectWindow({
       onClose();
       void navigate("/settings/account");
     },
-    onDone: () => {
-      if (purpose === "own-app") onChanged?.();
-      onClose();
-    },
+    onDone: onClose,
   });
   const view: PluginConnectView =
     !review && read.error

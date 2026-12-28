@@ -150,6 +150,11 @@ export function forwardRpcAuthentication(source: HostApiClient, wrapper: HostApi
   const observers = authenticationObservers.get(source);
   if (observers) authenticationObservers.set(wrapper, observers);
 }
+/** Whether a request this client built is a call of `name`, for what carries it another way. */
+export function isHostRpcCall(url: URL, name: keyof typeof hostApi): boolean {
+  return url.pathname === `/v1/rpc/${name}`;
+}
+
 /** Encodes a typed GET Host RPC request through the one URL and version encoder. */
 export function hostRpcGetRequest<Name extends keyof typeof hostApi>(
   baseUrl: URL,

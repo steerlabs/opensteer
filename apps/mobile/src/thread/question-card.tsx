@@ -146,6 +146,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
 
   const reason = session.pendingId === null ? props.disabledReason : null;
   const locked = session.pendingId !== null;
+  const choicesDisabled = locked || !responder.delay.armed;
   const several = fields.length > 1;
   const multi = field.multiSelect;
   const optional = field.required === false;
@@ -280,13 +281,14 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                       .filter(Boolean)
                       .join(", ")}
                     accessibilityRole={multi ? "checkbox" : "radio"}
-                    accessibilityState={{ busy, checked: chosen, disabled: locked }}
-                    disabled={locked}
+                    accessibilityState={{ busy, checked: chosen, disabled: choicesDisabled }}
+                    disabled={choicesDisabled}
                     // Values are not required to be unique; their position is.
                     key={`${position}:${choice.value}`}
                     onPress={() => question.choose(choice.value)}
                     style={({ pressed }) => [
                       styles.option,
+                      !responder.delay.armed && styles.dimmed,
                       chosen && styles.optionChosen,
                       pressed && styles.optionPressed,
                     ]}

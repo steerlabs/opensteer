@@ -654,6 +654,7 @@
     "apps/host/src/transfer/archived-tree-deletions.ts",
     "apps/host/src/transfer/archived-trees.ts",
     "apps/host/src/transfer/arrived-copies.ts",
+    "apps/host/src/transfer/database-ahead.ts",
     "apps/host/src/transfer/deployment-transfer.ts",
     "apps/host/src/triggers/automation-failure-service.ts",
     "apps/host/src/triggers/automation-script-compatibility.ts",
