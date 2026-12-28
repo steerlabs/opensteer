@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["apps/host/src/main-computer/seal.test.ts", "apps/host/src/main-computer/main-computer-change.test.ts", "apps/desktop/src/connections/main-computer-move.test.ts"], "integration": [], "browser": [], "journeys": [], "command": ["pnpm --filter @opensteer/host typecheck", "pnpm --filter @opensteer/desktop typecheck"], "types": [], "lint": ["all"]}
