@@ -189,6 +189,47 @@ describe("what a person has written and not sent", () => {
     expect(field()).toBe(composer);
   });
 
+  it("never calls a task missing that it still sends, while the computers are read again", async () => {
+    // After a switch: the Home on the other computer has no such task yet, and named no computer.
+    let missing: string | null = null;
+    await mounted((source) => {
+      const read = source.getSnapshot.bind(source);
+      let held: ReturnType<typeof read> | null = null;
+      let published: ReturnType<typeof read> | null = null;
+      vi.spyOn(source, "getSnapshot").mockImplementation(() => {
+        const next = read();
+        if (next !== held) {
+          held = next;
+          published = missing
+            ? {
+                ...next,
+                environments: [],
+                threadLookups: { ...next.threadLookups, [missing]: "missing" },
+              }
+            : next;
+        }
+        return published!;
+      });
+      return "/";
+    });
+    const dispatch = client.dispatch.bind(client);
+    vi.spyOn(client, "dispatch").mockImplementation((...args) =>
+      args[0].type === "thread.start" ? new Promise<never>(() => undefined) : dispatch(...args),
+    );
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    const { path } = await until("The task never opened", () => {
+      expect(place().path).toMatch(/^\/tasks\/thr_/u);
+      expect(element('[role="log"]').textContent).toContain("Start this one");
+      return place();
+    });
+    missing = path.slice("/tasks/".length);
+    await act(async () => client.mockMainComputer("restored"));
+    // The page has read that answer: the task it drew is gone, and it doesn't call it missing.
+    expect(document.querySelector('[role="log"]')).toBeNull();
+    expect(document.querySelector(".ref-unavailable")).toBeNull();
+  });
+
   it("waits on Home for the task's address where the Home picks it", async () => {
     await mounted("/");
     const snapshot = client.getSnapshot.bind(client);

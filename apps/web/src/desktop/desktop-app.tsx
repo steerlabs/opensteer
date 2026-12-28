@@ -1,5 +1,6 @@
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
+import { leavingText } from "@opensteer/control-plane-protocol";
 import { desktopRefusalWords, type DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import {
   lazy,
@@ -564,10 +565,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // A move onto this computer closes whatever was open, not a failure or the person: once it is
   // over, the place opens by itself again.
   const movingHere = Boolean(snapshot?.mainComputer?.move);
+  // The same goes for a move away from it.
+  const leaving = snapshot?.mainComputer?.handoff === "pending";
+  const justLeft = useJustLeft(leaving);
   useEffect(() => {
-    if (movingHere) visited.current.clear();
+    if (movingHere || leaving) visited.current.clear();
     else if (selectedId) visited.current.add(selectedId);
-  }, [movingHere, selectedId]);
+  }, [leaving, movingHere, selectedId]);
   const stopFollowingCheckout = cloud.stopFollowingCheckout;
   useEffect(() => {
     if (!following || !selection.id) return;
@@ -1072,7 +1076,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               operate(() => bridge.createPersonalDeployment(name ? { name } : {}));
             }
           : null;
-      if (snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
+      // Opensteer has just left for another computer, which isn't up or isn't listed yet: nothing
+      // is out of reach, and nothing is to be set up here.
+      const switching =
+        justLeft && snapshot.deployments.every(({ statusInfo }) => statusInfo.status === "offline");
+      if (!switching && snapshot.deployments.length === 0 && snapshot.unavailable.length === 0) {
         return (
           <Step key={`welcome:${who}`}>
             {({ error, operate }) => (
@@ -1086,11 +1094,20 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           </Step>
         );
       }
-      const notice = chooserNotice(
+      const asked = chooserNotice(
         selectedConnection ?? placeAwaitingSignIn(snapshot),
         snapshot,
         bridge,
       );
+      const notice =
+        switching && !asked?.signIn
+          ? {
+              action: null,
+              body: leavingText.switching.detail,
+              signIn: false,
+              title: leavingText.switching.title,
+            }
+          : asked;
       return (
         <DesktopChooser
           // A notice already says why the place it names could not open; its
@@ -1196,6 +1213,21 @@ export function placeAwaitingSignIn(
   if (snapshot.selectedDeploymentId !== null || snapshot.account.status === "signed-in") return;
   const waiting = snapshot.deployments.filter(({ source }) => source === "account");
   return waiting.length === 1 ? waiting[0] : undefined;
+}
+
+/** While Opensteer leaves this computer for another one, and for a minute after: `leavingText`. */
+function useJustLeft(leaving: boolean): boolean {
+  const [justLeft, setJustLeft] = useState(false);
+  useEffect(() => {
+    if (leaving) {
+      setJustLeft(true);
+      return;
+    }
+    if (!justLeft) return;
+    const timer = setTimeout(() => setJustLeft(false), 60_000);
+    return () => clearTimeout(timer);
+  }, [justLeft, leaving]);
+  return justLeft;
 }
 
 /**
