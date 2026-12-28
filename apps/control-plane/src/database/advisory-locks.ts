@@ -16,9 +16,8 @@ export async function lockDeploymentIdentity(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
 ): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${deploymentId}, 0))`.execute(
-    transaction,
-  );
+  const key = deploymentId.toLowerCase();
+  await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(transaction);
 }
 
 /** Serializes canonical-origin acquisition across every hosting kind. */

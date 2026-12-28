@@ -820,6 +820,13 @@ export class DeploymentTransferService {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!deployment) throw transferNotFound();
+      // The flip updates the Host key. Take its address in databaseLockOrder.
+      await tx
+        .selectFrom("deploymentAddressOwners")
+        .select("deploymentId")
+        .where("deploymentId", "=", deploymentId.toLowerCase())
+        .forNoKeyUpdate()
+        .executeTakeFirst();
       const resource = await tx
         .selectFrom("deploymentConnectResources")
         .select("state")

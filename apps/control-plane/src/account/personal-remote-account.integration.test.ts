@@ -810,6 +810,24 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("reads a reserved deployment id in either case on adoption", async () => {
+    const host = hostAuthority();
+    const deploymentId = host.authority.deploymentId;
+    await issueChallenge(service, ownerA, host);
+    const otherHost = hostAuthority();
+    const request = adoptionRequest({
+      authority: {
+        canonicalOrigin: "https://adopted-self-host.test.invalid",
+        deploymentId: deploymentId.toUpperCase(),
+        hostInstanceId: otherHost.authority.hostInstanceId,
+        hostKeyFingerprint: hostKeyFingerprint(otherHost.spki),
+      },
+    });
+    await expect(
+      adoptionStore(database).adoptExistingDeployment(ownerB, request),
+    ).rejects.toMatchObject({ code: "conflict", reason: "personal-host-already-linked" });
+  });
+
   it("refuses a Host unlink while its Connect resource is still live", async () => {
     const host = hostAuthority();
     const linked = await linkedPersonalHost(service, ownerA, host);
@@ -1038,6 +1056,38 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("keeps the record after unlink, cleanup and Account deletion", async () => {
+    const link = await linkedPersonalHost(service, ownerA);
+    const deploymentId = link.host.authority.deploymentId;
+    const other = hostAuthority();
+    const replacement = { ...other, authority: { ...other.authority, deploymentId } };
+    const refused = () =>
+      expect(issueChallenge(service, ownerB, replacement)).rejects.toMatchObject({
+        code: "conflict",
+        reason: "personal-host-already-linked",
+      });
+    await unlink(link);
+    await refused();
+    const cleanup = await service.purgeExpired(new Date(Date.now() + 365 * 86_400_000));
+    expect(cleanup.purged).toBeGreaterThan(0);
+    await refused();
+    const directory = new ControlPlaneStore(database, issuer, {
+      portalOrigin: new URL("https://connect.personal.test.invalid"),
+    });
+    const attempt = await directory.beginAccountDeletion(ownerA);
+    await directory.deleteAccount(ownerA, attempt);
+    await refused();
+    const binding = () =>
+      database
+        .selectFrom("deploymentAddressOwners")
+        .select("ownerAccountId")
+        .where("deploymentId", "=", deploymentId)
+        .executeTakeFirstOrThrow();
+    await expect(binding()).resolves.toEqual({ ownerAccountId: null });
+    await linkedPersonalHost(service, ownerB, link.host);
+    await expect(binding()).resolves.toEqual({ ownerAccountId: ownerB });
+  });
+
   it("allows the same Personal Host to link to another Account only after Host-authorized unlink", async () => {
     const host = hostAuthority();
     const firstChallenge = await issueChallenge(service, ownerA, host);
@@ -1078,17 +1128,8 @@ integration("Personal remote Account PostgreSQL boundary", () => {
 
   /** One of `ownerA`'s computers, linked, with a signed Connect route at generation 9. */
   async function routedHost() {
-    const host = hostAuthority();
-    const challenge = await issueChallenge(service, ownerA, host);
-    const completion = await service.completeLink(
-      ownerA,
-      signedLinkRequest(challenge, host.privateKey),
-    );
-    const activation = {
-      challengeId: challenge.challengeId,
-      linkGeneration: completion.linkGeneration,
-    };
-    await service.activateLink(`Bearer ${openCompletion(completion).hostCredential}`, activation);
+    const link = await linkedPersonalHost(service, ownerA);
+    const { host } = link;
     const route = signedRoute(host, 9);
     const now = new Date();
     await database
@@ -1103,11 +1144,11 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       })
       .where("deploymentId", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
-    return { host, now, route };
+    return { host, link, now, route };
   }
 
   it("answers which browser sessions ended, by the grant each was opened with", async () => {
-    const { host, route } = await routedHost();
+    const { host, link, route } = await routedHost();
     const context = await auth.$context;
     const browser = await context.internalAdapter.createSession(ownerA);
     const request = {
@@ -1168,18 +1209,18 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       .where("id", "=", browser.id)
       .execute();
     expect(await ended()).toEqual([unknown]);
-    // So does a computer that changed hands.
-    await database
-      .updateTable("deployments")
-      .set({ ownerAccountId: ownerB })
-      .where("id", "=", host.authority.deploymentId)
-      .execute();
+    // The Host links to another Account. Even a surviving grant belongs to the old sign-in.
+    const grant = await database
+      .selectFrom("accountHostBrowserGrants")
+      .selectAll()
+      .where("grantId", "=", opened)
+      .executeTakeFirstOrThrow();
+    await unlink(link);
+    await linkedPersonalHost(service, ownerB, host);
     expect(await ended()).toEqual([opened, unknown]);
-    await database
-      .updateTable("deployments")
-      .set({ ownerAccountId: ownerA })
-      .where("id", "=", host.authority.deploymentId)
-      .execute();
+    // Unlink removed the grant. Put it back in this fixture to exercise the owner comparison.
+    await database.insertInto("accountHostBrowserGrants").values(grant).execute();
+    expect(await ended()).toEqual([opened, unknown]);
     await database.deleteFrom("authSessions").where("id", "=", browser.id).execute();
     expect(await ended()).toEqual([opened, unknown]);
     expect(await database.selectFrom("accountHostBrowserGrants").selectAll().execute()).toEqual([]);

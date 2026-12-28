@@ -18,6 +18,7 @@ import {
   hostIdentityMigration,
   migrateControlPlaneTo,
   migrateControlPlaneToLatest,
+  migrationProvider,
   ownerDirectoryVisibilityMigration,
 } from "./migrations.js";
 import { browserPoolMigration } from "../cloud-computers/pool-migration.js";
@@ -1008,7 +1009,52 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
     `.execute(database);
 
     await migrateControlPlaneTo(database, "0065_mobile_renewal_cleanup");
-    const upgrade = await migrateControlPlaneToLatest(database);
+    const address = (n: number) => `dep_00000000-0000-4000-8000-0000000000f${n}`;
+    const addresses = [1, 5].map((n) => ({
+      deploymentId: address(n),
+      ownerAccountId: owner(n),
+      hostKeyFingerprint: `sha256:${String(n).repeat(43)}`,
+    }));
+    for (const { deploymentId, ownerAccountId } of addresses)
+      await sql`
+        insert into public.deployments (
+          id, owner_account_id, name, reachability, active_host_instance_id,
+          canonical_origin, host_key_fingerprint
+        ) values (
+          ${deploymentId}, ${ownerAccountId}, 'Home', 'canonical',
+          ${deploymentId.replace("dep_", "hst_")}, ${`https://home-${deploymentId.slice(-1)}.example.test`},
+          ${`sha256:${deploymentId.slice(-1).repeat(43)}`}
+        )
+      `.execute(database);
+    await sql`
+      insert into public.cloud_deployment_operations
+        (operation_id, owner_account_id, deployment_id, name, canonical_origin, status, desired_state)
+      values (${randomUUID()}, ${owner(2)}, ${address(6)}, 'Legacy',
+        'https://older.example.test', 'deleted', 'deleted')
+    `.execute(database);
+    await sql`
+      insert into public.hosted_teams
+        (id, slug, creator_account_id, state, setup_generation, phase, deleted_at, deployment_id)
+      values (${randomUUID()}, 'retired', null, 'deleted', 1, 'deleted', now(), ${address(7)})
+    `.execute(database);
+    await sql`create table public.managed_cloud_provisioning_intents
+      (deployment_id text, owner_account_id text)`.execute(database);
+    await sql`insert into public.managed_cloud_provisioning_intents
+      values (${address(8).toUpperCase()}, ${owner(9)})`.execute(database);
+    await sql`
+      insert into public.personal_host_account_link_challenges(
+        challenge_id, owner_account_id, credential_hash, name, authority, reserved_deployment_id,
+        reserved_host_instance_id, reserved_host_key_fingerprint, state, challenge_expires_at,
+        activated_at, operation_id
+      ) values (
+        ${`phc_${randomUUID()}`}, ${owner(3)}, ${"c".repeat(43)}, 'Retired', '{}'::jsonb,
+        ${address(9)}, ${`hst_${randomUUID()}`}, ${`sha256:${"9".repeat(43)}`}, 'unlinked',
+        now(), now(), ${`plo_${randomUUID()}`}
+      )
+    `.execute(database);
+    const listings = async () =>
+      (await sql`select * from public.deployments order by id`.execute(database)).rows;
+    const upgrade = await migrateControlPlaneTo(database, "0086_agent_access_notifications");
     expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual([
       "0066_cloud_computer_disk_snapshots",
       "0067_cloud_computer_workspaces",
@@ -1032,6 +1078,40 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0085_given_taken_back",
       "0086_agent_access_notifications",
     ]);
+
+    // Start from the step immediately before address ownership on this branch.
+    const step = "0087_deployment_addresses";
+    const steps = Object.keys(await migrationProvider.getMigrations()).sort();
+    const previous = steps[steps.indexOf(step) - 1]!;
+    await migrateControlPlaneTo(database, previous);
+    const before = await listings();
+    const addressesOnly = await migrateControlPlaneTo(database, step);
+    expect(addressesOnly.results).toMatchObject([{ migrationName: step, status: "Success" }]);
+    expect(await listings()).toEqual(before);
+    expect(
+      await database
+        .selectFrom("deploymentAddressOwners")
+        .selectAll()
+        .orderBy("deploymentId")
+        .execute(),
+    ).toEqual([
+      ...addresses,
+      { deploymentId: address(6), ownerAccountId: owner(2), hostKeyFingerprint: null },
+      { deploymentId: address(7), ownerAccountId: null, hostKeyFingerprint: null },
+      { deploymentId: address(8), ownerAccountId: null, hostKeyFingerprint: null },
+      {
+        deploymentId: address(9),
+        ownerAccountId: owner(3),
+        hostKeyFingerprint: `sha256:${"9".repeat(43)}`,
+      },
+    ]);
+    await expect(
+      sql`update public.deployments set owner_account_id = ${owner(2)}
+        where id = ${addresses[0]!.deploymentId}`.execute(database),
+    ).rejects.toMatchObject({ code: "23505" });
+
+    const later = await migrateControlPlaneToLatest(database);
+    expect(later.results?.map(({ migrationName }) => migrationName)).toEqual([]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
       select id, browser_mode, browser_slot_erased_at is not null as slot_erased

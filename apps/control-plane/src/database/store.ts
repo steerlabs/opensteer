@@ -1,3 +1,4 @@
+import { requireDeploymentAddress } from "./deployment-addresses.js";
 import {
   lockBrowserLogout,
   purgeEndedBrowserGrants,
@@ -628,7 +629,7 @@ export class ControlPlaneStore {
       throw new ControlPlaneError("conflict", "Account adoption authority is no longer current");
     const owner = await requireAccount(transaction, ownerAccountId);
     if (!existing) {
-      await requireDeploymentAuthorityAvailable(transaction, input.authority);
+      await requireDeploymentAuthorityAvailable(transaction, ownerAccountId, input.authority);
       await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
         excludingDeploymentId: input.authority.deploymentId,
       });
@@ -778,7 +779,7 @@ export class ControlPlaneStore {
           excludingDeploymentId: input.deploymentId,
         });
       }
-      await requireDeploymentAuthorityAvailable(transaction, input);
+      await requireDeploymentAuthorityAvailable(transaction, ownerAccountId, input);
       const owner = await requireAccount(transaction, ownerAccountId);
       const hostCredential = createHostCredential();
       const oidcClientSecret = createOAuthClientSecret();
@@ -1993,6 +1994,7 @@ function jsonStringArray(values: readonly string[]): string {
 
 async function requireDeploymentAuthorityAvailable(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
+  ownerAccountId: ControlPlaneAccountId,
   input: {
     readonly canonicalOrigin: string;
     readonly deploymentId: DeploymentId;
@@ -2002,10 +2004,11 @@ async function requireDeploymentAuthorityAvailable(
 ): Promise<void> {
   await lockDeploymentIdentity(transaction, input.deploymentId);
   await lockDeploymentOrigin(transaction, input.canonicalOrigin);
+  await requireDeploymentAddress(transaction, input.deploymentId, ownerAccountId);
   const existing = await transaction
     .selectFrom("deployments")
     .select("id")
-    .where("id", "=", input.deploymentId)
+    .where(sql<string>`lower(id)`, "=", input.deploymentId.toLowerCase())
     .executeTakeFirst();
   if (existing) {
     throw new ControlPlaneError("conflict", "Deployment is already registered");
@@ -2027,7 +2030,7 @@ async function requireDeploymentAuthorityAvailable(
     .select("challengeId")
     .where((builder) =>
       builder.or([
-        builder("reservedDeploymentId", "=", input.deploymentId),
+        builder(sql<string>`lower(reserved_deployment_id)`, "=", input.deploymentId.toLowerCase()),
         builder("reservedHostInstanceId", "=", input.hostInstanceId),
         builder("reservedHostKeyFingerprint", "=", input.hostKeyFingerprint),
       ]),

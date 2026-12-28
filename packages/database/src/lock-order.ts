@@ -346,6 +346,7 @@ export const databaseLockOrder = [
   "control-plane:personal_host_account_link_challenges",
   // Deployment authority precedes Connect resources and credentials.
   "control-plane:deployments",
+  "control-plane:deployment_address_owners",
   "control-plane:deployment_connect_resources",
   "control-plane:deployment_connect_orphans",
   "control-plane:deployment_connect_operations",
