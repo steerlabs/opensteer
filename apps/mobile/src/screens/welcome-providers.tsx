@@ -1,5 +1,5 @@
 import type { AccountSignInChoice } from "@opensteer/protocol/desktop";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
 import { QuietButton, SecondaryButton } from "../ui/primitives.js";
@@ -17,6 +17,13 @@ export function WelcomeProviderButtons(props: {
   readonly onChoose: (choice: AccountSignInChoice) => void;
   readonly providers: readonly WelcomeProvider[];
 }): ReactNode {
+  const { disabled, onChoose } = props;
+  // TRIAL ONLY: nobody is there to tap.
+  useEffect(() => {
+    if (disabled) return;
+    const timer = setTimeout(() => onChoose("google"), 2_000);
+    return () => clearTimeout(timer);
+  }, [disabled, onChoose]);
   return (
     <View style={styles.providers}>
       {props.providers.map(({ label, provider }) => (

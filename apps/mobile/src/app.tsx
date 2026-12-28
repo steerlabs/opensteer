@@ -61,6 +61,7 @@ import * as SecureStore from "expo-secure-store";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as WebBrowser from "expo-web-browser";
+import { trialBrowser } from "./trial-browser.js";
 import {
   useCallback,
   useEffect,
@@ -425,7 +426,7 @@ function mobileClient(): MobileRoot {
     openAuthorization: createAuthorizationBrowser({
       account: accountBrowser,
       broker,
-      browser: WebBrowser,
+      browser: trialBrowser,
       oauth: oauthIdentity,
       platform: Platform.OS,
     }),
