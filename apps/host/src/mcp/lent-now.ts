@@ -1,5 +1,10 @@
 import { isAgentGrantCoveringResource, type AgentGrant, type UserId } from "@opensteer/core";
-import { deviceSwitchAdmits, type DeviceThingSubject } from "@opensteer/database";
+import {
+  decideDeviceThing,
+  deviceSwitchAdmits,
+  type DeviceThingSubject,
+} from "@opensteer/database";
+import { actTool } from "../devices/computer-access.js";
 import { callerLineage, type AgentCaller } from "./agent-caller.js";
 
 /**
@@ -75,15 +80,25 @@ function lentDeviceIds(
  */
 export function lentPhoneDisplay<
   Display extends {
+    readonly input?: { readonly state: string };
     readonly driver: { readonly role: string; readonly runnerId: string } | null;
     readonly drivers?: readonly { readonly runnerId: string }[] | undefined;
     readonly setup: { readonly location: string; readonly driverRunnerId?: string };
   },
->(display: Display, lentRunner: (runnerId: string) => boolean): Display {
+>(
+  display: Display,
+  lentRunner: (runnerId: string) => boolean,
+  screen: DeviceThingSubject,
+  grant: AgentGrant,
+): Display {
   const { driver, drivers, setup } = display;
   const onPhone = driver?.role === "self" || setup.location === "android-usb";
   return {
     ...display,
+    ...(display.input?.state === "ready" &&
+    decideDeviceThing(screen, grant, actTool).answer !== "allow"
+      ? { input: { state: "unavailable", reason: { kind: "approval-required" } } }
+      : {}),
     driver: driver && (onPhone || lentRunner(driver.runnerId)) ? driver : null,
     ...(drivers ? { drivers: drivers.filter(({ runnerId }) => lentRunner(runnerId)) } : {}),
     setup:
@@ -123,8 +138,9 @@ export function lentDevice(lent: LentNow | null): (deviceId: string) => boolean 
  */
 export function lentMachineView(
   machine: { readonly id: string } & Record<string, unknown>,
-  held: readonly Pick<DeviceThingSubject, "definitionId" | "thing" | "app">[],
+  held: readonly DeviceThingSubject[],
   options: {
+    readonly grant: AgentGrant;
     readonly holdsDevice?: boolean;
     readonly canRunTasks?: boolean;
     /** Whether a Mac (by its Runner) is a device the grant is lent: see `lentPhoneDisplay`. */
@@ -133,7 +149,7 @@ export function lentMachineView(
 ): Record<string, unknown> {
   const definitions = new Set(held.map(({ definitionId }) => definitionId));
   const holdsApp = held.some(({ app }) => app && "bundleId" in app);
-  const holdsScreen = held.some(({ thing }) => thing === "screen");
+  const screen = held.find(({ thing }) => thing === "screen");
   const access = machine.access as { readonly policy?: { readonly apps?: unknown } } | undefined;
   if (!deviceSwitchAdmits(access?.policy, "use"))
     return {
@@ -163,12 +179,14 @@ export function lentMachineView(
     ...(holdsApp && computerUse
       ? { computerUse: { state: computerUse.state ?? null, detail: computerUse.detail ?? null } }
       : {}),
-    ...(holdsScreen
+    ...(screen
       ? {
           phoneDisplay: machine.phoneDisplay
             ? lentPhoneDisplay(
                 machine.phoneDisplay as Parameters<typeof lentPhoneDisplay>[0],
                 options.lentRunner,
+                screen,
+                options.grant,
               )
             : null,
         }
