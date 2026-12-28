@@ -19,6 +19,7 @@ export function useStandingPopUpIn<Icon extends string>(
         popUp.detail,
         popUp.tone,
         popUp.icon,
+        Boolean(popUp.onOpen),
         popUp.action?.label,
         popUp.action?.busy,
       ])
@@ -35,6 +36,7 @@ export function useStandingPopUpIn<Icon extends string>(
       ...now,
       stays: true,
       onClose: () => latest.current?.onClose?.(),
+      ...(now.onOpen ? { onOpen: () => latest.current?.onOpen?.() } : {}),
       ...(now.action
         ? { action: { ...now.action, run: () => latest.current?.action?.run() } }
         : {}),

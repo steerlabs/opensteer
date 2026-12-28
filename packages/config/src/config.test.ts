@@ -1206,6 +1206,7 @@ describe("networked Personal Home", () => {
       OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: "https://accounts.example.com",
       OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: "occ_0192f4a1-1111-4000-8000-000000000001",
       OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: `ocs_${"s".repeat(43)}`,
+      OPENSTEER_PORTAL_ORIGIN: "https://portal.example.com",
     } as const;
     const config = parseHostConfig(managed);
     expect(config.identity.nativeOAuth).toBeUndefined();
@@ -1261,6 +1262,9 @@ describe("networked Personal Home", () => {
     ).toBeUndefined();
 
     expect(() => parseHostConfig({ ...withoutSecret })).toThrow(/must be configured together/u);
+    expect(() => parseHostConfig({ ...managed, OPENSTEER_PORTAL_ORIGIN: "" })).toThrow(
+      /OPENSTEER_PORTAL_ORIGIN/u,
+    );
     expect(() => parseHostConfig({ ...managed, OPENSTEER_LOCAL_PASSWORD_ENABLED: "true" })).toThrow(
       /Opensteer Account only/u,
     );

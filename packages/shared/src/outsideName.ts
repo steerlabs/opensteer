@@ -113,3 +113,16 @@ export function outsideName(value: string, maximum: number): string {
   if (out.length + character.length <= maximum) out += character;
   return out.replace(/[\u200C\u200D]+$/u, "").trimEnd();
 }
+
+/**
+ * A name from outside as it stands in a sentence. The Home cleans every name where it enters
+ * (`outsideName` in `@opensteer/shared`): no control, format or line-break character reaches a
+ * client. What is left here is presentation: a double quotation mark is a single one, so a name
+ * never ends the quotation it stands in.
+ */
+export function outsideText(value: string): string {
+  return value
+    .replace(/[\u201C\u201F\u301D\u301E]/gu, "\u2018")
+    .replace(/[\u201D\u201E\u301F]/gu, "\u2019")
+    .replace(/[\u0022\uFF02]/gu, "\u0027");
+}

@@ -3,6 +3,19 @@ import { describe, expect, it } from "vitest";
 import { installHostHttpBoundary } from "./host-http-boundary.js";
 
 describe("the Host's HTTP boundary", () => {
+  it("loads a page when it is opened, never ahead of that", async () => {
+    const app = Fastify();
+    installHostHttpBoundary(app);
+    app.get("/", async () => "home");
+    try {
+      const ahead = { "sec-purpose": "prefetch;prerender" };
+      expect((await app.inject({ url: "/", headers: ahead })).statusCode).toBe(503);
+      expect((await app.inject({ url: "/" })).body).toBe("home");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("renders no response of the Home inside a frame, its API and errors included (D2)", async () => {
     const app = Fastify();
     app.get("/v1/rpc/tasks.page", async () => ({ ok: true }));
@@ -21,7 +34,10 @@ describe("the Host's HTTP boundary", () => {
       for (const url of ["/v1/rpc/tasks.page", "/missing", "/boom"]) {
         const reply = await app.inject({ url });
         expect(reply.headers["x-frame-options"], url).toBe("DENY");
-        expect(reply.headers["content-security-policy"], url).toBe("frame-ancestors 'none'");
+        // Opened as a page it has no origin, so nothing in it acts as the person.
+        expect(reply.headers["content-security-policy"], url).toBe(
+          "sandbox; default-src 'none'; frame-ancestors 'none'",
+        );
       }
       const strict = await app.inject({ url: "/v1/realtime-like" });
       expect(strict.headers["content-security-policy"]).toBe(

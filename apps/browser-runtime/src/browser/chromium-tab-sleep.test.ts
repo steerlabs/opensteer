@@ -128,6 +128,12 @@ async function startFixtureServer() {
         `<!doctype html><html><head><title>Draft</title></head><body style="height:8000px">
           <input id="draft" name="draft" type="text" value="" />
           <div style="height:7000px">Content</div>
+          <script>
+            document.addEventListener("freeze", () => {
+              const end = performance.now() + ${Number(url.searchParams.get("freeze") ?? 0)};
+              while (performance.now() < end);
+            });
+          </script>
         </body></html>`,
       );
       return;
@@ -1550,6 +1556,7 @@ it.each([
   ["Chromium activates it by itself", 1],
   ["it is left active and discarded", 1],
   ["Chromium activates it by itself, 20 times", 20],
+  ["Chromium activates it by itself and it takes a while to freeze", 1],
 ] as const)(
   "wakes a sleeping tab as itself with its draft, scroll and session storage when %s (run 11 S1, run 12 1b/1c)",
   async (how, rounds) => {
@@ -1576,7 +1583,10 @@ it.each([
     await waitLoaded(ledger.binding(live.id)!.cdp, "/article");
     const bg = await ledger.openSurface();
     const bgCdp = ledger.binding(bg.id)!.cdp;
-    await bgCdp.send("Page.navigate", { url: `${server.originForSite(2)}/draft?id=bg` });
+    const freeze = how.endsWith("a while to freeze") ? 300 : 0;
+    await bgCdp.send("Page.navigate", {
+      url: `${server.originForSite(2)}/draft?id=bg&freeze=${freeze}`,
+    });
     await waitLoaded(bgCdp, "/draft");
     await evalValue(bgCdp, `sessionStorage.setItem("mark", "kept")`);
     // A person's own typing keeps a tab awake (TS16); a script's value is what a discard keeps.

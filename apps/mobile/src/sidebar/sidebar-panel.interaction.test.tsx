@@ -1264,7 +1264,7 @@ describe("the drawer's head and recent tasks", () => {
     );
     // Every row is a task's thread; none is an agent, its ask or its work.
     expect(titles.length).toBeGreaterThan(1);
-    for (const name of ["Claude", "Grok", "Errand", "ChatGPT", "Shop helper"])
+    for (const name of ["Claude", "Grok", "AgentPay", "ChatGPT", "Shop helper"])
       expect(titles.some((title) => title.includes(name))).toBe(false);
     expect(
       [...container.querySelectorAll<HTMLElement>("[data-task]")].every((row) =>

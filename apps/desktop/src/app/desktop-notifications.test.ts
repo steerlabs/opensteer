@@ -254,6 +254,28 @@ describe("DesktopNotificationService", () => {
       title: "Opensteer",
     });
 
+    const agentConnectionId = createId("agentConnection");
+    sockA.onEvent({
+      connectionId: sockAId,
+      type: "text",
+      data: JSON.stringify({
+        type: "host.notification",
+        notification: {
+          id: createId("notification"),
+          title: "Opensteer",
+          body: "“Helper” can now use “Personal”",
+          agentConnectionId,
+          kind: "agent-access",
+          occurredAt: new Date().toISOString(),
+          requestId: null,
+          messageId: null,
+          runId: null,
+          threadId: null,
+        },
+      }),
+    });
+    expect(shown.at(-1)).toMatchObject({ agentConnectionId, kind: "agent-access", threadId: null });
+
     // Opening the window drops the selected Home's background socket while keeping background Home B.
     service.setWindowOpen(true);
     expect(sockA.closed).toBe(true);

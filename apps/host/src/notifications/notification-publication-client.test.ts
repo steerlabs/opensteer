@@ -58,11 +58,14 @@ function clientAnswering(response: () => Response): NotificationPublicationClien
   });
 }
 describe("NotificationPublicationClient", () => {
-  it.each([false, true])(
+  it.each([false, true, "access"] as const)(
     "seals each recipient installation's decided text with the publication routing bytes (taskless: %s)",
     async (taskless) => {
       const published = entry({
         ...(taskless ? { threadId: null, requestId: null } : {}),
+        ...(taskless === "access"
+          ? { kind: "agent-access", agentConnectionId: createId("agentConnection") }
+          : {}),
         title: "[Private title](opensteer:future)",
         body: "[Private body](/private/secret.txt)",
       });
@@ -118,9 +121,12 @@ describe("NotificationPublicationClient", () => {
             keyId: preview.keyId,
             kind: published.kind,
             expiresAt: publication.expiresAt,
-            deepLink: taskless
-              ? `com.opensteer.mobile:/deployments/${deploymentId}/needs-you`
-              : `com.opensteer.mobile:/deployments/${deploymentId}/threads/${published.threadId}?requestId=${published.requestId}`,
+            deepLink:
+              taskless === "access"
+                ? `com.opensteer.mobile:/deployments/${deploymentId}/agents/${published.agentConnectionId}`
+                : taskless
+                  ? `com.opensteer.mobile:/deployments/${deploymentId}/needs-you`
+                  : `com.opensteer.mobile:/deployments/${deploymentId}/threads/${published.threadId}?requestId=${published.requestId}`,
           }),
         );
         decipher.setAuthTag(ciphertext.subarray(-16));
@@ -134,7 +140,7 @@ describe("NotificationPublicationClient", () => {
         ).toEqual({
           version: 1,
           title: "Private title",
-          body: "Private body",
+          body: taskless === "access" ? published.body : "Private body",
         });
       }
       expect(

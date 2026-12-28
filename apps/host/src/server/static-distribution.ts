@@ -605,7 +605,11 @@ export function applyStaticSecurityHeaders(reply: FastifyReply): void {
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
     .header("content-security-policy", staticContentSecurityPolicy)
-    .header("permissions-policy", "camera=(), microphone=(self), geolocation=(), payment=()")
+    // `unload`: the page listens for it (`apps/web/src/main.tsx`), and so is asked for again each time.
+    .header(
+      "permissions-policy",
+      "camera=(), microphone=(self), geolocation=(), payment=(), unload=(self)",
+    )
     .header("referrer-policy", staticReferrerPolicy)
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");

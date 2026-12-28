@@ -4,7 +4,7 @@ import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { Icon } from "../icon.js";
-import { click, client, mount } from "../workspace/workspace.interaction.test-support.js";
+import { click, client, history, mount } from "../workspace/workspace.interaction.test-support.js";
 import { devicesRoute } from "./device-routes.js";
 
 const notice = () =>
@@ -97,4 +97,204 @@ it("waits while Add a device is open, which says a phone joined itself", async (
   // Devices lists it, so nothing lies over the page to say it again.
   await vi.waitFor(() => expect(client.getSnapshot().deviceConnectedNotices).toEqual([]));
   expect(notice()).toBeNull();
+});
+
+it("leaves out only this window’s changes when two edits arrive before the reply", async () => {
+  const now = new Date();
+  await mount("/", { now: () => now });
+  const created = await client.dispatch({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "auto",
+    grant: { scope: "selected", resources: [], tasks: false },
+    idempotencyKey: "access-create",
+  });
+  if (created.type !== "connection.token.create") throw new Error("Missing connection");
+  const send = client.rpc["commands.dispatch"];
+  const committed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  Object.defineProperty(client.rpc, "commands.dispatch", {
+    value: vi.fn(send).mockImplementationOnce(async (command) => {
+      const reply = await send(command);
+      committed.resolve();
+      await release.promise;
+      return reply;
+    }),
+  });
+  const change = {
+    type: "connection.update",
+    connectionId: created.connection.id,
+    expectedRevision: 1,
+    grant: { scope: "selected", tasks: true, resources: [] },
+    idempotencyKey: "access-here",
+  } as const;
+  const here = client.dispatch(change);
+  await act(async () => committed.promise);
+  expect(client.getSnapshot().agentAccessNotices).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("“Helper” can now use your tasks");
+  expect(document.body.textContent).not.toContain("“Helper” connected");
+  // The other window writes to the same Home, without dispatching through this client.
+  const elsewhere = await send({
+    ...change,
+    expectedRevision: 2,
+    grant: { scope: "everything" },
+    idempotencyKey: "access-elsewhere",
+  });
+  expect(elsewhere.ok).toBe(true);
+  await act(async () => {
+    release.resolve();
+    await here;
+  });
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("“Helper” can now use everything you allow"),
+  );
+  expect(client.getSnapshot().agentAccessNotices).toHaveLength(3);
+  const close = document.querySelector<HTMLButtonElement>('.pop-up [aria-label="Close"]')!;
+  await click(close);
+  await vi.waitFor(() => expect(client.getSnapshot().agentAccessNotices).toHaveLength(2));
+  expect(document.body.textContent).not.toContain("“Helper”");
+});
+
+it("shows another agent right away and waits at most two seconds for a matching reply", async () => {
+  await mount("/");
+  const make = (label: string) =>
+    ({
+      type: "connection.token.create",
+      label,
+      accessMode: "auto",
+      grant: { scope: "selected", resources: [], tasks: false },
+      idempotencyKey: label,
+    }) as const;
+  const send = client.rpc["commands.dispatch"];
+  const created = await send(make("Helper"));
+  if (!created.ok || created.data.type !== "connection.token.create")
+    throw new Error("Missing connection");
+  const connectionId = created.data.connection.id;
+  const reply = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  Object.defineProperty(client.rpc, "commands.dispatch", {
+    value: vi.fn(send).mockImplementationOnce(async (command) => {
+      sent.resolve();
+      await reply.promise;
+      return send(command);
+    }),
+  });
+  const change = {
+    type: "connection.update",
+    connectionId,
+    expectedRevision: 1,
+    grant: { scope: "everything" },
+    idempotencyKey: "other-window",
+  } as const;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const local = client.dispatch({ ...change, idempotencyKey: "local" }).catch(() => {});
+  try {
+    await act(async () => {
+      await sent.promise;
+      await vi.advanceTimersByTimeAsync(3000);
+      await send(make("Second"));
+      await send(change);
+    });
+    expect(document.body.textContent).toContain("“Second” connected");
+    expect(document.body.textContent).not.toContain("“Helper” can now use everything you allow");
+    const second = client
+      .getSnapshot()
+      .agentAccessNotices!.find((row) => row.agentConnectionId !== connectionId)!;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+      await send({
+        type: "connection.notice.dismiss",
+        noticeId: second.id,
+        idempotencyKey: "close-second",
+      });
+    });
+    // This older notice about the very same agent was already here before the edit.
+    expect(document.body.textContent).toContain("“Helper” connected");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(document.body.textContent).toContain("“Helper” can now use everything you allow");
+  } finally {
+    vi.useRealTimers();
+    reply.resolve();
+    await local;
+  }
+});
+
+it("still shows a direct change when the Home gives no notice id", async () => {
+  await mount("/");
+  const send = client.rpc["commands.dispatch"];
+  Object.defineProperty(client.rpc, "commands.dispatch", {
+    value: vi.fn(send).mockImplementationOnce(async (command) => {
+      const result = await send(command);
+      if (result.ok && result.data.type === "connection.token.create")
+        delete result.data.accessNoticeId;
+      return result;
+    }),
+  });
+  await client.dispatch({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "auto",
+    grant: { scope: "everything" },
+    idempotencyKey: "access-older-home",
+  });
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("“Helper” can now use everything you allow"),
+  );
+});
+
+it("bounds the expiry timer with the Home clock ahead", async () => {
+  const now = Date.now();
+  await mount("/", { now: () => new Date(now + 3_000_000_000) });
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  const created = await client.rpc["commands.dispatch"]({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "auto",
+    grant: { scope: "selected", resources: [], tasks: false },
+    idempotencyKey: "access-timer",
+  });
+  expect(created.ok).toBe(true);
+  await vi.waitFor(() =>
+    expect(timer.mock.calls.some(([, ms]) => ms === 2_147_483_647)).toBe(true),
+  );
+});
+
+it("opens the agent from the sentence and disconnects it without another question", async () => {
+  await mount("/");
+  const dispatch = vi.spyOn(client, "dispatch");
+  const create = async (key: string) => {
+    const result = await client.rpc["commands.dispatch"]({
+      type: "connection.token.create",
+      label: "Helper",
+      accessMode: "auto",
+      grant: { scope: "everything" },
+      idempotencyKey: key,
+    });
+    if (!result.ok || result.data.type !== "connection.token.create")
+      throw new Error("Missing connection");
+    return result.data.connection.id;
+  };
+  const card = () =>
+    vi.waitFor(() => {
+      const current = [...document.querySelectorAll<HTMLElement>(".pop-up")].find((row) =>
+        row.textContent?.includes("“Helper” can now use everything you allow"),
+      );
+      if (!current) throw new Error("Missing access notice");
+      return current;
+    });
+  const id = await create("access-open");
+  await click((await card()).querySelector<HTMLButtonElement>(".pop-up__title")!);
+  await vi.waitFor(() => expect(history.at(-1)?.path).toBe(`/settings/external-agents/${id}`));
+  await vi.waitFor(() => expect(client.getSnapshot().agentAccessNotices).toEqual([]));
+  const other = await create("access-remove");
+  const remove = (await card()).querySelector<HTMLButtonElement>(".pop-up__action")!;
+  expect(remove.textContent).toBe("Disconnect");
+  await click(remove);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Agent disconnected"));
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "connection.revoke", connectionId: other }),
+  );
+  expect(client.getSnapshot().agentAccessNotices).toEqual([]);
 });

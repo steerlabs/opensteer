@@ -135,6 +135,7 @@ export function AgentRules({
               onPick={(c) => onChange(c.draft)}
             />
           ) : null}
+          {page.warning ? <p className="settings-footnote">{page.warning}</p> : null}
           {selected ? (
             <>
               {page.devices.length ? (

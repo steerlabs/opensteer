@@ -1,4 +1,5 @@
 import {
+  OwnDocumentGates,
   SessionCdpRouter,
   agentObservationMethods,
   type BrowserCdpBackend,
@@ -6,7 +7,9 @@ import {
   type CdpCommand,
   type CdpEvent,
   type CdpParameters,
+  type OwnPageSession,
 } from "@opensteer/browser-core/session-cdp-router";
+import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import type { PhoneBrowserNativePort, NativeDocumentRef } from "./native-port.js";
 import { PhoneBrowserError } from "./native-port.js";
 import {
@@ -25,6 +28,8 @@ export interface PhoneCdpOwner {
   readonly attachmentId: string;
   readonly filesRoot: string;
   readonly uuid: () => string;
+  /** Where the person acts as themselves: the router gives an agent none of it. */
+  readonly homeAddresses: ThisHomeAddressSet;
   readonly tabs: () => readonly PhoneTab[];
   readonly ref: (tab: PhoneTab) => NativeDocumentRef;
   readonly resume: (tab: PhoneTab) => Promise<void>;
@@ -53,6 +58,10 @@ export class PhoneCdpSession {
     }
   >();
   readonly #targets = new Map<string, { generation: number; live: boolean }>();
+  /** One more pipe on each page an agent is on: a page here has no browser root to ask. */
+  readonly #gates = new OwnDocumentGates((targetId, onPaused) =>
+    this.#openGate(targetId, onPaused),
+  );
   readonly #rootSurfaceId: string;
   #sequence = 0;
   #closed = false;
@@ -74,6 +83,7 @@ export class PhoneCdpSession {
         return () => this.#backendListeners.delete(listener);
       },
       send: (method, params) => this.#send(method, params ?? {}),
+      setHomeAddresses: (home, leave) => this.#gates.set(home, leave),
     };
     this.#router = new SessionCdpRouter(backend, {
       uuid: owner.uuid,
@@ -104,7 +114,16 @@ export class PhoneCdpSession {
         generation: tab.metadata.generation,
         live: tab.state === "live-covered" || tab.state === "live-visible",
       });
+    this.setHomeAddresses(owner.homeAddresses);
     this.#router.onEvent(owner.sessionId, owner.event);
+  }
+
+  setHomeAddresses(home: ThisHomeAddressSet): void {
+    void this.#router.setHomeAddresses(home).catch(() => undefined);
+  }
+
+  #hides(tab: PhoneTab, command: CdpCommand): boolean {
+    return this.#router.hides(tab.metadata.url, command.connection === true);
   }
 
   async send(command: CdpCommand, requestId = this.#owner.uuid()): Promise<unknown> {
@@ -115,9 +134,10 @@ export class PhoneCdpSession {
         throw new PhoneBrowserError("forbidden", "Tab selection belongs to the browser session.");
       if (command.method === "Opensteer.listTabs") {
         const { cursor } = BrowserListTabsParametersSchema.parse(command.parameters ?? {});
+        const hidden = (tab: PhoneTab) => this.#hides(tab, command);
         const records = function* (tabs: readonly PhoneTab[]) {
           for (const tab of [...tabs].sort((a, b) => a.order - b.order)) {
-            if (tab.state === "closed") continue;
+            if (tab.state === "closed" || hidden(tab)) continue;
             const row: AgentTab = {
               surfaceId: BrowserSurfaceIdSchema.parse(tab.id),
               targetId: isLive(tab) ? tab.id : null,
@@ -145,7 +165,10 @@ export class PhoneCdpSession {
       const tab = this.#tab(surfaceId);
       const documentId = tab.metadata.documentId;
       const generation = tab.metadata.generation;
+      const closed = new PhoneBrowserError("target-closed", "The tab is closed.");
+      if (this.#hides(tab, command)) throw closed;
       await this.#owner.resume(tab);
+      if (this.#hides(tab, command)) throw closed;
       return {
         surfaceId,
         targetId: tab.id,
@@ -249,6 +272,7 @@ export class PhoneCdpSession {
     if (previous && (previous.generation !== tab.metadata.generation || (previous.live && !live)))
       for (const listener of this.#backendListeners)
         listener("Target.targetDestroyed", { targetId: tab.id });
+    if (!live || previous?.generation !== tab.metadata.generation) this.#gates.drop(tab.id);
     this.#targets.set(tab.id, { generation: tab.metadata.generation, live });
     const method = tab.state === "closed" ? "Target.targetDestroyed" : "Target.targetInfoChanged";
     const params = tab.state === "closed" ? { targetId: tab.id } : { targetInfo: targetInfo(tab) };
@@ -298,6 +322,7 @@ export class PhoneCdpSession {
     });
     const listeners = new Set<(method: string, params: CdpParameters) => void>();
     this.#pipes.set(pipeHandle, { tab, generation: reference.generation, listeners });
+    const line = this.#gates.line(tab.id);
     return {
       close: async () => {
         this.#pipes.delete(pipeHandle);
@@ -325,18 +350,52 @@ export class PhoneCdpSession {
               typeof params.promptText === "string" ? params.promptText : undefined,
             )
             .then(() => ({}));
-        return this.#owner.execute(
-          tab,
-          () =>
-            this.#native.sendCdp({
-              ...this.#owner.ref(tab),
-              pipeHandle,
-              id: ++this.#sequence,
-              method,
-              params,
-            }),
-          agentObservationMethods.has(method),
-        );
+        return line(method, params, (sent) => {
+          const answer = this.#owner.execute(
+            tab,
+            () =>
+              this.#native.sendCdp({
+                ...this.#owner.ref(tab),
+                pipeHandle,
+                id: ++this.#sequence,
+                method,
+                params,
+              }),
+            agentObservationMethods.has(method),
+          );
+          sent();
+          return answer;
+        });
+      },
+    };
+  }
+
+  async #openGate(
+    targetId: string,
+    onPaused: (paused: CdpParameters) => void,
+  ): Promise<OwnPageSession> {
+    const tab = this.#tab(targetId);
+    const { generation } = tab.metadata;
+    const pipeHandle = await this.#native.openCdpPipe({
+      ...this.#owner.ref(tab),
+      attachmentId: this.#owner.attachmentId,
+    });
+    const listener = (method: string, params: CdpParameters) => {
+      if (method === "Fetch.requestPaused") onPaused(params);
+    };
+    this.#pipes.set(pipeHandle, { tab, generation, listeners: new Set([listener]) });
+    return {
+      send: (method, params) =>
+        this.#native.sendCdp({
+          ...this.#owner.ref(tab),
+          pipeHandle,
+          id: ++this.#sequence,
+          method,
+          params,
+        }),
+      close: async () => {
+        this.#pipes.delete(pipeHandle);
+        await this.#native.closeCdpPipe({ epoch: this.#owner.epoch, pipeHandle });
       },
     };
   }

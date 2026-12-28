@@ -9255,6 +9255,10 @@
   "HostNotificationPublicationSchema": {
     "type": "object",
     "properties": {
+      "agentConnectionId": {
+        "type": "string",
+        "pattern": "^mcn_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
       "deploymentId": {
         "type": "string",
         "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -9286,6 +9290,7 @@
           "reply-published",
           "request-opened",
           "run-failed",
+          "agent-access",
           "device-connected",
           "report-published",
           "run-completed",

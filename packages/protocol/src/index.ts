@@ -58,6 +58,7 @@ export * from "./run-files.js";
 export * from "./home-files.js";
 
 export * from "./agent-connections.js";
+export * from "./agent-access-notice.js";
 export * from "./settings.js";
 export * from "./plugins.js";
 export * from "./retired-names.js";

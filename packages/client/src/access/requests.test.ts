@@ -184,6 +184,43 @@ describe("Access proposals", () => {
       label: "Open Gmail",
     });
   });
+  it("explains control once, including when an older Home sends only the question", () => {
+    const ask = (change: AccessChange, lines: string[] = [], suffix = "") => {
+      const base = goal(change);
+      const command = {
+        ...base,
+        sentence: "Let this task use the app" + suffix,
+        words: { ...base.words, lines },
+      };
+      return accessRequestView({ ...request, command }, view)?.lines.map((line) => line.text);
+    };
+    const browser = {
+      kind: "app",
+      deviceId,
+      app: { ...app, bundleId: "com.apple.Safari" },
+      rule: "allow",
+    } as const;
+    const notice =
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.";
+    expect(ask(browser)).toEqual([notice]);
+    expect(ask(browser, [notice])).toEqual([notice]);
+    expect(ask(browser, [], ", only to look at")).toEqual([]);
+    expect(ask({ ...browser, app })).toEqual([notice]);
+    const screen = { kind: "screen", deviceId: phone.deviceId, rule: "allow" } as const;
+    expect(ask({ ...screen, tools: { kind: "selected", names: ["observe"] } })).toEqual([]);
+    expect(ask(screen, [], ", with only these of its tools: “observe”")).toEqual([]);
+    expect(ask(screen, [], ", with none of its tools")).toEqual([]);
+    expect(ask(screen, [], " on “Phone, with only these of its tools: none”")).toEqual([
+      "It sees the whole screen and taps as you, in every app.",
+    ]);
+    expect(ask(screen, [], ", with only these of its tools: “act”")).toEqual([
+      "It sees the whole screen and taps as you, in every app.",
+    ]);
+    expect(ask({ ...screen, tools: { kind: "selected", names: ["act"] } })).toEqual([
+      "It sees the whole screen and taps as you, in every app.",
+    ]);
+    expect(ask(screen)).toEqual(["It sees the whole screen and taps as you, in every app."]);
+  });
   it("asks in the Home's own words, whatever this client would call the thing", () => {
     const command = {
       ...goal({ kind: "app", deviceId, app, rule: "allow" }),

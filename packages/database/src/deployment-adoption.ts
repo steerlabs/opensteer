@@ -21,6 +21,7 @@ import {
 import type { StoredDevicePolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { deleteAgentAccessNotices } from "./agent-access-notices.js";
 import { settleOrphanedAgentOperations } from "./agent-work-store.js";
 import { recordAutomationFailure } from "./automation-failure-store.js";
 import { recoverCommandAttempts } from "./command-attempts.js";
@@ -556,7 +557,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0271_company_connection";
+export const restoreReadThrough = "0272_agent_access_notices";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -951,6 +952,15 @@ export async function holdAfterRestore(
       .forUpdate()
       .execute();
     await tx.deleteFrom("agentConnectionTokens").execute();
+    await deleteAgentAccessNotices(tx, (eb) =>
+      eb.exists(
+        eb
+          .selectFrom("agentConnections")
+          .select("id")
+          .whereRef("agentConnections.id", "=", "agentAccessNotices.agentConnectionId")
+          .where("agentConnections.principalKind", "=", "mcp"),
+      ),
+    );
     await tx.selectFrom("runnerEnrollments").select("id").orderBy("id").forNoKeyUpdate().execute();
     await tx
       .updateTable("runnerEnrollments")

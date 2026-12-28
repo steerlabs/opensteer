@@ -17,6 +17,7 @@ export function phoneBrowserDescriptor(
     tabRestoreVersion: 1,
     popupFollowVersion: 1,
     actorClaim: 1,
+    ownPages: 1,
     personTransportReattach: 1,
     sharedControl: 1,
     basicInput: 1,

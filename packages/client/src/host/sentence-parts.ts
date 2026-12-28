@@ -1,3 +1,6 @@
+import { outsideText } from "@opensteer/shared/outsideName";
+export { outsideText };
+
 /**
  * Sentences with values from outside Opensteer in them, as parts. The code that knows what a
  * field is says so by the part it puts it in; nothing guesses from what a string looks like:
@@ -25,19 +28,6 @@ export function joinSentenceParts(
   return lines
     .filter((parts) => parts.length)
     .flatMap((parts, index) => (index ? [separator, ...parts] : parts));
-}
-
-/**
- * A name from outside as it stands in a sentence. The Home cleans every name where it enters
- * (`outsideName` in `@opensteer/shared`): no control, format or line-break character reaches a
- * client. What is left here is presentation: a double quotation mark is a single one, so a name
- * never ends the quotation it stands in.
- */
-export function outsideText(value: string): string {
-  return value
-    .replace(/[\u201C\u201F\u301D\u301E]/gu, "\u2018")
-    .replace(/[\u201D\u201E\u301F]/gu, "\u2019")
-    .replace(/[\u0022\uFF02]/gu, "\u0027");
 }
 
 /**

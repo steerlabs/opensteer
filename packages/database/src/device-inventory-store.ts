@@ -1,3 +1,4 @@
+import { personalNoticeLifetimeMs } from "@opensteer/core";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { initialDevicePolicy, policyView, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -45,7 +46,7 @@ export interface DeviceDriverRecord {
   readonly generation: number;
   readonly detachedAt: Date | null;
 }
-export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+export const deviceConnectedNoticeLifetimeMs = personalNoticeLifetimeMs;
 
 export interface DeviceConnectedNoticeRecord {
   readonly deviceId: DeviceId;

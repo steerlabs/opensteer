@@ -80,6 +80,12 @@
   -webkit-line-clamp: 3;
 }
 
+button.pop-up__title {
+  text-align: start;
+  font: inherit;
+  color: inherit;
+}
+
 .pop-up__detail {
   -webkit-line-clamp: 2;
   color: var(--muted);

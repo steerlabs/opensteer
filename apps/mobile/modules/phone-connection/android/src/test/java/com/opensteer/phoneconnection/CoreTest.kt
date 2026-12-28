@@ -31,6 +31,7 @@ class CoreTest {
         val produced = BrowserDescriptor.from(android.obj("qualification"))
         assertEquals(android.obj("browser"), produced)
         assertEquals(JsonPrimitive(1), produced["actorClaim"])
+        assertEquals(JsonPrimitive(1), produced["ownPages"])
         assertEquals(JsonPrimitive(1), produced["personTransportReattach"])
         refused("unsupported") { BrowserDescriptor.from(JsonObject(android.obj("qualification") + ("sharedControl" to JsonPrimitive(false)))) }
     }

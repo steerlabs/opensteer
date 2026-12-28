@@ -291,6 +291,7 @@ beforeEach(() => {
       "COMPOSE_PROJECT_NAME='recipe-test'",
       "OPENSTEER_HOME_ACCOUNT_ORIGIN='https://account.example.test'",
       `OPENSTEER_HOME_MANAGED_ID='${id}'`,
+      "OPENSTEER_HOME_PORTAL_ORIGIN='https://portal.example.test'",
       "OPENSTEER_HOME_OIDC_CLIENT_ID='occ_00000000-0000-4000-8000-000000000002'",
       "OPENSTEER_HOME_RELEASE_MANIFEST_URL='https://releases.example.test/stable.json'",
       "",
@@ -864,6 +865,12 @@ const portalLines = () =>
     .split("\n")
     .filter((line) => line.startsWith("OPENSTEER_HOME_PORTAL_ORIGIN"));
 
+const forgetPortal = () => {
+  const config = join(home, "config.env");
+  const without = readFileSync(config, "utf8").replace(/^OPENSTEER_HOME_PORTAL_ORIGIN=.*\n?/mu, "");
+  writeFileSync(config, without);
+};
+
 // Each prepare starts the recipe's shell anew (about half a second on a Mac), so the portal's
 // cases are two tests: ten starts in one sat at the default five seconds.
 it("leaves config.env as it was when the account's answer names no usable portal", () => {
@@ -886,6 +893,7 @@ it("takes the account's portal into config.env when it prepares a release, befor
   // A Home installed before its account's boot answer named the portal: its config.env has none,
   // and the code it runs does not ask for one. The release it updates to does, as it prepares.
   const { b, prepare } = candidate();
+  forgetPortal();
   const before = readFileSync(join(home, "config.env"), "utf8");
   network({ portalOrigin: "https://portal.example.test" });
   const prepared = prepare();
@@ -919,6 +927,17 @@ it("takes the account's portal into config.env when it prepares a release, befor
   expect(portalLines()).toEqual([
     "OPENSTEER_HOME_PORTAL_ORIGIN='https://portal.example.test:8443'",
   ]);
+});
+
+it("prepares no release for an account's own Home that doesn't know the account's portal", () => {
+  const { prepare } = candidate();
+  forgetPortal();
+  network(null);
+  const refused = prepare();
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("account's portal is not known here yet");
+  network({ portalOrigin: "https://portal.example.test" });
+  expect(prepare().status).toBe(0);
 });
 
 it("starts each release with the limits its own code computes: an update brings a new split", () => {

@@ -1305,6 +1305,11 @@ prepare_release() {
     fi
     rm -f -- "$answer"
   fi
+  # Its Host does not start without one. Said here, the Home goes on with the release it has.
+  if grep -q "^OPENSTEER_HOME_MANAGED_ID='." "$home_dir/config.env" &&
+    ! grep -q "^OPENSTEER_HOME_PORTAL_ORIGIN='https://" "$home_dir/config.env"; then
+    fail "The Opensteer account's portal is not known here yet."
+  fi
   plan_inventory "$(uses_local_images)" || fail "The release's images could not be recorded."
   fetch_release_images "$release_dir/images.env" "$(uses_local_images)" || fail "The release's images could not be obtained."
   if [[ -f "$home_dir/managed" ]]; then

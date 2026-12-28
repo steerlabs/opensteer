@@ -192,14 +192,42 @@ const cloudHomesOnly = [
   "HostLeaseRequestSchema/properties/workReady was added where readers refuse unknown fields",
 ];
 
+// Only an access notice carries agentConnectionId. A rolled-back Account can refuse that
+// publication without affecting the Home or the local notice (notification-dispatcher.test).
+// Keep comparing every other publication, including any other new kind or field.
+function publicationsForAccount(reads: JsonSchema, sends: JsonSchema): JsonSchema {
+  type Publication = {
+    properties?: { kind?: { enum?: string[] }; agentConnectionId?: unknown };
+    required?: string[];
+  };
+  const before = reads as Publication;
+  const after = sends as Publication;
+  if (
+    before.properties?.kind?.enum?.includes("agent-access") ||
+    before.properties?.agentConnectionId ||
+    !after.properties?.kind?.enum?.includes("agent-access") ||
+    after.required?.includes("agentConnectionId")
+  )
+    return sends;
+  const { agentConnectionId: _, kind, ...rest } = after.properties;
+  return {
+    ...sends,
+    properties: {
+      ...rest,
+      kind: { ...kind, enum: after.properties.kind.enum.filter((item) => item !== "agent-access") },
+    },
+  };
+}
+
 /** What a Home of `current` sends that the Account of `released` would refuse. */
 export function homeWireBreaks(released: AccountWire, current: AccountWire): string[] {
   return everyHomeSends
     .flatMap((name) => {
       const [reads, sends] = [released[name], current[name]];
-      return reads && sends
-        ? breakingChanges(inlineReferences(reads), inlineReferences(sends), "output", name)
-        : [];
+      if (!reads || !sends) return [];
+      const body =
+        name === "HostNotificationPublicationSchema" ? publicationsForAccount(reads, sends) : sends;
+      return breakingChanges(inlineReferences(reads), inlineReferences(body), "output", name);
     })
     .filter((change) => !cloudHomesOnly.includes(change));
 }

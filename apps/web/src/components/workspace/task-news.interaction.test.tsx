@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { createId, type NotificationView } from "@opensteer/core";
-import { taskList } from "@opensteer/client/host";
+import { HttpHostClient, taskList } from "@opensteer/client/host";
 import {
+  MockPersonalHost,
   mockAgentWorkAgents,
   mockConnectedAgents,
   type MockHostClient,
@@ -16,13 +17,14 @@ import { client, history, mount, settle, until } from "./workspace.interaction.t
  * neither; the task on screen is told about itself; a pop-up outlives its question; a question
  * that belongs to no task is never said, or is said over the page that already asks it.
  */
-const shellWindow = vi.hoisted(() => ({ focused: true, shown: [] as unknown[] }));
+const shellWindow = vi.hoisted(() => ({ focused: true, shown: [] as unknown[], told: vi.fn() }));
 vi.mock("../../ui-utils.js", async (original) => ({
   ...(await original<typeof import("../../ui-utils.js")>()),
   windowInForeground: () => shellWindow.focused,
 }));
 vi.mock("../../desktop/notifications.js", async (original) => ({
   ...(await original<typeof import("../../desktop/notifications.js")>()),
+  toldInWindow: shellWindow.told,
   showNotification: async (target: unknown) => {
     shellWindow.shown.push(target);
     return "shown";
@@ -116,6 +118,74 @@ it("leaves it to the system while the window is behind, and never says it twice"
   expect(news()).toEqual([]);
   expect(shellWindow.shown).toEqual([expect.objectContaining({ threadId: row.threadId })]);
 });
+
+it.each([true, false])(
+  "claims an access alert before the reply only in the foreground (focused %s)",
+  async (focused) => {
+    shellWindow.focused = focused;
+    shellWindow.told.mockClear();
+    shellWindow.shown = [];
+    const host = new MockPersonalHost();
+    const held = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<string>();
+    const elsewhere = createId("notification");
+    const session = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: host.connect,
+      fetch: async (input, init) => {
+        if (!String(input).endsWith("/commands.dispatch")) return host.fetch(input, init);
+        const result = await host.fetch(input, init);
+        const { data } = await result.clone().json();
+        for (const id of [data.accessNoticeId, elsewhere])
+          for (const socket of host.sockets)
+            socket.deliver({
+              type: "host.notification",
+              notification: {
+                id,
+                agentConnectionId: data.connection.id,
+                kind: "agent-access",
+                body: "“Helper” connected",
+                title: "Access",
+                occurredAt: new Date().toISOString(),
+                threadId: null,
+                messageId: null,
+                requestId: null,
+                runId: null,
+              },
+            });
+        arrived.resolve(data.accessNoticeId);
+        await held.promise;
+        return result;
+      },
+    });
+    try {
+      await mount("/", { hostClient: () => session });
+      const change = session.dispatch({
+        type: "connection.token.create",
+        grant: { scope: "selected", tasks: false, resources: [] },
+        label: "Helper",
+        accessMode: "auto",
+        idempotencyKey: "local-grant",
+      });
+      const id = await act(async () => arrived.promise);
+      if (focused)
+        expect(shellWindow.told).toHaveBeenCalledWith(session.getSnapshot().deploymentId, id);
+      else expect(shellWindow.told).not.toHaveBeenCalled();
+      expect(shellWindow.shown).toEqual([]);
+      held.resolve();
+      await act(async () => {
+        await change;
+      });
+      expect(shellWindow.shown).toEqual(
+        focused ? [] : [expect.objectContaining({ notificationId: elsewhere })],
+      );
+    } finally {
+      held.resolve();
+      session.dispose();
+      host.dispose();
+    }
+  },
+);
 
 it("closes once the question is answered", async () => {
   const { ask, tell } = await open();

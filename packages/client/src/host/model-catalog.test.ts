@@ -563,6 +563,7 @@ it("treats an unreadableResources-only change as unequal in sameStableHostSnapsh
     identityConfig: null,
     machines: [],
     deviceConnectedNotices: [],
+    agentAccessNotices: [],
     removedDevices: [],
     machineRevision: 0,
     ownerProfile: null,

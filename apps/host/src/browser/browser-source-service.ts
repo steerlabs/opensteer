@@ -244,6 +244,8 @@ export class BrowserSourceService {
     readonly canonicalOrigin: string;
     /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
     readonly appHostSuffix?: string | undefined;
+    /** The Account this Home belongs to: no sign-in for it is copied. */
+    readonly accountOrigins?: readonly string[] | undefined;
     /** The unpacked extension folder the desktop app keeps current, when there is one. */
     readonly extensionDirectory?: string | null;
     /** Version of the bundled extension; derived from `extensionDirectory/manifest.json` when omitted. */
@@ -274,6 +276,7 @@ export class BrowserSourceService {
       canonicalOrigin: options.canonicalOrigin,
       currentRoute: options.currentRoute,
       appHostSuffix: options.appHostSuffix,
+      accountOrigins: options.accountOrigins,
     });
   }
 

@@ -127,9 +127,17 @@ const PopUpCard = memo(function PopUpCard(props: {
     >
       <Symbol name={icon ?? mark.name} size={18} tint={mark.tint} />
       <View style={styles.words}>
-        <AppText numberOfLines={3} role="secondaryMedium">
-          {title}
-        </AppText>
+        {card.onOpen ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={card.onOpen}>
+            <AppText numberOfLines={3} role="secondaryMedium">
+              {title}
+            </AppText>
+          </Pressable>
+        ) : (
+          <AppText numberOfLines={3} role="secondaryMedium">
+            {title}
+          </AppText>
+        )}
         {detail ? (
           <AppText numberOfLines={2} role="caption" tone="muted">
             {detail}

@@ -129,7 +129,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `company.check` | the company this Home works for | identity | nf | nf | nf | nf | person only: every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | ask | ask | ask | nf | `server.ts:2452` |
 
-## Connected agents (9)
+## Connected agents (10)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -137,6 +137,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.intent.create` | what the person is connecting ← its directory id | person-view | nf | nf | nf | nf | the person's own choice of what to connect; an agent must not mark its own sign-in expected |
 | `connection.token.create` | a new token connection ← label, accessMode, grant | person-view | nf | nf | nf | nf | creates a direct access token shown once to the person; never available to agents or Runs |
 | `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | ask | ask | ask | ask | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
+| `connection.notice.dismiss` | dismisses a notice of agent access ← `noticeId` | person-view | nf | nf | nf | nf | person-only notice dismissal (`server.ts`) |
 | `connection.revoke` | a connection, a chat included ← `connectionId` (a chat's Disconnect) | narrow | now | ask | now | now | (c)(d): own connection only; a chat is another principal, not_found |
 | `agent.stop` | a connected agent ← `connectionId`: its work ends, its asks close, every call refused until Resume | narrow | nf | nf | nf | nf | person only, as `agent.resume`: an agent never stops itself or another; every agent reads it as not there. A narrowing, so it runs on a sealed Home |
 | `agent.resume` | same | widen-other | nf | nf | nf | nf | person only: an agent may never lift a Stop, its own or another's, not even at Full access or through an approved proposal; every agent reads it as not there |

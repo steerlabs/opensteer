@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { sql } from "kysely";
 import type { AgentGrant, UserId } from "@opensteer/core";
+import { agentAccessNotices } from "./agent-access-notices.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { admitExecution } from "./resource-access.js";
 import { describeStore } from "./store.integration.test-support.js";
@@ -165,6 +166,11 @@ describeStore("a bridge is made on the same consent as a connected agent", (it) 
       accessMode: "approval-required",
       grant: tasksOnly,
     });
+    expect(
+      await agentAccessNotices(storeFixture.database, fixture.userId, new Date()).execute(),
+    ).toMatchObject([
+      { agentConnectionId: bridge.id, body: `“${bridge.label}” can now use your tasks` },
+    ]);
     expect(bridge).toMatchObject({
       label: "Slack",
       clientName: "Slack",

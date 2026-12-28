@@ -9,6 +9,7 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { RealtimeHub } from "@opensteer/orchestration";
 import {
   agentWorkIdleMs,
+  AgentConnectionIdSchema,
   createId,
   RequestIdSchema,
   isRaisedBeforeEffect,
@@ -288,6 +289,28 @@ describeStore("command Requests at the Home", (it) => {
       access.ask(caller, target, { callKey, reason: "Find a free hour" });
     return { access, caller, ask, approve, target, set, store, service, commandStore, f };
   }
+
+  it("keeps the browser question short and explains signed-in access once", async ({
+    storeFixture,
+  }) => {
+    const { access, caller, set, store, target } = await accessFixture(storeFixture);
+    const browser = {
+      kind: "app",
+      deviceId: target.source.deviceId,
+      app: { displayName: "Browser", bundleId: "com.apple.Safari", teamId: null },
+    } as const;
+    await set({ ...browser, rule: "ask" });
+    const proposal = await access.ask(caller, browser, {
+      callKey: "browser",
+      reason: "Read the report",
+    });
+    expect(proposal?.status).toBe("pending");
+    const command = (await store.requests.get(proposal!.requestId))!.command!;
+    expect(command.sentence).toMatch(/^Let this task use “Browser”/u);
+    expect(command.words?.lines).toEqual([
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
+    ]);
+  });
 
   it("asks through the command door and applies just Calendar from the phone", async ({
     storeFixture,
@@ -717,6 +740,7 @@ describeStore("command Requests at the Home", (it) => {
     expect(view.lines).toEqual([
       "It listens to direct messages on a chat account (shown below).",
       "It could use everything you allow.",
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
       "It asks before direct changes, and approves routine actions in its tasks.",
       "“Everything” includes things added later.",
     ]);
@@ -1929,6 +1953,33 @@ describeStore("command Requests at the Home", (it) => {
     // Asked again, a yes saves what it showed.
     await approve(await ask(every));
     expect((await now()).grant).toEqual(every);
+    const notices = () =>
+      storeFixture.database
+        .selectFrom("agentAccessNotices")
+        .select("body")
+        .where("agentConnectionId", "=", id)
+        .execute();
+    expect(await notices()).toHaveLength(1);
+    const profileId = createId("browserProfile");
+    await storeFixture.database
+      .insertInto("browserProfiles")
+      .values({
+        id: profileId,
+        ownerId: f.userId,
+        name: "Personal",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .execute();
+    const request = await ask({
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "browser-profile", profileId }],
+    });
+    expect(await notices()).toHaveLength(1);
+    await approve(request);
+    expect(await notices()).toHaveLength(2);
+    expect(await notices()).toContainEqual({ body: "“Research” can now use “Personal”" });
   });
 
   it("says what a plugin gets beyond what its agent leaves it now, and asks anew once that is less", async ({
@@ -1966,6 +2017,13 @@ describeStore("command Requests at the Home", (it) => {
         .executeTakeFirstOrThrow();
     const bound = await stored();
     expect(bound).toMatchObject({ ...connection, parentConnectionId: agent });
+    expect(
+      await database
+        .selectFrom("agentAccessNotices")
+        .select("id")
+        .where("agentConnectionId", "=", AgentConnectionIdSchema.parse(bound.id))
+        .execute(),
+    ).toEqual([]);
 
     // The person's own task asks for exactly what is stored, which is what it holds too. It has
     // full access itself: no task gives a plugin a higher mode than its own.
@@ -2032,6 +2090,7 @@ describeStore("command Requests at the Home", (it) => {
         lines: [
           "From now on it makes changes without asking you.",
           freed,
+          "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
           "“Everything” includes things added later.",
         ],
       },
