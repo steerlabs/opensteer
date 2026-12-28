@@ -410,10 +410,13 @@ async function switchOver(word: string, from: Computer, to: Computer): Promise<v
   const lines = from.log.length;
   const processBefore = from.app.process().pid;
   const long = `${word}-long`;
-  const work = await startTask(
-    from,
-    from,
-    `RUN: for i in $(seq 1 900); do date -u +%T >> ${long}.beat; sleep 1; done`,
+  // The AI account can still be connecting right after its key was given; Opensteer refuses a task until then.
+  const work = await until("a task starts", 60_000, () =>
+    startTask(
+      from,
+      from,
+      `RUN: for i in $(seq 1 900); do date -u +%T >> ${long}.beat; sleep 1; done`,
+    ),
   );
   const beats = (computer: Computer) => {
     const file = found(computer, `${long}.beat`)[0];
