@@ -178,11 +178,20 @@ export async function endUnfoundedBackgroundWork(database: Kysely<DatabaseSchema
 }
 
 /**
+ * Whether a restore signed agent `f` out, or the agent whose plugin it is. Nobody asked for an end
+ * then, so what it set up goes on.
+ */
+export const signedOutByRestore = sql<boolean>`exists (
+    select 1 from agent_connections c left join agent_connections p on p.id = c.parent_connection_id
+    where c.id = f.id and 'restored' in (c.revoked_cause, p.revoked_cause))`;
+
+/**
  * Whether what task `t` has running can be agent `f`'s, who made it or worked in it and lost some
  * or all of its access. What runs there since a later time than that loss, and than the end of
  * the Runs it still had there, is not.
  */
 export const leftByAgent = sql<boolean>`(t.removed_at is null and ${hasBackgroundWork("t")}
+  and not ${signedOutByRestore}
   and (t.origin_connection_id = f.id or exists (
     select 1 from runs r where r.thread_id = t.id and r.connection_id = f.id))
   and coalesce((t.background_work->>'since')::timestamptz, '-infinity') <= greatest(

@@ -76,7 +76,7 @@ import {
   type SavedStartPolicy,
 } from "./scoped-personal-stream.js";
 import type { ClientCommandInput } from "./device-commands.js";
-import type { FileSearchPlace, HostClient } from "./client.js";
+import type { FileSearchPlace, HostClient, KeptService } from "./client.js";
 import { clientCommandSchema } from "./device-commands.js";
 import { BrowserProfileIdSchema, DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
@@ -4461,8 +4461,18 @@ export class HttpHostClient {
     });
   }
 
+  async stopKeptService({ environmentId, threadId, name }: KeptService): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey("kept-service-stop"),
+      environmentId,
+      threadId,
+      name,
+      type: "machine.service.stop",
+    });
+  }
+
   readonly workspaceRunning = async (signal: AbortSignal) =>
-    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal })).tasks;
+    unwrapRpcResult(await this.rpc["machines.workspaceRunning"]({}, { signal }));
 
   async readBackgroundWork(threadId: string, signal: AbortSignal) {
     const { output } = unwrapRpcResult(

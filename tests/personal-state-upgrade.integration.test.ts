@@ -463,6 +463,9 @@ test("carries a person's work from a database the released Home last migrated th
       "0270_retained_history_indexes",
       companyConnectionMigrationName,
       agentAccessNoticesMigrationName,
+      "0273_withdrawn_files",
+      "0274_message_search_words",
+      "0275_kept_services",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

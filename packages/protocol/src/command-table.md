@@ -84,7 +84,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (19)
+## Devices (20)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -94,6 +94,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | ask | ask | ask | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | device-bound proof (`server.ts:2329`) |
+| `machine.service.stop` | a service a task set up ← `threadId` | person-view | nf | nf | nf | nf | person only: an agent ends its own service on the computer itself (`kept-service-store.ts`) |
 | `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | person-only notice dismissal (`server.ts`) |
 | `iphone.screen.attach` | an existing iPhone screen and Mac ← `target.deviceId`, `driverRunnerId` | identity | ask | ask | ask | nf | the person completes Add this Mac in Desktop; the agent proposes only an existing screen and Mac |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |

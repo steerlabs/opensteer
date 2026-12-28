@@ -8,6 +8,7 @@ import { removeDevice } from "./device-removal-store.js";
 import * as deviceInventoryStore from "./device-inventory-store.js";
 import * as deviceDriverStore from "./device-driver-store.js";
 import * as backgroundWork from "./background-work-store.js";
+import { stopKeptService, stopServicesOfAgent } from "./kept-service-store.js";
 import * as waitingInputs from "./waiting-inputs.js";
 import { setExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
 import { readAgentTaskWork } from "./task-work.js";
@@ -1307,6 +1308,7 @@ export class OpensteerStore {
                 await step(() => options.stopper!.stopDirectOperation!(attempt, cleanup));
               break;
             case "left-work":
+            case "service":
               // Ordered to end below. Its computer's list says when it has.
               break;
             case "plugin-connection":
@@ -1322,8 +1324,10 @@ export class OpensteerStore {
         if (cleanup.pending)
           await step(() =>
             commitPersonalMutation(this.#database, async (tx) => {
-              if (await renewConnectionCleanupClaim(tx, cleanup))
+              if (await renewConnectionCleanupClaim(tx, cleanup)) {
                 await backgroundWork.stopBackgroundWorkOfAgent(tx, connectionId);
+                await stopServicesOfAgent(tx, connectionId);
+              }
             }),
           );
         await Promise.all(workStops);
@@ -1766,6 +1770,10 @@ export class OpensteerStore {
   }> {
     return threadStore.updateThreadExecutionSelection(this.#database, input);
   }
+  stopKeptService(input: Parameters<typeof stopKeptService>[1]) {
+    return stopKeptService(this.#database, input);
+  }
+
   stopBackgroundWork(input: Parameters<typeof backgroundWork.stopBackgroundWork>[1]) {
     return backgroundWork.stopBackgroundWork(this.#database, input);
   }

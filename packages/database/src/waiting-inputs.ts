@@ -1,4 +1,5 @@
 import { claimMessageAttachments } from "./attachment-store.js";
+import { filesOnlyIn, keepFiles } from "./withdrawn-files.js";
 import { syncTranscriptMessage } from "./message-visibility.js";
 import { projectThreadState, publishThreadSummary } from "./thread-status.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -284,7 +285,8 @@ export function takeThreadInputLease(
   input: WaitingInputIdentity & { readonly leaseId: string; readonly takeOver: boolean },
 ) {
   return commitPersonalMutation(database, async (transaction, mutation) => {
-    const { thread, row, message } = await editable(transaction, input);
+    const files = await filesOnlyIn(transaction, input.messageId);
+    const { thread, row, message } = await editable(transaction, input, files);
     const live = liveInputLease(transaction, row);
     if (
       live &&
@@ -292,6 +294,8 @@ export function takeThreadInputLease(
       !input.takeOver
     )
       assertInputLease(transaction, row, input.leaseId, input.sessionId);
+    // The device may keep them in a draft from now on, also once it gives the lease back.
+    await keepFiles(transaction, files);
     const lease = {
       leaseId: input.leaseId,
       deviceLabel: input.deviceLabel,

@@ -82,6 +82,7 @@ import {
   type ContentPart,
   type ExecutionNodeId,
   type UserId,
+  type EnvironmentId,
   type RequestPresentation,
   type HarnessId,
   type HarnessInstanceId,
@@ -864,6 +865,11 @@ export class RunnerRuntime {
   setHostBackgroundWork(supported: boolean) {
     this.#hostKeepsBackgroundWork = supported;
   }
+  #hostServicesOf: EnvironmentId | undefined;
+  /** Where the connected Host keeps the services of tasks. Without it, it is told of none. */
+  setHostServices(environmentId: EnvironmentId | undefined) {
+    this.#hostServicesOf = environmentId;
+  }
   #hostSupportsRunWorking = true;
   /** Records whether the connected Host confirmed `runner.run-working` support on `host.welcome`. */
   setHostRunWorking(supported: boolean): void {
@@ -1079,6 +1085,18 @@ export class RunnerRuntime {
       ? new KeptUnits({
           background: this.#background,
           file: join(this.#privateStateDirectory, "kept-units.json"),
+          send: ({ services, more }) => {
+            const environmentId = this.#hostServicesOf;
+            if (environmentId)
+              void this.#connection
+                ?.send({
+                  type: "runner.services",
+                  environmentId,
+                  services: [...services],
+                  ...(more ? { more } : {}),
+                })
+                .catch(() => this.#keptUnits?.unsent());
+          },
           machineBootId,
         })
       : undefined;
@@ -3796,6 +3814,11 @@ export class RunnerRuntime {
     return this.#background.read(threadId);
   }
 
+  /** Ends one service `threadId` set up. The list the Home gets next says whether it did. */
+  async stopKeptService(threadId: ThreadId, name: string): Promise<void> {
+    await this.#keptUnits?.stop(threadId, name);
+  }
+
   /** Ends the engine `threadId` keeps, when what it had running in list `through` still runs. */
   async stopBackgroundWork(threadId: ThreadId, through: number): Promise<void> {
     const end = () =>
@@ -4051,6 +4074,7 @@ export class RunnerRuntime {
     if (this.#connection !== sink) this.#replayBudget = undefined;
     this.#connection = sink;
     this.#background.replay();
+    if (this.#hostServicesOf) this.#keptUnits?.replay();
     if (!this.#engineCheckTimer) {
       this.#ensureInstallDirectoriesOnPath();
       this.#engineCheckTimer = setInterval(() => {
@@ -5632,6 +5656,7 @@ export class RunnerRuntime {
         launch?.wrapProcessLaunch ?? ((input) => input),
         asked,
       );
+      this.#keptUnits?.began(context.threadId, context.runId);
       const runVariables = {
         OPENSTEER_AGENT_WORKSPACE: workingDirectory,
         OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
@@ -5980,7 +6005,13 @@ export class RunnerRuntime {
         await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
         // A refresh still on its way changes nothing once the execution is over.
         active.credentialLifetime.abort();
-        void this.#keptUnits?.look(context.threadId, context.runId);
+        const services = this.#keptUnits;
+        if (services && this.#hostServicesOf)
+          await settleBy(
+            services.lookNow(context.threadId, context.runId),
+            Date.now() + executionStopGraceMs,
+          );
+        else services?.look(context.threadId, context.runId);
         // A reusable session keeps its task work and loses this Run’s authority.
         const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
         if (warmEngine && !kept) {

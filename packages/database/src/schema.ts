@@ -999,6 +999,11 @@ export interface AttachmentTable {
   threadId: ThreadId | null;
   /** The question this file answers, from the moment the person answered it. */
   requestId: Generated<RequestId | null>;
+  /**
+   * This Home saw every use of the file since its upload, and the only one is the message that owns
+   * it. Once false it stays false (`withdrawn-files.ts`).
+   */
+  soleUse: Generated<boolean>;
   createdAt: Timestamp;
   expiresAt: Timestamp;
 }
@@ -2222,8 +2227,11 @@ export interface AgentConnectionTable {
   revokedAt: NullableTimestamp;
   /** When the person pressed Stop: every call it makes is refused until they press Resume. */
   stoppedAt: Generated<Date | null>;
-  /** Who revoked it: the person, or the Home on a reused refresh token. Null for a bridge. */
-  revokedCause: Generated<"person" | "token-reuse" | null>;
+  /**
+   * Who revoked it: the person, the Home on a reused refresh token, or a restore, which signs
+   * every agent out. Null for a bridge.
+   */
+  revokedCause: Generated<"person" | "token-reuse" | "restored" | null>;
   grant: JsonColumn<AgentGrant>;
   grantRevision: Generated<number>;
   consentVersion: Generated<number>;
@@ -2586,6 +2594,17 @@ export interface DatabaseSchema {
     agentConnectionId: AgentConnectionId;
     body: string;
     occurredAt: Timestamp;
+  };
+  /** Services tasks set up on their computers, as those last said. */
+  keptServices: {
+    environmentId: EnvironmentId;
+    name: string;
+    threadId: ThreadId;
+    runId: RunId | null;
+    /** When that Run began, as the computer says. */
+    since: NullableTimestamp;
+    label: string;
+    stopping: Generated<"person" | "agent-lost" | null>;
   };
   agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;

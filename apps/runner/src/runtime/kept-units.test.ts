@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId } from "@opensteer/core";
+import { keptServicesMaxItems } from "@opensteer/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KeptUnits } from "./kept-units.js";
@@ -145,4 +146,189 @@ it("starts empty after a note it cannot read", async () => {
   kept.look(first, run);
   await kept.close();
   expect(tell).not.toHaveBeenCalled();
+});
+
+it("sends the Home the whole list whenever it changes, and all of it to a new connection", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const site = { name: "site.service", threadId: first, label: "node in ~/site, port 3000" };
+  const running: { units: Units | undefined } = { units: [site] };
+  const send = vi.fn();
+  const kept = new KeptUnits({
+    file: join(directory, "kept-units.json"),
+    background: { tell: vi.fn() },
+    machineBootId: "one",
+    list: async () => running.units,
+    send,
+  });
+  // Nobody has looked yet, and the Home may still hold what ran before this Runner.
+  kept.replay();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send).toHaveBeenLastCalledWith({ services: [site] });
+  await kept.lookNow(first, run);
+  expect(send).toHaveBeenLastCalledWith({ services: [{ ...site, runId: run }] });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await kept.lookNow(first, run);
+  expect(send).toHaveBeenCalledTimes(2);
+  // A look without an answer says nothing about what runs.
+  running.units = undefined;
+  await kept.lookNow(first, run);
+  expect(send).toHaveBeenCalledTimes(2);
+  kept.replay();
+  expect(send).toHaveBeenCalledTimes(3);
+  running.units = [];
+  await kept.lookNow(first, run);
+  expect(send).toHaveBeenLastCalledWith({ services: [] });
+  await kept.close();
+});
+
+it("ends the named service of that task alone, and calls it ended only once it is gone", async () => {
+  const site = { name: "site.service", threadId: first, label: "node in ~/site" };
+  const other = { name: "site.service", threadId: second };
+  const running: { units: (typeof site | typeof other)[] | undefined } = { units: [site, other] };
+  const send = vi.fn();
+  const tell = vi.fn();
+  const end = vi.fn(async (): Promise<unknown> => undefined);
+  const options = {
+    file: join(directory, "kept-units.json"),
+    background: { tell },
+    list: async () => running.units,
+    end,
+    send,
+  };
+  const kept = new KeptUnits({ ...options, machineBootId: "one" });
+  await kept.lookNow(first, run);
+  await kept.stop(first, "never-there.service");
+  expect(end).not.toHaveBeenCalled();
+  send.mockClear();
+
+  // It would not end. The Home is not told so at once, or it would ask again without a pause.
+  end.mockRejectedValueOnce(new Error("timeout"));
+  await kept.stop(first, "site.service");
+  expect(send).not.toHaveBeenCalled();
+  expect(tell).not.toHaveBeenCalled();
+  await kept.lookNow(first, run);
+  expect(send).toHaveBeenCalledOnce();
+
+  end.mockImplementationOnce(async () => {
+    running.units = [other];
+  });
+  await kept.stop(first, "site.service");
+  expect(end).toHaveBeenLastCalledWith("site.service", expect.any(AbortSignal));
+  expect(send).toHaveBeenLastCalledWith({ services: [{ ...other, label: "site.service" }] });
+  expect(tell).toHaveBeenCalledExactlyOnceWith({
+    reportId: expect.any(String),
+    runId: run,
+    threadId: first,
+    text: "Stopped.\n- node in ~/site",
+    wakes: false,
+  });
+  await kept.close();
+
+  // It ended on purpose, so a restart of the computer is not said to have ended it.
+  const restarted = new KeptUnits({ ...options, list: async () => [], machineBootId: "two" });
+  await restarted.close();
+  expect(tell).toHaveBeenCalledOnce();
+});
+
+it("books a service on the Run that set it up, whenever it is found, and one set up anew on its own", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const [agents, persons] = [createId("run"), createId("run")];
+  const running: { units: Units | undefined } = { units: [] };
+  const send = vi.fn();
+  const kept = new KeptUnits({
+    file: join(directory, "kept-units.json"),
+    background: { tell: vi.fn() },
+    machineBootId: "one",
+    list: async () => running.units,
+    send,
+  });
+  const runs = () =>
+    (send.mock.lastCall![0] as { services: { name: string; runId: string }[] }).services.map(
+      ({ name, runId }) => [name, runId],
+    );
+  kept.began(first, agents);
+  running.units = [{ name: "site.service", threadId: first }];
+  kept.look(first, agents);
+  // The person writes on, and has an answer, before anybody has looked. What is found then is still
+  // the Run's before.
+  kept.began(first, persons);
+  kept.look(first, persons);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(runs()).toEqual([["site.service", agents]]);
+  // Another task's look finds what the person's Run has just set up, long before that Run ends.
+  running.units = [...running.units, { name: "mine.service", threadId: first }];
+  await kept.lookNow(second, createId("run"));
+  expect(runs()).toEqual([
+    ["site.service", agents],
+    ["mine.service", persons],
+  ]);
+  // The first one ends, and the person sets up another one of its name.
+  running.units = [{ name: "mine.service", threadId: first }];
+  await kept.lookNow(first, persons);
+  running.units = [{ name: "site.service", threadId: first }, ...running.units];
+  await kept.lookNow(first, persons);
+  expect(runs()).toEqual([
+    ["site.service", persons],
+    ["mine.service", persons],
+  ]);
+  await kept.close();
+  // A later Runner still says when that Run began, for a Home restored from before it.
+  const list = send.mock.lastCall![0] as { services: { since: string }[] };
+  expect(z.iso.datetime().safeParse(list.services[0]!.since).success).toBe(true);
+  const updated = new KeptUnits({
+    file: join(directory, "kept-units.json"),
+    background: { tell: vi.fn() },
+    machineBootId: "one",
+    list: async () => running.units,
+    send,
+  });
+  send.mockClear();
+  updated.replay();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(list));
+  await updated.close();
+});
+
+it("looks once for all Runs that end together, and once more for what ends meanwhile", async () => {
+  const units: Units = [{ name: "site.service", threadId: first }];
+  const { kept, list } = runner("one", { units });
+  const looks = Array.from({ length: 50 }, () => kept.lookNow(first, run));
+  await Promise.all(looks);
+  expect(list).toHaveBeenCalledOnce();
+  const slow = Promise.withResolvers<Units>();
+  list.mockReturnValueOnce(slow.promise);
+  const begun = kept.lookNow(first, run);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  const after = [kept.lookNow(second, run), kept.lookNow(first, run)];
+  slow.resolve(units);
+  await Promise.all([begun, ...after]);
+  expect(list).toHaveBeenCalledTimes(3);
+  await kept.close();
+});
+
+it("says that there are more services than its list holds, and waits for none as it closes", async () => {
+  const units = Array.from({ length: keptServicesMaxItems + 1 }, (_, n) => ({
+    name: `job-${n}.service`,
+    threadId: first,
+  }));
+  const send = vi.fn();
+  const end = vi.fn(
+    (_name: string, until: AbortSignal) =>
+      new Promise((_, reject) => until.addEventListener("abort", () => reject(until.reason))),
+  );
+  const kept = new KeptUnits({
+    file: join(directory, "kept-units.json"),
+    background: { tell: vi.fn() },
+    machineBootId: "one",
+    list: async () => units,
+    end,
+    send,
+  });
+  await kept.lookNow(first, run);
+  const list = send.mock.lastCall![0] as { services: unknown[]; more?: true };
+  expect(list.services).toHaveLength(keptServicesMaxItems);
+  expect(list.more).toBe(true);
+  void kept.stop(first, "job-0.service");
+  await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+  await kept.close();
 });

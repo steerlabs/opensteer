@@ -1,3 +1,4 @@
+import { forgetServicesInTransaction } from "./kept-service-store.js";
 import { lockDeviceAccess, lockDevices } from "./device-access-lock.js";
 import {
   ExecutionPreferencesSchema,
@@ -30,6 +31,7 @@ import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
 import { clearInputLease, queuesPausedByRetiredEngine } from "./waiting-inputs.js";
+import { keepEveryFile } from "./withdrawn-files.js";
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
@@ -557,7 +559,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0272_agent_access_notices";
+export const restoreReadThrough = "0275_kept_services";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -616,6 +618,9 @@ export async function settleRestoredWork(
       .where("editLeaseId", "is not", null)
       .execute(),
   );
+  // An order in this copy to end a service has long been carried out. What has that name now may
+  // be another one.
+  await step((tx) => forgetServicesInTransaction(tx));
   await warnWaitingTasks(database, step, restored);
   await step(async (tx) => {
     // A Runner that stayed up remembers which attempts it ended, by their number, and refuses one
@@ -940,7 +945,7 @@ export async function holdAfterRestore(
       .execute();
     await tx
       .updateTable("agentConnections")
-      .set({ revokedAt: now })
+      .set({ revokedAt: now, revokedCause: "restored" })
       .where("principalKind", "=", "mcp")
       .where("revokedAt", "is", null)
       .execute();
@@ -1160,6 +1165,8 @@ async function settleInFlightWork(
   const movedMessage = input.message;
   const adoption = input.adoption;
   const unknown = { code: "outcome_unknown", message: movedMessage };
+
+  if (adoption || input.restored) await step(keepEveryFile);
 
   // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
   // never answered the seal's drain may have left, and none is sent again by the next computer.

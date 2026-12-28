@@ -150,6 +150,7 @@ describe("AgentsWorkSession", () => {
         setLiveReaders: () => undefined,
         reportHeld: async () => undefined,
         setHostBackgroundWork: () => undefined,
+        setHostServices: () => undefined,
         setHostRunPlacement: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
         subscribeHarnessSignIn: () => () => undefined,
@@ -274,6 +275,7 @@ describe("AgentsWorkSession", () => {
       setLiveReaders: () => undefined,
       reportHeld: async () => undefined,
       setHostBackgroundWork: () => undefined,
+      setHostServices: () => undefined,
       subscribeHarnessSignIn: (listener: (id: HarnessInstanceId) => void) => {
         onSignIn = listener;
         return () => {
@@ -380,6 +382,7 @@ describe("AgentsWorkSession", () => {
       setHostRunWorking: () => undefined,
       setLiveReaders: () => undefined,
       setHostBackgroundWork: () => undefined,
+      setHostServices: () => undefined,
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,
       subscribeHarnessSignIn: () => () => undefined,
@@ -441,6 +444,7 @@ describe("AgentsWorkSession", () => {
       setLiveReaders: () => undefined,
       reportHeld: async () => undefined,
       setHostBackgroundWork: () => undefined,
+      setHostServices: () => undefined,
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,
       subscribeHarnessSignIn: () => () => undefined,

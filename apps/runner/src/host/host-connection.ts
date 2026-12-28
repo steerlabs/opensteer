@@ -37,6 +37,7 @@ import {
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
+  keptServicesCapability,
   leftWorkCapability,
   taskFilesCapability,
   filePiecesCapability,
@@ -1113,6 +1114,7 @@ export class ReconnectingHostConnection {
         supportsUsageWindowProviderIds,
         supportsCatalogSignInAge,
         supportsTaskWork,
+        supportsKeptServices,
         welcome,
       } = await this.#authenticate(
         socket,
@@ -1173,6 +1175,7 @@ export class ReconnectingHostConnection {
           supportsUsageWindowProviderIds,
           supportsCatalogSignInAge,
           supportsTaskWork,
+          supportsKeptServices,
         },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
@@ -1240,6 +1243,7 @@ export class ReconnectingHostConnection {
     readonly supportsUsageWindowProviderIds: boolean;
     readonly supportsCatalogSignInAge: boolean;
     readonly supportsTaskWork: boolean;
+    readonly supportsKeptServices: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
     const first = await nextHostMessage(iterator, signal, "Host did not issue a Runner challenge");
@@ -1364,6 +1368,7 @@ export class ReconnectingHostConnection {
       supportsUsageWindowProviderIds,
       supportsCatalogSignInAge: first.catalogSignInAge === true,
       supportsTaskWork: first.taskWork === true,
+      supportsKeptServices: first.keptServices === true,
       welcome: response,
     };
   }
@@ -1956,6 +1961,7 @@ export class ReconnectingHostConnection {
       readonly supportsUsageWindowProviderIds: boolean;
       readonly supportsCatalogSignInAge: boolean;
       readonly supportsTaskWork: boolean;
+      readonly supportsKeptServices: boolean;
     },
     handlers: readonly {
       readonly handler: RunnerModuleHandler;
@@ -1994,6 +2000,7 @@ export class ReconnectingHostConnection {
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
           supportsCatalogSignInAge: hostCapabilities.supportsCatalogSignInAge,
           supportsTaskWork: hostCapabilities.supportsTaskWork,
+          supportsKeptServices: hostCapabilities.supportsKeptServices,
         })
       : reachOnlyWorkSession(sink, undefined, hostCapabilities.supportsHarnessCatalogReconciled);
     this.#work = { socket, work };
@@ -2262,6 +2269,7 @@ export const stoppedWorkAllowed = {
   "host.background-text": false,
   "host.background-work.read": true,
   "host.background-work.stop": true,
+  "host.service.stop": true,
   "host.command": false,
   "host.discover-model-servers": true,
   "host.mcp-servers": true,
@@ -2370,6 +2378,8 @@ interface AgentsWorkSessionOptions {
   readonly supportsCatalogSignInAge?: boolean;
   /** Whether the connected Host keeps what a task leaves running (`runner.background-work`). */
   readonly supportsTaskWork?: boolean;
+  /** Whether it keeps the services tasks set up here (`runner.services`). */
+  readonly supportsKeptServices?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -2429,6 +2439,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
     // An older Host never says who reads, and each one says it anew on its own connection.
     options.agents.runtime.setLiveReaders(null);
     options.agents.runtime.setHostBackgroundWork(options.supportsTaskWork === true);
+    options.agents.runtime.setHostServices(
+      options.supportsKeptServices === true ? options.environmentId() : undefined,
+    );
     options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
     this.#outputImageTransfers = createHttpHomeFilesTransferClient(
@@ -2573,6 +2586,10 @@ export class AgentsWorkSession implements RunnerWorkSession {
         return;
       case "host.background-report.ack":
         this.#options.agents.runtime.acknowledgeBackgroundReport(message.reportId);
+        return;
+      case "host.service.stop":
+        // Ending one can take as long as it is given to end. Nothing waits for it.
+        void this.#options.agents.runtime.stopKeptService(message.threadId, message.name);
         return;
       case "host.background-work.stop":
         // Takes hold before any Run sent after it, which waits for the engine to end. Nothing
@@ -3686,6 +3703,7 @@ function reachOnlyWorkSession(
           });
           return;
         case "host.background-report.ack":
+        case "host.service.stop":
         case "host.background-work.stop":
           return;
         case "host.background-work.read":
@@ -4173,6 +4191,8 @@ export function runnerCapabilities(
     automaticEngineUpdatesCapability,
     // Windows shows a Runner no program that left its engine.
     ...(process.platform === "win32" ? [] : [leftWorkCapability]),
+    // Only there does the computer say which of its services a task set up.
+    ...(process.platform === "linux" ? [keptServicesCapability] : []),
   ];
 }
 

@@ -23,6 +23,7 @@ export * from "./attachment-store.js";
 export * from "./automation-failure-store.js";
 export * from "./browser-source-store.js";
 export * from "./background-work-store.js";
+export * from "./kept-service-store.js";
 export * from "./channel-store.js";
 export * from "./bridge-ingress.js";
 export * from "./bridge-admission.js";
@@ -277,7 +278,11 @@ export type {
 } from "./plugin-hosting-store.js";
 export * from "./main-computer-store.js";
 export { mainRunnerEnvironment, managedWorkspaceEnrollmentPrefix } from "./runner-store.js";
-export { buildMessageSearchIndex, messageSearchIndexName } from "./message-search-index.js";
+export {
+  buildMessageSearchIndex,
+  messageSearchIndexName,
+  wordSearchIndexName,
+} from "./message-search-index.js";
 export { readTaskUsage, type TaskUsageRow, type UsageTotals } from "./task-usage.js";
 
 export type { DefaultPluginDocuments } from "./one-plugin-migration.js";

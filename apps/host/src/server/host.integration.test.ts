@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import type { ThreadServiceStore } from "../threads/thread-service.js";
 import { injectTestResource } from "./test-host-api-request.js";
@@ -41,7 +42,7 @@ import {
   everythingAgentGrant,
 } from "@opensteer/core";
 import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
-import { companyOf, type OpensteerStore } from "@opensteer/database";
+import { companyOf, keepServices, stopKeptService, type OpensteerStore } from "@opensteer/database";
 import { hostApiVersion, minimumServedApiVersion } from "@opensteer/deployment-authority";
 import {
   machineAccessPolicyDefault,
@@ -508,6 +509,7 @@ describe("Host signing keys", () => {
           "file-pieces-v1",
           "reply-folders-v1",
           "workspace-running-v1",
+          "kept-services-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
           "agent-access-v1",
@@ -679,6 +681,7 @@ describe("Host signing keys", () => {
           "file-pieces-v1",
           "reply-folders-v1",
           "workspace-running-v1",
+          "kept-services-v1",
           "work-follows-main-computer-v1",
           "chat-tasks-v1",
           "agent-access-v1",
@@ -745,6 +748,8 @@ describe("rpc envelope", () => {
         countLiveThreadsByEnvironment: async () => new Map(),
         recordHarnessCatalogs: async () => [],
         database: personalFixture.database,
+        stopKeptService: (input: Parameters<typeof stopKeptService>[1]) =>
+          stopKeptService(personalFixture.database, input),
         listPendingRunnerEnrollments: overrides.listPendingRunnerEnrollments ?? (async () => []),
         listRunners: overrides.listRunners ?? (async () => ({ runners: [] })),
       } as never,
@@ -825,6 +830,69 @@ describe("rpc envelope", () => {
     ).toEqual({ ok: true, data: {} });
     authenticateSession.mockResolvedValue(testAuthenticatedSession(createId("user")));
     expect(await ask(connected)).toMatchObject({ ok: false });
+  });
+
+  it("lists what tasks set up as services to their owner alone, who can end one", async () => {
+    const { database } = personalFixture;
+    const environmentId = createId("environment");
+    const threadId = createId("thread");
+    await database
+      .insertInto("executionEnvironments")
+      .values({
+        id: environmentId,
+        name: "Linux",
+        kind: "managed",
+        runnerId: null,
+        capabilities: sql`'[]'::jsonb`,
+        createdAt: new Date(),
+      })
+      .execute();
+    const service = { name: "site.service", threadId, label: "node in ~/site, port 3000" };
+    await keepServices(database, [environmentId], { environmentId, services: [service] });
+    const authenticateSession = vi.fn(async () => testAuthenticatedSession(fixtureOwnerId));
+    const app = await machinesServer({
+      authenticateSession,
+      identityForEnvironment: () => ({ capabilities: ["left-work-v1", "kept-services-v1"] }),
+      managedWorkspace: {
+        identify: async () => ({ environmentId, canWake: true }),
+        request: async () => {},
+      },
+    });
+    const list = async () => (await injectRpcRequest(app, "machines.services.list", {})).json();
+    const stop = async (name: string) =>
+      (
+        await injectRpcRequest(app, "commands.dispatch", {
+          type: "machine.service.stop",
+          idempotencyKey: crypto.randomUUID(),
+          environmentId,
+          threadId,
+          name,
+        })
+      ).json();
+    try {
+      const shown = { ...service, environmentId, runnerId: null, title: null };
+      expect(await list()).toEqual({ ok: true, data: { services: [shown] } });
+      // Linux starting again ends it as well.
+      expect((await injectRpcRequest(app, "machines.workspaceRunning", {})).json()).toMatchObject({
+        data: { tasks: [], services: [{ name: service.name, label: service.label }] },
+      });
+      authenticateSession.mockResolvedValue(testAuthenticatedSession(createId("user")));
+      expect(await list()).toMatchObject({ ok: false });
+      expect(await stop(service.name)).toMatchObject({ ok: false });
+      authenticateSession.mockResolvedValue(testAuthenticatedSession(fixtureOwnerId));
+      expect(await list()).toEqual({ ok: true, data: { services: [shown] } });
+      expect(await stop("other.service")).toMatchObject({ ok: true });
+      expect(await list()).toEqual({ ok: true, data: { services: [shown] } });
+      expect(await stop(service.name)).toMatchObject({ ok: true });
+      // Its computer's next list says when it has ended.
+      expect(await list()).toEqual({
+        ok: true,
+        data: { services: [{ ...shown, stopping: true }] },
+      });
+    } finally {
+      await app.close();
+      await database.deleteFrom("executionEnvironments").where("id", "=", environmentId).execute();
+    }
   });
 
   it("refuses an unauthenticated call inside the envelope the client parses", async () => {

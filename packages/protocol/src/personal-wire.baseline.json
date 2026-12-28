@@ -38,6 +38,8 @@
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
   "rpc machines.workspaceRunning": "workspace-running-v1",
+  "rpc machines.services.list": "kept-services-v1",
+  "command machine.service.stop": "kept-services-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
@@ -3164,6 +3166,11 @@
    "additionalProperties": false
   },
   "rpc machines.workspaceRunning": {
+   "type": "object",
+   "properties": {},
+   "additionalProperties": false
+  },
+  "rpc machines.services.list": {
    "type": "object",
    "properties": {},
    "additionalProperties": false
@@ -12030,6 +12037,41 @@
     "type",
     "idempotencyKey",
     "machineId"
+   ],
+   "additionalProperties": false
+  },
+  "command machine.service.stop": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "machine.service.stop"
+    },
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "environmentId": {
+     "type": "string",
+     "pattern": "^env_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "threadId": {
+     "type": "string",
+     "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    }
+   },
+   "required": [
+    "type",
+    "idempotencyKey",
+    "environmentId",
+    "threadId",
+    "name"
    ],
    "additionalProperties": false
   },
@@ -105717,8 +105759,85 @@
        "programs"
       ]
      }
+    },
+    "services": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "label"
+      ]
+     }
     }
    }
+  },
+  "rpc machines.services.list": {
+   "type": "object",
+   "properties": {
+    "services": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "environmentId": {
+        "type": "string",
+        "pattern": "^env_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+       },
+       "runnerId": {
+        "anyOf": [
+         {
+          "type": "string",
+          "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "name": {
+        "type": "string"
+       },
+       "threadId": {
+        "type": "string",
+        "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+       },
+       "label": {
+        "type": "string"
+       },
+       "title": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "stopping": {
+        "type": "boolean",
+        "const": true
+       }
+      },
+      "required": [
+       "environmentId",
+       "runnerId",
+       "name",
+       "threadId",
+       "label",
+       "title"
+      ]
+     }
+    }
+   },
+   "required": [
+    "services"
+   ]
   },
   "rpc machines.list": {
    "type": "object",
@@ -132501,6 +132620,18 @@
     "type": {
      "type": "string",
      "const": "machine.notice.dismiss"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "command machine.service.stop": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "machine.service.stop"
     }
    },
    "required": [

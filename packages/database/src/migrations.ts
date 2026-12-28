@@ -1,4 +1,9 @@
-import { messageSearchIndexDefinition, messageSearchIndexName } from "./message-search-index.js";
+import {
+  messageSearchIndexDefinition,
+  messageSearchIndexName,
+  wordSearchMigration,
+  installMessageSearchWords,
+} from "./message-search-index.js";
 import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
 export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
@@ -272,6 +277,10 @@ import {
 } from "./company-connection-migration.js";
 export { companyConnectionMigrationName };
 export const agentAccessNoticesMigrationName = "0272_agent_access_notices";
+import { applyWithdrawnFiles, withdrawnFilesMigrationName } from "./withdrawn-files-migration.js";
+export { withdrawnFilesMigrationName };
+import { applyKeptServices, keptServicesMigrationName } from "./kept-services-migration.js";
+export { keptServicesMigrationName } from "./kept-services-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -2068,6 +2077,9 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [withdrawnFilesMigrationName]: { up: applyWithdrawnFiles },
+              [wordSearchMigration]: { up: installMessageSearchWords },
+              [keptServicesMigrationName]: { up: applyKeptServices },
             }
           : {}),
       };

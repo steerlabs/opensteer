@@ -19,6 +19,8 @@ import {
   runningOnComputer,
   stopBackgroundWork,
 } from "./background-work-store.js";
+import { withDatabaseTransaction } from "./connection.js";
+import { holdAfterRestore, settleRestoredWork } from "./deployment-adoption.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { detailThreadValue } from "./personal-snapshot-store.js";
 import { threadIsQuiet } from "./quiet-tasks.js";
@@ -263,6 +265,41 @@ describeStore("Work a task left running", (it) => {
     expect(await stands()).toBe(false);
     await thread({ followsMainComputer: true });
     expect(await stands()).toBe(false);
+  });
+
+  it("ends nothing a task left running because a restore signs its agent out", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database, store } = fixture;
+    const task = await finishedTask(fixture, "left-work-restored");
+    const { connection } = await new AgentConnectionStore(database).createToken({
+      userId: task.userId,
+      connectionId: `mcn_${crypto.randomUUID()}`,
+      label: "Left work agent",
+      accessMode: "full-access",
+      grant: { scope: "everything" },
+      tokenHash: crypto.randomUUID(),
+    });
+    await database
+      .updateTable("runs")
+      .set({ connectionId: connection.id })
+      .where("id", "=", task.run.id)
+      .execute();
+    await database
+      .updateTable("runAttempts")
+      .set({ terminalEvidenceAt: new Date() })
+      .where("runId", "=", task.run.id)
+      .execute();
+    await task.list([server]);
+    const now = new Date();
+    await settleRestoredWork(database, now);
+    await withDatabaseTransaction(database, (tx) => holdAfterRestore(tx, now));
+    // The clean-up of the next start, before and after the computer is back.
+    expect(await store.driveConnectionCleanups()).toMatchObject({ failures: [] });
+    expect(await task.shown()).toEqual({ items: [server] });
+    await task.list([server]);
+    expect(await store.driveConnectionCleanups()).toMatchObject({ failures: [] });
+    expect(await task.shown()).toEqual({ items: [server] });
   });
 
   it("ends all that a task left running as an agent that worked in it loses access", async ({

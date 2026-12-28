@@ -696,6 +696,15 @@ export type DeviceMachineNoticeDismissCommand = z.infer<
   typeof DeviceMachineNoticeDismissCommandSchema
 >;
 
+/** Ends one service a task set up on its computer (`machines.services.list`). */
+const MachineServiceStopCommandSchema = z.strictObject({
+  type: z.literal("machine.service.stop"),
+  idempotencyKey: idempotencyKeySchema,
+  environmentId: EnvironmentIdSchema,
+  threadId: ThreadIdSchema,
+  name: z.string().min(1).max(255),
+});
+
 const AgentOperationPageSchema = z.object({
   operations: z.array(AgentOperationViewSchema).max(100),
   nextBefore: z.string().max(200).nullable(),
@@ -1275,6 +1284,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   DeviceMachineRevokeCommandSchema,
   DeviceMachineRenameCommandSchema,
   DeviceMachineNoticeDismissCommandSchema,
+  MachineServiceStopCommandSchema,
   z.strictObject({
     type: z.literal("connection.notice.dismiss"),
     idempotencyKey: idempotencyKeySchema,
@@ -1969,6 +1979,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
   z.object({ type: z.literal("machine.notice.dismiss") }),
+  z.object({ type: z.literal("machine.service.stop") }),
   z.object({ type: z.literal("connection.notice.dismiss") }),
   z.object({ type: z.literal("machine.session.bind") }),
   z.object({ type: z.literal("machine.keepAwake.set") }),
@@ -2925,6 +2936,28 @@ const workspaceHostApi = defineRpc({
       tasks: z
         .array(z.object({ title: z.string(), working: z.boolean(), programs: z.array(z.string()) }))
         .optional(),
+      services: z.array(z.object({ name: z.string(), label: z.string() })).optional(),
+    }),
+  ),
+  /** The services tasks set up on the person's computers, which go on by themselves. */
+  "machines.services.list": declaration(
+    "GET",
+    emptyInputSchema,
+    z.object({
+      services: z.array(
+        z.object({
+          environmentId: EnvironmentIdSchema,
+          /** Its computer, as the list of machines names it (`selfRunnerId`). */
+          runnerId: RunnerIdSchema.nullable(),
+          name: z.string(),
+          threadId: ThreadIdSchema,
+          /** Its program, folder and port. */
+          label: z.string(),
+          /** The task that set it up, while that still is there. */
+          title: z.string().nullable(),
+          stopping: z.literal(true).optional(),
+        }),
+      ),
     }),
   ),
   "machines.list": declaration(
@@ -3023,6 +3056,8 @@ export const hostFeatureCapabilities: Readonly<
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
   "rpc machines.workspaceRunning": "workspace-running-v1",
+  "rpc machines.services.list": "kept-services-v1",
+  "command machine.service.stop": "kept-services-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",
   "command thread.continueOnMainComputer": "work-follows-main-computer-v1",
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",

@@ -1713,6 +1713,29 @@
       }
     },
     {
+      "type": "machine.service.stop",
+      "family": "devices",
+      "governs": "a service a task set up ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: an agent ends its own service on the computer itself (`kept-service-store.ts`)",
+      "effect": {
+        "where": "database",
+        "why": "kept-service-store.ts:135: orders the end; its computer's next list says whether it did",
+        "ongoing": false
+      }
+    },
+    {
       "type": "machine.notice.dismiss",
       "family": "devices",
       "governs": "dismisses a connected-device notice ← `machineId`",
