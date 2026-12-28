@@ -820,6 +820,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           deploymentId={selected.id}
           name={selected.name}
           confirming={membership.membership.sessionState === "confirming"}
+          failed={membership.runner.state === "failed"}
           detail={membership.runner.detail}
           // Only an account that still has another Opensteer has one to choose instead.
           onChoose={placeCount(snapshot) > 1 ? () => setChooserFor(selected.id) : undefined}
