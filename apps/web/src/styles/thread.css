@@ -125,8 +125,10 @@
   scroll-padding-bottom: calc(var(--composer-overlap, 0px) + var(--space-56));
 }
 
-/* Disable browser heuristic scroll anchoring only while useVirtualTranscript owns anchoring. */
-.transcript-scroll[data-virtualized="true"] {
+/* Following the latest reply starts on the first paint. Once the reader scrolls
+   up, let the browser hold a note in place as earlier work in the same turn folds. */
+.thread__body[data-follow-tail],
+.transcript-scroll[data-follow-tail] {
   overflow-anchor: none;
 }
 
@@ -1876,6 +1878,7 @@ fieldset.action-panel {
 
 .thread-find__result {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   gap: 2px;
   min-height: 44px;

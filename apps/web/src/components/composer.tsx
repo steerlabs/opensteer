@@ -61,7 +61,7 @@ import {
   useStagedAttachments,
   type AttachmentTarget,
 } from "./attachments/use-staged-attachments.js";
-import { composerDrafts, type ReturnedToDraft } from "./composer-drafts.js";
+import { composerDrafts, type ComposerDraft, type ReturnedToDraft } from "./composer-drafts.js";
 import { composerFold, FoldRow, FoldToFit } from "./fold-to-fit.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
@@ -180,6 +180,12 @@ interface ComposerProps {
   /** Invoked when the reader presses Escape in the textarea (e.g. to return focus to docked action options). */
   onEscape?: (() => void) | undefined;
   onReloadDraft?: () => void;
+  onSaveApart?:
+    | ((
+        draft: Pick<ComposerDraft, "text" | "quote" | "files" | "places" | "workspaceTarget">,
+        current: () => boolean,
+      ) => Promise<boolean>)
+    | undefined;
   /**
    * Keeps the message on this device, which sends it. False leaves the draft as it is. A
    * rejection from `act` is said in the action owner's words; anything else as a message this
@@ -260,6 +266,7 @@ export function Composer({
   onSend,
   lastMessage,
   onReloadDraft,
+  onSaveApart,
   summarizeFirst = false,
   onStop,
   onResume,
@@ -566,8 +573,10 @@ export function Composer({
         .transaction((store) => {
           // Two windows can open the same edit, even before it has an ID.
           // Compare the words inside the transaction that would replace them.
-          const held = store.read(draftKey)?.text ?? "";
-          if (held !== before.text && held !== shown.text) return "changed" as const;
+          const current = store.read(draftKey);
+          const held = current?.text ?? "";
+          if (store.changed(draftKey, current) || (held !== before.text && held !== shown.text))
+            return "changed" as const;
           if (!store.update(draftKey, change, editorEditId.current)) return false;
           editorEditId.current = store.read(draftKey)?.editId;
           return true;
@@ -576,6 +585,52 @@ export function Composer({
       if (mounted.current) setDraftUnsaved(kept === "changed" ? "changed" : !kept);
     });
   }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote, workspaceTarget]);
+
+  // A draft another window changed can be kept as a task of its own.
+  // Read the files from this tray, never from the other window's revision.
+  const savingApart = useRef(false);
+  const visible = useRef(staged.items);
+  visible.current = staged.items;
+  const saveApart =
+    onSaveApart && hasContent
+      ? {
+          label: "Save separately",
+          disabled: uploadsPending || placesPending || submitting || dictating,
+          run: () => {
+            if (savingApart.current || submittingRef.current) return;
+            const fields = editorFields.current;
+            savingApart.current = true;
+            const current = () =>
+              mounted.current &&
+              !submittingRef.current &&
+              editorFields.current === fields &&
+              latestDraft.current === draft &&
+              visible.current === staged.items;
+            void onSaveApart(
+              {
+                text: draft,
+                quote,
+                workspaceTarget,
+                places: context?.parts(),
+                files: staged.items.map(({ mediaType, name, part, mention, sizeBytes }) => ({
+                  mediaType,
+                  name,
+                  part,
+                  ...(mention ? { mention } : {}),
+                  sizeBytes,
+                })),
+              },
+              current,
+            )
+              .catch(() => false)
+              .then((saved) => {
+                savingApart.current = false;
+                if (!saved && mounted.current)
+                  setError("Couldn’t keep a separate draft. Your edits are still here.");
+              });
+          },
+        }
+      : null;
 
   const submit = async (
     scope: ClientScope | null,
@@ -1173,9 +1228,12 @@ export function Composer({
       {draftUnsaved ? (
         <ComposerNotice
           about="unsaved"
+          action={draftUnsaved === "changed" ? saveApart : null}
           detail={
             draftUnsaved === "changed"
-              ? "The saved draft changed. Copy your edits before leaving."
+              ? saveApart
+                ? "The saved draft changed. Keep these edits as a new task draft."
+                : "The saved draft changed. Copy your edits before leaving."
               : "It stays here until this window closes."
           }
           title="This draft is not being saved."
@@ -1186,7 +1244,10 @@ export function Composer({
         <ComposerNotice
           about="failed"
           action={
-            staleDraft && onReloadDraft ? { label: "Reload draft", run: onReloadDraft } : null
+            staleDraft && draftUnsaved !== "changed"
+              ? (saveApart ??
+                (onReloadDraft ? { label: "Discard edits and reload", run: onReloadDraft } : null))
+              : null
           }
           title={error}
           tone="failed"

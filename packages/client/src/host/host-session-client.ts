@@ -49,7 +49,7 @@ import {
   type AuthSessionId,
 } from "@opensteer/core";
 import type { PersonalStreamCache } from "./personal-stream-cache.js";
-import { withThreadState } from "./optimistic-command-patches.js";
+import { applyThreadView, withThreadState } from "./optimistic-command-patches.js";
 import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
@@ -194,7 +194,7 @@ import type { ExecutionChoice, ExecutionSelection } from "./execution-preference
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
-import { heldThread, taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
+import { taskList, taskGroupStep, taskStep, taskPlacementNow } from "./task-list.js";
 import {
   browserViewerGraceMs,
   type ClientLifecycle,
@@ -210,7 +210,7 @@ import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
 
-import { ThreadStateProjection, type CompactThreadFields } from "./thread-state.js";
+import { ThreadStateProjection } from "./thread-state.js";
 
 type HostCapability = AuthorityHostCapability;
 
@@ -410,7 +410,7 @@ export class HttpHostClient {
   readonly #scopeReaders = new Map<string, ScopedThreadReader>();
   readonly #bodies = new TranscriptBodies();
   readonly #threadReaders = new Map<string, () => void>();
-  readonly #shellEntries = new WeakMap<Parameters<typeof compactThread>[0], TaskEntry>();
+  #shellEntries = new WeakMap<Parameters<typeof compactThread>[0], TaskEntry>();
   /** Task page reads, fenced by the viewer and the shell cut they extend. */
   readonly #taskReads = new FencedReads({
     epoch: () => `${this.#viewerGeneration}:${this.#shellCut}`,
@@ -426,7 +426,7 @@ export class HttpHostClient {
   #groupedPages: readonly TaskEntry[] = [];
   #newGroupRows: readonly TaskEntry[] = [];
   #legacyGroups = false;
-  /** Done as the Host counted it, read to `#doneDepth`, stamped with what it was read against. */
+  /** Done rows read to `#doneDepth`, stamped with what it was read against. */
   #donePages:
     | {
         readonly stamp: string;
@@ -437,16 +437,6 @@ export class HttpHostClient {
   /** Settled open rows the person has asked to see; and Done rows (0 until Done opens). */
   #openDepth: number = personalShellSettledTasks;
   #doneDepth = 0;
-  /** Counts pushes that may move Done membership: a Done read from before one is read again. */
-  #doneCountTimer: ReturnType<typeof setTimeout> | undefined;
-  /**
-   * Done's count, with the Host sequence it was read at. One rule sets it: a count from the Host
-   * (a first page or the count-only read) replaces the held one when it was read at the same or
-   * a later sequence. Nothing else can set it, so no arrival order can put an older count back.
-   */
-  #doneCount: { readonly count: number; readonly asOf: bigint } | undefined;
-  /** The latest sequence at which a pushed change may have moved Done's membership. */
-  #doneChangedAt = -1n;
   /** The held open and active lists, as last built, and what they were built from. */
   #openCache:
     | {
@@ -1535,9 +1525,20 @@ export class HttpHostClient {
     expectedSessionId?: AuthSessionId,
   ): Promise<HostApiCommandOutput> {
     const viewer = this.#viewerGeneration;
+    const cut = this.#shellCut;
     const result = await this.#dispatch(command, expectedSessionId);
     if (viewer !== this.#viewerGeneration || this.#disposed) return result;
     if ("thread" in result && "asOfSequence" in result) {
+      const shell = this.#stream.shell.getSnapshot();
+      // A repair retires this cut's removals. An older answer alone cannot
+      // establish that a task missing from the new cut is still available.
+      if (
+        this.#removedTasks.has(result.thread.id) ||
+        (cut !== this.#shellCut &&
+          !shell.tasks.has(result.thread.id) &&
+          (shell.through === null || BigInt(result.asOfSequence) <= BigInt(shell.through)))
+      )
+        return result;
       const thread = this.#threadState.reconcile(
         toThreadSummary(
           result.thread,
@@ -1546,8 +1547,10 @@ export class HttpHostClient {
           this.#snapshot.removedDevices,
         ),
         result.asOfSequence,
+        undefined,
+        result,
       );
-      this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
+      this.#publishThread(thread);
     }
     if (result.type === "execution.preferences.remember")
       this.#update({ ...this.#snapshot, executionPreferences: result.preferences });
@@ -1934,6 +1937,7 @@ export class HttpHostClient {
       const state = detail.transcript.getSnapshot();
       if (state.removed) {
         clearPlaces();
+        this.#removeTask(threadId);
         this.#clearDetailReads(threadId, true);
         const threads = this.#snapshot.threads.filter(({ id }) => id !== threadId);
         const lookups = Object.entries(this.#snapshot.threadLookups)
@@ -1941,6 +1945,7 @@ export class HttpHostClient {
           .slice(-127);
         this.#update({
           ...this.#snapshot,
+          ...this.#changedLists(threadId),
           threads,
           threadLookups: { ...Object.fromEntries(lookups), [threadId]: "missing" },
         });
@@ -1983,18 +1988,16 @@ export class HttpHostClient {
             taskList: row.taskList ?? null,
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
-            personWaiting: row.personWaiting,
-            latestRunStatus: row.latestRunStatus,
+            ...runFacts(row),
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
           SequenceSchema.parse(row.revision),
           undefined,
-          undefined,
+          row,
           state.threadSequence ? SequenceSchema.parse(state.threadSequence) : undefined,
         );
-        const threads = upsertThread(this.#snapshot.threads, thread);
-        if (threads !== this.#snapshot.threads) this.#update({ ...this.#snapshot, threads });
+        this.#publishThread(thread);
       }
       if (!state.synchronized || !this.#showsThread(threadId)) return;
       const refresh =
@@ -2112,9 +2115,7 @@ export class HttpHostClient {
     this.#browserUsageAllStaleAt = ++this.#browserUsageEpoch;
     this.#browserUses.clear();
     this.#deniedAssignments.clear();
-    for (const key of ["open", "active", "groups", "done", "done-count"]) this.#taskReads.stop(key);
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
-    this.#doneCountTimer = undefined;
+    for (const key of ["open", "active", "groups", "done"]) this.#taskReads.stop(key);
     this.#openPages = undefined;
     this.#activePages = [];
     this.#activeCursor = null;
@@ -2123,11 +2124,11 @@ export class HttpHostClient {
     this.#newGroupRows = [];
     this.#legacyGroups = false;
     this.#donePages = undefined;
-    this.#doneCount = undefined;
-    this.#doneChangedAt = -1n;
     this.#openDepth = personalShellSettledTasks;
     this.#doneDepth = 0;
     this.#removedTasks.clear();
+    this.#openCache = undefined;
+    this.#shellEntries = new WeakMap();
   }
 
   /**
@@ -2356,9 +2357,10 @@ export class HttpHostClient {
     const cached = this.#shellEntries.get(row);
     if (cached) return cached;
     const workSequence = this.#stream.shell.taskSequence(row);
-    const thread = this.#reconcilePageThread(
+    const thread = this.#threadState.reconcile(
       compactThread(row),
       SequenceSchema.parse(row.revision),
+      undefined,
       row,
       workSequence ? SequenceSchema.parse(workSequence) : undefined,
     );
@@ -2366,7 +2368,6 @@ export class HttpHostClient {
       thread,
       lastReply: row.lastReplyPreview,
       failure: row.failurePreview,
-      failureCode: row.failureCode ?? null,
     };
     this.#shellEntries.set(row, entry);
     return entry;
@@ -2412,13 +2413,12 @@ export class HttpHostClient {
       // loaded, from the new cut's cursors. Until then the old pages stay on screen; where this
       // cut needs no page, nothing would replace them, so they go now.
       this.#shellCut++;
-      if (this.#openPages && this.#removedTasks.size) {
-        this.#openPages = {
-          ...this.#openPages,
-          entries: this.#openPages.entries.filter(
-            ({ thread }) => !this.#removedTasks.has(thread.id),
-          ),
-        };
+      if (this.#removedTasks.size) {
+        const keep = ({ thread }: TaskEntry) => !this.#removedTasks.has(thread.id);
+        if (this.#openPages)
+          this.#openPages = { ...this.#openPages, entries: this.#openPages.entries.filter(keep) };
+        if (this.#donePages)
+          this.#donePages = { ...this.#donePages, entries: this.#donePages.entries.filter(keep) };
       }
       this.#removedTasks.clear();
       this.#legacyGroups =
@@ -2436,14 +2436,6 @@ export class HttpHostClient {
               ({ thread }) => thread.groupId && isOpenTask(thread, "settled"),
             )
           : [];
-    }
-    if ((replaced || attached) && this.#doneCount) {
-      // A new cut (an attach, a repair, a history reset) may stand on a different history: the
-      // held count keeps showing, but its horizon goes, so the Host's next count is always taken,
-      // and that count is asked for now.
-      this.#doneCount = { count: this.#doneCount.count, asOf: -1n };
-      this.#doneChangedAt = state.through === null ? 0n : BigInt(state.through);
-      this.#countDoneSoon();
     }
     const tasksChanged = replaced || old?.tasks !== state.tasks;
     const visitsChanged = old?.visits !== state.visits;
@@ -2465,71 +2457,31 @@ export class HttpHostClient {
     }
     if (taskChanges) {
       for (const row of state.taskChanges) {
-        const held = heldThread(this.#snapshot, row.id);
         if (this.#donePages || this.#taskReads.busy("done")) {
           // What this client knew of the task's Done membership before the push, if anything.
           const prior = old?.tasks.get(row.id);
           const listed = this.#donePages?.entries.some(({ thread }) => thread.id === row.id);
-          // The answer to a Done or Reopen reaches the held copy before its push, so a copy that says
-          // Done, of a task Done does not list, says nothing of where it was.
+          // A reply may already have changed the task itself. Only the prior
+          // list knows whether it was open, in Done, or outside the pages read.
           const was = listed
             ? true
             : prior
               ? isDoneTask(prior)
-              : held && !isDoneTask(held)
+              : this.#openCache?.byId.has(row.id)
                 ? false
                 : undefined;
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
         if ("removed" in row) {
-          this.#removedTasks.add(row.id);
+          this.#removeTask(row.id);
           removedUsage.add(row.id);
           continue;
         }
-        const workSequence = this.#stream.shell.taskSequence(row);
-        if (held)
-          this.#threadState.reconcile(
-            {
-              ...held,
-              revision: row.revision,
-              title: row.title,
-              ...(row.icon === undefined ? {} : { icon: row.icon }),
-              ...(row.color === undefined ? {} : { color: row.color }),
-              ...(row.folder === undefined ? {} : { folder: row.folder }),
-              ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
-              ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
-              ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
-              ...(row.chat === undefined ? {} : { chat: row.chat }),
-              status: row.status,
-              work: row.work ?? idleTaskWork,
-              doneAt: row.doneAt,
-              doneReason: row.doneReason,
-              markedUnreadAt: row.markedUnreadAt,
-              snoozedUntil: row.snoozedUntil,
-              latestRunCompletedAt: row.latestRunCompletedAt,
-              ...(row.latestDirectMessageAt === undefined
-                ? {}
-                : { latestDirectMessageAt: row.latestDirectMessageAt }),
-              inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
-              runQueued: row.runQueued,
-              personWaiting: row.personWaiting,
-              latestRunStatus: row.latestRunStatus,
-              runStartHoldReason: row.runStartHoldReason ?? null,
-              failureCode: row.failureCode ?? null,
-              failureProviderCode: row.failureProviderCode ?? null,
-              usageLimitResetAt: row.usageLimitResetAt ?? null,
-              limitRecovery: row.limitRecovery ?? null,
-              ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
-              ...(row.retry === undefined ? {} : { retry: row.retry }),
-            },
-            SequenceSchema.parse(row.revision),
-            undefined,
-            row,
-            workSequence ? SequenceSchema.parse(workSequence) : undefined,
-          );
+        this.#removedTasks.delete(row.id);
+        this.#shellEntry(row);
       }
     }
-    if (doneMoves.length) this.#moveDone(doneMoves, state.through);
+    if (doneMoves.length) this.#moveDone(doneMoves);
     // Native avatar views fetch this URL directly, outside the Host transport.
     const user =
       this.#stream.showingSavedStart && session?.user.image
@@ -2596,13 +2548,15 @@ export class HttpHostClient {
           connectionInterrupted: attached ? false : this.#snapshot.connectionInterrupted,
           ...taskLists,
           ...browserUsageDrop,
-          ...(promoted.size
+          ...(promoted.size || (taskChanges && this.#removedTasks.size)
             ? {
-                threads: this.#snapshot.threads.map((thread) =>
-                  promoted.has(thread.id)
-                    ? { ...thread, listed: true, parentThreadId: null }
-                    : thread,
-                ),
+                threads: this.#snapshot.threads
+                  .filter(({ id }) => !this.#removedTasks.has(id))
+                  .map((thread) =>
+                    promoted.has(thread.id)
+                      ? { ...thread, listed: true, parentThreadId: null }
+                      : thread,
+                  ),
               }
             : {}),
           ...(pendingChanged ? { pendingRequestCount: shell.counts.pendingRequestCount } : {}),
@@ -4123,24 +4077,16 @@ export class HttpHostClient {
         this.#snapshot.harnesses,
         this.#snapshot.removedDevices,
       );
-      if (generation === this.#viewerGeneration)
-        renamed = this.#threadState.reconcile(renamed, result.asOfSequence);
     } finally {
       if (
         generation === this.#viewerGeneration &&
         this.#threadRenames.get(threadId)?.token === token
       ) {
         this.#threadRenames.delete(threadId);
-        if (!this.#disposed)
-          this.#update(
-            thread
-              ? withThreadState(this.#snapshot, (current) =>
-                  current.id === threadId ? this.#threadState.view(thread) : current,
-                )
-              : this.#snapshot,
-          );
+        if (!this.#disposed) this.#update(this.#snapshot, true);
       }
     }
+    if (generation !== this.#viewerGeneration) return renamed;
     return this.#snapshot.threads.find((item) => item.id === threadId) ?? renamed;
   }
 
@@ -4423,17 +4369,8 @@ export class HttpHostClient {
       this.#snapshot.harnesses,
       this.#snapshot.removedDevices,
     );
-    if (generation === this.#viewerGeneration) {
-      const reconciled = this.#threadState.reconcile(summary, result.asOfSequence);
-      this.#update({
-        ...this.#snapshot,
-        threads: this.#snapshot.threads.map((current) =>
-          current.id === reconciled.id ? reconciled : current,
-        ),
-      });
-      return reconciled;
-    }
-    return summary;
+    if (generation !== this.#viewerGeneration) return summary;
+    return this.#snapshot.threads.find(({ id }) => id === input.threadId) ?? summary;
   }
 
   async stopBackgroundWork(threadId: string): Promise<void> {
@@ -4638,7 +4575,6 @@ export class HttpHostClient {
     this.#activeThreadId = null;
     this.#observedThreads.clear();
     this.#resetHandshakeDiagnostic();
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
     // Their retries are gated on observation already; this also lets their timers go now.
     this.#taskReads.dispose();
     this.#assignmentReads.dispose();
@@ -4854,9 +4790,6 @@ export class HttpHostClient {
       !this.#taskReads.busy("done")
     )
       void this.#requestDone().catch(() => undefined);
-    // A count left stale (its read came while out of sight) is asked for again.
-    else if (this.#doneCountStale() && this.#donePages && !this.#taskReads.busy("done-count"))
-      this.#countDoneSoon();
   }
 
   #requestOpen() {
@@ -4868,18 +4801,12 @@ export class HttpHostClient {
   /**
    * Follows pushed moves in and out of Done. The loaded Done rows move at once where the client
    * can place the task (it knew it, the held list is the whole of Done, or its `doneAt` is newer
-   * than every held one). The count does not: any push that can change Done's membership marks it
-   * stale, and the count shown stays the Host's last answer until the count is read again, once
-   * the pushes rest.
+   * than every held one).
    */
-  #moveDone(moves: readonly DoneMove[], through: string | null) {
+  #moveDone(moves: readonly DoneMove[]) {
     // Pushes that can touch Done: into it, out of it, or a task this client cannot place.
     const touching = moves.filter(({ was, now }) => now || was !== false);
     if (!touching.length) return;
-    // The count is never worked out here: it is the Host's last answer. A change at this sequence
-    // leaves it stale until a count read at or after it, asked for once the pushes rest.
-    if (through !== null && BigInt(through) > this.#doneChangedAt)
-      this.#doneChangedAt = BigInt(through);
     // A Done read in flight from before them is read again.
     if (this.#taskReads.busy("done")) this.#taskReads.changed("done");
     const pages = this.#donePages;
@@ -4903,42 +4830,6 @@ export class HttpHostClient {
         ...pages,
         entries: [...entries].sort((left, right) => compareDoneOrder(left.thread, right.thread)),
       };
-    this.#countDoneSoon();
-  }
-
-  /** Reads Done's count again once pushes have rested, so a burst of them costs one read. */
-  #countDoneSoon() {
-    if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
-    this.#doneCountTimer = setTimeout(() => {
-      this.#doneCountTimer = undefined;
-      if (!this.#donePages) return;
-      void this.#taskReads
-        .request("done-count", (read) => this.#readDoneCount(read), {
-          observed: this.#tasksObserved,
-        })
-        .catch(() => undefined);
-    }, doneCountRestMs);
-  }
-
-  async #readDoneCount(read: FencedRead) {
-    const page = unwrapRpcResult(
-      await this.rpc["tasks.page"]({ done: true, limit: 1 }, { signal: read.signal }),
-    );
-    if (!read.current() || page.window.totalItems === undefined) return;
-    if (this.#offerDoneCount(page.window.totalItems, page.asOfSequence)) this.#publishTasks();
-  }
-
-  /** Takes a count from the Host if it was read at the held count's sequence or later. */
-  #offerDoneCount(count: number, asOfSequence: string) {
-    const asOf = BigInt(asOfSequence);
-    if (this.#doneCount && asOf < this.#doneCount.asOf) return false;
-    this.#doneCount = { count, asOf };
-    return true;
-  }
-
-  /** Stale while a pushed change is newer than the count the Host last gave. */
-  #doneCountStale() {
-    return this.#doneChangedAt > (this.#doneCount?.asOf ?? -1n);
   }
 
   #requestDone() {
@@ -5007,7 +4898,8 @@ export class HttpHostClient {
     const state = this.#stream.shell.getSnapshot();
     const ids = new Set<string>();
     const settled = (thread: OpenTaskFacts) => isOpenTask(thread, "settled");
-    for (const row of state.tasks.values()) if (settled(row)) ids.add(row.id);
+    for (const row of state.tasks.values())
+      if (!this.#removedTasks.has(row.id) && settled(row)) ids.add(row.id);
     for (const { thread } of pages?.entries ?? [])
       if (!state.tasks.has(thread.id) && !this.#removedTasks.has(thread.id) && settled(thread))
         ids.add(thread.id);
@@ -5076,12 +4968,8 @@ export class HttpHostClient {
         entries: mergeTaskEntries(held?.entries ?? [], page.entries).sort((left, right) =>
           compareDoneOrder(left.thread, right.thread),
         ),
-        // The count shown is `#doneCount`, never a page's.
-        window: { ...page.window, totalItems: 0 },
+        window: { ...page.window, totalItems: held?.window.totalItems ?? page.window.totalItems },
       };
-      // A page that counts (only a first page does) offers its count, by its own sequence.
-      if (page.window.totalItems !== undefined)
-        this.#offerDoneCount(page.window.totalItems, page.asOfSequence);
       this.#donePages = held;
       this.#publishTasks();
     }
@@ -5098,7 +4986,7 @@ export class HttpHostClient {
     this.#publishTasks();
   }
 
-  /** One page of tasks, as entries; a shell row newer than the page's cut stands for its own. */
+  /** The page supplies its own previews and counts, even if a newer row is already held. */
   async #taskPage(
     input: { readonly done?: true; readonly active?: true; readonly before?: string },
     read: FencedRead,
@@ -5122,47 +5010,32 @@ export class HttpHostClient {
     }
     const page = unwrapRpcResult(reply);
     // A page from a cut since replaced touches nothing, the shared thread state included.
-    if (!read.current())
-      return { entries: [], window: page.window, asOfSequence: page.asOfSequence };
-    const rows = this.#stream.shell.getSnapshot().tasks;
-    const asOf = BigInt(page.asOfSequence);
+    if (!read.current()) return { entries: [], window: page.window };
     const entries = page.tasks.flatMap((entry): TaskEntry[] => {
       if (this.#removedTasks.has(entry.thread.id)) return [];
-      const row = rows.get(entry.thread.id);
-      if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
-      const { originConnectionId, work, ...task } = entry;
-      const thread = {
-        ...toThreadSummary(
-          entry.thread,
-          this.#snapshot.environments,
-          this.#snapshot.harnesses,
-          this.#snapshot.removedDevices,
-        ),
-        work: work ?? idleTaskWork,
-        ...(originConnectionId ? { originConnectionId } : {}),
-      };
-      return [
+      const thread = this.#threadState.reconcile(
         {
-          ...task,
-          thread: this.#reconcilePageThread(
-            // The queued-account reason and active retry ride beside the Thread on the page, as on the shell row.
-            {
-              ...thread,
-              ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
-              ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
-              ...(entry.latestRunStatus === undefined
-                ? {}
-                : { latestRunStatus: entry.latestRunStatus }),
-              ...(entry.retry === undefined ? {} : { retry: entry.retry }),
-            },
-            page.asOfSequence,
-            undefined,
-            page.asOfSequence,
+          ...toThreadSummary(
+            entry.thread,
+            this.#snapshot.environments,
+            this.#snapshot.harnesses,
+            this.#snapshot.removedDevices,
           ),
+          work: entry.work ?? idleTaskWork,
+          ...(entry.originConnectionId ? { originConnectionId: entry.originConnectionId } : {}),
+          ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
+          personWaiting: entry.personWaiting,
+          latestRunStatus: entry.latestRunStatus,
+          ...(entry.retry === undefined ? {} : { retry: entry.retry }),
         },
-      ];
+        page.asOfSequence,
+        undefined,
+        entry,
+        page.asOfSequence,
+      );
+      return [{ thread, lastReply: entry.lastReply, failure: entry.failure }];
     });
-    return { entries, window: page.window, asOfSequence: page.asOfSequence };
+    return { entries, window: page.window };
   }
 
   #publishTasks() {
@@ -5173,9 +5046,7 @@ export class HttpHostClient {
 
   /**
    * The task lists: the shell's keyed rows, then the rows pages read past it. A row the shell
-   * holds speaks for itself; a task the shell removed is gone. Done is what the Host counted at
-   * its last read, less tasks a push has since reopened or removed; a push that may add one
-   * reads Done again.
+   * holds speaks for itself. A task the shell removed or reopened leaves Done.
    */
   #taskLists(
     state: ReturnType<PersonalShellStore["getSnapshot"]>,
@@ -5203,11 +5074,11 @@ export class HttpHostClient {
       doneTasks: done
         ? {
             [mainDoneTasks]: {
-              window: { ...done.window, totalItems: this.#doneCount?.count ?? 0 },
+              window: done.window,
               entries: done.entries.flatMap((entry) => {
                 if (this.#removedTasks.has(entry.thread.id)) return [];
-                // A held row takes a pushed change through the thread state.
-                return state.tasks.get(entry.thread.id)?.doneAt === null ? [] : [entry];
+                const current = this.#currentEntry(entry);
+                return isDoneTask(current.thread) ? [current] : [];
               }),
             },
           }
@@ -5249,17 +5120,15 @@ export class HttpHostClient {
           remove(active, before);
           cache.byId.delete(id);
         }
+        if (this.#removedTasks.has(id)) continue;
         const row = state.tasks.get(id);
-        const entry = row
+        const source = row
           ? this.#shellEntry(row)
-          : this.#removedTasks.has(id)
-            ? undefined
-            : [
-                ...(this.#openPages?.entries ?? []),
-                ...this.#activePages,
-                ...this.#groupedPages,
-              ].find(({ thread }) => thread.id === id);
-        if (!entry) continue;
+          : [...(this.#openPages?.entries ?? []), ...this.#activePages, ...this.#groupedPages].find(
+              ({ thread }) => thread.id === id,
+            );
+        if (!source) continue;
+        const entry = this.#currentEntry(source);
         cache.byId.set(id, entry);
         if (isOpenTask(entry.thread)) insert(open, entry);
         if (isActiveTask(entry)) insert(active, entry);
@@ -5273,12 +5142,14 @@ export class HttpHostClient {
       );
     const byId = new Map<string, TaskEntry>();
     for (const entry of [
-      ...[...state.tasks.values()].map((row) => this.#shellEntry(row)),
+      ...[...state.tasks.values()]
+        .filter((row) => !this.#removedTasks.has(row.id))
+        .map((row) => this.#shellEntry(row)),
       ...paged(this.#openPages?.entries ?? []),
       ...paged(this.#activePages),
       ...paged(this.#groupedPages),
     ])
-      if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, entry);
+      if (!byId.has(entry.thread.id)) byId.set(entry.thread.id, this.#currentEntry(entry));
     const open = [...byId.values()]
       .filter(({ thread }) => isOpenTask(thread))
       .sort((left, right) => compareTaskOrder(left.thread, right.thread));
@@ -5295,22 +5166,33 @@ export class HttpHostClient {
     return { open, active };
   }
 
-  #reconcilePageThread(
-    thread: ThreadSummary,
-    sequence: Sequence,
-    compact?: CompactThreadFields,
-    workSequence?: Sequence,
-  ) {
-    const reconciled = this.#threadState.reconcile(
-      thread,
-      sequence,
-      undefined,
-      compact,
-      workSequence,
-    );
-    return reconciled.pendingRequests === thread.pendingRequests
-      ? reconciled
-      : { ...reconciled, pendingRequests: thread.pendingRequests };
+  #removeTask(id: string) {
+    this.#removedTasks.add(id);
+    this.#threadState.forget(id);
+  }
+
+  #changedLists(id: string) {
+    const state = this.#stream.shell.getSnapshot();
+    if (!state.snapshot) return;
+    if (
+      !this.#openCache?.byId.has(id) &&
+      !this.#donePages?.entries.some(({ thread }) => thread.id === id)
+    )
+      return;
+    return this.#taskLists(state, { tasks: state.tasks, changes: [{ id }] });
+  }
+
+  #publishThread(thread: ThreadSummary) {
+    this.#update({
+      ...this.#snapshot,
+      ...this.#changedLists(thread.id),
+      threads: upsertThread(this.#snapshot.threads, thread),
+    });
+  }
+
+  #currentEntry(entry: TaskEntry) {
+    const thread = applyThreadView(entry.thread, this.#threadState.view(entry.thread));
+    return thread === entry.thread ? entry : { ...entry, thread };
   }
 
   async agentStop(connectionId: AgentConnectionId): Promise<boolean> {
@@ -5350,22 +5232,6 @@ export class HttpHostClient {
     });
     if (result.type !== "thread.done.set") throw new Error("Done command mismatch.");
     if (generation !== this.#viewerGeneration) return;
-    this.#mergeVisits([result.thread]);
-    const thread = this.#threadState.reconcile(
-      toThreadSummary(
-        result.thread,
-        this.#snapshot.environments,
-        this.#snapshot.harnesses,
-        this.#snapshot.removedDevices,
-      ),
-      result.asOfSequence,
-    );
-    this.#update({
-      ...this.#snapshot,
-      threads: this.#snapshot.threads.map((current) =>
-        current.id === thread.id ? thread : current,
-      ),
-    });
     // The task is Done as of the Home's answer: whoever waits on this need not wait for the list.
     if (this.#snapshot.doneTasks[mainDoneTasks]) void this.loadDoneTasks().catch(() => undefined);
   }
@@ -6881,6 +6747,21 @@ function mergeResourceRows<T>(held: readonly T[], page: readonly T[], id: (row: 
  * A shell task row as a Thread. The shell carries only sidebar tasks, and a sidebar task is a
  * parentless `task` Thread, so `listed` and `parentThreadId` hold by contract.
  */
+function runFacts(row: Parameters<typeof compactThread>[0]) {
+  return {
+    runQueued: row.runQueued,
+    personWaiting: row.personWaiting,
+    latestRunStatus: row.latestRunStatus,
+    ...(row.runStartHoldReason === undefined ? {} : { runStartHoldReason: row.runStartHoldReason }),
+    ...(row.failureCode === undefined ? {} : { failureCode: row.failureCode }),
+    ...(row.failureProviderCode === undefined
+      ? {}
+      : { failureProviderCode: row.failureProviderCode }),
+    ...(row.usageLimitResetAt === undefined ? {} : { usageLimitResetAt: row.usageLimitResetAt }),
+    ...(row.limitRecovery === undefined ? {} : { limitRecovery: row.limitRecovery }),
+  };
+}
+
 function compactThread(
   row: NonNullable<ReturnType<PersonalShellStore["getSnapshot"]>["snapshot"]>["tasks"][number],
 ): ThreadSummary {
@@ -6912,14 +6793,7 @@ function compactThread(
     providerSessionId: null,
     environmentId: row.environmentId,
     harnessInstanceId: row.harnessInstanceId,
-    runQueued: row.runQueued,
-    ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
-    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
-    runStartHoldReason: row.runStartHoldReason ?? null,
-    failureCode: row.failureCode ?? null,
-    failureProviderCode: row.failureProviderCode ?? null,
-    usageLimitResetAt: row.usageLimitResetAt ?? null,
-    limitRecovery: row.limitRecovery ?? null,
+    ...runFacts(row),
     ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
     ...(row.retry === undefined ? {} : { retry: row.retry }),
     modelSelection: unknownModelSelection,
@@ -6933,7 +6807,7 @@ function compactThread(
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
     ...(row.chat === undefined ? {} : { chat: row.chat }),
-    ...(row.folder ? { folder: row.folder } : {}),
+    ...(row.folder === undefined ? {} : { folder: row.folder }),
   };
 }
 
@@ -6995,7 +6869,7 @@ function toThreadSummary(
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
     ...(thread.chat === undefined ? {} : { chat: thread.chat }),
-    ...(thread.folder ? { folder: thread.folder } : {}),
+    ...(thread.folder === undefined ? {} : { folder: thread.folder }),
     unread: false,
     updatedAt: thread.updatedAt,
   };
@@ -7055,9 +6929,6 @@ function remove(list: TaskEntry[], entry: TaskEntry) {
   const at = taskIndex(list, entry);
   if (list[at]?.thread.id === entry.thread.id) list.splice(at, 1);
 }
-
-/** How long pushes must rest before Done's count is read again for moves the client cannot see. */
-const doneCountRestMs = 1_000;
 
 interface DoneMove {
   readonly row: ReturnType<PersonalShellStore["getSnapshot"]>["taskChanges"][number];

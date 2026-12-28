@@ -9,6 +9,7 @@ import type { PersonalResourceRevisions } from "@opensteer/protocol/resources";
 import type { TranscriptItem, TranscriptOrderCursor } from "@opensteer/protocol/transcript";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { reviewHostAction } from "./action-review.js";
 import { HttpHostClient } from "./host-session-client.js";
 import type { ClientLifecycle } from "./lifecycle.js";
 import {
@@ -34,6 +35,7 @@ import {
   heldThread,
   listedRowThreadId,
   taskList,
+  taskDoneQuestion,
   threadRequester,
 } from "./task-list.js";
 
@@ -2803,6 +2805,7 @@ function scriptedHost(
   const details = new Map<string, DetailAddress>();
   const delivered = new Map<string, string>();
   const shellCut = (synchronized = true) => {
+    const viewer = options.session?.() ?? session;
     delivered.set("shell", String(head));
     socket.deliver({
       ...shell,
@@ -2810,9 +2813,9 @@ function scriptedHost(
       throughSequence: String(head),
       snapshot: {
         deploymentId,
-        viewerId,
+        viewerId: viewer.user.id,
         epoch,
-        session: options.session?.() ?? session,
+        session: viewer,
         tasks,
         attention: [],
         attentionHasMore: false,
@@ -3502,6 +3505,34 @@ test("acknowledges live text about every 32 KiB so a long reply keeps flowing, a
   const released = acks();
   for (let index = 0; index < 20; index++) live();
   expect(acks()).toBe(released);
+});
+
+test("Done sees the chat made on a phone after the Mac left its detail", async () => {
+  const parked = { ...task, status: "idle" as const, chat: false };
+  const host = scriptedHost({ tasks: [parked] });
+  const mac = scriptedClient(host);
+  try {
+    mac.activateThread(threadId);
+    await mac.load();
+    await vi.waitFor(() =>
+      expect(mac.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true),
+    );
+    mac.deactivateThread(threadId);
+    const question = () => taskDoneQuestion(heldThread(mac.getSnapshot(), threadId)!);
+    expect(mac.getSnapshot().threads.some((t) => t.id === threadId)).toBe(true);
+    expect(question()).toBeNull();
+    const review = reviewHostAction(mac, { kind: "task-done", threadId, done: true });
+    expect(review?.current()).toBe(true);
+    host.commit([upsert("task", threadId, { ...parked, revision: "2", chat: true })]);
+    expect(mac.getSnapshot().tasks!.entries[0]!.thread.chat).toBe(true);
+    expect(question()?.detail).toMatch(/automations pause/i);
+    expect(review?.current()).toBe(false);
+    host.commit([upsert("task", threadId, { ...parked, revision: "3" })]);
+    expect(question()).toBeNull();
+    expect(review?.current()).toBe(false);
+  } finally {
+    mac.dispose();
+  }
 });
 
 test("same-revision work pushes move an idle task into and out of the active list", async () => {
@@ -4208,7 +4239,8 @@ function taskPageResponse(
     doneAt?: string | null;
     title?: string;
     status?: "idle" | "running";
-    doneReason?: "quiet";
+    doneReason?: "quiet" | null;
+    pendingRequestCount?: number;
     runQueued?: boolean;
   }[],
   window: { nextBefore: string | null; totalItems?: number },
@@ -4229,6 +4261,7 @@ function taskPageResponse(
             doneAt: (row.doneAt ?? null) as null,
           }).thread,
           doneReason: row.doneReason ?? null,
+          pendingRequests: row.pendingRequestCount ?? 0,
           askedAt: row.askedAt,
           groupId: row.groupId ?? null,
           environmentId,
@@ -4252,6 +4285,42 @@ const minutesBefore = (minutes: number) =>
   new Date(Date.parse(time) - minutes * 60_000).toISOString();
 
 describe("task lists from the shell and its pages", () => {
+  it("drops a late page and its Request count after the viewer changes", async () => {
+    let reader = session;
+    const row = { ...task, status: "idle" as const, pendingRequestCount: 4, chat: true };
+    const host = scriptedHost({ tasks: [row], session: () => reader });
+    const waiting = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const client = scriptedClient(host, async (input) => {
+      if (!new URL(String(input)).pathname.endsWith("/tasks.page"))
+        return new Response(null, { status: 404 });
+      started.resolve();
+      return waiting.promise;
+    });
+    try {
+      await client.load();
+      const held = () => heldThread(client.getSnapshot(), threadId);
+      expect(held()).toMatchObject({ chat: true, pendingRequests: 4 });
+      const old = client.loadDoneTasks();
+      await started.promise;
+      const late = taskPageResponse(host, [{ ...row, doneAt: time }], { nextBefore: null });
+      reader = {
+        ...session,
+        user: { ...session.user, id: createId("user") },
+        sessionId: createId("authSession"),
+      };
+      host.repairShell([{ ...task, status: "idle", pendingRequestCount: 1 }]);
+      waiting.resolve(late);
+      await old;
+      expect(client.getSnapshot().user?.id).toBe(reader.user.id);
+      expect(held()).toMatchObject({ doneAt: null, pendingRequests: 1 });
+      expect(held()?.chat).toBeUndefined();
+      expect(client.getSnapshot().doneTasks[mainDoneTasks]).toBeUndefined();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("adds earlier and Done pages to the person's open and Done lists, each task once", async () => {
     const openId = createId("thread");
     const doneId = createId("thread");
@@ -4499,6 +4568,28 @@ describe("task lists from the shell and its pages", () => {
           groupedNextBefore ? 1 : 0,
         );
         expect(list().open.some(({ threadId }) => threadId === loose.id)).toBe(true);
+        if (groupedNextBefore === "members") {
+          const entries = () => client.getSnapshot().tasks!.entries;
+          const unchanged = entries().find(({ thread }) => thread.id === settled[0]!.id);
+          const pin = (pinned: boolean) =>
+            host.commit([
+              upsert("task", member.id, {
+                ...task,
+                ...member,
+                status: "idle",
+                revision: String(Number(host.head()) + 1),
+                pinned,
+                groupId: pinned ? null : sales.id,
+              }),
+            ]);
+          pin(true);
+          expect(entries()[0]!.thread.id).toBe(member.id);
+          expect(entries().filter(({ thread }) => thread.id === member.id)).toHaveLength(1);
+          pin(false);
+          expect(entries().at(-1)!.thread.id).toBe(member.id);
+          expect(entries().find(({ thread }) => thread.id === settled[0]!.id)).toBe(unchanged);
+          expect(list().groups[0]?.rows.map((row) => row.threadId)).toEqual([member.id]);
+        }
       } finally {
         client.dispose();
       }
@@ -4887,7 +4978,7 @@ describe("task lists from the shell and its pages", () => {
     }
   });
 
-  it("Done follows pushed moves under any interleaving, and its count is the Host's", async () => {
+  it("Done follows pushed moves even when the first page is in flight", async () => {
     const quiet = { ...task, id: createId("thread"), status: "idle" as const };
     const older = {
       id: createId("thread"),
@@ -4923,9 +5014,8 @@ describe("task lists from the shell and its pages", () => {
       expect(done()!.entries.find(({ thread }) => thread.id === quiet.id)?.thread.doneReason).toBe(
         "quiet",
       );
-      expect(done()!.window.totalItems).toBe(2);
 
-      // An edit to a Done task moves nothing: no read, and the count stays the Host's two.
+      // An edit to a Done task moves nothing.
       host.commit([
         upsert("task", older.id, {
           ...task,
@@ -4937,15 +5027,11 @@ describe("task lists from the shell and its pages", () => {
           title: "Renamed",
         }),
       ]);
-      expect(done()!.window.totalItems).toBe(2);
-      // Reopened, a task this client holds leaves the Done rows at once. The count is the Host's
-      // last answer until the Host is asked again, once the pushes rest.
+      expect(done()!.entries.map(({ thread }) => thread.id)).toEqual([quiet.id, older.id]);
+      // A task reopened elsewhere leaves Done at once.
       host.commit([upsert("task", quiet.id, { ...quiet, revision: "4", doneAt: null })]);
       expect(done()!.entries.some(({ thread }) => thread.id === quiet.id)).toBe(false);
-      expect(done()!.window.totalItems).toBe(2);
-      await vi.waitFor(() => expect(answers).toHaveLength(3), { timeout: 2_000 });
-      answers[2]!(taskPageResponse(host, [older], { nextBefore: null, totalItems: 1 }));
-      await vi.waitFor(() => expect(done()!.window.totalItems).toBe(1));
+      expect(answers).toHaveLength(2);
     } finally {
       client.dispose();
     }
@@ -5119,6 +5205,75 @@ describe("task lists from the shell and its pages", () => {
       },
     );
 
+    it.each(["push", "push then repair", "repair", "detail"] as const)(
+      "keeps an unavailable task out when its Done reply arrives after %s",
+      async (loss) => {
+        const home = await slowDone(loss === "detail" ? "the shell" : "a page");
+        try {
+          if (loss === "detail") {
+            home.client.activateThread(home.id);
+            await vi.waitFor(() => expect(home.host.details.has(home.id)).toBe(true));
+          }
+          const answer = home.client.setTaskDone(home.id, true);
+          await vi.waitFor(() => expect(home.commands).toHaveLength(1));
+          if (loss === "detail") {
+            home.host.socket().deliver({
+              ...home.host.details.get(home.id)!,
+              type: "host.removed",
+              reason: "unavailable",
+            } as never);
+            expect(home.client.getSnapshot().threadLookups[home.id]).toBe("missing");
+          }
+          if (loss === "push" || loss === "push then repair")
+            home.host.commit([{ entityKind: "task", entityId: home.id, operation: "remove" }]);
+          if (loss === "repair" || loss === "push then repair")
+            home.host.repairShell([], { recentTaskIds: [], nextBefore: null });
+          home.confirm(0, time, "1");
+          await answer;
+          expect(heldThread(home.client.getSnapshot(), home.id)).toBeNull();
+          expect(home.listed().open[0]).toBe(0);
+          expect(home.listed().done[0]).toBe(0);
+        } finally {
+          home.client.dispose();
+        }
+      },
+    );
+
+    it("takes a page-only task out of Done on Reopen before the list push", async () => {
+      const home = await slowDone();
+      try {
+        const { id } = home.older[0]!;
+        const inDone = () =>
+          home.client
+            .getSnapshot()
+            .doneTasks[mainDoneTasks]?.entries.some(({ thread }) => thread.id === id);
+        expect(inDone()).toBe(true);
+        const answer = home.client.setTaskDone(id, false);
+        await vi.waitFor(() => expect(home.commands).toHaveLength(1));
+        const row = { ...task, id, status: "idle" as const, revision: "2" };
+        home.commands.shift()!(
+          Response.json({
+            ok: true,
+            data: {
+              type: "thread.done.set",
+              thread: detailThread(row).thread,
+              asOfSequence: "2",
+              wasDuplicate: false,
+            },
+          }),
+        );
+        await answer;
+        expect(inDone()).toBe(false);
+        home.host.commit([upsert("task", id, row)]);
+        expect(inDone()).toBe(false);
+        expect(
+          home.client.getSnapshot().tasks!.entries.filter(({ thread }) => thread.id === id),
+        ).toHaveLength(1);
+      } finally {
+        home.client.dispose();
+      }
+    });
+
     it("is over though the list cannot be read just now, and reads it again by itself", async () => {
       const home = await slowDone();
       vi.useFakeTimers();
@@ -5218,53 +5373,34 @@ describe("task lists from the shell and its pages", () => {
     });
   });
 
-  it("follows off-page moves in and out of Done in its count, reading the count once the pushes rest", async () => {
+  it("applies moves across a partial Done page without a count-only read", async () => {
     const held = Array.from({ length: 50 }, (_, index) => ({
       id: createId("thread"),
       askedAt: minutesBefore(500 + index),
       doneAt: minutesBefore(400 + index),
     }));
-    // Done tasks this client never loaded: one past the held page, one open the Host never sent.
     const offPage = { ...task, id: createId("thread"), status: "idle" as const };
     const host = scriptedHost({ tasks: [task], lists: { recentTaskIds: [task.id] } });
-    const reads: { input: { limit?: number }; resolve: (response: Response) => void }[] = [];
-    const client = scriptedClient(host, async (input) => {
-      const url = new URL(String(input));
-      if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
-      const query = JSON.parse(url.searchParams.get("input") ?? "{}") as { limit?: number };
-      return new Promise<Response>((resolve) => reads.push({ input: query, resolve }));
-    });
-    const done = () => Object.values(client.getSnapshot().doneTasks)[0];
+    const page = vi.fn(() =>
+      taskPageResponse(host, held, { nextBefore: "done-1", totalItems: 60 }),
+    );
+    const client = scriptedClient(host, async (input) =>
+      new URL(String(input)).pathname.endsWith("/tasks.page")
+        ? page()
+        : new Response(null, { status: 404 }),
+    );
+    const done = () => Object.values(client.getSnapshot().doneTasks)[0]!;
     try {
       await client.load();
-      const opening = client.loadDoneTasks();
-      await vi.waitFor(() => expect(reads).toHaveLength(1));
-      reads[0]!.resolve(taskPageResponse(host, held, { nextBefore: "done-1", totalItems: 60 }));
-      await opening;
-      expect(done()!.window.totalItems).toBe(60);
+      await client.loadDoneTasks();
+      expect(page).toHaveBeenCalledOnce();
       vi.useFakeTimers();
-
-      // Reopened elsewhere, a Done task past the held page: the row alone does not say it was Done.
+      // Past the page, previous membership is unknown.
       host.commit([upsert("task", offPage.id, { ...offPage, revision: "2", doneAt: null })]);
-      // Archived elsewhere, another one: an id-only remove.
       host.commit([
         { entityKind: "task", entityId: createId("thread"), operation: "remove" } as never,
       ]);
-      await vi.advanceTimersByTimeAsync(999);
-      expect(reads, "the count was read before the pushes rested").toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(reads).toHaveLength(2);
-      expect(reads[1]!.input.limit).toBe(1);
-      reads[1]!.resolve(
-        taskPageResponse(host, held.slice(0, 1), { nextBefore: "x", totalItems: 58 }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(done()!.window.totalItems, "an off-page reopen and archive left the badge stale").toBe(
-        58,
-      );
-
-      // Done just now: the row is placed in the held list at once; the number still waits for the
-      // Host, which here already counted it when its read took its cut (HTTP ahead of the push).
+      expect(done().entries).toHaveLength(50);
       host.commit([
         upsert("task", offPage.id, {
           ...offPage,
@@ -5273,20 +5409,7 @@ describe("task lists from the shell and its pages", () => {
           doneReason: "quiet",
         }),
       ]);
-      expect(done()!.entries[0]!.thread.id).toBe(offPage.id);
-      expect(done()!.window.totalItems).toBe(58);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(reads).toHaveLength(3);
-      reads[2]!.resolve(
-        taskPageResponse(host, held.slice(0, 1), { nextBefore: "x", totalItems: 59 }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      // The number always equals the Host's last answer: no push is added on top of it.
-      expect(done()!.window.totalItems).toBe(59);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(done()!.window.totalItems).toBe(59);
-      // C4: a held row reopened elsewhere, whose push arrives after a count that already left it out.
-      reads.length = 0;
+      expect(done().entries[0]!.thread.id).toBe(offPage.id);
       host.commit([
         upsert("task", held[1]!.id, {
           ...task,
@@ -5297,191 +5420,10 @@ describe("task lists from the shell and its pages", () => {
           doneAt: null,
         }),
       ]);
-      expect(done()!.entries.some(({ thread }) => thread.id === held[1]!.id)).toBe(false);
-      expect(done()!.window.totalItems, "a push was taken off the Host's count").toBe(59);
-      await vi.advanceTimersByTimeAsync(1_000);
-      reads[0]!.resolve(
-        taskPageResponse(host, held.slice(0, 1), { nextBefore: "x", totalItems: 58 }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(done()!.window.totalItems).toBe(58);
-    } finally {
-      client.dispose();
-    }
-  });
-
-  it("the Done count is the Host's answer at the latest sequence, whatever order two reads and a push arrive in", async () => {
-    // Done read at sequence 1 holds 10; a push at sequence 2 makes it 9 on the Host.
-    const rows = Array.from({ length: 50 }, (_, index) => ({
-      id: createId("thread"),
-      askedAt: minutesBefore(500 + index),
-      doneAt: minutesBefore(400 + index),
-    }));
-    const cases = [];
-    for (const firstPageCut of [1, 2])
-      for (const firstPageAnswersFirst of [true, false])
-        for (const reopenBeforePush of [true, false])
-          cases.push({ firstPageCut, firstPageAnswersFirst, reopenBeforePush });
-    for (const { firstPageCut, firstPageAnswersFirst, reopenBeforePush } of cases) {
-      const label = JSON.stringify({ firstPageCut, firstPageAnswersFirst, reopenBeforePush });
-      const host = scriptedHost({ tasks: [task], lists: { recentTaskIds: [task.id] } });
-      const reads: { input: { limit?: number }; resolve: (response: Response) => void }[] = [];
-      const client = scriptedClient(host, async (input) => {
-        const url = new URL(String(input));
-        if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
-        const query = JSON.parse(url.searchParams.get("input") ?? "{}") as { limit?: number };
-        return new Promise<Response>((resolve) => reads.push({ input: query, resolve }));
-      });
-      /** The Host's answer read at `cut`: the count is 10 before the push, 9 after. */
-      const answer = async (cut: number) => {
-        const response = taskPageResponse(host, rows, {
-          nextBefore: "done-1",
-          totalItems: cut >= 2 ? 9 : 10,
-        });
-        const body = (await response.json()) as { data: { asOfSequence: string } };
-        body.data.asOfSequence = String(cut);
-        return Response.json(body);
-      };
-      const done = () => Object.values(client.getSnapshot().doneTasks)[0];
-      try {
-        await client.load();
-        const opening = client.loadDoneTasks();
-        await vi.waitFor(() => expect(reads).toHaveLength(1));
-        reads[0]!.resolve(await answer(1));
-        await opening;
-        vi.useFakeTimers();
-        const reopened = createId("thread");
-        const push = () =>
-          host.commit([
-            upsert("task", reopened, { ...task, id: reopened, revision: "2", doneAt: null }),
-          ]);
-        // The person opens Done again (a first page), before or after the push arrives.
-        if (!reopenBeforePush) push();
-        void client.loadDoneTasks();
-        if (reopenBeforePush) push();
-        await vi.advanceTimersByTimeAsync(1_000);
-        const firstPage = reads.find(({ input }, index) => index > 0 && input.limit !== 1)!;
-        const count = reads.find(({ input }) => input.limit === 1)!;
-        expect(firstPage && count, `${label}: both reads should be out`).toBeTruthy();
-        const order = firstPageAnswersFirst
-          ? [
-              () => firstPage.resolve(answer(firstPageCut) as never),
-              () => count.resolve(answer(2) as never),
-            ]
-          : [
-              () => count.resolve(answer(2) as never),
-              () => firstPage.resolve(answer(firstPageCut) as never),
-            ];
-        for (const step of order) {
-          step();
-          await vi.advanceTimersByTimeAsync(0);
-        }
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(done()!.window.totalItems, label).toBe(9);
-      } finally {
-        client.dispose();
-        vi.useRealTimers();
-      }
-    }
-  });
-
-  it("a new shell cut drops the held count's horizon, so a restored Host's lower count is taken", async () => {
-    const rows = Array.from({ length: 50 }, (_, index) => ({
-      id: createId("thread"),
-      askedAt: minutesBefore(500 + index),
-      doneAt: minutesBefore(400 + index),
-    }));
-    const lists = { recentTaskIds: [task.id] };
-    const host = scriptedHost({ tasks: [task], lists });
-    const reads: { input: { limit?: number }; resolve: (response: Response) => void }[] = [];
-    const client = scriptedClient(host, async (input) => {
-      const url = new URL(String(input));
-      if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
-      const query = JSON.parse(url.searchParams.get("input") ?? "{}") as { limit?: number };
-      return new Promise<Response>((resolve) => reads.push({ input: query, resolve }));
-    });
-    const answer = async (asOf: string, count: number) => {
-      const response = taskPageResponse(host, rows, { nextBefore: "done-1", totalItems: count });
-      const body = (await response.json()) as { data: { asOfSequence: string } };
-      body.data.asOfSequence = asOf;
-      return Response.json(body);
-    };
-    const done = () => Object.values(client.getSnapshot().doneTasks)[0];
-    try {
-      await client.load();
-      const opening = client.loadDoneTasks();
-      await vi.waitFor(() => expect(reads).toHaveLength(1));
-      // Read through 150 while the socket was behind.
-      reads[0]!.resolve(await answer("150", 40));
-      await opening;
-      expect(done()!.window.totalItems).toBe(40);
-      // The Host is restored, same Deployment and epoch, to 120 with different Done membership,
-      // and sends its new cut.
-      host.repairShell([task], lists);
-      // Done is read again in the new cut; the restored Host's count at 120 is the one to show.
-      await vi.waitFor(() => expect(reads.length).toBeGreaterThan(1), { timeout: 3_000 });
-      for (const read of reads.slice(1)) read.resolve(await answer("120", 33));
-      await vi.waitFor(() =>
-        expect(done()!.window.totalItems, "the restored Host's count was refused").toBe(33),
-      );
-    } finally {
-      client.dispose();
-    }
-  });
-
-  it("a Done continuation never sets the count: a fresher count read in between stands", async () => {
-    const held = Array.from({ length: 50 }, (_, index) => ({
-      id: createId("thread"),
-      askedAt: minutesBefore(500 + index),
-      doneAt: minutesBefore(400 + index),
-    }));
-    const older = Array.from({ length: 50 }, (_, index) => ({
-      id: createId("thread"),
-      askedAt: minutesBefore(900 + index),
-      doneAt: minutesBefore(800 + index),
-    }));
-    const host = scriptedHost({ tasks: [task], lists: { recentTaskIds: [task.id] } });
-    const reads: {
-      input: { limit?: number; before?: string };
-      resolve: (response: Response) => void;
-    }[] = [];
-    const client = scriptedClient(host, async (input) => {
-      const url = new URL(String(input));
-      if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
-      const query = JSON.parse(url.searchParams.get("input") ?? "{}") as {
-        limit?: number;
-        before?: string;
-      };
-      return new Promise<Response>((resolve) => reads.push({ input: query, resolve }));
-    });
-    const done = () => Object.values(client.getSnapshot().doneTasks)[0];
-    try {
-      await client.load();
-      const opening = client.loadDoneTasks();
-      await vi.waitFor(() => expect(reads).toHaveLength(1));
-      reads[0]!.resolve(taskPageResponse(host, held, { nextBefore: "done-1", totalItems: 100 }));
-      await opening;
-      expect(done()!.window.totalItems).toBe(100);
-      vi.useFakeTimers();
-      // An off-page task is reopened elsewhere: the count is read again once the pushes rest.
-      const reopened = createId("thread");
-      host.commit([
-        upsert("task", reopened, { ...task, id: reopened, revision: "2", doneAt: null }),
-      ]);
-      // Load earlier starts before that count read answers; its page is held.
-      void client.loadEarlierDoneTasks();
-      await vi.advanceTimersByTimeAsync(1_000);
-      const continuation = reads.find(({ input }) => input.before === "done-1")!;
-      const count = reads.find(({ input }) => input.limit === 1)!;
-      expect(continuation && count, "both reads should be out").toBeTruthy();
-      count.resolve(taskPageResponse(host, held.slice(0, 1), { nextBefore: "x", totalItems: 99 }));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(done()!.window.totalItems).toBe(99);
-      // The continuation answers after it, with no count of its own.
-      continuation.resolve(taskPageResponse(host, older, { nextBefore: null }));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(done()!.entries.length).toBe(100);
-      expect(done()!.window.totalItems, "a continuation put back an older count").toBe(99);
+      expect(done().entries.some(({ thread }) => thread.id === held[1]!.id)).toBe(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(page).toHaveBeenCalledOnce();
+      expect(done().window.nextBefore).toBe("done-1");
     } finally {
       client.dispose();
     }
@@ -6171,6 +6113,137 @@ describe("reads that race a repair", () => {
       await expect(second).resolves.toBe(true);
       expect(f.detail.transcript.getSnapshot().items.has(later.id)).toBe(true);
       expect(f.detail.transcript.getSnapshot().items.has(target.id)).toBe(false);
+    } finally {
+      reader.dispose();
+    }
+  });
+});
+
+describe("live replies after reading earlier messages", () => {
+  function replies(status: "running" | "completed") {
+    const f = fixture();
+    f.syncShell();
+    const attemptId = createId("runAttempt");
+    const alpha = createId("message");
+    const beta = createId("message");
+    const throughSequence = status === "completed" ? "6" : "2";
+    const run = {
+      id: `run:${runId}`,
+      kind: "run",
+      runId,
+      attemptId,
+      nodeId: null,
+      position: "1",
+      revision: status === "completed" ? "5" : "1",
+      isTurnStart: false,
+      createdAt: time,
+      view: { status },
+    };
+    // The window holds the Run card, but the first reply is on the preceding page.
+    const cut = f.detailSnapshot([{ ...item, position: "3" }]);
+    expect(
+      f.stream.receive({
+        ...cut,
+        throughSequence,
+        snapshot: {
+          ...cut.snapshot,
+          runs: [run],
+          nextBefore: { ...cursor, beforePosition: "3" },
+        },
+      }),
+    ).toBe(true);
+    expect(f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence })).toBe(
+      true,
+    );
+
+    const reply = (id: typeof messageId, revision: string) => ({
+      ...item,
+      id,
+      messageId: id,
+      messageKind: "assistant" as const,
+      attemptId,
+      position: id === alpha ? "2" : "4",
+      revision,
+      view: {},
+    });
+    const revision = status === "completed" ? "4" : "2";
+    const rpc = {
+      "thread.items.page": async () => ({
+        ok: true,
+        data: {
+          kind: "page",
+          threadId,
+          nodeId: null,
+          revision,
+          items: [{ ...reply(alpha, revision), text: "Alpha done." }],
+          hasMore: false,
+          nextBefore: null,
+          nextAfter: null,
+        },
+      }),
+    } as unknown as import("@opensteer/protocol").HostApiClient;
+    const reader = new ScopedThreadReader(f.detail, rpc, new TranscriptBodies());
+    const liveBootId = crypto.randomUUID();
+    const live = (id: typeof messageId, afterSequence: string, text: string | null) => {
+      const frame = {
+        ...f.address,
+        type: "host.live",
+        handle: id === alpha ? 1 : 2,
+        liveBootId,
+        runId,
+        attemptId,
+        bindingGeneration: 1,
+        streamId: id,
+        itemId: id,
+        afterSequence,
+      };
+      expect(
+        f.stream.receive(
+          text === null
+            ? { ...frame, update: { operation: "close" } }
+            : {
+                ...frame,
+                item: reply(id, afterSequence),
+                update: { operation: "append", offset: 0, text, totalLength: text.length },
+              },
+        ),
+      ).toBe(true);
+    };
+    return { alpha, beta, live, reader, text: f.detail.text };
+  }
+
+  it("drops late text for a final reply and streams the next reply of the same Run", async () => {
+    const { alpha, beta, live, reader, text } = replies("running");
+    try {
+      expect(await reader.loadEarlier()).toBe(true);
+      live(alpha, "1", "Alpha ");
+      expect(text.get(alpha)).toBeUndefined();
+      live(beta, "2", "Beta");
+      expect(text.get(beta)?.text).toBe("Beta");
+      expect(reader.getSnapshot().entries).toMatchObject([
+        { kind: "run", status: "running" },
+        { id: alpha, body: "Alpha done." },
+        { id: item.id },
+        { id: beta, streaming: true },
+      ]);
+    } finally {
+      reader.dispose();
+    }
+  });
+
+  it("does not reopen an ended Run's stream when history supplies an older reply", async () => {
+    const { alpha, beta, live, reader, text } = replies("completed");
+    try {
+      // The Home closes each stream at Run end, even if this client missed its text.
+      live(beta, "5", null);
+      expect(await reader.loadEarlier()).toBe(true);
+      live(beta, "6", "late");
+      expect(text.get(beta)).toBeUndefined();
+      expect(reader.getSnapshot().entries).toMatchObject([
+        { kind: "run", status: "completed" },
+        { id: alpha, body: "Alpha done." },
+        { id: item.id },
+      ]);
     } finally {
       reader.dispose();
     }

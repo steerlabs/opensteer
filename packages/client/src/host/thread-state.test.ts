@@ -1,5 +1,9 @@
-import { expect, it } from "vitest";
-import { createId, idleTaskWork, SequenceSchema } from "@opensteer/core";
+import { expect, it, vi } from "vitest";
+import { createId, idleTaskWork, ModelSelectionSchema, SequenceSchema } from "@opensteer/core";
+import { MockHostClient } from "../mock/mock-host-client.js";
+import { reviewHostAction } from "./action-review.js";
+import { withThreadState } from "./optimistic-command-patches.js";
+import { heldThread, taskDoneQuestion } from "./task-list.js";
 import type { ThreadSummary } from "./client.js";
 import { ThreadStateProjection } from "./thread-state.js";
 
@@ -186,4 +190,190 @@ it("preserves previously known icon and color when a pre-mark compact shell row 
     icon: "calendar",
     color: "teal",
   });
+});
+
+it("warns on Mac Done after the phone turns a previously opened task into a chat", async () => {
+  const mac = new MockHostClient({ latencyMs: 0 });
+  try {
+    const base = mac.getSnapshot();
+    const state = new ThreadStateProjection();
+    const parked = state.reconcile(
+      {
+        ...base.threads[0]!,
+        id: createId("thread"),
+        title: "Plan a trip",
+        purpose: "task",
+        status: "idle",
+        pendingRequests: 0,
+        chat: false,
+        doneAt: null,
+        work: idleTaskWork,
+      },
+      SequenceSchema.parse("1"),
+    );
+    let snapshot = { ...base, connection: "connected" as const, threads: [parked] };
+    vi.spyOn(mac, "getSnapshot").mockImplementation(() => snapshot);
+    const action = { kind: "task-done", threadId: parked.id, done: true } as const;
+    const perform = vi.fn(async () => true);
+    const oldReview = reviewHostAction(mac, action, perform)!;
+    expect(oldReview?.current()).toBe(true);
+    const question = () => taskDoneQuestion(heldThread(snapshot, parked.id)!);
+    expect(question()).toBeNull();
+    const fromPhone = (chat: boolean, revision: string) => {
+      const row = state.reconcile(
+        { ...parked, chat, revision },
+        SequenceSchema.parse(revision),
+        undefined,
+        {},
+      );
+      const entry = { thread: row, lastReply: null, failure: null };
+      snapshot = withThreadState(
+        { ...snapshot, tasks: { entries: [entry], window: base.tasks!.window } },
+        (thread) => state.view(thread),
+      );
+      expect(snapshot.tasks!.entries[0]!.thread.chat).toBe(chat);
+    };
+    fromPhone(true, "2");
+    expect(question()?.detail).toMatch(/automations pause/i);
+    expect(await oldReview.confirm()).toBe(false);
+    const chatReview = reviewHostAction(mac, action, perform)!;
+    expect(chatReview.current()).toBe(true);
+    fromPhone(false, "3");
+    expect(question()).toBeNull();
+    expect(await chatReview.confirm()).toBe(false);
+    expect(perform).not.toHaveBeenCalled();
+  } finally {
+    mac.dispose();
+  }
+});
+
+function taskFixture(): ThreadSummary {
+  const at = "2026-01-01T00:00:00.000Z";
+  return {
+    id: createId("thread"),
+    title: "Trip",
+    purpose: "task",
+    status: "idle",
+    doneAt: null,
+    doneReason: null,
+    icon: null,
+    color: null,
+    lastVisitedAt: null,
+    latestRunCompletedAt: null,
+    askedAt: at,
+    createdAt: at,
+    updatedAt: at,
+    environmentId: createId("environment"),
+    harnessInstanceId: createId("harnessInstance"),
+    providerSessionId: null,
+    accessMode: "approval-required",
+    continuationIdentity: null,
+    modelSelection: ModelSelectionSchema.parse({
+      providerId: "unknown",
+      modelId: "unknown",
+      options: {},
+    }),
+    harnessLabel: "",
+    runnerLabel: "",
+    modelLabel: "",
+    inputQueuePaused: false,
+    parentThreadId: null,
+    pendingRequests: 0,
+    work: idleTaskWork,
+    listed: true,
+    unread: false,
+  };
+}
+
+it("preserves omitted facts and applies explicit clears to the detail and page", () => {
+  const state = new ThreadStateProjection();
+  const olderHome: ThreadSummary = {
+    ...taskFixture(),
+    status: "failed",
+    title: "Travel",
+    pendingRequests: 1,
+  };
+  const original: ThreadSummary = {
+    ...olderHome,
+    title: "Trip",
+    icon: "plane",
+    color: "blue",
+    folder: "work",
+    pinned: true,
+    groupId: "travel",
+    chat: true,
+    failureCode: "provider_error",
+    retry: { attempt: 1, message: "Retrying", status: "retrying" },
+    pendingRequests: 3,
+  };
+  state.reconcile(original, SequenceSchema.parse("1"));
+  const page = state.reconcile(olderHome, SequenceSchema.parse("2"), undefined, {});
+  expect(page).toMatchObject({ ...original, title: "Travel", pendingRequests: 1 });
+  const clear = {
+    chat: false,
+    pinned: false,
+    groupId: null,
+    folder: null,
+    icon: null,
+    retry: null,
+    failureCode: null,
+  };
+  state.reconcile({ ...page, ...clear }, SequenceSchema.parse("3"), undefined, {
+    icon: null,
+    retry: null,
+  });
+  expect(state.view(original)).toMatchObject(clear);
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const base = client.getSnapshot();
+    const entry = { thread: page, lastReply: "Page preview", failure: null, failureCode: "old" };
+    const result = withThreadState(
+      { ...base, threads: [original], tasks: { entries: [entry], window: base.tasks!.window } },
+      (thread) => state.view(thread),
+    );
+    expect(result.threads[0]).toMatchObject({ ...clear, pendingRequests: 3 });
+    expect(result.tasks.entries[0]).toMatchObject({
+      thread: { ...clear, pendingRequests: 1 },
+      lastReply: "Page preview",
+      failureCode: null,
+    });
+  } finally {
+    client.dispose();
+  }
+  expect(state.reconcile(original, SequenceSchema.parse("1"))).toMatchObject({
+    ...clear,
+    pendingRequests: 3,
+  });
+});
+
+it.each([true, false])("fills equal-revision gaps with the compact row first %s", (first) => {
+  const state = new ThreadStateProjection();
+  const revision = SequenceSchema.parse("2");
+  const base = taskFixture();
+  const row = () => state.reconcile({ ...base, chat: true }, revision, undefined, {});
+  const reply = () => state.reconcile({ ...base, folder: "travel" }, revision);
+  const order = first ? [row, reply] : [reply, row];
+  for (const accept of order) accept();
+  expect(state.view(base)).toMatchObject({ chat: true, folder: "travel" });
+});
+
+it("keeps a held task's work sequence when more than 128 other tasks leave the list", () => {
+  const state = new ThreadStateProjection();
+  const row = { ...taskFixture(), work: { ...idleTaskWork, commands: 1 } };
+  const cut = SequenceSchema.parse("2");
+  state.reconcile(row, cut, undefined, {}, cut);
+  for (let n = 0; n < 130; n++) state.reconcile({ ...row, id: createId("thread") }, cut);
+  state.retainLoaded([row]);
+  const stopped = { ...row, work: idleTaskWork };
+  state.reconcile(stopped, SequenceSchema.parse("1"), undefined, {}, SequenceSchema.parse("3"));
+  expect(state.view(row).work).toEqual(idleTaskWork);
+  expect(state.reconcile(row, cut, undefined, {}, cut).work).toEqual(idleTaskWork);
+});
+
+it("does not carry a quiet reason over a Done time from a Home without reasons", () => {
+  const state = new ThreadStateProjection();
+  const { doneReason: _reason, ...older } = taskFixture();
+  const row = { ...older, doneAt: "2026-01-01T00:00:00.000Z" };
+  state.reconcile({ ...row, doneReason: "quiet" }, SequenceSchema.parse("1"));
+  expect(state.reconcile(row as ThreadSummary, SequenceSchema.parse("2")).doneReason).toBeNull();
 });

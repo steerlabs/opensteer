@@ -52,6 +52,7 @@ import {
   pressEnter,
   pushWithoutRouterState,
   typeInto,
+  write,
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
@@ -66,6 +67,27 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
   if (!assignment) throw new Error("The mock hands out no work");
   return assignment.parentThreadId;
 }
+
+it("shows the matched words near the end of a long conversation result", async () => {
+  await mount((source) => "/tasks/" + source.mockLongThread(3));
+  await write(
+    element("[data-composer-input]"),
+    "Morning rehearsal. ".repeat(16) + "Final sundial cue.",
+  );
+  await click(element(".composer__send"));
+  await until("the long note was never sent", () =>
+    expect(document.querySelector(".transcript")?.textContent).toContain("Final sundial cue"),
+  );
+  await click(element('button[aria-label="Find in conversation"]'));
+  const field = element<HTMLInputElement>(".thread-find input");
+  await typeInto(field, "SUNDIAL");
+  await pressEnter(field);
+  const hit = element(".thread-find__result-excerpt");
+  expect(hit.textContent).toContain("sundial");
+  expect(hit.textContent!.length).toBeLessThanOrEqual(180);
+  await typeInto(field, "Morning");
+  expect(hit.textContent).toContain("sundial");
+});
 
 describe("Settings opens over the workspace and closes onto it exactly as it was", () => {
   const settingsDialog = () => document.querySelector<HTMLElement>(".dialog--large");
@@ -648,6 +670,35 @@ describe("breakpoints change layout, never the conversation", () => {
 });
 
 describe("focus never lands on the body", () => {
+  it("keeps typing in the reply after starting a task from the keyboard", async () => {
+    await mount("/", { mock: { replies: "brief" } });
+    const field = element<HTMLElement>("[data-composer-input]");
+    await write(field, "Prepare a field guide");
+    field.focus();
+    await pressEnter(field);
+    await until("the task did not open", () => {
+      expect(field.isConnected).toBe(false);
+      expect(document.querySelector(".transcript")?.textContent).toContain("Prepare a field guide");
+    });
+    expect(document.activeElement).toBe(element("[data-composer-input]"));
+  });
+
+  it("leaves the keyboard alone if focus moved off the field before starting", async () => {
+    await mount("/", { mock: { replies: "brief" } });
+    const field = element<HTMLElement>("[data-composer-input]");
+    await write(field, "Prepare a second guide");
+    const start = element<HTMLButtonElement>(".composer__send");
+    start.focus();
+    await click(start);
+    await until("the task did not open", () => {
+      expect(field.isConnected).toBe(false);
+      expect(document.querySelector(".transcript")?.textContent).toContain(
+        "Prepare a second guide",
+      );
+    });
+    expect(document.activeElement).not.toBe(element("[data-composer-input]"));
+  });
+
   it("a focused face that leaves hands focus to its tab row", async () => {
     await mount("/");
     const place = pageTab();
@@ -724,10 +775,19 @@ describe("sidebar Tasks until Done", () => {
       (button) => button.querySelector(".picker__label")?.textContent === name,
     );
     if (!option) throw new Error(`Missing the ${name} view`);
+    if (name === "Done") expect(option.querySelector(".side-tab-filter__count")).toBeNull();
     await click(option);
     expectView(name);
   }
   const row = (id: string) => document.querySelector(`.side-task[data-thread-id="${id}"]`);
+
+  it("can open an empty Done list from the sidebar", async () => {
+    await mount("/");
+    expect(doneRows()).toEqual([]);
+    await click(shelf());
+    expectView("Done");
+    expect(element(".side-section--tasks").textContent).toContain("Nothing in Done yet.");
+  });
 
   it("keeps a read task listed until it is Done, then opens Done in place without moving Tabs", async () => {
     await mount("/");
@@ -735,10 +795,9 @@ describe("sidebar Tasks until Done", () => {
     expect(row(task.threadId)).not.toBeNull();
     await act(async () => client.setTaskDone(task.threadId, true));
     expect(row(task.threadId)).toBeNull();
-    const count = doneTaskList(client.getSnapshot())!.total;
-    expect(shelf().getAttribute("aria-label")).toBe(
-      `Done, ${count} ${count === 1 ? "task" : "tasks"}`,
-    );
+    expect(shelf().textContent).toBe("Done");
+    expect(shelf().getAttribute("aria-label")).toBe("Done");
+    expect(document.querySelector(".side-done__count")).toBeNull();
     const tabs = element(".side-section--tabs");
     expectView("Active");
     await click(shelf());
@@ -997,6 +1056,21 @@ describe("narrow screens", () => {
     expect(button.textContent).toBe("");
   });
 
+  it("follows the latest reply on the current scroll owner from a cold open", async () => {
+    await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`);
+    const owners = () => document.querySelectorAll(".thread [data-follow-tail]");
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".transcript-scroll"));
+
+    await resize(390);
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".thread__body"));
+
+    await resize(1440);
+    expect(owners()).toHaveLength(1);
+    expect(owners()[0]).toBe(element(".transcript-scroll"));
+  });
+
   it("≤ 700px: a place opens full screen with the conversation as a sheet", async () => {
     await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`, {
       width: 390,
@@ -1020,6 +1094,13 @@ describe("narrow screens", () => {
       expect(home()).toContain("thread--sheet-open");
       await click(handle());
       expect(home()).toContain("thread--sheet-closed");
+    });
+
+    it("opens the composer over the current page when starting an automation", async () => {
+      await mount((source) => `/automations${tabSearch(pageTab(source))}`, { width: 390 });
+      await click(element(".automations-head .btn"));
+      await until("New task stayed folded", () => expect(home()).toContain("thread--sheet-open"));
+      expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(pageTab())));
     });
 
     it("brings New task forward when it is chosen, and the page when a page is", async () => {

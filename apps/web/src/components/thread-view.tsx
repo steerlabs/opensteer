@@ -1979,6 +1979,7 @@ const ThreadView = memo(function ThreadView({
 
               <div
                 className="thread__body"
+                data-follow-tail={(atTail && phoneStage) || undefined}
                 onScroll={handleScroll}
                 onWheel={abandonEarlier}
                 onTouchStart={abandonEarlier}
@@ -1994,7 +1995,12 @@ const ThreadView = memo(function ThreadView({
                 ref={bodyRef}
               >
                 <div className="thread__conversation">
-                  <div className="transcript-scroll" onScroll={handleScroll} ref={scrollRef}>
+                  <div
+                    className="transcript-scroll"
+                    data-follow-tail={(atTail && !phoneStage) || undefined}
+                    onScroll={handleScroll}
+                    ref={scrollRef}
+                  >
                     <div
                       aria-live="polite"
                       className={
@@ -2285,6 +2291,7 @@ const ThreadView = memo(function ThreadView({
                 ) : (
                   <InputSurface
                     autoContext={false}
+                    autoFocus={!phone && nav.shouldFocusReply(nav.threadPath(thread.id))}
                     commands={
                       placementForSelection(executionPlacements, execution.selection)?.commands
                     }

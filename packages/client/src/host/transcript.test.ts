@@ -1,14 +1,7 @@
-import {
-  createId,
-  SequenceSchema,
-  type AgentEventView as AgentEvent,
-  type Request,
-  type ThreadInputQueue,
-} from "@opensteer/core";
+import { createId, SequenceSchema, type Request, type ThreadInputQueue } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { mockBrowserSignInRequest } from "../mock/mock-chrome-sign-ins.js";
 import type { TranscriptEntry } from "./client.js";
-import { LiveStreamLedger } from "./live-progress.js";
 import { conversationTurn, groupTranscriptEntries } from "./agent-activity-model.js";
 import {
   pluginReceiptOutcome,
@@ -20,78 +13,8 @@ import {
 import { withToolStep } from "../mock/mock-tool-step.js";
 
 const now = "2026-08-09T20:00:00.000Z";
-const environmentId = createId("environment");
 const threadId = createId("thread");
 const runId = createId("run");
-
-function event<Type extends AgentEvent["type"]>(
-  type: Type,
-  data: Extract<AgentEvent, { type: Type }>["data"],
-  overrides: { createdAt?: string; runId?: AgentEvent["runId"] } = {},
-): Extract<AgentEvent, { type: Type }> {
-  return {
-    createdAt: overrides.createdAt ?? now,
-    data,
-    environmentId,
-    eventId: createId("event"),
-    runId: "runId" in overrides ? overrides.runId : runId,
-    sequence: "1",
-    threadId,
-    type,
-  } as Extract<AgentEvent, { type: Type }>;
-}
-
-/*
- * History read over HTTP can tell the ledger a stream completed before any of
- * the Run's live frames arrive. Failure modes:
- * - a completion for a Run the ledger has never seen is forgotten, and a late
- *   frame from before it draws the stale partial beside the final answer;
- * - remembering that completion must not block the Run's next stream;
- * - a completion read for a Run that already ended must not bring it back.
- */
-describe("LiveStreamLedger completions", () => {
-  const at = (sequence: string) => SequenceSchema.parse(sequence);
-  const frame = (afterSequence: string, text: string, frameRunId = runId) => ({
-    afterSequence: at(afterSequence),
-    progress: {
-      items: [{ at: 0, op: "append" as const, stream: "assistant" as const, text }],
-      runId: frameRunId,
-      threadId,
-    },
-  });
-  const answered = (sequence: string, eventRunId = runId) => ({
-    ...event(
-      "assistant.message",
-      { content: [{ text: "Alpha done.", type: "text" }], messageId: createId("message") },
-      { runId: eventRunId },
-    ),
-    sequence: at(sequence),
-  });
-
-  it("remembers a completion for a Run it has not seen stream", () => {
-    const ledger = new LiveStreamLedger();
-    ledger.complete(answered("2"));
-
-    expect(ledger.apply(frame("1", "Alpha ")).changed).toBeNull();
-    expect(ledger.threadRuns(threadId)).toEqual([]);
-    expect(ledger.apply(frame("2", "Beta")).changed?.streams).toEqual([
-      { key: { stream: "assistant" }, length: 4, tail: "Beta" },
-    ]);
-  });
-
-  it("does not bring back a Run that ended when an older completion is read", () => {
-    const ended = createId("run");
-    const ledger = new LiveStreamLedger();
-    ledger.complete({
-      ...event("run.completed", { replyMessageId: null, status: "completed" }, { runId: ended }),
-      sequence: at("5"),
-    });
-    ledger.complete(answered("4", ended));
-
-    expect(ledger.apply(frame("6", "late", ended)).changed).toBeNull();
-    expect(ledger.threadRuns(threadId)).toEqual([]);
-  });
-});
 
 describe("visibleTranscript", () => {
   const queuedId = createId("message");

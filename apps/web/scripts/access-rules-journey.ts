@@ -191,7 +191,10 @@ try {
           await figma.waitFor();
           await figma.press("Space");
           await shot("search");
-          await button("Done").click();
+          await page
+            .getByRole("dialog", { name: "Choose apps", exact: true })
+            .getByRole("button", { name: "Done", exact: true })
+            .click();
           await page.getByRole("combobox", { name: "Figma" }).waitFor();
           await shot("specific-apps");
           await root.locator(".plugins-back").click();
