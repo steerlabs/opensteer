@@ -639,45 +639,19 @@ describe("the asleep line in a task's activity", () => {
       tool: null,
     }) as unknown as ToolEntry;
 
-  it("names the sleeping Device and offers the Cloud Computer on a Mac Home", async () => {
-    let name = "";
-    let id = "";
-    const { container } = await render(<Step />, {
-      machines: (machines) => {
-        const other = machines.find(
-          (machine) => !hostsDeployment(machine) && !machine.phoneDisplay,
-        )!;
-        name = other.name;
-        id = other.id;
-        return machines;
-      },
-    });
-    function Step() {
-      return <AsleepStepLine tool={asleepTool(id)} />;
-    }
-    await vi.waitFor(() =>
-      expect(container.textContent).toContain(`Couldn’t reach ${name}: asleep`),
-    );
-    expect(container.textContent).toContain("Keep agents working while your computer sleeps");
-  });
-
-  it("holds the Cloud Computer back while this Mac's Opensteer is invited to sign in", async () => {
-    let id = "";
-    const { container } = await render(<Step />, {
-      inviting: true,
-      machines: (machines) => {
-        id = machines.find((machine) => !hostsDeployment(machine) && !machine.phoneDisplay)!.id;
-        return machines;
-      },
-    });
-    function Step() {
-      return <AsleepStepLine tool={asleepTool(id)} />;
-    }
-    await vi.waitFor(() => expect(container.textContent).toContain("asleep"));
-    // One prompt at a time: the sign-in card is the one, so this says what happened only.
-    expect(container.textContent).not.toContain("Keep agents working while your computer sleeps");
-    expect(localStorage.getItem(cloudSuggestionStorageKey)).toBeNull();
-  });
+  it.each([false, true])(
+    "names the sleeping Device without using the Mac Home's offer (sign-in invite: %s)",
+    async (inviting) => {
+      const other = (machines: readonly MachineSummary[]) =>
+        machines.find((machine) => !hostsDeployment(machine) && !machine.phoneDisplay)!;
+      function Step() {
+        return <AsleepStepLine tool={asleepTool(other(useShell().snapshot.machines).id)} />;
+      }
+      const { container, snapshot } = await render(<Step />, { inviting });
+      expect(container.textContent).toBe(`Couldn’t reach ${other(snapshot.machines).name}: asleep`);
+      expect(localStorage.getItem(cloudSuggestionStorageKey)).toBeNull();
+    },
+  );
 
   it("says what happened but offers nothing on a server or Cloud Computer Home", async () => {
     const { container } = await render(<AsleepStepLine tool={asleepTool("rnr_unknown")} />, {
