@@ -242,7 +242,8 @@ describe("app lifetime message delivery", () => {
           attempted: false,
           phase: "waiting",
         });
-      return { go, home, open, outbox, put, sent, session, signIns, store };
+      const answer = (value: boolean) => (answers = value);
+      return { answer, go, home, open, outbox, put, sent, session, signIns, store };
     }
     const rows = (outbox: MessageOutbox) =>
       outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
@@ -259,6 +260,53 @@ describe("app lifetime message delivery", () => {
       await go(moved(home));
       expect(sent).toHaveLength(2);
       outbox.dispose();
+    });
+    describe("when its computer signs in there once more before it went out", () => {
+      const again = (home: ClientScope, name = "signed in once more") => ({
+        ...moved(home),
+        loginId: clientLoginId(name),
+      });
+      /** It has come along to the first sign-in there, and waits. */
+      async function arrived() {
+        const it = await waiting();
+        const first = moved(it.home);
+        it.signIns.kept = new Set([it.home.loginId, first.loginId]);
+        it.answer(false);
+        await it.go(first);
+        expect(rows(it.outbox)).toEqual([["in the pause", "waiting", undefined]]);
+        it.answer(true);
+        return { ...it, first };
+      }
+      it("comes along, and goes out by itself while both sign-ins are known", async () => {
+        const { go, home, outbox, sent, store } = await arrived();
+        await go(again(home));
+        expect(sent).toEqual(["in the pause"]);
+        expect(rows(outbox)).toEqual([]);
+        expect(store.records.size).toBe(0);
+        outbox.dispose();
+      });
+      it("is shown and not sent where either of them was ended", async () => {
+        for (const ended of ["first", "home"] as const) {
+          const it = await arrived();
+          it.signIns.kept = new Set([(ended === "first" ? it.home : it.first).loginId]);
+          await it.go(again(it.home));
+          expect(rows(it.outbox), ended).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+          expect(it.sent, ended).toEqual([]);
+          // Refused now, it is as private to its sign-in as any other.
+          await it.go(again(it.home, "another day"));
+          expect(rows(it.outbox), ended).toEqual([]);
+          expect(it.sent, ended).toEqual([]);
+          it.outbox.dispose();
+        }
+      });
+      it("never comes to someone else", async () => {
+        const { first, go, home, outbox, sent, signIns } = await arrived();
+        signIns.kept = new Set([home.loginId, first.loginId]);
+        await go({ ...again(home), viewerId: "someone else" });
+        expect(rows(outbox)).toEqual([]);
+        expect(sent).toEqual([]);
+        outbox.dispose();
+      });
     });
     it("knows its sign-in by the name the Opensteer has for it, as on a phone", async () => {
       const session = clientLoginId("the session at the Home");
