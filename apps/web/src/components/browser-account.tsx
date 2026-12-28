@@ -13,6 +13,7 @@ import {
   websiteSignInOrigin,
 } from "../portal/account-portal.js";
 import { agentsHomeOf } from "./agents-home.js";
+import { BrandMark } from "./brand.js";
 import type { GateHome } from "./connection-shell.js";
 import {
   accountInitial,
@@ -227,19 +228,43 @@ export function SignInAgain({
   const [email] = useState(rememberedAccountEmail);
   const [going, setGoing] = useState(false);
   const [stands] = useState(signInStands);
-  const [byItself, setByItself] = useState<boolean>();
+  const [standing, setStanding] = useState<Awaited<typeof stands> | "chooses">();
   useEffect(() => {
     let shown = true;
-    void stands.then((does) => {
+    void stands.then((now) => {
       if (!shown) return;
-      setByItself(does);
-      if (does) leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
+      setStanding(now);
+      if (now === "leaves") leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
     });
     return () => {
       shown = false;
     };
   }, [portalOrigin, stands]);
-  if (byItself !== false) return byItself ? leaving : opening;
+  if (!standing) return opening;
+  if (standing === "leaves") return leaving;
+  if (standing === "moved")
+    return (
+      <SetupFrame
+        account={false}
+        art={<BrandMark large />}
+        description="You’re still signed in. Continue to open it there."
+        footer={
+          <button
+            className="btn btn--primary"
+            onClick={() => leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin))}
+            type="button"
+          >
+            Continue
+          </button>
+        }
+        title="Opensteer moved to another computer"
+      >
+        <button className="settings-link" onClick={() => setStanding("chooses")} type="button">
+          Sign in another way
+        </button>
+      </SetupFrame>
+    );
+  const ended = standing === "ended" ? "Your sign-in in this browser ended. " : "";
   return (
     <SetupFrame
       account={false}
@@ -251,11 +276,11 @@ export function SignInAgain({
       description={
         email ? (
           <>
-            Your sign-in in this browser ended. Use{" "}
-            <span className="onboarding__address">{email}</span> to pick up where you left off.
+            {ended}Use <span className="onboarding__address">{email}</span> to pick up where you
+            left off.
           </>
         ) : (
-          "Your sign-in in this browser ended. Sign in to pick up where you left off."
+          `${ended}Sign in to pick up where you left off.`
         )
       }
       title="Sign in again"

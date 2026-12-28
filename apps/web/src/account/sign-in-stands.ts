@@ -25,13 +25,14 @@ function keepLeft(at: number, place: string): void {
 }
 
 /**
- * Whether nobody ended the sign-in this browser holds, though the computer that answers doesn't
- * admit it: Opensteer switched to that one. The app then goes through the website by itself. In
- * every other case the person signs in, and also where no answer came for a minute: until then the
- * computer may only just be starting, and the app goes on asking.
+ * How the sign-in stands that this browser holds, though the computer that answers doesn't admit
+ * it. Where nobody ended it, Opensteer switched to that computer: the app `leaves` through the
+ * website by itself, or, having done so just now, says that Opensteer `moved`. In every other case
+ * it has `ended` and the person signs in, and also where no answer came for a minute: until then
+ * the computer may only just be starting, and the app goes on asking.
  */
-export async function signInStands(): Promise<boolean> {
-  if (Date.now() - (left()?.at ?? 0) < oncePerMs) return false;
+export async function signInStands(): Promise<"leaves" | "moved" | "ended"> {
+  const stood = Date.now() - (left()?.at ?? 0) < oncePerMs ? "moved" : "leaves";
   const { origin } = window.location;
   const until = Date.now() + answersWithinMs;
   for (let wait = 500; ; wait = Math.min(wait * 2, 4_000)) {
@@ -41,8 +42,8 @@ export async function signInStands(): Promise<boolean> {
       origin,
       timeoutMs: 4_000,
     });
-    if (stands !== null) return stands;
-    if (Date.now() + wait >= until) return false;
+    if (stands !== null) return stands ? stood : "ended";
+    if (Date.now() + wait >= until) return "ended";
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }

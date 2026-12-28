@@ -244,6 +244,22 @@ describe("App when a browser's sign-in ended", () => {
     expect(markup).toContain("Sign in to pick up where you left off.");
   });
 
+  it("says that Opensteer moved, not that a sign-in ended, when it has just left once", async () => {
+    const { values } = installWindow(undefined, {}, connectAddress);
+    values.set("opensteer.left-to-sign-in", JSON.stringify([Date.now(), ""]));
+    vi.stubGlobal("fetch", async () => Response.json({ stands: true }));
+    const client = createClient(throughWebsite);
+    renderApp(client);
+    await runEffectsTwice();
+    await vi.waitFor(() =>
+      expect(renderApp(client)).toContain("Opensteer moved to another computer"),
+    );
+    const markup = renderApp(client);
+    expect(markup).toContain("Continue");
+    expect(markup).toContain("Sign in another way");
+    expect(markup).not.toContain("ended");
+  });
+
   it("keeps an Opensteer's own sign-in where it has no website", () => {
     installWindow();
     const markup = renderApp(createClient({ ...throughWebsite, portalOrigin: null }));
