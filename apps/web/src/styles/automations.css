@@ -231,30 +231,6 @@
   opacity: 0.55;
 }
 
-.automation-row--example {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-}
-
-.automation-row--example .automation-row__name {
-  font-weight: var(--weight-medium);
-}
-
-.automation-row--example .automation-row__glyph {
-  border-style: dashed;
-  border-color: var(--ember-line);
-  background: transparent;
-  color: var(--ember);
-}
-
-.automation-row__hint {
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.automation-row--example:hover .automation-row__hint {
-  color: var(--ember);
-}
-
 .automation-when {
   display: flex;
   flex-direction: column;
@@ -746,13 +722,5 @@
   .automation-row {
     gap: var(--space-10);
     padding-inline: var(--space-12);
-  }
-
-  .automation-row--example {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .automation-row--example .automation-row__hint {
-    display: none;
   }
 }
