@@ -690,7 +690,7 @@ function DevicePage(props: {
     else
       confirm({
         title: question.title,
-        message: question.detail,
+        message: [question.detail, signIns].filter(Boolean).join("\n\n"),
         confirm: mainComputerWords("switch.action"),
         onConfirm: start,
       });
