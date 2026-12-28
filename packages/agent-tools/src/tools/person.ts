@@ -60,39 +60,54 @@ const AskPersonOptionSchema = z.strictObject({
   description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
 });
 
-export const SingleAnswerQuestionSchema = z
-  .strictObject({
-    question: z.string().trim().min(1).max(requestTextMaxLength),
-    options: z
-      .array(AskPersonOptionSchema)
-      .min(2)
-      .max(askPersonOptionLimit)
-      .optional()
-      .describe("Omit for an open question."),
-    custom: z.boolean().optional(),
+function singleAnswerQuestion(customByDefault: boolean) {
+  return z
+    .strictObject({
+      question: z.string().trim().min(1).max(requestTextMaxLength),
+      options: z
+        .array(AskPersonOptionSchema)
+        .min(1)
+        .max(askPersonOptionLimit)
+        .optional()
+        .describe("Omit for an open question."),
+      custom: z.boolean().optional(),
+    })
+    .superRefine((question, context) => {
+      const labels = question.options?.map(({ label }) => label) ?? [];
+      if (new Set(labels).size !== labels.length)
+        context.addIssue({
+          code: "custom",
+          message: "Option labels must differ",
+          path: ["options"],
+        });
+      if (labels.length === 1 && !(question.custom ?? customByDefault))
+        context.addIssue({
+          code: "custom",
+          message: "A single suggestion needs a typed alternative. Set custom to true.",
+          path: ["options"],
+        });
+      if (question.custom === false && question.options === undefined)
+        context.addIssue({
+          code: "custom",
+          message: "custom: false needs options",
+          path: ["custom"],
+        });
+    });
+}
+// A connected agent must opt into a write-in answer. Tasks and automations allow it by default.
+export const SingleAnswerQuestionSchema = singleAnswerQuestion(false);
+const AskPersonQuestionSchema = singleAnswerQuestion(true)
+  .safeExtend({
+    multiSelect: z.boolean().optional(),
   })
   .superRefine((question, context) => {
-    const labels = question.options?.map(({ label }) => label) ?? [];
-    if (new Set(labels).size !== labels.length)
-      context.addIssue({ code: "custom", message: "Option labels must differ", path: ["options"] });
-    if (question.custom === false && question.options === undefined)
+    if (question.multiSelect === true && question.options === undefined)
       context.addIssue({
         code: "custom",
-        message: "custom: false needs options",
-        path: ["custom"],
+        message: "multiSelect needs options",
+        path: ["multiSelect"],
       });
   });
-
-const AskPersonQuestionSchema = SingleAnswerQuestionSchema.safeExtend({
-  multiSelect: z.boolean().optional(),
-}).superRefine((question, context) => {
-  if (question.multiSelect === true && question.options === undefined)
-    context.addIssue({
-      code: "custom",
-      message: "multiSelect needs options",
-      path: ["multiSelect"],
-    });
-});
 
 export const ask_person = defineAgentTool({
   name: "ask_person",

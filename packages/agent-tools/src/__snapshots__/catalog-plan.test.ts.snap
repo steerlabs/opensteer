@@ -3694,7 +3694,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "object",
                 },
                 "maxItems": 6,
-                "minItems": 2,
+                "minItems": 1,
                 "type": "array",
               },
               "question": {
