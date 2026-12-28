@@ -35,6 +35,10 @@ import { localCopy } from "../main-computer/move-copies.js";
 import { DatabaseAhead, restoreDatabaseAhead, type DatabaseLooksSent } from "./database-ahead.js";
 import { postgresTools } from "./postgres-tools.test-support.js";
 
+// Each test saves a whole Home's database and reads it in, some three times: on a slow or busy
+// computer that is more than the usual half minute of work.
+vi.setConfig({ testTimeout: 120_000 });
+
 const closing: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const close of closing.splice(0).reverse()) await close().catch(() => undefined);
@@ -46,6 +50,8 @@ function connect(connectionString: string) {
     connectionString,
     applicationName: "opensteer-looks-test",
     maxConnections: 1,
+    // The pool ends a connection nobody used for ten seconds, and its transaction with it.
+    idleTimeoutMs: 0,
   });
   closing.push(() => database.destroy());
   return {
