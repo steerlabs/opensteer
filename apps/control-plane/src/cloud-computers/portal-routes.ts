@@ -16,6 +16,7 @@ import { parseForm, requireExactOrigin } from "../portal/browser-http.js";
 import { browserPagePolicyWithScript, sendBrowserPage } from "../portal/pages.js";
 import type { PortalSession } from "../portal/portal-sessions.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { readLinuxForm } from "./portal-linux-settings.js";
 import {
   cloudComputerActionPortalPath,
   cloudComputerBillingPortalPath,
@@ -25,6 +26,7 @@ import {
   cloudComputerPortalPath,
   cloudComputerPaymentBody,
   cloudComputerRefusal,
+  cloudComputerSettingsAnchor,
   cloudComputerSetupBody,
   cloudComputerUnavailableBody,
   cloudComputerWorkspaceAnchor,
@@ -47,15 +49,6 @@ const CheckoutFormSchema = z.strictObject({
   renew: CloudComputerIdSchema.optional(),
 });
 const ActionFormSchema = z.strictObject({ id: z.string().max(64) });
-const WorkspacePowerFormSchema = z.strictObject({
-  id: CloudComputerIdSchema,
-  revision: z
-    .string()
-    .regex(/^(?:0|[1-9][0-9]{0,15})$/u)
-    .transform(Number)
-    .pipe(z.int().nonnegative()),
-  action: z.enum(["start", "stop"]),
-});
 const DeleteFormSchema = z.strictObject({ id: z.string().max(64), confirm: z.string().max(64) });
 const CheckoutQuerySchema = z.object({ checkout: z.uuid().optional() }).loose();
 
@@ -205,14 +198,11 @@ export function registerCloudComputerPortal(
       requireExactOrigin(request, portalOrigin.origin);
       const session = await readSession(request, reply);
       if (!session) return signIn(reply, cloudComputerPortalPath);
-      const { id, revision, action } = WorkspacePowerFormSchema.parse(parseForm(request.body));
+      const { id, power, request: change } = readLinuxForm(parseForm(request.body));
       try {
-        // Both manual stop and keeping a sleeping machine stopped use the
-        // revision the owner saw. Never retry against a newer workspace.
-        await cloudComputers.changeWorkspace(id, accountOf(session), {
-          revision,
-          change: { kind: action },
-        });
+        // Every change uses the revision the owner saw. Never retry against a
+        // newer workspace.
+        await cloudComputers.changeWorkspace(id, accountOf(session), change);
       } catch (error) {
         if (!(error instanceof ControlPlaneError)) throw error;
         return renderLanding(reply.code(error.status), cloudComputers, session, {
@@ -226,7 +216,10 @@ export function registerCloudComputerPortal(
           notice: null,
         });
       }
-      return reply.redirect(cloudComputerWorkspaceAnchor, 303);
+      return reply.redirect(
+        power ? cloudComputerWorkspaceAnchor : cloudComputerSettingsAnchor,
+        303,
+      );
     });
   }
 

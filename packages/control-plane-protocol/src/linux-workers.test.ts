@@ -1,5 +1,5 @@
-import type { LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import { expect, it } from "vitest";
+import type { LinuxWorkspace } from "./cloud-computers.js";
 import { workersView } from "./linux-workers.js";
 
 const workspace: LinuxWorkspace = {

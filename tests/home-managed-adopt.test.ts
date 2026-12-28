@@ -260,7 +260,7 @@ function createFakeOpsScript(
     readonly inspectModes?: boolean;
     /** adopt leaves the Host user's secret copies behind, as a power loss mid-adopt would. */
     readonly leaveRunCopies?: boolean;
-    readonly receiveExitCodes?: readonly (number | "wait")[];
+    readonly receiveExitCodes?: readonly (number | "wait" | "slow")[];
   },
 ) {
   const opsPath = join(dir, "fake-ops.sh");
@@ -327,14 +327,23 @@ case "$action" in
     codes=(${(options.receiveExitCodes ?? [0]).join(" ")})
     idx=$(wc -l < "${receivedPath}")
     code=\${codes[$((idx - 1))]:-\${codes[\${#codes[@]}-1]}}
-    # "wait" runs on, as it does until the source's agents have stopped.
+    # "wait" runs on, as it does until the source's agents have stopped. "slow" can be stopped
+    # only once it has been told to in vain.
+    if [[ $code == slow ]]; then
+      while [[ ! -f "${receivedPath}.missed" ]]; do sleep 0.02; done
+      code=wait
+    fi
     if [[ $code == wait ]]; then
       echo "$$" > "${receivedPath}.pid"; while :; do sleep 0.02; done
     fi
     exit "$code"
     ;;
   receive-stop)
-    if [[ -f "${receivedPath}.pid" ]]; then kill "$(cat "${receivedPath}.pid")" || true; fi
+    if [[ -f "${receivedPath}.pid" ]]; then
+      if kill "$(cat "${receivedPath}.pid")"; then rm "${receivedPath}.pid"; fi
+    else
+      touch "${receivedPath}.missed"
+    fi
     ;;
   *)
     exit 2
@@ -574,7 +583,34 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       });
       const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
       expect(result.code, result.stderr).toBe(78);
-      expect(actions(ops.logPath)).toEqual(["receive", "receive-stop", "receive", "receive-stop"]);
+      // A stop that comes before there is anything to stop is said again.
+      expect(actions(ops.logPath).filter((action, at, all) => action !== all[at - 1])).toEqual([
+        "receive",
+        "receive-stop",
+        "receive",
+        "receive-stop",
+      ]);
+    });
+
+    it("stops one that has only just begun", async () => {
+      const work = makeTempDir("adopt-files-begun-");
+      const home = join(work, "home");
+      let offer!: ReturnType<typeof offerAt>;
+      const account = await startFakeAccount(work, {
+        onClaim: (n) =>
+          n === 1
+            ? { status: 200, body: { claim: null, copy: offer } }
+            : { status: 404, body: { error: { code: "not_found", message: "Gone" } } },
+      });
+      offer = offerAt(account.origin);
+      const ops = createFakeOpsScript(work, {
+        hostStatuses: ["down"],
+        receiveExitCodes: ["slow"],
+      });
+      const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(result.code, result.stderr).toBe(78);
+      const stops = actions(ops.logPath).filter((action) => action === "receive-stop");
+      expect(stops.length).toBeGreaterThan(1);
     });
 
     it("asks an Account from before copies as it always did", async () => {

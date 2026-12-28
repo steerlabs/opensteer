@@ -955,8 +955,14 @@ class AdoptionController:
     def _stop_receiving(self) -> None:
         if self.receiving is None:
             return
-        self._run_ops("receive-stop")
-        self.receiving.wait()
+        # One that has only just begun has nothing to stop yet, so it is told again until it ends.
+        while True:
+            self._run_ops("receive-stop")
+            try:
+                self.receiving.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                pass
         self.receiving = None
 
     def _poll_interval_with_jitter(self) -> float:

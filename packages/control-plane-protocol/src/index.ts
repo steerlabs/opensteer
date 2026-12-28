@@ -48,6 +48,8 @@ export * from "./connect.js";
 export * from "./cloud-computers.js";
 export * from "./cloud-computer-deletion.js";
 export * from "./cloud-computer-copy.js";
+export * from "./linux-size.js";
+export * from "./linux-workers.js";
 export * from "./destination.js";
 export * from "./cant-open-copy.js";
 export * from "./home-kind-copy.js";

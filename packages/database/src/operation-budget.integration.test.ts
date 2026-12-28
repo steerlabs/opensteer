@@ -147,7 +147,8 @@ describeStore("automatic database operation budgets", (it) => {
           .forUpdate()
           .execute();
         locked.resolve();
-        await withTimeout(release.promise, 3000, {
+        // Well past every limit below: the checkout is back while the row is still locked.
+        await withTimeout(release.promise, 20_000, {
           timeoutError: () => new Error("Read blocker was not released"),
         });
       });
@@ -195,9 +196,10 @@ describeStore("automatic database operation budgets", (it) => {
           await rejected.toMatchObject({ name: "TimeoutError" });
           expect(controller.signal.aborted).toBe(false);
         }
+        // The cancellation opens a connection of its own first, which takes time on a busy machine.
         expect(
           (
-            await withTimeout(sql`select 1 as alive`.execute(database), 500, {
+            await withTimeout(sql`select 1 as alive`.execute(database), 5000, {
               timeoutError: () => new Error("Cancelled read retained the only checkout"),
             })
           ).rows,

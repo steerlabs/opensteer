@@ -47,6 +47,10 @@ const readyAccount = {
   spec: { replicas: 2, template: { spec: { containers: [{ name: "account", image: plain }] } } },
   status: { observedGeneration: 9, replicas: 2, updatedReplicas: 2, availableReplicas: 2 },
 };
+// Read from the image's own recipe, so that a new start there is one this release has to accept.
+const [, start] = /^FROM \S+ AS node-runtime\n(?:(?!FROM ).*\n)*?ENTRYPOINT (.+)$/mu.exec(
+  readFileSync(path.join(root, "deploy/container/Containerfile"), "utf8"),
+);
 const identity = {
   Os: "linux",
   Architecture: "amd64",
@@ -59,7 +63,7 @@ const identity = {
       "io.opensteer.development": "false",
     },
     Env: ["OPENSTEER_SOURCE_REVISION=" + source, "OPENSTEER_RELEASE_VERSION=" + version],
-    Entrypoint: ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+    Entrypoint: JSON.parse(start),
     Cmd: ["node", "dist-example/example-account.js"],
   },
 };
@@ -611,7 +615,12 @@ test("refuses mismatched registry data, development images, and a different serv
     { ...identity, RepoDigests: image },
     { ...identity, Architecture: "arm64" },
     { ...identity, Config: { ...identity.Config, Cmd: ["node", "dist/main.js"] } },
-    { ...identity, Config: { ...identity.Config, Entrypoint: ["node"] } },
+    ...[
+      ["node"],
+      ["/usr/bin/tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+      ["/tmp/tini", "--", "/usr/local/bin/node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+      ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs", "--inspect"],
+    ].map((Entrypoint) => ({ ...identity, Config: { ...identity.Config, Entrypoint } })),
     {
       ...identity,
       Config: {
@@ -633,6 +642,12 @@ test("refuses mismatched registry data, development images, and a different serv
     refused({ record });
   refused({ env: { FAIL: "pull" } });
   refused({ env: { FAIL: "render", HAS_IMAGE: "1" } });
+});
+
+test("still takes an extension built before the image named its start programs by path", () => {
+  const Entrypoint = ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"];
+  const older = release({ record: { ...identity, Config: { ...identity.Config, Entrypoint } } });
+  assert.equal(older.status, 0, older.output);
 });
 
 test("redacts failed apply diagnostics and restores the previous pod on a failed rollout", () => {

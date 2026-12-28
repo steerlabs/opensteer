@@ -177,6 +177,17 @@ describe("the connection's actual MCP listing", () => {
       undefined,
     ],
     [
+      "a whole Mac with a writable plugin server",
+      grantAsHeld(selected(false, wholeMac), {
+        devices: [macId],
+        homes: [],
+        resources: [macApps, macGuest],
+        serverParts: [{ pluginId: "calendar", transportId: "calendar", deviceId: macId }],
+      }),
+      [...common, "computer_use", ...plugins, "plugin_execute"],
+      undefined,
+    ],
+    [
       "a whole Mac with nothing on it yet",
       held(selected(false, wholeMac), [macId], [macApps, macGuest]),
       [...common, "computer_use"],
@@ -385,8 +396,9 @@ describe("the connection's actual MCP listing", () => {
       ) {
         expect(names.has("plugin_call")).toBe(true);
         expect(names.has("plugin_execute")).toBe(false);
-        expect(description("plugin_call")).toContain("Only read tools run.");
       }
+      if (names.has("plugin_execute"))
+        expect(description("plugin_call")).not.toContain("Only read tools run.");
       if (grant.scope === "selected" && !grant.tasks) {
         expect(names.has("opensteer_ai_account_list")).toBe(false);
         // A connection can follow a Request it made itself without access to tasks.

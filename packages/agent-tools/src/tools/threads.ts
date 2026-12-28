@@ -168,7 +168,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
       folder: ThreadFolderSchema.optional().describe(
-        "A new task on this computer inherits your folder. Pass a path relative to Agent home or, with full access, an existing absolute path. Helpers on one job share it and can commit their own work; the `code` skill says how. For a separate job, make a git worktree, pass its folder and remove it once all its work is merged.",
+        "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the `code` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
       ),
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; it keeps its computer, AI account, model and folder.",
@@ -295,7 +295,7 @@ export const opensteer_task_wait = defineAgentTool({
   targetFields: ["taskId"],
   title: "Wait for a task",
   description:
-    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. When hasMore is true, wait again after the last message.",
   input: z.strictObject({
     taskId: ThreadIdSchema,
     afterMessageId: MessageIdSchema.optional().describe(
@@ -384,7 +384,7 @@ export const opensteer_task_create = defineAgentTool({
     .omit({ taskId: true, places: true, topLevel: true })
     .safeExtend({
       groupId: TaskGroupIdSchema.optional().describe(
-        "The group it is listed in, a section of the person's task list and not a folder on disk: opensteer_state settings → taskGroups[].id.",
+        "Task list section ID from task.groupId or, when available, opensteer_state settings → taskGroups[].id.",
       ),
       operationKey: OperationKeySchema.optional(),
     }),

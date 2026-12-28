@@ -757,6 +757,25 @@ describe("One schedule", () => {
     },
   );
 
+  it("shows the unknown effect of a reminder above its recent runs", async () => {
+    const f = host();
+    const summary = await named(f, "Reminder: renew passport");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        occurrences: [{ ...detail.occurrences[0]!, status: "unknown", exitCode: 3, error: null }],
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Recent runs", "the reminder never loaded");
+    expect(screen.textContent?.split("Recent runs")[0]).toContain(
+      "It ended without saying whether its effect happened (exit 3).",
+    );
+    expect(screen.textContent).not.toMatch(/lost contact|Change time/i);
+  });
+
   it("shows Archived even if the last scheduled run succeeded", async () => {
     const f = host();
     const summary = await named(f, "Reminder: renew passport");
@@ -820,6 +839,41 @@ describe("One schedule", () => {
         type: "PUSH",
       },
     ]);
+  });
+
+  it("keeps Run now off a repeating schedule when the Home paused it", async () => {
+    const f = host();
+    const summary = await named(f, "Nightly typecheck");
+    const data = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...data,
+        trigger: {
+          ...data.trigger,
+          status: "paused",
+          nextFireAt: null,
+          pauseReason: "The computer was removed.",
+        },
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "The computer was removed.", "the reason never appeared");
+    expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+  });
+
+  it("can cancel one waiting manual run without changing the schedule", async () => {
+    const f = host();
+    const summary = await named(f, "Nightly typecheck");
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Active", "the schedule never loaded");
+    press(button(screen, "Run now"));
+    await shown(screen, "Cancel", "the queued run never appeared");
+    expect(button(screen, "Run now").disabled).toBe(true);
+    press(button(screen, "Cancel"));
+    await shown(screen, "Canceled", "the run was not canceled");
+    expect(button(screen, "Run now").disabled).toBe(false);
+    expect(screen.textContent).toContain("Active");
   });
 
   it("shows the webhook’s title, Run now and the task it runs in", async () => {
@@ -923,7 +977,10 @@ describe("One schedule", () => {
     const summary = await named(f, "Nightly typecheck");
     const screen = detailScreen(summary.id);
     await shown(screen, "Active", "the schedule never loaded");
-    // Every row and control here is a labelled button; a new run adds exactly one.
+    expect(screen.textContent).toContain(
+      "Pausing stops everything it's doing now. You can still run it once yourself.",
+    );
+    // A waiting run adds its row and its Cancel button.
     const controls = () => screen.querySelectorAll("button[aria-label]").length;
     const before = controls();
 
@@ -985,7 +1042,8 @@ describe("One schedule", () => {
     expect(f.dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ triggerId: summary.id, type: "trigger.run" }),
     );
-    expect(controls()).toBe(before + 1);
+    expect(controls()).toBe(before + 2);
+    expect(button(screen, "Cancel").disabled).toBe(false);
     expect(screen.textContent).toContain("Queued");
   });
 
@@ -1002,8 +1060,8 @@ describe("One schedule", () => {
     press(button(screen, "Run now"));
     await shown(screen, "Couldn't confirm the run was queued.", "run uncertainty was never shown");
     expect(f.dispatch).toHaveBeenCalledTimes(1);
-    // The queued run and Check.
-    expect(screen.querySelectorAll("button[aria-label]").length).toBe(before + 2);
+    // The queued run, Cancel, and Check.
+    expect(screen.querySelectorAll("button[aria-label]").length).toBe(before + 3);
     // Check asks again under the same key; the Host answers for the first run.
     press(button(screen, "Check"));
     await vi.waitFor(() => expect(f.dispatch, "check never asked").toHaveBeenCalledTimes(2), {
@@ -1014,7 +1072,8 @@ describe("One schedule", () => {
       { timeout: 2000 },
     );
     expect(f.dispatch.mock.calls[1]![0]).toEqual(f.dispatch.mock.calls[0]![0]);
-    expect(button(screen, "Run now").disabled).toBe(false);
+    expect(button(screen, "Run now").disabled).toBe(true);
+    expect(button(screen, "Cancel").disabled).toBe(false);
   });
 
   it("keeps the unknown run warning visible when confirmation reads also fail", async () => {

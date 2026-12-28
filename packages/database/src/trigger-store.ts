@@ -1,3 +1,12 @@
+import {
+  acceptsManualRun,
+  cancelStoppedDispatch,
+  firingMayRun,
+  firingOutcome,
+  firingStopped,
+  manualFiring,
+  pausedRunPrefix,
+} from "./firing-policy.js";
 import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
 import { lockRequestThreads } from "./request-persistence.js";
@@ -193,13 +202,13 @@ interface TriggerBindingAuthorityRow {
   readonly threadDoneAt: Date | null;
   readonly threadRemovedAt: Date | null;
   readonly threadStatus: string;
-  readonly triggerStatus: string;
+  readonly firingMayRun: boolean;
 }
 
 /**
  * The ONE firing authority rule (Z6 / Rule 1), called by tool token auth, on-demand proxy
  * token renewal (`activeFiringCapabilityScope`), and Runner firing attach (`attachRunnerFirings`):
- * the automation must be active, its anchor task must not be done/archived/removed, its hosting
+ * the occurrence must be allowed, its anchor task must not be done/archived/removed, its hosting
  * environment must be available, and any originating connected agent must still be live, hold
  * Tasks, and satisfy the admitted grant/mode floor.
  */
@@ -208,7 +217,7 @@ async function triggerBindingAuthorityHolds(
   row: TriggerBindingAuthorityRow,
 ): Promise<boolean> {
   if (
-    row.triggerStatus !== "active" ||
+    !row.firingMayRun ||
     row.threadStatus === "archived" ||
     row.threadDoneAt !== null ||
     row.threadRemovedAt !== null
@@ -252,7 +261,7 @@ export async function assertActiveTriggerExecutionBinding(
       "triggers.anchorThreadId",
       "triggers.createdBy",
       "triggers.originConnectionId",
-      "triggers.status as triggerStatus",
+      firingMayRun.as("firingMayRun"),
       "threads.doneAt as threadDoneAt",
       "threads.removedAt as threadRemovedAt",
       "threads.status as threadStatus",
@@ -275,7 +284,7 @@ export async function assertActiveTriggerExecutionBinding(
     new OpensteerError({ code: "forbidden", message: "Automation execution is no longer active" });
   if (
     !row ||
-    row.triggerStatus !== "active" ||
+    !row.firingMayRun ||
     row.threadStatus === "archived" ||
     row.threadDoneAt !== null ||
     row.threadRemovedAt !== null
@@ -776,12 +785,15 @@ export class TriggerStore {
           )
         ).input;
         const ending = input.status === "paused" || input.status === "archived";
+        // A run counts as running until its computer reports how it ended.
+        const mayReturn = sql<boolean>`(status in ('pending', 'running')
+          or (status = 'unknown' and runner_reported_at is null and not (${firingStopped})))`;
         const observedActive = ending
           ? await transaction
               .selectFrom("triggerOccurrences")
               .select(["id"])
               .where("triggerId", "=", input.triggerId)
-              .where("status", "in", ["pending", "running"])
+              .where(mayReturn)
               .orderBy("id", "asc")
               .forNoKeyUpdate()
               .execute()
@@ -832,9 +844,8 @@ export class TriggerStore {
                 .executeTakeFirstOrThrow();
         const needsUpdate = revision !== null && !revision.executable;
         if (input.status === "active" && needsUpdate) throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
-        // Repeating the current status is a no-op: a paused Trigger keeps
-        // its reason and an active one keeps its failure count.
-        if (trigger.status === input.status) {
+        // Pause keeps the original reason but ends any run started since.
+        if (trigger.status === input.status && input.status !== "paused") {
           return {
             canceledOccurrenceIds: [],
             runningFirings: [],
@@ -868,7 +879,7 @@ export class TriggerStore {
               "status",
             ])
             .where("triggerId", "=", trigger.id)
-            .where("status", "in", ["pending", "running"])
+            .where(mayReturn)
             .orderBy("id", "asc")
             .execute();
           if (activeOccurrences.some(({ id }) => !heldOccurrences.has(id))) {
@@ -954,6 +965,24 @@ export class TriggerStore {
         const runningFirings: RunningFiringRef[] = [];
         if (ending && activeOccurrences.length > 0) {
           const pending = activeOccurrences.filter((row) => row.status === "pending");
+          const started = activeOccurrences.filter((row) => row.status !== "pending");
+          if (input.status === "paused" && started.length) {
+            // A run from before this Pause stays ended after Resume.
+            await transaction
+              .updateTable("triggerOccurrences")
+              .set({
+                error: sql`coalesce(error, '{"message":"Waiting for the computer to stop."}'::jsonb)
+                  || '{"stopRequested":true}'::jsonb`,
+                updatedAt: now,
+              })
+              .where(
+                "id",
+                "in",
+                started.map(({ id }) => id),
+              )
+              .execute();
+            if (trigger.status === "paused") await wakePausedTriggerInterrupts(transaction);
+          }
           const lostPersonalRunning = activeOccurrences.filter(
             (row) =>
               row.status === "running" && row.connectionId === null && row.contactLostAt !== null,
@@ -990,7 +1019,12 @@ export class TriggerStore {
                   updatedAt: now,
                 })
                 .where("id", "=", row.commandId)
-                .where("status", "=", "pending")
+                .where((eb) =>
+                  eb.or([
+                    eb("status", "=", "pending"),
+                    eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
+                  ]),
+                )
                 .executeTakeFirst();
               if (command.numUpdatedRows !== 1n) continue;
               await transaction
@@ -1029,7 +1063,7 @@ export class TriggerStore {
                 .updateTable("triggerOccurrences")
                 .set({
                   completedAt: now,
-                  error: unknownPayload,
+                  error: firingOutcome(unknownPayload),
                   status: "unknown",
                   updatedAt: now,
                 })
@@ -2076,7 +2110,7 @@ export class TriggerStore {
         .selectFrom("triggerOccurrences")
         .leftJoin("commands", "commands.id", "triggerOccurrences.commandId")
         .selectAll("triggerOccurrences")
-        .select("commands.frameSentAt")
+        .select(["commands.frameSentAt", manualFiring.as("canStop")])
         .where("triggerOccurrences.triggerId", "=", trigger.id)
         .orderBy(sql<boolean>`trigger_occurrences.status = 'running'`, "desc")
         .orderBy("triggerOccurrences.createdAt", "desc")
@@ -2267,18 +2301,30 @@ export class TriggerStore {
         throw conflict("Watch automations run continuously and cannot create occurrences");
       }
       await requireTriggerExecutionAuthority(transaction, trigger);
+      const paused = trigger.status === "paused";
+      if (
+        paused &&
+        (input.actorThreadId !== null || input.actorConnectionId || input.commandIdentity?.admit)
+      ) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Only you can run a paused automation.",
+        });
+      }
       const sourceKey =
         input.idempotencyKey === undefined
           ? `manual:${globalThis.crypto.randomUUID()}`
           : `manual-command:${JSON.stringify([input.ownerId, input.actorThreadId, input.idempotencyKey])}`;
+      const pausedKey = pausedRunPrefix + sourceKey;
       if (input.idempotencyKey !== undefined) {
+        // A retry can cross Pause or Resume. It still names the original run.
         const existing = await transaction
           .selectFrom("triggerOccurrences")
           .leftJoin("commands", "commands.id", "triggerOccurrences.commandId")
           .selectAll("triggerOccurrences")
           .select("commands.frameSentAt")
           .where("triggerOccurrences.triggerId", "=", trigger.id)
-          .where("triggerOccurrences.sourceKey", "=", sourceKey)
+          .where("triggerOccurrences.sourceKey", "in", [sourceKey, pausedKey])
           .executeTakeFirst();
         if (existing) return occurrenceFromRow(existing);
       }
@@ -2290,11 +2336,10 @@ export class TriggerStore {
         .where("status", "in", ["pending", "running"])
         .executeTakeFirst();
       if (activeOccurrence) throw conflict("This automation already has a firing in progress.");
-      const enqueued = await enqueueOccurrence(transaction, trigger, sourceKey, {
+      const key = paused ? pausedKey : sourceKey;
+      const enqueued = await enqueueOccurrence(transaction, trigger, key, {
         payload: input.payload ?? null,
-        source: {
-          kind: "manual",
-        },
+        source: { kind: "manual" },
       });
       return enqueued.occurrence;
     });
@@ -2304,7 +2349,8 @@ export class TriggerStore {
    * Cancels queued work that has not reached a Runner. An Occurrence whose
    * Command was claimed while this ran keeps running: the conditional Command
    * update is the single arbiter, so exactly one of cancel and dispatch wins
-   * and the loser reports the Occurrence as untouched.
+   * and the loser reports the Occurrence as untouched. An explicit Stop
+   * targets a manual run and waits for its computer to confirm termination.
    */
   async cancelPendingOccurrences(
     ownerId: UserId,
@@ -2314,38 +2360,64 @@ export class TriggerStore {
       /** The external agent connection the actor works for, checked under this mutation's fence. */
       readonly actorConnectionId?: string;
       readonly occurrenceId?: TriggerOccurrenceId;
+      readonly stopRunning?: true;
       readonly triggerId: TriggerId;
     },
   ): Promise<{
     readonly canceledOccurrenceIds: readonly TriggerOccurrenceId[];
+    readonly stopping?: RunningFiringRef;
   }> {
     return commitPersonalMutation(
       this.#database,
       async (transaction) => {
         input = (await admitTriggerActor(transaction, ownerId, input)).input;
-        const observedCancelable = await transaction
+        if (input.stopRunning && !input.occurrenceId)
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "Choose a manual run to stop.",
+          });
+        const candidates = transaction
           .selectFrom("triggerOccurrences")
-          .select("id")
           .where("triggerId", "=", input.triggerId)
+          .$if(input.stopRunning === true, (query) => query.where(manualFiring))
           .where((eb) =>
-            input.occurrenceId !== undefined
-              ? eb.and([
+            input.occurrenceId === undefined
+              ? eb("status", "=", "pending")
+              : eb.and([
                   eb("id", "=", input.occurrenceId),
                   eb.or([
                     eb("status", "=", "pending"),
                     eb.and([
                       eb("status", "=", "running"),
-                      eb("connectionId", "is", null),
-                      eb("contactLostAt", "is not", null),
+                      input.stopRunning
+                        ? eb.val(true)
+                        : eb.and([
+                            eb("connectionId", "is", null),
+                            eb("contactLostAt", "is not", null),
+                          ]),
                     ]),
                   ]),
-                ])
-              : eb("status", "=", "pending"),
+                ]),
           )
-          .orderBy("id", "asc")
-          .forNoKeyUpdate()
-          .execute();
+          .orderBy("id", "asc");
+        const observedCancelable = await candidates.select("id").forNoKeyUpdate().execute();
         const heldOccurrences = new Set(observedCancelable.map(({ id }) => id));
+        if (input.occurrenceId && heldOccurrences.size) {
+          const anchor = await transaction
+            .selectFrom("triggers")
+            .select("anchorThreadId")
+            .where("id", "=", input.triggerId)
+            .executeTakeFirst();
+          if (anchor)
+            await lockRequestThreads(transaction, [
+              anchor.anchorThreadId,
+              ...(await automationProposalThreads(
+                transaction,
+                input.triggerId,
+                input.occurrenceId,
+              )),
+            ]);
+        }
         const trigger = await lockTriggerForMutation(transaction, {
           ...input,
           ownerId,
@@ -2359,26 +2431,18 @@ export class TriggerStore {
             .executeTakeFirst();
           if (!target) throw notFound("Automation occurrence not found");
         }
-        const cancelable = await transaction
-          .selectFrom("triggerOccurrences")
-          .select(["commandId", "connectionId", "contactLostAt", "id", "status"])
-          .where("triggerId", "=", trigger.id)
-          .where((eb) =>
-            input.occurrenceId !== undefined
-              ? eb.and([
-                  eb("id", "=", input.occurrenceId),
-                  eb.or([
-                    eb("status", "=", "pending"),
-                    eb.and([
-                      eb("status", "=", "running"),
-                      eb("connectionId", "is", null),
-                      eb("contactLostAt", "is not", null),
-                    ]),
-                  ]),
-                ])
-              : eb("status", "=", "pending"),
-          )
-          .orderBy("id", "asc")
+        const cancelable = await candidates
+          .select([
+            "commandId",
+            "connectionId",
+            "contactLostAt",
+            "id",
+            "status",
+            "runnerId",
+            "runnerBootId",
+            "executionGeneration",
+            "environmentId",
+          ])
           .execute();
         if (cancelable.some(({ id }) => !heldOccurrences.has(id))) {
           throw new TriggerOccurrenceSetChanged(
@@ -2391,11 +2455,14 @@ export class TriggerStore {
           message: "Automation occurrence was canceled before it reached its computer",
         };
         const lostUnknown = {
+          stopRequested: true,
           code: "outcome_unknown",
           message: "Outcome unknown: ended after contact with its computer was lost.",
         };
         const canceledOccurrenceIds: TriggerOccurrenceId[] = [];
         if (cancelable.length) {
+          if (input.occurrenceId && cancelable.some((row) => row.status === "running"))
+            await closeAutomationProposals(transaction, trigger.id, input.occurrenceId);
           await transaction
             .selectFrom("commands")
             .select("id")
@@ -2409,6 +2476,32 @@ export class TriggerStore {
             .execute();
         }
         for (const row of cancelable) {
+          if (row.status === "running" && input.stopRunning) {
+            if (!row.runnerId || !row.runnerBootId) throw conflict("This run has no computer.");
+            await transaction
+              .updateTable("triggerOccurrences")
+              .set({
+                error: jsonValue({
+                  stopRequested: true,
+                  message: "Waiting for the computer to stop.",
+                }),
+                updatedAt: now,
+              })
+              .where("id", "=", row.id)
+              .execute();
+            await wakePausedTriggerInterrupts(transaction);
+            return {
+              canceledOccurrenceIds,
+              stopping: {
+                commandId: row.commandId,
+                occurrenceId: row.id,
+                environmentId: row.environmentId,
+                runnerId: row.runnerId,
+                runnerBootId: row.runnerBootId,
+                executionGeneration: row.executionGeneration,
+              },
+            };
+          }
           if (row.status === "running" && row.connectionId === null && row.contactLostAt !== null) {
             await transaction
               .updateTable("commands")
@@ -2442,7 +2535,14 @@ export class TriggerStore {
               updatedAt: now,
             })
             .where("id", "=", row.commandId)
-            .where("status", "=", "pending")
+            .where((eb) =>
+              input.stopRunning
+                ? eb.or([
+                    eb("status", "=", "pending"),
+                    eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
+                  ])
+                : eb("status", "=", "pending"),
+            )
             .executeTakeFirst();
           if (command.numUpdatedRows !== 1n) continue;
           await transaction
@@ -2561,7 +2661,11 @@ export class TriggerStore {
         await seam?.afterDueRead?.();
         // Held or lost, read as one fact in one statement: a chat that started waiting since the
         // due read is held (nothing created, nothing moved); only an end pauses the automation.
-        const standing = await triggerLaunchStanding(transaction, trigger);
+        // Claim the due time even for a removed legacy anchor. Handing work to a
+        // computer is a separate decision and still requires an open task.
+        const standing = await triggerLaunchStanding(transaction, trigger, {
+          requireOpenTask: false,
+        });
         await seam?.afterAuthority?.();
         if (standing.kind === "waiting" || standing.kind === "held") return held;
         if (standing.kind === "refused" || standing.kind === "lost") {
@@ -2757,7 +2861,7 @@ export class TriggerStore {
         "triggerOccurrences.runnerId",
       ])
       .where("triggerOccurrences.status", "=", "running")
-      .where("triggers.status", "<>", "active")
+      .where(sql<boolean>`not (${firingMayRun})`)
       .where("triggerOccurrences.runnerId", "is not", null)
       .where("triggerOccurrences.runnerBootId", "is not", null)
       .orderBy("triggerOccurrences.id", "asc")
@@ -2794,11 +2898,7 @@ export class TriggerStore {
         code: "not_found",
         message: "Trigger command not found",
       });
-    const trigger = await this.#database
-      .selectFrom("triggers")
-      .selectAll()
-      .where("id", "=", occurrence.triggerId)
-      .executeTakeFirstOrThrow();
+    const trigger = await dispatchTrigger(this.#database, occurrence.id);
     await requireTriggerLaunchAuthority(this.#database, trigger);
     const [revision, anchorThread] = await Promise.all([
       this.#database
@@ -2844,11 +2944,7 @@ export class TriggerStore {
       if (!occurrence || occurrence.commandStatus !== "dispatched") {
         throw conflict("Trigger command is not dispatchable");
       }
-      const trigger = await transaction
-        .selectFrom("triggers")
-        .selectAll()
-        .where("id", "=", occurrence.triggerId)
-        .executeTakeFirstOrThrow();
+      const trigger = await dispatchTrigger(transaction, occurrence.id);
       await requireTriggerLaunchAuthority(transaction, trigger, { lockAnchor: true });
       let executionGeneration = occurrence.executionGeneration;
       if (occurrence.status === "pending") {
@@ -3084,11 +3180,9 @@ export class TriggerStore {
                 contactLostAt: input.verifiedContainment ? null : now,
               }
             : {}),
-          error: input.output.error
-            ? jsonValue({
-                message: input.output.error,
-              })
-            : null,
+          error: firingOutcome(
+            input.output.error ? jsonValue({ message: input.output.error }) : null,
+          ),
           exitCode: input.output.exitCode,
           runnerReportedAt: now,
           status: input.output.status,
@@ -3341,6 +3435,9 @@ export class TriggerStore {
           "triggers.createdBy",
           "triggers.originConnectionId",
           "triggers.status as triggerStatus",
+          firingMayRun.as("firingMayRun"),
+          firingStopped.as("stopped"),
+          "triggerOccurrences.runnerReportedAt",
           "threads.doneAt as threadDoneAt",
           "threads.removedAt as threadRemovedAt",
           "threads.status as threadStatus",
@@ -3358,6 +3455,29 @@ export class TriggerStore {
         .forNoKeyUpdate("triggerOccurrences")
         .execute();
       const rowsById = new Map(candidateRows.map((row) => [row.id, row]));
+      // Enqueue also takes the routine lock. Read again after taking it so an
+      // older report cannot restore a manual run beside its replacement.
+      const uncertain = candidateRows.filter(
+        (row) => row.status === "unknown" && !row.runnerReportedAt && !row.stopped,
+      );
+      const restoring = new Set<TriggerId>();
+      if (uncertain.length) {
+        const ids = uncertain.map((row) => row.triggerId);
+        await transaction
+          .selectFrom("triggers")
+          .select("id")
+          .where("id", "in", ids)
+          .orderBy("id", "asc")
+          .forNoKeyUpdate()
+          .execute();
+        const active = await transaction
+          .selectFrom("triggerOccurrences")
+          .select("triggerId")
+          .where("triggerId", "in", ids)
+          .where("status", "in", ["pending", "running"])
+          .execute();
+        for (const row of active) restoring.add(row.triggerId);
+      }
 
       const sortedFirings = [...input.firings].toSorted((a, b) =>
         a.occurrenceId.localeCompare(b.occurrenceId),
@@ -3388,11 +3508,20 @@ export class TriggerStore {
           continue;
         }
         if (!firing.terminal) {
-          if (row.triggerStatus !== "active") {
+          if (row.status === "unknown" && (row.runnerReportedAt || restoring.has(row.triggerId))) {
+            results.push({
+              occurrenceId: row.id,
+              reason: "This firing has already ended",
+              status: "revoked",
+            });
+            continue;
+          }
+          if (!row.firingMayRun) {
             results.push({
               occurrenceId: firing.occurrenceId,
-              reason:
-                row.triggerStatus === "archived"
+              reason: row.stopped
+                ? "The run was stopped"
+                : row.triggerStatus === "archived"
                   ? "The automation was archived"
                   : "The automation was paused",
               status: "revoked",
@@ -3409,6 +3538,7 @@ export class TriggerStore {
           }
         }
         if (!firing.terminal && row.status === "unknown") {
+          restoring.add(row.triggerId);
           restoredUnknownIds.push(row.id);
           restoredCommandIds.push(row.commandId);
         } else if (
@@ -3444,9 +3574,13 @@ export class TriggerStore {
               .execute()
           : [];
       const frameSentByCommandId = new Map(commandRows.map((row) => [row.id, row.frameSentAt]));
-      const unsentRows = unannouncedRows.filter(
+      const unsent = unannouncedRows.filter(
         (row) => frameSentByCommandId.get(row.commandId) === null,
       );
+      for (const row of unsent) {
+        if (row.stopped) await cancelStoppedDispatch(transaction, row.commandId);
+      }
+      const unsentRows = unsent.filter((row) => !row.stopped);
       const unknownRows = unannouncedRows.filter(
         (row) => frameSentByCommandId.get(row.commandId) !== null,
       );
@@ -3508,7 +3642,7 @@ export class TriggerStore {
           .set({
             completedAt: now,
             contactLostAt: sql`case when connection_id is not null then coalesce(contact_lost_at, ${now}) else contact_lost_at end`,
-            error: unknownErrorPayload,
+            error: firingOutcome(unknownErrorPayload),
             status: "unknown",
             terminalEvidenceAt: sql`case when connection_id is not null then coalesce(terminal_evidence_at, ${now}) else terminal_evidence_at end`,
             updatedAt: now,
@@ -3647,7 +3781,7 @@ export class TriggerStore {
         .updateTable("triggerOccurrences")
         .set({
           completedAt: now,
-          error: cancelError,
+          error: firingOutcome(cancelError),
           status: "canceled",
           terminalEvidenceAt: sql`case when connection_id is not null then coalesce(terminal_evidence_at, ${now}) else terminal_evidence_at end`,
           updatedAt: now,
@@ -3682,7 +3816,7 @@ export class TriggerStore {
       .set({
         completedAt: now,
         contactLostAt: sql`case when connection_id is not null then coalesce(contact_lost_at, ${now}) else contact_lost_at end`,
-        error: errorPayload,
+        error: firingOutcome(errorPayload),
         status: "unknown",
         terminalEvidenceAt: sql`case when connection_id is not null then coalesce(terminal_evidence_at, ${now}) else terminal_evidence_at end`,
         updatedAt: now,
@@ -3828,13 +3962,22 @@ async function enqueueOccurrence(
   readonly occurrence: TriggerOccurrence;
   readonly wasDuplicate: boolean;
 }> {
-  await requireTriggerLaunchAuthority(transaction, trigger, { allowAnchorStopHeld: true });
+  const admissionChecks = {
+    allowAnchorStopHeld: true,
+    requireOpenTask: input.source.kind !== "schedule",
+  };
+  await requireTriggerLaunchAuthority(transaction, trigger, admissionChecks);
   const revision = await transaction
     .selectFrom("triggerRevisions")
-    .select(["id", executableProgram.as("executable")])
+    .select(["id", executableProgram.as("executable"), acceptsManualRun.as("manual")])
     .where("id", "=", trigger.currentRevisionId)
     .executeTakeFirstOrThrow();
   if (!revision.executable) throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
+  if (input.source.kind === "manual" && trigger.status === "paused") {
+    if (trigger.pauseReason || !trigger.pausedBy || trigger.pausedBy === "system")
+      throw conflict(trigger.pauseReason ?? "Resume this automation before running it.");
+    if (!revision.manual) throw conflict("Resume the reminder to run it at its scheduled time.");
+  }
   const existing = await transaction
     .selectFrom("triggerOccurrences")
     .leftJoin("commands", "commands.id", "triggerOccurrences.commandId")
@@ -3862,9 +4005,7 @@ async function enqueueOccurrence(
       message: `Automation already has ${MAX_PENDING_TRIGGER_OCCURRENCES} pending occurrences, its durable limit`,
     });
   }
-  const admission = await requireTriggerLaunchAuthority(transaction, trigger, {
-    allowAnchorStopHeld: true,
-  });
+  const admission = await requireTriggerLaunchAuthority(transaction, trigger, admissionChecks);
   const occurrenceId = createId("triggerOccurrence");
   const commandId = createId("command");
   const now = new Date();
@@ -3970,6 +4111,21 @@ async function countPendingOccurrences(
   }
   return parsed;
 }
+async function dispatchTrigger(
+  database: Kysely<DatabaseSchema>,
+  occurrenceId: TriggerOccurrenceId,
+) {
+  const row = await database
+    .selectFrom("triggers")
+    .innerJoin("triggerOccurrences", "triggerOccurrences.triggerId", "triggers.id")
+    .selectAll("triggers")
+    .select(firingMayRun.as("mayRun"))
+    .where("triggerOccurrences.id", "=", occurrenceId)
+    .executeTakeFirstOrThrow();
+  if (!row.mayRun) throw conflict(row.pauseReason ?? "This automation run has stopped.");
+  return row;
+}
+
 async function loadDispatchContext(
   transaction: Transaction<DatabaseSchema>,
   occurrenceId: TriggerOccurrenceId,
@@ -3979,11 +4135,7 @@ async function loadDispatchContext(
     .selectAll()
     .where("id", "=", occurrenceId)
     .executeTakeFirstOrThrow();
-  const trigger = await transaction
-    .selectFrom("triggers")
-    .selectAll()
-    .where("id", "=", occurrence.triggerId)
-    .executeTakeFirstOrThrow();
+  const trigger = await dispatchTrigger(transaction, occurrence.id);
   await requireTriggerLaunchAuthority(transaction, trigger);
   const [revision, anchorThread] = await Promise.all([
     transaction
@@ -4417,7 +4569,7 @@ export function triggerAnchorStopIsHeld(error: unknown): boolean {
 async function triggerLaunchStanding(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,
-  options?: { readonly lockAnchor?: boolean },
+  options?: { readonly lockAnchor?: boolean; readonly requireOpenTask?: boolean },
 ): Promise<
   | Awaited<ReturnType<typeof lineageExecutionStanding>>
   | { readonly kind: "refused"; readonly reason: string }
@@ -4432,19 +4584,19 @@ async function triggerLaunchStanding(
       userId: trigger.createdBy,
       agentConnectionId: trigger.originConnectionId,
     },
-    options,
+    { requireOpenTask: true, ...options },
   );
 }
 async function requireTriggerLaunchAuthority(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,
-  options?: { readonly lockAnchor?: boolean; readonly allowAnchorStopHeld?: boolean },
+  options?: {
+    readonly lockAnchor?: boolean;
+    readonly allowAnchorStopHeld?: boolean;
+    readonly requireOpenTask?: boolean;
+  },
 ) {
-  const standing = await triggerLaunchStanding(
-    database,
-    trigger,
-    options?.lockAnchor ? { lockAnchor: true } : undefined,
-  );
+  const standing = await triggerLaunchStanding(database, trigger, options);
   if (standing.kind === "waiting") throw new TriggerChatWaiting(companyHolds(database));
   if (standing.kind === "held") {
     if (options?.allowAnchorStopHeld) return { environmentId: standing.environmentId };
@@ -4537,7 +4689,13 @@ function triggerFromRow(
     kind: row.kind,
     name: row.name,
     nextFireAt: blocked ? null : (row.nextFireAt?.toISOString() ?? null),
-    pauseReason: blocked ? (row.pauseReason ?? TRIGGER_SCRIPT_UPDATE_REASON) : row.pauseReason,
+    pauseReason:
+      row.pauseReason ??
+      (blocked
+        ? TRIGGER_SCRIPT_UPDATE_REASON
+        : row.status === "paused" && (!row.pausedBy || row.pausedBy === "system")
+          ? "Resume this automation before running it."
+          : null),
     waitingReason: blocked
       ? null
       : row.status === "active"
@@ -4569,9 +4727,12 @@ function revisionFromRow(row: TriggerRevisionRow): TriggerRevision {
   });
 }
 function occurrenceFromRow(
-  row: TriggerOccurrenceRow & { readonly frameSentAt?: Date | null },
+  row: TriggerOccurrenceRow & { readonly frameSentAt?: Date | null; readonly canStop?: boolean },
 ): TriggerOccurrence {
   return TriggerOccurrenceSchema.parse({
+    ...(row.canStop && (row.status === "running" || row.status === "pending")
+      ? { canStop: true }
+      : {}),
     commandId: CommandIdSchema.parse(row.commandId),
     completedAt: row.completedAt?.toISOString() ?? null,
     contactLostAt: row.contactLostAt?.toISOString() ?? null,

@@ -1,7 +1,4 @@
-import type {
-  LinuxWorkspace,
-  LinuxWorkspaceChangeRequest,
-} from "@opensteer/control-plane-protocol";
+import type { LinuxWorkspace, LinuxWorkspaceChangeRequest } from "./cloud-computers.js";
 
 export const workersTitle = "Extra computers for heavy work";
 
