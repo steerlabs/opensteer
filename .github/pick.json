@@ -1,0 +1,1 @@
+{"times": 1, "unit": [], "integration": [], "browser": [], "journeys": [], "command": ["bash .github/drag.sh OLD-SLOW old-slow src 2", "bash .github/drag.sh NEW-SLOW new-slow src 2"], "types": [], "lint": []}
