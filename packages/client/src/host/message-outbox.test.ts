@@ -387,11 +387,13 @@ describe("app lifetime message delivery", () => {
       session.change({ phase: "recovering" });
       await go(moved(home));
       expect(rows(outbox)).toEqual([]);
-      expect(outbox.getSnapshot().loading).toBe(false);
+      // It says so: nobody may call a task missing that it is about to send.
+      expect(outbox.getSnapshot().loading).toBe(true);
       expect(store.records.size).toBe(1);
       session.change({ phase: "ready", readyRevision: 2 });
       await vi.advanceTimersByTimeAsync(0);
       expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(outbox.getSnapshot().loading).toBe(false);
       expect(sent).toEqual([]);
       outbox.dispose();
     });
@@ -1127,7 +1129,8 @@ it("surfaces a full legacy queue and imports the remainder when a slot is freed"
   });
   try {
     await vi.advanceTimersByTimeAsync(0);
-    expect(outbox.getSnapshot()).toMatchObject({ loading: false, issue: null });
+    // The Home hasn't said yet who this is.
+    expect(outbox.getSnapshot()).toMatchObject({ loading: true, issue: null });
     expect(outbox.getSnapshot().messages).toHaveLength(48);
     expect(legacy.size).toBe(1);
     outbox.observe([{ id: "existing-message", clientSendKey: "legacy-0" }]);
@@ -1136,6 +1139,12 @@ it("surfaces a full legacy queue and imports the remainder when a slot is freed"
     expect(outbox.getSnapshot().messages).toHaveLength(48);
     expect(outbox.getSnapshot().messages.some((row) => row.localId === "legacy-48")).toBe(true);
     expect(legacy.size).toBe(0);
+    expect(outbox.getSnapshot().loading).toBe(false);
+    // Read once, it stays so while the connection is lost.
+    session.change({ phase: "recovering", visibility: "background" });
+    session.change({ visibility: "foreground" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outbox.getSnapshot().loading).toBe(false);
   } finally {
     outbox.dispose();
   }
