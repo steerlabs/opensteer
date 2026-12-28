@@ -392,6 +392,8 @@ export class MainComputerMove {
   readonly #listeners = new Set<() => void>();
   readonly #setTimer: (run: () => void, ms: number) => () => void;
   readonly #pollMilliseconds: number;
+  /** While the agents rest for a switch, everybody waits for the next look. */
+  readonly #restingPollMilliseconds: number;
   #record: MoveRecord | null = null;
   #loaded = false;
   #problem: MoveProblem | null = null;
@@ -433,6 +435,7 @@ export class MainComputerMove {
   constructor(options: MainComputerMoveOptions) {
     this.#ports = options;
     this.#pollMilliseconds = options.pollMilliseconds ?? 5_000;
+    this.#restingPollMilliseconds = Math.min(this.#pollMilliseconds, 1_000);
     this.#now = options.now ?? Date.now;
     this.#setTimer =
       options.setTimer ??
@@ -1024,7 +1027,9 @@ export class MainComputerMove {
     this.#retry = 0;
     if (outcome === "again") this.#again = true;
     // Nothing offered yet, everything here, or offered no longer: the Account says how it goes on.
-    else this.#schedule(this.#pollMilliseconds);
+    // With everything here the agents rest already, and the last of it comes in a moment.
+    else
+      this.#schedule(outcome === "done" ? this.#restingPollMilliseconds : this.#pollMilliseconds);
   }
 
   async #receive(record: MoveRecord, offer: TransferCopyOffer) {
@@ -1180,7 +1185,7 @@ export class MainComputerMove {
     if (state === "superseded") return this.#stop(record);
     // Completion is the Account naming this Host; the next pass reads it.
     this.#problem = null;
-    this.#schedule(this.#pollMilliseconds);
+    this.#schedule(this.#restingPollMilliseconds);
   }
 
   async #write(record: MoveRecord): Promise<MoveRecord> {

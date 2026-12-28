@@ -15,12 +15,15 @@ function harness(input: {
   readonly endsAfterPolls?: number;
   readonly endsOnStop?: boolean;
   readonly endsOnSettle?: boolean;
+  /** The graces as the Home has them. */
+  readonly ownGraces?: boolean;
 }) {
   const state = new MemoryMainComputerState();
   const steps: string[] = [];
   let now = 0;
   let polls = 0;
   let running = true;
+  let stoppedAt: number | null = null;
   const seal = new MainComputerSeal({
     state: {
       seal: async (value) => {
@@ -46,6 +49,7 @@ function harness(input: {
     },
     stopRun: async (target, transferId) => {
       steps.push(`stop:${target.runId}:${transferId}`);
+      stoppedAt = now;
       if (input.endsOnStop) running = false;
     },
     settle: async () => {
@@ -56,15 +60,14 @@ function harness(input: {
       steps.push("end-apps");
     },
     wakeWork: () => steps.push("wake"),
-    graceMs: 3_000,
-    stopGraceMs: 3_000,
+    ...(input.ownGraces ? {} : { graceMs: 3_000, stopGraceMs: 3_000 }),
     pollMs: 1_000,
     sleep: async (ms) => {
       now += ms;
     },
     now: () => now,
   });
-  return { seal, state, steps };
+  return { seal, state, steps, stoppedAt: () => stoppedAt };
 }
 
 describe("MainComputerSeal", () => {
@@ -79,6 +82,12 @@ describe("MainComputerSeal", () => {
     const { seal, steps } = harness({ endsOnStop: true });
     await seal.seal("trf_1");
     expect(steps).toEqual(["mark", "stop-work", "stop:run_1:trf_1", "end-apps"]);
+  });
+
+  it("gives a Run ten seconds, for everybody waits for it", async () => {
+    const { seal, stoppedAt } = harness({ endsOnStop: true, ownGraces: true });
+    await seal.seal("trf_1");
+    expect(stoppedAt()).toBe(10_000);
   });
 
   it("settles what cannot be proven stopped as unknown, then confirms nothing is in flight", async () => {
