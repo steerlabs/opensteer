@@ -119,9 +119,9 @@ try {
         async () => {
           await signIn(page, "Jo’s Pixel", "android");
           await page.getByText("Jo’s Pixel is added").waitFor();
-          // The dialog says it joined, so the passing notice must not say it too.
+          // The dialog says it is added, so the passing notice must not say it too.
           const notices = await page.locator(".pop-up").count();
-          expectThat({ notices }, notices === 0, "the joined notice shows over Add a phone");
+          expectThat({ notices }, notices === 0, "the notice shows over Add a phone");
           await shot("joined");
           await button("Set up screen control").click();
           await dialog.getByRole("heading", { name: "Set up screen control" }).waitFor();
@@ -270,7 +270,7 @@ try {
           await page.locator(".dialog--large").waitFor({ state: "detached" });
           await signIn(page, "Kim’s iPhone", "ios");
           const bar = page.locator(".pop-up");
-          await bar.getByText("Kim’s iPhone joined").waitFor();
+          await bar.getByText("Kim’s iPhone was added").waitFor();
           const actions = await bar.locator("a, button").allInnerTexts();
           await shot("notice");
           await bar.getByRole("button", { name: "View" }).click();
