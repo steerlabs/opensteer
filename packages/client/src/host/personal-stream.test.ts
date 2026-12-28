@@ -8,6 +8,7 @@ import type { PersonalResourceRevisions } from "@opensteer/protocol/resources";
 import type { TranscriptItem, TranscriptOrderCursor } from "@opensteer/protocol/transcript";
 import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { reviewHostAction } from "./action-review.js";
 import { HttpHostClient } from "./host-session-client.js";
 import type { ClientLifecycle } from "./lifecycle.js";
 import {
@@ -33,6 +34,7 @@ import {
   heldThread,
   listedRowThreadId,
   taskList,
+  taskDoneQuestion,
   threadRequester,
 } from "./task-list.js";
 
@@ -2802,6 +2804,7 @@ function scriptedHost(
   const details = new Map<string, DetailAddress>();
   const delivered = new Map<string, string>();
   const shellCut = (synchronized = true) => {
+    const viewer = options.session?.() ?? session;
     delivered.set("shell", String(head));
     socket.deliver({
       ...shell,
@@ -2809,9 +2812,9 @@ function scriptedHost(
       throughSequence: String(head),
       snapshot: {
         deploymentId,
-        viewerId,
+        viewerId: viewer.user.id,
         epoch,
-        session: options.session?.() ?? session,
+        session: viewer,
         tasks,
         attention: [],
         attentionHasMore: false,
@@ -3501,6 +3504,34 @@ test("acknowledges live text about every 32 KiB so a long reply keeps flowing, a
   const released = acks();
   for (let index = 0; index < 20; index++) live();
   expect(acks()).toBe(released);
+});
+
+test("Done sees the chat made on a phone after the Mac left its detail", async () => {
+  const parked = { ...task, status: "idle" as const, chat: false };
+  const host = scriptedHost({ tasks: [parked] });
+  const mac = scriptedClient(host);
+  try {
+    mac.activateThread(threadId);
+    await mac.load();
+    await vi.waitFor(() =>
+      expect(mac.getThreadTranscript(threadId)?.getSnapshot().synchronized).toBe(true),
+    );
+    mac.deactivateThread(threadId);
+    const question = () => taskDoneQuestion(heldThread(mac.getSnapshot(), threadId)!);
+    expect(mac.getSnapshot().threads.some((t) => t.id === threadId)).toBe(true);
+    expect(question()).toBeNull();
+    const review = reviewHostAction(mac, { kind: "task-done", threadId, done: true });
+    expect(review?.current()).toBe(true);
+    host.commit([upsert("task", threadId, { ...parked, revision: "2", chat: true })]);
+    expect(mac.getSnapshot().tasks!.entries[0]!.thread.chat).toBe(true);
+    expect(question()?.detail).toMatch(/automations pause/i);
+    expect(review?.current()).toBe(false);
+    host.commit([upsert("task", threadId, { ...parked, revision: "3" })]);
+    expect(question()).toBeNull();
+    expect(review?.current()).toBe(false);
+  } finally {
+    mac.dispose();
+  }
 });
 
 test("same-revision work pushes move an idle task into and out of the active list", async () => {
@@ -4207,7 +4238,8 @@ function taskPageResponse(
     doneAt?: string | null;
     title?: string;
     status?: "idle" | "running";
-    doneReason?: "quiet";
+    doneReason?: "quiet" | null;
+    pendingRequestCount?: number;
     runQueued?: boolean;
   }[],
   window: { nextBefore: string | null; totalItems?: number },
@@ -4228,6 +4260,7 @@ function taskPageResponse(
             doneAt: (row.doneAt ?? null) as null,
           }).thread,
           doneReason: row.doneReason ?? null,
+          pendingRequests: row.pendingRequestCount ?? 0,
           askedAt: row.askedAt,
           groupId: row.groupId ?? null,
           environmentId,
@@ -4251,6 +4284,42 @@ const minutesBefore = (minutes: number) =>
   new Date(Date.parse(time) - minutes * 60_000).toISOString();
 
 describe("task lists from the shell and its pages", () => {
+  it("drops a late page and its Request count after the viewer changes", async () => {
+    let reader = session;
+    const row = { ...task, status: "idle" as const, pendingRequestCount: 4, chat: true };
+    const host = scriptedHost({ tasks: [row], session: () => reader });
+    const waiting = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const client = scriptedClient(host, async (input) => {
+      if (!new URL(String(input)).pathname.endsWith("/tasks.page"))
+        return new Response(null, { status: 404 });
+      started.resolve();
+      return waiting.promise;
+    });
+    try {
+      await client.load();
+      const held = () => heldThread(client.getSnapshot(), threadId);
+      expect(held()).toMatchObject({ chat: true, pendingRequests: 4 });
+      const old = client.loadDoneTasks();
+      await started.promise;
+      const late = taskPageResponse(host, [{ ...row, doneAt: time }], { nextBefore: null });
+      reader = {
+        ...session,
+        user: { ...session.user, id: createId("user") },
+        sessionId: createId("authSession"),
+      };
+      host.repairShell([{ ...task, status: "idle", pendingRequestCount: 1 }]);
+      waiting.resolve(late);
+      await old;
+      expect(client.getSnapshot().user?.id).toBe(reader.user.id);
+      expect(held()).toMatchObject({ doneAt: null, pendingRequests: 1 });
+      expect(held()?.chat).toBeUndefined();
+      expect(client.getSnapshot().doneTasks[mainDoneTasks]).toBeUndefined();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("adds earlier and Done pages to the person's open and Done lists, each task once", async () => {
     const openId = createId("thread");
     const doneId = createId("thread");
@@ -4498,6 +4567,28 @@ describe("task lists from the shell and its pages", () => {
           groupedNextBefore ? 1 : 0,
         );
         expect(list().open.some(({ threadId }) => threadId === loose.id)).toBe(true);
+        if (groupedNextBefore === "members") {
+          const entries = () => client.getSnapshot().tasks!.entries;
+          const unchanged = entries().find(({ thread }) => thread.id === settled[0]!.id);
+          const pin = (pinned: boolean) =>
+            host.commit([
+              upsert("task", member.id, {
+                ...task,
+                ...member,
+                status: "idle",
+                revision: String(Number(host.head()) + 1),
+                pinned,
+                groupId: pinned ? null : sales.id,
+              }),
+            ]);
+          pin(true);
+          expect(entries()[0]!.thread.id).toBe(member.id);
+          expect(entries().filter(({ thread }) => thread.id === member.id)).toHaveLength(1);
+          pin(false);
+          expect(entries().at(-1)!.thread.id).toBe(member.id);
+          expect(entries().find(({ thread }) => thread.id === settled[0]!.id)).toBe(unchanged);
+          expect(list().groups[0]?.rows.map((row) => row.threadId)).toEqual([member.id]);
+        }
       } finally {
         client.dispose();
       }
@@ -5112,6 +5203,75 @@ describe("task lists from the shell and its pages", () => {
         }
       },
     );
+
+    it.each(["push", "push then repair", "repair", "detail"] as const)(
+      "keeps an unavailable task out when its Done reply arrives after %s",
+      async (loss) => {
+        const home = await slowDone(loss === "detail" ? "the shell" : "a page");
+        try {
+          if (loss === "detail") {
+            home.client.activateThread(home.id);
+            await vi.waitFor(() => expect(home.host.details.has(home.id)).toBe(true));
+          }
+          const answer = home.client.setTaskDone(home.id, true);
+          await vi.waitFor(() => expect(home.commands).toHaveLength(1));
+          if (loss === "detail") {
+            home.host.socket().deliver({
+              ...home.host.details.get(home.id)!,
+              type: "host.removed",
+              reason: "unavailable",
+            } as never);
+            expect(home.client.getSnapshot().threadLookups[home.id]).toBe("missing");
+          }
+          if (loss === "push" || loss === "push then repair")
+            home.host.commit([{ entityKind: "task", entityId: home.id, operation: "remove" }]);
+          if (loss === "repair" || loss === "push then repair")
+            home.host.repairShell([], { recentTaskIds: [], nextBefore: null });
+          home.confirm(0, time, "1");
+          await answer;
+          expect(heldThread(home.client.getSnapshot(), home.id)).toBeNull();
+          expect(home.listed().open[0]).toBe(0);
+          expect(home.listed().done[0]).toBe(0);
+        } finally {
+          home.client.dispose();
+        }
+      },
+    );
+
+    it("takes a page-only task out of Done on Reopen before the list push", async () => {
+      const home = await slowDone();
+      try {
+        const { id } = home.older[0]!;
+        const inDone = () =>
+          home.client
+            .getSnapshot()
+            .doneTasks[mainDoneTasks]?.entries.some(({ thread }) => thread.id === id);
+        expect(inDone()).toBe(true);
+        const answer = home.client.setTaskDone(id, false);
+        await vi.waitFor(() => expect(home.commands).toHaveLength(1));
+        const row = { ...task, id, status: "idle" as const, revision: "2" };
+        home.commands.shift()!(
+          Response.json({
+            ok: true,
+            data: {
+              type: "thread.done.set",
+              thread: detailThread(row).thread,
+              asOfSequence: "2",
+              wasDuplicate: false,
+            },
+          }),
+        );
+        await answer;
+        expect(inDone()).toBe(false);
+        home.host.commit([upsert("task", id, row)]);
+        expect(inDone()).toBe(false);
+        expect(
+          home.client.getSnapshot().tasks!.entries.filter(({ thread }) => thread.id === id),
+        ).toHaveLength(1);
+      } finally {
+        home.client.dispose();
+      }
+    });
 
     it("is over though the list cannot be read just now, and reads it again by itself", async () => {
       const home = await slowDone();
