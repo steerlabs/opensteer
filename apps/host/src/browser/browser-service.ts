@@ -882,6 +882,8 @@ export interface BrowserRuntimeTarget {
   readonly actorClaim?: boolean;
   /** The Runtime enforces the Home navigation policy. */
   readonly homeAddresses?: boolean;
+  /** The Runtime keeps the Account's pages with the person too; a phone's takes the list once open. */
+  readonly ownPages?: boolean;
   readonly personTransportReattach?: boolean;
   readonly passkeys?: boolean;
   readonly editing?: 1 | 2 | undefined;
@@ -1070,6 +1072,8 @@ interface BrowserServiceOptions {
     database: TabDatabase | undefined,
   ) => Promise<void>;
   readonly detachRunnerAgents?: (runnerId: RunnerId) => Promise<readonly BrowserSessionId[]>;
+  /** Where the person acts as themselves, as they are now (`HomeAddressBook`). */
+  readonly homeAddresses?: () => ThisHomeAddresses;
   readonly deploymentId: DeploymentId;
   readonly hostOrigin: URL;
   readonly personal?: boolean;
@@ -1195,6 +1199,8 @@ export class BrowserService {
   /** Deleted since this Home started. An Account's answer on its way must not bring one back. */
   readonly deletedProfiles = new Set<BrowserProfileId>();
   readonly #deploymentId: DeploymentId;
+  /** Where the person acts as themselves: no agent is given a page there (`OwnPages`). */
+  readonly #homeAddresses: (() => ThisHomeAddresses) | undefined;
   readonly #personal: boolean;
   readonly #cloudComputer: boolean;
   readonly #profileRequestRunner: BrowserServiceOptions["profileRequestRunner"];
@@ -1461,6 +1467,7 @@ export class BrowserService {
     this.#requireAgentVisibility = options.requireAgentVisibility ?? (async () => {});
     this.#detachRunnerAgents = options.detachRunnerAgents;
     this.#deploymentId = options.deploymentId;
+    this.#homeAddresses = options.homeAddresses;
     this.#personal = options.personal === true;
     this.#cloudComputer = options.cloudComputer === true;
     this.#profileRequestRunner = options.profileRequestRunner;
@@ -5759,6 +5766,7 @@ export class BrowserService {
       grant: (signal: AbortSignal) => hosted.agent(signal),
       authorize: check,
       abandonedContexts: hosted.abandonedContexts,
+      ...(this.#homeAddresses ? { homeAddresses: this.#homeAddresses } : {}),
       connection: !!facts?.agentConnectionId,
       ...(isolated ? { isolated: true } : { catalog }),
       targets: catalog.targets.bind(catalog),
@@ -6162,6 +6170,7 @@ export class BrowserService {
           creationOrigin: "agent",
           ...(target.actorClaim ? { actor: "agent" } : {}),
           homeAddresses: target.homeAddresses === true,
+          ownPages: target.ownPages === true,
           standardCdp: mode,
           ...(attemptRecovery
             ? {
@@ -6295,17 +6304,13 @@ export class BrowserService {
 
   /**
    * This Home's addresses changed: every browser it owns that is connected holds the new set from
-   * now on (G1). One that is not connected gets it in its next attach ticket.
+   * now on (G1). One that is not connected gets it in its next attach ticket, and a phone's, whose
+   * ticket carries none, as soon as it is ready again.
    */
   sendHomeAddresses(home: ThisHomeAddresses): void {
     for (const broker of this.#brokers.values())
       if (broker.holdsHomeAddresses && broker.live)
-        void broker
-          .sendHostCommand({
-            type: "home.addresses",
-            homeAddresses: homeAddressesOnWire(home) ?? { origins: [], loopbackPorts: [] },
-          })
-          .catch(() => undefined);
+        void broker.tellHomeAddresses(home).catch(() => undefined);
   }
 
   closeStandardCdpForBinding(agentBindingId: string, reason: string): void {
@@ -9186,6 +9191,7 @@ export class BrowserService {
           origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
         ...(target.actorClaim ? { actor: origin === "person" ? "person" : "agent" } : {}),
         homeAddresses: holdsHomeAddresses,
+        ownPages: target.ownPages === true,
         access: "read-write",
         ...(target.passkeys && this.#passkeys ? { passkeys: 1 } : {}),
         ...(target.personFill && this.#personal ? { personFillVersion: target.personFill } : {}),
@@ -9286,7 +9292,11 @@ export class BrowserService {
       const broker = withoutDatabaseOperationSignal(
         () =>
           new HostedBrowserBroker({
-            holdsHomeAddresses,
+            holdsHomeAddresses: holdsHomeAddresses || target.ownPages === true,
+            ownPages: target.ownPages === true,
+            ...(target.ownPages && !holdsHomeAddresses && this.#homeAddresses
+              ? { homeAddressesWhenReady: this.#homeAddresses }
+              : {}),
             ownerId: input.ownerId,
             personUse,
             onPersonUseChanged: () => {
@@ -10601,6 +10611,9 @@ interface HostedBrowserBrokerOptions {
   readonly ownerId?: UserId;
   /** Its runtime reads the actor claim, and holds this Home's addresses as its own state (G1). */
   readonly holdsHomeAddresses?: boolean;
+  readonly ownPages?: boolean;
+  /** For a runtime whose ticket carries none: this Home's addresses as they are when it asks. */
+  readonly homeAddressesWhenReady?: () => ThisHomeAddresses;
 
   readonly personUse?: { tabs: Set<BrowserSurfaceId>; ended: boolean };
   readonly onPersonUseChanged?: () => void;
@@ -10970,10 +10983,14 @@ export class HostedBrowserBroker {
   #rejectReady: ((error: Error) => void) | null = null;
   readonly #passkeys: PasskeyService | undefined;
   readonly holdsHomeAddresses: boolean;
+  readonly #ownPages: boolean;
+  readonly #homeAddressesWhenReady: (() => ThisHomeAddresses) | undefined;
 
   constructor(options: HostedBrowserBrokerOptions) {
     this.ownerId = options.ownerId;
     this.holdsHomeAddresses = options.holdsHomeAddresses === true;
+    this.#ownPages = options.ownPages === true;
+    this.#homeAddressesWhenReady = options.homeAddressesWhenReady;
 
     this.#personUse = options.personUse ?? { tabs: new Set(), ended: false };
     this.#pendingPersonUse = new Set(this.#personUse.tabs);
@@ -11710,6 +11727,16 @@ export class HostedBrowserBroker {
   async sendHostCommand(input: BrowserClientMessage): Promise<void> {
     const message = BrowserClientMessageSchema.parse(input);
     return this.#sendCommand(message);
+  }
+
+  /** The runtime holds these from this command on. */
+  tellHomeAddresses(home: ThisHomeAddresses): Promise<void> {
+    return this.sendHostCommand({
+      type: "home.addresses",
+      homeAddresses: homeAddressesOnWire(
+        this.#ownPages ? home : { ...home, accountOrigins: undefined },
+      ) ?? { origins: [], loopbackPorts: [] },
+    });
   }
 
   subscribeCdp(
@@ -12469,7 +12496,9 @@ export class HostedBrowserBroker {
           becameReady = true;
           this.#reconnecting = false;
           this.#runtimeReady = true;
-
+          // Each time, and first of all: every later command of this lane finds them in place.
+          if (this.#homeAddressesWhenReady)
+            await this.tellHomeAddresses(this.#homeAddressesWhenReady());
           await this.#flushSessionState({ propagateError: true });
           this.#flushPendingReleases();
           const reconnectReady = this.#reconnectReady;

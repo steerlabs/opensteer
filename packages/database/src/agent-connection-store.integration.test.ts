@@ -7,7 +7,13 @@ import { createDatabase } from "./connection.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { sql } from "kysely";
 import { createHash, randomUUID } from "node:crypto";
-import { everythingAgentGrant, AgentGrantSchema, createId, type AgentGrant } from "@opensteer/core";
+import {
+  everythingAgentGrant,
+  AgentGrantSchema,
+  createId,
+  personalNoticeLifetimeMs,
+  type AgentGrant,
+} from "@opensteer/core";
 import { admitAgentOperation, openAgentWork } from "./agent-work-store.js";
 import { connectionAttempts, requestExpiredCleanups } from "./connection-disconnect.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -18,6 +24,38 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const day = 24 * 60 * 60_000;
 
 describeStore("connected agent authentication lifecycle", (it) => {
+  it("expires several access notices together and keeps the newer ones", async ({
+    storeFixture,
+  }) => {
+    const { userId } = await storeFixture.createRunFixture("access-notice-expiry");
+    const { database } = storeFixture;
+    let now = Date.now();
+    const connections = new AgentConnectionStore(database, () => new Date(now));
+    const add = async () =>
+      (
+        await connections.createToken({
+          userId,
+          connectionId: createId("agentConnection"),
+          label: "Helper",
+          accessMode: "auto",
+          grant: everythingAgentGrant,
+          tokenHash: hash(randomUUID()),
+        })
+      ).connection.id;
+    await add();
+    await add();
+    now += personalNoticeLifetimeMs - 1;
+    const kept = await add();
+    const read = () =>
+      database.selectFrom("agentAccessNotices").select("agentConnectionId").execute();
+    expect(await read()).toHaveLength(3);
+    now++;
+    const newest = await add();
+    expect((await read()).map((row) => row.agentConnectionId).sort()).toEqual(
+      [kept, newest].sort(),
+    );
+  });
+
   it("keeps no connection that does not say what it was given", async ({ storeFixture }) => {
     const { userId } = await storeFixture.createRunFixture("connection-no-grant");
     await expect(

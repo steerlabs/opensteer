@@ -14,6 +14,7 @@ export const capital = (text: string) => `${text[0]!.toUpperCase()}${text.slice(
 export interface FoundThing {
   /** In quotes, as a card says it. */
   readonly name: string;
+  readonly platform?: string;
   /** Whether the name reads as what it is (`isPlainName`); else it stands only beside the ID. */
   readonly plain: boolean;
   /** Whether that name alone tells which one it is, as no other has it. */

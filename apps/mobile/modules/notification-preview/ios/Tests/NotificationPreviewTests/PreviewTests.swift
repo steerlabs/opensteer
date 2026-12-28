@@ -16,7 +16,7 @@ final class PreviewTests: XCTestCase {
     let keyId = fixture["keyId"]!
     for (kind, path) in [
       ("team-message", "channels/channel"), ("team-notice", "notices/notice"),
-      ("request-opened", "needs-you"), ("future-kind", "future"),
+      ("agent-access", "agents/connection"), ("request-opened", "needs-you"), ("future-kind", "future"),
     ] {
       var fields = fixture
       fields["threadId"] = nil

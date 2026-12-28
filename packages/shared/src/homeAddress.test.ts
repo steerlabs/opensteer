@@ -219,6 +219,63 @@ it("names the app gateway's cookie among the Home's own, so no import carries it
     expect(isHomeSessionCookieName(name), name).toBe(false);
 });
 
+it("knows where the person acts as themselves, and which cookies are their sign-in there", async () => {
+  const { ThisHomeAddressSet, homeAddressesOnWire } = await import("./homeAddress.js");
+  const addresses = {
+    origins: ["https://home.example.com", "http://localhost:4310"],
+    loopbackPorts: [4310],
+    appHostSuffix: "home.apps.example.net",
+    accountOrigins: ["https://accounts.example.com", "https://portal.example.com"],
+  };
+  const set = new ThisHomeAddressSet(addresses);
+  expect(new ThisHomeAddressSet(set.toJSON()).toJSON()).toEqual(addresses);
+  expect(homeAddressesOnWire(set)).toEqual(addresses);
+  for (const url of [
+    "https://accounts.example.com/sign-in",
+    "https://accounts.example.com./consent",
+    "view-source:https://accounts.example.com/",
+    "blob:https://accounts.example.com/one",
+    "wss://accounts.example.com/",
+    "https://portal.example.com/account",
+    // A browser sends every port and scheme of a host the same cookies.
+    "https://accounts.example.com:8443/",
+    "http://accounts.example.com/",
+    "blob:https://portal.example.com:8443/one",
+    "https://home.example.com:8443/",
+  ]) {
+    expect(set.isPersons(url), url).toBe(true);
+    // The person uses it in any browser: only the Home's own pages load in none.
+    expect(set.includesReported(url), url).toBe(false);
+  }
+  for (const url of ["https://home.example.com/", "http://127.0.0.1:4310/tasks"])
+    expect([set.isPersons(url), set.includesReported(url)], url).toEqual([true, true]);
+  for (const url of [
+    "https://example.com/docs",
+    "https://my-accounts.example.com/",
+    "https://accounts.example.com.evil.test/",
+    "http://localhost:5173/",
+    "https://web.test/?next=https://accounts.example.com/",
+    "about:blank",
+    undefined,
+  ])
+    expect(set.isPersons(url), String(url)).toBe(false);
+  for (const domain of [
+    "accounts.example.com",
+    "portal.example.com",
+    ".Home.Example.com",
+    "one.home.apps.example.net",
+  ])
+    expect(set.hasPersonsCookies(domain), domain).toBe(true);
+  // A local cookie is every local server's: a copy somebody builds and tests goes on as it was.
+  for (const domain of ["example.com", ".example.com", "localhost", "127.0.0.1", "web.test"])
+    expect(set.hasPersonsCookies(domain), domain).toBe(false);
+  // Set for a domain above them, a cookie is sent to them too.
+  for (const domain of ["accounts.example.com", ".example.com", "example.com", "apps.example.net"])
+    expect(set.reachesPersonsCookies(domain), domain).toBe(true);
+  for (const domain of ["", "my.example.com", "web.test", ".localhost"])
+    expect(set.reachesPersonsCookies(domain), domain).toBe(false);
+});
+
 it("has one wire form, which keeps the app host suffix and says nothing for a Home that has none", async () => {
   const { homeAddressesOnWire } = await import("./homeAddress.js");
   expect(homeAddressesOnWire({ origins: [], loopbackPorts: [] })).toBeUndefined();

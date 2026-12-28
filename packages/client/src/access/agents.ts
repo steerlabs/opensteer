@@ -1,5 +1,7 @@
 import {
   AgentGrantSchema,
+  agentGrantAccess,
+  type AgentGrant,
   allTools,
   deviceThingKey,
   readOnlyTools,
@@ -10,7 +12,14 @@ import {
   type ThreadAccessMode,
   type ToolScope,
 } from "@opensteer/core";
-import type { AccessDeviceView, AccessView, AgentConnection } from "@opensteer/protocol";
+import {
+  actTool,
+  controlWarning,
+  controlWords,
+  type AccessDeviceView,
+  type AccessView,
+  type AgentConnection,
+} from "@opensteer/protocol";
 import { agentBrowserOptions, type ProfileOption } from "../host/connected-agent-options.js";
 import {
   broaderGrant,
@@ -24,6 +33,7 @@ import {
 import { dedicatedProfileName, type ConnectedAgentUpdate } from "../host/connected-agents.js";
 import type { HostSnapshot } from "../host/client.js";
 import { accessCopy as words, accessList } from "./copy.js";
+import { appRow } from "./computer-use.js";
 import { deviceKind } from "./devices.js";
 import { accessDestination, type AccessDestination } from "./destinations.js";
 import {
@@ -38,6 +48,38 @@ import {
   turnOff,
 } from "./agent-plugins.js";
 import { limitsTools, picksNothing, toolPickerView, toolsSummary } from "./tools.js";
+
+/** Say what the selection permits even when the devices are folded. */
+function grantWarning(view: AccessView, grant: AgentGrant) {
+  if (grant.scope === "everything") return controlWords.everything;
+  const warnings = new Set<string>();
+  for (const device of view.devices) {
+    if (device.access === "none") continue;
+    const { deviceId } = device;
+    const screen = device.features.find((feature) => feature.kind === "screen");
+    if (
+      screen &&
+      screen.decision !== "refuse" &&
+      agentGrantAccess(grant, { kind: "device-thing", deviceId, thing: "screen" }, actTool) ===
+        "read-write" &&
+      controlWarning(screen, [screen.tools])
+    )
+      warnings.add(controlWords.screen);
+    if (!device.apps || device.apps.rule === "refuse") continue;
+    for (const row of grant.resources) {
+      if (!("deviceId" in row) || row.deviceId !== deviceId) continue;
+      if (row.kind === "device-apps" || row.kind === "device") warnings.add(controlWords.apps);
+      if (
+        row.kind === "device-thing" &&
+        row.app &&
+        agentGrantAccess(grant, row, actTool) === "read-write" &&
+        appRow(device, row.app).checked
+      )
+        warnings.add(controlWords.apps);
+    }
+  }
+  return [...warnings].join(" ") || null;
+}
 
 type DeviceThingGrant = Extract<AgentGrantResource, { kind: "device-thing" }>;
 
@@ -340,8 +382,10 @@ export function agentAccessView(
     );
   const ownDevice = view.devices.find(({ deviceId }) => deviceId === ownProfile?.deviceId);
   const [label, note, detail] = words.mode[mode];
+  const grant = grantFromDraft(draft);
   return {
     scope: draft.scope,
+    warning: grantWarning(view, grant),
     choices: words.scope
       .filter(({ value }) => value !== "everything" || !chat || chat.everything)
       .map((choice) => ({ ...choice, draft: { ...draft, scope: choice.value } })),
@@ -376,7 +420,7 @@ export function agentAccessView(
           set: (on: boolean) => ({ ...draft, tasks: on }),
         },
     mode: { value: mode, label, detail, note: note + " " + words.limit, choices: words.modes },
-    valid: AgentGrantSchema.safeParse(grantFromDraft(draft)).success,
+    valid: AgentGrantSchema.safeParse(grant).success,
   };
 }
 

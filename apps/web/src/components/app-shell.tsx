@@ -3,6 +3,7 @@ import { VoiceAsk } from "./voice-ask.js";
 import { VoiceIsland } from "./voice.js";
 import { WorkspaceScreen } from "./workspace/workspace-screen.js";
 import {
+  shouldShowAccessNotice,
   signedInWords,
   startAccountSignIn,
   type AccountSignInFlow,
@@ -95,6 +96,7 @@ import {
   useHostSelector,
   useHostSelectorWhen,
   useTaskNewsIn,
+  useAgentAccessNoticeIn,
 } from "@opensteer/client/react";
 import { Sidebar, type SidebarProps } from "./sidebar.js";
 import { SidebarChromeProvider } from "./sidebar-chrome.js";
@@ -286,6 +288,7 @@ const sidebarWidthRange: PaneSizeRange = {
   min: 224,
   step: 8,
 };
+const agentSettingsPath = (id: string) => `/settings/external-agents/${encodeURIComponent(id)}`;
 const selectHostSnapshot = (snapshot: HostSnapshot) => snapshot;
 const selectNothing = () => null;
 /** Where a notification leads, or null when what arrived names no place. */
@@ -293,6 +296,7 @@ function desktopNotificationTarget(deploymentId: string, notification: Notificat
   const target = DesktopNotificationTargetSchema.safeParse({
     body: notification.body,
     deploymentId,
+    agentConnectionId: notification.agentConnectionId,
     ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
     kind: notification.kind,
     messageId: notification.messageId,
@@ -801,6 +805,12 @@ export function AppShell({
   // the conversation on screen, a pop-up in the window they are in, and the
   // system's own notification when that window is not in front.
   const openTold = useRef<(target: NotificationView) => void>(() => undefined);
+  useAgentAccessNoticeIn(
+    popUps,
+    hostClient,
+    (connectionId) => void navigateTo(agentSettingsPath(connectionId)),
+    reportFailure,
+  );
   const tellTaskNews = useTaskNewsIn(
     popUps,
     hostClient,
@@ -810,7 +820,8 @@ export function AppShell({
   viewedPath.current = location.pathname;
   const conversation = useRef<OpenConversation>({ shown: true, show: () => undefined });
   useEffect(() => {
-    return hostClient.subscribeNotifications((notification) => {
+    let current = true;
+    const unsubscribe = hostClient.subscribeNotifications((notification) => {
       const viewed = hostClient.getSnapshot().deploymentId;
       if (!viewed) return;
       if (windowInForeground()) {
@@ -836,11 +847,22 @@ export function AppShell({
       // does not name a Deployment is not worth interrupting anybody with.
       const target = desktopNotificationTarget(viewed, notification);
       if (!target) return;
-      void showNotification(target).catch(() => {
-        // A notification this browser or desktop declined to show is not
-        // worth reporting: what it points at is unread in its Thread either way.
-      });
+      const show = () =>
+        void showNotification(target).catch(() => {
+          // A notification this browser or desktop declined to show is not
+          // worth reporting: what it points at is unread in its Thread either way.
+        });
+      // The foreground tab claims even a notice it leaves out. Only a system alert needs to wait.
+      if (notification.kind === "agent-access") {
+        void Promise.resolve(shouldShowAccessNotice(hostClient, notification)).then((allowed) => {
+          if (current && allowed) show();
+        });
+      } else show();
     });
+    return () => {
+      current = false;
+      unsubscribe();
+    };
   }, [hostClient, nativeDesktopBridge, tellTaskNews, thisMachineId]);
 
   // Opening one notification: its conversation, at the exact message when it
@@ -853,6 +875,12 @@ export function AppShell({
   const openNotification = useCallback(
     (target: DesktopNotificationTarget) => {
       if (!deploymentId || target.deploymentId !== deploymentId) return;
+      if (target.kind === "agent-access" && target.agentConnectionId) {
+        void Promise.resolve(navigateTo(agentSettingsPath(target.agentConnectionId))).catch(
+          reportFailure("open this agent"),
+        );
+        return;
+      }
       if (target.kind === "device-connected") {
         void Promise.resolve(navigateTo("/settings/devices")).catch(reportFailure("open Devices"));
         return;

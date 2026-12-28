@@ -53,6 +53,7 @@ import {
   type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
 import {
+  shareHomeAddresses,
   wakeTaskReminders,
   createRunFinishDrain,
   shownDeviceThings,
@@ -1328,7 +1329,12 @@ export async function createHostRuntime(
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
       ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
+      // Its sign-in and its portal. A Home with no Account has nothing of one to keep.
+      accountOrigins: config.personalAccountIssuer
+        ? [config.personalAccountIssuer, ...(config.portalOrigin ? [config.portalOrigin] : [])]
+        : [],
     });
+    shareHomeAddresses(database, () => homeAddresses.current());
     linkOrigin = () => homeAddresses.linkOrigin();
     const personalAccount = config.personal
       ? new PersonalRemoteAccessService({
@@ -1947,6 +1953,7 @@ export async function createHostRuntime(
     });
     await sealedHome.load();
     const browser = new BrowserService({
+      homeAddresses: () => homeAddresses.current().toJSON(),
       admitViewerSend: () => sealedHome.admit("a browser viewer's input"),
       requireAgentAccess: async (runnerId, db = database) =>
         requireRunnerDeviceAccess(
@@ -2118,6 +2125,7 @@ export async function createHostRuntime(
       browser,
       canonicalOrigin: config.canonicalOrigin.origin,
       appHostSuffix: config.appHostSuffix,
+      accountOrigins: homeAddresses.current().accountOrigins,
       extensionDirectory: config.personal?.browserExtensionDirectory ?? null,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       sign: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
@@ -2168,6 +2176,7 @@ export async function createHostRuntime(
       requests: store.requests,
       canonicalOrigin: config.canonicalOrigin.origin,
       appHostSuffix: config.appHostSuffix,
+      accountOrigins: homeAddresses.current().accountOrigins,
       currentRoute: async () => (await personalRemoteAccess?.status())?.route ?? null,
       onError: (error) => reportBrowserSignInError(error),
       onLoginSaved: async (offer) => {
@@ -2896,6 +2905,7 @@ export async function createHostRuntime(
             reportMutationFailure,
           );
           break;
+        case "agentAccess":
         case "deviceConnected":
           notificationDispatcher?.dispatch(reaction);
           break;

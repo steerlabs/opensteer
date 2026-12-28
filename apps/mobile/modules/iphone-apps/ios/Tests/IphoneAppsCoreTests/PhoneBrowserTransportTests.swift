@@ -104,12 +104,14 @@ final class PhoneBrowserTransportTests: XCTestCase {
     let qualification = ios["qualification"] as! [String: Any]
     XCTAssertEqual(browser["tabPreview"] as? Int, 1)
     XCTAssertEqual(browser["actorClaim"] as? Int, 1)
+    XCTAssertEqual(browser["ownPages"] as? Int, 1)
     XCTAssertEqual(browser["personTransportReattach"] as? Int, 1)
     XCTAssertEqual(try PhoneBrowserValidation.descriptor(browser, qualification: qualification),
       (browser["localProfileStorage"] as! [String: Any])["storageInstanceId"] as? String)
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["unknown": 1]) { _, next in next }, qualification: qualification))
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["tabPreview": 2]) { _, next in next }, qualification: qualification))
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["actorClaim": 2]) { _, next in next }, qualification: qualification))
+    XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["ownPages": 2]) { _, next in next }, qualification: qualification))
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["personTransportReattach": true]) { _, next in next }, qualification: qualification))
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser, qualification: qualification.merging(["agentActions": false]) { _, next in next }))
   }

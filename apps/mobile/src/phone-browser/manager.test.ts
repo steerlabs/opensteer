@@ -1151,6 +1151,60 @@ describe("phone browser manager", () => {
     expect(fixture.native.tabs.size).toBe(2);
   });
 
+  test("an agent's actions find no tab the person is on one of Opensteer's own pages with", async () => {
+    const fixture = await setup();
+    await fixture.agentAttach();
+    await fixture.relay({
+      ...fixture.currentEnvelope(),
+      type: "browser.client-message",
+      message: {
+        type: "home.addresses",
+        homeAddresses: {
+          origins: ["https://home.example"],
+          loopbackPorts: [4310],
+          accountOrigins: ["https://accounts.example"],
+        },
+      },
+    });
+    const listed = async () => {
+      await fixture.sessionAction({ type: "session.tabs" });
+      const answer = fixture.server().at(-1);
+      if (answer?.type !== "agent.result" || answer.result.type !== "session.tabs")
+        throw new Error("Tabs were not listed");
+      return answer.result.tabs.map(({ url }) => url);
+    };
+    const before = await listed();
+    await fixture.sessionAction({ type: "surface.open", url: "https://accounts.example/consent" });
+    expect(fixture.server().at(-1)).toMatchObject({
+      type: "agent.error",
+      error: { code: "target-closed" },
+    });
+    await fixture.sessionAction({ type: "surface.open", url: "https://shop.example/" });
+    const opened = fixture.server().at(-1);
+    if (opened?.type !== "agent.result" || opened.result.type !== "surface.open")
+      throw new Error("The session did not open a tab");
+    const { surfaceId } = opened.result.binding;
+    expect(await listed()).toHaveLength(before.length + 1);
+    const native = fixture.native.tabs.get(surfaceId)!;
+    let revision = native.metadata.revision;
+    const go = (url: string) =>
+      fixture.native.emit({
+        ...fixture.reference(surfaceId),
+        type: "navigationCommitted",
+        navigationId: uuid(),
+        metadata: { ...native.metadata, url, revision: ++revision },
+      });
+    await go("https://accounts.example/consent");
+    expect(await listed()).toEqual(before);
+    await fixture.sessionAction({ type: "surface.resume" }, { surfaceId });
+    expect(fixture.server().at(-1)).toMatchObject({
+      type: "agent.error",
+      error: { code: "target-closed" },
+    });
+    await go("https://shop.example/");
+    expect(await listed()).toHaveLength(before.length + 1);
+  });
+
   test("pages 1,000 typed-action tabs within the byte budget without losing long records", async () => {
     const fixture = await setup();
     await fixture.agentAttach();

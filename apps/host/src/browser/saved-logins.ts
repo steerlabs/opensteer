@@ -79,6 +79,7 @@ export class SavedLoginService {
     readonly canonicalOrigin: string;
     /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
     readonly appHostSuffix?: string | undefined;
+    readonly accountOrigins?: readonly string[] | undefined;
     readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
     /** Tells a Thread the login its agent was missing now exists. */
     readonly onLoginSaved: (offer: PasswordsOffer) => Promise<void>;

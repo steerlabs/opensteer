@@ -1,3 +1,4 @@
+import { deleteAgentAccessNotices, recordAgentAccess } from "./agent-access-notices.js";
 import { renewConnectionWatches } from "./trigger-store.js";
 import { assertRaisedWithinCeiling } from "./access-ceiling.js";
 import {
@@ -686,7 +687,9 @@ export class AgentConnectionStore {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
-      return view(row, "active");
+      const connection = view(row, "active");
+      await recordAgentAccess(tx, mutation, connection, row.createdAt);
+      return connection;
     });
   }
   /**
@@ -746,7 +749,9 @@ export class AgentConnectionStore {
             retiredAt: null,
           })
           .execute();
-        return { connection: view(inserted, "active"), created: true };
+        const connection = view(inserted, "active");
+        await recordAgentAccess(tx, mutation, connection, now);
+        return { connection, created: true };
       }
       const existing = await tx
         .selectFrom("agentConnections")
@@ -837,7 +842,9 @@ export class AgentConnectionStore {
             });
           throw error;
         });
-      return view(row, "active");
+      const connection = view(row, "active");
+      await recordAgentAccess(tx, mutation, connection, row.createdAt);
+      return connection;
     });
   }
   async loadDirectory(issuer: string): Promise<AgentDirectoryDocument | null> {
@@ -1241,9 +1248,11 @@ export class AgentConnectionStore {
   ): Promise<{ readonly connection: AgentConnection; readonly narrowed: boolean }> {
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const family = await lockConnectionFamily(tx, input.connectionId);
-      const { changed, ...result } = await this.#writeUpdate(tx, userId, input);
+      const { changed, before, after, ...result } = await this.#writeUpdate(tx, userId, input);
       if (changed) {
         mutation.react({ type: "agentGrantChanged" });
+        if (input.grant)
+          await recordAgentAccess(tx, mutation, result.connection, this.now(), { before, after });
         const children = family.filter(
           (row) => row.id !== input.connectionId && row.revokedAt === null,
         );
@@ -1355,6 +1364,8 @@ export class AgentConnectionStore {
               ? "paused"
               : "active",
       ),
+      before: held!,
+      after: next!,
       narrowed,
       changed,
     };
@@ -1368,25 +1379,24 @@ export class AgentConnectionStore {
   async revoke(
     userId: UserId,
     id: string,
-    options: { readonly endedBy?: BridgeEndedBy } = {},
+    options: { readonly endedBy?: BridgeEndedBy; readonly dismissNotices?: boolean } = {},
   ): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, userId);
       const family = await lockConnectionFamily(tx, id);
       const row = family.find((member) => member.id === id && member.userId === userId);
-      if (!row || row.revokedAt !== null) return false;
-      await revokeHeldConnection(
+      if (!row) return false;
+      return revokeHeldConnection(
         tx,
         userId,
         row,
         this.now(),
         {
+          ...options,
           cause: "person",
-          ...(options.endedBy ? { endedBy: options.endedBy } : {}),
         },
         family,
       );
-      return true;
     });
   }
   /**
@@ -1624,11 +1634,24 @@ function ownerCanAct(eb: ExpressionBuilder<DatabaseSchema, "agentConnections">) 
 async function revokeHeldConnection(
   tx: PersonalMutationTransaction,
   userId: UserId,
-  row: { readonly id: string; readonly grantRevision: number },
+  row: { readonly id: string; readonly grantRevision: number; readonly revokedAt: Date | null },
   now: Date,
-  options: { readonly cause: "person" | "token-reuse"; readonly endedBy?: BridgeEndedBy },
+  options: {
+    readonly cause: "person" | "token-reuse";
+    readonly endedBy?: BridgeEndedBy;
+    readonly dismissNotices?: boolean;
+  },
   family: Awaited<ReturnType<typeof lockConnectionFamily>>,
-): Promise<void> {
+): Promise<boolean> {
+  if (row.revokedAt === null) await dropConnectionTokens(tx, row.id);
+  // A connection can disconnect itself. Only the person's action closes its notices, even later.
+  if (options.dismissNotices) {
+    const deleted = await deleteAgentAccessNotices(tx, (eb) =>
+      eb("agentConnectionId", "=", AgentConnectionIdSchema.parse(row.id)),
+    );
+    if (deleted) activePersonalMutation(tx)?.bumpResource("machine");
+  }
+  if (row.revokedAt !== null) return false;
   await tx
     .updateTable("agentConnections")
     .set({
@@ -1648,7 +1671,6 @@ async function revokeHeldConnection(
     })
     .where("id", "=", row.id)
     .execute();
-  await dropConnectionTokens(tx, row.id);
   const liveFamilyIds = family.filter((member) => member.revokedAt === null).map(({ id }) => id);
   // Lock the tasks whose summaries or proposals change before removing schedule authority.
   await tx
@@ -1683,6 +1705,7 @@ async function revokeHeldConnection(
     .execute();
   // Every proposal it made closes with the Disconnect (D5), and its plugins' with theirs.
   await closeEndedConnectionProposals(tx, [...children, { id: row.id, userId }]);
+  return true;
 }
 
 function view(row: Selectable<AgentConnectionTable>, state: AgentConnectionState): AgentConnection {

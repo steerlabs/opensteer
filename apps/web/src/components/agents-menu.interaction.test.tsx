@@ -85,12 +85,12 @@ describe("the Connected agents popover", () => {
     const grok = row("Grok")!;
     expect(grok.querySelector(".agent-row__line--asking")).not.toBeNull();
     expect(grok.querySelector(".agent-row__end .agent-row__dot--asking")).not.toBeNull();
-    // Errand was stopped by the person: it says so, with no dot, and offers no Stop.
-    const errand = row("Errand")!;
-    expect(errand.dataset.state).toBe("stopped");
-    expect(errand.querySelector(".agent-row__line--stopped")?.textContent).toBe("Stopped by you");
-    expect(errand.querySelector(".agent-row__dot")).toBeNull();
-    expect(errand.parentElement!.querySelector(".agents-menu__stop")).toBeNull();
+    // AgentPay was stopped by the person: it says so, with no dot, and offers no Stop.
+    const stopped = row("AgentPay")!;
+    expect(stopped.dataset.state).toBe("stopped");
+    expect(stopped.querySelector(".agent-row__line--stopped")?.textContent).toBe("Stopped by you");
+    expect(stopped.querySelector(".agent-row__dot")).toBeNull();
+    expect(stopped.parentElement!.querySelector(".agents-menu__stop")).toBeNull();
     // Stopped comes after those at work and before the quiet ones.
     expect(states.indexOf("stopped")).toBeGreaterThan(states.lastIndexOf("working"));
   });
@@ -155,9 +155,9 @@ describe("the Connected agents popover", () => {
   it("opens a stopped agent's view, where it is resumed", async () => {
     await mount("/", seeded);
     await openPanel();
-    const errand = row("Errand")!;
-    await click(errand);
-    expect(history.at(-1)?.path).toBe(agentView(errand));
+    const stopped = row("AgentPay")!;
+    await click(stopped);
+    expect(history.at(-1)?.path).toBe(agentView(stopped));
     await vi.waitFor(() =>
       expect(document.querySelector(".agent-view .agent-dock__resume")).not.toBeNull(),
     );

@@ -523,7 +523,7 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
   ]) {
     cpSync(join(recipe, file), join(candidateDir, file));
   }
-  stubAccount({ appHostSuffix: homeHost });
+  stubAccount({ appHostSuffix: homeHost, portalOrigin: "https://portal.example.test" });
   const prepared = runCommon(`
     release_dir="${candidateDir}"
     compose_project() { echo opensteer-home; }

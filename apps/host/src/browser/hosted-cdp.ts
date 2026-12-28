@@ -1,4 +1,5 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { homeAddressesOnWire, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import {
   isPageCloseCommand,
   siteCookieReplacementBatch,
@@ -20,6 +21,7 @@ import WebSocket from "ws";
 import { z } from "zod";
 import {
   contextScopedCdpMethods,
+  OwnDocumentGates,
   SessionCdpRouter,
   type CdpCommand,
   type CdpEvent,
@@ -73,6 +75,8 @@ type Options = {
   standard?: boolean;
   isolated?: boolean;
   abandonedContexts?: Set<string>;
+  /** Where the person acts as themselves: an agent's connection is given none of it. */
+  homeAddresses?: () => ThisHomeAddresses;
   /** Internal override for trusted Host-side cookie transfer frames above the agent CDP cap. */
   maxPayload?: number;
   /**
@@ -167,6 +171,8 @@ export class HostedCdp {
   readonly #command = new AsyncLocalStorage<{
     signal: AbortSignal | undefined;
     written: () => void;
+    /** It waits for its page, and the commands to others go on meanwhile. */
+    held: () => void;
   }>();
   #queued = Promise.resolve();
 
@@ -179,6 +185,23 @@ export class HostedCdp {
   readonly #owners = new Map<string, TabOpenedBy>();
   readonly #abandoned: Set<string>;
   #router: SessionCdpRouter | undefined;
+  /** The addresses the router holds, and what waits on an agent's pages before one loads. */
+  #home: string | undefined;
+  readonly #gates = new OwnDocumentGates(async (targetId, onPaused) => {
+    const { sessionId } = asSession.parse(
+      await this.#wire("Target.attachToTarget", { targetId, flatten: true }),
+    );
+    this.#events.set(sessionId, (method, params) => {
+      if (method === "Fetch.requestPaused") onPaused(params);
+    });
+    return {
+      send: (method, params) => this.#wire(method, params, sessionId, false, targetId),
+      close: async () => {
+        this.#events.delete(sessionId);
+        await this.#wire("Target.detachFromTarget", { sessionId });
+      },
+    };
+  });
   #standard: StandardCdpAttachment | undefined;
   #opening: Promise<void> | undefined;
   #socket: WebSocket | undefined;
@@ -241,6 +264,8 @@ export class HostedCdp {
     this.#standard = undefined;
     const router = this.#router;
     this.#router = undefined;
+    this.#home = undefined;
+    this.#gates.clear();
     void router?.close().catch(() => {});
     socket.terminate();
     if (router && !this.#closed) this.#options.lost?.(interrupted);
@@ -485,7 +510,12 @@ export class HostedCdp {
     const owned = new Set(router.listOwnedTargets(this.#id));
     const allowed = new Set(
       tabs
-        .filter((t) => t.contextId === (this.#context ?? "") && owned.has(t.targetId))
+        .filter(
+          (t) =>
+            t.contextId === (this.#context ?? "") &&
+            owned.has(t.targetId) &&
+            !router.hides(t.url, !!this.#options.connection),
+        )
         .map((t) => t.id),
     );
     return { files: result.files.filter((file) => file.tabId !== null && allowed.has(file.tabId)) };
@@ -564,6 +594,7 @@ export class HostedCdp {
           const created = msg.method === "Target.targetCreated";
           const changed = msg.method === "Target.targetInfoChanged";
           const destroyed = msg.method === "Target.targetDestroyed";
+          if (destroyed) this.#gates.drop(id);
           if ((created || changed) && info?.type === "iframe") {
             const parent = info.parentId ?? info.parentFrameId;
             if (parent) parents.set(id, parent);
@@ -662,14 +693,30 @@ export class HostedCdp {
           )
             throw new Error("Browser context is managed by the Home.");
         },
+        setHomeAddresses: (home, leave) => this.#gates.set(home, leave),
         send: (method, params) => this.#send(method, params),
         onEvent: (listener) => listen("", listener),
         attach: async (targetId) => {
           const { sessionId } = asSession.parse(
             await this.#send("Target.attachToTarget", { targetId, flatten: true }),
           );
+          const line = this.#gates.line(targetId);
           return {
-            send: (method, params) => this.#send(method, params, sessionId, targetId),
+            send: (method, params) => {
+              const command = this.#command.getStore();
+              return line(
+                method,
+                params,
+                (sent) =>
+                  command
+                    ? this.#command.run(
+                        { ...command, written: () => (command.written(), sent()) },
+                        () => this.#send(method, params, sessionId, targetId),
+                      )
+                    : this.#send(method, params, sessionId, targetId),
+                command?.held,
+              );
+            },
             endPending: () => {
               // A destroyed target awaits the stable tab's status in #refresh.
               if (this.#socket === socket && !this.#destroyed.has(targetId))
@@ -708,6 +755,7 @@ export class HostedCdp {
           : this.#inventory.some((t) => t.targetId === id),
       "/",
     );
+    await this.#followHomeAddresses(router);
     this.#claim();
     if (options.standard) {
       this.#standard = router.openStandardClient(this.#id, {
@@ -745,6 +793,17 @@ export class HostedCdp {
       );
     } else router.onEvent(this.#id, options.onEvent);
   }
+  /** Where the person acts as themselves, as the Home knows it now: its address can change. */
+  async #followHomeAddresses(router: SessionCdpRouter) {
+    const now = this.#options.homeAddresses?.();
+    if (!now) return;
+    // What is on a cloud browser's own loopback is no page of the Home's.
+    const home = { ...(homeAddressesOnWire(now) ?? { origins: [] }), loopbackPorts: [] };
+    const known = JSON.stringify(home);
+    if (known === this.#home) return;
+    this.#home = known;
+    await router.setHomeAddresses(home);
+  }
   async #ready() {
     if (this.#closed) throw lost();
     await this.#options.authorize();
@@ -760,6 +819,7 @@ export class HostedCdp {
     }
     await this.#opening;
     if (!this.#router || this.#closed) throw lost();
+    await this.#followHomeAddresses(this.#router);
     await this.#options.authorize();
     return this.#router;
   }
@@ -853,7 +913,7 @@ export class HostedCdp {
       submitted = true;
       written();
     };
-    return this.#command.run({ signal, written: onWrite }, () => {
+    return this.#command.run({ signal, written: onWrite, held: written }, () => {
       if (this.#standard) return this.#standard.send(command, activity, () => submitted);
       return router.send(
         this.#id,

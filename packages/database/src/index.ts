@@ -83,8 +83,10 @@ export {
 } from "./following-work.js";
 
 export * from "./agent-connection-store.js";
+export * from "./agent-access-notices.js";
 export * from "./agent-connection-tokens.js";
 export * from "./agent-work-store.js";
+export * from "./own-addresses.js";
 
 export * from "./thread-caller.js";
 

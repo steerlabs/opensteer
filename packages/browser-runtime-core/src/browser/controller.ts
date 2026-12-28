@@ -1,5 +1,4 @@
 import { answerTooLargeMessage, boundedJsonSize } from "@opensteer/browser-core/bounded-json";
-import { isExtensionUrl } from "@opensteer/shared/extensionUrl";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
   BrowserListTabsParametersSchema,
@@ -912,20 +911,17 @@ export class BrowserController {
   }
 
   /**
-   * N1: to a connection a page on an extension's address is not an attached page session (a fill
-   * into it answers as one that is missing), whatever the router has yet learned of it.
+   * N1: a page on an address kept from an agent's work (`hides`) is no attached page session to it
+   * (a fill into it answers as one that is missing), whatever the router has yet learned of it.
    */
-  #onExtensionPageForConnection(
-    message: { readonly connection?: true | undefined },
-    targetId: string,
-  ): boolean {
-    if (message.connection !== true) return false;
+  #onHiddenPage(message: { readonly connection?: true | undefined }, targetId: string): boolean {
+    const connection = message.connection === true;
     const surfaceId = this.ledger.surfaceIdForTarget(targetId);
     // Its live address as well as the ledger's record, as resumeTab checks (P7).
     return (
       surfaceId !== undefined &&
-      (isExtensionUrl(this.ledger.toRecord(surfaceId)?.url) ||
-        isExtensionUrl(this.ledger.binding(surfaceId)?.page.url()))
+      (this.cdpRouter.hides(this.ledger.toRecord(surfaceId)?.url, connection) ||
+        this.cdpRouter.hides(this.ledger.binding(surfaceId)?.page.url(), connection))
     );
   }
 
@@ -2188,7 +2184,7 @@ export class BrowserController {
               message.command.sessionId,
               message.scriptAttachmentId,
             );
-      if (!params.success || !targetId || this.#onExtensionPageForConnection(message, targetId))
+      if (!params.success || !targetId || this.#onHiddenPage(message, targetId))
         throw new BrowserRuntimeError(
           "bad_message",
           "fillCard requires a card reference, field and attached page session.",
@@ -2218,7 +2214,7 @@ export class BrowserController {
               message.command.sessionId,
               message.scriptAttachmentId,
             );
-      if (!params.success || !targetId || this.#onExtensionPageForConnection(message, targetId)) {
+      if (!params.success || !targetId || this.#onHiddenPage(message, targetId)) {
         throw new BrowserRuntimeError(
           "bad_message",
           "fillLogin requires valid parameters and an attached page session.",
@@ -4480,12 +4476,12 @@ export class BrowserController {
       );
     const request = parsedCapture.data;
     const page = this.ledger.binding(surfaceId)?.page;
-    // A connection's picture of a page on an extension's address (its live address, or the
+    // An agent's picture of a page on an address kept from it (its live address, or the
     // ledger's): the same answer as a closed page (N1, P7).
     if (
       !page ||
-      (command.connection === true &&
-        (isExtensionUrl(page.url()) || isExtensionUrl(this.ledger.toRecord(surfaceId)?.url)))
+      this.cdpRouter.hides(page.url(), command.connection === true) ||
+      this.cdpRouter.hides(this.ledger.toRecord(surfaceId)?.url, command.connection === true)
     )
       throw new BrowserRuntimeError("not_found", "The browser page closed.");
     const stop = new AbortController();
@@ -4947,10 +4943,10 @@ export class BrowserController {
       const parsed = BrowserListTabsParametersSchema.safeParse(parameters ?? {});
       if (!parsed.success) throw new BrowserRuntimeError("bad_message", "Invalid tab-list cursor.");
       const ledger = this.ledger;
-      // N1: a connection is never told of a tab on an extension's page, nor that one opened a tab.
+      // N1: an agent is never told of a tab on an address kept from it, nor that one opened a tab.
       const connection = message.connection === true;
       const hidden = (surfaceId: BrowserSurfaceId) =>
-        connection && isExtensionUrl(ledger.toRecord(surfaceId)?.url);
+        this.cdpRouter.hides(ledger.toRecord(surfaceId)?.url, connection);
       const records = function* () {
         for (const record of ledger.policyRecords()) {
           if (!record.announced || hidden(record.id)) continue;
@@ -5009,15 +5005,15 @@ export class BrowserController {
       try {
         stopIfCancelled();
         const state = this.ledger.stateOf(surfaceId);
-        // N1: to a connection a tab on an extension's page does not exist: the same answer as a
+        // N1: to an agent a tab on an address kept from it does not exist: the same answer as a
         // closed tab, before the wake and again once its page has loaded, before any script
         // attachment opens or any target is named.
         const absent = () =>
           new BrowserRuntimeError("not_found", "The browser tab closed.", { unsent: true });
-        const hiddenFromConnection = (page?: { url(): string }) =>
-          message.connection === true &&
-          (isExtensionUrl(this.ledger.toRecord(surfaceId)?.url) || isExtensionUrl(page?.url()));
-        if (state === undefined || hiddenFromConnection()) throw absent();
+        const hiddenHere = (page?: { url(): string }) =>
+          this.cdpRouter.hides(this.ledger.toRecord(surfaceId)?.url, message.connection === true) ||
+          this.cdpRouter.hides(page?.url(), message.connection === true);
+        if (state === undefined || hiddenHere()) throw absent();
         const reloaded = state === "suspended";
         this.forwarded.add(message);
         let binding = await untilAborted(this.ledger.wake(surfaceId), cancelled.signal);
@@ -5072,7 +5068,7 @@ export class BrowserController {
         };
         // Rule 5: a page outside the connection reads exactly like a closed tab, decided before
         // anything (its answer's size included) is said of it.
-        if (hiddenFromConnection(binding.page)) throw absent();
+        if (hiddenHere(binding.page)) throw absent();
         if (message.replyBudget && boundedJsonSize(result, message.replyBudget) === undefined)
           throw new BrowserRuntimeError(
             "bad_message",

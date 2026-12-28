@@ -214,6 +214,22 @@ describe("what every Home sends by itself", () => {
     );
   });
 
+  it("allows only the optional access publication when the Account rolls back", () => {
+    const original = ["request-opened", "device-connected"] as const;
+    const added = [...original, "agent-access"] as const;
+    const before = z.strictObject({ kind: z.enum(original) });
+    const after = z.strictObject({ kind: z.enum(added), agentConnectionId: z.string().optional() });
+    const check = (schema: z.ZodType) =>
+      homeWireBreaks(
+        accountWire({ HostNotificationPublicationSchema: before }),
+        accountWire({ HostNotificationPublicationSchema: schema }),
+      );
+    expect(check(after)).toEqual([]);
+    expect(check(after.extend({ kind: z.enum([...added, "another"]) }))).not.toEqual([]);
+    expect(check(after.extend({ extra: z.string().optional() }))).not.toEqual([]);
+    expect(check(after.required())).not.toEqual([]);
+  });
+
   it("lets a Cloud Computer's Home say when its work may start", () => {
     expect(against(lease.extend({ workReady: z.literal(true).optional() }))).toEqual([]);
   });

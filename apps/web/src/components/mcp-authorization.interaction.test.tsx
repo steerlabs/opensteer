@@ -95,7 +95,7 @@ describe("signed-in MCP connection consent", () => {
     expect(button(container, "Deny").disabled).toBe(false);
   });
 
-  it.each([390, 1440])("shows both verified origins at %d px", async (width) => {
+  it.each([320, 390, 1440])("shows both verified origins at %d px", async (width) => {
     const { identity, identityAtConsent } = mockConnectedAgents("seeded").connections.find(
       ({ label }) => label === "Errand",
     )!;
@@ -121,6 +121,12 @@ describe("signed-in MCP connection consent", () => {
           <McpAuthorization client={host!} requestId={"r".repeat(43)} />
         </MemoryRouter>,
       ),
+    );
+    const everything = () => container.querySelector<HTMLInputElement>('input[value="everything"]');
+    await vi.waitFor(() => expect(everything()).not.toBeNull());
+    await act(async () => everything()!.click());
+    expect(container.textContent).toContain(
+      "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
     );
     expect(container.querySelector("h1, h2")?.textContent).toBe("AgentPay");
     expect(container.querySelector(".agent-mark")).not.toBeNull();

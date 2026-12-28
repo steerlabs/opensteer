@@ -531,6 +531,9 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     assertPublicHttpsOrigin(config.managedHome.accountOrigin, "Managed Home Account origin");
     if (config.personalAccountIssuer?.origin !== config.managedHome.accountOrigin.origin)
       throw new Error("A managed Home links to the Opensteer Account it was booted by");
+    // Its pages stay with the person as the Account's do, so a Home that lacks it says so.
+    if (!config.portalOrigin)
+      throw new Error("A managed Home needs OPENSTEER_PORTAL_ORIGIN, its Account's portal");
   }
   if (config.initialMainRunnerEnrollmentToken !== undefined && !networkedPersonal) {
     throw new Error("A configured Main Runner enrollment is only for a networked Personal Host");
@@ -677,8 +680,8 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
   const nativeOAuthEnabled =
     !managedHome &&
     (parsed.OPENSTEER_NATIVE_OAUTH_ENABLED ?? !hostExposurePolicy(exposure).localOwnerClaim);
-  // Navigation metadata, not trust material: any Deployment may name the apex
-  // portal it belongs to; absent metadata renders no portal link.
+  // The apex portal a Deployment belongs to: what its pages link to, and what
+  // no agent is given (`home-addresses.ts`). Without one there is no link.
   const portalOrigin = parsed.OPENSTEER_PORTAL_ORIGIN
     ? originUrl(parsed.OPENSTEER_PORTAL_ORIGIN, "OPENSTEER_PORTAL_ORIGIN")
     : undefined;

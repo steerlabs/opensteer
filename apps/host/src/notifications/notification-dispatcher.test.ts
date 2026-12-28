@@ -180,6 +180,36 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 describe("NotificationDispatcher", () => {
+  it("keeps the live access notice when an older Account refuses the kind", async () => {
+    const f = setup({ answers: [400] });
+    dispatchers.push(f.dispatcher);
+    const view = {
+      ...f.decided.view,
+      kind: "agent-access" as const,
+      agentConnectionId: createId("agentConnection"),
+      body: "“Helper” can now use “Personal”",
+      requestId: null,
+      messageId: null,
+      runId: null,
+      threadId: null,
+    };
+    const decision = { ...f.decided, view };
+    f.store.decide.mockResolvedValue([{ ...decision, sequence: "0", connectionId: null }]);
+    f.dispatcher.dispatch({ type: "agentAccess", ownerUserId: decision.userId, noticeId: view.id });
+    await f.dispatcher.drain();
+    expect(f.onLive).toHaveBeenCalledExactlyOnceWith(decision);
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]?.body).toMatchObject({
+      kind: "agent-access",
+      agentConnectionId: view.agentConnectionId,
+    });
+    expect(f.calls[0]?.body).not.toHaveProperty("excludeInstallationIds");
+    expect(f.store.beginPublication).not.toHaveBeenCalled();
+    expect(f.onError).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: expect.stringContaining("400") }),
+    );
+  });
+
   it("does not publish a request notice withdrawn during recipient lookup", async () => {
     const f = setup({ kind: "request-opened", connection: "agc_fixture" });
     dispatchers.push(f.dispatcher);

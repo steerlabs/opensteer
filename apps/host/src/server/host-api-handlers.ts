@@ -2,8 +2,10 @@ import { pluginOAuthHandlers } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import type { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { OpensteerError } from "@opensteer/core";
+import { withAgentAccessNotice } from "@opensteer/database";
 import { requireSession } from "./rpc-context.js";
 import {
+  canGiveAgentAccess,
   hostApi,
   rpcSuccess,
   type HostApiCommand,
@@ -211,12 +213,11 @@ export function createHostApiHandlers(
     ...channelHandlers,
     ...browserSourceHandlers,
     ...coreHandlers,
-    "commands.dispatch": async (command, context) =>
-      rpcSuccess(
-        hostApi["commands.dispatch"].success.parse(
-          await dispatchCommand(personActor(context), command, door, context),
-        ),
-      ),
+    "commands.dispatch": async (command, context) => {
+      const run = () => dispatchCommand(personActor(context), command, door, context);
+      const output = await (canGiveAgentAccess(command) ? withAgentAccessNotice(run) : run());
+      return rpcSuccess(hostApi["commands.dispatch"].success.parse(output));
+    },
   } satisfies Omit<
     HostApiHandlers,
     | "access.get"

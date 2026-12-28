@@ -318,6 +318,16 @@ integration("Opensteer Account host", () => {
     });
   });
 
+  it("loads a page when it is opened, never ahead of that", async () => {
+    const url = "/sign-in";
+    for (const purpose of ["prefetch", "prefetch;prerender"]) {
+      const ahead = await server.inject({ url, headers: { "sec-purpose": purpose } });
+      expect(ahead.statusCode, purpose).toBe(503);
+      expect(ahead.headers["cache-control"], purpose).toBe("no-store");
+    }
+    expect((await server.inject({ url })).statusCode).not.toBe(503);
+  });
+
   it("sends the front door to the portal instead of serving one", async () => {
     const signedOut = await server.inject({ method: "GET", url: "/" });
     expect(signedOut.statusCode).toBe(302);

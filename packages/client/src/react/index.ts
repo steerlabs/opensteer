@@ -94,6 +94,7 @@ export * from "./use-workspace-wake.js";
 export * from "./use-owner-view-reconnect.js";
 export * from "./use-standing-pop-up.js";
 export * from "./use-task-news.js";
+export * from "./use-agent-access-notice.js";
 export * from "./use-task-execution.js";
 export * from "./use-new-task-choice.js";
 export * from "./use-task-search.js";

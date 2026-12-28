@@ -15,7 +15,12 @@ import {
   type AccessView,
 } from "@opensteer/client/access";
 import { mockAccessResults } from "@opensteer/client/test-support";
-import { MockHostClient, mockCoveringDevices } from "@opensteer/client/mock";
+import {
+  MockHostClient,
+  mockAgentPhoneAccessRequest,
+  mockCoveringDevices,
+} from "@opensteer/client/mock";
+import { controlWords } from "@opensteer/protocol";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   deviceThingDecision,
@@ -366,6 +371,13 @@ it("preserves an existing Auto until the person picks a new mode", async () => {
   expect(document.querySelector('[data-value="auto"]')?.getAttribute("aria-checked")).toBe("true");
   await click("Selected access");
   await wait("Gmail");
+  await act(async () => row("Mac mini").click());
+  expect(document.body.textContent).not.toContain(controlWords.apps);
+  await act(async () =>
+    document.querySelector<HTMLInputElement>('input[aria-label="Computer Use"]')!.click(),
+  );
+  await act(async () => row("Mac mini").click());
+  await wait(controlWords.apps);
   await click("Ask me");
   expect(document.querySelector('[data-value="auto"]')).toBeNull();
   expect(find("Ask me").getAttribute("aria-checked")).toBe("true");
@@ -742,6 +754,17 @@ async function showAccess(asks: "seeded" | "files" | "plugin" = "seeded") {
   });
   return { host, ask, node: document.body };
 }
+
+it("puts the screen warning before the answers", async () => {
+  const host = await start();
+  await host.load();
+  await accessRead(host).refresh();
+  await mount(review(mockAgentPhoneAccessRequest));
+  const panel = document.querySelector(".access-request")!;
+  const words = panel.querySelector(".command-request__words")!;
+  expect(words.textContent).toBe("It sees the whole screen and taps as you, in every app.");
+  expect(words.nextElementSibling?.textContent).toBe("Not nowAlways allow");
+});
 
 it.each(["Always allow", "Not now"])(
   "sends %s once, even on a double tap, and replaces the access question",

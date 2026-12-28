@@ -1573,6 +1573,59 @@ it("inspects profiler scripts on a private Electron session and refuses a render
   }
 });
 
+it("ends all an agent sent or prepared in a tab before a page of the person's own loads there", async () => {
+  const { ThisHomeAddressSet } = await import("@opensteer/shared/homeAddress");
+  const { session } = await import("electron");
+  const hub = await hubPage("95");
+  const debug = hub.contents.debugger;
+  const webContentsId = 95;
+  Object.assign(hub.contents, { id: webContentsId });
+  const profile = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+  const before = vi.mocked(profile.webRequest.onBeforeRequest).mock.calls.at(-1)![0] as (
+    details: Record<string, unknown>,
+    callback: (response: { cancel?: boolean }) => void,
+  ) => void;
+  const agent = await hub.page.agentCdp();
+  // Chromium answers nothing the page has to answer while the page is on its way elsewhere.
+  hub.hold("Page.addScriptToEvaluateOnNewDocument");
+  hub.hold("Page.disable");
+  await agent.send("Page.enable");
+  const adding = agent.send("Page.addScriptToEvaluateOnNewDocument", { source: "agent" });
+  const ended = expect(adding).rejects.toThrow();
+  // However long an agent's session takes to end, the page doesn't wait: the debugger is gone.
+  const leave = vi.fn(async () => {
+    void agent.close();
+    await new Promise(() => undefined);
+  });
+  await hub.browser.cdp.setHomeAddresses?.(
+    new ThisHomeAddressSet({
+      origins: [],
+      loopbackPorts: [],
+      accountOrigins: ["https://accounts.example.com"],
+    }),
+    leave,
+  );
+  expect(debug.isAttached()).toBe(true);
+  try {
+    const answer = vi.fn();
+    before(
+      {
+        url: "https://accounts.example.com/consent",
+        method: "GET",
+        resourceType: "mainFrame",
+        webContentsId,
+      },
+      answer,
+    );
+    expect(answer.mock.calls).toEqual([[{ cancel: false }]]);
+    expect(leave).toHaveBeenCalledOnce();
+    expect(debug.isAttached()).toBe(false);
+    await ended;
+  } finally {
+    await hub.browser.close();
+  }
+});
+
 it("knows a page script that ran during a profile and was collected before it stopped", async () => {
   const hub = await hubPage("92");
   const debug = hub.contents.debugger;
@@ -7109,10 +7162,21 @@ describe("native Electron profiles", () => {
       // Admitted, so its gate lets the profile's requests go: what is refused is the Home's.
       const browser = await f.launch();
       const profile = vi.mocked(session.fromPath).mock.results.at(-1)!.value;
+      // A page opened before this moment may have signed in to the Home: that goes, once.
+      const remove = vi.fn(async () => undefined);
+      Object.assign(profile.cookies, {
+        get: async () => [
+          { name: "opensteer.session", domain: "localhost", path: "/", secure: false },
+          { name: "basket", domain: "web.test", path: "/", secure: true },
+        ],
+        remove,
+      });
       // As the runtime's router hands the backend the set from the attach ticket.
       await browser.cdp.setHomeAddresses?.(
         new ThisHomeAddressSet({ origins: ["http://127.0.0.1:4310"], loopbackPorts: [4310] }),
+        async () => undefined,
       );
+      expect(remove.mock.calls).toEqual([["http://localhost/", "opensteer.session"]]);
       const before = vi.mocked(profile.webRequest.onBeforeRequest).mock.calls.at(-1)![0] as (
         details: Record<string, unknown>,
         callback: (response: { cancel?: boolean }) => void,

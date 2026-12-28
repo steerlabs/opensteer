@@ -67,7 +67,8 @@ export async function showNotification(
   if (!(await claimedByThisTab(key))) return "shown";
   // Each notification is its own, so every browser alerts for it; this tab's
   // older one about the same conversation is closed so they do not stack.
-  const threadKey = `${target.deploymentId}:${target.threadId}`;
+  const threadKey =
+    target.kind === "agent-access" ? key : `${target.deploymentId}:${target.threadId}`;
   shownByThread.get(threadKey)?.close();
   const notification = new Notification(target.title, { body: target.body, tag: key });
   shownByThread.set(threadKey, notification);

@@ -1222,6 +1222,14 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("connection", c.connectionId),
     requiresHumanApproval: true,
   },
+  "connection.notice.dismiss": {
+    family: "connections",
+    scope: "home",
+    faces: [personView],
+    governsKinds: ["connection"],
+    governs: () => resource("connection"),
+    effect: "database",
+  },
   "connection.revoke": {
     family: "connections",
     scope: "connection",

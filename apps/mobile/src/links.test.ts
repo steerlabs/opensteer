@@ -1,6 +1,9 @@
+import { applicationLinkState } from "./navigation-state.js";
 import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import {
   buildMobileDevicesDeepLink,
+  buildMobileAgentDeepLink,
+  createId,
   buildMobileThreadDeepLink,
   buildMobileAskDeepLink,
   DeploymentIdSchema,
@@ -47,6 +50,23 @@ describe("a link with a company's address", () => {
 });
 
 describe("resolveApplicationLink", () => {
+  it("opens an access notice on that agent’s page in the named Home", () => {
+    const connectionId = createId("agentConnection");
+    const url = buildMobileAgentDeepLink(deploymentId, connectionId);
+    expect(resolveApplicationLink(url, [otherDeploymentId]).kind).toBe("unknown-deployment");
+    expect(resolveApplicationLink(url + "?extra=1", [deploymentId]).kind).toBe("ignore");
+    const outcome = resolveApplicationLink(url, [deploymentId]);
+    if (outcome.kind !== "agent-access") throw new Error("Missing agent");
+    expect(
+      applicationLinkState(outcome, {
+        selectedDeploymentId: null,
+        select: async () => {},
+      }).routes.at(-1),
+    ).toEqual({
+      name: "ConnectedAgent",
+      params: { deploymentId, connectionId },
+    });
+  });
   it("reads a link to what is waiting only on a known deployment", () => {
     const link = buildMobileAskDeepLink(deploymentId);
     expect(resolveApplicationLink(link, [deploymentId])).toEqual({
