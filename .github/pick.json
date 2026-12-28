@@ -1,0 +1,1 @@
+{"times": 1, "unit": ["packages/agent-tools/src/catalog-plan.test.ts", "apps/host/src/mcp/connection-contract.test.ts", "tests/agent-context-budget.test.ts"], "integration": ["apps/host/src/mcp/shaped-thread-tools.integration.test.ts", "apps/host/src/mcp/lineage-visibility.integration.test.ts"], "browser": [], "journeys": [], "command": [], "types": ["all"], "lint": ["all"]}
