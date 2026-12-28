@@ -1,4 +1,5 @@
-import { readFleetRegistration } from "./fleet-egress.js";
+import { secondFleet } from "./browser-fleet.js";
+import { ofFleet, readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
@@ -6,6 +7,7 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ControlPlaneError } from "../server/errors.js";
 import { billingErrorDetails } from "./billing-error.js";
+import { BrowserTermsSchema, type BrowserOnly } from "./browser-only.js";
 import type { CloudComputerStore } from "./store.js";
 
 const forTheirs = "--for-their-opensteer";
@@ -25,7 +27,36 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     nothing: it only stops new ones. Raise it only where the Home keeps a list of them (${homeKeepsBrowsersHeader}):
     an earlier Home puts away the tabs of every browser but the main one.
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
+  browser-only <what>
+    People who have a cloud browser without a Cloud Computer. No machine is made for them and
+    nothing is billed. Nobody can have one until \`set\` opens places. <person> is an email address
+    or an account id. No mail is sent: whoever is invited has to be told.
+    list                                  the settings, who is in, whose time ends within 14 days,
+                                          who is stopped, invited and waiting, and which stopped
+                                          browsers no machine has handed back yet
+    terms <version>                       the version of the terms whoever comes in agrees to
+    set <places> <browsers-each> <days>   for how many people there is room, and how many browsers
+                                          (1 to 8) each may have, and how long they may stay, who
+                                          comes in from now on. browser-limit <computer-id> and
+                                          until change it for one of them. Refused while there is
+                                          no browser fleet of their own, or no terms
+    until <person> <yyyy-mm-dd | never>   when their time ends. Nothing ends by itself: write to
+                                          them two weeks before, and delete theirs on the day
+    invite <days> <person>...             all of them or nobody; never more than there are places.
+                                          An address nobody has signed in with yet: name it twice.
+                                          @<file> stands for the addresses in it, @/dev/stdin for
+                                          those given on the way in, so that no log has them
+    uninvite <person>                     only while they haven't come in
+    stop <person> | resume <person>       ends their pages and whatever runs in their browsers, and
+                                          lets none open, until resume. Nothing is deleted. It takes
+                                          seconds: look at "stillRunning" in the list. Whatever stays
+                                          there, the browser service's operator puts to rest, by the
+                                          IDs in "browsers". Somebody who has deleted their Account
+                                          is stopped by their address, named twice
+    delete <person>                       their browsers and everything in them, for good
+    pause | unpause                       the same as stop for everybody, and nobody comes in
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
+    Who may buy a Cloud Computer.
   give <account-id-or-email> | give <email> <the same email>
     Gives that person a Cloud Computer without payment. No Stripe call is ever made for it.
     To somebody who has never signed in, name their address twice: the computer is made now, and
@@ -65,9 +96,46 @@ own that nobody has opened yet. In this order:
 Input files (keep mode 0600, delete temp files afterwards):
   egress-import JSON, a browser exit the browser service already knows by this id:
     {"endpointId":"<uuid>","country":"US","username":"...","password":"...","requiresCleartextAuth":false}
-    A released exit is imported again with a new password.
+    A released exit is imported again with a new password. For people without a Cloud Computer it
+    is one that the second browser service knows, with "fleet":"s" beside the rest.
   backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
   backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}`;
+
+async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly string[]) {
+  const [person] = args;
+  const number = (value: string | undefined, min: number, max: number) =>
+    z.coerce.number().int().min(min).max(max).parse(value);
+  if (what === "invite" && args.length > 1) {
+    const people = args
+      .slice(1)
+      .flatMap((one) =>
+        one.startsWith("@")
+          ? readFileSync(one.slice(1), "utf8").split(/\s+/u).filter(Boolean)
+          : [one],
+      );
+    if (people.length) return store.invite(people, number(person, 1, 90));
+  }
+  if (what === "set" && args.length === 3)
+    return store.set(number(args[0], 0, 100_000), number(args[1], 1, 8), number(args[2], 1, 3_660));
+  if (what === "until" && person !== undefined && args.length === 2)
+    return store.until(
+      person,
+      args[1] === "never" ? null : new Date(`${z.iso.date().parse(args[1])}T00:00:00Z`),
+    );
+  if (what === "stop" && person !== undefined && args.length === 2)
+    return store.stop(person, true, args[1]);
+  if (person !== undefined && args.length === 1) {
+    if (what === "terms") return store.terms(BrowserTermsSchema.parse(person));
+    if (what === "uninvite") return store.uninvite(person);
+    if (what === "stop" || what === "resume") return store.stop(person, what === "stop");
+    if (what === "delete") return store.deleteFor(person);
+  }
+  if (!args.length) {
+    if (what === "list") return store.list();
+    if (what === "pause" || what === "unpause") return store.pause(what === "pause");
+  }
+  throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+}
 
 export async function runCloudComputerOperator(
   store: CloudComputerStore,
@@ -75,9 +143,16 @@ export async function runCloudComputerOperator(
 ): Promise<unknown> {
   let result: unknown;
   if (action === "list" && !subject) result = await store.operatorList();
-  else if (action === "egress-import" && subject && !args.length)
-    result = await store.fleetEgress.import(readFleetRegistration(subject));
-  else if (action === "egress-list" && !subject) result = await store.fleetEgress.list();
+  else if (action === "browser-only")
+    result = await runBrowserOnly(store.browserOnly, subject ? [subject, ...args] : []);
+  else if (action === "egress-import" && subject && !args.length) {
+    const { fleet, registration } = ofFleet(readFleetRegistration(subject));
+    result = await store.egressOf(fleet).import(registration);
+  } else if (action === "egress-list" && !subject)
+    result = [
+      ...(await store.fleetEgress.list()),
+      ...(await store.secondEgress.list()).map((exit) => ({ ...exit, fleet: secondFleet })),
+    ];
   else if (action === "invitations" && !subject) result = await store.invitations.list();
   else if (action === "invite" && subject && !args.length)
     result = await store.invitations.invite(subject);
@@ -123,7 +198,9 @@ export async function runCloudComputerOperator(
     await store.removeBackupTarget(z.uuid().parse(subject));
     result = { removed: true };
   } else if (action === "egress-remove" && args.length === 0) {
-    await store.fleetEgress.remove(z.uuid().parse(subject));
+    const exitId = z.uuid().parse(subject).toLowerCase();
+    const theirs = (await store.secondEgress.list()).some(({ id }) => id === exitId);
+    await store.egressOf(theirs ? secondFleet : null).remove(exitId);
     result = { removed: true };
   } else {
     if (!subject) throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
@@ -131,7 +208,9 @@ export async function runCloudComputerOperator(
     if (action === "show" && args.length === 0) result = await store.operatorShow(id);
     else if (action === "take-back" && args.length === 0) result = await store.takeBack(id);
     else if (action === "egress-assign" && args.length === 1)
-      result = await store.fleetEgress.assign(id, z.uuid().parse(args[0]));
+      result = await store
+        .egressOf(await store.browsers.fleetOfComputer(id))
+        .assign(id, z.uuid().parse(args[0]));
     else if (action === "browser-take-over" && (args.length === 1 || args.length === 2)) {
       const [browser, key] = args;
       result = await store.browsers.takeOver(id, z.uuid().parse(browser).toLowerCase(), key);

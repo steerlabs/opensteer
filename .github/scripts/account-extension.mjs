@@ -17,8 +17,17 @@ const code = "account-extension-code";
 const modulePath = "/var/run/opensteer-account-extension";
 const clean = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
 
-const connectionVolume = "account-extension-connection";
-const connectionMarker = "opensteer.dev/" + connectionVolume;
+// Where Account keeps the way to a service of the extension's, and to a second one apart from it.
+// Everything of the second has a name of its own, so the first is rendered as if there were none.
+const routes = [
+  { field: "connection", volume: "account-extension-connection", file: "connection.json" },
+  {
+    field: "secondConnection",
+    volume: "account-extension-second-connection",
+    file: "second-connection.json",
+  },
+];
+const markerOf = ({ volume }) => "opensteer.dev/" + volume;
 const fingerprint = (s) => createHash("sha256").update(s).digest("hex").slice(0, 20);
 
 function readConnection({ name, settings, connection, project, secretProviderClass }, directory) {
@@ -103,7 +112,7 @@ function readConnection({ name, settings, connection, project, secretProviderCla
   };
 }
 
-function stageConnection(work, connection, overlay, patch, namespace, pod, container) {
+function stageConnection(work, connection, route, overlay, patch, namespace, pod, container) {
   const { env, id, providerClass, secrets, mountPath, rule } = connection;
   verifyMount(providerClass, secrets);
   const key = {
@@ -112,25 +121,25 @@ function stageConnection(work, connection, overlay, patch, namespace, pod, conta
     metadata: { name: providerClass, namespace },
     spec: { provider: "gke", parameters: { secrets } },
   };
-  writeFileSync(join(work, "connection.json"), JSON.stringify(key));
-  overlay.resources.push("connection.json");
+  writeFileSync(join(work, route.file), JSON.stringify(key));
+  overlay.resources.push(route.file);
   patch.push(
     {
       op: "add",
-      path: "/metadata/annotations/opensteer.dev~1account-extension-connection",
+      path: "/metadata/annotations/" + markerOf(route).replace("/", "~1"),
       value: id,
     },
     ...env.map((value) => ({ op: "add", path: container + "/env/-", value })),
     {
       op: "add",
       path: container + "/volumeMounts/-",
-      value: { name: connectionVolume, mountPath, readOnly: true },
+      value: { name: route.volume, mountPath, readOnly: true },
     },
     {
       op: "add",
       path: pod + "/volumes/-",
       value: {
-        name: connectionVolume,
+        name: route.volume,
         csi: {
           driver: "secrets-store-gke.csi.k8s.io",
           readOnly: true,
@@ -180,28 +189,27 @@ function readConfig(text, source, directory) {
     "keyVersion",
   ];
   const object = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const present = routes.map(({ field }) => field).filter((field) => Object.hasOwn(data, field));
   requireRelease(
     object(data) &&
-      Object.keys(data).length === fields.length + 1 + Number(Object.hasOwn(data, "connection")) &&
-      (data.connection === undefined || object(data.connection)) &&
+      Object.keys(data).length === fields.length + 1 + present.length &&
+      present.every((field) => object(data[field])) &&
       fields.every((field) => typeof data[field] === "string") &&
       object(data.settings),
   );
   const { name, revision, image, version, keyVersion, settings } = data;
   const entries = Object.entries(settings);
-  const connection = Object.values(data.connection ?? {});
-  // Only settings and the optional connection are flat maps. Count
+  const connections = present.flatMap((field) => Object.values(data[field]));
+  // Only settings and the optional connections are flat maps. Count
   // raw string tokens too, as JSON.parse ignores duplicate member names.
   requireRelease(
     data.api === api &&
       /^[a-z][a-z0-9]{1,19}$/u.test(name) &&
       entries.length <= 32 &&
-      connection.every((value) => typeof value === "string") &&
+      connections.every((value) => typeof value === "string") &&
       entries.every(([, value]) => typeof value === "string") &&
       text.match(/"(?:[^"\\]|\\.)*"/gu)?.length ===
-        1 +
-          Number(Boolean(data.connection)) +
-          2 * (fields.length + entries.length + connection.length),
+        1 + present.length + 2 * (fields.length + entries.length + connections.length),
   );
   const releaseVersion = (v) =>
     /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(v) && v !== "0.0.0";
@@ -281,7 +289,19 @@ function readConfig(text, source, directory) {
                 /^(?:0|[1-9]\d{0,8})$/u.test(value))),
       ),
   );
-  return { ...data, mountPath, connection: readConnection(data, directory) };
+  const [first, second] = routes.map(({ field }) =>
+    readConnection({ ...data, connection: data[field] }, directory),
+  );
+  // The second is there only beside the first, shares no name with it, and goes before it.
+  requireRelease(
+    !second ||
+      (first?.id &&
+        (second.withdraw ||
+          ["slug", "origin", "domain", "egress"].every(
+            (key) => data.connection[key] !== data.secondConnection[key],
+          ))),
+  );
+  return { ...data, mountPath, connection: first, secondConnection: second };
 }
 
 // How the Account's own image starts (node-runtime in deploy/container/Containerfile), and how it
@@ -332,12 +352,13 @@ function guardLive(live, config, withdraw) {
   // An undo restores the template independently of the Deployment's
   // annotations. Each surviving reference must agree with the reviewed
   // route. An already completed withdrawal is safe to repeat.
-  const announced = live.metadata.annotations?.[connectionMarker];
-  const connection = pod?.volumes?.find((entry) => entry.name === connectionVolume);
-  if (announced !== undefined || connection) {
+  for (const route of routes) {
+    const announced = live.metadata.annotations?.[markerOf(route)];
+    const connection = pod?.volumes?.find((entry) => entry.name === route.volume);
+    if (announced === undefined && !connection) continue;
     const mounted = connection?.csi?.volumeAttributes?.secretProviderClass;
     const id = /^account-connection-([a-f0-9]{20})-[a-f0-9]{20}$/u.exec(mounted)?.[1];
-    const selected = config?.connection?.id ?? config?.connection?.withdraw;
+    const selected = config?.[route.field]?.id ?? config?.[route.field]?.withdraw;
     requireRelease(
       selected &&
         (announced === undefined || announced === selected) &&
@@ -557,10 +578,13 @@ function stage(work, config) {
       { target: { kind: "Deployment", name: "account", namespace }, patch: JSON.stringify(patch) },
     ],
   };
-  if (config.connection?.id)
-    stageConnection(work, config.connection, overlay, patch, namespace, pod, container);
+  for (const route of routes)
+    if (config[route.field]?.id)
+      stageConnection(work, config[route.field], route, overlay, patch, namespace, pod, container);
   // Omit the policy from the first apply. A rollout undo restores only
   // the pod template, so the old pods must keep their live egress rule.
+  // Withdrawing the second takes its rule at once and leaves the first's:
+  // what is applied after a withdrawal has no rule for either.
   if (config.connection?.withdraw)
     overlay.patches.push({
       patch: JSON.stringify({

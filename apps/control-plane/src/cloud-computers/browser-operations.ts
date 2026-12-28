@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { databasePoolSize } from "../database/database.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { firstFleet, newClaim, type BrowserFleet } from "./browser-fleet.js";
 import type { BrowserControllerPort, ControllerRequest } from "./cloud-browser.js";
 
 type Db = Kysely<ControlPlaneDatabaseSchema>;
@@ -52,19 +52,23 @@ async function within<T>(work: Promise<T>, ms: number) {
 }
 
 export class BrowserOperation {
+  readonly #fleet: BrowserFleet;
   readonly #waitForClaim: boolean;
   readonly #deadline: number;
-  readonly #db: Db;
+  /** For a read outside a transaction, before the first call. */
+  readonly db: Db;
   readonly #send: BrowserControllerPort;
   constructor(
     db: Db,
     send: BrowserControllerPort,
     started = performance.now(),
     waitForClaim = false,
+    fleet: BrowserFleet = firstFleet,
   ) {
+    this.#fleet = fleet;
     this.#waitForClaim = waitForClaim;
     this.#deadline = started + requestMs;
-    this.#db = db;
+    this.db = db;
     this.#send = send;
   }
 
@@ -76,7 +80,7 @@ export class BrowserOperation {
 
   async transaction<T>(work: (tx: Tx) => Promise<T>) {
     this.remaining();
-    return this.#db.transaction().execute(async (tx) => {
+    return this.db.transaction().execute(async (tx) => {
       const ms = this.remaining();
       await sql`select set_config('lock_timeout',${String(Math.min(ms, 250))},true),
         set_config('statement_timeout',${String(Math.min(ms, 1000))},true)`.execute(tx);
@@ -117,7 +121,7 @@ export class BrowserOperation {
     options: { table?: BrowserTable; beforeClaim?: (tx: Tx) => Promise<unknown> } = {},
   ): Promise<T> {
     const { table = "cloudComputerBrowsers" } = options;
-    const claimId = randomUUID();
+    const claimId = newClaim(this.#fleet);
     const take = () =>
       this.transaction(async (tx) => {
         // The sign-in precedes the browser in the same transaction, just
@@ -194,7 +198,13 @@ export class BrowserOperation {
 // first checkout. Only same-owner opens can queue. On the ten-slot
 // production pool at most four opens, two exit operations and two stops can
 // hold connections, leaving two for authentication and cancellation.
+//
+// A second browser service has an instance of its own. Its calls wait in places
+// of their own, so one that never answers takes none from the first service's
+// people. Its connections are its own as well, one in production: no operation
+// holds one while its call is out.
 export class BrowserOperations {
+  readonly #fleet: BrowserFleet;
   readonly #db: Db;
   readonly #controller: BrowserControllerPort | undefined;
   readonly #limit: Record<Lane, number>;
@@ -205,12 +215,23 @@ export class BrowserOperations {
   readonly #queues = new Map<string, Waiting[]>();
   #pending: BrowserJob[] = [];
 
-  constructor(db: Db, controller: BrowserControllerPort | undefined) {
+  constructor(
+    db: Db,
+    controller: BrowserControllerPort | undefined,
+    fleet: BrowserFleet = firstFleet,
+  ) {
+    this.#fleet = fleet;
     this.#db = db;
     this.#controller = controller;
     const size = databasePoolSize(db);
-    this.#limit = { open: 4, exit: 2, stop: size >= 5 ? 2 : 1 };
-    this.#interactive = Math.max(1, size - this.#limit.stop - 1);
+    if (fleet === firstFleet) {
+      this.#limit = { open: 4, exit: 2, stop: size >= 5 ? 2 : 1 };
+      this.#interactive = Math.max(1, size - this.#limit.stop - 1);
+    } else {
+      // No exits: nobody's own computer carries a browser there.
+      this.#limit = { open: 4, exit: 0, stop: 2 };
+      this.#interactive = 4;
+    }
   }
 
   #available(lane: Lane) {
@@ -240,6 +261,7 @@ export class BrowserOperations {
         },
         started,
         lane === "open",
+        this.#fleet,
       );
       const result = await work(op);
       op.remaining();

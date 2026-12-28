@@ -87,6 +87,7 @@ export async function startControlPlane(
   let runBilling = (): void => undefined;
   // The store reports billing attention before the server and its logger exist.
   let logger: Parameters<typeof logAccountEvent>[0] | undefined;
+  let secondDatabase: typeof database | undefined;
   try {
     await migrateControlPlaneToLatest(database);
     const cloud = config.cloudComputers;
@@ -98,6 +99,12 @@ export async function startControlPlane(
             async (id) => (await transfers?.copyOffer(id, ["agent-home"])) ?? null,
           )
         : undefined;
+    // All that its browser service's calls and passes get. The others' connections stay theirs.
+    if (workspaces?.secondBrowserController)
+      secondDatabase = createControlPlaneDatabase({
+        connectionString: config.databaseUrl,
+        maxConnections: 1,
+      });
     const appleSignIn = config.appleSignIn;
     const secrets = new CloudComputerSecretCipher(config.adoptionOperationKey);
     const auth = createControlPlaneAuth(database, {
@@ -156,6 +163,7 @@ export async function startControlPlane(
       cloud && stripe && cloudCipher
         ? new CloudComputerStore(database, {
             ...(workspaces ? { workspaces } : {}),
+            secondDatabase,
             config: cloud,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
@@ -558,12 +566,14 @@ export async function startControlPlane(
           await server.close();
           // Last, since it may wait for an answer from the Internet. It ends with a write.
           await releasePass;
+          await secondDatabase?.destroy();
           await database.destroy();
         })();
         return closePromise;
       },
     };
   } catch (error) {
+    await secondDatabase?.destroy();
     await database.destroy();
     throw error;
   }

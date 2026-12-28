@@ -1,5 +1,7 @@
 import { requireDeploymentAddress } from "../database/deployment-addresses.js";
+import { BrowserOnly } from "./browser-only.js";
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
+import { firstFleet, secondFleet, type BrowserFleet } from "./browser-fleet.js";
 import { FleetEgress } from "./fleet-egress.js";
 import {
   currentHomeRelease,
@@ -186,6 +188,8 @@ function claimSuperseded() {
 
 export interface StoreOptions {
   readonly workspaces?: WorkspaceProvider;
+  /** Connections of its own for the second browser service's calls (`BrowserOperations`). */
+  readonly secondDatabase?: Database | undefined;
   readonly config: CloudComputerConfig;
   readonly accountOrigin: URL;
   /** The account's portal, which every Home it boots links to; sent only when it is HTTPS. */
@@ -212,7 +216,9 @@ export function releaseFeedTag(feed: CloudComputerReleaseFeedResponse) {
 export class CloudComputerStore {
   readonly browsers: CloudBrowsers;
   readonly fleetEgress: FleetEgress;
+  readonly secondEgress: FleetEgress;
   readonly invitations: CloudComputerInvitations;
+  readonly browserOnly: BrowserOnly;
   readonly #db: Database;
   readonly #options: StoreOptions;
   readonly #now: () => Date;
@@ -225,16 +231,30 @@ export class CloudComputerStore {
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
     this.fleetEgress = new FleetEgress(database, options.cipher);
+    this.secondEgress = new FleetEgress(database, options.cipher, secondFleet);
     this.invitations = new CloudComputerInvitations(database, options.config.sales);
     this.browsers = new CloudBrowsers(database, {
       now: this.#now,
       who: (id) => options.cipher.browserSignIn(id),
       controller: options.workspaces?.browserController,
+      secondController: options.workspaces?.secondBrowserController,
+      secondDatabase: options.secondDatabase,
       ...this.#portal(),
       deviceExit: options.workspaces?.deviceExit === true,
-      proxy: (tx, id, checkOnly) => this.fleetEgress.login(tx, id, checkOnly),
+      proxy: (tx, id, checkOnly, fleet = firstFleet) =>
+        this.egressOf(fleet).login(tx, id, checkOnly),
       hasWayOut: (tx, id) => this.fleetEgress.hasWayOut(tx, id),
     });
+    this.browserOnly = new BrowserOnly(database, {
+      browsers: this.browsers,
+      now: this.#now,
+      keyed: (text) => options.cipher.browserSignIn(`person:${text}`),
+    });
+  }
+
+  /** The exits that this browser service knows. */
+  egressOf(fleet: BrowserFleet) {
+    return fleet === firstFleet ? this.fleetEgress : this.secondEgress;
   }
 
   /** The not-ready limit: also the ready stretch that closes a run of outages. */
@@ -690,6 +710,7 @@ export class CloudComputerStore {
       .selectFrom("cloudComputers")
       .select("stripeCustomerId")
       .where("accountId", "=", accountId)
+      .where("browserOnly", "=", false)
       .orderBy("createdAt", "desc")
       .executeTakeFirst();
     if (!billing) throw missing();
@@ -1234,6 +1255,7 @@ export class CloudComputerStore {
         .selectFrom("cloudComputers")
         .select("stripeSubscriptionId")
         .where("id", "=", id)
+        .where("browserOnly", "=", false)
         .executeTakeFirst();
       if (!row) throw missing();
       if (!isGiven(row.stripeSubscriptionId))
@@ -1565,6 +1587,7 @@ export class CloudComputerStore {
       await run(() =>
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
+    await run(() => this.browserOnly.sweep(db));
     // Lapsed for longer than kept: let the Opensteer go, then delete.
     if (this.#options.deletesLapsed)
       for (const row of await this.#lapsesOver(db))
@@ -3539,6 +3562,7 @@ export class CloudComputerStore {
       .selectFrom("cloudComputers")
       .selectAll()
       .where("accountId", "=", accountId)
+      .where("browserOnly", "=", false)
       .orderBy("createdAt", "desc")
       .execute();
   }
@@ -3552,7 +3576,11 @@ export class CloudComputerStore {
     accountId: ControlPlaneAccountId | undefined,
     purpose: "read" | "mutation",
   ): Promise<CloudComputerView> {
-    let query = this.#db.selectFrom("cloudComputers").selectAll().where("id", "=", id);
+    let query = this.#db
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("id", "=", id)
+      .where("browserOnly", "=", false);
     if (accountId) query = query.where("accountId", "=", accountId);
     const row = await query.executeTakeFirst();
     if (!row) throw missing();
@@ -3563,6 +3591,7 @@ export class CloudComputerStore {
     const rows = await this.#db
       .selectFrom("cloudComputers")
       .selectAll()
+      .where("browserOnly", "=", false)
       .orderBy("createdAt", "desc")
       .execute();
     return Promise.all(rows.map((row) => this.#operatorView(row)));
@@ -3981,6 +4010,7 @@ export class CloudComputerStore {
           .selectFrom("cloudComputers")
           .select(["adoptDeploymentId", "deploymentId", "bootstrapReceiptAt", "oidcClientId"])
           .where("id", "=", id)
+          .where("browserOnly", "=", false)
           .executeTakeFirst();
         const listed = provenDeployment(target);
         if (listed && !target?.adoptDeploymentId) {
@@ -4820,6 +4850,8 @@ async function lockedComputer(tx: TransactionDb, id: CloudComputerId) {
     .selectFrom("cloudComputers")
     .selectAll()
     .where("id", "=", id)
+    // Nothing here is for the row of somebody without a computer; `BrowserOnly` has its own.
+    .where("browserOnly", "=", false)
     .forNoKeyUpdate()
     .executeTakeFirst();
   if (!row) throw missing();

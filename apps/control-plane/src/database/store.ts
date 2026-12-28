@@ -128,6 +128,13 @@ interface ControlPlaneStoreOptions {
  */
 const isPersonalHome = sql<boolean>`coalesce(deployments.authority_envelope->'document'->'deploymentShape'->>'kind','personal')='personal'`;
 
+/** What else has to know of an Account that is being deleted: reads at the beginning, before
+ * anything of it goes, and answers what to write once its rows are held. */
+export type AccountDeleting = (
+  tx: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+) => Promise<() => Promise<void>>;
+
 export class ControlPlaneStore {
   readonly #database: Kysely<ControlPlaneDatabaseSchema>;
   readonly #issuer: string;
@@ -1421,8 +1428,13 @@ export class ControlPlaneStore {
    * revoked: a tunnel left behind would outlive every row that names it. Hosts learn nothing here,
    * so they keep running and find out on their next call.
    */
-  async deleteAccount(accountId: ControlPlaneAccountId, attemptId: string): Promise<void> {
+  async deleteAccount(
+    accountId: ControlPlaneAccountId,
+    attemptId: string,
+    deleting?: AccountDeleting,
+  ): Promise<void> {
     await this.#database.transaction().execute(async (transaction) => {
+      const keep = await deleting?.(transaction, accountId);
       await transaction.deleteFrom("authAccounts").where("userId", "=", accountId).execute();
       const account = await transaction
         .selectFrom("users")
@@ -1489,6 +1501,7 @@ export class ControlPlaneStore {
           .where("ownerAccountId", "=", accountId)
           .execute();
       }
+      await keep?.();
       await lockBrowserLogout(transaction, accountId);
       await lockRefreshTokens(transaction, accountId);
       await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();

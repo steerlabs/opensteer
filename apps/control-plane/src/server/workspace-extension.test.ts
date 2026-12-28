@@ -16,12 +16,22 @@ import { workspaceDependencies, WorkspaceExtensionError } from "./workspace-exte
 // server, database connection or background services are started in this test.
 const startup = vi.hoisted(() => ({
   database: { destroy: vi.fn(async () => {}) },
+  second: { destroy: vi.fn(async () => {}) },
   migrate: vi.fn(async () => {}),
   auth: vi.fn(),
-  store: vi.fn<(database: unknown, options: { workspaces?: WorkspaceProvider }) => void>(),
+  store:
+    vi.fn<
+      (
+        database: unknown,
+        options: { workspaces?: WorkspaceProvider; secondDatabase?: unknown },
+      ) => void
+    >(),
   reachedStore: new Error("Reached the Cloud Computer store"),
 }));
-vi.mock("../database/database.js", () => ({ createControlPlaneDatabase: () => startup.database }));
+vi.mock("../database/database.js", () => ({
+  createControlPlaneDatabase: ({ maxConnections }: { maxConnections?: number }) =>
+    maxConnections === 1 ? startup.second : startup.database,
+}));
 vi.mock("../database/migrations.js", () => ({ migrateControlPlaneToLatest: startup.migrate }));
 vi.mock("../auth/auth.js", () => ({ createControlPlaneAuth: startup.auth }));
 vi.mock("../cloud-computers/store.js", () => ({
@@ -214,6 +224,29 @@ describe("Account workspace extension", () => {
       expect(await full.verifyPermit()).toBe(true);
     } finally {
       await app.close();
+    }
+  });
+
+  it("gives a second browser service one connection of its own, and starts without one that is none", async () => {
+    const mounted = async (secondBrowserController: unknown) => {
+      const extension = {
+        apiVersion: 1,
+        open: async () => ({ ...provider, register() {}, secondBrowserController }),
+      };
+      startup.store.mockClear();
+      startup.second.destroy.mockClear();
+      await expect(start(async () => extension)).rejects.toBe(startup.reachedStore);
+      return startup.store.mock.calls[0]!;
+    };
+    const [database, { workspaces, secondDatabase }] = await mounted(async () => "answer");
+    expect(await workspaces!.secondBrowserController!({} as never)).toBe("answer");
+    expect([database, secondDatabase]).toEqual([startup.database, startup.second]);
+    expect(database).not.toBe(secondDatabase);
+    expect(startup.second.destroy).toHaveBeenCalledTimes(1);
+    for (const none of [undefined, "not one"]) {
+      const [, options] = await mounted(none);
+      expect(options.workspaces).not.toHaveProperty("secondBrowserController");
+      expect(options.secondDatabase).toBeUndefined();
     }
   });
 

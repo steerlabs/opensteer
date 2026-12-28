@@ -538,6 +538,7 @@ export function registerCloudComputerRoutes(
     registerBrowserAppRoutes(app, {
       authenticator,
       browsers: store.browsers,
+      browserOnly: store.browserOnly,
       ...options.browserApps,
       allow: (accountId, request) => limit.allow(accountId, request),
     });

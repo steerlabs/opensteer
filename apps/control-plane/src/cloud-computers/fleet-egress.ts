@@ -5,11 +5,12 @@ import type { Kysely, Transaction } from "kysely";
 import { z } from "zod";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { firstFleet, secondFleet, type BrowserFleet } from "./browser-fleet.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
 
 type Db = Kysely<ControlPlaneDatabaseSchema>;
 type Tx = Transaction<ControlPlaneDatabaseSchema>;
-const table = "cloudComputerEgressEndpoints";
+const firstTable = "cloudComputerEgressEndpoints";
 const credential = z
   .string()
   .regex(/\S/)
@@ -47,14 +48,28 @@ export function readFleetRegistration(path: string): unknown {
   }
 }
 
+/** An exit's file, and which browser service knows it: `"fleet":"s"` for the second. */
+export function ofFleet(input: unknown): { fleet: BrowserFleet; registration: unknown } {
+  const value = z.looseObject({ fleet: z.literal(secondFleet).optional() }).safeParse(input).data;
+  if (!value) throw invalid();
+  const { fleet = firstFleet, ...registration } = value;
+  return { fleet, registration };
+}
+
 /** The exits browsers reach the web through. The browser service knows each address; the Account
- * holds the login, sealed, and which computer has it. */
+ * holds the login, sealed, and which computer has it. Each service has a table of its own, for its
+ * own people. */
 export class FleetEgress {
   readonly #db: Db;
   readonly #cipher: CloudComputerSecretCipher;
-  constructor(db: Db, cipher: CloudComputerSecretCipher) {
+  readonly #table: typeof firstTable;
+  readonly #second: boolean;
+  constructor(db: Db, cipher: CloudComputerSecretCipher, fleet: BrowserFleet = firstFleet) {
     this.#db = db;
     this.#cipher = cipher;
+    this.#second = fleet === secondFleet;
+    // The same columns (browser-fleet-migration.ts).
+    this.#table = this.#second ? ("cloudBrowserSecondExits" as typeof firstTable) : firstTable;
   }
 
   /** Registers an exit, or puts a released one back with a new password. */
@@ -71,14 +86,14 @@ export class FleetEgress {
     };
     return this.#db.transaction().execute(async (tx) => {
       const inserted = await tx
-        .insertInto(table)
+        .insertInto(this.#table)
         .values({ id, url: null, username: null, computerId: null, ...credentials })
         .onConflict((o) => o.column("id").doNothing())
         .returning("id")
         .executeTakeFirst();
       if (inserted) return inserted;
       const row = await tx
-        .selectFrom(table)
+        .selectFrom(this.#table)
         .select("sealedPassword")
         .where("id", "=", id)
         .where("url", "is", null)
@@ -89,7 +104,7 @@ export class FleetEgress {
       if (!row || this.#cipher.open(`egress:${id}`, 1, row.sealedPassword) === password)
         throw new ControlPlaneError("conflict", "This exit is in use or needs a new password");
       return tx
-        .updateTable(table)
+        .updateTable(this.#table)
         .set({ ...credentials, retired: false })
         .where("id", "=", id)
         .returning("id")
@@ -102,7 +117,7 @@ export class FleetEgress {
   async login(tx: Tx, computerId: CloudComputerId, checkOnly = false) {
     if (!checkOnly && !(await this.#assigned(tx, computerId))) await this.#take(tx, computerId);
     const row = await tx
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select(["id", "country", "sealedUsername", "sealedPassword"])
       .where("computerId", "=", computerId)
       .where("sealedUsername", "is not", null)
@@ -130,13 +145,15 @@ export class FleetEgress {
         .where("id", "=", computerId)
         .where("accountId", "is not", null)
         .where("deletionRequestedAt", "is", null)
-        .where("tombstonedAt", "is", null)
+        .where((eb) =>
+          this.#second ? eb("browserOnly", "=", true) : eb("tombstonedAt", "is", null),
+        )
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer was not found");
       // The one it has and the one it gets, in id order as every writer of two locks them.
       await tx
-        .selectFrom(table)
+        .selectFrom(this.#table)
         .select("id")
         .where((eb) => eb.or([eb("computerId", "=", computerId), eb("id", "=", exitId)]))
         .orderBy("id")
@@ -144,13 +161,13 @@ export class FleetEgress {
         .execute();
       // An exit somebody has used is given out again only with a new password.
       await tx
-        .updateTable(table)
+        .updateTable(this.#table)
         .set({ computerId: null, needsRotation: true })
         .where("computerId", "=", computerId)
         .where("id", "!=", exitId)
         .execute();
       const assigned = await tx
-        .updateTable(table)
+        .updateTable(this.#table)
         .set({ computerId })
         .where("id", "=", exitId)
         .where("sealedUsername", "is not", null)
@@ -167,7 +184,7 @@ export class FleetEgress {
   /** Takes a free exit out of use. */
   async remove(exitId: string) {
     const removed = await this.#db
-      .updateTable(table)
+      .updateTable(this.#table)
       .set({ needsRotation: true, retired: true })
       .where("id", "=", exitId)
       .where("sealedUsername", "is not", null)
@@ -181,7 +198,7 @@ export class FleetEgress {
   /** For the operator: never a login. */
   list() {
     return this.#db
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select(["id", "country", "computerId", "needsRotation"])
       .where("sealedUsername", "is not", null)
       .where("retired", "=", false)
@@ -191,7 +208,7 @@ export class FleetEgress {
 
   async count(db: Db) {
     const { registered, free } = await db
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select((eb) => [
         eb.fn.countAll<string>().as("registered"),
         eb.fn
@@ -209,7 +226,7 @@ export class FleetEgress {
   /** Which of these computers have an exit. */
   async assigned(computerIds: readonly CloudComputerId[]) {
     const rows = await this.#db
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select("computerId")
       .where("computerId", "in", computerIds)
       .where("sealedUsername", "is not", null)
@@ -221,7 +238,7 @@ export class FleetEgress {
    * opening would take. */
   async hasWayOut(tx: Tx, computerId: CloudComputerId) {
     const way = await tx
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select("id")
       .where("sealedUsername", "is not", null)
       .where((eb) =>
@@ -241,7 +258,7 @@ export class FleetEgress {
 
   #assigned(tx: Tx, computerId: CloudComputerId) {
     return tx
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select("id")
       .where("computerId", "=", computerId)
       .where("sealedUsername", "is not", null)
@@ -258,7 +275,7 @@ export class FleetEgress {
       .executeTakeFirst();
     if (await this.#assigned(tx, computerId)) return;
     const free = await tx
-      .selectFrom(table)
+      .selectFrom(this.#table)
       .select("id")
       .where("computerId", "is", null)
       .where("sealedUsername", "is not", null)
@@ -270,6 +287,6 @@ export class FleetEgress {
       .skipLocked()
       .executeTakeFirst();
     if (!free) return;
-    await tx.updateTable(table).set({ computerId }).where("id", "=", free.id).execute();
+    await tx.updateTable(this.#table).set({ computerId }).where("id", "=", free.id).execute();
   }
 }

@@ -330,6 +330,8 @@ export const databaseLockOrder = [
   "control-plane:hosted_oauth_broker_refreshes",
   "control-plane:cloud_computer_provisioner_lease",
   "control-plane:cloud_computer_stripe_events",
+  // Who gets in, one after the other: held before the Account it is about.
+  "control-plane:admission_settings",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
   "advisory:cloud-browser",
@@ -360,9 +362,12 @@ export const databaseLockOrder = [
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
   "control-plane:cloud_computer_invitations",
+  "control-plane:admissions",
+  "control-plane:stopped_people",
   "control-plane:cloud_computer_checkouts",
   "control-plane:cloud_computers",
   "control-plane:cloud_computer_egress_endpoints",
+  "control-plane:cloud_browser_second_exits",
   // 0074 numbers a stop on the browser AFTER writing the sign-in.
   // Issuance and end acknowledgement must follow that same order.
   "control-plane:cloud_browser_sign_ins",

@@ -878,6 +878,104 @@ test("the optional connection adds exactly one destination and one read-only mou
   refused({ live: half, configText: connected() });
 });
 
+const second = {
+  slug: "remote2",
+  origin: "https://control.second.internal:8443",
+  domain: "second.example.org",
+  egress: "10.43.0.11/32",
+  "file.ca.crt": "projects/other-service/secrets/example-remote2-ca/versions/1",
+  "file.client.key": "projects/other-service/secrets/example-remote2-key/versions/2",
+};
+const both = (patch = {}, first = connection) =>
+  JSON.stringify({ ...config, connection: first, secondConnection: { ...second, ...patch } });
+
+test("a second connection stands beside the first and changes nothing of it, coming or going", (t) => {
+  const one = release({ configText: connected() });
+  const result = release({ configText: both() });
+  assert.equal(result.status, 0, result.output);
+  assert.doesNotMatch(result.output, /other-service|control.second|10\.43\.0\.11|client\.key/);
+  if (!result.rendered) return t.skip("requires Kustomize");
+  const volume = "account-extension-second-connection";
+  const marker = "opensteer.dev/" + volume;
+  const rendered = objects(result);
+  const [deployment, policy] = ["Deployment", "NetworkPolicy"].map((kind) =>
+    rendered.find((o) => o.kind === kind),
+  );
+  const pod = deployment.spec.template.spec;
+  const route = deployment.metadata.annotations[marker];
+  const key = rendered.find((o) => o.metadata.name.startsWith("account-connection-" + route));
+  const live = {
+    ...readyAccount,
+    spec: structuredClone(deployment.spec),
+    metadata: {
+      ...readyAccount.metadata,
+      annotations: { ...readyAccount.metadata.annotations, ...deployment.metadata.annotations },
+    },
+  };
+  // What is there because of it, and nothing else.
+  delete deployment.metadata.annotations[marker];
+  const taken = (list, wanted) => list.splice(list.findIndex(wanted), 1)[0];
+  const [account] = pod.containers;
+  assert.deepEqual(
+    ["CONTROLLER", "DOMAIN"].map((name) =>
+      taken(account.env, (entry) => entry.name === "OPENSTEER_EXAMPLE_REMOTE2_" + name),
+    ),
+    [
+      { name: "OPENSTEER_EXAMPLE_REMOTE2_CONTROLLER", value: second.origin },
+      { name: "OPENSTEER_EXAMPLE_REMOTE2_DOMAIN", value: second.domain },
+    ],
+  );
+  assert.deepEqual(
+    taken(account.volumeMounts, (entry) => entry.name === volume),
+    { name: volume, readOnly: true, mountPath: "/var/run/opensteer-example-remote2" },
+  );
+  assert.equal(
+    taken(pod.volumes, (entry) => entry.name === volume).csi.volumeAttributes.secretProviderClass,
+    key.metadata.name,
+  );
+  assert.deepEqual(policy.spec.egress.pop(), {
+    to: [{ ipBlock: { cidr: second.egress } }],
+    ports: [{ protocol: "TCP", port: 8443 }],
+  });
+  assert.deepEqual(
+    rendered.filter((o) => o !== key),
+    objects(one),
+  );
+  // An Account with one gets the other, and is refused whenever a live one is not named.
+  const before = structuredClone(live);
+  delete before.metadata.annotations[marker];
+  before.spec = objects(one).find((o) => o.kind === "Deployment").spec;
+  assert.equal(release({ live: before, configText: both() }).status, 0);
+  assert.equal(release({ live, configText: both() }).status, 0);
+  refused({ live });
+  refused({ live, configText: connected() });
+  refused({ live, configText: both({ egress: "10.43.0.12/32" }) });
+  const withdraw = live.metadata.annotations["opensteer.dev/account-extension-connection"];
+  refused({ live, configText: both({}, { withdraw }) });
+  refused({ live, configText: JSON.stringify({ ...config, connection: { withdraw } }) });
+  const away = (id) =>
+    JSON.stringify({ ...config, connection, secondConnection: { withdraw: id } });
+  refused({ live, configText: away("0".repeat(20)) });
+  // Taken out again, the first keeps its rule and its mount, in one apply.
+  const removal = release({ live, configText: away(route) });
+  assert.equal(removal.status, 0, removal.output);
+  assert.equal(removal.applied, one.applied);
+  assert.equal(removal.after, "");
+});
+
+test("refuses a second connection that is alone or shares a name with the first", () => {
+  assert.equal(release({ configText: both() }).status, 0);
+  refused({ configText: JSON.stringify({ ...config, secondConnection: second }) });
+  for (const key of ["slug", "origin", "domain", "egress"])
+    refused({ configText: both({ [key]: connection[key] }) });
+  refused({ configText: both({ "file.ca.crt": files["file.ca.crt"] }) });
+  refused({ configText: both({ origin: "http://control.second.internal" }) });
+  refused({ configText: both({ command: "private-value" }) });
+  refused({
+    configText: both().replace('"secondConnection":', '"secondConnection":{},"secondConnection":'),
+  });
+});
+
 test("implicit and explicit HTTPS port 443 produce the same connection and network rule", (t) => {
   const origin = "https://control.example.internal";
   const implicit = release({ configText: connected({ origin }) });

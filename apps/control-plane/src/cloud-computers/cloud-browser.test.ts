@@ -8,8 +8,17 @@ import { browserExit, controllerBodies, type ControllerRequest } from "./cloud-b
 // Strict here so new wire fields get reviewed. Live replies cross the port as unknown.
 const waiting = z.strictObject({ waiting: z.string() });
 const closed = z.strictObject({ closed: z.literal(true) });
-const issued = z.union([z.strictObject({ url: z.url() }), waiting, closed]);
-const stopped = z.strictObject({ stopped: z.literal(true) });
+const issued = z.union([
+  z.strictObject({ url: z.url(), bound: z.literal(true).optional() }),
+  waiting,
+  closed,
+]);
+// With a reason: its Account stopped the browser for good. Without: this one sign-in was ended.
+const stopped = z.strictObject({
+  stopped: z.literal(true),
+  reason: z.literal("stopped").optional(),
+});
+const took = z.int().nonnegative().nullable();
 const version = z.int().nonnegative();
 const selection = { exit: browserExit.nullable() };
 const selected = { exit: browserExit, applies: z.literal("next-start") };
@@ -45,6 +54,14 @@ const replies = {
   "/end": {
     200: z.strictObject({ ended: z.literal(true) }),
     503: z.strictObject({ error: z.literal("unavailable") }),
+  },
+  "/stop": {
+    200: z.union([
+      z.strictObject({ stopped: z.literal(true), sessionsEndedMs: took, handedBackMs: took }),
+      z.strictObject({ stopped: z.literal(false) }),
+      closed,
+    ]),
+    409: z.strictObject({ conflict: z.literal(true) }),
   },
   "/close": {
     200: z.union([waiting, z.strictObject({ closed: z.literal(true), ms: z.int().nonnegative() })]),

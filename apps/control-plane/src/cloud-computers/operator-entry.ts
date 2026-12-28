@@ -22,9 +22,10 @@ export async function operateCloudComputers(
     maxConnections: 2,
   });
   try {
-    // Only a new computer asks who builds its Linux, and whether there is room for one more.
+    // Only a new computer asks who builds its Linux, and whether there is room for one more; and
+    // only opening places whether there is a browser fleet for whoever comes.
     const { workspaces } =
-      args[0] === "give"
+      args[0] === "give" || (args[0] === "browser-only" && args[1] === "set" && args[2] !== "0")
         ? workspaceDependencies(config, env.OPENSTEER_ACCOUNT_WORKSPACE_API, loadExtension)
         : {};
     const store = new CloudComputerStore(db, {

@@ -8,11 +8,14 @@ export async function resetManagedCloudTables(database: Kysely<ControlPlaneDatab
     truncate table
       cloud_browser_exit_devices, cloud_browser_sign_ins, cloud_browser_grants, cloud_computer_browsers,
       cloud_computer_invitations, cloud_computer_health, home_releases,
-      cloud_computer_egress_endpoints, cloud_computer_backup_namespaces,
+      cloud_computer_egress_endpoints, cloud_browser_second_exits, cloud_computer_backup_namespaces,
       cloud_computer_backup_targets, cloud_computer_provisioner_lease,
       browser_pool_slots, browser_pool_hosts,
-      cloud_computers, cloud_computer_stripe_events, cloud_computer_checkouts
+      cloud_computers, cloud_computer_stripe_events, cloud_computer_checkouts, admissions, stopped_people
   `.execute(database);
+  await sql`update admission_settings
+    set places = default, browsers_each = default, days = default, terms = default,
+      paused = default`.execute(database);
   await database.deleteFrom("deployments").where("oidcClientId", "like", "occ\\_%").execute();
   await database.deleteFrom("oauthClients").where("clientId", "like", "occ\\_%").execute();
 }

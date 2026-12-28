@@ -68,6 +68,10 @@ function withSafeRegistration(provider: WorkspaceProvider): WorkspaceProvider {
     ...(provider.browserController
       ? { browserController: provider.browserController.bind(provider) }
       : {}),
+    // Never a reason not to start.
+    ...(typeof provider.secondBrowserController === "function"
+      ? { secondBrowserController: provider.secondBrowserController.bind(provider) }
+      : {}),
     views: provider.views.bind(provider),
     change: provider.change.bind(provider),
     ...(provider.checkPersonalLinuxCapacity
