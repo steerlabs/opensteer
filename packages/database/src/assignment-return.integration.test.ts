@@ -2133,6 +2133,103 @@ describeStore("Assignment result delivery", (it) => {
     },
   );
 
+  it.for([
+    ["at-work", "is still at work"],
+    ["answered", "has just answered"],
+  ] as const)("starts nothing again two levels down after a Stop from a linked chat (the helper $1), and hands out new work after it", async ([
+    helperState,
+  ], { storeFixture }) => {
+    const s = await deliveryFixture(storeFixture, `linked-chat-stop-${helperState}`);
+    const { environmentId, runnerBootId, runnerId, userId } = s.f;
+    const task = s.f.thread.id;
+    const worker = await s.delegate("Plan the release");
+    const helper = await s.delegate("Check the licences", {
+      kind: "run",
+      parentRunId: worker.run.id,
+      parentThreadId: worker.thread.id,
+    });
+    // The worker has nothing to do until its helper answers.
+    await worker.settle("Waiting for the licences.");
+    if (helperState === "answered") await helper.settle("All licences are fine.");
+    const stop = {
+      type: "thread.stop" as const,
+      idempotencyKey: "stop",
+      threadId: task,
+      requestedBy: userId,
+      subject: { kind: "person" as const },
+      authoritySource: {
+        kind: "mcp" as const,
+        callerKind: "connection" as const,
+        callerKey: "connection:linked-chat",
+        chat: { occurredAt: new Date().toISOString() },
+      },
+    };
+    const { threadIds } = await s.store.taskStopScope(stop);
+    expect(threadIds).toEqual(expect.arrayContaining([task, worker.thread.id]));
+    const { interruptCommands } = (await s.store.stopTask(stop, new Set(threadIds)))!;
+    for (const { id } of interruptCommands) await s.store.claimCommand(id, `claim-${id}`);
+    const interrupted = { type: "run.interrupted" as const, data: { status: "interrupted" as const } };
+    const ordinal = async (runId: RunId) =>
+      (
+        await s.database
+          .selectFrom("runs")
+          .select("nextRunnerOrdinal")
+          .where("id", "=", runId)
+          .executeTakeFirstOrThrow()
+      ).nextRunnerOrdinal;
+    await s.store.commitRunnerEvent({
+      environmentId,
+      runnerBootId,
+      runnerId,
+      event: pendingEvent({
+        environmentId,
+        threadId: task,
+        runId: s.f.run.id,
+        bindingGeneration: s.f.bindingGeneration,
+        ordinal: await ordinal(s.f.run.id),
+        ...interrupted,
+      }),
+    });
+    if (helperState === "at-work")
+      await helper.emit({ ordinal: await ordinal(helper.run.id), ...interrupted });
+    const queued = async () =>
+      (
+        await s.database
+          .selectFrom("runs")
+          .select(["id", "threadId"])
+          .where("threadId", "in", threadIds)
+          .where("status", "in", ["queued", "starting", "running", "waiting"])
+          .execute()
+      ).map(({ id, threadId }) => ({ id, threadId }));
+    await s.store.drainPendingAssignmentReturns();
+    await s.store.drainPendingAssignmentReturns();
+    expect(await queued()).toEqual([]);
+
+    // The person's next message goes on, and so does whatever it hands to the same worker.
+    await s.store.enqueueThreadInput({
+      requestedBy: userId,
+      threadId: task,
+      idempotencyKey: "go-on",
+      policy: "queue",
+      source: { kind: "human" },
+      content: [{ type: "text", text: "Only the plan, please" }],
+    });
+    const [next] = await queued();
+    expect(await queued()).toEqual([{ id: next!.id, threadId: task }]);
+    await startPersonalQueuedRunFixture(s.store, next!.id, runnerBootId);
+    await s.store.enqueueThreadInput({
+      requestedBy: userId,
+      threadId: worker.thread.id,
+      idempotencyKey: "new-work",
+      policy: "queue",
+      source: { kind: "agent", runId: next!.id },
+      content: [{ type: "text", text: "Write the plan without the licences" }],
+    });
+    expect((await queued()).map(({ threadId }) => threadId).sort()).toEqual(
+      [task, worker.thread.id].sort(),
+    );
+  });
+
   it("goes on in a chat when a subtask is cut short by anything but Stop", async ({
     storeFixture,
   }) => {

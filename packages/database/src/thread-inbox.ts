@@ -220,7 +220,7 @@ import {
   lockThreadCaller,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
-import { runLiveAssignment } from "./work-predicates.js";
+import { assignmentsAbove, runLiveAssignment } from "./work-predicates.js";
 
 function canManageQueuedInput(
   row: {
@@ -5716,11 +5716,17 @@ async function deliverAssignmentReturnTransaction(
   // has a result Run and needs to tell the parent it will not finish. Stop holds an ordinary
   // parent's queue; a chat's goes on, so there what the person stopped waits for its next turn
   // instead of starting one. So does a task's after a Stop from its linked chat: whatever it had
-  // handed out by then waits, also a result just on its way back.
+  // handed out by then waits, also a result just on its way back. That Stop stands at the task the
+  // chat is linked to and names what it reached below: a worker it stopped starts no more either.
   const stoppedFromChat = await transaction
     .selectFrom("commands")
     .select("id")
-    .where("threadId", "=", parent.id)
+    .where(
+      sql<boolean>`thread_id in (select ${parent.id}::text union
+          select parent_thread_id from delegations where id in ${assignmentsAbove([parent.id])})
+        and (thread_id = ${parent.id}
+          or payload->'edges' @> ${jsonValue([{ childThreadId: parent.id }])})`,
+    )
     .where("type", "=", "thread.stop")
     .where(sql<boolean>`authority_source->'chat' is not null`)
     .where("createdAt", ">=", assignment.createdAt)
