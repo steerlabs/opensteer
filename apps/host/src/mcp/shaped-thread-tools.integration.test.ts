@@ -2163,6 +2163,13 @@ describeStore("shaped agent task tools", (it) => {
         String(i),
       );
     }
+    // Visiting the same tab in another run must not take a second slot.
+    await place(
+      storeFixture,
+      { ...f, run: { ...f.run, id: runIds.at(-2)! } },
+      { kind: "browser", sessionId, surfaceId: BrowserSurfaceIdSchema.parse("tab-29") },
+      "Same tab, other run",
+    );
     const last = { ...f, run: { ...f.run, id: runIds.at(-1)! } };
     await place(
       storeFixture,
