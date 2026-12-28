@@ -4,7 +4,7 @@ import { splitLocalMessages, waitingMessageRows } from "./message-delivery-view.
 import { visibleTranscript } from "./transcript.js";
 import type { TranscriptEntry } from "./client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createId } from "@opensteer/core";
+import { createId, opensteerMovedReason } from "@opensteer/core";
 import {
   createMessageOutbox,
   projectMessageOutbox,
@@ -103,6 +103,39 @@ describe("app lifetime message delivery", () => {
     await outbox.restoreDraft("first");
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toEqual(["first", "second"]);
+    expect(outbox.getSnapshot().messages).toEqual([]);
+    outbox.dispose();
+  });
+  it("goes on waiting when the computer it is sent to says that Opensteer has moved", async () => {
+    vi.useFakeTimers();
+    const refusal = (reason: string, retryable: boolean) =>
+      new HostClientRequestError({
+        code: "conflict",
+        message: "Opensteer moves",
+        reason,
+        retryable,
+        status: 409,
+      });
+    // Switching, then moved while that computer still runs, then the new one.
+    const answers = [refusal("home-waiting", true), refusal(opensteerMovedReason, false)];
+    const sent: string[] = [];
+    const outbox = createMessageOutbox({
+      session: controlledClientSession(),
+      storage: storage().port,
+      drafts: { restore: async () => "restored" },
+      dispatch: async (cmd) => {
+        const refused = answers.shift();
+        if (refused) throw refused;
+        sent.push(cmd.idempotencyKey);
+        return { messageId: "message", threadId: "thr_acknowledged" };
+      },
+    });
+    await outbox.enqueue(command("in the pause"));
+    await vi.advanceTimersByTimeAsync(0);
+    while (answers.length) await vi.advanceTimersByTimeAsync(500);
+    expect(outbox.getSnapshot().messages).toMatchObject([{ phase: "waiting" }]);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(sent).toEqual(["in the pause"]);
     expect(outbox.getSnapshot().messages).toEqual([]);
     outbox.dispose();
   });
