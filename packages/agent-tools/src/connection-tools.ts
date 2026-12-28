@@ -102,16 +102,6 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
       "Use taskId with opensteer_task_wait or opensteer_task_read.",
     ].join(" ");
   const { apps, phones } = connectionComputerKinds(grant);
-  if (
-    tool.name === "plugin_call" &&
-    grant.scope === "selected" &&
-    !givenResources(grant).some(
-      (resource) =>
-        (resource.kind === "plugin" || resource.kind === "device-thing") &&
-        resource.access === "read-write",
-    )
-  )
-    return descriptions.plugin_call + " Only read tools run.";
   if (tool.name === "computer_use")
     return [
       `Run JavaScript against one target from discover, up to ${callsLimit} characters. Pass computerId.`,
