@@ -1,3 +1,4 @@
+import type { HomeLeaving } from "@opensteer/protocol";
 import { ClientOperationError, type ClientFailureOptions } from "./operation-error.js";
 
 export type HostTransportErrorCode =
@@ -37,6 +38,12 @@ export class HostCapacityError extends Error {
 }
 
 /** The legacy code remains available when a peer cannot carry the observed failure. */
+/** The Home said that it goes away for a moment, and why (`homeLeavingCloseCode`). */
+export const homeLeavingReasons = {
+  updating: "home-updating",
+  switching: "home-switching",
+} as const satisfies Record<HomeLeaving, string>;
+
 export class HostTransportError extends ClientOperationError {
   readonly code: HostTransportErrorCode;
   readonly retryable: boolean;

@@ -2,6 +2,7 @@ import { discoverOAuthServerInfo } from "@modelcontextprotocol/sdk/client/auth.j
 import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -54,6 +55,7 @@ import {
 } from "@opensteer/database/test-support/store";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
+  homeLeavingCloseCode,
   runEventsCapability,
   runExecuteRequiredCapabilities,
   RunnerDescriptorSchema,
@@ -1176,7 +1178,10 @@ require("node:fs").readFileSync(process.argv[process.argv.indexOf("--token-file"
 require("node:http")
   .createServer((request, response) => response.writeHead(request.url === "/ready" ? 200 : 404).end())
   .listen(Number(at[1]), at[0]);
-process.on("SIGTERM", () => process.exit(0));
+process.on("SIGTERM", () => setTimeout(() => {
+  require("node:fs").writeFileSync(__dirname + "/connector-gone", "");
+  process.exit(0);
+}, 200));
 `;
 
 function connectMain(config: HostConfig, mainToken: string) {
@@ -2249,7 +2254,25 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     await closed(main.socket);
     main = undefined;
     const before = projections.length;
+    // Told that it stops for an update, it says so to every app while the way to them is open.
+    const app = new WebSocket(`ws://127.0.0.1:${config.port}/v1/realtime`, {
+      headers: { ...atRoute, cookie, origin: stable, ...apiVersionHeaders() },
+      handshakeTimeout: 10_000,
+    });
+    await once(app, "open");
+    const heard = once(app, "close").then(([code, why]) => ({
+      code: Number(code),
+      why: String(why),
+      connectorGone: existsSync(join(directory, "connector-gone")),
+    }));
+    host.leaveToUpdate();
     await host.close();
+    await expect(heard).resolves.toEqual({
+      code: homeLeavingCloseCode,
+      why: "updating",
+      connectorGone: false,
+    });
+    expect(existsSync(join(directory, "connector-gone"))).toBe(true);
     host = await start();
     await expect.poll(() => projections.length, { timeout: 60_000 }).toBeGreaterThan(before);
     await expect(access()).resolves.toEqual({

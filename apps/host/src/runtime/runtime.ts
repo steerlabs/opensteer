@@ -483,6 +483,8 @@ const localSetupEnrollmentLifetimeMilliseconds = 365 * 24 * 60 * 60 * 1_000;
 // what its AI engines offer. Nothing waits on the answer, so the deadline only
 // has to outlast a Runner that is still warming up.
 const harnessCatalogCaptureTimeoutMs = 30_000;
+/** A stop this long after the word of an update belongs to something else. */
+const updateStopMs = 5 * 60_000;
 
 /**
  * Registration work first, scheduling second.
@@ -646,6 +648,8 @@ export interface PersonalHostRuntime {
   /** Observes the current execution lease pass without starting or draining work. */
   settleExecutionLeases(): Promise<number>;
   close(): Promise<void>;
+  /** The machine is about to stop this Host for an update: `close()` then tells every app so. */
+  leaveToUpdate(): void;
   /** The shutdown step `close()` is waiting on, until it finishes. */
   closingStep(): string | undefined;
   listen(): Promise<string>;
@@ -786,6 +790,7 @@ export async function createHostRuntime(
   const startupSyncedConnections = new Set<string>();
   const startupCatalogRetries = new RunnerStartupCatalogRetryScheduler();
   let hostClosing = false;
+  let leavingToUpdateAt = Number.NEGATIVE_INFINITY;
   const deferStartupTask = (label: string, run: () => Promise<unknown>): void => {
     const task = Promise.resolve()
       .then(() => (hostClosing ? undefined : run()))
@@ -6599,6 +6604,8 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
+            // Before anything closes the way to them. They come back at the other computer.
+            realtime.leave("switching");
             options.onPersonalMovedAway?.();
             // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
@@ -6873,13 +6880,18 @@ export async function createHostRuntime(
         const notificationsClosed = notificationDispatcher?.close().catch((error) => {
           failures.push(error);
         });
+        // Before the connector: past it no word reaches an app any more.
+        if (performance.now() - leavingToUpdateAt < updateStopMs) realtime.leave("updating");
+        // It takes its leave of Cloudflare beside the steps below, and is gone before the HTTP server.
+        const connectorClosed = managedConnector?.close().catch((error) => {
+          failures.push(error);
+        });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
         managedWorkspace?.close();
         deviceAskReconciler?.close();
         await step("company", () => company.close());
         managedClaimer?.close();
-        await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
         await step("move copies", () => moveCopies.close());
         await step("temporary computers", () => temporaryComputers.close());
@@ -6938,6 +6950,7 @@ export async function createHostRuntime(
         liveText.close();
         refreshReturnHints.close();
         realtime.closeAll();
+        await step("connector", () => connectorClosed);
         await step("HTTP server", () => app.close());
         await step("admission", () => admission.close());
         await step("Run finishes", () => finishLoop?.close());
@@ -6962,6 +6975,9 @@ export async function createHostRuntime(
         exportCredentialKey = undefined;
         closingStep = undefined;
         if (failures.length) throw new AggregateError(failures, "Personal Host shutdown failed");
+      },
+      leaveToUpdate: () => {
+        leavingToUpdateAt = performance.now();
       },
       closingStep: () => {
         if (closingStep !== "database") return closingStep;
