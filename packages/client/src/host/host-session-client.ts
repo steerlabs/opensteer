@@ -1751,7 +1751,7 @@ export class HttpHostClient {
   getCachedTranscriptItem(threadId: string, itemId: string, nodeId?: string) {
     const scope = this.#detailScope(threadId, nodeId);
     const state = scope && this.#stream.peekDetail(scope)?.transcript.getSnapshot();
-    const item = state?.items.get(itemId);
+    const item = state?.items.get(itemId) ?? state?.messageContext?.items.get(itemId);
     if (!scope || !state?.synchronized || !item) return;
     return this.#bodies.peek(transcriptBodyKey(scope, state.generation, itemId), item.revision);
   }
@@ -3335,7 +3335,10 @@ export class HttpHostClient {
   /** Every Run whose browser use this Thread shows: its own, and its tasks' workers'. */
   #browserUsageRunIds(threadId: string): ReadonlySet<string> {
     const runIds = new Set<string>();
-    for (const entry of this.#reader(threadId)?.getSnapshot().entries ?? []) {
+    const view = this.#reader(threadId)?.getSnapshot();
+    for (const entry of view?.messageContext
+      ? [...view.entries, ...view.messageContext.entries]
+      : (view?.entries ?? [])) {
       if ("runId" in entry && entry.runId) runIds.add(entry.runId);
       if (entry.kind === "assignment") {
         runIds.add(entry.assignment.initialRunId);
@@ -3582,8 +3585,10 @@ export class HttpHostClient {
   #checkBrowserUsageRuns(): void {
     for (const threadId of [this.#activeThreadId, ...this.#observedThreads.keys()]) {
       if (!threadId || !this.#browserUsageRead.has(threadId)) continue;
-      const transcript = this.#reader(threadId)?.getSnapshot().entries ?? [];
+      const view = this.#reader(threadId)?.getSnapshot();
+      const transcript = view?.entries ?? [];
       const sources = [
+        view?.messageContext,
         transcript.length,
         transcript[0]?.id,
         transcript.at(-1)?.id,
