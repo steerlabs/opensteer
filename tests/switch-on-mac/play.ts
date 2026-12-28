@@ -407,7 +407,7 @@ class WebPage {
   }
   async answers(): Promise<boolean> {
     return this.shown.evaluate(async () => {
-      const response = await fetch("/v1/rpc/personal.shell.get", {
+      const response = await fetch("/v1/rpc/personal.shell.get?input=%7B%7D", {
         headers: { "x-opensteer-api-current": "81", "x-opensteer-api-version": "81" },
       });
       return response.ok;
