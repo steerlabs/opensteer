@@ -38,6 +38,8 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     counted this time. Refused for one that ever kept a lease or has an address.
   take-back <computer-id>
     Ends a given one. It is turned off, kept 30 days, then deleted. Until then, give brings it back.
+    One that Opensteer moved away from is off already, and its person can turn it on again. After
+    this they can't.
   lease-show | lease-release <holder>
   home-releases
     The version every Cloud Computer is given, and each release of the public list this Account

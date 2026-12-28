@@ -54,6 +54,8 @@ export interface CloudComputerTable {
   billingLapsedAt: Generated<Date | null>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
   leftAt: NullableTimestamp;
+  /** When an operator took a given one back: its person can't turn it on again, only `give` can. */
+  takenBackAt: NullableTimestamp;
   hostKeyFingerprint: string | null;
   lastError: CloudComputerReport["lastError"];
   operatorSuspension: string | null;

@@ -1126,17 +1126,9 @@ export class CloudComputerStore {
         again === undefined
           ? await this.invitations.account(person, tx)
           : await this.invitations.accountAhead(tx, person, again);
-      await lockAccountDeploymentCapacity(tx, accountId);
-      await lockSnapshotCapacity(tx);
-      if (!(await lockOwner(tx, accountId, now))) throw missing();
+      await lockGiving(tx, accountId, now);
       const beside = await oldEntriesBeside(tx, accountId, named, now);
-      const existing = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("accountId", "=", accountId)
-        .where("tombstonedAt", "is", null)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
+      const existing = await lockedComputerOf(tx, accountId);
       if (
         existing &&
         (existing.billingStatus !== "canceled" ||
@@ -1177,25 +1169,64 @@ export class CloudComputerStore {
         });
         return { id, given: true };
       }
-      const release = existing.leftAt ? await currentHomeRelease(tx, config) : undefined;
-      await tx
-        .updateTable("cloudComputers")
-        .where("id", "=", existing.id)
-        .set({
-          ...billing,
-          ...(release ? { ...this.#nextGeneration(existing, now, release), leftAt: null } : {}),
-          ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
-          billingStatus: "active",
-          billingLapsedAt: null,
-          ...transition(existing, desiredState(existing, "active"), now, this.#stableMs),
-          updatedAt: now,
-        })
-        .execute();
+      await this.#giveAgain(tx, existing, adopts, now);
       return { id: existing.id, given: true };
     });
   }
 
-  /** Ends a given Cloud Computer. It is kept as long as one whose payment lapsed, then deleted. */
+  /** One that was given before and has ended goes on, with its browser and files. */
+  async #giveAgain(tx: TransactionDb, existing: Computer, adopts: string | undefined, now: Date) {
+    const { config } = this.#options;
+    const release = existing.leftAt ? await currentHomeRelease(tx, config) : undefined;
+    await tx
+      .updateTable("cloudComputers")
+      .where("id", "=", existing.id)
+      .set({
+        ...givenBilling(),
+        billingCurrency: config.plan.currency,
+        ...(release ? { ...this.#nextGeneration(existing, now, release), leftAt: null } : {}),
+        ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
+        billingStatus: "active",
+        billingLapsedAt: null,
+        takenBackAt: null,
+        ...transition(existing, desiredState(existing, "active"), now, this.#stableMs),
+        updatedAt: now,
+      })
+      .execute();
+  }
+
+  /**
+   * Its person turns on a given one again that Opensteer left. Anything else is left as it is, and
+   * takes no lock: what is read again under the locks decides, so a second press finds it on.
+   */
+  async #returnToGiven(id: CloudComputerId, accountId: ControlPlaneAccountId) {
+    const seen = await this.#db
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("id", "=", id)
+      .where("accountId", "=", accountId)
+      .executeTakeFirst();
+    if (!seen || !returnsByItsPerson(seen)) return;
+    await this.#db.transaction().execute(async (tx) => {
+      const now = this.#now();
+      await lockGiving(tx, accountId, now);
+      const existing = await lockedComputerOf(tx, accountId);
+      if (existing?.id !== id || !returnsByItsPerson(existing)) return;
+      const adopts = await requireOpensteerSlotForCloudComputer(
+        tx,
+        accountId,
+        randomUUID(),
+        existing,
+        now,
+      );
+      await this.#giveAgain(tx, existing, adopts, now);
+    });
+  }
+
+  /**
+   * Ends a given Cloud Computer. It is kept as long as one whose payment lapsed, then deleted. The
+   * word is kept beside it, so it holds wherever its Opensteer is now, or goes while this is said.
+   */
   async takeBack(id: CloudComputerId) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await tx
@@ -1210,6 +1241,15 @@ export class CloudComputerStore {
           "This Cloud Computer was not given: it is paid for",
         );
       await this.#refreshSubscription(tx, row.stripeSubscriptionId, true);
+      // Whoever gave it again or resumed it meanwhile gave it another id: that word came later.
+      const taken = await tx
+        .updateTable("cloudComputers")
+        .set({ takenBackAt: this.#now() })
+        .where("id", "=", id)
+        .where("stripeSubscriptionId", "=", row.stripeSubscriptionId)
+        .returning("id")
+        .executeTakeFirst();
+      if (!taken) throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       return { id, given: false };
     });
   }
@@ -3910,6 +3950,7 @@ export class CloudComputerStore {
     accountId?: ControlPlaneAccountId,
     reason?: string,
   ) {
+    if (action === "resume" && accountId) await this.#returnToGiven(id, accountId);
     const subscription = await this.#db.transaction().execute(async (tx) => {
       let adoptingTransfers: readonly OpenTransferRow[] = [];
       let adoptingDeploymentId: string | null = null;
@@ -4748,6 +4789,24 @@ async function movableDeployment(
   return row && keepsLease(row) ? row.id : undefined;
 }
 
+/** The locks of giving somebody a computer, before any row of theirs is read. */
+async function lockGiving(tx: TransactionDb, accountId: ControlPlaneAccountId, now: Date) {
+  await lockAccountDeploymentCapacity(tx, accountId);
+  await lockSnapshotCapacity(tx);
+  if (!(await lockOwner(tx, accountId, now))) throw missing();
+}
+
+/** The person's one Cloud Computer, locked; none once it is gone for good. */
+function lockedComputerOf(tx: TransactionDb, accountId: ControlPlaneAccountId) {
+  return tx
+    .selectFrom("cloudComputers")
+    .selectAll()
+    .where("accountId", "=", accountId)
+    .where("tombstonedAt", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+}
+
 async function lockOwner(tx: TransactionDb, accountId: ControlPlaneAccountId, now: Date) {
   const owner = await tx
     .selectFrom("users")
@@ -4922,6 +4981,7 @@ function view(
     row.state !== "deleted"
       ? { canResubscribe: true as const }
       : {}),
+    ...(returnsByItsPerson(row) ? { canReturn: true as const } : {}),
     ...(deletion ? { deletion } : {}),
     egress: exitAssigned ? "assigned" : "pending",
     ...(row.deploymentId && row.hostKeyFingerprint
@@ -4974,13 +5034,14 @@ function view(
     return {
       ...base,
       status: "suspended",
-      reason: row.leftAt
-        ? cloudWords("cloud.left.reason")
-        : given
+      reason:
+        given && (row.takenBackAt || !row.leftAt)
           ? cloudWords("cloud.given.ended")
-          : row.billingStatus === "canceled"
-            ? "Your subscription ended."
-            : "Your subscription needs attention.",
+          : row.leftAt
+            ? cloudWords("cloud.left.reason")
+            : row.billingStatus === "canceled"
+              ? "Your subscription ended."
+              : "Your subscription needs attention.",
       reasonCode: "cloud-computer-billing-problem",
     };
   }
@@ -5048,6 +5109,23 @@ function view(
       reasonCode: "cloud-computer-provisioning-failed",
     };
   return { ...base, status: "preparing", steps: preparationSteps(row) };
+}
+
+/**
+ * Whether its person may turn it on again, as a paid one's does by paying: it was given to them,
+ * and it is off only because Opensteer moved away. One that an operator took back or holds is not.
+ */
+function returnsByItsPerson(row: Computer): boolean {
+  return (
+    isGiven(row.stripeSubscriptionId) &&
+    row.leftAt !== null &&
+    row.takenBackAt === null &&
+    row.billingStatus === "canceled" &&
+    row.operatorSuspension === null &&
+    row.deletionRequestedAt === null &&
+    row.tombstonedAt === null &&
+    row.state !== "deleted"
+  );
 }
 
 /** How long a Cloud Computer whose billing lapsed is kept before it is deleted. */

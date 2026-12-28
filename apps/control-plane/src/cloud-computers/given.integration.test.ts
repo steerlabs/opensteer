@@ -457,6 +457,10 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
         lapseDeletesAt: until,
       },
     ]);
+    // What an operator took back, its person can't turn on again.
+    expect((await listed(person)).computers[0]).not.toHaveProperty("canReturn");
+    const resumed = await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`);
+    expect(resumed.json()).toMatchObject({ id, status: "suspended", lapseDeletesAt: until });
 
     expect(await operator("give", person.id)).toEqual({ id, given: true });
     const [back] = (await listed(person)).computers;

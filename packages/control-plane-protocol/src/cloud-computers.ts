@@ -618,6 +618,8 @@ export const workspaceStartsAnewHeader = "x-opensteer-starts-anew";
 
 const cloudComputerViewFields = {
   canResubscribe: z.literal(true).optional(),
+  /** Given, and off only because Opensteer moved off it: its person can resume it. */
+  canReturn: z.literal(true).optional(),
   /** An operator gave it: there is nothing to pay. */
   given: z.literal(true).optional(),
   personalLinux: z.literal(true).optional(),

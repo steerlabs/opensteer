@@ -275,7 +275,7 @@ function DesktopWhere({
                 Check status
               </button>
             )}
-            {computer.canResume && !computer.lapse ? (
+            {computer.canResume && (computer.given || !computer.lapse) ? (
               <button
                 className="btn btn--primary"
                 disabled={busy}
