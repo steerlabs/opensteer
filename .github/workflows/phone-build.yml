@@ -1,0 +1,78 @@
+name: Phone app for the simulator (trial)
+
+# TRIAL ONLY, never merged: builds the phone app once for the iPhone simulator, unsigned, with the
+# switch trial's made-up addresses, and keeps it, so that a round of the trial needs no build.
+on:
+  push:
+    branches: ["ci-win/play/phone-build"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: simulator app
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CI: "1"
+      EAS_BUILD_PROFILE: beta
+      EXPO_NO_DOTENV: "1"
+      EXPO_NO_TELEMETRY: "1"
+      EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN: https://account.switch.opensteer.example
+      EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN: https://portal.switch.opensteer.example
+      EXPO_PUBLIC_OPENSTEER_TRIAL_SIGN_IN: https://trial.switch.opensteer.example/sign-in
+      OPENSTEER_MOBILE_EAS_PROJECT_ID: 00000000-0000-4000-8000-000000000000
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          go: "false"
+      - name: What this Mac has
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          { sw_vers; xcodebuild -version; xcrun --sdk iphonesimulator --show-sdk-version; ls -d /Applications/Xcode*.app; xcrun simctl list runtimes; } | tee "$RUNNER_TEMP/evidence/toolchain.txt"
+          command -v pod || brew install cocoapods
+      - name: Make the iOS project
+        working-directory: apps/mobile
+        run: |
+          set -o pipefail
+          pnpm exec expo prebuild --platform ios --no-install 2>&1 | tee "$RUNNER_TEMP/evidence/prebuild.log"
+      - name: Install the pods
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          pod install 2>&1 | tee "$RUNNER_TEMP/evidence/pods.log" | tail -40
+      - name: Build
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          workspace=$(ls -d *.xcworkspace | head -1); scheme="${workspace%.xcworkspace}"; echo "$workspace, $scheme"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            > "$RUNNER_TEMP/evidence/build.log" 2>&1 || { grep -n -E "error:|fatal error|BUILD FAILED|requires Xcode|SDK" "$RUNNER_TEMP/evidence/build.log" | head -60; exit 1; }
+          tail -5 "$RUNNER_TEMP/evidence/build.log"
+      - name: Pack it and see that it starts
+        run: |
+          app=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1); du -sh "$app"; ls "$app" | grep -i -E 'jsbundle|Info.plist'
+          tar -czf "$RUNNER_TEMP/evidence/phone-simulator.tar.gz" -C "$(dirname "$app")" "$(basename "$app")"
+          phone=$(xcrun simctl create trial "$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[]|select(.name|startswith("iPhone"))][-1].identifier')")
+          xcrun simctl boot "$phone"; xcrun simctl bootstatus "$phone" -b | tail -2
+          xcrun simctl install "$phone" "$app"
+          id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"); xcrun simctl launch "$phone" "$id"; sleep 12
+          xcrun simctl io "$phone" screenshot "$RUNNER_TEMP/evidence/started.png"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phone-simulator-${{ github.sha }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7
