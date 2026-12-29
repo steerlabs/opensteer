@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpensteerError, type DeviceId, type RunnerId, type UserId } from "@opensteer/core";
+import { pluginServersUpdateReason } from "@opensteer/protocol";
 import { expect, it, vi, type TestContext } from "vitest";
 import type { CatalogRelease } from "./plugin-catalog.js";
 import type { PluginComputer } from "./plugin-computers.js";
@@ -554,4 +555,37 @@ it("tries again later when the engine or another change is in the way, and repor
   expect(home.errors).toEqual([expect.objectContaining({ cause: expect.any(OpensteerError) })]);
   await wake(updater);
   expect(home.plugins[0]!.activeVersion).toBe(2);
+});
+
+it("still installs standard plugins on later Macs when an older Mac refuses", async (test) => {
+  const { home, publisher, open, pass, wake } = await setup(test);
+  home.releases.set(
+    "apple-calendar",
+    release("apple-calendar", "one", { default: true, platforms: ["macos"] }),
+  );
+  const attic = mac("attic");
+  const studio = mac("studio");
+  home.computers.push(attic, studio);
+  const install = publisher.install.getMockImplementation()!;
+  publisher.install.mockImplementation(async (context, command, taken) => {
+    if (command.deviceId === attic.deviceId)
+      throw new OpensteerError({ code: "conflict", message: pluginServersUpdateReason });
+    return install(context, command, taken);
+  });
+  const updater = open();
+  const retryIn = await wake(updater);
+  expect(studio.had).toEqual(["apple-calendar"]);
+  expect(attic.had).toEqual([]);
+  expect(home.errors).toHaveLength(1);
+  expect(home.errors[0]).toMatchObject({
+    cause: expect.objectContaining({ message: pluginServersUpdateReason }),
+  });
+  expect(retryIn).not.toBeNull();
+  expect(retryIn!).toBeLessThanOrEqual(5_000);
+
+  publisher.install.mockImplementation(install);
+  await pass(updater, retryIn!);
+  expect(attic.had).toEqual(["apple-calendar"]);
+  expect(studio.had).toEqual(["apple-calendar"]);
+  expect(home.errors).toHaveLength(1);
 });

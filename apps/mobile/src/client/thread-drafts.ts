@@ -1,17 +1,18 @@
-import { hostApi } from "@opensteer/protocol";
 import type { MessageOutboxOptions } from "@opensteer/client/host";
 import {
   assertDraftLogin,
   changedTaskDraft,
   DraftPickSchema,
   draftSendKey,
-  isOutboxCommand,
+  storedOutboxCommandSchema,
+  matchesOutboxScope,
   samePick,
   messageDraftParts,
   messageStorageFingerprint,
   sameWorkspaceTarget,
   WorkspaceDraftTargetSchema,
   type DraftPick,
+  type MessageOutboxScope,
   type StoredCommand,
   type StoredMessage,
 } from "@opensteer/client/host";
@@ -34,7 +35,10 @@ import {
   type PlaceContentPart,
 } from "@opensteer/core";
 import { homeDraftId, managerDraftId, newTaskDraftId } from "../home/home-draft.js";
-import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
+import type {
+  FirstMessageAttachmentDraftScope,
+  LocalAttachmentDraftScope,
+} from "../platform/attachment-draft-scope.js";
 import { insertDictationText } from "@opensteer/client/dictation";
 import { z } from "zod";
 
@@ -338,6 +342,8 @@ export interface ThreadDraftStore {
   flush(): Promise<void>;
   /** Everything on disk, read once. Safe to call again; later calls are cheap. */
   load(): Promise<void>;
+  countDrafts?(scope: MessageOutboxScope): number | null;
+  clearScope?(scope: MessageOutboxScope): Promise<void>;
   /** Forgets a draft's content. */
   discardDraft(deploymentId: string, userId: string, threadId: string): Promise<void>;
   captureEdit(deploymentId: string, userId: string, threadId: string): DraftEditTarget;
@@ -356,6 +362,8 @@ export interface ThreadDraftStore {
   ): { text: string; unsaved: boolean } | null;
   discardDictatedText(deploymentId: string, userId: string, threadId: string): Promise<void>;
   readDraft(deploymentId: string, userId: string, threadId: string): ThreadDraft | null;
+  /** Hold the quote for this Send. Release later choices to the next draft on completion or cancellation. */
+  holdReplyQuote(deploymentId: string, userId: string, threadId: string): (() => void) | null;
   /** The draft revision a send can claim. The claim itself waits for durability. */
   readSavedDraft(
     deploymentId: string,
@@ -430,7 +438,7 @@ export function createThreadDraftStore(options: {
   /** Waits before each retry of a refused draft edit; tests pass shorter ones. */
   readonly saveRetryDelaysMs?: readonly number[];
   readonly forgetDraftFiles?: (
-    scope: FirstMessageAttachmentDraftScope,
+    scope: LocalAttachmentDraftScope,
     localUris: readonly (string | null)[],
   ) => void | Promise<void>;
   /** Where a private copy saved under this address is now: an app update can move the app's files. */
@@ -439,6 +447,7 @@ export function createThreadDraftStore(options: {
   let drafts = new Map<string, ThreadDraft>();
   let pending = new Map<string, TaskStartRecord>();
   let loaded: Promise<void> | null = null;
+  let ready = false;
   let version = 0;
   let nextKeyVersion = 0;
   let summaryVersion = 0;
@@ -469,8 +478,14 @@ export function createThreadDraftStore(options: {
   };
   // Latest edit per field, with its own generation so completing a write
   // removes only the fields it saved.
-  type Fields = Partial<Record<keyof Patch, Edit>>;
+  type Fields = Partial<Record<keyof Patch, Edit>> & {
+    consumed?: { gen: number; revision: string; sent: DraftPick | undefined };
+  };
   const overlays = new Map<string, Fields>();
+  // A quote picked after Send is visible immediately, but is not an edit of
+  // the revision being saved, bound to the login and handed to the outbox.
+  type QuoteHold = { next?: Edit; saved: PromiseWithResolvers<void> };
+  const quoteHolds = new Map<string, QuoteHold>();
   type Change = (
     nextDrafts: Map<string, ThreadDraft>,
     nextPending: Map<string, TaskStartRecord>,
@@ -523,7 +538,18 @@ export function createThreadDraftStore(options: {
   ): ThreadDraft | undefined => {
     let latest: Edit | undefined;
     const patch: Patch = {};
-    for (const edit of Object.values(edits)) {
+    // A later quote can outlive the write that cleared the sent revision.
+    // Retry the two together, including when other edits arrive before a flush.
+    const { consumed, ...fieldsToApply } = edits;
+    if (
+      consumed &&
+      consumed.gen > afterGen &&
+      consumed.revision === threadDraftRevision(stored ?? null)
+    ) {
+      patch.pick = samePick(stored?.pick, consumed.sent) ? undefined : stored?.pick;
+      stored = undefined;
+    }
+    for (const edit of Object.values(fieldsToApply)) {
       if (edit.gen <= afterGen) continue;
       Object.assign(patch, edit.patch);
       if (latest === undefined || edit.gen > latest.gen) latest = edit;
@@ -563,14 +589,21 @@ export function createThreadDraftStore(options: {
     };
   };
 
-  const visibleDraft = (entryKey: string) => {
+  const visibleDraft = (entryKey: string, includeNextQuote = true) => {
     const base = drafts.get(entryKey);
     const edits = overlays.get(entryKey);
-    return edits === undefined ? base : applyEdits(base, edits);
+    const draft = edits === undefined ? base : applyEdits(base, edits);
+    const next = includeNextQuote && quoteHolds.get(entryKey)?.next;
+    return next ? applyEdits(draft, { quote: next }) : draft;
   };
 
-  const readVisibleDraft = (deploymentId: string, userId: string, threadId: string) => {
-    const draft = visibleDraft(key(deploymentId, userId, threadId));
+  const readVisibleDraft = (
+    deploymentId: string,
+    userId: string,
+    threadId: string,
+    includeNextQuote = true,
+  ) => {
+    const draft = visibleDraft(key(deploymentId, userId, threadId), includeNextQuote);
     return draft?.userId === userId ? draft : null;
   };
 
@@ -852,14 +885,20 @@ export function createThreadDraftStore(options: {
     DraftKeySchema.parse(entryKey);
     DraftUserSchema.parse(userId);
     const updatedAt = options.now().toISOString();
-    const gen = ++editGen;
     const edit = {
-      gen,
+      gen: editGen + 1,
       patch,
       revision: globalThis.crypto.randomUUID(),
       updatedAt,
       userId,
     };
+    const hold = field === "quote" && quoteHolds.get(entryKey);
+    if (hold) {
+      hold.next = edit;
+      publish(new Set([entryKey]));
+      return hold.saved.promise;
+    }
+    const gen = ++editGen;
     overlays.set(entryKey, { ...overlays.get(entryKey), [field]: edit });
     const durable = awaitDurable(gen);
     if (!coalesce) kick();
@@ -871,6 +910,16 @@ export function createThreadDraftStore(options: {
     }
     publish(new Set([entryKey]));
     return durable;
+  };
+
+  // A cancelled Send applies the last choice to the unsent draft. A discard
+  // includes it in the edits preceding the discard, even during a disk write.
+  const releaseQuote = (entryKey: string) => {
+    const hold = quoteHolds.get(entryKey);
+    if (!hold) return;
+    quoteHolds.delete(entryKey);
+    const next = hold.next;
+    if (next) hold.saved.resolve(saveEdit("quote", entryKey, next.userId, next.patch));
   };
 
   const store: ThreadDraftStore = {
@@ -983,11 +1032,95 @@ export function createThreadDraftStore(options: {
         // cannot safely be shown or replayed after an account change on a
         // shared phone. The production app uses a new filename for this
         // identity-scoped format, leaving the old file untouched.
-      })().catch((error: unknown) => {
-        loaded = null;
-        throw error;
-      });
+      })().then(
+        () => {
+          ready = true;
+        },
+        (error: unknown) => {
+          loaded = null;
+          throw error;
+        },
+      );
       return loaded;
+    },
+
+    countDrafts(scope) {
+      if (!ready) return null;
+      const owners = new Set<string>();
+      for (const k of new Set([
+        ...drafts.keys(),
+        ...overlays.keys(),
+        ...dictationRecoveries.keys(),
+        ...unsavedDictation.keys(),
+      ])) {
+        if (!entryMatchesScope(k, scope)) continue;
+        const draft = visibleDraft(k);
+        if (
+          (draft && draftHasContent(draft)) ||
+          dictationRecoveries.has(k) ||
+          unsavedDictation.has(k)
+        )
+          owners.add(draftOwnerKey(k));
+      }
+      return owners.size;
+    },
+
+    async clearScope(scope) {
+      await store.load().catch(() => {
+        /* Continue clearing in-memory entries if disk read fails. */
+      });
+      for (const entryKey of quoteHolds.keys())
+        if (entryMatchesScope(entryKey, scope)) releaseQuote(entryKey);
+      const files: { scope: LocalAttachmentDraftScope; localUris: string[] }[] = [];
+      const changed = new Set<string>();
+      const drop = (map: { keys(): IterableIterator<string>; delete(key: string): boolean }) => {
+        for (const k of map.keys())
+          if (entryMatchesScope(k, scope)) {
+            map.delete(k);
+            changed.add(k);
+          }
+      };
+      const collect = (k: string, userId: string, uris: readonly (string | null)[]) => {
+        const localUris = uris.filter((uri): uri is string => uri !== null);
+        const fileScope = localUris.length ? draftFilesScope(k, userId) : null;
+        if (fileScope) files.push({ scope: fileScope, localUris });
+      };
+      if (ready) {
+        await mutate(
+          (nextDrafts) => {
+            files.length = 0;
+            let removed = false;
+            for (const [k, d] of nextDrafts)
+              if (entryMatchesScope(k, scope)) {
+                collect(
+                  k,
+                  d.userId,
+                  (d.attachments ?? []).map((a) => a.localUri),
+                );
+                nextDrafts.delete(k);
+                changed.add(k);
+                removed = true;
+              }
+            return removed ? undefined : false;
+          },
+          (published) => {
+            for (const k of changed) published.add(k);
+          },
+        );
+      } else {
+        drop(drafts);
+        drop(overlays);
+      }
+      const before = changed.size;
+      drop(editOwners);
+      drop(unsavedDictation);
+      drop(dictationRecoveries);
+      drop(unsaved);
+      if (changed.size > before || (!ready && changed.size > 0)) publish(changed);
+      for (const { scope: fileScope, localUris } of files)
+        await Promise.resolve(options.forgetDraftFiles?.(fileScope, localUris)).catch(() => {
+          /* Continue removing remaining files. */
+        });
     },
 
     legacyMessages: {
@@ -1002,7 +1135,7 @@ export function createThreadDraftStore(options: {
             return [];
           const { start, startedThreadId } = entry;
           const task = startedThreadId === undefined && start !== undefined;
-          const command = hostApi["commands.dispatch"].payload.parse({
+          const command = storedOutboxCommandSchema.parse({
             ...(task
               ? {
                   type: "thread.start",
@@ -1029,7 +1162,6 @@ export function createThreadDraftStore(options: {
             ...(entry.quotedMessageId && !task ? { quotedMessageId: entry.quotedMessageId } : {}),
             ...(entry.compaction && !task ? { compaction: entry.compaction } : {}),
           });
-          if (!isOutboxCommand(command)) throw new Error("Invalid saved message.");
           return [
             { command, ...(entry.localUris ? { localAttachmentUris: entry.localUris } : {}) },
           ];
@@ -1126,6 +1258,7 @@ export function createThreadDraftStore(options: {
 
     async discardDraft(deploymentId, userId, threadId): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
+      releaseQuote(entryKey);
       await mutate(
         (nextDrafts) => {
           nextDrafts.delete(entryKey);
@@ -1253,8 +1386,18 @@ export function createThreadDraftStore(options: {
       return readVisibleDraft(deploymentId, userId, threadId);
     },
 
+    holdReplyQuote(deploymentId, userId, threadId) {
+      const entryKey = key(deploymentId, userId, threadId);
+      if (quoteHolds.has(entryKey)) return null;
+      const hold: QuoteHold = { saved: Promise.withResolvers<void>() };
+      quoteHolds.set(entryKey, hold);
+      return () => {
+        if (quoteHolds.get(entryKey) === hold) releaseQuote(entryKey);
+      };
+    },
+
     async readSavedDraft(deploymentId, userId, threadId) {
-      return readVisibleDraft(deploymentId, userId, threadId);
+      return readVisibleDraft(deploymentId, userId, threadId, false);
     },
 
     bindSend(scope, threadId, revision) {
@@ -1271,6 +1414,8 @@ export function createThreadDraftStore(options: {
 
     async consume(deploymentId, userId, threadId, revision, sent) {
       const entryKey = key(deploymentId, userId, threadId);
+      const hold = quoteHolds.get(entryKey);
+      let nextQuote: Edit | undefined;
       let consumed = false;
       await mutate(
         (nextDrafts) => {
@@ -1278,14 +1423,42 @@ export function createThreadDraftStore(options: {
           const held = nextDrafts.get(entryKey);
           if (threadDraftRevision(held ?? null) !== revision) return false;
           const later = samePick(held?.pick, sent) ? undefined : held?.pick;
-          putDraft(nextDrafts, entryKey, userId, { attachments: undefined, pick: later, text: "" });
+          // Leave the next quote in the same write that clears the sent words.
+          nextQuote = hold?.next;
+          putDraft(nextDrafts, entryKey, userId, {
+            attachments: undefined,
+            pick: later,
+            quote: nextQuote?.patch.quote,
+            text: "",
+          });
           consumed = true;
           return undefined;
         },
         () => {
           editOwners.delete(entryKey);
+          if (hold && hold.next === nextQuote && quoteHolds.get(entryKey) === hold) {
+            quoteHolds.delete(entryKey);
+            hold.saved.resolve();
+          }
         },
-      );
+      ).catch(async (error: unknown) => {
+        if (
+          !hold?.next ||
+          quoteHolds.get(entryKey) !== hold ||
+          threadDraftRevision(visibleDraft(entryKey, false) ?? null) !== revision
+        )
+          throw error;
+        // The outbox owns these words. Releasing the quote alone would give
+        // them a fresh send key. Keep the clear with the pending edit instead.
+        overlays.set(entryKey, {
+          ...overlays.get(entryKey),
+          consumed: { gen: editGen + 1, revision, sent },
+        });
+        releaseQuote(entryKey);
+        await hold.saved.promise;
+        editOwners.delete(entryKey);
+        consumed = true;
+      });
       return consumed;
     },
 
@@ -1447,6 +1620,25 @@ function draftEmpty(fields: DraftFields): boolean {
     fields.quote === undefined &&
     (fields.places?.length ?? 0) === 0
   );
+}
+
+const entryMatchesScope = (entryKey: string, scope: MessageOutboxScope) => {
+  const sep = entryKey.indexOf(":");
+  return sep > 0
+    ? matchesOutboxScope(entryKey.slice(0, sep), scope)
+    : "except" in scope && scope.except.size === 0;
+};
+
+function draftFilesScope(entryKey: string, userId: string): LocalAttachmentDraftScope | null {
+  const first = entryKey.indexOf(":");
+  const prefix = `${userId}:`;
+  if (first <= 0 || !entryKey.startsWith(prefix, first + 1)) return null;
+  const deploymentId = entryKey.slice(0, first);
+  const target = entryKey.slice(first + 1 + prefix.length);
+  if (!target || target.startsWith(dictatedKeyPrefix)) return null;
+  return target.startsWith(newTaskKeyPrefix)
+    ? { kind: "new-task", deploymentId, userId, draftId: target.slice(newTaskKeyPrefix.length) }
+    : { deploymentId, userId, threadId: target };
 }
 
 /** Spaces alone are saved as typed, but they are nothing to come back to. */

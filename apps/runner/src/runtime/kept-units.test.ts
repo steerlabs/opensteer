@@ -5,7 +5,11 @@ import { createId } from "@opensteer/core";
 import { keptServicesMaxItems } from "@opensteer/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { KeptUnits } from "./kept-units.js";
+import { linuxPrograms, listLinuxProcesses } from "./execution-containment.js";
+import { KeptUnits, listUnits } from "./kept-units.js";
+
+vi.mock("node:fs/promises", { spy: true });
+vi.mock("./execution-containment.js", { spy: true });
 
 let directory: string;
 beforeEach(async () => {
@@ -13,6 +17,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await rm(directory, { recursive: true });
 });
 
@@ -228,6 +233,118 @@ it("ends the named service of that task alone, and calls it ended only once it i
   const restarted = new KeptUnits({ ...options, list: async () => [], machineBootId: "two" });
   await restarted.close();
   expect(tell).toHaveBeenCalledOnce();
+});
+
+async function listed(path: string) {
+  vi.mocked(listLinuxProcesses).mockResolvedValueOnce({
+    processes: [{ pid: 42, ppid: 1, identity: "42", scope: first }],
+  });
+  vi.mocked(readFile)
+    .mockResolvedValueOnce("0::/system.slice/runner.service\n")
+    .mockResolvedValueOnce("")
+    .mockResolvedValueOnce("0::/user.slice/user-1000.slice/user@1000.service/" + path + "\n");
+  vi.mocked(linuxPrograms).mockResolvedValueOnce(new Map());
+  return listUnits();
+}
+
+it("lists the service or scope directly below the user's slices", async () => {
+  const longest = "a".repeat(247) + ".service";
+  for (const [path, name] of [
+    ["app.slice/pod.service/system.slice/nginx.service", "pod.service"],
+    ["app.slice/app-tools.slice/Build_2:task@one.scope/work", "Build_2:task@one.scope"],
+    [longest, longest],
+  ] as const) {
+    expect(await listed(path)).toEqual([{ name, threadId: first }]);
+  }
+  expect(await listed("app.slice/group/site.service")).toEqual([]);
+});
+
+async function recordCommands({ stop = 0, disable = 0, wait = "" } = {}) {
+  const file = join(directory, "systemctl");
+  await writeFile(
+    file,
+    `#!/bin/sh
+echo "$@" >> "$0.log"
+if [ "$2" = "${wait}" ]; then exec /bin/sleep 20; fi
+if [ "$2" = stop ]; then exit ${stop}; fi
+exit ${disable}
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", directory);
+  return async () =>
+    (await readFile(file + ".log", "utf8").catch(() => "")).split("\n").filter(Boolean);
+}
+
+const otherNames = [
+  "*.service",
+  "foo@.service",
+  "@one.service",
+  "a".repeat(248) + ".service",
+  "job?.scope",
+  "app.timer",
+];
+
+it("lists only complete unit names", async () => {
+  for (const name of otherNames) expect(await listed("app.slice/" + name)).toEqual([]);
+});
+
+it("calls systemctl only for complete unit names", async () => {
+  const calls = await recordCommands();
+  for (const name of otherNames) {
+    const { kept } = runner("one", { units: [{ name, threadId: first }] });
+    await kept.stop(first, name);
+    await kept.close();
+  }
+  expect(await calls()).toEqual([]);
+});
+
+const both = ["--user disable -- site.service", "--user stop -- site.service"];
+
+it.each([
+  { what: "an enabled service", stop: 0, disable: 0 },
+  { what: "a transient service", stop: 0, disable: 1 },
+  { what: "a service still running", stop: 1, disable: 0 },
+])("disables before stopping $what", async ({ stop, disable }) => {
+  const calls = await recordCommands({ stop, disable });
+  const site = { name: "site.service", threadId: first, label: "node in ~/site" };
+  const tell = vi.fn();
+  const kept = new KeptUnits({
+    file: join(directory, "kept-units.json"),
+    background: { tell },
+    machineBootId: "one",
+    list: async () => (stop === 0 && (await calls()).length === 2 ? [] : [site]),
+  });
+  await kept.lookNow(first, run);
+  await kept.stop(first, "site.service");
+  expect(await calls()).toEqual(both);
+  expect(tell).toHaveBeenCalledTimes(stop === 0 ? 1 : 0);
+  await kept.close();
+});
+
+it.each(["disable", "stop"])("closes the Runner during %s", async (wait) => {
+  const calls = await recordCommands({ wait });
+  const name = "site.service";
+  const running = { units: [{ name, threadId: first }] };
+  const { kept, tell } = runner("one", running);
+  await kept.lookNow(first, run);
+  const stopping = kept.stop(first, name);
+  try {
+    await vi.waitFor(async () => {
+      expect(await calls()).toContain("--user " + wait + " -- site.service");
+    });
+  } finally {
+    await kept.close();
+  }
+  await stopping;
+  const before = wait === "disable" ? both.slice(0, 1) : both;
+  expect(await calls()).toEqual(before);
+  expect(tell).not.toHaveBeenCalled();
+  await recordCommands();
+  const next = runner("one", running);
+  await next.kept.stop(first, name);
+  await next.kept.close();
+  expect(await calls()).toEqual([...before, ...both]);
 });
 
 it("books a service on the Run that set it up, whenever it is found, and one set up anew on its own", async () => {

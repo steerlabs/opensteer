@@ -19,7 +19,7 @@ An automation is a script that runs on a schedule, at a webhook URL, or continuo
 
 ## Controls
 
-- `opensteer_automation_update` needs the `expectedRevisionId` from `opensteer_automation_read`. Pending occurrences stay pinned to the revision they were created under; `cancel_pending` drops them if unwanted.
+- `opensteer_automation_update` needs the `expectedRevisionId` from `opensteer_automation_read`. Moving a one-shot `at` schedule to another future time cancels any unsent waiting scheduled run so it goes off once; already started or sent runs stay, and other pending occurrences (`run_now`, repeating schedules, or edits that keep the time) stay pinned to their revision until `cancel_pending` drops them.
 - `run_now` creates a real occurrence with real effects, never a dry run; watches can't be run manually. Don't repeat effects while an earlier outcome is `unknown`. `cancel_pending` stops only undispatched occurrences.
 - A one-shot `at` schedule activated after its `at` never fires (`nextFireAt` stays null); update it to a future `at`. A failed one-shot stays listed until fixed, rescheduled or archived; a succeeded one archives itself and cannot resume, so another reminder needs a new automation.
 - A webhook's address is returned to the creating task for setup; keep it out of version control and memory.

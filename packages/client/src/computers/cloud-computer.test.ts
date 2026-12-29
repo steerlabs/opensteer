@@ -690,7 +690,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       cloudComputerDetail({ ...suspended, lapseDeletesAt: "2027-01-08T12:00:00.000Z" }, "en-US")
         .lapse,
     ).toBe(
-      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 
@@ -711,7 +711,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
     expect(left.status.reason).toBe("Opensteer moved to another computer.");
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 
@@ -729,7 +729,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     const left = cloudComputerDetail({ ...given, canReturn: true }, "en-US");
     expect(left.canResume).toBe(true);
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "It’s kept until Jan 8, 2027. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
     // An operator holds it, or an earlier Account doesn't know how.
     const held = cloudComputerDetail(given, "en-US");
@@ -841,7 +841,7 @@ describe("what the Account reports about a Cloud Computer", () => {
         }),
       ).message,
     ).toBe(
-      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 });

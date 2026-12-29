@@ -298,6 +298,92 @@ describe("createThreadDraftStore", () => {
     });
   });
 
+  it("keeps the chosen reply on its revision while the next quote is visible", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const quote = { attribution: "Agent", excerpt: "First", messageId: createId("message") };
+    const later = { ...quote, excerpt: "Later", messageId: createId("message") };
+    await drafts.writeDraft(deploymentId, userId, threadId, "Send me");
+    await drafts.writeDraftQuote(deploymentId, userId, threadId, quote);
+    const source = drafts.readDraft(deploymentId, userId, threadId);
+    const revision = threadDraftRevision(source)!;
+    const release = drafts.holdReplyQuote(deploymentId, userId, threadId)!;
+    expect(drafts.holdReplyQuote(deploymentId, userId, threadId)).toBeNull();
+    const remove = drafts.writeDraftQuote(deploymentId, userId, threadId, null);
+    const change = drafts.writeDraftQuote(deploymentId, userId, threadId, later);
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.quote).toEqual(later);
+    expect(await drafts.readSavedDraft(deploymentId, userId, threadId)).toEqual(source);
+    await drafts.bindSend(scope, threadId, revision);
+    expect(await drafts.consume(deploymentId, userId, threadId, revision, undefined)).toBe(true);
+    // Reopen at the handoff, before the composer has run its cleanup.
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    release();
+    await Promise.all([remove, change]);
+    expect(reopened.readDraft(deploymentId, userId, threadId)).toMatchObject({
+      text: "",
+      quote: later,
+    });
+  });
+
+  it("retries the sent revision and its next quote together after storage recovers", async () => {
+    const files = new FlakyFilesystem();
+    const { drafts } = open(files);
+    await drafts.load();
+    await drafts.writeDraft(deploymentId, userId, threadId, "Sent words");
+    await drafts.writePick(deploymentId, userId, threadId, pick, undefined);
+    const revision = threadDraftRevision(drafts.readDraft(deploymentId, userId, threadId))!;
+    const release = drafts.holdReplyQuote(deploymentId, userId, threadId)!;
+    const quote = { attribution: "Agent", excerpt: "Next", messageId: createId("message") };
+    const change = expect(
+      drafts.writeDraftQuote(deploymentId, userId, threadId, quote),
+    ).rejects.toThrow("no space");
+    await drafts.bindSend(scope, threadId, revision);
+    files.failWrites = true;
+    await expect(drafts.consume(deploymentId, userId, threadId, revision, pick)).rejects.toThrow(
+      "no space",
+    );
+    release();
+    await change;
+    expect(drafts.readDraft(deploymentId, userId, threadId)).toMatchObject({ text: "", quote });
+    // Until the new write succeeds, only the outbox's original key can be retried on disk.
+    const old = open(files).drafts;
+    await old.load();
+    expect(threadDraftRevision(old.readDraft(deploymentId, userId, threadId))).toBe(revision);
+    files.failWrites = false;
+    const later = { ...quote, messageId: createId("message") };
+    await drafts.writeDraftQuote(deploymentId, userId, threadId, later);
+    const reopened = open(files).drafts;
+    await reopened.load();
+    const saved = reopened.readDraft(deploymentId, userId, threadId);
+    expect(saved).toMatchObject({ text: "", quote: later });
+    expect(saved?.pick).toBeUndefined();
+  });
+
+  it.each(["discard", "sign out"])("forgets a delayed quote on %s", async (kind) => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    await drafts.writeDraft(deploymentId, userId, threadId, "A reply");
+    const release = drafts.holdReplyQuote(deploymentId, userId, threadId)!;
+    const change = drafts.writeDraftQuote(deploymentId, userId, threadId, {
+      messageId: createId("message"),
+      attribution: "Agent",
+      excerpt: "Later",
+    });
+    const write = privateFiles.writeFileAtomic.bind(privateFiles);
+    vi.spyOn(privateFiles, "writeFileAtomic").mockImplementationOnce(async (...args) => {
+      release();
+      await write(...args);
+    });
+    if (kind === "discard") await drafts.discardDraft(deploymentId, userId, threadId);
+    else await drafts.clearScope!({ only: deploymentId });
+    await change;
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    expect(reopened.readDraft(deploymentId, userId, threadId)).toBeNull();
+    expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
+  });
+
   it("clears only the revision that was sent, only once that is written down", async () => {
     const privateFiles = new FlakyFilesystem();
     const { drafts } = open(privateFiles);
@@ -471,6 +557,18 @@ describe("createThreadDraftStore", () => {
     const relaunched = open(privateFiles).drafts;
     await relaunched.load();
     expect(await inFlight(relaunched)).toHaveLength(1);
+
+    await write({
+      [`${deploymentId}:${userId}:${home}`]: saved({
+        idempotencyKey: "message:folder",
+        start: { ...start, folder: "~/x" },
+        text: "Plan the trip",
+        threadId: home,
+      }),
+    });
+    const earlier = open(privateFiles).drafts;
+    await earlier.load();
+    expect(await inFlight(earlier)).toMatchObject([{ type: "thread.start", folder: "~/x" }]);
 
     // The Host had made this one's task: only its first message is still owed.
     await write({
@@ -1042,6 +1140,25 @@ describe("a draft file from the release that steered approvals", () => {
 
     expect(await inFlight(drafts, otherUserId)).toEqual([]);
     expect(drafts.readDraft(deploymentId, otherUserId, threadId)).toBeNull();
+  });
+
+  it("keeps a previous release's pending message when signing out before migration", async () => {
+    const owed = {
+      createdAt: heldSteer.createdAt,
+      idempotencyKey: "message:reading",
+      text: "Summarize the course readings",
+      threadId,
+      userId,
+    };
+    const privateFiles = previousRelease({ pending: { [entryKey]: owed } });
+    const { drafts } = open(privateFiles);
+    await drafts.load();
+    const before = await inFlight(drafts);
+    expect(before).toHaveLength(1);
+    await drafts.clearScope!({ except: new Set() });
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    expect(await inFlight(reopened)).toEqual(before);
   });
 
   it("decodes a previous message with its exact content, quote and files", async () => {

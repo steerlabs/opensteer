@@ -31,11 +31,11 @@ export const linuxWorkspaceTitles = {
 } as const;
 
 export const linuxSleepingDetail =
-  "Tasks and automations can wake Linux and incur charges. For a new task, choose Linux and select Wake Linux. Start it here for SSH or T3 Code.";
+  "Tasks and automations can wake Linux, which can cost money. For a new task, choose Linux and select Wake Linux. Start it here for SSH or T3 Code.";
 
 export function linuxWakeDetail(workspace: LinuxWorkspace): string {
   return workspace.sshWake?.grants.length
-    ? "Tasks, automations and approved SSH shortcuts can wake Linux and incur charges. For a new task, choose Linux and select Wake Linux."
+    ? "Tasks, automations and approved SSH shortcuts can wake Linux, which can cost money. For a new task, choose Linux and select Wake Linux."
     : linuxSleepingDetail;
 }
 
@@ -54,17 +54,17 @@ export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = fa
       : "Start or stop Linux before changing this setting.";
   if (alwaysOn) {
     return state === "stopped"
-      ? `After you start ${target}, it stays on until you stop it. Running time can incur charges.`
-      : `${subject} stays on until you stop it. Running time can incur charges.`;
+      ? `After you start ${target}, it stays on until you stop it. Running time can cost money.`
+      : `${subject} stays on until you stop it. Running time can cost money.`;
   }
   if (state === "stopped" && autoWake)
-    return `Turning this on starts ${target} now and keeps your services running. Running time can incur charges.`;
+    return `Turning this on starts ${target} now and keeps your services running. Running time can cost money.`;
   // An idle SSH-only workspace can start from this switch, even though only
   // a linked device advertises automatic wake for admitted tasks.
   if (state === "stopped")
     return personal
-      ? "Start your computer when you’re ready. Running time can incur charges."
-      : "If Linux stopped after being idle, turning this on starts it now. If you stopped it yourself, start it when you’re ready. Running time can incur charges.";
+      ? "Start your computer when you’re ready. Running time can cost money."
+      : "If Linux stopped after being idle, turning this on starts it now. If you stopped it yourself, start it when you’re ready. Running time can cost money.";
   if (state === "running" && device === "offline")
     return personal
       ? "Automatic sleep waits until your computer reconnects. You can still shut it down manually."

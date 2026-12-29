@@ -1,4 +1,4 @@
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { unwrapRpcResult, type MessageOutboxReview } from "@opensteer/client/host";
 import { useClientRead, usePersonalRemoteAccess, useRemoteAccess } from "@opensteer/client/react";
 import { createClientRead } from "@opensteer/client/reads";
 import { sessionActivityLine, settingsSessionRows } from "@opensteer/client/settings";
@@ -113,8 +113,14 @@ function AccountSettingsContent(props: {
     label: "sign out that device",
     done: "signed out",
     happened: "that device was signed out",
-    execute: (session: AuthSessionSummary) => client.removeHostSession(session),
-    reconcile: async (session) => {
+    execute: ({
+      session,
+      review,
+    }: {
+      session: AuthSessionSummary;
+      review?: MessageOutboxReview | null;
+    }) => client.removeHostSession(session, review),
+    reconcile: async ({ session }) => {
       await sessionsRead?.refresh();
       const listed = sessionsRead?.getSnapshot().data;
       if (!listed) return null;
@@ -179,9 +185,9 @@ function AccountSettingsContent(props: {
       : `This ends the sign-in to ${computer}.`;
 
   const signOutSession = (session: AuthSessionSummary) => {
-    const signOut = () => {
+    const signOut = (review: MessageOutboxReview | null = null) => {
       if (removing) return;
-      void signOutDevice.run(session).then((outcome) => {
+      void signOutDevice.run({ session, review }).then((outcome) => {
         if (outcome.kind !== "confirmed") return;
         sessionsRead?.invalidate();
         if (props.sessionId !== undefined) navigation.goBack();
@@ -201,6 +207,8 @@ function AccountSettingsContent(props: {
                   host?.getSnapshot(),
                 ),
           agents,
+          client,
+          deploymentId: selection.deploymentId,
         },
         signOut,
       );

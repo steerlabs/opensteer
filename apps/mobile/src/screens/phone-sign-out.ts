@@ -1,8 +1,13 @@
 import { deviceRemovalProfiles, phoneProfileRemoval } from "@opensteer/client/computers";
 import { clientDisplayName } from "@opensteer/client/feedback";
+import {
+  hostMessageOutbox,
+  unsentSignOutLines,
+  type MessageOutboxReview,
+} from "@opensteer/client/host";
 import type { MachineSummary } from "@opensteer/protocol";
 import { Alert } from "react-native";
-import type { AccountSignOutRemoval, MobileClient } from "../client/mobile-client.js";
+import type { AccountSignOutRemoval, MobileClient, UnsentCounts } from "../client/mobile-client.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { listedPhone, phoneKeepsScreen } from "../iphone-apps/phone-kept.js";
 
@@ -100,6 +105,14 @@ export interface PhoneSignOutWords {
   readonly destructive: boolean;
 }
 
+const unsentLines = (noun: "iPhone" | "phone", unsent?: UnsentCounts) =>
+  unsent
+    ? unsentSignOutLines(`on this ${noun}`, unsent.messages, unsent.drafts, {
+        elsewhere: unsent.elsewhere,
+        unreadable: (unsent.review?.unreadable ?? 0) > 0,
+      })
+    : [];
+
 /**
  * Signing this phone out of the account, when that takes something from it: the phone leaves the
  * account's Opensteer it is a device of, and the browser profiles it keeps for it are deleted.
@@ -109,11 +122,17 @@ export function accountSignOutWords(
   removal: AccountSignOutRemoval | null,
   agents: PhoneAgents,
   noun: "iPhone" | "phone" = thisPhoneNoun,
+  unsent?: UnsentCounts,
 ): PhoneSignOutWords | null {
-  if (removal === null) return null;
+  const extra = unsentLines(noun, unsent);
+  if (removal === null && extra.length === 0) return null;
   return {
     title: `Sign out of Opensteer on this ${noun}?`,
-    detail: sentences([phoneLeaves(noun, removal.name, removal.screen), phoneAgentsWords(agents)]),
+    detail: sentences([
+      removal === null ? null : phoneLeaves(noun, removal.name, removal.screen),
+      ...extra,
+      removal === null ? null : phoneAgentsWords(agents),
+    ]),
     cancel: "Cancel",
     confirm: "Sign out",
     destructive: true,
@@ -131,26 +150,60 @@ export function phoneLeavesWords(
     readonly name: string;
     readonly phone: PhoneThere;
     readonly agents: PhoneAgents;
+    readonly unsent?: UnsentCounts;
   },
   noun: "iPhone" | "phone" = thisPhoneNoun,
 ): PhoneSignOutWords {
+  const extra = unsentLines(noun, input.unsent);
   return {
     title: `Sign out of ${input.name} on this ${noun}?`,
     detail: sentences([
       input.phone === null
         ? `This ${noun} forgets its sign-in for ${input.name}.`
         : phoneLeaves(noun, input.name, input.phone.screen, input.phone.profileLoss),
+      ...extra,
       phoneAgentsWords(input.agents),
     ]),
     cancel: "Cancel",
     confirm: "Sign out",
-    destructive: input.phone !== null,
+    destructive: input.phone !== null || extra.length > 0,
   };
+}
+
+type SignOutClient = {
+  countUnsent(deploymentId: string | null): UnsentCounts | Promise<UnsentCounts>;
+  readonly getSnapshot?: MobileClient["getSnapshot"];
+};
+
+const counting = new WeakSet<object>();
+function withUnsent(
+  client: SignOutClient,
+  deploymentId: string | null,
+  present: (unsent: UnsentCounts) => void,
+): void {
+  if (counting.has(client)) return;
+  const result = client.countUnsent(deploymentId);
+  if (!("then" in result)) {
+    present(result);
+    return;
+  }
+  counting.add(client);
+  void result.then(
+    (unsent) => {
+      counting.delete(client);
+      present(unsent);
+    },
+    () => {
+      counting.delete(client);
+      present({ messages: null, drafts: null, review: null });
+    },
+  );
 }
 
 /** What signing out of the account uses, as each screen already holds it. */
 export interface AccountSignOut {
-  readonly client: Pick<MobileClient, "accountSignOutRemoves" | "getSnapshot" | "signOutAccount">;
+  readonly client: Pick<MobileClient, "accountSignOutRemoves" | "getSnapshot" | "signOutAccount"> &
+    SignOutClient;
   /** Null where the app has no notifications. */
   readonly notifications: { readonly registration: { signOut(): Promise<void> } } | null;
   /** The account's Cloud Computers, by their Opensteer. */
@@ -171,16 +224,31 @@ export function signOutOfAccount(
 ): void {
   const { notifications } = input;
   // Whatever fails, even before the client's first await, is the sign-out's failure to show.
-  const signOut = async (): Promise<void> => {
-    await input.client.signOutAccount({
-      ...(input.continueOpening ? { continueOpening: true } : {}),
-      ...(notifications ? { withdraw: () => notifications.registration.signOut() } : {}),
-    });
-  };
-  const removal = input.client.accountSignOutRemoves();
-  const words = accountSignOutWords(removal, removal && removalAgents(input, removal));
-  if (words === null) run(signOut);
-  else ask(words, () => run(signOut));
+  withUnsent(input.client, null, (counts) => {
+    const signOut = async (): Promise<void> => {
+      await input.client.signOutAccount({
+        ...(counts.review !== undefined ? { review: counts.review } : {}),
+        ...(input.continueOpening ? { continueOpening: true } : {}),
+        ...(notifications ? { withdraw: () => notifications.registration.signOut() } : {}),
+      });
+    };
+    const open = openOutbox(input.client, null, counts.keptDeployments);
+    // Send first reaches the Opensteer open now; what waits for others is said, not sent.
+    const known = Boolean(input.client.getSnapshot().selection?.hostClient) && !open?.loading;
+    const unsent = {
+      ...counts,
+      elsewhere: known ? Math.max(0, (counts.messages ?? 0) - (open?.unsent ?? 0)) : 0,
+    };
+    const removal = input.client.accountSignOutRemoves();
+    const words = accountSignOutWords(
+      removal,
+      removal && removalAgents(input, removal),
+      thisPhoneNoun,
+      unsent,
+    );
+    if (words === null) run(signOut);
+    else ask(words, () => run(signOut), sendFirstAction(open));
+  });
 }
 
 /** The agents are on the Opensteer this phone leaves: running while it can be reached. */
@@ -195,17 +263,89 @@ function removalAgents(input: AccountSignOut, removal: AccountSignOutRemoval): P
   };
 }
 
+export type ConfirmPhoneLeavesInput = Parameters<typeof phoneLeavesWords>[0] & {
+  readonly client?: SignOutClient;
+  readonly deploymentId?: string | null;
+};
+
 /** Asks before signing this phone out of one Opensteer, in the platform's own alert. */
 export function confirmPhoneLeaves(
-  input: Parameters<typeof phoneLeavesWords>[0],
-  onSignOut: () => void,
+  input: ConfirmPhoneLeavesInput,
+  onSignOut: (review?: MessageOutboxReview | null) => void,
 ): void {
-  ask(phoneLeavesWords(input), onSignOut);
+  const deploymentId = input.deploymentId ?? null;
+  const present = (unsent?: UnsentCounts) =>
+    ask(
+      phoneLeavesWords(unsent ? { ...input, unsent } : input),
+      unsent?.review === undefined ? onSignOut : () => onSignOut(unsent.review),
+      sendFirstAction(openOutbox(input.client, deploymentId)),
+    );
+  if (!input.client) {
+    present(input.unsent);
+    return;
+  }
+  if (deploymentId === null) {
+    present({ messages: null, drafts: null, review: null });
+    return;
+  }
+  withUnsent(input.client, deploymentId, present);
 }
 
-function ask(words: PhoneSignOutWords, onSignOut: () => void): void {
+/** The waiting messages of the Opensteer open now, when signing out would take them. */
+function openOutbox(
+  client: SignOutClient | undefined,
+  deploymentId: string | null,
+  kept?: ReadonlySet<string>,
+) {
+  const sel = client?.getSnapshot?.().selection;
+  if (!sel?.hostClient) return null;
+  if (
+    deploymentId !== null
+      ? sel.deploymentId !== deploymentId
+      : sel.deploymentId !== null && kept?.has(sel.deploymentId)
+  )
+    return null;
+  const outbox = hostMessageOutbox(sel.hostClient);
+  if (!outbox) return null;
+  const { loading, messages } = outbox.getSnapshot();
+  const unsent = messages.filter(({ phase }) => phase !== "restoring");
+  const sendable = unsent.filter(
+    ({ phase, rejection }) =>
+      phase === "waiting" || (phase === "rejected" && rejection?.code === "unconfirmed"),
+  );
+  return {
+    connection: sel.hostClient.connection,
+    loading,
+    outbox,
+    sendable,
+    unsent: unsent.length,
+  };
+}
+
+function sendFirstAction(open: ReturnType<typeof openOutbox>) {
+  if (!open || open.loading || open.sendable.length === 0) return null;
+  const { connection, outbox, sendable } = open;
+  return () => {
+    if (connection.getSnapshot().phase !== "ready") {
+      Alert.alert(
+        "Couldn’t send",
+        "Your messages couldn’t be sent right now. You’re still signed in.",
+      );
+      return;
+    }
+    connection.retry();
+    for (const { localId } of sendable) void outbox.retry(localId);
+  };
+}
+
+function ask(
+  words: PhoneSignOutWords,
+  onSignOut: () => void,
+  sendFirst?: (() => void) | null,
+): void {
   Alert.alert(words.title, words.detail, [
     { style: "cancel", text: words.cancel },
+    ...(sendFirst ? [{ onPress: sendFirst, text: "Send first" }] : []),
     {
       onPress: onSignOut,
       text: words.confirm,

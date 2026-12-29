@@ -190,7 +190,7 @@ function WakeKey({
           </code>
           <p>
             Anyone with this key and shortcut can wake Linux after idle sleep. SSH connections and
-            automatic T3 Code reconnects can keep Linux running and incur charges.
+            automatic T3 Code reconnects can keep Linux running, which can cost money.
           </p>
           <p>
             After a manual shutdown, start the computer from these settings. You can turn off wake

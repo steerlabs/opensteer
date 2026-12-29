@@ -5,7 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachmentMaxBytes } from "@opensteer/core";
 import { HostTransportError } from "@opensteer/client/connections";
-import { HostClientRequestError, stageAttachment, type HostClient } from "@opensteer/client/host";
+import {
+  HostClientRequestError,
+  stageAttachment,
+  type FileSearchPlace,
+  type HostClient,
+} from "@opensteer/client/host";
 import { composerDrafts } from "../composer-drafts.js";
 import {
   discardAllStagedFiles,
@@ -53,7 +58,7 @@ function Tray({
   place,
 }: {
   readonly client: HostClient;
-  readonly place?: { readonly environmentId: string; readonly folder?: string };
+  readonly place?: FileSearchPlace;
 }) {
   files = useStagedAttachments({
     client,
@@ -300,10 +305,126 @@ describe("a file too large to attach", () => {
     Object.defineProperty(file, "size", { value: attachmentMaxBytes + 1 });
     return file;
   };
-  const show = async (client: HostClient, place?: { environmentId: string; folder?: string }) => {
+  const show = async (client: HostClient, place?: FileSearchPlace) => {
     root ??= createRoot(document.createElement("div"));
     await act(async () => root!.render(<Tray client={client} {...(place ? { place } : {})} />));
   };
+
+  it.each(["project", "other"])(
+    "waits for the new-task computer before checking a saved link against %s",
+    async (folder) => {
+      const putFile = vi.fn<HostClient["putFile"]>(async ({ sizeBytes }) => ({
+        status: "ok",
+        path: "Uploads/film.mov",
+        received: sizeBytes,
+      }));
+      const client = { connection: fakeConnection(), putFile } as unknown as HostClient;
+      await show(client, { environmentId: "env_1", folder: "project" });
+      await act(async () => files.add([large()]));
+      await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+      const saved = await composerDrafts.transaction((store) => store.read(scope));
+      const mention = "[film.mov](./Uploads/film.mov)";
+      expect(saved?.files[0]?.mention).toBe(mention);
+      act(() => root?.unmount());
+      root = null;
+      discardAllStagedFiles();
+      // The session already provides the draft key and deployment. Computers arrive next.
+      await show(client);
+      expect(files.items[0]).toMatchObject({ status: "checking", error: null });
+      expect(files.renew()).toBe(true);
+      expect(await composerDrafts.transaction((store) => store.read(scope))).toEqual(saved);
+      await show(client, { environmentId: "env_1", folder });
+      if (folder === "project") {
+        expect(files.items[0]).toMatchObject({ status: "ready", mention });
+        expect(await composerDrafts.transaction((store) => store.read(scope))).toEqual(saved);
+      } else {
+        expect(files.items[0]).toMatchObject({ status: "failed", mention: null });
+      }
+      expect(putFile).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("restores a relative link only in the folder that received the file", async () => {
+    const putFile = vi.fn<HostClient["putFile"]>(async ({ sizeBytes }) => ({
+      status: "ok",
+      path: "Uploads/film.mov",
+      received: sizeBytes,
+    }));
+    const client = { connection: fakeConnection(), putFile } as unknown as HostClient;
+    const reload = async (place?: FileSearchPlace) => {
+      act(() => root?.unmount());
+      root = null;
+      discardAllStagedFiles();
+      await show(client, place);
+    };
+    await show(client, { environmentId: "env_1", folder: "project" });
+    await act(async () => files.add([large()]));
+    await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+    const saved = await composerDrafts.transaction((store) => store.read(scope));
+    const mention = "[film.mov](./Uploads/film.mov)";
+    expect(saved?.files[0]?.mention).toBe(mention);
+
+    await reload({ folder: "project", environmentId: "env_1" });
+    expect(files.items[0]).toMatchObject({ mention, status: "ready" });
+    for (const place of [
+      { environmentId: "env_1", folder: "other" },
+      { environmentId: "env_2", folder: "project" },
+      { threadId: "thread-1" },
+    ]) {
+      await reload(place);
+      expect(files.items[0]).toMatchObject({
+        error: "This file has to be added again.",
+        mention: null,
+        retryable: false,
+        status: "failed",
+      });
+    }
+    expect(putFile).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the words and asks for a file whose saved link has no folder", async () => {
+    await composerDrafts.update(scope, {
+      text: "Review the video",
+      files: [
+        {
+          mediaType: "video/quicktime",
+          name: "film.mov",
+          mention: "[film.mov](./Uploads/film.mov)",
+          part: null,
+          sizeBytes: attachmentMaxBytes + 1,
+        },
+      ],
+    });
+    const client = { connection: fakeConnection() } as unknown as HostClient;
+    await show(client, { environmentId: "env_1" });
+    expect(files.items[0]).toMatchObject({ name: "film.mov", mention: null, status: "failed" });
+    expect(composerDrafts.read(scope)?.text).toBe("Review the video");
+  });
+
+  it("keeps another window's file when the same relative link names a different task", async () => {
+    const putFile = vi.fn<HostClient["putFile"]>(async ({ sizeBytes }) => ({
+      status: "ok",
+      path: "Uploads/film.mov",
+      received: sizeBytes,
+    }));
+    const client = { connection: fakeConnection(), putFile } as unknown as HostClient;
+    const save = async (threadId: string) => {
+      await show(client, { threadId });
+      await act(async () => files.add([large()]));
+      await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+      return composerDrafts.transaction((store) => store.read(scope));
+    };
+    const other = await save("thread-1");
+    act(() => root?.unmount());
+    root = null;
+    discardAllStagedFiles();
+    await composerDrafts.clear(scope);
+    await save("thread-2");
+    await composerDrafts.update(scope, { files: other!.files });
+    act(() => files.remove(files.items[0]!.localId));
+    const saved = await composerDrafts.transaction((store) => store.read(scope));
+    expect(saved?.files).toEqual(other!.files);
+  });
 
   it("goes to the task's folder in pieces, goes on after a break and is named in the message", async () => {
     const connection = fakeConnection();

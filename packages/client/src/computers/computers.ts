@@ -165,7 +165,7 @@ export function deviceRemovalImpact(
   const loss = deviceRemovalProfiles(machine, profiles) ?? (managed ? null : unnamedProfiles);
   const mac = machine.device?.platform === "macos";
   const warning = managed
-    ? "Removing this device doesn’t stop Linux. It can keep running and incur charges. " +
+    ? "Removing this device doesn’t stop Linux. It can keep running and cost money. " +
       "To stop Linux, go to Settings → Account → Opensteer Cloud Computer."
     : mac
       ? macRemovalErases

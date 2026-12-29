@@ -196,6 +196,100 @@ describe("a message", () => {
     vi.useRealTimers();
   });
 
+  it.each(["not_found", "bad_request", "forbidden", "unauthorized"])(
+    "leaves a refused health report at rest (%s)",
+    async (code) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const client = host();
+      const report = vi
+        .mocked(client.reportConnectionHealth)
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValue(Object.assign(new Error("Declined"), { code }));
+      const supervisor = await connected(client, async () => undefined);
+      try {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(report.mock.calls.map(([input]) => input.status)).toEqual([
+          "connecting",
+          "connected",
+        ]);
+      } finally {
+        await supervisor.close();
+      }
+    },
+  );
+
+  it("reports a quiet connection until the Home confirms it is ready", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const client = host();
+    const report = vi
+      .mocked(client.reportConnectionHealth)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Home unavailable"), { code: "internal", retryable: false }),
+      )
+      .mockRejectedValueOnce(new Error("Home unavailable"));
+    const running = vi.fn(async () => undefined);
+    const supervisor = await connected(client, running);
+    try {
+      await vi.advanceTimersByTimeAsync(499);
+      expect(running).toHaveBeenCalledOnce();
+      expect(report).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(report).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const ready = { ...report.mock.calls[0]![0], detail: null, status: "connected" };
+      expect(report.mock.calls.slice(1)).toEqual([[ready], [ready], [ready]]);
+      expect(client.resolveCredential).toHaveBeenCalledOnce();
+    } finally {
+      await supervisor.close();
+    }
+  });
+
+  it("only repeats the latest status and stops when the session closes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const client = host();
+    const report = vi.mocked(client.reportConnectionHealth).mockRejectedValue(new Error("Busy"));
+    const supervisor = await connected(client, async () => undefined);
+    await vi.advanceTimersByTimeAsync(600);
+    await supervisor.disconnected(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(report.mock.calls.map(([input]) => input.status)).toEqual([
+      "connecting",
+      "connected",
+      "connected",
+    ]);
+  });
+
+  it("sends the current note after an earlier readiness retry finishes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const client = host();
+    const slow = Promise.withResolvers<void>();
+    const report = vi
+      .mocked(client.reportConnectionHealth)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Home unavailable"))
+      .mockReturnValueOnce(slow.promise);
+    let transport!: RunInput;
+    const supervisor = await connected(client, async (input) => {
+      transport = input;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(600);
+      expect(report).toHaveBeenCalledTimes(3);
+      transport.onPassedOver("2.2", "unreadable");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(report).toHaveBeenCalledTimes(3);
+      slow.reject(new Error("Home unavailable"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(report).toHaveBeenCalledTimes(4);
+      expect(said(client).at(-1)).toContain("could not take in every message");
+    } finally {
+      await supervisor.close();
+    }
+  });
+
   it("waits whatever the Host answers, and only one nobody can read is passed over; both are said", async () => {
     const outcomes: string[] = [];
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);

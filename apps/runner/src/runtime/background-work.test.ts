@@ -333,7 +333,7 @@ it("keeps the computer awake while a long build keeps printing", () => {
   tracker.close();
 });
 
-it("holds what happened offline until the Home hears it, then forgets an empty list", async () => {
+it("holds what happened offline until the Home hears it, and says an empty list again", async () => {
   const connection = { online: true };
   const { tracker, sent, lists, reports } = setup(connection);
   sent.length = 0;
@@ -346,7 +346,8 @@ it("holds what happened offline until the Home hears it, then forgets an empty l
   expect(reports()).toHaveLength(1);
   tracker.acknowledge(reports()[0]!.reportId);
   tracker.replay();
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(3);
+  expect(lists()).toMatchObject([{ items: [] }, { items: [] }]);
   tracker.close();
 });
 
@@ -376,3 +377,71 @@ it("keeps a quiet program and the result it still owes through an update", async
   expect(tracker.owesEnds()).toBe(false);
   tracker.close();
 });
+
+it("replays an empty list on a new connection when a command ended on a dead one", async () => {
+  const binding = { threadId: createId("thread"), runId: createId("run") };
+  let connection = { delivered: [] as RunnerOperationalReport[], dead: false };
+  const tracker = new BackgroundWork((report) => {
+    if (!connection.dead) connection.delivered.push(report);
+    // A silently dropped socket still accepts writes until keepalive notices.
+    return Promise.resolve();
+  });
+  const publish = tracker.bind("scope", binding, String);
+  publish({ id: "one", kind: "command", type: "running", label: "npm test" });
+  expect(connection.delivered).toEqual([
+    {
+      type: "runner.background-work",
+      threadId: binding.threadId,
+      sequence: 1,
+      items: [{ id: "one", kind: "command", label: "npm test" }],
+    },
+  ]);
+
+  connection.dead = true;
+  publish({ type: "ended", id: "one", outcome: "completed" });
+  await Promise.resolve();
+  expect(connection.delivered).toHaveLength(1);
+
+  connection = { delivered: [], dead: false };
+  tracker.replay();
+  expect(connection.delivered).toEqual([
+    {
+      type: "runner.background-work",
+      threadId: binding.threadId,
+      sequence: 2,
+      items: [],
+    },
+  ]);
+  tracker.close();
+});
+
+it.each(["retired after its work ended", "retired with its work", "proven ended later"] as const)(
+  "says an empty list again when the session is gone by the new connection (%s)",
+  async (how) => {
+    const binding = { threadId: createId("thread"), runId: createId("run") };
+    let connection = { delivered: [] as RunnerOperationalReport[], dead: false };
+    const tracker = new BackgroundWork((report) => {
+      if (!connection.dead) connection.delivered.push(report);
+      return Promise.resolve();
+    });
+    const publish = tracker.bind("scope", binding, String);
+    publish({ id: "one", kind: "command", type: "running", label: "npm test" });
+    expect(connection.delivered).toMatchObject([{ items: [{ id: "one" }] }]);
+
+    connection.dead = true;
+    if (how === "retired after its work ended")
+      publish({ type: "ended", id: "one", outcome: "completed" });
+    await Promise.resolve();
+    tracker.retire("scope", how !== "proven ended later");
+    if (how === "proven ended later") tracker.ended(binding.threadId);
+    await Promise.resolve();
+    expect(connection.delivered).toHaveLength(1);
+
+    connection = { delivered: [], dead: false };
+    tracker.replay();
+    expect(connection.delivered.filter(({ type }) => type === "runner.background-work")).toEqual([
+      expect.objectContaining({ threadId: binding.threadId, items: [] }),
+    ]);
+    tracker.close();
+  },
+);

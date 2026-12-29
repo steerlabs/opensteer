@@ -168,7 +168,7 @@ interface WakeNotice {
   readonly waking?: true;
   /** It sleeps and nobody has asked for it yet. */
   readonly resting?: true;
-  readonly message: string;
+  readonly message: string | null;
   readonly action?: { label: string; run: () => void };
 }
 
@@ -277,7 +277,8 @@ export function useWorkspaceWake(
         ? `Your Cloud Computer was shut down. ${workspaceSettings} Choose Start computer.`
         : `Linux was stopped manually. ${workspaceSettings} Choose Start Linux.`,
     };
-  if (computer.returning !== undefined) return { sends, waking: true, message: computer.returning };
+  if (computer.returning !== undefined)
+    return { sends, waking: true, message: computer.returning || null };
   if (current?.phase === "waiting" || (!current && sends && waking))
     return {
       sends,
@@ -328,8 +329,8 @@ export function useWorkspaceWake(
     message:
       failure +
       (sends
-        ? `${name} is asleep. Using the message box wakes it and can incur charges.`
-        : `${name} is offline. Waking it can incur charges.`),
+        ? `${name} is asleep. Using the message box wakes it, which can cost money.`
+        : `${name} is offline. Waking it can cost money.`),
     action: { label: current ? "Try again" : personal ? "Wake computer" : "Wake Linux", run: wake },
   };
 }

@@ -166,7 +166,7 @@ export function linuxWorkspaceSection(
         key: `ssh-wake-${id}`,
         kind: "button",
         label: "Turn off SSH wake",
-        detail: `SSH and T3 Code shortcuts using this key can wake Linux after idle sleep and incur charges.\n${fingerprint}`,
+        detail: `SSH and T3 Code shortcuts using this key can wake Linux after idle sleep, which can cost money.\n${fingerprint}`,
         disabled: pending,
         onPress: () => {
           if (pending) return;

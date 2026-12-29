@@ -2,6 +2,7 @@ import { ClientOperationError } from "../connections/operation-error.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { z } from "zod";
+import { ThreadFolderSchema } from "@opensteer/core";
 import { hostApi } from "@opensteer/protocol";
 import {
   clientLoginId,
@@ -12,8 +13,12 @@ import {
 import { isOutboxCommand, outboxLane, type OutboxCommand } from "./pending-send.js";
 import {
   compareOutboxOrder,
+  matchesOutboxScope,
   sameStoredMessage,
+  type ClearedOutboxMessage,
   type MessageOutbox,
+  type MessageOutboxScope,
+  type MessageOutboxReview,
   type MessageOutboxStorage,
   type ConsumedDraftRevision,
   type MessageOutboxWrite,
@@ -21,10 +26,26 @@ import {
   type StoredMessage,
 } from "./message-outbox.js";
 
+// A saved task can name a folder that a new task can no longer choose. Check
+// everything else against the dispatch schema and keep the person's choice for Edit.
+export const storedOutboxCommandSchema = z.union([
+  hostApi["commands.dispatch"].payload.refine(isOutboxCommand),
+  z
+    .looseObject({ type: z.literal("thread.start"), folder: ThreadFolderSchema })
+    .transform(({ folder, ...start }, ctx) => {
+      const parsed = hostApi["commands.dispatch"].payload.safeParse(start);
+      if (!parsed.success || parsed.data.type !== "thread.start") {
+        ctx.addIssue({ code: "custom", message: "Invalid saved task." });
+        return z.NEVER;
+      }
+      return { ...parsed.data, folder };
+    }),
+]);
+
 const entrySchema = z
   .object({
     localId: z.string().min(1).max(255),
-    command: hostApi["commands.dispatch"].payload.refine(isOutboxCommand),
+    command: storedOutboxCommandSchema,
     createdAt: z.string().min(1).max(40),
     signIn: z.string().min(1).max(255).transform(clientLoginId).optional(),
     order: z.number().int().safe(),
@@ -50,7 +71,7 @@ const entrySchema = z
 const recordSchema = z.object({
   version: z.literal(1),
   scope: z.string(),
-  entries: z.array(entrySchema).max(96),
+  entries: z.array(z.unknown()).max(96),
   takenBack: z.array(z.string().length(64)).optional(),
   migrated: z.array(z.string().min(1).max(255)).optional(),
   // Earlier versions kept a hash of the payload beside the key.
@@ -197,18 +218,24 @@ export function createMessageOutboxStorage(
   let writes: Promise<void> = Promise.resolve();
   type Record = {
     entries: StoredMessage[];
+    originals: Map<StoredMessage, unknown>;
+    unreadable: { index: number; value: unknown }[];
     migrated?: string[] | undefined;
     handoffs?: string[] | undefined;
     takenBack?: string[] | undefined;
   };
   const parse = (scope: ClientScope, raw: string | null): Record => {
-    if (raw === null) return { entries: [] };
+    const entries: StoredMessage[] = [];
+    const unreadable: Record["unreadable"] = [];
+    const originals = new Map<StoredMessage, unknown>();
+    if (raw === null) return { entries, originals, unreadable };
     if (exceeds(raw, 2 * maxBytes)) throw new Error("Message storage exceeds its bound.");
     const record = recordSchema.parse(JSON.parse(raw));
     if (record.scope !== clientScopeKey(scope))
       throw new Error("Message storage belongs to another login.");
-    return {
-      entries: record.entries.map(({ attemptId: _attemptId, inFlight, rejection, ...entry }) => {
+    record.entries.forEach((value, index) => {
+      try {
+        const { attemptId: _attemptId, inFlight, rejection, ...entry } = entrySchema.parse(value);
         // Older sending rows have no expiry. They can replay immediately, with
         // the same uncertainty as a lease whose owner disappeared.
         if (!entry.lease && (entry.phase === "sending" || inFlight?.length)) {
@@ -216,7 +243,7 @@ export function createMessageOutboxStorage(
           entry.uncertain = true;
         }
         if (entry.attempted && entry.phase === "waiting") entry.uncertain = true;
-        return {
+        const saved: StoredMessage = {
           ...entry,
           ...(entry.localAttachmentUris
             ? {
@@ -234,14 +261,27 @@ export function createMessageOutboxStorage(
               }
             : {}),
         };
-      }),
+        entries.push(saved);
+        originals.set(saved, value);
+      } catch {
+        unreadable.push({ index, value });
+      }
+    });
+    return {
+      entries,
+      originals,
+      unreadable,
       migrated: record.migrated,
       handoffs: record.handoffs,
       takenBack: record.takenBack,
     };
   };
-  const load = async (scope: ClientScope): Promise<readonly StoredMessage[]> =>
-    parse(scope, await records.read(key(scope))).entries;
+  const load = async (scope: ClientScope): Promise<readonly StoredMessage[]> => {
+    const record = parse(scope, await records.read(key(scope)));
+    if (!record.entries.length && record.unreadable.length)
+      throw new Error("The waiting messages couldn't be read.");
+    return record.entries;
+  };
   const update = (
     scope: ClientScope,
     change: (record: Record) => boolean,
@@ -252,13 +292,19 @@ export function createMessageOutboxStorage(
       if (!change(record)) return raw;
       if (
         !record.entries.length &&
+        !record.unreadable.length &&
         !record.migrated?.length &&
         !record.handoffs?.length &&
         !record.takenBack?.length
       )
         return null;
+      // Carry through untouched rows, including ones this version can't read.
+      const entries: unknown[] = record.entries.map(
+        (entry) => record.originals.get(entry) ?? entrySchema.parse(entry),
+      );
+      for (const { index, value } of record.unreadable) entries.splice(index, 0, value);
       const value = JSON.stringify(
-        recordSchema.parse({ ...record, version: 1, scope: clientScopeKey(scope) }),
+        recordSchema.parse({ ...record, entries, version: 1, scope: clientScopeKey(scope) }),
       );
       if (exceeds(value, 2 * maxBytes)) throw new Error("Message storage exceeds its bound.");
       return value;
@@ -379,10 +425,74 @@ export function createMessageOutboxStorage(
     }
     return found;
   };
+  const fingerprint = (record: Record, entry: StoredMessage) =>
+    messageStorageFingerprint(JSON.stringify(record.originals.get(entry)));
+
+  const review = async (scope: MessageOutboxScope): Promise<MessageOutboxReview> => {
+    await writes.catch(() => {});
+    const selected = new Map<ClientScope, ReadonlySet<string>>();
+    let messages = 0;
+    let unreadable = 0;
+    for (const name of await records.keys!()) {
+      if (!name.startsWith(keyPrefix)) continue;
+      try {
+        const raw = await records.read(name);
+        if (raw === null) continue;
+        const place = recordPlace(raw);
+        if (!matchesOutboxScope(place.deploymentId, scope)) continue;
+        if (name !== key(place)) throw new Error("Message storage belongs to another login.");
+        const record = parse(place, raw);
+        unreadable += record.unreadable.length;
+        const waiting = record.entries.filter((entry) => entry.phase !== "restoring");
+        messages += waiting.length;
+        if (waiting.length)
+          selected.set(place, new Set(waiting.map((entry) => fingerprint(record, entry))));
+      } catch {
+        unreadable++;
+      }
+    }
+    return { messages, unreadable, selected };
+  };
+  const count = async (scope: MessageOutboxScope): Promise<number> => {
+    const { messages, unreadable } = await review(scope);
+    return messages + unreadable;
+  };
+  const clear = async (
+    scope: MessageOutboxScope,
+    reviewed?: MessageOutboxReview | null,
+  ): Promise<readonly ClearedOutboxMessage[]> => {
+    if (!reviewed) return [];
+    const cleared: ClearedOutboxMessage[] = [];
+    for (const [place, approved] of reviewed.selected) {
+      if (!matchesOutboxScope(place.deploymentId, scope)) continue;
+      const files: ClearedOutboxMessage[] = [];
+      try {
+        await update(place, (record) => {
+          const before = record.entries.length;
+          record.entries = record.entries.filter((entry) => {
+            if (entry.phase === "restoring" || !approved.has(fingerprint(record, entry)))
+              return true;
+            if (entry.localAttachmentUris?.some((uri) => uri !== null))
+              files.push({
+                scope: place,
+                command: entry.command,
+                localAttachmentUris: entry.localAttachmentUris,
+              });
+            return false;
+          });
+          return record.entries.length !== before;
+        });
+        cleared.push(...files);
+      } catch {
+        // Keep the files with a message that couldn't be removed.
+      }
+    }
+    return cleared;
+  };
   return {
     load,
     put,
-    ...(records.keys ? { beforeMove } : {}),
+    ...(records.keys ? { beforeMove, count, review, clear } : {}),
     forgetHandoff: (scope, id) =>
       update(scope, (record) => {
         if (!record.handoffs?.includes(id)) return false;

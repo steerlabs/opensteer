@@ -286,6 +286,7 @@ export class ScheduleResource<Wire, Data> {
       snapshot.tasks,
       snapshot.activeTasks,
       snapshot.environments.map((env) => [env.id, tasksOffLabel(env)]),
+      Math.floor(Date.now() / 60_000),
     ]);
     if (source === this.#source && projection === this.#projection) return this.#state;
     this.#source = source;

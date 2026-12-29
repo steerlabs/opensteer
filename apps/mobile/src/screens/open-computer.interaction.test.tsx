@@ -92,6 +92,7 @@ function phone() {
   };
   const client = {
     accountSignOutRemoves: () => control.removal,
+    countUnsent: () => ({ messages: 0, drafts: 0 }),
     cancelOpenComputer: vi.fn(() => publish({ pendingComputer: null, signInHint: null })),
     getSnapshot: () => snapshot,
     openComputer: vi.fn((deploymentId: string, hint?: string) =>

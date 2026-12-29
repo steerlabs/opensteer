@@ -282,7 +282,7 @@ async function activityItems(
       ),
       sql<string | PlaceView | null>`case when item.kind='place' then item.body
         when item.kind='node-message' then case when ${named} and octet_length(item.body::text)<=491520 then item.body
-          else to_jsonb(left(item.body#>>'{}',2048)) end end`.as("placeOrText"),
+          else to_jsonb(left(item.body#>>'{}',2049)) end end`.as("placeOrText"),
       sql<string | null>`case when run.requested_by=${input.ownerId} and tool.tool is not null then
         case when tool.status='completed' then
           case when ${named} and octet_length(tool.output->>'text')<=51200 then tool.output->>'text'

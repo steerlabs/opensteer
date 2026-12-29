@@ -26,8 +26,10 @@ export function useCloudAiAway(
   );
   if (!away) return null;
   if (!wake) return { text: cloudAiOffline };
+  const text = wake.resting ? cloudAiAsleep : wake.message;
+  if (!text) return null;
   return {
-    text: wake.resting ? cloudAiAsleep : wake.message,
+    text,
     ...(wake.action ? { action: wake.action } : {}),
   };
 }

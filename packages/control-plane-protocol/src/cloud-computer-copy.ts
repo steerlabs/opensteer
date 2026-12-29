@@ -7,7 +7,7 @@ import type {
 // A suspended computer can still have a Linux disk, even though only a ready
 // computer reports its workspace. Keep the warning conditional on every path.
 const linuxErasure =
-  "If you have a Linux workspace, its files, installed software and workers are deleted too.";
+  "If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.";
 const linuxDeletionWarning = `${linuxErasure} Save any work you need to another computer first.`;
 const deletionBilling =
   "The Cloud Computer’s subscription is cancelled, normally within a minute, and won’t renew. The rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.";
@@ -34,7 +34,7 @@ export const cloudComputerCopy = {
   "cloud.personal.consent":
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
-    "You can install software as an administrator. SSH and workers are off by default. Scheduled work can wake this computer. Running time can incur charges.",
+    "You can install software as an administrator. SSH and extra computers are off by default. Scheduled work can wake this computer. Running time can cost money.",
   "cloud.personal.clock": "This computer’s clock starts in {zone}.",
   "cloud.personal.ai": "Set up AI",
   "cloud.personal.open": "Open Opensteer",
@@ -61,7 +61,7 @@ export const cloudComputerCopy = {
     "Your computer starts anew this time. Your files are there, programs that were open are not.",
   "cloud.personal.keepRunning": "Keep computer running",
   "cloud.linux.stopWorkers":
-    "Shutting down stops and erases all running workers. Unsaved work will be lost.",
+    "Shutting down stops and erases all running extra computers. Unsaved work will be lost.",
   "cloud.personal.canSleep":
     "You can still use Opensteer and your other devices when this computer sleeps.",
   "cloud.personal.stayStopped":
@@ -69,9 +69,9 @@ export const cloudComputerCopy = {
   "cloud.personal.suspend":
     "Suspend Opensteer and stop all work on this Cloud Computer. To keep your other devices connected, choose Shut down instead.",
   "cloud.personal.suspendConfirm":
-    "This stops running work, closes sessions and erases all workers. Saved files and installed apps stay on disk. You can lose unsaved work. Connected agents lose access until you resume.",
+    "This stops running work, closes sessions and erases all extra computers. Saved files and installed apps stay on disk. You can lose unsaved work. Connected agents lose access until you resume.",
   "cloud.personal.delete":
-    "Your Ubuntu computer, its installed apps, files and workers will be deleted. Save any work you need to another computer first.",
+    "Your Ubuntu computer, its installed apps, files and extra computers will be deleted. Save any work you need to another computer first.",
   "cloud.plan.restart": "Restart subscription",
   "cloud.plan.restartDetail":
     "Restart billing for your existing Cloud Computer. Your computer and saved files stay in place.",
@@ -109,10 +109,11 @@ export const cloudComputerCopy = {
   "cloud.point.awake.title": "Works while your computer sleeps",
   "cloud.point.awake.detail":
     "Tasks and automations keep running. Only those that work with files on your computer need it awake.",
-  "cloud.point.ip.title": "A browser with a steady address",
-  "cloud.point.ip.detail": "Sites see the same IP address every day.",
-  "cloud.point.backup.title": "A snapshot every day",
-  "cloud.point.backup.detail": "If something breaks, Opensteer support can bring its disk back.",
+  "cloud.point.ip.title": "A browser of its own",
+  "cloud.point.ip.detail": "Your agents can use websites there while your computer is off.",
+  "cloud.point.backup.title": "A saved copy every day",
+  "cloud.point.backup.detail":
+    "If something breaks, Opensteer support can bring back its files and apps as they were in that copy.",
   "cloud.point.mac.title": "Your computer can join it",
   "cloud.point.mac.detail":
     "Add your computer as one of its devices, with its own browser and apps.",
@@ -196,7 +197,7 @@ export const cloudComputerCopy = {
   "cloud.suspend.detail": "Agents can’t use it while it’s suspended. Save your work first.",
   "cloud.suspend.title": "Suspend Cloud Computer?",
   "cloud.suspend.body":
-    "Running work stops. Connected agents get “not available” until you resume. If you have a Linux workspace, your saved files and installed software stay on disk. Linux sessions end and workers are erased. You can lose unsaved work.",
+    "Running work stops. Connected agents get “not available” until you resume. If your Cloud Computer includes a Linux workspace (Ubuntu), your saved files and installed software stay on disk. Its sessions end and its extra computers are erased. You can lose unsaved work.",
   "cloud.resume": "Resume",
   "cloud.resuming": "Resuming…",
   "cloud.delete": "Delete Cloud Computer",
@@ -212,7 +213,8 @@ export const cloudComputerCopy = {
   "cloud.delete.word": "delete",
   "cloud.delete.confirm": "Delete",
   "cloud.deleted": `Your Cloud Computer was deleted. ${copiesGone}`,
-  "cloud.deleted.linux": "This includes any Linux workspace, its files and its workers.",
+  "cloud.deleted.linux":
+    "This includes any Linux workspace (Ubuntu) it had, with its files and extra computers.",
   "cloud.account.signedOut": "Sign in to your Opensteer account to set up a Cloud Computer.",
   "cloud.account.signIn": "Sign in",
   "cloud.account.unreachable": "We couldn’t reach Opensteer. Try again in a moment.",
@@ -239,7 +241,7 @@ export const cloudComputerCopy = {
   "cloud.web.checkout.paid": "Payment confirmed.",
   "cloud.deletion.copies": copiesGone,
   "cloud.deletion.computer": "Computer and disk deleted",
-  "cloud.deletion.backups": "Backups made unreadable",
+  "cloud.deletion.backups": "Backups made impossible to open",
   "cloud.deletion.storage": "Stored backup data removed",
   "cloud.deletion.done": "{fact} — Done {date}",
   "cloud.deletion.pending": "{fact} — Pending since {date}",
@@ -261,14 +263,14 @@ export const cloudComputerCopy = {
   "cloud.step.failed": "This step didn’t finish.",
   "cloud.region": "Region",
   "cloud.renews": "Renews {date}",
-  "cloud.lapse.deletes": `Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.lapse.deletes": `Unless the payment is fixed, it’s deleted on {date} with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
   // The phone's, while it offers no Cloud Computer: the day and what is lost, with no payment.
-  "cloud.lapse.deletes.app": `It’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.lapse.deletes.app": `It’s deleted on {date} with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
   // Opensteer moved to another computer: why it is off, and how long it waits.
   "cloud.left.reason": "Opensteer moved to another computer.",
-  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
-  "cloud.left.kept.app": `It’s kept until {date}. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
-  "cloud.left.kept.given": `It’s kept until {date}. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.left.kept.app": `It’s kept until {date}. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.left.kept.given": `It’s kept until {date}. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
   // An operator gave it, and nobody pays for it.
   "cloud.given": "Opensteer gave you this Cloud Computer. There is nothing to pay.",
   "cloud.given.ended": "Opensteer ended this Cloud Computer.",
@@ -299,7 +301,7 @@ export const cloudComputerCopy = {
   "cloud.next.checkout-in-progress":
     "Finish the checkout you already started. If you closed it, it expires within a day and you can start again.",
   "cloud.next.checkout-unavailable": "Try again later.",
-  "cloud.next.billing-problem": `Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  "cloud.next.billing-problem": `Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and saved copies, and nothing on it can be brought back. ${linuxErasure}`,
 } as const;
 
 export type CloudComputerCopyId = keyof typeof cloudComputerCopy;
@@ -342,8 +344,8 @@ export function personalLinuxStatus(workspace?: LinuxWorkspace): {
         ? {
             label: "Sleeping",
             reason: workspace.sshWake?.grants.length
-              ? "Tasks, automations and approved SSH shortcuts can wake this computer and incur charges."
-              : "Tasks and automations can wake this computer and incur charges.",
+              ? "Tasks, automations and approved SSH shortcuts can wake this computer, which can cost money."
+              : "Tasks and automations can wake this computer, which can cost money.",
             tone: "neutral",
           }
         : { label: "Stopped", reason: cloudWords("cloud.personal.stayStopped"), tone: "neutral" };

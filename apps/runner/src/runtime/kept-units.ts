@@ -319,9 +319,17 @@ function lostReportId(machineBootId: string, threadId: ThreadId): string {
   return hash.replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/u, "$1-$2-8$3-a$4-$5");
 }
 
-const unitName = /\/user@\d+\.service\/(?:.*\/)?([!-.0-~]{1,255}\.(?:service|scope))(?:\/|$)/mu;
-const unitOf = async (pid: number | "self") =>
-  unitName.exec(await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => ""))?.[1];
+const userUnit = /\/user@\d+\.service\/(?:[A-Za-z0-9:_@.-]+\.slice\/)*([^/\n]+)/u;
+
+function isUnitName(name: string): boolean {
+  return name.length <= 255 && /^(?!@)[A-Za-z0-9:_@.-]+(?<!@)\.(?:service|scope)$/u.test(name);
+}
+
+async function unitOf(pid: number | "self") {
+  const cgroup = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "");
+  const name = userUnit.exec(cgroup)?.[1];
+  return name && isUnitName(name) ? name : undefined;
+}
 
 /**
  * Each running unit of the person's systemd whose processes name a task. The Runner can be such a
@@ -361,12 +369,17 @@ export async function listUnits(): Promise<readonly Unit[] | undefined> {
 /** Longer than systemd waits before it kills what does not end when asked. */
 const endUnitMs = 100_000;
 
-function endUnit(name: string, signal: AbortSignal): Promise<unknown> {
+async function endUnit(name: string, signal: AbortSignal): Promise<void> {
+  if (!isUnitName(name) || signal.aborted) return;
   // A Runner that is a service of the computer has no login of its own to say where that is.
   const directory = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`;
-  return promisify(execFile)("systemctl", ["--user", "stop", "--", name], {
-    env: { ...process.env, XDG_RUNTIME_DIR: directory },
-    signal,
-    timeout: endUnitMs,
-  });
+  const systemctl = (verb: "disable" | "stop") =>
+    promisify(execFile)("systemctl", ["--user", verb, "--", name], {
+      env: { ...process.env, XDG_RUNTIME_DIR: directory },
+      signal,
+      timeout: endUnitMs,
+    });
+  // A transient unit can have no file to disable and still needs a separate stop.
+  await systemctl("disable").catch(() => undefined);
+  if (!signal.aborted) await systemctl("stop");
 }

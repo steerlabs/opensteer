@@ -19,6 +19,26 @@ const messagingFence = RunnerAuxiliaryFrameFenceSchema.parse({
 });
 
 describe("MessagingFrameRouter", () => {
+  it("passes the Home's refusal code to the request caller", async () => {
+    const stream = new FakeStream();
+    const router = new MessagingFrameRouter();
+    router.attach(stream);
+    const inbound = serialFrames(router);
+    stream.onSend = (frame) => {
+      void inbound({
+        ...messagingFence,
+        ok: false,
+        requestId: frame.requestId,
+        error: { code: "not_found", message: "Connection unavailable", retryable: false },
+        type: "host.response",
+      });
+    };
+    await expect(router.request("delivery.claim", {})).rejects.toMatchObject({
+      code: "not_found",
+      message: "Connection unavailable",
+    });
+  });
+
   // Failure cases for the disconnect race: a result rejects while the socket
   // still owns the write callback; a rejected/synchronously throwing send
   // strands its pending result and timer. Every path must settle and clean up.

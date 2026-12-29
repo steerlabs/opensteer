@@ -5,6 +5,27 @@ export const sessions = new Map<string, QuestionSession>();
 export const listeners = new Set<() => void>();
 export const questionDraftPrefix = "opensteer:question:";
 
+export function subscribeQuestionDrafts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function hasQuestionDrafts(): boolean {
+  for (const session of sessions.values())
+    if (
+      Object.values(session.drafts).some(
+        (draft) => draft.typed || draft.selected.length || draft.files?.length,
+      )
+    )
+      return true;
+  try {
+    return Object.keys(sessionStorage).some((key) => key.startsWith(questionDraftPrefix));
+  } catch {
+    // A restricted tab can't rule out an answer saved earlier.
+    return true;
+  }
+}
+
 /** Explicit sign-out clears even the questions that are no longer on screen. */
 export function clearQuestionDrafts(): void {
   sessions.clear();

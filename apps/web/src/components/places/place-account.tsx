@@ -4,10 +4,35 @@ import {
   macRemovalErases,
 } from "@opensteer/client/computers";
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
-import { composerDrafts } from "../composer-drafts.js";
-import { clearQuestionDrafts } from "../question-drafts.js";
+import {
+  createMessageOutboxStorage,
+  hostMessageOutbox,
+  messageStorageFingerprint,
+  unsentSignOutLines,
+  type HostClient,
+  type MessageOutboxReview,
+} from "@opensteer/client/host";
+import { composerDrafts, createComposerDraftStore } from "../composer-drafts.js";
+import {
+  clearQuestionDrafts,
+  hasQuestionDrafts,
+  subscribeQuestionDrafts,
+} from "../question-drafts.js";
+import {
+  browserMessageRecords,
+  forgetBrowserMessageRecords,
+} from "../../host/message-outbox-records.js";
 import { forgetSavedState } from "../../host/personal-checkpoint-storage.js";
-import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { Dialog, DialogFacts, type DialogFact, type DialogQuestion } from "../dialog.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
@@ -106,24 +131,199 @@ function sameMemberships(before: Memberships, after: Memberships) {
   );
 }
 
-/**
- * What Opensteer kept in this app for the person signing out: drafts, files, a setup begun, and
- * the copy of their tasks it opens on.
- */
-export async function clearLocalDraftsAndSetup(): Promise<void> {
+const lastAccountKey = "opensteer.last-account";
+const keptLocalKeys = new Set([
+  lastAccountKey,
+  "opensteer.signed-out-here",
+  "opensteer.sidebar-collapsed",
+  "opensteer.sidebar-width",
+  "opensteer.sidebar-tabs-height",
+  "opensteer.dock-width",
+]);
+const keptSessionKeys = new Set(["opensteer.oidc.auto-attempt"]);
+const noSubscribe = () => () => {};
+const isDeferredKey = (key: string) =>
+  key === "opensteer.personal-stream.databases" || key.startsWith("opensteer:composer-draft:v1:");
+
+function sweepStorage(
+  storage: Storage | undefined,
+  keep: ReadonlySet<string>,
+  skip?: (key: string) => boolean,
+) {
+  if (!storage) return;
+  try {
+    for (const key of Object.keys(storage))
+      if (
+        !key.startsWith("opensteer:pending-send:v1:") &&
+        !keep.has(key) &&
+        !skip?.(key) &&
+        /^(?:opensteer[.:]|interface-update:)/.test(key)
+      )
+        storage.removeItem(key);
+  } catch {
+    /* Restricted storage leaves nothing readable here either. */
+  }
+}
+
+/** Removes local drafts and setup, and only the waiting messages covered by sign-out. */
+export async function clearLocalDraftsAndSetup(review?: MessageOutboxReview | null): Promise<void> {
   forgetAddThisMac();
   setPendingLocalSetup(null);
   clearQuestionDrafts();
   discardAllStagedFiles();
-  await Promise.all([composerDrafts.clearAll().catch(() => {}), forgetSavedState()]);
+  await Promise.all([
+    composerDrafts.clearAll().catch(() => {
+      // The tab can still reach its saved drafts when the shared transaction is unavailable.
+      createComposerDraftStore(() => globalThis.localStorage).clearAll();
+    }),
+    forgetSavedState(),
+  ]);
+  await forgetBrowserMessageRecords(review);
+  // Last: if the app quits before this, its next start still knows there is something to clear.
+  try {
+    globalThis.localStorage.removeItem(lastAccountKey);
+  } catch {
+    /* Restricted storage kept no account either. */
+  }
 }
 
-function draftWarning(where: "app" | "browser"): DialogFact {
-  return {
-    icon: "trash",
-    text: `You may lose unsent drafts and their attachments in this ${where}.`,
-    danger: true,
+/**
+ * Clears what another account left in this app, also after a restart. A sign-in that ran out
+ * clears nothing. Only a digest says who it was, and signing out removes it. Null when there is
+ * nothing to clear.
+ */
+export function clearAfterOtherAccount(issuer: string, subject: string): Promise<void> | null {
+  const digest = messageStorageFingerprint(JSON.stringify([issuer, subject]));
+  const remember = () => globalThis.localStorage.setItem(lastAccountKey, digest);
+  try {
+    const last = globalThis.localStorage.getItem(lastAccountKey);
+    if (last === digest) return null;
+    if (last !== null) {
+      // Clear the previous account's choices before a listener reads them back.
+      sweepStorage(globalThis.sessionStorage, keptSessionKeys);
+      sweepStorage(globalThis.localStorage, keptLocalKeys, isDeferredKey);
+      const storage = createMessageOutboxStorage(browserMessageRecords({ notify: false }));
+      return Promise.resolve(storage.review?.({ except: new Set() }))
+        .catch(() => null)
+        .then((review) => clearLocalDraftsAndSetup(review))
+        .then(() => {
+          sweepStorage(globalThis.localStorage, keptLocalKeys);
+          remember();
+        })
+        .catch(() => undefined);
+    }
+    remember();
+  } catch {
+    /* Restricted storage keeps nothing to clear. */
+  }
+  return null;
+}
+
+/**
+ * The messages covered by this question, for whichever Opensteer.
+ * Null until they are read, or when they can't be. `open` changing has them read again.
+ */
+function useStoredMessages(open: number | null): MessageOutboxReview | null {
+  const [review, setReview] = useState<MessageOutboxReview | null>(null);
+  useEffect(() => {
+    let live = true;
+    const show = (next: MessageOutboxReview | null) => {
+      if (live) setReview(next);
+    };
+    const records = browserMessageRecords();
+    const storage = createMessageOutboxStorage(records);
+    const read = () =>
+      void Promise.resolve(storage.review?.({ except: new Set() }) ?? null).then(show, () =>
+        show(null),
+      );
+    read();
+    const stop = records.subscribe?.(read);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [open]);
+  return review;
+}
+
+/** What signing out would take: every waiting message and begun draft here, not only the open Opensteer's. */
+export function useUnsentCounts(hostClient?: HostClient | null) {
+  const outbox = hostClient ? hostMessageOutbox(hostClient) : null;
+  const readMessages = () => {
+    const snap = outbox?.getSnapshot();
+    if (!snap || snap.loading || snap.issue?.code === "storage-unavailable") return null;
+    return snap.messages.filter((row) => row.phase !== "restoring").length;
   };
+  const open = useSyncExternalStore(
+    outbox ? outbox.subscribe : noSubscribe,
+    readMessages,
+    readMessages,
+  );
+  const review = useStoredMessages(open);
+  const stored = review?.messages ?? null;
+  const readDrafts = () => composerDrafts.countAll();
+  const drafts = useSyncExternalStore(composerDrafts.subscribeContent, readDrafts, readDrafts);
+  const answers = useSyncExternalStore(
+    subscribeQuestionDrafts,
+    hasQuestionDrafts,
+    hasQuestionDrafts,
+  );
+  return {
+    review,
+    unreadable: review !== null && review.unreadable > 0,
+    messages: open === null && stored === null ? null : Math.max(open ?? 0, stored ?? 0),
+    drafts,
+    elsewhere: open === null || stored === null ? 0 : Math.max(0, stored - open),
+    unsure: answers || open === null || stored === null,
+  };
+}
+
+const unsentFacts = (
+  where: "app" | "browser",
+  unsent: ReturnType<typeof useUnsentCounts>,
+): readonly DialogFact[] =>
+  unsentSignOutLines(`in this ${where}`, unsent.messages, unsent.drafts, unsent).map((text) => ({
+    icon: text.startsWith("You may") ? "trash" : "alert-circle",
+    text,
+    danger: true,
+  }));
+
+function useSendFirst(hostClient: HostClient | null | undefined, onClose: () => void) {
+  const outbox = hostClient ? hostMessageOutbox(hostClient) : null;
+  const connection = hostClient?.connection ?? null;
+  const readSendable = () =>
+    (outbox?.getSnapshot().messages ?? []).filter(
+      (row) =>
+        row.phase !== "restoring" &&
+        (row.phase !== "rejected" || row.rejection?.code === "unconfirmed"),
+    ).length;
+  const sendableCount = useSyncExternalStore(
+    outbox ? outbox.subscribe : noSubscribe,
+    readSendable,
+    readSendable,
+  );
+  const [sendError, setSendError] = useState<string | null>(null);
+  const sendFirst =
+    outbox && connection && sendableCount > 0
+      ? () => {
+          const snap = connection.getSnapshot();
+          if (snap.phase !== "ready" || snap.network === "offline") {
+            setSendError(
+              "Couldn’t send your messages right now. Check your connection and try again.",
+            );
+            return;
+          }
+          connection.retry();
+          for (const row of outbox.getSnapshot().messages)
+            if (
+              row.phase === "waiting" ||
+              (row.phase === "rejected" && row.rejection?.code === "unconfirmed")
+            )
+              void outbox.retry(row.localId);
+          onClose();
+        }
+      : null;
+  return { sendFirst, sendError };
 }
 
 /**
@@ -156,7 +356,10 @@ export function SignOutProgress({
               setPending(true);
               void bridge
                 .signOut()
-                .then(clearLocalDraftsAndSetup, () => {})
+                .then(
+                  () => clearLocalDraftsAndSetup(null),
+                  () => {},
+                )
                 .finally(() => setPending(false));
             }}
             type="button"
@@ -191,12 +394,14 @@ const signOutQuestions = {
  */
 export function SignOutDialog({
   bridge = null,
+  hostClient = null,
   mainName = null,
   onClose,
   onConfirm,
   snapshot = null,
 }: {
   readonly bridge?: PreviewBridge | null;
+  readonly hostClient?: HostClient | null;
   /** The name of the account's main computer, when known. */
   readonly mainName?: string | null;
   readonly onClose: () => void;
@@ -204,6 +409,8 @@ export function SignOutDialog({
   readonly snapshot?: DeploymentAccessSnapshot | null;
 }) {
   const titleId = useId();
+  const unsent = useUnsentCounts(hostClient);
+  const { sendFirst, sendError } = useSendFirst(hostClient, onClose);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inventory, setInventory] = useState<AccountLeaves>({ state: "loading" });
@@ -271,6 +478,8 @@ export function SignOutDialog({
         return;
       }
       await onConfirm();
+      // The app can quit right after this closes, so nothing may still be on its way.
+      await clearLocalDraftsAndSetup(unsent.review).catch(() => undefined);
     } catch {
       setError("Signing out didn’t finish. Try again.");
       return;
@@ -278,7 +487,6 @@ export function SignOutDialog({
       submitting.current = false;
       setPending(false);
     }
-    void clearLocalDraftsAndSetup();
     onClose();
   };
   const deletes = leaves.length > 0;
@@ -345,6 +553,11 @@ export function SignOutDialog({
           >
             Cancel
           </button>
+          {sendFirst ? (
+            <button className="btn" disabled={pending} onClick={sendFirst} type="button">
+              Send first
+            </button>
+          ) : null}
           <button
             className={deletes || kind === "remove" ? "btn btn--destructive" : "btn btn--primary"}
             disabled={pending || !canCheck || inventory.state !== "ready" || context !== openedFor}
@@ -366,7 +579,7 @@ export function SignOutDialog({
       question={asked.question}
       title={<span id={titleId}>{asked.title}</span>}
     >
-      <DialogFacts facts={[...facts, draftWarning("app")]} />
+      <DialogFacts facts={[...facts, ...unsentFacts("app", unsent)]} />
       {inventory.state === "loading" && canCheck ? (
         <span className="visually-hidden" role="status">
           Checking what signing out changes…
@@ -389,7 +602,7 @@ export function SignOutDialog({
           </button>
         </div>
       ) : null}
-      <ErrorNotice message={error} />
+      <ErrorNotice message={error ?? sendError} />
     </Dialog>
   );
 }
@@ -397,17 +610,21 @@ export function SignOutDialog({
 /** Signing out ends this browser’s session. Other devices stay signed in. */
 export function BrowserSignOutDialog({
   failed,
+  hostClient = null,
   onClose,
   onConfirm,
   where,
 }: {
   readonly failed: boolean;
+  readonly hostClient?: HostClient | null;
   readonly onClose: () => void;
-  readonly onConfirm: () => void;
+  readonly onConfirm: (review: MessageOutboxReview | null) => void;
   /** Where the agents keep running: its own name, or "your Cloud Computer". Null: they don't. */
   readonly where: string | null;
 }) {
   const titleId = useId();
+  const unsent = useUnsentCounts(hostClient);
+  const { sendFirst, sendError } = useSendFirst(hostClient, onClose);
   return (
     <Dialog
       footer={
@@ -415,7 +632,16 @@ export function BrowserSignOutDialog({
           <button autoFocus className="btn btn--ghost" onClick={onClose} type="button">
             Cancel
           </button>
-          <button className="btn btn--primary" onClick={onConfirm} type="button">
+          {sendFirst ? (
+            <button className="btn" onClick={sendFirst} type="button">
+              Send first
+            </button>
+          ) : null}
+          <button
+            className="btn btn--primary"
+            onClick={() => onConfirm(unsent.review)}
+            type="button"
+          >
             Sign out
           </button>
         </>
@@ -431,10 +657,10 @@ export function BrowserSignOutDialog({
             ? [{ icon: "check", text: `Your agents keep running on ${where}.` } as const]
             : []),
           { icon: "check", text: "Your phone and computers stay signed in." },
-          draftWarning("browser"),
+          ...unsentFacts("browser", unsent),
         ]}
       />
-      <ErrorNotice message={failed ? "Signing out didn’t finish. Try again." : null} />
+      <ErrorNotice message={failed ? "Signing out didn’t finish. Try again." : sendError} />
     </Dialog>
   );
 }

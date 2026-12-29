@@ -770,7 +770,7 @@ function RunRow({
   const glyph = runGlyph[occurrence.status];
   const control = runControl(occurrence);
   const reply = downstream[0];
-  const error = triggerOccurrenceErrorMessage(occurrence.error);
+  const error = triggerOccurrenceErrorMessage(occurrence.error)?.trim().split("\n", 1)[0] || null;
   const output = runOutput(occurrence);
   return (
     <div className="automation-run">
@@ -794,7 +794,13 @@ function RunRow({
             now,
             snapshot.environments,
           )}
-          {error ? <InlineFailure>{error.trim().split("\n", 1)[0]}</InlineFailure> : null}
+          {error ? (
+            occurrence.status === "canceled" ? (
+              <span>{error}</span>
+            ) : (
+              <InlineFailure>{error}</InlineFailure>
+            )
+          ) : null}
         </span>
         {occurrence.outputPrunedAt ? (
           <span className="automation-run__outcome">{prunedOutputNotice}</span>

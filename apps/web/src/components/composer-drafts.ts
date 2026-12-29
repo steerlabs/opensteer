@@ -54,6 +54,8 @@ const FileSchema = z.object({
   ).nullable(),
   /** How the message names a file too large to attach, once it is in the task's folder. */
   mention: z.string().optional(),
+  /** The destination where this relative link was uploaded. Older drafts omit it. */
+  mentionPlace: z.string().optional(),
   sizeBytes: z.number(),
 });
 
@@ -397,6 +399,27 @@ export function createComposerDraftStore(
     clearAll(): void {
       for (const key of keys(prefix)) remove(key);
       publish();
+    },
+
+    /** Begun drafts kept on this device, or null when storage cannot be read. */
+    countAll(): number | null {
+      const store = storage();
+      const found = new Set([...unsaved.keys()].filter((key) => key.startsWith(prefix)));
+      if (store) {
+        try {
+          for (let i = 0; i < store.length; i += 1) {
+            const key = store.key(i);
+            if (key?.startsWith(prefix)) found.add(key);
+          }
+        } catch {
+          // Storage denied listing, so the draft count is not sure.
+          return null;
+        }
+      } else if (found.size === 0) return null;
+      return [...found].filter((key) => {
+        const draft = read(key);
+        return draft !== null && holdsContent(draft);
+      }).length;
     },
 
     index(scope: ComposerDraftScope): ComposerDraftIndex {

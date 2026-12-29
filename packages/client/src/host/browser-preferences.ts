@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MessageOutboxScope } from "./message-outbox.js";
 import { startPagePinLimit, togglePinnedItem } from "./start-page-library.js";
 import type { BrowserIdentityChoice } from "./start-page-model.js";
 import type { ViewerIdentity } from "./viewer-scope.js";
@@ -8,6 +9,10 @@ export interface BrowserPreferencesStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
   keys(): readonly string[];
+  /** Remove a whole sign-out scope in one replacement where storage supports it. */
+  removeWhere?(matches: (key: string) => boolean): void;
+  /** Until the first read, hold additions by value. Null means numbered slots are ready. */
+  pendingPins?(prefix: string, next?: readonly string[]): readonly string[] | null;
   /**
    * Calls back with the key another window of this app just changed in the same storage, or null
    * when it cleared everything. Absent where nothing else shares the storage.
@@ -16,6 +21,23 @@ export interface BrowserPreferencesStorage {
 }
 
 const startPagePinKeyMax = 400;
+
+/** Removes saved browsing choices belonging to `scope`. */
+export function clearBrowserPreferences(
+  storage: BrowserPreferencesStorage,
+  scope: MessageOutboxScope,
+): void {
+  // Deployment ids (`dep_…`) are unchanged by URI and JSON encoding, and every key delimits them.
+  const hasId = (key: string, id: string) => key.includes(`:${id}:`) || key.includes(`["${id}",`);
+  try {
+    const matches = (key: string) =>
+      "only" in scope ? hasId(key, scope.only) : ![...scope.except].some((id) => hasId(key, id));
+    if (storage.removeWhere) storage.removeWhere(matches);
+    else for (const key of storage.keys()) if (matches(key)) storage.removeItem(key);
+  } catch {
+    /* Storage may be unavailable; in-memory preferences reset when the client detaches. */
+  }
+}
 
 const browserIdentityChoiceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("profile"), profileId: z.string().min(1).max(200) }),
@@ -221,6 +243,8 @@ export class BrowserPreferences {
    */
   get pinnedItems(): readonly string[] {
     if (this.#pinned) return this.#pinned;
+    const pending = this.#pendingPins();
+    if (pending) return pending;
     const read = this.#storedPins() ?? [];
     this.#pinned = read;
     return read;
@@ -229,6 +253,11 @@ export class BrowserPreferences {
     const next = keys
       .filter((key, index) => key.length <= startPagePinKeyMax && keys.indexOf(key) === index)
       .slice(0, startPagePinLimit);
+    if (this.#pendingPins(next)) {
+      this.#pinned = null;
+      this.#notify();
+      return;
+    }
     this.#pinned = next;
     const prefix = this.#pinPrefix();
     try {
@@ -254,6 +283,15 @@ export class BrowserPreferences {
   /** Pins `key` at the end, or unpins it, over the pins as stored now; a full set takes no more. */
   togglePinnedItem(key: string): void {
     this.pinnedItems = togglePinnedItem(this.#currentPins(), key);
+  }
+  /** Apply the action offered by a menu, even if the list changed. False means the list is full. */
+  setPinnedItem(key: string, pinned: boolean): boolean {
+    const current = this.#currentPins();
+    const next = current.includes(key) === pinned ? current : togglePinnedItem(current, key);
+    // The first successful read can itself change the list the person sees.
+    if (next === current) this.#notify();
+    else this.pinnedItems = next;
+    return next.includes(key) === pinned;
   }
   /** Unpins every one of `keys` that is pinned, over the pins as stored now. */
   forgetPinnedItems(keys: readonly string[]): void {
@@ -308,9 +346,15 @@ export class BrowserPreferences {
    * this one last read; the pins held here when storage can't be read.
    */
   #currentPins(): readonly string[] {
+    const pending = this.#pendingPins();
+    if (pending) return pending;
     const stored = this.#storedPins();
     if (stored) this.#pinned = stored;
     return this.pinnedItems;
+  }
+  #pendingPins(next?: readonly string[]): readonly string[] | null {
+    const prefix = this.#pinPrefix();
+    return prefix ? (this.storage?.pendingPins?.(prefix, next) ?? null) : null;
   }
   #storedPins(): readonly string[] | null {
     const prefix = this.#pinPrefix();

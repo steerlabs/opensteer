@@ -987,7 +987,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "Suspend Cloud Computer?",
     );
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Linux sessions end and workers are erased.",
+      "Its sessions end and its extra computers are erased.",
     );
     expect(bridge.cloudComputerAct).not.toHaveBeenCalled();
     const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
@@ -1380,7 +1380,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     for (const text of [
       fingerprint,
       "automatic T3 Code reconnects",
-      "incur charges",
+      "cost money",
       "manual shutdown",
     ])
       expect(dialog.textContent).toContain(text);
@@ -1515,7 +1515,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(sshPanel.textContent).toContain("t3 service status");
     expect(sshPanel.textContent).toContain("pcc sleep allow t3code.service");
     expect(sshPanel.textContent).toContain("pcc sleep status");
-    expect(sshPanel.textContent).toContain("keeps the computer awake and can incur charges");
+    expect(sshPanel.textContent).toContain("keeps the computer awake, which can cost money");
     expect(sshPanel.textContent).toContain("t3 service uninstall");
     expect(page.textContent).toContain("30 minutes");
     expect(button(page, "Stop Linux").disabled).toBe(false);
@@ -1576,7 +1576,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await update({ activeWorkers: 1 });
     expect(document.querySelector('[role="dialog"] [role="status"]')?.textContent).toContain(
-      "stops and erases all running workers",
+      "stops and erases all running extra computers",
     );
     await update({ revision: 9, state: "stopped" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -1598,7 +1598,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await act(async () => button(page, "Stop Linux").click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("programs and SSH sessions");
-    expect(dialog.textContent).toContain("stops and erases all running workers");
+    expect(dialog.textContent).toContain("stops and erases all running extra computers");
     const confirm = [...dialog.querySelectorAll("button")].find(
       (candidate) => candidate.textContent === "Stop Linux",
     )!;
@@ -1665,7 +1665,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const notice = page.querySelector("#linux-availability")?.textContent;
     expect(notice).toContain("If Linux stopped after being idle");
     expect(notice).toContain("starts it now");
-    expect(notice).toContain("charges");
+    expect(notice).toContain("cost money");
     expect(page.textContent).not.toContain("can wake Linux");
     expect(acted).not.toHaveBeenCalled();
   });
@@ -1684,7 +1684,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(keepRunning.checked).toBe(false);
     expect(
       document.getElementById(keepRunning.getAttribute("aria-describedby")!)?.textContent,
-    ).toContain("charges");
+    ).toContain("cost money");
     await act(async () => keepRunning.click());
     expect(keepRunning.checked).toBe(false);
     expect(acted).toHaveBeenCalledExactlyOnceWith({
@@ -1772,7 +1772,9 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const page = await mount(bridge);
     await act(async () => button(page, "Delete Cloud Computer").click());
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("If you have a Linux workspace");
+    expect(dialog.textContent).toContain(
+      "If your Cloud Computer includes a Linux workspace (Ubuntu)",
+    );
     expect(dialog.textContent).toContain("Save any work you need");
     const confirm = [...dialog.querySelectorAll("button")].find(
       (candidate) => candidate.textContent === "Delete",
@@ -1821,9 +1823,11 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("says the day a computer whose payment failed is deleted", async () => {
     const lapsed = await mount(bridgeFor(scene("lapsed")));
     expect(lapsed.textContent).toContain("Your subscription needs attention.");
-    expect(lapsed.textContent).toContain("If you have a Linux workspace");
+    expect(lapsed.textContent).toContain(
+      "If your Cloud Computer includes a Linux workspace (Ubuntu)",
+    );
     expect(lapsed.textContent).toMatch(
-      /Unless the payment is fixed, it’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\./u,
+      /Unless the payment is fixed, it’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\./u,
     );
     act(() => root?.unmount());
     const suspended = await mount(bridgeFor(scene("suspended")));

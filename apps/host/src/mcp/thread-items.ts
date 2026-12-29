@@ -97,9 +97,11 @@ export function activityItem(
   const maxChars =
     tool && !facts.named
       ? Math.min(500, facts.maxChars)
-      : isQuestion && !facts.named
-        ? Math.min(4_096, facts.maxChars)
-        : facts.maxChars;
+      : item.type === "node.message" && !facts.named
+        ? Math.min(2_048, facts.maxChars)
+        : isQuestion && !facts.named
+          ? Math.min(4_096, facts.maxChars)
+          : facts.maxChars;
   const rendered = itemText(text, maxChars, facts.offset);
   return {
     itemId: item.id,

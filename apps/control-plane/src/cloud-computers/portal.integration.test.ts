@@ -576,7 +576,7 @@ integration("Cloud Computer website pages", () => {
     // A worker can start without changing the revision shown in the confirmation.
     workspaces.set(id, { ...workspaces.get(id)!, activeWorkers: 1 });
     expect((await page("/cloud-computer", owner)).body).toContain(
-      "stops and erases all running workers",
+      "stops and erases all running extra computers",
     );
     expect((await post(path, owner, { ...stop, revision: "9" })).status).toBe(303);
     expect((await page("/cloud-computer", owner)).body).toContain("Stopping Linux");

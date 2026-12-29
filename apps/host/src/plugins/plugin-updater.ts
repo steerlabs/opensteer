@@ -263,10 +263,16 @@ export class PluginUpdater {
       if (!installed.some(({ source }) => source.id === release.id)) await install();
       return true;
     }
+    let firstFailure: { readonly error: unknown } | undefined;
     for (const computer of await this.#options.computers(context.owner, release.platforms))
       // Null once it was removed, maybe while the computer before this one got it.
       if (!computer.had.includes(release.id) && (await had()) !== null)
-        await install(computer.deviceId);
+        try {
+          await install(computer.deviceId);
+        } catch (error) {
+          firstFailure ??= { error };
+        }
+    if (firstFailure) throw firstFailure.error;
     return true;
   }
 

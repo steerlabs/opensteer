@@ -208,7 +208,12 @@ export class AttachmentCache {
           const folder = join(directory, attachment.id);
           await ensurePrivateDirectory(folder, "Attachment cache entry is not a directory");
           const path = join(folder, attachmentFileName(attachment.name));
-          await this.#ensureVerified(path, attachment, scoped);
+          try {
+            await this.#ensureVerified(path, attachment, scoped);
+          } catch (error) {
+            if (signal.aborted || input.required.has(attachment.id)) throw error;
+            continue;
+          }
           result.set(attachment.id, { attachment, path });
         }
       } catch (error) {

@@ -276,7 +276,7 @@ it("warns about continued Linux charges when removing a connected computer from 
   await act(async () => remove.click());
   const dialog = document.querySelector(".dialog:not(.dialog--large)");
   expect(dialog?.textContent).toContain("doesn’t stop Linux");
-  expect(dialog?.textContent).toContain("incur charges");
+  expect(dialog?.textContent).toContain("cost money");
   expect(dialog?.textContent).toContain("Settings → Account → Opensteer Cloud Computer");
 });
 

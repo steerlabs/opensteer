@@ -31,7 +31,7 @@ import {
   type OutboxCommand,
   type StoredCommand,
 } from "./pending-send.js";
-import { opensteerMovedReason, type UserId } from "@opensteer/core";
+import { newThreadFolder, opensteerMovedReason, type UserId } from "@opensteer/core";
 import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
@@ -81,6 +81,67 @@ export interface ConsumedDraftRevision {
   readonly revision: string;
 }
 
+/**
+ * Sentences describing unsent waiting messages and begun drafts before sign-out. `messages` counts
+ * those `elsewhere` too, which wait for another Opensteer than the open one. A null count, or an
+ * `unsure` one, may be too low.
+ */
+export function unsentSignOutLines(
+  where: string,
+  messages: number | null,
+  drafts: number | null,
+  {
+    elsewhere = 0,
+    unsure = false,
+    unreadable = false,
+  }: {
+    readonly unreadable?: boolean | undefined;
+    readonly elsewhere?: number | undefined;
+    readonly unsure?: boolean;
+  } = {},
+): readonly string[] {
+  const [m, d] = [messages ?? 0, drafts ?? 0];
+  const parts = [
+    ...(m > 0 ? [m === 1 ? "1 message" : `${m} messages`] : []),
+    ...(d > 0 ? [d === 1 ? "1 draft" : `${d} drafts`] : []),
+  ];
+  return [
+    ...(parts.length
+      ? [
+          `${parts.join(" and ")} ${parts.length === 1 && m + d === 1 ? "hasn't" : "haven't"} been sent yet.`,
+        ]
+      : []),
+    ...(unsure || messages === null || drafts === null
+      ? [`You may lose unsent drafts and their attachments ${where}.`]
+      : []),
+    ...(unreadable ? [`Some waiting messages couldn't be read. They'll stay ${where}.`] : []),
+    ...(elsewhere > 0
+      ? [
+          `${elsewhere === 1 ? "1 message is" : `${elsewhere} messages are`} waiting for another Opensteer.`,
+        ]
+      : []),
+  ];
+}
+
+export type MessageOutboxScope =
+  { readonly only: string } | { readonly except: ReadonlySet<string> };
+
+/** The waiting messages covered by one sign-out question, by place and saved contents. */
+export interface MessageOutboxReview {
+  readonly messages: number;
+  readonly unreadable: number;
+  readonly selected: ReadonlyMap<ClientScope, ReadonlySet<string>>;
+}
+
+export interface ClearedOutboxMessage {
+  readonly scope: ClientScope;
+  readonly command: StoredCommand;
+  readonly localAttachmentUris: readonly (string | null)[];
+}
+
+export const matchesOutboxScope = (deploymentId: string, scope: MessageOutboxScope): boolean =>
+  "only" in scope ? deploymentId === scope.only : !scope.except.has(deploymentId);
+
 export interface MessageOutboxStorage {
   load(scope: ClientScope): Promise<readonly StoredMessage[]>;
   put(
@@ -115,6 +176,13 @@ export interface MessageOutboxStorage {
    * at the same Opensteer that another one has followed.
    */
   beforeMove?(scope: ClientScope): Promise<readonly KeptElsewhere[]>;
+  count?(scope: MessageOutboxScope): Promise<number | null>;
+  review?(scope: MessageOutboxScope): Promise<MessageOutboxReview>;
+  /** Only unchanged messages from this review may be removed. Without one, all stay. */
+  clear?(
+    scope: MessageOutboxScope,
+    reviewed?: MessageOutboxReview | null,
+  ): Promise<readonly ClearedOutboxMessage[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
 }
@@ -904,6 +972,16 @@ class SessionMessageOutbox implements MessageOutbox {
   ): Promise<void> {
     let acknowledgement: OutboxAcknowledgement;
     try {
+      if (
+        entry.command.type === "thread.start" &&
+        entry.command.folder !== undefined &&
+        newThreadFolder(entry.command.folder) === null
+      )
+        throw new ClientOperationError("Choose a folder for this task.", "blocked", {
+          kind: "rejection",
+          reason: "thread-folder-path",
+          retryable: false,
+        });
       acknowledgement = await this.#options.dispatch(entry.command, scope);
     } catch (error) {
       const failure = classifyClientFailure(error);

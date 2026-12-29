@@ -1593,7 +1593,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   await render();
   await act(async () => harness.composerProps!.onChangeText("Read the project"));
   expect(wake).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("can incur charges");
+  expect(container.textContent).toContain("can cost money");
   const button = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
     (node) => node.textContent === "Wake computer",
   );
@@ -1861,7 +1861,7 @@ it("allows a timed-out wake to be retried without creating a task or reversing a
   expect(row.label).toContain("Wake if asleep");
   await act(async () => row.onPress());
   expect(wake).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("can incur charges");
+  expect(container.textContent).toContain("can cost money");
   const button = [...container.querySelectorAll<HTMLElement>("*")].find(
     (node) => node.textContent === "Wake Linux",
   );

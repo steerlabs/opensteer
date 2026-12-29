@@ -47,6 +47,7 @@ vi.mock("@opensteer/client/react", async (original) => ({
 vi.mock("../client/mobile-client.js", () => ({ operationDetail: () => "Failed" }));
 const mobile = {
   accountSignOutRemoves: () => state.removal,
+  countUnsent: () => ({ messages: 0, drafts: 0 }),
   getSnapshot: () => ({ rows: state.rows, selection: { hostClient: state.host } }),
   signOutAccount: vi.fn(async (options?: { readonly withdraw?: () => Promise<void> }) => {
     await options?.withdraw?.();

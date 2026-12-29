@@ -504,7 +504,7 @@ function NewTaskComposer({
           viewerUserId={userId}
         />
       ) : null}
-      {wake ? (
+      {wake?.message ? (
         <ComposerNotice about="computer" action={wake.action} title={wake.message} tone="waiting" />
       ) : null}
       <TaskPlace

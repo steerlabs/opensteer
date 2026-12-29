@@ -37,7 +37,12 @@ import { useHomeKind } from "./home-facts.js";
 import { KeptServices } from "./kept-services.js";
 import { deviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
-import { useSignOutRequest } from "../places/place-account.js";
+import { unsentSignOutLines } from "@opensteer/client/host";
+import {
+  clearLocalDraftsAndSetup,
+  useSignOutRequest,
+  useUnsentCounts,
+} from "../places/place-account.js";
 
 const deviceKinds = ["machine"] as const;
 
@@ -45,6 +50,10 @@ export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
   // This browser window signs out the one way a browser does: the app's own sign-out.
   const requestSignOut = useSignOutRequest();
+  const unsent = useUnsentCounts(hostClient);
+  const unsentLine = unsentSignOutLines("in this app", unsent.messages, unsent.drafts, unsent).join(
+    " ",
+  );
   const home = useHomeKind();
   const paused = mainComputerPaused(snapshot.mainComputer);
   const popUps = usePopUps();
@@ -100,10 +109,11 @@ export function DevicesSection() {
       { label: "sign out this device", done: "signed out", happened: "this device was signed out" },
       () => removeHostSession(hostClient, row.session.id),
     )
-      .then(() => {
+      .then(async () => {
         // A desktop signed in by address can have no account dialog.
         if (row.session.current) {
           rememberSignedOutHere();
+          await clearLocalDraftsAndSetup(unsent.review);
           window.location.assign("/");
           return;
         }
@@ -214,7 +224,7 @@ export function DevicesSection() {
                         label={`Sign out ${title}`}
                         onConfirm={() => signOut(row)}
                         pending={signingOut !== null}
-                        warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.`}
+                        warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.${row.session.current && unsentLine ? ` ${unsentLine}` : ""}`}
                       />
                     )}
                   </span>

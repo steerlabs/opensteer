@@ -73,6 +73,7 @@ import {
 import type { ThreadHeaderState } from "./thread-pane.js";
 import { Pane } from "../ui/pane.js";
 import { homeDraftId } from "../home/home-draft.js";
+import { finishFirstMessagePickerAttempt } from "./first-message-picker-attempt.js";
 import { VoiceContext } from "@opensteer/client/react";
 import type { VoiceControls } from "@opensteer/client/voice";
 import { VoiceOverlay } from "../voice/controls.js";
@@ -6173,6 +6174,314 @@ async function enableDictation(
   };
 }
 
+describe("Send while dictation is being saved", () => {
+  const words = "Check my calendar";
+  const original = { attribution: "Agent", excerpt: "Monday", messageId: createId("message") };
+  const later = { attribution: "Agent", excerpt: "Friday", messageId: createId("message") };
+
+  async function open(kind: "reply" | "task" | "picker", quoted = false, sendToStop = false) {
+    const speech = await enableDictation();
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const files = new MemoryPrivateFilesystem();
+    const drafts = createThreadDraftStore({
+      filePath: "/private/words.json",
+      now: () => new Date(at),
+      privateFiles: files,
+      saveRetryDelaysMs: [],
+    });
+    await drafts.load();
+    const key = kind === "reply" ? workId : newTaskDraftKey(newDraftId);
+    const choice = newTaskExecution(host.client.getSnapshot(), undefined).selection!;
+    const gone = { selection: { ...choice, harnessInstanceId: createId("harnessInstance") } };
+    if (kind === "picker") await drafts.writePick(deploymentId, userId, key, gone, undefined);
+    if (quoted) await drafts.writeDraftQuote(deploymentId, userId, key, original);
+    harness.drafts = drafts;
+    harness.activeHost = host.client;
+    connectFixtureOutbox(host.client, drafts);
+    const enqueue = vi.spyOn(hostMessageOutbox(host.client)!, "enqueue");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const showTask = async (threadId: string) => {
+      await act(async () =>
+        root.render(
+          <ThreadPane
+            deploymentId={deploymentId}
+            hostClient={host.client}
+            onGone={vi.fn()}
+            onOpenThread={vi.fn()}
+            requestId={null}
+            threadId={threadId}
+          />,
+        ),
+      );
+    };
+    if (kind === "reply") await showTask(workId);
+    else {
+      const { NewTaskPane } = await import("../screens/new-task.js");
+      await act(async () =>
+        root.render(
+          <NewTaskPane
+            groupId={null}
+            onGroup={() => undefined}
+            autoFocus={false}
+            deploymentId={deploymentId}
+            hostClient={host.client}
+            onStarted={() => false}
+            avoidKeyboard={false}
+          />,
+        ),
+      );
+    }
+    await settle();
+    await press(container, "Start dictation (English)");
+    await speech.emit({ type: "listening" });
+    await speech.emit({ type: "text", finalized: [words], volatile: [] });
+    await press(container, sendToStop ? "Send message" : "Stop dictation");
+    const write = files.writeFileAtomic.bind(files);
+    const save = Promise.withResolvers<void>();
+    const held = vi.spyOn(files, "writeFileAtomic").mockImplementationOnce(async (...args) => {
+      await save.promise;
+      await write(...args);
+    });
+    await speech.emit({ type: "ended", reason: "completed", error: null });
+    expect(held).toHaveBeenCalledOnce();
+    if (!sendToStop) {
+      const send = button(container, kind === "picker" ? "Choose an AI" : "Send message");
+      expect(send.disabled).toBe(false);
+      await act(async () => {
+        send.click();
+        send.click();
+      });
+    }
+    await settle();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(host.dispatch).not.toHaveBeenCalled();
+    const release = async (failure?: Error) => {
+      await act(async () => {
+        if (failure) save.reject(failure);
+        else save.resolve();
+        await drafts.flush().catch(() => undefined);
+      });
+      await settle();
+    };
+    const read = () => drafts.readDraft(deploymentId, userId, key);
+    return {
+      choice,
+      container,
+      drafts,
+      enqueue,
+      files,
+      gone,
+      held,
+      host,
+      key,
+      read,
+      release,
+      showTask,
+      write,
+    };
+  }
+
+  it.each(["reply", "task"] as const)("queues the shown words once for %s", async (kind) => {
+    const { enqueue, host, release } = await open(kind);
+    await release();
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(host.dispatch.mock.calls.map(([command]) => command)).toMatchObject([
+      {
+        type: kind === "reply" ? "thread.sendMessage" : "thread.start",
+        content: [{ type: "text", text: words }],
+      },
+    ]);
+  });
+
+  it("opens one AI picker after the write and sends only its choice", async () => {
+    const { choice, drafts, enqueue, gone, host, key, release } = await open("picker");
+    expect(harness.navigate).not.toHaveBeenCalled();
+    await release();
+    expect(harness.navigate).toHaveBeenCalledOnce();
+    const attempt = harness.navigate.mock.calls[0]![1].pickerAttemptId;
+    expect(attempt).toBeTruthy();
+    expect(enqueue).not.toHaveBeenCalled();
+    await act(async () => {
+      await drafts.writePick(deploymentId, userId, key, { selection: choice }, gone);
+      finishFirstMessagePickerAttempt(attempt, choice);
+    });
+    await settle();
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(host.dispatch.mock.calls.map(([command]) => command)).toMatchObject([
+      {
+        type: "thread.start",
+        execution: { harnessInstanceId: choice.harnessInstanceId },
+        content: [{ type: "text", text: words }],
+      },
+    ]);
+  });
+
+  it.each([
+    { before: original, after: later },
+    { before: original, after: null },
+    { before: null, after: later },
+  ])(
+    "sends the quote at the tap and keeps the next choice ($before, $after)",
+    async ({ before, after }) => {
+      const { drafts, enqueue, host, key, read, release } = await open("reply", !!before);
+      let changed!: Promise<void>;
+      await act(async () => {
+        changed = drafts.writeDraftQuote(deploymentId, userId, key, after);
+      });
+      expect(read()?.quote ?? null).toEqual(after);
+      expect(enqueue).not.toHaveBeenCalled();
+      await release();
+      await act(async () => changed);
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(host.dispatch).toHaveBeenCalledOnce();
+      const command = host.dispatch.mock.calls[0]![0];
+      expect(command).toMatchObject({
+        type: "thread.sendMessage",
+        content: [{ type: "text", text: words }],
+      });
+      if (before) expect(command).toHaveProperty("quotedMessageId", before.messageId);
+      else expect(command).not.toHaveProperty("quotedMessageId");
+      expect(read()?.text ?? "").toBe("");
+      expect(read()?.quote ?? null).toEqual(after);
+    },
+  );
+
+  it.each([
+    ["reply", false],
+    ["reply", true],
+    ["task", false],
+    ["task", true],
+  ] as const)(
+    "reads a native correction before sending the %s (Send stops dictation: %s)",
+    async (kind, sendToStop) => {
+      const { enqueue, host, release } = await open(kind, false, sendToStop);
+      composerEditorFake.ahead = "Check our calendar";
+      await release();
+      expect(composerEditorFake.ahead).toBeNull();
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(host.dispatch.mock.calls.map(([command]) => command)).toMatchObject([
+        { content: [{ type: "text", text: "Check our calendar" }] },
+      ]);
+    },
+  );
+
+  it.each(["reply", "task"] as const)(
+    "leaves a native composition in the %s field",
+    async (kind) => {
+      const { enqueue, read, release } = await open(kind);
+      composerEditorFake.composing = true;
+      composerEditorFake.ahead = "Still composing";
+      await release();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(read()?.text).toBe("Still composing");
+    },
+  );
+
+  it.each([later, null])(
+    "sends once if clearing the draft fails with a new quote %s",
+    async (after) => {
+      const { container, drafts, files, held, host, key, read, release, write } = await open(
+        "reply",
+        true,
+      );
+      let changed!: Promise<void>;
+      await act(async () => {
+        changed = drafts.writeDraftQuote(deploymentId, userId, key, after);
+      });
+      // The held write saves the words. Let the bind succeed, then fail just the clear.
+      held.mockImplementationOnce(write).mockRejectedValueOnce(new Error("No space left"));
+      await release();
+      expect(host.dispatch).toHaveBeenCalledOnce();
+      if (hasButton(container, "Send message")) await press(container, "Send message");
+      await act(async () => changed);
+      expect(host.dispatch).toHaveBeenCalledOnce();
+      expect(host.dispatch.mock.calls[0]![0]).toMatchObject({
+        quotedMessageId: original.messageId,
+        content: [{ type: "text", text: words }],
+      });
+      expect(read()?.text ?? "").toBe("");
+      expect(read()?.quote ?? null).toEqual(after);
+      const reopened = createThreadDraftStore({
+        filePath: "/private/words.json",
+        now: () => new Date(at),
+        privateFiles: files,
+      });
+      await reopened.load();
+      const saved = reopened.readDraft(deploymentId, userId, key);
+      expect(saved?.text ?? "").toBe("");
+      expect(saved?.quote ?? null).toEqual(after);
+    },
+  );
+
+  it("uses the outbox receipt when Send is pressed on a reopened, uncleared draft", async () => {
+    const { container, drafts, enqueue, files, held, host, key, release, showTask, write } =
+      await open("reply", true);
+    await act(async () => {
+      void drafts.writeDraftQuote(deploymentId, userId, key, later).catch(() => undefined);
+    });
+    held.mockImplementationOnce(write).mockRejectedValue(new Error("No space left"));
+    await release();
+    expect(host.dispatch).toHaveBeenCalledOnce();
+    expect(drafts.readDraft(deploymentId, userId, key)).toMatchObject({ text: "", quote: later });
+    held.mockRestore();
+    host.move(snapshotFor({ entries: [], run: null, threadId: otherWorkId }));
+    await showTask(otherWorkId);
+    const reopened = createThreadDraftStore({
+      filePath: "/private/words.json",
+      now: () => new Date(at),
+      privateFiles: files,
+    });
+    await reopened.load();
+    harness.drafts = reopened;
+    host.move(snapshotFor({ entries: [], run: null, threadId: workId }));
+    await showTask(workId);
+    expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({ text: words });
+    await press(container, "Send message");
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1]![0].idempotencyKey).toBe(enqueue.mock.calls[0]![0].idempotencyKey);
+    expect(host.dispatch).toHaveBeenCalledOnce();
+    expect(reopened.readDraft(deploymentId, userId, key)?.text ?? "").toBe("");
+  });
+
+  it("keeps a later quote with an edit that takes the place of the preview", async () => {
+    const { drafts, enqueue, key, read, release } = await open("reply", true);
+    await act(async () => {
+      void drafts.writeDraftQuote(deploymentId, userId, key, later);
+      void drafts.writeDraft(deploymentId, userId, key, "Edited");
+    });
+    await release();
+    await act(async () => drafts.flush());
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ quote: later, text: "Edited" });
+  });
+
+  it.each(["reply", "task"] as const)(
+    "keeps a failed save out of the outbox for %s",
+    async (kind) => {
+      const { drafts, enqueue, key, release } = await open(kind);
+      await release(new Error("Storage unavailable"));
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(drafts.readDictatedText(deploymentId, userId, key)).toEqual({
+        text: words,
+        unsaved: true,
+      });
+    },
+  );
+
+  it("leaves the words in the original task when the person switches tasks", async () => {
+    const { drafts, enqueue, host, read, release, showTask } = await open("reply");
+    host.move(snapshotFor({ entries: [], run: null, threadId: otherWorkId }));
+    await showTask(otherWorkId);
+    await release();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(read()?.text).toBe(words);
+    expect(drafts.readDraft(deploymentId, userId, otherWorkId)).toBeNull();
+  });
+});
+
 it("dictates at the caret, cancels preview, adopts edits and sends finalized words once", async () => {
   const speech = await enableDictation();
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
@@ -8452,5 +8761,43 @@ describe("offline consumers after a cold launch", () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(openWebSocket).not.toHaveBeenCalled();
     expect(authorization).not.toHaveBeenCalled();
+  });
+});
+
+describe("forking a task on the phone", () => {
+  async function startFork(stayFocused: boolean) {
+    const forkedId = createId("thread");
+    const snapshot = snapshotFor({ entries: [said("Hello", null)], run: null, threadId: workId });
+    const host = fakeHost({
+      ...snapshot,
+      voiceThreadId: null,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === workId ? { ...thread, purpose: "task" as const } : thread,
+      ),
+    });
+    const onOpenThread = vi.fn();
+    const { container } = await mount(host, workId, { onOpenThread });
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof host.dispatch>>>();
+    host.dispatch.mockReturnValueOnce(answer.promise);
+    await press(container, "Fork from here");
+    expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "thread.fork", threadId: workId }),
+    );
+    if (!stayFocused) harness.focused = false;
+    await act(async () => {
+      answer.resolve({ type: "thread.fork", threadId: forkedId } as never);
+    });
+    await settle();
+    return { forkedId, onOpenThread };
+  }
+
+  it("does not jump to the fork after the person leaves this screen", async () => {
+    const { onOpenThread } = await startFork(false);
+    expect(onOpenThread).not.toHaveBeenCalled();
+  });
+
+  it("opens the fork when this task is still in front", async () => {
+    const { forkedId, onOpenThread } = await startFork(true);
+    expect(onOpenThread).toHaveBeenCalledExactlyOnceWith(forkedId);
   });
 });

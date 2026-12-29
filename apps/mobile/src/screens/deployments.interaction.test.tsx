@@ -77,6 +77,7 @@ const state = vi.hoisted(() => {
   const client = {
     accountSignOutRemoves,
     cloudComputers: null,
+    countUnsent: () => ({ messages: 0, drafts: 0 }),
     getSnapshot: () => snapshot,
     openDeployment,
     portalOrigin: "https://portal.example.com",

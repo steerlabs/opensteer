@@ -58,6 +58,8 @@ const askAgainMs = 10 * 60_000;
 const unclearId = "runner:unclear";
 const unclearHoldsMs = 5 * 60_000;
 const outputMaxBytes = 4096;
+/** Tasks whose empty list is said again to a new connection, the latest ones. */
+const clearedMax = 500;
 
 /**
  * What tasks left running after their replies. The Home holds the list of what runs now, replaced
@@ -66,6 +68,8 @@ const outputMaxBytes = 4096;
 export class BackgroundWork {
   readonly #sessions = new Map<string, Session>();
   readonly #latest = new Map<ThreadId, Snapshot>();
+  /** Empty lists already sent: a line that was dead by then took them all the same. */
+  readonly #cleared = new Map<ThreadId, Snapshot>();
   readonly #reports = new Map<string, Report>();
   /** Those a later Runner tells again by itself. */
   readonly #onDisk = new Set<string>();
@@ -160,9 +164,12 @@ export class BackgroundWork {
         .map(({ id, kind, label }) => ({ id, kind, label })),
     };
     this.#latest.set(threadId, snapshot);
+    this.#cleared.delete(threadId);
     this.#deliver(snapshot);
     // The Home answers a list with a stop once its task may not work here any more.
-    this.#ask ??= setInterval(() => this.replay(), askAgainMs).unref();
+    this.#ask ??= setInterval(() => {
+      for (const current of this.#latest.values()) this.#deliver(current);
+    }, askAgainMs).unref();
   }
 
   /** Tells a task something of its work, until the Home has it. With `onDisk` a restart may come. */
@@ -184,8 +191,12 @@ export class BackgroundWork {
           message.type === "runner.background-work" &&
           !message.items.length &&
           this.#latest.get(message.threadId) === message
-        )
+        ) {
           this.#latest.delete(message.threadId);
+          this.#cleared.set(message.threadId, message);
+          if (this.#cleared.size > clearedMax)
+            this.#cleared.delete(this.#cleared.keys().next().value!);
+        }
       })
       .catch(() => undefined);
   }
@@ -326,6 +337,7 @@ export class BackgroundWork {
 
   replay() {
     for (const snapshot of this.#latest.values()) this.#deliver(snapshot);
+    for (const snapshot of this.#cleared.values()) this.#deliver(snapshot);
     for (const report of this.#reports.values()) this.#deliver(report);
   }
 
@@ -409,6 +421,7 @@ export class BackgroundWork {
     }
     this.#sessions.clear();
     this.#latest.clear();
+    this.#cleared.clear();
     this.#reports.clear();
   }
 }
