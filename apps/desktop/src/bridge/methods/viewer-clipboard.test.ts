@@ -5,6 +5,15 @@ import { viewerClipboardHandlers } from "./viewer-clipboard.js";
 import { desktopBridgeChannels } from "../desktop-bridge-channels.js";
 const native = vi.hoisted(() => ({
   write: vi.fn(),
+  focused: true,
+}));
+vi.mock("../../app/electron-window.js", () => ({
+  desktopWindowForContents: () => ({
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocused: () => native.focused,
+  }),
 }));
 vi.mock("electron", () => ({
   clipboard: { write: native.write },
@@ -60,6 +69,18 @@ describe("native viewer clipboard authorization", () => {
       bridgeToken: "capability",
     });
     expect(sender.paste).toHaveBeenCalledExactlyOnceWith();
+  });
+  it("pastes in the window the person is in", async () => {
+    const { event, sender, handlers } = setup();
+    native.focused = false;
+    try {
+      await handlers.get(desktopBridgeChannels.pasteViewerClipboard)!(event, {
+        bridgeToken: "capability",
+      });
+      expect(sender.paste).not.toHaveBeenCalled();
+    } finally {
+      native.focused = true;
+    }
   });
   it("sets menu suppression only for the authorized application renderer", async () => {
     const { event, sender, handlers } = setup();

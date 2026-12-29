@@ -287,6 +287,7 @@ const render = () =>
       onCommand={(command) => {
         if (mode === "mock") {
           commands.push(command);
+          editing.sent(session.id, command);
           if (command.type === "input.pointer" && command.action === "up") {
             if (command.button === "right" && !customMenu)
               editing.receive(session.id, {

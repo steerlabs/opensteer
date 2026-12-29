@@ -13,6 +13,7 @@ import {
   hostedTabId,
   workspaceBrowsers,
   TabStore,
+  type BrowserCommand,
   type BrowserSessionSummary,
   type HostClient,
   type HostSnapshot,
@@ -5152,6 +5153,22 @@ describe("native page layout and controls", () => {
   });
 });
 
+/** The person asks this page for its menu, as a right button or the menu key does. */
+function askForMenu(
+  editing: BrowserEditingStore,
+  sessionId: string,
+  surfaceId: Extract<BrowserCommand, { type: "input.key" }>["surfaceId"],
+) {
+  editing.sent(sessionId, {
+    type: "input.key",
+    surfaceId,
+    action: "down",
+    key: "ContextMenu",
+    code: "ContextMenu",
+    modifiers: [],
+  });
+}
+
 it("opens controller page actions only from matching streamed facts", async () => {
   const wire = vi.fn();
   const editing = new BrowserEditingStore(wire);
@@ -5183,9 +5200,16 @@ it("opens controller page actions only from matching streamed facts", async () =
     x: 0.5,
     y: 0.5,
   };
-  act(() => editing.receive(chosen.id, { ...menu, geometryRevision: 6 }));
-  expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
+  const opens = (geometryRevision: number) =>
+    act(() => {
+      askForMenu(editing, chosen.id, surfaceId);
+      editing.receive(chosen.id, { ...menu, geometryRevision });
+    });
   act(() => editing.receive(chosen.id, { ...menu, geometryRevision: 7 }));
+  expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
+  opens(6);
+  expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
+  opens(7);
   expect(container.querySelector('section[aria-label="Page actions"]')).not.toBeNull();
   press(container, "Select all");
   expect(wire).toHaveBeenCalledWith(chosen.id, surfaceId, {
@@ -5195,7 +5219,7 @@ it("opens controller page actions only from matching streamed facts", async () =
     contextId,
   });
   expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
-  act(() => editing.receive(chosen.id, { ...menu, geometryRevision: 7 }));
+  opens(7);
   press(container, "Reload");
   expect(container.querySelector('section[aria-label="Page actions"]')).toBeNull();
 });
@@ -5223,7 +5247,8 @@ it("fences a menu clipboard read when another page contact changes its destinati
     }),
   );
   const menu = () =>
-    act(() =>
+    act(() => {
+      askForMenu(editing, chosen.id, surfaceId);
       editing.receive(chosen.id, {
         type: "browser.contextmenu",
         surfaceId,
@@ -5232,8 +5257,8 @@ it("fences a menu clipboard read when another page contact changes its destinati
         selection: false,
         x: 0.5,
         y: 0.5,
-      }),
-    );
+      });
+    });
   vi.mocked(Clipboard.getStringAsync).mockRejectedValueOnce(new Error("blocked"));
   menu();
   await pressAsync(container, "Paste");

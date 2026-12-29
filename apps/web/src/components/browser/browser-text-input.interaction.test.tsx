@@ -242,6 +242,17 @@ describe("browser text entry through the presented page", async () => {
           caret: null,
         },
       });
+      editing.sent("browser-a", {
+        type: "input.pointer",
+        surfaceId: firstSurface,
+        action: "down",
+        button: "right",
+        modifiers: [],
+        viewportWidth: 800,
+        viewportHeight: 600,
+        x: 0.5,
+        y: 0.5,
+      });
       editing.receive("browser-a", {
         type: "browser.contextmenu",
         surfaceId: firstSurface,

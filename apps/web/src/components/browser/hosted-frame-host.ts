@@ -7,7 +7,6 @@ const permissions = [
   "geolocation",
   "camera",
   "microphone",
-  "display-capture",
   "fullscreen",
   "autoplay",
   "picture-in-picture",

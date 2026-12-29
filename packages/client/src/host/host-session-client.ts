@@ -4013,6 +4013,7 @@ export class HttpHostClient {
     this.#targetedWatch.retain(sessionId, surfaceId);
 
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void {
+    this.#browserEditing.sent(sessionId, command);
     if (
       command.type === "navigation.reload" &&
       command.ignoreCache !== undefined &&

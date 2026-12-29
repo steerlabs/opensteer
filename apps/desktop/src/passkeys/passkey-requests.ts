@@ -26,6 +26,7 @@ import type {
   DesktopBrowserControlObservation,
   DesktopHostTransport,
 } from "../connections/host-transport.js";
+import { isKeyWindow } from "../app/key-window.js";
 import type { NativePasskeys } from "./native-passkeys.js";
 
 const hostedPasskeyMaxBytes = 65_536;
@@ -75,13 +76,6 @@ interface Options {
   readonly browserFrameOrigin?: (windowId: number, frameId: string) => string | null;
   readonly windowForContents: (contents: WebContents) => BaseWindow | null;
   readonly transport: Pick<DesktopHostTransport, "observeBrowserControl" | "sendBrowserControl">;
-}
-
-function isKeyWindow(window: BaseWindow): boolean {
-  if (window.isDestroyed()) return false;
-  if (typeof window.isVisible === "function" && !window.isVisible()) return false;
-  if (typeof window.isMinimized === "function" && window.isMinimized()) return false;
-  return typeof window.isFocused === "function" && window.isFocused();
 }
 
 function committedOriginMatches(committedUrl: string, origin: string): boolean {
@@ -152,6 +146,12 @@ export class DesktopPasskeyRequests {
     const cancelHosted = () => {
       this.#cancelHostedForOwner(contents.id);
     };
+    const cancelNative = () => {
+      cancelHosted();
+      const active = this.#activeNative;
+      if (active?.kind === "local" && active.pending.ownerId === contents.id)
+        this.#cancel(active.pending);
+    };
     const cancel = () => {
       cancelHosted();
       for (const pending of this.#pending.values())
@@ -167,8 +167,8 @@ export class DesktopPasskeyRequests {
       contents.off("did-start-navigation", navigation);
       contents.off("render-process-gone", cancel);
       contents.off("destroyed", dispose);
-      window.off("hide", cancelHosted);
-      window.off("minimize", cancelHosted);
+      window.off("hide", cancelNative);
+      window.off("minimize", cancelNative);
       window.off("closed", dispose);
       this.#windows.delete(contents.id);
     };
@@ -176,10 +176,10 @@ export class DesktopPasskeyRequests {
     contents.on("did-start-navigation", navigation);
     contents.on("render-process-gone", cancel);
     contents.once("destroyed", dispose);
-    // Cancel hosted ceremonies if the window hides or minimizes; do NOT cancel
+    // Cancel a running ceremony if the window hides or minimizes; do NOT cancel
     // on blur because macOS's Touch ID sheet takes key focus while open.
-    window.on("hide", cancelHosted);
-    window.on("minimize", cancelHosted);
+    window.on("hide", cancelNative);
+    window.on("minimize", cancelNative);
     window.once("closed", dispose);
   }
   async performHosted(
@@ -362,11 +362,12 @@ export class DesktopPasskeyRequests {
       return;
     }
     if (event.type === "presentation") {
-      socket.surfaceId = event.surfaceId;
+      // One kept ready beside the tab shown presents nothing.
+      socket.surfaceId = event.selected === false ? null : event.surfaceId;
       for (const pending of this.#pending.values())
         if (
           pending.connectionId === event.connectionId &&
-          pending.request.surfaceId !== event.surfaceId
+          pending.request.surfaceId !== socket.surfaceId
         )
           this.#cancel(pending);
       return;
@@ -501,6 +502,7 @@ export class DesktopPasskeyRequests {
       const window = contents && this.#window(contents);
       if (
         !window ||
+        !isKeyWindow(window) ||
         !this.#live(pending) ||
         this.#options.ownOrigins().some((own) => matchesOwnOrigin(own, request.origin))
       ) {

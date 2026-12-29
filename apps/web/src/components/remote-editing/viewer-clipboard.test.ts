@@ -133,6 +133,44 @@ describe("viewer clipboard gesture ownership", () => {
     expect(native).toHaveBeenCalledTimes(2);
     clipboard.dispose();
   });
+  it("keeps a copy for the person who is in another app", async () => {
+    vi.useFakeTimers();
+    try {
+      let front = true;
+      const native = vi.fn(async () => undefined);
+      const offers: (string | null)[] = [];
+      const clipboard = new ViewerClipboard(
+        () => undefined,
+        native,
+        (items) => offers.push(items ? new TextDecoder().decode(items[0]!.bytes) : null),
+        () => front,
+      );
+      clipboard.armActivation();
+      front = false;
+      await vi.advanceTimersByTimeAsync(500);
+      await clipboard.written([text("the click they left with")]);
+      expect(native).toHaveBeenCalledTimes(1);
+      clipboard.armActivation();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await clipboard.written([text("behind another app")]);
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(offers).toEqual([null, "behind another app"]);
+      front = true;
+      await clipboard.written([text("in front again")]);
+      expect(native).toHaveBeenCalledTimes(2);
+      // One copy goes with the click they left with.
+      clipboard.armActivation();
+      await clipboard.written([text("one")]);
+      front = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await clipboard.written([text("two")]);
+      expect(native).toHaveBeenCalledTimes(3);
+      expect(offers.at(-1)).toBe("two");
+      clipboard.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("keeps the activation arm alive through a slow page's Copy and expires silently after 5s", async () => {
     vi.useFakeTimers();
     try {
