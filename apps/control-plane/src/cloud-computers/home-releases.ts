@@ -119,6 +119,12 @@ export function newerVersion(left: string, right: string): boolean {
 /** What this Account's settings say of releases: the one they name, and whether it follows the list. */
 export interface HomeReleaseSettings {
   readonly release: HomeRelease;
+  readonly firstRelease?:
+    | {
+        readonly computerIds: readonly CloudComputerId[];
+        readonly release: HomeRelease;
+      }
+    | undefined;
   readonly restoreRead?: RestoreRead | undefined;
 }
 
@@ -152,7 +158,7 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
 }
 
 /**
- * The release every Cloud Computer is given now: the newest one this Account took from the public
+ * The release a Cloud Computer is given now: the newest one this Account took from the public
  * list and could bring a Home of back, or the one in its settings while that is as new or the list
  * is not followed. Never one that somebody holds, wherever it is named: then the last good one, or
  * none. This is the only place that chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
@@ -160,8 +166,24 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
  */
 export async function findHomeRelease(
   db: Db,
-  { release: configured, restoreRead }: HomeReleaseSettings,
+  { release: configured, restoreRead, firstRelease }: HomeReleaseSettings,
+  computer?: { readonly id: CloudComputerId },
 ): Promise<HomeRelease | undefined> {
+  // Only update feeds name a computer. A new Home always starts on the common pin.
+  if (firstRelease && computer && firstRelease.computerIds.includes(computer.id)) {
+    const { computerIds, release } = firstRelease;
+    const known = await db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where("id", "in", computerIds)
+      .where("bootCompletedAt", "is not", null)
+      .where("leftAt", "is", null)
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .execute();
+    if (known.length === computerIds.length && !(await homeReleaseHeld(db, release.version)))
+      return release;
+  }
   const held = await homeReleaseHeld(db, configured.version);
   const followed = restoreRead && (await newestFollowed(db, restoreRead));
   if (followed && (held || newerVersion(followed.version, configured.version))) return followed;
@@ -172,8 +194,9 @@ export async function findHomeRelease(
 export async function currentHomeRelease(
   db: Db,
   settings: HomeReleaseSettings,
+  computer?: { readonly id: CloudComputerId },
 ): Promise<HomeRelease> {
-  const release = await findHomeRelease(db, settings);
+  const release = await findHomeRelease(db, settings, computer);
   if (!release) throw new ControlPlaneError("unavailable", "Every release for it is held for now.");
   return release;
 }

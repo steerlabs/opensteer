@@ -4,12 +4,18 @@ import { readdirSync, readFileSync } from "node:fs";
 import { heartbeatUrl } from "@opensteer/shared/heartbeat";
 import {
   CloudComputerHostnameSchema,
+  CloudComputerIdSchema,
   CloudComputerLocationSchema,
   CloudComputerPlanSchema,
   CloudComputerRegionSchema,
 } from "@opensteer/control-plane-protocol";
 import { z } from "zod";
-import { HomeReleaseSchema, RestoreReadSchema } from "./home-releases.js";
+import {
+  beyondRestore,
+  HomeReleaseSchema,
+  newerVersion,
+  RestoreReadSchema,
+} from "./home-releases.js";
 
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
 
@@ -61,6 +67,31 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const release = read("RELEASE_JSON", json.pipe(HomeReleaseSchema));
   const has = (key: string) =>
     env[`${prefix}${key}`] !== undefined || env[`${prefix}${key}_FILE`] !== undefined;
+  // A separate restore reading for pinned updates must not switch on following the public list.
+  const firstRelease = has("FIRST_RELEASE_JSON")
+    ? read(
+        "FIRST_RELEASE_JSON",
+        json.pipe(
+          z
+            .strictObject({
+              computerIds: z
+                .array(CloudComputerIdSchema)
+                .nonempty()
+                .refine((ids) => new Set(ids).size === ids.length),
+              release: HomeReleaseSchema,
+              restore: RestoreReadSchema,
+            })
+            .refine((first) => newerVersion(first.release.version, release.version)),
+        ),
+      )
+    : undefined;
+  if (firstRelease) {
+    if (has("RESTORE_READ_JSON"))
+      throw new Error("Configure FIRST_RELEASE_JSON only with following off");
+    const readThrough = read("PINNED_RESTORE_READ_JSON", json.pipe(RestoreReadSchema));
+    const why = beyondRestore(firstRelease.restore, readThrough);
+    if (why) throw new Error(`Invalid FIRST_RELEASE_JSON: ${why}`);
+  }
   const integer = (min: number, max: number) =>
     z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().min(min).max(max));
   /** Whom checkout sells to: the people an operator invited, anybody, or nobody. */
@@ -105,6 +136,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ? { snapshotCapacity: read("SNAPSHOT_CAPACITY", integer(0, 1_000_000)) }
       : {}),
     release,
+    ...(firstRelease ? { firstRelease } : {}),
     // Set: this Account follows the public list of Betas by itself, up to what this says.
     ...(has("RESTORE_READ_JSON")
       ? { restoreRead: read("RESTORE_READ_JSON", json.pipe(RestoreReadSchema)) }

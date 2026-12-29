@@ -2975,10 +2975,23 @@ export class CloudComputerStore {
     return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : null;
   }
 
-  /** For the operator: the releases this Account looked at, and the one every computer is given. */
+  /** Show both the common offer and any staged offer, including a fallback to the common pin. */
   async operatorHomeReleases() {
-    const given = await findHomeRelease(this.#db, this.#options.config);
-    return { given: given?.version ?? null, releases: await listHomeReleases(this.#db) };
+    const { config } = this.#options;
+    const given = await findHomeRelease(this.#db, config);
+    const result = { given: given?.version ?? null, releases: await listHomeReleases(this.#db) };
+    const first = config.firstRelease;
+    if (!first) return result;
+    const offered = await findHomeRelease(this.#db, config, { id: first.computerIds[0]! });
+    return {
+      ...result,
+      configured: config.release.version,
+      first: {
+        computerIds: first.computerIds,
+        configured: first.release.version,
+        given: offered?.version ?? null,
+      },
+    };
   }
 
   /** Stops a release for every Home that does not run it yet. */
@@ -2988,7 +3001,9 @@ export class CloudComputerStore {
   }
 
   async endHomeReleaseHold(version: string) {
-    await endHomeReleaseHold(this.#db, version, this.#options.config.release, this.#now());
+    const { release, firstRelease } = this.#options.config;
+    const configured = firstRelease?.release.version === version ? firstRelease.release : release;
+    await endHomeReleaseHold(this.#db, version, configured, this.#now());
     return this.operatorHomeReleases();
   }
 
@@ -3006,6 +3021,11 @@ export class CloudComputerStore {
   #feedCheck: { until: number; release: Promise<HomeRelease | undefined> } | undefined;
   async releaseFeedUnchanged(id: CloudComputerId, authorization: string | undefined, tag: string) {
     const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
+    // A listed Home never reads or populates the common one-second cache.
+    if (this.#options.config.firstRelease?.computerIds.includes(id)) {
+      const release = await findHomeRelease(this.#db, this.#options.config, row);
+      return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;
+    }
     const now = this.#now().getTime();
     if (!this.#feedCheck || this.#feedCheck.until <= now) {
       const release = findHomeRelease(this.#db, this.#options.config).catch((error: unknown) => {
@@ -3022,7 +3042,7 @@ export class CloudComputerStore {
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config));
+      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config, row));
     });
   }
 
@@ -3066,7 +3086,7 @@ export class CloudComputerStore {
         update: fullReport
           ? undefined
           : "trialWait" in report
-            ? await this.#waitingUpdate(tx, report, receivedAt)
+            ? await this.#waitingUpdate(tx, id, report, receivedAt)
             : await this.#countFailedUpdate(tx, id, report, receivedAt),
         setup:
           fullReport &&
@@ -3094,6 +3114,7 @@ export class CloudComputerStore {
   /** What the operator hears of a Home that cannot try its release for a day. It never counts as a failure. */
   async #waitingUpdate(
     tx: TransactionDb,
+    id: CloudComputerId,
     report: {
       readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
       readonly trialWait: HomeTrialWait;
@@ -3102,7 +3123,8 @@ export class CloudComputerStore {
   ) {
     const { at, toVersion: version } = report.lastUpdate;
     // A wait for one that is no longer given out is over.
-    if (!version || (await findHomeRelease(tx, this.#options.config))?.version !== version) return;
+    if (!version || (await findHomeRelease(tx, this.#options.config, { id }))?.version !== version)
+      return;
     const message = longTrialWait(version, at, report.trialWait, now);
     return message ? { held: false, version, message } : undefined;
   }
@@ -3123,15 +3145,15 @@ export class CloudComputerStore {
     const { config } = this.#options;
     // The update into the release that taught Homes to say why is still reported without it.
     const { lastUpdate: update, updateFailure: failure = "unconfirmed" } = report;
-    if (!config.restoreRead || failure === "local" || !update.fromVersion || !update.toVersion)
-      return;
+    if (failure === "local" || !update.fromVersion || !update.toVersion) return;
     const { fromVersion: from, toVersion: version } = update;
+    if (!config.restoreRead && config.firstRelease?.release.version !== version) return;
     const at = Date.parse(update.at);
     if (
       !Number.isFinite(at) ||
       at > now.getTime() ||
       newerVersion(from, version) ||
-      (await findHomeRelease(tx, config))?.version !== version
+      (await findHomeRelease(tx, config, { id }))?.version !== version
     )
       return;
     // A Home only updates to its own number when the build behind it is another one. Which build
@@ -3166,10 +3188,10 @@ export class CloudComputerStore {
     }
     const why = `A second Home failed to update ${what}${reason}.`;
     await change.set({ state: "held", why, lookedAt: now }).execute();
-    const next = await findHomeRelease(tx, config);
+    const next = await findHomeRelease(tx, config, { id });
     const message = [
       why,
-      version === config.release.version
+      version === config.release.version || version === config.firstRelease?.release.version
         ? "This release, the one named in the settings, is held."
         : "This release is held.",
       next

@@ -357,6 +357,12 @@ export async function startControlPlane(
     await cloudComputers?.requirePayments();
     await cloudComputers?.requireWorkspaces();
     await cloudComputers?.checkOffer().catch(billingError);
+    // Record both pins before the first poll, even with the public follower off.
+    if (cloud?.firstRelease) {
+      const since = new Date();
+      await noteConfiguredRelease(database, cloud.release, since);
+      await noteConfiguredRelease(database, cloud.firstRelease.release, since);
+    }
     await server.listen({ host: config.listenHost, port: config.listenPort });
 
     server.log.info({ apns: Boolean(apns), fcm: Boolean(fcm) }, "Push providers configured");
