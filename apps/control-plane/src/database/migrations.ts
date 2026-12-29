@@ -1,3 +1,9 @@
+import {
+  computerAccessBeforeUpgradeMigration,
+  computerAccessBeforeUpgradeMigrationName,
+  computerAccessMigration,
+} from "../cloud-computers/access.js";
+import { cloudComputerStartRequestedMigration } from "./cloud-computer-start-requested.js";
 import { deploymentAddressesMigration } from "./deployment-addresses.js";
 import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
 import { browserFleetMigration } from "../cloud-computers/browser-fleet-migration.js";
@@ -902,6 +908,100 @@ export const migrationProvider = {
       "0087_deployment_addresses": deploymentAddressesMigration,
       "0088_browser_only": browserOnlyMigration,
       "0089_second_browser_fleet": browserFleetMigration,
+      "0090_computer_access": computerAccessMigration,
+      "0091_computer_operator_actions": {
+        async up(db) {
+          await sql`
+            create table public.cloud_computer_operator_actions (
+              actor text not null check (length(trim(actor)) between 1 and 128),
+              action text not null,
+              acted_at timestamptz not null default clock_timestamp(),
+              reason text not null check (length(trim(reason)) between 1 and 500)
+            );
+            create function public.keep_computer_operator_actions() returns trigger
+            language plpgsql as $$
+            begin
+              raise exception 'Operator actions are append-only' using errcode = '42501';
+            end $$;
+            create trigger keep_computer_operator_actions
+              before update or delete or truncate on public.cloud_computer_operator_actions
+              for each statement execute function public.keep_computer_operator_actions();
+          `.execute(db);
+        },
+      },
+      "0092_cloud_computer_arrivals": {
+        async up(db) {
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                create table public.cloud_computer_arrivals (
+                  account_id text primary key references public.users(id) on delete cascade
+                );
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
+      "0093_own_browser": {
+        async up(db) {
+          // As 0085. An Account of before reads past it, and no setting asks for one there.
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                alter table public.cloud_computers
+                  add column own_browser boolean not null default false;
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
+      "0094_home_update_alarms": {
+        async up(db) {
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                alter table public.home_releases
+                  add column update_alarms jsonb not null default '{}'::jsonb;
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
+      "0095_cloud_computer_start_requested": cloudComputerStartRequestedMigration,
+      "0096_no_hosted_browser": {
+        async up(db) {
+          // As 0085. Every computer of before keeps what it has.
+          await sql`set local lock_timeout = '200ms'`.execute(db);
+          await sql`do $$ begin
+            for attempt in 1..40 loop
+              begin
+                alter table public.cloud_computers
+                  add column no_hosted_browser boolean not null default false;
+                return;
+              exception when lock_not_available or deadlock_detected then
+                if attempt = 40 then raise; end if;
+                perform pg_sleep(0.3);
+              end;
+            end loop;
+          end $$`.execute(db);
+        },
+      },
+      [computerAccessBeforeUpgradeMigrationName]: computerAccessBeforeUpgradeMigration,
     };
   },
 };
