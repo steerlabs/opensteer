@@ -224,6 +224,7 @@ export interface MenuBarInput {
     readonly tasks: readonly ({
       readonly threadId: string;
       readonly title: string;
+      readonly here?: boolean;
     } & Pick<MenuBarRecordFacts, "agent">)[];
     /** Shells other computers' agents hold open on this Mac. */
     readonly shells: readonly ({
@@ -402,7 +403,11 @@ export function menuBarRightNow(input: MenuBarInput): MenuBarRow[] {
         who: task.agent,
         title: task.title,
         fallback: menuBarWords("menubar.rightNow.task"),
-        using: menuBarWords("menubar.rightNow.running", {}, input.platform),
+        using: menuBarWords(
+          task.here === false ? "menubar.rightNow.working" : "menubar.rightNow.running",
+          {},
+          input.platform,
+        ),
         opens: hosted ? { deploymentId: hosted, threadId: task.threadId } : null,
       }),
     ),

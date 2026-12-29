@@ -233,9 +233,18 @@ export class BrowserPreferences {
     const prefix = this.#pinPrefix();
     try {
       if (prefix && this.storage) {
+        // Write changed slots first so a refused addition leaves the saved list in place.
+        const previous = new Map<string, string | null>();
         for (const key of this.storage.keys())
-          if (key.startsWith(prefix)) this.storage.removeItem(key);
-        next.forEach((value, at) => this.storage!.setItem(`${prefix}${at}`, value));
+          if (key.startsWith(prefix)) previous.set(key, this.storage.getItem(key));
+        for (const [at, value] of next.entries()) {
+          const key = `${prefix}${at}`;
+          if (previous.get(key) !== value) this.storage.setItem(key, value);
+          previous.delete(key);
+        }
+        // Another window may already have reused a trailing slot for a new Favorite.
+        for (const [key, value] of previous)
+          if (this.storage.getItem(key) === value) this.storage.removeItem(key);
       }
     } catch {
       /* The in-memory pins still apply for this session. */

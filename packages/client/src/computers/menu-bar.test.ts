@@ -418,6 +418,48 @@ describe("Right now", () => {
     expect(row?.actor).toEqual({ label: "Claude", name: "Claude", ...plain });
   });
 
+  it("says Working for a task that does not run on this Mac", () => {
+    const status = menuBarStatus({
+      ...base,
+      hostedHome: studio(),
+      homeWork: {
+        tasks: [
+          { threadId: "thr_here", title: "Clean up downloads", here: true },
+          { threadId: "thr_away", title: "Deploy site", here: false },
+          {
+            threadId: "thr_agent",
+            title: "Compare flights",
+            here: false,
+            agent: { clientName: "Claude", redirect: "https://claude.ai", ...claude },
+          },
+        ],
+        shells: [],
+      },
+    });
+    expect(status.rightNow.map((row) => [row.actor.label, row.using])).toEqual([
+      ["Clean up downloads", "Working on this Mac"],
+      ["Deploy site", "Working"],
+      ["Verified: “Claude”", "Working · Compare flights"],
+    ]);
+
+    const windows = menuBarStatus({
+      ...base,
+      platform: "win32",
+      hostedHome: studio(),
+      homeWork: {
+        tasks: [
+          { threadId: "thr_here", title: "Clean up downloads", here: true },
+          { threadId: "thr_away", title: "Deploy site", here: false },
+        ],
+        shells: [],
+      },
+    });
+    expect(windows.rightNow.map((row) => [row.actor.label, row.using])).toEqual([
+      ["Clean up downloads", "Working on this PC"],
+      ["Deploy site", "Working"],
+    ]);
+  });
+
   it("is empty when nothing uses this Mac", () => {
     expect(menuBarStatus(base).rightNow).toEqual([]);
   });

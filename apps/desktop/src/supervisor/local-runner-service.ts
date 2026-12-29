@@ -1984,7 +1984,11 @@ export class LocalRunnerService {
     }
   }
 
-  async holdIdleForUpdate() {
+  /** With "refused", only the Runner of `refusedBy` need not tell its Home what ended any more. */
+  async holdIdleForUpdate(
+    allowBackground?: Parameters<typeof holdDesktopRunnerIdle>[1],
+    refusedBy: DeploymentId | null = null,
+  ) {
     const membershipRevision = this.#membershipRevision;
     const ids = await this.joinedDeploymentIds();
     const inventory = () =>
@@ -2016,7 +2020,17 @@ export class LocalRunnerService {
       )
     )
       return null;
-    const holds = await Promise.all(running.map(({ control }) => holdDesktopRunnerIdle(control!)));
+    const holds = await Promise.all(
+      running.map(({ slot, control }) =>
+        holdDesktopRunnerIdle(
+          control!,
+          allowBackground === "refused" &&
+            (refusedBy === null || slot !== this.#runners.get(refusedBy))
+            ? "any"
+            : allowBackground,
+        ),
+      ),
+    );
     const release = async () => {
       await Promise.all(holds.map((hold) => hold?.release()));
     };
@@ -2373,8 +2387,9 @@ export class LocalRunnerService {
     slot.state = "starting";
     slot.detail = "Connecting this Mac to Opensteer…";
     slot.passwordsKept = false;
-    slot.environmentId = null;
-    slot.runnerId = null;
+    slot.enrolled = descriptor?.enrolled === true;
+    slot.environmentId = descriptor?.enrolled ? descriptor.environmentId : null;
+    slot.runnerId = descriptor?.enrolled ? descriptor.runnerId : null;
     this.#emit();
     // Wait on the previous receipt before acquiring anything. Timing out a
     // launch itself could leave an unowned browser or listener behind.
@@ -2478,7 +2493,23 @@ export class LocalRunnerService {
     return new Promise<DesktopLocalExecutionStatus>((resolvePromise, rejectPromise) => {
       let statusGeneration = 0;
       let startupSettled = false;
+      let routeChecked = false;
       const timer = setTimeout(() => {
+        // It runs, and is a device there already: its Home is asleep or out of reach. The Runner
+        // goes on trying, and only this start stops waiting for it.
+        if (
+          !enrollmentToken &&
+          routeChecked &&
+          slot.control &&
+          slot.child === child &&
+          slot.state !== "stopping" &&
+          this.#intentIsCurrent(slot, intentGeneration)
+        ) {
+          void this.status(target.deploymentId).then((status) => {
+            if (settleStartup()) resolvePromise(status);
+          }, fail);
+          return;
+        }
         fail(new Error("This Mac could not connect to the Host in time."));
       }, startupTimeoutMs);
       timer.unref();
@@ -2676,7 +2707,11 @@ export class LocalRunnerService {
                   slot.runnerId = parsed.data.runnerId;
                   this.#restartPolicy(target.deploymentId).markStarted();
                   this.#emit();
-                  if (startupSettled) return;
+                  if (
+                    startupSettled &&
+                    (switched || !confirmedNow || (!this.#browser && !this.#computerUse))
+                  )
+                    return;
                   if (!this.#intentIsCurrent(slot, intentGeneration)) {
                     cancel();
                     return;
@@ -2690,7 +2725,7 @@ export class LocalRunnerService {
                   // After a switch it comes back with everything once the session is there.
                   if (
                     !switched &&
-                    membership?.confirmingSession &&
+                    confirmedNow &&
                     status.membership?.sessionState === "ready" &&
                     (this.#browser || this.#computerUse)
                   )
@@ -2804,6 +2839,7 @@ export class LocalRunnerService {
             fail(new Error("The deployment route changed while this computer connected."));
             return;
           }
+          routeChecked = true;
           verified.resolve();
         } catch (error) {
           fail(error);

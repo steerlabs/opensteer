@@ -209,6 +209,7 @@ const stopAnswer = z.union([
 /** From then on a stopped browser that no machine has handed back is the operator's to look at. */
 const handBackMs = 60_000;
 const wait = { waiting: "opening" } as const;
+const growing = { waiting: "growing" } as const;
 /** Every host that could take the browser is full. It opens when it is asked for once there is room. */
 const full = { waiting: "full" } as const;
 const noExit = { waiting: "exit not configured" } as const;
@@ -216,6 +217,7 @@ const signedOut = { signedOut: true } as const;
 const closed = { closed: true } as const;
 type OpenAnswer =
   | typeof wait
+  | typeof growing
   | typeof full
   | typeof noExit
   | typeof signedOut
@@ -1165,6 +1167,7 @@ export class CloudBrowsers {
               }
               if (answer.waiting) {
                 if (answer.reason === "full" || answer.reason === "kept") return full;
+                if (answer.waiting === "opening" && answer.reason === "growing") return growing;
                 return answer.waiting.startsWith("no exit:") ? noExit : wait;
               }
               if (request.path === "/exit") {

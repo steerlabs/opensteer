@@ -38,6 +38,7 @@ import {
   quietlyMoved,
   quietSeenScope,
   taskList,
+  taskPlaceable,
   tasksArrangeable,
   doneTime,
   taskTime,
@@ -1049,7 +1050,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
               nested ? undefined : rowWidth,
-              arranges && open && !task.done && !task.chat
+              arranges && open && taskPlaceable(task)
                 ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}

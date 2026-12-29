@@ -508,6 +508,15 @@ export function normalizeThreadFolder(value: string): string | null {
     : null;
 }
 
+/**
+ * A folder chosen for a new task. `~` isn't expanded, so it would make a folder with that name in
+ * Agent home. A task that already works in one keeps it.
+ */
+export function newThreadFolder(value: string): string | null {
+  const folder = normalizeThreadFolder(value);
+  return folder === "~" || folder?.startsWith("~/") ? null : folder;
+}
+
 export const ThreadFolderSchema = z
   .string()
   .trim()
@@ -518,6 +527,11 @@ export const ThreadFolderSchema = z
     "Folder must be a valid relative subfolder or absolute path without control characters or '..' traversal",
   );
 export type ThreadFolder = z.infer<typeof ThreadFolderSchema>;
+
+export const NewThreadFolderSchema = ThreadFolderSchema.refine(
+  (value) => newThreadFolder(value) !== null,
+  "`~` isn't expanded here. Give the folder's full path, or one inside Agent home",
+);
 
 export const RelativeThreadFolderSchema = ThreadFolderSchema.refine(
   (value) => !isAbsoluteThreadFolder(value),

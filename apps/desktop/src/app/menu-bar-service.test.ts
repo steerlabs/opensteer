@@ -540,6 +540,35 @@ describe("menu bar service", () => {
     const status = await menu.status();
     expect(status.thisMac?.machineId).toBe(runnerId);
   });
+
+  it("says Working on this Mac only for hosted tasks on this Mac's environment", async () => {
+    const { host } = fakeHost();
+    const envHere = createId("environment");
+    const envOther = createId("environment");
+    const mixedHost: HomeHost = {
+      ...host,
+      "personal.shell.get": vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          tasks: [
+            {
+              id: "thr_here",
+              status: "running",
+              title: "Clean up downloads",
+              environmentId: envHere,
+            },
+            { id: "thr_away", status: "running", title: "Deploy site", environmentId: envOther },
+          ],
+        },
+      })) as unknown as HomeHost["personal.shell.get"],
+    };
+    const menu = service(mixedHost, { hosted: { ...hostedHome, environmentId: envHere } });
+    await menu.refresh();
+    expect((await menu.status()).rightNow.map((row) => [row.actor.label, row.using])).toEqual([
+      ["Clean up downloads", "Working on this Mac"],
+      ["Deploy site", "Working"],
+    ]);
+  });
 });
 
 describe("activity for quitting and updating", () => {

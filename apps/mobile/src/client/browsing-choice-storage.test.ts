@@ -111,7 +111,7 @@ test("retries a read and merges pending choices when another file appeared befor
   };
   const storage = createBrowsingChoiceStorage(file);
   expect(storage.keys()).toEqual([]);
-  expect(() => storage.setItem(next, "phone")).toThrow("already exists");
+  storage.setItem(next, "phone");
   expect(file.create).toHaveBeenCalledExactlyOnceWith({ intermediates: true, overwrite: false });
   expect(storage.getItem(next)).toBe("phone");
   expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile", [next]: "phone" });
@@ -151,6 +151,50 @@ test("keeps New tab pins, in order, across a restart for the same person", () =>
   again.setScope(scope);
   expect(again.pinnedItems).toEqual(["plugin:trip"]);
 });
+
+test.each(["create", "write"])(
+  "saves the full Favorites list with the next choice after a refused %s",
+  (step) => {
+    let bytes = step === "create" ? "" : "{}";
+    let full = step === "create";
+    const file = {
+      get exists() {
+        return bytes !== "";
+      },
+      get size() {
+        return bytes.length;
+      },
+      textSync() {
+        if (bytes === "") throw new Error("ENOENT: no such file or directory");
+        return bytes;
+      },
+      create() {
+        if (full) throw new Error("storage full");
+        bytes = "{}";
+      },
+      writeSync(value: string) {
+        if (full) throw new Error("storage full");
+        bytes = value;
+      },
+    };
+    const scope = { deploymentId: "dep", userId: "user" };
+    const before = new BrowserPreferences(createBrowsingChoiceStorage(file));
+    before.setScope(scope);
+    before.togglePinnedItem("plugin:trip");
+    if (step === "write") expect(Object.values(JSON.parse(bytes))).toEqual(["plugin:trip"]);
+
+    full = true;
+    before.togglePinnedItem("plugin:maps");
+    expect(before.pinnedItems).toEqual(["plugin:trip", "plugin:maps"]);
+    full = false;
+    before.pickBrowser({ kind: "guest" });
+
+    const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
+    after.setScope(scope);
+    expect(after.browserChoice).toEqual({ kind: "guest" });
+    expect(after.pinnedItems).toEqual(["plugin:trip", "plugin:maps"]);
+  },
+);
 
 test("keeps the New tab place last chosen across a restart, for that person only", () => {
   let bytes = "";

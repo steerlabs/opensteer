@@ -157,7 +157,10 @@ function publicFailure(error: unknown): ReplFailure {
     (error instanceof OpensteerError && error.code !== "internal")
   ) {
     return {
-      code: error.code,
+      code:
+        error instanceof OpensteerError && error.reason === "browser-input-owner-conflict"
+          ? error.reason
+          : error.code,
       message: error.message,
       ...(error instanceof OpensteerError && error.next !== undefined ? { next: error.next } : {}),
       performed: [],

@@ -228,6 +228,9 @@ export class HostedBrowser {
   // Keep the previous strip visible during replacement, but never use its
   // selection to release the input cover on the new document.
   inputTab = () => (this.#listed && !this.#state.switching ? this.#state.active : null);
+  get client(): HostClient {
+    return this.#client;
+  }
   /** Whether the document shown now has named its tabs. Until then no page is on screen. */
   get listed() {
     return this.#listed;

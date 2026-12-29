@@ -3837,6 +3837,14 @@ describe("PersonalDeploymentSupervisor", () => {
       const onContainedBoot = vi.fn();
       const onUncontainedBoot = vi.fn();
       const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-crash-boot-"));
+      const readingReplacement = deferred<string>();
+      const replacementReceipt = deferred<string>();
+      const readRunnerBootReceipt = vi
+        .fn((file: string) => {
+          readingReplacement.resolve(file);
+          return replacementReceipt.promise;
+        })
+        .mockResolvedValueOnce(runnerBootReceipt(true));
       const fixture = supervisorFixture(
         deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
         undefined,
@@ -3846,84 +3854,39 @@ describe("PersonalDeploymentSupervisor", () => {
           agentsStoppedSince: () => stoppedSince,
           onContainedBoot,
           onUncontainedBoot,
-          restartBackoffMs: 1,
+          readRunnerBootReceipt,
         },
       );
-      Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
-      const replacementRunner = deferred<string>();
-      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
-      let runnerIndex = 0;
-      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
-        const child = originalSpawn(spec);
-        if (spec.component !== "runner") return child;
-        runnerIndex += 1;
-        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
-        const terminate = child.terminate.bind(child);
-        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
-          await mkdir(path.dirname(receipt), { recursive: true });
-          await writeFile(
-            receipt,
-            JSON.stringify({
-              bootId: `rbt_crash_recovery_${runnerIndex}`,
-              processIdentities: [],
-              termination: "proven",
-              unconfirmedScopes: [],
-            }),
-            "utf8",
-          );
-          await terminate(mode);
-        });
-        if (runnerIndex === 1) {
-          mkdirSync(path.dirname(receipt), { recursive: true });
-          writeFileSync(
-            receipt,
-            JSON.stringify({
-              port: 43230,
-              token: crypto.randomUUID(),
-              earlierBootsContained: true,
-            }),
-            "utf8",
-          );
-        } else if (runnerIndex === 2) {
-          replacementRunner.resolve(receipt);
-        }
-        return child;
-      });
+      prepareRunnerShutdown(fixture, runnerDirectory);
 
       try {
         await fixture.supervisor.start();
-        await vi.waitFor(() =>
-          expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
-        );
+        expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
         onContainedBoot.mockClear();
         const observed = observeStatus(fixture.supervisor);
 
         childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
-        const replacementReceipt = await replacementRunner.promise;
-        await new Promise((resolvePromise) => setImmediate(resolvePromise));
+        const file = await readingReplacement.promise;
+        const [first, second] = specsOf(fixture, "runner");
+        expect(file).toBe(second!.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT);
+        expect(file).not.toBe(first!.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT);
+        expect(fixture.host.waitForRunner).toHaveBeenCalledOnce();
         expect(observed.some(({ state }) => state === "ready")).toBe(false);
 
-        await writeFile(
-          replacementReceipt,
-          JSON.stringify({
-            port: 43231,
-            token: crypto.randomUUID(),
-            earlierBootsContained: replacementContained,
-          }),
-          "utf8",
-        );
+        replacementReceipt.resolve(runnerBootReceipt(replacementContained));
         if (replacementContained) {
-          await vi.waitFor(() => {
-            expect(fixture.supervisor.status.state).toBe("ready");
-            expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
-          });
+          await waitForRecovery(fixture, observed);
+          expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
           expect(onUncontainedBoot).not.toHaveBeenCalled();
           expect(observed.some(({ state }) => state === "ready")).toBe(true);
         } else {
-          await vi.waitFor(() => {
-            expect(fixture.supervisor.status.state).toBe("degraded");
-            expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
-          });
+          await vi.waitFor(() =>
+            expect(fixture.supervisor.status).toMatchObject({
+              state: "degraded",
+              components: { runner: { state: "failed" } },
+            }),
+          );
+          expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
           expect(onContainedBoot).not.toHaveBeenCalled();
           expect(observed.some(({ state }) => state === "ready")).toBe(false);
         }
@@ -4595,6 +4558,25 @@ type SupervisorFixture = ReturnType<typeof supervisorFixture>;
 
 function childrenOf(fixture: SupervisorFixture, component: PersonalProcessSpec["component"]) {
   return fixture.processes.children.filter((child) => child.component === component);
+}
+
+function runnerBootReceipt(earlierBootsContained: boolean) {
+  return JSON.stringify({ port: 43230, token: randomUUID(), earlierBootsContained });
+}
+
+/** The boot read is controlled by the test. Each child still writes its own shutdown proof. */
+function prepareRunnerShutdown(fixture: SupervisorFixture, directory: string) {
+  Object.assign(fixture.files.paths, { runnerDataDirectory: directory });
+  const spawn = fixture.processes.spawn.bind(fixture.processes);
+  vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+    const child = spawn(spec);
+    if (spec.component === "runner") {
+      const file = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+      mkdirSync(path.dirname(file), { recursive: true });
+      reportRunnerShutdown(child, file, `rbt_saved_stop_${childrenOf(fixture, "runner").length}`);
+    }
+    return child;
+  });
 }
 
 function reportRunnerShutdown(child: PersonalChildProcess, receipt: string, bootId: string) {
@@ -5426,39 +5408,21 @@ it("reports positive and negative boot containment outcomes under a saved Stop",
         agentsStoppedSince: () => stoppedSince,
         onContainedBoot,
         onUncontainedBoot,
+        readRunnerBootReceipt: async () => runnerBootReceipt(contained),
       },
     );
-    Object.assign(fixture.files.paths, { runnerDataDirectory: dir });
-    const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
-    vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
-      const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
-      if (spec.component === "runner" && receipt) {
-        const readyPayload = JSON.stringify({
-          port: 43210,
-          token: crypto.randomUUID(),
-          earlierBootsContained: contained,
-        });
-        void mkdir(path.dirname(receipt), { recursive: true }).then(() =>
-          writeFile(receipt, readyPayload, "utf8"),
-        );
-      }
-      return originalSpawn(spec);
-    });
+    prepareRunnerShutdown(fixture, dir);
     try {
       const starting = fixture.supervisor.start();
       if (contained) {
         await expect(starting).resolves.toMatchObject({ state: "ready" });
-        await vi.waitFor(() =>
-          expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
-        );
+        expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
         expect(onUncontainedBoot).not.toHaveBeenCalled();
       } else {
         await expect(starting).rejects.toThrow(
           "Couldn't confirm that one task on this computer stopped.",
         );
-        await vi.waitFor(() =>
-          expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
-        );
+        expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
         expect(onContainedBoot).not.toHaveBeenCalled();
         expect(fixture.supervisor.status.state).toBe("degraded");
       }

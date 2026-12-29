@@ -69,6 +69,70 @@ describe("HostedBrowserFrame", () => {
     expect(host.load).toHaveBeenCalledOnce();
   });
 
+  it("uses the latest waiting word and keeps polling through an unfamiliar one", async () => {
+    vi.useFakeTimers();
+    const open = vi
+      .fn<HostedBrowserHome["open"]>()
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        return { waiting: "growing" };
+      })
+      .mockResolvedValueOnce({ waiting: "opening" })
+      .mockResolvedValueOnce({ waiting: "another wait" })
+      .mockResolvedValueOnce({ url: "https://run.opensteer.test/browser.html?door=ticket" });
+    const phase = vi.fn();
+    const host = makeHost();
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      phase,
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(phase).toHaveBeenLastCalledWith("growing");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(phase).toHaveBeenLastCalledWith("waiting");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(phase).toHaveBeenLastCalledWith("waiting");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(host.load).toHaveBeenCalledOnce();
+  });
+
+  it("shows opening on return until the Home confirms more room is coming", async () => {
+    vi.useFakeTimers();
+    const next = deferred<HostedOpenResult>();
+    const open = vi
+      .fn<HostedBrowserHome["open"]>()
+      .mockResolvedValueOnce({ waiting: "growing" })
+      .mockReturnValueOnce(next.promise);
+    const phase = vi.fn();
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      phase,
+      () => {},
+      () => {},
+    );
+    const detach = frame.mount(makeHost());
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phase).toHaveBeenLastCalledWith("growing");
+    frame.visibility(false, false);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(open).toHaveBeenCalledOnce();
+    frame.visibility(true, true, "tab-1");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(phase).toHaveBeenLastCalledWith("opening");
+    next.resolve({ waiting: "growing" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phase).toHaveBeenLastCalledWith("growing");
+    detach();
+  });
+
   it("keeps unheld waiting replies, watch, and capacity on their calm backoff rhythm", async () => {
     vi.useFakeTimers();
     const interactiveCalls: number[] = [];

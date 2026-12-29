@@ -1028,6 +1028,67 @@ describe("One schedule", () => {
     expect(screen.textContent).toContain("Queued");
   });
 
+  it.each([
+    ["Pause", "paused", "Resume", "active"],
+    ["Resume", "resumed", "Pause", "paused"],
+  ] as const)("checks %s by reading the current status", async (action, done, other, status) => {
+    const f = host();
+    const { id: triggerId } = await named(f, "Nightly typecheck");
+    if (action === "Resume") {
+      await f.mock.dispatch({
+        type: "trigger.status.set",
+        triggerId,
+        status: "paused",
+        idempotencyKey: "initial-pause",
+      });
+    }
+    const screen = detailScreen(triggerId);
+    await shown(screen, action, "the schedule never loaded");
+    f.dispatch.mockImplementationOnce(async (command) => {
+      await f.mock.dispatch(command);
+      throw new Error("Lost answer");
+    });
+    press(button(screen, action));
+    const warning = `Couldn't confirm this schedule was ${done}.`;
+    await shown(screen, warning, "missing warning");
+    await vi.waitFor(() => expect(button(screen, other).disabled).toBe(false));
+
+    // The same person changes the status in another window.
+    await f.mock.dispatch({
+      type: "trigger.status.set",
+      triggerId,
+      status,
+      idempotencyKey: "other-window",
+    });
+    f.emit({ triggerRevision: f.snapshot().triggerRevision + 1 });
+    await vi.waitFor(() => expect(button(screen, action).disabled).toBe(false));
+    const reads = f.get.mock.calls.length;
+    press(button(screen, "Check"));
+    await vi.waitFor(() => expect(f.get.mock.calls.length).toBeGreaterThan(reads));
+    const current = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId }));
+    expect(current.trigger.status).toBe(status);
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(screen.textContent).not.toContain(warning));
+  });
+
+  it("keeps Check available until the current status loads", async () => {
+    const f = host();
+    const summary = await named(f, "Nightly typecheck");
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Active", "the schedule never loaded");
+    f.dispatch.mockRejectedValueOnce(new Error("Lost answer"));
+    press(button(screen, "Pause"));
+    const warning = "Couldn't confirm this schedule was paused.";
+    await shown(screen, warning, "missing warning");
+    f.get.mockRejectedValueOnce(new Error("Lost read"));
+    press(button(screen, "Check"));
+    await shown(screen, "Couldn't refresh schedules.", "missing refresh problem");
+    expect(screen.textContent).toContain(warning);
+    press(button(screen, "Check"));
+    await vi.waitFor(() => expect(screen.textContent).not.toContain(warning));
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("shows recent runs and an honest warning when the run answer is lost", async () => {
     const f = host();
     const summary = await named(f, "Nightly typecheck");

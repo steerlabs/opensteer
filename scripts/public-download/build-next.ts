@@ -1,24 +1,11 @@
 import assert from "node:assert/strict";
 /** Build only: deliberately imports no install, stage or launch entry point. */
 import { readFile, mkdir, writeFile, access, copyFile } from "node:fs/promises";
-import { journeyWorkDirectory } from "./work-directory.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { z } from "zod";
 import { createRequire } from "node:module";
-import { journeySigning } from "./signing.js";
 import { createHash } from "node:crypto";
-import { commandEvidence, pruneCompletedBuild } from "./build-cleanup.js";
-import { compareStableVersions } from "../engines.js";
-import { numericVersion } from "./evidence.js";
-import {
-  buildAgentPhoneRelease,
-  preflightAgentPhone,
-  stageAgentPhoneRelease,
-} from "../release-agent-phone.js";
-import { localInstallConfigSchema } from "../install-mac-local.js";
-import { acquireReleaseLock, runBounded, timedCommands } from "../command-runner.js";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(
@@ -26,6 +13,18 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   );
   process.exit(0);
 }
+
+// Help needs only Node. Load release tooling for a build.
+const { journeyWorkDirectory } = await import("./work-directory.js");
+const { z } = await import("zod");
+const { journeySigning } = await import("./signing.js");
+const { commandEvidence, pruneCompletedBuild } = await import("./build-cleanup.js");
+const { compareStableVersions } = await import("../engines.js");
+const { numericVersion } = await import("./evidence.js");
+const { buildAgentPhoneRelease, preflightAgentPhone, stageAgentPhoneRelease } =
+  await import("../release-agent-phone.js");
+const { localInstallConfigSchema } = await import("../install-mac-local.js");
+const { acquireReleaseLock, runBounded, timedCommands } = await import("../command-runner.js");
 
 const { values } = parseArgs({
   options: {

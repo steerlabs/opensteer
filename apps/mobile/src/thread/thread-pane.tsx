@@ -88,8 +88,14 @@ import {
   type WaitingInput,
 } from "@opensteer/client/host";
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
-import type { BrowserPageContentPart, TabId } from "@opensteer/core";
-import { taskComputerRemovedSentence } from "@opensteer/core";
+import { withPlace } from "@opensteer/client/composer-shelf";
+import {
+  isPlaceContentPart,
+  taskComputerRemovedSentence,
+  type BrowserPageContentPart,
+  type PlaceContentPart,
+  type TabId,
+} from "@opensteer/core";
 import {
   ActiveUsageLimitContext,
   useClientConnection,
@@ -130,7 +136,7 @@ import {
   type ScrollViewProps,
 } from "react-native";
 import { canRespondToRequests } from "@opensteer/client/host";
-import type { ThreadDraftQuote } from "../client/thread-drafts.js";
+import { maxDraftPlaces, type ThreadDraftQuote } from "../client/thread-drafts.js";
 import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
 import { useOpenPlace, useShowTab } from "../tabs/viewer-open.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
@@ -639,15 +645,25 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const editingReply = waitingEdit !== null && waitingEdit.messageId === replyEditMessage;
   const drafts = client.drafts;
   const sendAsNew = useCallback(
-    async (words: { readonly parts: readonly ContentPart[]; readonly text: string }) => {
+    async (
+      words: { readonly parts: readonly ContentPart[]; readonly text: string },
+      keepPlaces = false,
+    ) => {
       if (viewerUserId === null) return false;
-      // Files go with it by reference; a page or app it named was this edit's alone.
+      // Files go with it by reference; for a waiting edit, a page or app it named was that edit's alone.
       const attachments = words.parts.filter(
         (part): part is ArtifactContentPart => part.type === "artifact",
       );
+      const places = keepPlaces ? words.parts.filter(isPlaceContentPart) : [];
       const complete = drafts.reserveEdit(deploymentId, viewerUserId, threadId);
       const kept = await complete((draft) => {
         const held = draft?.attachments ?? [];
+        const combinedPlaces =
+          places.length > 0
+            ? places
+                .reduce<readonly PlaceContentPart[]>(withPlace, draft?.places ?? [])
+                .slice(0, maxDraftPlaces)
+            : undefined;
         return {
           ...(words.text
             ? { text: draft?.text.trim() ? `${words.text}\n${draft.text}` : words.text }
@@ -665,6 +681,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               })),
             ...held,
           ],
+          ...(combinedPlaces ? { places: combinedPlaces } : {}),
         };
       });
       if (kept) setFocusDraft((value) => value + 1);
@@ -1746,7 +1763,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         { text: "Cancel", style: "cancel" },
         { text: rewindAction, onPress: accept },
       ]),
-    sendAsNew,
+    (words) => sendAsNew(words, true),
   );
   const copyNotice = historyActions?.opening ?? (thread ? forkNotice(thread) : null);
   const listHeader = useMemo(

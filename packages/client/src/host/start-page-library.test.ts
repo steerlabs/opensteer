@@ -827,6 +827,40 @@ describe("pinned items", () => {
     expect(first.pinnedItems).toEqual(["plugin:b", "plugin:c"]);
   });
 
+  it("keeps the saved Favorites when storage refuses an addition", () => {
+    const { storage } = memory();
+    const scope = { deploymentId: "dep", userId: "ada" };
+    const first = new BrowserPreferences(storage);
+    first.setScope(scope);
+    first.pinnedItems = ["plugin:a", "plugin:b"];
+    storage.setItem = () => {
+      throw new Error("storage full");
+    };
+    first.togglePinnedItem("plugin:c");
+    expect(first.pinnedItems).toEqual(["plugin:a", "plugin:b", "plugin:c"]);
+    const next = new BrowserPreferences(storage);
+    next.setScope(scope);
+    expect(next.pinnedItems).toEqual(["plugin:a", "plugin:b"]);
+  });
+
+  it("lets another window add to the list when it hears a new Favorite", () => {
+    const storage = shared();
+    const first = new BrowserPreferences(storage(1));
+    const second = new BrowserPreferences(storage(2));
+    const scope = { deploymentId: "dep", userId: "ada" };
+    first.setScope(scope);
+    second.setScope(scope);
+    first.pinnedItems = ["plugin:a"];
+    const stop = second.subscribe(() => {
+      stop();
+      second.togglePinnedItem("plugin:c");
+    });
+    first.togglePinnedItem("plugin:b");
+    const next = new BrowserPreferences(storage(3));
+    next.setScope(scope);
+    expect(next.pinnedItems).toEqual(["plugin:a", "plugin:b", "plugin:c"]);
+  });
+
   it("take no more once full", () => {
     const { storage } = memory();
     const preferences = new BrowserPreferences(storage);

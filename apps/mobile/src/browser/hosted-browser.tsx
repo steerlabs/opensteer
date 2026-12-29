@@ -1,5 +1,6 @@
 import {
   hostedNoRoom,
+  hostedOpeningMessage,
   hostedRetryMessage,
   type HostedBrowser,
   type HostedFrameHost,
@@ -34,7 +35,7 @@ import { AppText } from "../ui/primitives.js";
 import { color, space } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
 import { LaunchProfileMenu } from "./page-profile.js";
-import { HostedDownloads } from "./hosted-downloads.js";
+import { hostedDownloadsFor } from "./hosted-downloads.js";
 import { BrowserPage } from "./browser-page.js";
 import { Modal } from "../ui/modal.js";
 
@@ -86,9 +87,14 @@ export function NativeFrame({
   const state = useHostedState(browser);
   const { phase } = state;
   const [, refresh] = useReducer((n) => n + 1, 0);
-  const downloads = useMemo(() => new HostedDownloads(refresh), [browser]);
-  const ready = downloads.ready;
+  const downloads = useMemo(
+    () => (browser.frame.watch ? null : hostedDownloadsFor(browser)),
+    [browser],
+  );
+  useLayoutEffect(() => downloads?.subscribe(refresh), [downloads]);
+  const ready = downloads?.ready ?? null;
   const activeTab = browser.guest(tabId) ?? state.active;
+  const tabKey = activeTab ? browser.id(activeTab) : null;
   const currentTab = useRef(activeTab);
   const download =
     state.caps.downloadChunks && state.download?.tabId === activeTab ? state.download : undefined;
@@ -96,31 +102,36 @@ export function NativeFrame({
     download?.state === "begun" || download?.state === "coming" ? download.id : undefined;
   const status = useHostedDownloadNotice(
     state,
-    download?.state !== "done" && download?.id !== downloads.stopped ? download?.tabId : undefined,
+    download?.state !== "done" && download?.id !== downloads?.stopped ? download?.tabId : undefined,
   );
-  const notice = ready?.name ?? downloads.error ?? status;
   useLayoutEffect(() => {
     currentTab.current = activeTab;
-    return () => downloads.clear();
-  }, [downloads, activeTab]);
+    return () => downloads?.clear(tabKey);
+  }, [downloads, activeTab, tabKey]);
   useLayoutEffect(() => {
-    if (phase === "signedOut" || phase === "closed" || phase === "ended") downloads.clear();
-    else if (!foreground || !shown || phase !== "live") downloads.interrupt(pending);
-  }, [downloads, foreground, shown, phase, pending]);
+    if (!downloads) return;
+    if (phase === "signedOut") downloads.clear();
+    else if (phase === "closed" || phase === "ended") downloads.clear(tabKey);
+    else if (!foreground || !shown || phase !== "live") downloads.interrupt(pending, tabKey);
+  }, [downloads, foreground, shown, phase, pending, tabKey]);
   useLayoutEffect(() => {
-    if (download?.state === "failed") downloads.failed(download.id, download.missing);
-    if (download?.state === "done") downloads.completed(download.id, download.total);
-  }, [downloads, download]);
+    if (!downloads || !tabKey) return;
+    if (download?.state === "failed") downloads.failed(download.id, download.missing, tabKey);
+    if (download?.state === "done") downloads.completed(download.id, download.total, tabKey);
+  }, [downloads, download, tabKey]);
   const retryMessage = hostedRetryMessage(phase);
   const mismatch = !browser.frame.watch && !!tabId && browser.inputTab() !== browser.guest(tabId);
+  const error = downloads?.errorFor(tabKey) ?? null;
+  const notice = ready?.name ?? (!mismatch ? (error ?? status) : null);
   useLayoutEffect(() => {
     const host: HostedFrameHost = {
       keys: [],
       frontTab,
       holdScreen,
       downloadChunk(piece) {
-        if (piece.tabId !== currentTab.current || piece.tabId !== browser.inputTab()) return false;
-        return downloads.write(piece);
+        if (!downloads || piece.tabId !== currentTab.current || piece.tabId !== browser.inputTab())
+          return false;
+        return downloads.write(piece, browser.id(piece.tabId));
       },
       load(uri, receive, _recovered, terminated) {
         active.current = { source: { uri }, origin: new URL(uri).origin, receive, terminated };
@@ -133,7 +144,7 @@ export function NativeFrame({
       },
       clear() {
         // A replacement WebView on this page must keep its interrupted notice.
-        downloads.interrupt();
+        downloads?.interrupt(undefined, currentTab.current ? browser.id(currentTab.current) : null);
         active.current = null;
         setVersion((n) => n + 1);
       },
@@ -185,13 +196,13 @@ export function NativeFrame({
           style={surface}
         />
       ) : null}
-      {!browser.frame.watch && !mismatch && foreground && shown && notice ? (
+      {downloads && foreground && shown && phase !== "signedOut" && notice ? (
         <View style={styles.search}>
           <AppText style={styles.fillText} numberOfLines={3}>
             {notice}
           </AppText>
           {ready ? <Button title="Share" onPress={() => void downloads.share(ready.id)} /> : null}
-          {ready || downloads.error ? (
+          {ready || error ? (
             <Button title="Dismiss" onPress={() => downloads.dismiss(ready?.id)} />
           ) : null}
         </View>
@@ -205,7 +216,7 @@ export function NativeFrame({
                 ? "Sign in to use this browser."
                 : phase === "capacity"
                   ? hostedNoRoom
-                  : (phase === "offline" && missing) || retryMessage || "Opening your browser…"}
+                  : (phase === "offline" && missing) || retryMessage || hostedOpeningMessage(phase)}
           </AppText>
           {retryMessage ? <Button title="Try again" onPress={() => browser.frame.retry()} /> : null}
         </View>
@@ -476,7 +487,7 @@ const styles = StyleSheet.create({
   watch: { flex: 1, backgroundColor: "transparent" },
   fillText: { flex: 1, paddingHorizontal: space[12] },
   input: { flex: 1, color: color.text },
-  search: { flexDirection: "row", alignItems: "center", backgroundColor: color.surface },
+  search: { flexDirection: "row", alignItems: "center", backgroundColor: color.surface, zIndex: 1 },
   message: {
     ...StyleSheet.absoluteFill,
     alignItems: "center",

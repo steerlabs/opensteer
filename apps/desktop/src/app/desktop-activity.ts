@@ -21,11 +21,12 @@ export interface HomeRead {
   readonly deploymentId: string;
   /** This Mac's row there; null when the Home lists none for its Runner. */
   readonly machine: MachineSummary | null;
-  /** The tasks this Mac's own Home is running, which run here. */
-  readonly tasks: readonly ({ readonly threadId: string; readonly title: string } & Pick<
-    MenuBarRecordFacts,
-    "agent"
-  >)[];
+  /** The tasks this Mac's own Home is running, and whether each runs here. */
+  readonly tasks: readonly ({
+    readonly threadId: string;
+    readonly title: string;
+    readonly here: boolean;
+  } & Pick<MenuBarRecordFacts, "agent">)[];
   readonly runningTasks: readonly string[];
   /** Where this Mac's own Home stands with moving to another computer. */
   readonly mainComputer: MainComputerStatus | null;
@@ -47,6 +48,7 @@ export async function readHome(
   input: {
     readonly deploymentId: string;
     readonly runnerId: string | null;
+    readonly environmentId?: string | null;
     readonly hosted: boolean;
     readonly machines?: ReturnType<typeof readHomeMachines>;
   },
@@ -65,7 +67,11 @@ export async function readHome(
         taskWorkView({ work: task.work ?? idleTaskWork }).tone === "working",
     )
     // A connected agent works as itself, never as a task: every task here is the Home's own.
-    .map((task) => ({ threadId: task.id, title: task.title }));
+    .map((task) => ({
+      threadId: task.id,
+      title: task.title,
+      here: input.environmentId != null && task.environmentId === input.environmentId,
+    }));
   return {
     deploymentId: input.deploymentId,
     machine: runnerId ? (machines.machines.find((row) => isThisMac(row, runnerId)) ?? null) : null,

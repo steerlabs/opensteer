@@ -46,7 +46,13 @@ import { notUsedHereTitle } from "../components/places/desktop-first-screen-word
 import { showWindow, StillWindow } from "./still-window.js";
 import { followSwitchToAMac } from "./switch-to-a-mac.js";
 import { useSwitchingAway } from "./switching-away.js";
-import { pendingSetupStep } from "../components/first-run/setup-memory.js";
+import {
+  pendingLocalSetup,
+  pendingSetupStep,
+  rememberSetupStep,
+  setPendingLocalSetup,
+  setupSteps,
+} from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
   CheckingAccount,
@@ -323,6 +329,30 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     ({ id }) => id === snapshot.selectedDeploymentId,
   );
   const selected = selectedConnection ? desktopSummaryFromAccess(selectedConnection) : undefined;
+  const setupOwner = snapshot
+    ? snapshot.account.status === "signed-in"
+      ? `${snapshot.account.issuer ?? ""}:${snapshot.account.subject ?? ""}`
+      : "local"
+    : null;
+  const selectedHere =
+    selected !== undefined && selected.kind === "personal" && selected.onThisComputer
+      ? selected
+      : null;
+  const localSetupId = snapshot?.personalSetup?.deploymentId ?? selectedHere?.id ?? null;
+  const startingHere = settingUpHere || (setupOwner !== null && pendingLocalSetup(setupOwner));
+  const localSetupPending =
+    startingHere || (localSetupId !== null && pendingSetupStep(localSetupId) !== null);
+  const resumingSelected = selectedHere !== null && localSetupPending;
+  useEffect(() => {
+    if (!startingHere) return;
+    if (localSetupId) {
+      if (pendingSetupStep(localSetupId) === null)
+        rememberSetupStep(localSetupId, setupSteps(true)[0]!);
+      setPendingLocalSetup(null);
+    } else if (!settingUpHere && snapshot?.personalSetup?.state === "stopped") {
+      setPendingLocalSetup(null);
+    }
+  }, [localSetupId, settingUpHere, snapshot?.personalSetup?.state, startingHere]);
   // A Mac removed from the Opensteer on screen shows that before anything
   // signs in again, whichever arrived first: the session ending or the 4010.
   const [membership, setMembership] = useState<DesktopLocalExecutionStatus | null>(null);
@@ -868,8 +898,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       starts &&
       activeScreen === null &&
       failed === null &&
-      !settingUpHere &&
-      pendingSetupStep(selected.id) === null
+      !resumingSelected
     )
       return signedInApp(selected);
 
@@ -885,7 +914,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             <DesktopPersonalSetup
               actionError={both(snapshot.personalSetup?.issue?.detail ?? failed, error)}
               computerName={snapshot.personalSetup?.name ?? selected?.name ?? thisComputerLabel()}
-              firstRun={settingUpHere}
+              firstRun={localSetupPending}
               onBack={listed ? () => operate(() => bridge.cancel()) : undefined}
               onRetry={() =>
                 operate(() => (listed ? bridge.retry() : bridge.createPersonalDeployment({})))
@@ -1077,10 +1106,17 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               // This Mac wins even if a previous browser handoff finishes later.
               stopFollowingCheckout?.();
               setScreen(null);
+              setPendingLocalSetup(setupOwner);
               setSettingUpHere(true);
               // Signed in, desktop main makes it the account's Opensteer and lets the person's
               // other devices reach it by itself: no step here asks for that.
-              operate(() => bridge.createPersonalDeployment(name ? { name } : {}));
+              operate(() =>
+                bridge.createPersonalDeployment(name ? { name } : {}).catch((error: unknown) => {
+                  setPendingLocalSetup(null);
+                  setSettingUpHere(false);
+                  throw error;
+                }),
+              );
             }
           : null;
       // The other computer isn't up or isn't listed yet, or this window goes back to it: nothing is
@@ -1143,7 +1179,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <Step key={`opening:${selected.id}`}>
           {({ error, operate }) => {
             const said = both(failed, error);
-            if (settingUpHere && said === null) return <SetupOpening deployment={selected} />;
+            if (resumingSelected && said === null) return <SetupOpening deployment={selected} />;
             // Main's own first attempt can still be cancelled; once it has
             // answered, this window's connection explains itself on the shared clock.
             if (hostClient && said === null && selectedConnection?.status !== "connecting")
@@ -1175,7 +1211,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!opened) return waiting(<DesktopLoadingScreen />);
     return waiting(
       <Suspense
-        fallback={settingUpHere ? <SetupOpening deployment={selected} /> : <DesktopLoadingScreen />}
+        fallback={
+          resumingSelected ? <SetupOpening deployment={selected} /> : <DesktopLoadingScreen />
+        }
       >
         <StillWindow client={canWait ? opened.client : null} key={opened.key}>
           <SignedInApp
@@ -1201,11 +1239,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             onSetupOpened={() => setSettingUpHere(false)}
             // Right after this computer is set up, and on every later launch
             // until the person finishes the setup they started.
-            openSetup={
-              (settingUpHere || pendingSetupStep(selected.id) !== null) &&
-              selected.kind === "personal" &&
-              selected.onThisComputer
-            }
+            openSetup={resumingSelected}
           />
         </StillWindow>
       </Suspense>,

@@ -267,7 +267,10 @@ function freshResult(input: DesktopUpdateViewInput): DesktopUpdateResult | null 
   const operation = input.status?.operation ?? null;
   if (operation === null || !desktopUpdateFinished(operation)) return null;
   if (input.now - Date.parse(operation.updatedAt) > resultLifetimeMs) return null;
-  return resultOf(operation, input.status?.state ?? null, input.computerName);
+  const state = input.status?.state ?? null;
+  if (operation.state === "failed" && operation.targetVersion === state?.currentVersion)
+    return null;
+  return resultOf(operation, state, input.computerName);
 }
 
 const retry: DesktopUpdateAction = { kind: "retry", label: "Try again" };

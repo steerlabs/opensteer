@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { TaskGroupView } from "@opensteer/core";
+import { isAbsoluteThreadFolder, type TaskGroupView } from "@opensteer/core";
 import { folderName, newTaskPlace, taskGroupOffer, type HostClient } from "@opensteer/client/host";
 import { ComputerMenu, chosenComputer, type ComputerPickerOptions } from "../computer-picker.js";
 import { Icon } from "../icon.js";
@@ -199,10 +199,16 @@ function GroupMenu({
   );
 }
 
-function ComputerName({ computer, name, startingEnvironmentIds }: NameProps) {
+function ComputerName({ computer, folder, name, startingEnvironmentIds }: NameProps) {
   const { selected } = computer.computers;
   if (!selected) return null;
   const { label, title, unavailable } = chosenComputer(selected, startingEnvironmentIds);
+  if (folder !== null && !isAbsoluteThreadFolder(folder))
+    return (
+      <span className="task-place__words" title={title}>
+        {name}
+      </span>
+    );
   return (
     <PlaceName
       className={unavailable ? "is-unavailable" : ""}

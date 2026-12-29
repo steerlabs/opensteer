@@ -977,17 +977,6 @@ async function run(): Promise<void> {
   if (asRecord(reattached.userActivity).sinceLastAgentCommand !== true) {
     throw new Error(`Attach did not report unseen activity: ${JSON.stringify(reattached)}`);
   }
-  const seenOnce = asRecord(
-    await routed("Target.attachToTarget", {
-      flatten: true,
-      targetId: rootTargetId,
-    }),
-  );
-  if (asRecord(seenOnce.userActivity).sinceLastAgentCommand !== false) {
-    throw new Error(
-      `Attach repeated activity the agent already heard: ${JSON.stringify(seenOnce)}`,
-    );
-  }
   const typedValue = asEvaluationValue(
     await routed(
       "Runtime.evaluate",
@@ -1000,6 +989,17 @@ async function run(): Promise<void> {
   );
   if (typeof typedValue !== "string" || !typedValue.includes(pasted)) {
     throw new Error(`The person's paste did not reach the page: ${JSON.stringify(typedValue)}`);
+  }
+  const seenOnce = asRecord(
+    await routed("Target.attachToTarget", {
+      flatten: true,
+      targetId: rootTargetId,
+    }),
+  );
+  if (asRecord(seenOnce.userActivity).sinceLastAgentCommand !== false) {
+    throw new Error(
+      `Attach repeated activity the agent already heard: ${JSON.stringify(seenOnce)}`,
+    );
   }
   await routed(
     "Runtime.evaluate",

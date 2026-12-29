@@ -72,8 +72,8 @@ const rasterTypes: Readonly<Record<string, string>> = {
   webp: "image/webp",
   gif: "image/gif",
   avif: "image/avif",
-  svg: "image/svg+xml",
 };
+const rasterMediaTypes = new Set(Object.values(rasterTypes));
 export class AssetService {
   readonly #key: Buffer;
   readonly #pending = new Map<string, Promise<Buffer>>();
@@ -245,18 +245,12 @@ export class AssetService {
         /^(?:\uFEFF)?\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/iu.test(bytes.subarray(0, 1024).toString())
         ? { type: "image/svg+xml" as const, width: null, height: null }
         : null;
+    if (!rasterMediaTypes.has(expectedType)) return null;
     const m = await sharp(bytes, { limitInputPixels: imageMaxPixels, pages: 1 }).metadata();
     const type =
       m.format === "heif" && m.compression === "av1" ? "image/avif" : rasterTypes[m.format ?? ""];
-    if (
-      !type ||
-      type !== expectedType ||
-      type === "image/svg+xml" ||
-      !m.width ||
-      !m.height ||
-      m.width * m.height > imageMaxPixels
-    )
-      return null;
+    // Any safe raster image under a raster filename is allowed; responses use the detected media type.
+    if (!type || !m.width || !m.height || m.width * m.height > imageMaxPixels) return null;
     const width = m.autoOrient.width,
       height = m.autoOrient.height;
     const scale = variant === "preview" ? Math.min(1, 1280 / Math.max(width, height)) : 1;
@@ -458,10 +452,10 @@ export class AssetService {
               abort.signal,
             );
             if (request.params.name !== file.name) throw fileUnavailable();
-            if (!(await this.#metadata(file.bytes, file.mediaType, c.variant)))
-              throw fileUnavailable();
+            const metadata = await this.#metadata(file.bytes, file.mediaType, c.variant);
+            if (!metadata) throw fileUnavailable();
             const bytes = c.variant === "preview" ? await this.#preview(c, file.bytes) : file.bytes;
-            return { bytes, type: c.variant === "preview" ? "image/webp" : file.mediaType };
+            return { bytes, type: c.variant === "preview" ? "image/webp" : metadata.type };
           }, abort.signal);
           if (!(await this.options.authorizeMedia(c)) || guard?.current() === false)
             return reply.code(404).send();

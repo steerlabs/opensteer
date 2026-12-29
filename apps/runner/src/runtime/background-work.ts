@@ -303,16 +303,24 @@ export class BackgroundWork {
   canRestart() {
     for (const session of this.#sessions.values()) if (holds(session)) return false;
     // Only what an agent detached is still listed then. It ends with this process, and is told so.
-    const told = [...this.#latest.values()].every(({ items }) => items.length > 0);
-    return told && [...this.#reports.keys()].every((id) => this.#onDisk.has(id));
+    return !this.owesEnds();
+  }
+
+  /** Whether something ended that only this process can still tell the Home, whatever else runs. */
+  owesEnds(): boolean {
+    return (
+      [...this.#latest.values()].some(({ items }) => items.length === 0) ||
+      [...this.#reports.keys()].some((id) => !this.#onDisk.has(id))
+    );
   }
 
   /** Quiet work keeps its engine, but may let the computer sleep. */
-  holdsComputer() {
+  holdsComputer(includeListeners = true) {
     const cutoff = Date.now() - runBackgroundMaxMs;
     for (const { running } of this.#sessions.values())
-      for (const { detached, lastActivity } of running.values())
-        if (!detached && lastActivity > cutoff) return true;
+      for (const { detached, id, lastActivity } of running.values())
+        if (!detached && (includeListeners || id !== listenerId) && lastActivity > cutoff)
+          return true;
     return false;
   }
 

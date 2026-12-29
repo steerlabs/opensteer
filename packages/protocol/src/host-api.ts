@@ -52,7 +52,7 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
+import { MessageOriginSchema, NewThreadFolderSchema, TabViewSchema } from "@opensteer/core";
 import {
   FilePutAnswerSchema,
   FilePutInputSchema,
@@ -441,7 +441,7 @@ const ThreadStartSchema = z.strictObject({
    */
   picked: z.boolean().optional(),
   environmentId: EnvironmentIdSchema.optional(),
-  folder: ThreadFolderSchema.optional(),
+  folder: NewThreadFolderSchema.optional(),
   groupId: TaskGroupIdSchema.optional(),
   /** Starts it as a chat (`Thread.chat`). Sent only to a Home with `chat-tasks-v1`. */
   chat: z.literal(true).optional(),
@@ -782,7 +782,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     accessMode: ThreadAccessModeSchema.optional(),
     environmentId: EnvironmentIdSchema,
-    folder: ThreadFolderSchema.optional(),
+    folder: NewThreadFolderSchema.optional(),
     groupId: TaskGroupIdSchema.optional(),
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,

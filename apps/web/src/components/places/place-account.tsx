@@ -11,6 +11,7 @@ import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { Dialog, DialogFacts, type DialogFact, type DialogQuestion } from "../dialog.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
+import { setPendingLocalSetup } from "../first-run/setup-memory.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { forgetAddThisMac } from "./add-this-mac.js";
 
@@ -111,6 +112,7 @@ function sameMemberships(before: Memberships, after: Memberships) {
  */
 export async function clearLocalDraftsAndSetup(): Promise<void> {
   forgetAddThisMac();
+  setPendingLocalSetup(null);
   clearQuestionDrafts();
   discardAllStagedFiles();
   await Promise.all([composerDrafts.clearAll().catch(() => {}), forgetSavedState()]);

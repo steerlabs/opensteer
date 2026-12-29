@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HarnessIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
+  liveFolderNotice,
   pccRunTakesFolder,
   sharedComputerEnvironment,
   sharedComputerNotice,
@@ -39,6 +40,62 @@ describe("sharedComputerNotice", () => {
       expect(notice).toContain("Name each /tmp file it needs");
       expect(notice).toContain("exit code 137");
       expect(notice).not.toContain("flock");
+    }
+  });
+
+  it("keeps its own words where there is anything but a short text", () => {
+    const folder = mkdtempSync(join(tmpdir(), "live-"));
+    try {
+      const file = join(folder, "live.md");
+      writeFileSync(file, "a".repeat(2_048));
+      expect(liveFolderNotice(file)).toHaveLength(2_048);
+      for (const content of ["a".repeat(2_049), Buffer.from([0xff, 0xfe, 0x00, 0x61]), "a\0b"]) {
+        writeFileSync(file, content);
+        expect(liveFolderNotice(file)).toBeUndefined();
+      }
+      rmSync(file);
+      mkdirSync(file);
+      expect(liveFolderNotice(file)).toBeUndefined();
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("never waits for a pipe in that place", () => {
+    const folder = mkdtempSync(join(tmpdir(), "live-"));
+    try {
+      const file = join(folder, "live.md");
+      expect(spawnSync("mkfifo", [file]).status).toBe(0);
+      expect(liveFolderNotice(file)).toBeUndefined();
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  });
+
+  it("takes the computer's own words where it has any, and changes nothing where it has none", () => {
+    const folder = mkdtempSync(join(tmpdir(), "live-"));
+    try {
+      const file = join(folder, "live.md");
+      const words = "One folder on all machines, not a copy.";
+      for (const workers of [false, true]) {
+        for (const takesFolder of [false, true]) {
+          const before = sharedComputerNotice(workers, takesFolder);
+          rmSync(file, { force: true });
+          expect(liveFolderNotice(file)).toBeUndefined();
+          expect(sharedComputerNotice(workers, takesFolder, liveFolderNotice(file))).toBe(before);
+          writeFileSync(file, "\n");
+          expect(sharedComputerNotice(workers, takesFolder, liveFolderNotice(file))).toBe(before);
+          writeFileSync(file, `${words}\n`);
+          const notice = sharedComputerNotice(workers, takesFolder, liveFolderNotice(file));
+          expect(notice).toContain(words);
+          expect(notice).toContain("One person's tasks share this computer");
+          expect(notice).not.toMatch(
+            /project copy|copy of this project|computer of its own|come back/,
+          );
+        }
+      }
+    } finally {
+      rmSync(folder, { recursive: true });
     }
   });
 
