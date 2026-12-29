@@ -666,7 +666,8 @@ export class BrowserOnly {
     };
   }
 
-  /** The brake: ends everybody's pages and lets nobody in, until it is ended. */
+  /** The brake: ends everybody's pages and lets nobody in, until it is ended. It goes through
+   * everybody, whoever fails on the way, and then says who is left. Saying it again is harmless. */
   async pause(pause: boolean) {
     // Nobody comes in from here on, and whoever is stopped or resumed meanwhile reads it.
     await this.#db
@@ -676,25 +677,35 @@ export class BrowserOnly {
       .execute();
     const rows = await this.#db
       .selectFrom("cloudComputers")
-      .select("id")
+      .select(["id", "accountId"])
       .where("browserOnly", "=", true)
       .where("deletionRequestedAt", "is", null)
       .orderBy("id")
       .execute();
+    const left: string[] = [];
     // One transaction each: it holds one person's sign-ins and browsers, never everybody's.
-    for (const { id } of rows)
-      await this.#db.transaction().execute(async (tx) => {
-        if ((await this.#settings(tx, true)).paused !== pause) return;
-        const row = await tx
-          .selectFrom("cloudComputers")
-          .select("operatorSuspension")
-          .where("id", "=", id)
-          .where("deletionRequestedAt", "is", null)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        if (row && row.operatorSuspension !== stoppedWord)
-          await this.#hold(tx, id, pause && pausedWord);
-      });
+    for (const { id, accountId } of rows)
+      try {
+        await this.#db.transaction().execute(async (tx) => {
+          if ((await this.#settings(tx, true)).paused !== pause) return;
+          const row = await tx
+            .selectFrom("cloudComputers")
+            .select("operatorSuspension")
+            .where("id", "=", id)
+            .where("deletionRequestedAt", "is", null)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          if (row && row.operatorSuspension !== stoppedWord)
+            await this.#hold(tx, id, pause && pausedWord);
+        });
+      } catch {
+        left.push(accountId ?? id);
+      }
+    if (left.length)
+      throw new ControlPlaneError(
+        "unavailable",
+        `NOT DONE for ${left.length} of ${rows.length}: ${left.join(", ")}. Say it again${pause ? ", or stop each of them" : ""}`,
+      );
     return {
       ...(await this.settings()),
       browsers: await this.#started(

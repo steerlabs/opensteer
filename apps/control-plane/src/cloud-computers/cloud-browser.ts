@@ -436,6 +436,7 @@ export class CloudBrowsers {
   }
   /** The Home's browser of this id, or its main one. An id that is not its own finds nothing. */
   #current(db: Db, deploymentId: string, browserId?: string) {
+    // The brake counts from the moment it is said, also for whoever it has yet to go through.
     return db
       .selectFrom("cloudComputerBrowsers as b")
       .innerJoin("cloudComputers as c", "c.id", "b.computerId")
@@ -446,6 +447,20 @@ export class CloudBrowsers {
       .where("c.bootstrapReceiptAt", "is not", null)
       .where("c.deletionRequestedAt", "is", null)
       .where("c.billingStatus", "=", "active")
+      .where((eb) =>
+        eb.or([
+          eb("c.browserOnly", "=", false),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("admissionSettings as door")
+                .select("door.what")
+                .where("door.what", "=", "browser")
+                .where("door.paused", "=", true),
+            ),
+          ),
+        ]),
+      )
       .where("b.state", "in", ["first", "open"])
       .where((eb) =>
         browserId === undefined ? eb("b.main", "=", true) : eb("b.browser", "=", browserId),
