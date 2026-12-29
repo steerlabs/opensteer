@@ -863,6 +863,57 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     expect(await bad.word()).toBe("stopped");
   });
 
+  it("holds everybody from the moment the brake is said, and says who is left", async () => {
+    const [first, second] = [await resident(), await resident()];
+    const { account: buyer } = await f.buy();
+    // As if it had broken off right after its first word: nobody has been gone through.
+    const say = (paused: boolean) =>
+      db.updateTable("admissionSettings").set({ paused }).where("what", "=", "browser").execute();
+    await say(true);
+    for (const person of [first, second]) {
+      expect(await person.open()).toEqual({ notEntitled: true });
+      expect(await person.word()).toBe("unavailable");
+    }
+    // Whoever has a Cloud Computer notices nothing.
+    expect(await cloud.browsers.ofAccount(buyer.id)).toMatchObject({ browserOnly: false });
+    await say(false);
+    expect(await first.open()).toEqual({ url: page });
+
+    // One who can't be written holds up nobody behind them, and is named.
+    const ids = new Map<Guest, string>();
+    for (const person of [first, second]) ids.set(person, (await person.row())!.id);
+    const [stuck, other] = [first, second].sort((a, b) => (ids.get(a)! < ids.get(b)! ? -1 : 1));
+    const one = sql.lit(ids.get(stuck!)!);
+    const refused = async (word: "pause" | "unpause") => {
+      await sql`create function public.refuse_example() returns trigger language plpgsql as
+        $$ begin raise exception 'no'; end $$`.execute(db);
+      await sql`create trigger refuse before update on cloud_computers for each row
+        when (new.id = ${one}) execute function public.refuse_example()`.execute(db);
+      try {
+        await expect(only(word)).rejects.toMatchObject({
+          code: "unavailable",
+          message:
+            `NOT DONE for 1 of 2: ${stuck!.account.id}. Say it again` +
+            (word === "pause" ? ", or stop each of them" : ""),
+        });
+      } finally {
+        await sql`drop function public.refuse_example() cascade`.execute(db);
+      }
+    };
+    await refused("pause");
+    expect((await other!.row())!.state).toBe("suspended");
+    expect((await stuck!.row())!.state).toBe("active");
+    expect(await stuck!.open()).toEqual({ notEntitled: true });
+    expect(await only("pause")).toMatchObject({ paused: true });
+    expect((await stuck!.row())!.state).toBe("suspended");
+    await pass();
+    await refused("unpause");
+    expect(await other!.open()).toEqual({ url: page });
+    expect(await stuck!.open()).toEqual({ notEntitled: true });
+    await only("unpause");
+    expect(await stuck!.open()).toEqual({ url: page });
+  });
+
   it("deletes the browsers and everything in them at the person's word", async () => {
     const [person, other] = [await resident(), await resident()];
     const { id } = (await person.row())!;
