@@ -47,6 +47,7 @@ export class MockBrowserInput {
     });
   }
   command(sessionId: string, command: BrowserCommand): void {
+    this.editing.sent(sessionId, command);
     const receive = (message: BrowserServerMessage) => this.editing.receive(sessionId, message);
     if (!browserBasicInputAllows(command)) {
       receive({

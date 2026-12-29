@@ -98,6 +98,7 @@
     "apps/desktop/scripts/codesign-requirement.test.ts",
     "apps/desktop/scripts/signing-input.cjs",
     "apps/desktop/src/app/desktop-shutdown.ts",
+    "apps/desktop/src/app/key-window.ts",
     "apps/desktop/src/browser-exit/exit-service.ts",
     "apps/desktop/src/browser-exit/fixtures/v1.json",
     "apps/desktop/src/browser-exit/helper.ts",

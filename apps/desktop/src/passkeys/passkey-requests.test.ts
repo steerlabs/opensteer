@@ -177,6 +177,62 @@ it.each(["closed", "reload", "socket", "presentation"])(
     f.service.dispose();
   },
 );
+it.each([{ focused: false }, { visible: false }, { minimized: true }])(
+  "asks for a passkey in the window the person is in: %o",
+  async (state) => {
+    const f = fixture();
+    f.perform.mockResolvedValue(successful);
+    f.setWindowState(state);
+    f.emit({ type: "message", message: f.request });
+    await vi.waitFor(() => expect(f.sent).toEqual([{ type: "passkey.cancel", requestId }]));
+    expect(f.perform).not.toHaveBeenCalled();
+    f.service.dispose();
+  },
+);
+it.each(["hide", "minimize"])("ends a running passkey when its window goes: %s", async (gone) => {
+  const f = fixture();
+  f.perform.mockImplementation(() => new Promise(() => {}));
+  f.emit({ type: "message", message: f.request });
+  await vi.waitFor(() => expect(f.perform).toHaveBeenCalledTimes(1));
+  // The system's own sheet takes the keyboard while it is open: that ends nothing.
+  f.setWindowState({ focused: false });
+  f.window.emit("blur");
+  expect(f.sent).toEqual([]);
+  f.window.emit(gone);
+  expect(f.perform.mock.calls[0]![1].aborted).toBe(true);
+  expect(f.sent).toEqual([{ type: "passkey.cancel", requestId }]);
+  f.service.dispose();
+});
+it("asks for a passkey on the tab shown, not on one kept ready", async () => {
+  const f = fixture();
+  f.perform.mockResolvedValue(successful);
+  f.emit({ type: "presentation", surfaceId: "tab", selected: false });
+  f.emit({ type: "message", message: f.request });
+  expect(f.sent).toEqual([{ type: "passkey.cancel", requestId }]);
+  f.emit({ type: "presentation", surfaceId: "tab", selected: true });
+  f.emit({ type: "message", message: f.request });
+  await vi.waitFor(() => expect(f.perform).toHaveBeenCalledOnce());
+  f.service.dispose();
+});
+it("keeps an offer the person has not answered while its window is away", async () => {
+  const f = fixture();
+  f.emit({
+    type: "message",
+    message: {
+      type: "browser.passkey.offer",
+      requestId,
+      surfaceId: "tab",
+      op: "get",
+      rpId: "example.test",
+      deadline: f.request.deadline,
+    },
+  });
+  f.window.emit("minimize");
+  expect(f.sent).toEqual([]);
+  await f.service.present(f.contents, requestId);
+  expect(f.sent).toEqual([{ type: "passkey.claim", requestId }]);
+  f.service.dispose();
+});
 it("claims an offer only after Continue and rejects own sites and dead windows", async () => {
   const f = fixture();
   f.emit({

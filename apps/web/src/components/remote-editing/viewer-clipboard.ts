@@ -1,3 +1,4 @@
+import { windowInForeground } from "../../ui-utils.js";
 import { Refusal } from "../use-action.js";
 import type { EditingClipboardPayloadItem } from "@opensteer/client/editing";
 
@@ -20,6 +21,8 @@ export type ViewerClipboardOffer = (items: readonly EditingClipboardPayloadItem[
  * answer: Chromium's own transient activation, the window the page's write is attributed in.
  */
 export const viewerClipboardActivationMs = 5_000;
+/** Someone who clicks Copy and turns to another app at once has it there. */
+const leavingMs = 2_000;
 
 /** Promises are handed to the browser while the gesture is still on its stack. */
 export class ViewerClipboard {
@@ -27,15 +30,22 @@ export class ViewerClipboard {
   readonly #native: NativeViewerClipboardWrite | undefined;
   readonly #onOffer: ViewerClipboardOffer | undefined;
   readonly #arms = new Set<ClipboardArm>();
-  #activation: { arm: ClipboardArm; timer: ReturnType<typeof setTimeout> } | null = null;
+  readonly #inFront: () => boolean;
+  #activation: {
+    arm: ClipboardArm;
+    at: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   constructor(
     onError: (message: string) => void,
     native?: NativeViewerClipboardWrite,
     onOffer?: ViewerClipboardOffer,
+    inFront: () => boolean = windowInForeground,
   ) {
     this.#onError = onError;
     this.#native = native;
     this.#onOffer = onOffer;
+    this.#inFront = inFront;
   }
   arm(reason: "copy" | "cut" | "activation", html = true): ClipboardArm {
     let resolve!: (items: readonly EditingClipboardPayloadItem[]) => void;
@@ -143,7 +153,7 @@ export class ViewerClipboard {
     this.#clearActivation();
     const arm = this.arm("activation");
     const timer = setTimeout(() => this.#clearActivation(), viewerClipboardActivationMs);
-    this.#activation = { arm, timer };
+    this.#activation = { arm, at: Date.now(), timer };
   }
   #clearActivation(): void {
     if (!this.#activation) return;
@@ -153,11 +163,14 @@ export class ViewerClipboard {
   }
   /**
    * What the page copied: written under the gesture that armed it, else directly. A browser that
-   * refuses a write without a gesture (Safari, Firefox) gets it offered for one tap instead.
+   * refuses a write without a gesture (Safari, Firefox) gets it offered for one tap instead, as does
+   * the desktop app behind another one, where a browser would refuse by itself.
    */
   async written(items: readonly EditingClipboardPayloadItem[]): Promise<void> {
     const activation = this.#activation;
-    if (activation) {
+    const leaving = activation && Date.now() - activation.at <= leavingMs;
+    if (this.#native && !this.#inFront() && !leaving) this.#clearActivation();
+    else if (activation) {
       clearTimeout(activation.timer);
       this.#activation = null;
       activation.arm.resolve(items);

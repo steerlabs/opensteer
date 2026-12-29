@@ -264,6 +264,45 @@ describe("a client is a browser viewer only while the person can see the picture
     expect(sockets[0]!.sent.some((raw) => JSON.parse(raw).type === "input.cancel")).toBe(true);
   });
 
+  it("writes what a page copies after a click sent to it", async () => {
+    const { client, page, sessionId, sockets } = await viewing();
+    client.retainBrowserViewer(sessionId, page.tabId);
+    const socket = sockets[0]!;
+    socket.admit(sessionId);
+    const editing = client.browserFrames.editing!;
+    editing.negotiate(sessionId, 1, page.tabId);
+    const written: number[] = [];
+    editing
+      .target(sessionId, page.tabId)
+      .activate((items) => written.push(items[0]!.bytes.byteLength));
+    const copies = async () => {
+      const operationId = crypto.randomUUID();
+      socket.receive({
+        type: "clipboard.written",
+        surfaceId: page.tabId,
+        operationId,
+        items: [{ type: "text/plain", size: 1 }],
+      });
+      socket.receive({ type: "clipboard.part", part: { operationId, index: 0, data: "YQ==" } });
+      await Promise.resolve();
+    };
+    await copies();
+    expect(written).toEqual([]);
+    client.sendBrowserCommand(sessionId, {
+      type: "input.pointer",
+      surfaceId: page.tabId,
+      action: "up",
+      button: "left",
+      modifiers: [],
+      viewportWidth: 800,
+      viewportHeight: 600,
+      x: 0.5,
+      y: 0.5,
+    });
+    await copies();
+    expect(written).toEqual([1]);
+  });
+
   it("attaches nothing new while unseen: a network blip inside the grace brings no viewer back", async () => {
     const { client, device, page, sessionId, sockets, open } = await viewing();
     client.retainBrowserViewer(sessionId, page.tabId);

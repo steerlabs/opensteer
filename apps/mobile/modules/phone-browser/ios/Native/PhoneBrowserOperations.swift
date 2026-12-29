@@ -286,8 +286,8 @@ import WebKit
       decisionHandler(["http", "https"].contains(scheme) && action.shouldPerformDownload ? .download : .allow)
     } else {
       decisionHandler(.cancel)
-      guard foreground, action.navigationType == .linkActivated,
-        let tab = tabs.values.first(where: { $0.webView === webView }), state.visible == tab.id,
+      guard action.navigationType == .linkActivated,
+        let tab = tabs.values.first(where: { $0.webView === webView }), personAlone(on: tab),
         ["mailto", "tel", "sms"].contains(scheme) else { return }
       cancelDialog(tab)
       let epoch = gate.current

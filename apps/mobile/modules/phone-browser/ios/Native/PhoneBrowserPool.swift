@@ -956,6 +956,30 @@ import WebKit
     emit?("dialog", ["tabId": tab.id, "documentId": dialog.documentId, "dialog": NSNull(), "dialogId": dialog.id])
   }
 
+  /// The page in front of the person, with no agent at work in it.
+  func personAlone(on tab: PhoneBrowserTab) -> Bool {
+    foreground && tab.mountedInteractive && state.visible == tab.id
+      && tab.agentOperations.isEmpty && tab.interactionOrigin.activeRemoteActions == 0
+  }
+
+  private func devicePermission(_ webView: WKWebView) -> WKPermissionDecision {
+    let tab = tabs.values.first(where: { $0.webView === webView })
+    return tab.map { personAlone(on: $0) } == true ? .prompt : .deny
+  }
+
+  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    decisionHandler(devicePermission(webView))
+  }
+
+  func webView(_ webView: WKWebView,
+    requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    decisionHandler(devicePermission(webView))
+  }
+
   func dialog(_ view: WKWebView, kind: String, message: String, defaultText: String? = nil,
     completion: @escaping (Bool, String?) -> Void) {
     guard let tab = tabs.values.first(where: { $0.webView === view }) else {

@@ -25,7 +25,8 @@ export function StreamedContextMenu({
 }) {
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    // The menu, not a row: the arrows choose one.
+    menu.current?.focus();
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !menu.current?.contains(event.target)) onDismiss();
     };
@@ -55,6 +56,7 @@ export function StreamedContextMenu({
       className="streamed-context-menu"
       ref={menu}
       role="menu"
+      tabIndex={-1}
       style={{ left, top }}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
@@ -79,7 +81,7 @@ export function StreamedContextMenu({
         const next =
           event.key === "Home"
             ? 0
-            : event.key === "End"
+            : event.key === "End" || (event.key === "ArrowUp" && index < 0)
               ? buttons.length - 1
               : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();

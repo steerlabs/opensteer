@@ -24,6 +24,7 @@ import {
 import type { ViewerClipboardResult } from "@opensteer/client/host";
 import type { EditingContext } from "@opensteer/protocol/editing";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { useWindowInForeground } from "../../ui-utils.js";
 import { ProxyField, type RemoteProxyElement } from "./proxy-field.js";
 import { editingProxyAttributes } from "./proxy-attributes.js";
 import { ViewerClipboard } from "./viewer-clipboard.js";
@@ -142,12 +143,14 @@ export function RemoteEditingProxy({
       },
     );
   }
-  // An offer the person leaves alone goes after a while; a newer copy replaces it.
+  // An offer the person leaves alone goes after a while; a newer copy replaces it. One made while
+  // they were in another app waits for them.
+  const inFront = useWindowInForeground();
   useEffect(() => {
-    if (!copyOffer) return;
+    if (!copyOffer || !inFront) return;
     const timer = setTimeout(() => setCopyOffer(null), 30_000);
     return () => clearTimeout(timer);
-  }, [copyOffer]);
+  }, [copyOffer, inFront]);
   // A refusal this page explains itself, in its own words.
   const refuse = useCallback((words: string) => {
     if (alive.current) setError(words);
@@ -271,7 +274,10 @@ export function RemoteEditingProxy({
           (operation) =>
             operation.kind === "key" &&
             operation.keystroke.action === "down" &&
-            (operation.keystroke.key === "Enter" || operation.keystroke.key === " "),
+            (operation.keystroke.key === "Enter" ||
+              operation.keystroke.key === " " ||
+              // A site's own key for Copy. A browser may ask about each write armed, the app never.
+              desktopBridge()?.writeViewerClipboard !== undefined),
         )
       )
         clipboard.current!.armActivation();

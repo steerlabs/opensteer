@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
+import { desktopWindowForContents } from "../../app/electron-window.js";
+import { isKeyWindow } from "../../app/key-window.js";
 import {
   assertAuthorizedRenderer,
   type DesktopBridgeContext,
@@ -33,7 +35,8 @@ export function viewerClipboardHandlers(
       (event, envelope) => {
         assertAuthorizedRenderer(context, event, envelope);
         z.undefined().parse(envelope.input);
-        event.sender.paste();
+        const window = desktopWindowForContents(event.sender);
+        if (window && isKeyWindow(window)) event.sender.paste();
       },
     ],
     [

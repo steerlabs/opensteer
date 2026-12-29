@@ -16,6 +16,34 @@ function setup(negotiated = true) {
   const target = store.target(sessionId, surfaceId);
   return { store, target, commands };
 }
+type Act = Extract<BrowserCommand, { type: "input.pointer" | "input.key" | "input.cancel" }>;
+const pointer = (
+  action: "down" | "move" | "up",
+  button: "none" | "left" | "right" = "left",
+  modifiers: "control"[] = [],
+): Extract<Act, { type: "input.pointer" }> => ({
+  type: "input.pointer",
+  surfaceId,
+  action,
+  button,
+  modifiers,
+  viewportWidth: 800,
+  viewportHeight: 600,
+  x: 0.5,
+  y: 0.5,
+});
+const key = (
+  key: string,
+  modifiers: ("control" | "shift")[] = [],
+): Extract<Act, { type: "input.key" }> => ({
+  type: "input.key",
+  surfaceId,
+  action: "down",
+  key,
+  code: key,
+  modifiers,
+});
+const does = (store: BrowserEditingStore, act: Act) => store.sendCommand(sessionId, surfaceId, act);
 describe("browser editing transport", () => {
   // CZ3: a command carries the context it was computed for; the store never substitutes the
   // field's context now (it may already be another field's). Without one, it is not sent. A menu's
@@ -35,6 +63,7 @@ describe("browser editing transport", () => {
         context: { contextId, field: null, caret: null },
       });
     receive(before);
+    does(store, pointer("down", "right"));
     store.receive(sessionId, {
       type: "browser.contextmenu",
       surfaceId,
@@ -227,6 +256,7 @@ describe("browser editing transport", () => {
     const written: unknown[] = [];
     const release = target.activate((items) => written.push(items));
     const operationId = crypto.randomUUID();
+    does(store, pointer("up"));
     store.receive(sessionId, {
       type: "clipboard.written",
       surfaceId,
@@ -261,6 +291,7 @@ describe("browser editing transport", () => {
     const written: unknown[] = [];
     target.activate((items) => written.push(items));
     const operationId = crypto.randomUUID();
+    does(store, key("Enter"));
     store.receive(sessionId, {
       type: "clipboard.written",
       surfaceId,
@@ -274,6 +305,101 @@ describe("browser editing transport", () => {
     await Promise.resolve();
     expect(written).toEqual([[{ type: "text/plain", bytes: encoder.encode("copy") }]]);
     store.dispose();
+  });
+  it.each([
+    ["a right click", pointer("down", "right")],
+    ["Control and a click", pointer("down", "left", ["control"])],
+    ["the menu key", key("ContextMenu")],
+    ["Shift and F10", key("F10", ["shift"])],
+  ])("opens a page's menu once after %s", (_name, ask) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { store, target } = setup();
+      target.activate(() => undefined);
+      const menu = () => {
+        store.receive(sessionId, {
+          type: "browser.contextmenu",
+          surfaceId,
+          editable: true,
+          selection: false,
+          x: 0.5,
+          y: 0.5,
+        });
+        const shown = target.get().menu !== null;
+        target.dismissMenu();
+        return shown;
+      };
+      expect(menu()).toBe(false);
+      for (const act of [pointer("move", "none"), pointer("down"), pointer("up"), key("a")])
+        does(store, act);
+      expect(menu()).toBe(false);
+      does(store, ask);
+      // A far page on a slow line.
+      vi.setSystemTime(Date.now() + 2_000);
+      expect(menu()).toBe(true);
+      expect(menu()).toBe(false);
+      does(store, ask);
+      vi.setSystemTime(Date.now() + 3_001);
+      expect(menu()).toBe(false);
+      // The release opens it on Windows and Linux; anything else done meanwhile takes its place.
+      does(store, ask);
+      does(store, { ...ask, action: "up" });
+      expect(menu()).toBe(true);
+      for (const next of [
+        pointer("down"),
+        key("a"),
+        { type: "input.cancel", surfaceId } as const,
+      ]) {
+        does(store, ask);
+        does(store, next);
+        expect(menu()).toBe(false);
+      }
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("writes what a page copies after a click or a key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { store, target } = setup();
+      const written: string[] = [];
+      target.activate((items) => written.push(new TextDecoder().decode(items[0]!.bytes)));
+      const copies = async (text: string) => {
+        const operationId = crypto.randomUUID();
+        store.receive(sessionId, {
+          type: "clipboard.written",
+          surfaceId,
+          operationId,
+          items: [{ type: "text/plain", size: text.length }],
+        });
+        store.receive(sessionId, {
+          type: "clipboard.part",
+          part: { operationId, index: 0, data: btoa(text) },
+        });
+        await Promise.resolve();
+      };
+      await copies("before");
+      does(store, pointer("move", "none"));
+      await copies("while the pointer passes");
+      expect(written).toEqual([]);
+      // The site's own Copy buttons, at once and after fetching a link, one press for two writes.
+      does(store, pointer("down"));
+      does(store, pointer("up"));
+      await copies("at once");
+      vi.setSystemTime(Date.now() + 6_000);
+      await copies("fetched first");
+      vi.setSystemTime(Date.now() + 4_001);
+      await copies("much later");
+      expect(written).toEqual(["at once", "fetched first"]);
+      // A key of the site's own, and the person's own copy that the page answers itself.
+      does(store, key("y"));
+      await copies("by a key");
+      expect(written.at(-1)).toBe("by a key");
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("projects only exactly representable operations on baseline sessions", async () => {
     const { store, target, commands } = setup(false);

@@ -48,3 +48,35 @@ it("offers only the runtime-authorized menu and dispatches the selected link act
   act(() => root.unmount());
   container.remove();
 });
+
+it("opens with no row chosen, and the arrows choose one", () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <StreamedContextMenu
+        left={40}
+        top={60}
+        editable
+        selection={false}
+        onAction={() => undefined}
+        onDismiss={() => undefined}
+      />,
+    ),
+  );
+  const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(document.activeElement).toBe(menu);
+  const chosen = (key: string) => {
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+    return document.activeElement?.textContent;
+  };
+  expect(chosen("ArrowDown")).toBe("Paste");
+  menu.focus();
+  expect(chosen("ArrowUp")).toBe("Select All");
+  expect(chosen("ArrowUp")).toBe("Paste");
+  act(() => root.unmount());
+  container.remove();
+});

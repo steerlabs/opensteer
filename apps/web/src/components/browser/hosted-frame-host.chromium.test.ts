@@ -106,7 +106,6 @@ it("binds the correct cross-origin frame, transfers one port and drops it on sig
     expect(await page.evaluate(() => history.length)).toBe(length);
     expect(await page.locator("main iframe").getAttribute("src")).toBeNull();
     expect(await page.locator("main iframe").getAttribute("sandbox")).toBeNull();
-    expect(await page.locator("main iframe").getAttribute("allow")).toContain("display-capture");
     const child = page.frames().find((frame) => frame.url().includes("/run/browser.html"))!;
     // location.replace leaves src unset. Check the effective permissions inside
     // the hosted document, not just the text on the parent element.
@@ -116,18 +115,18 @@ it("binds the correct cross-origin frame, transfers one port and drops it on sig
       "geolocation",
       "camera",
       "microphone",
-      "display-capture",
       "fullscreen",
       "autoplay",
       "picture-in-picture",
       "screen-wake-lock",
     ];
+    const asked = [...features, "display-capture"];
     const allowed = await child.evaluate((names) => {
       const { featurePolicy } = document as Document & {
         featurePolicy: { allowsFeature(name: string): boolean };
       };
       return names.filter((name) => featurePolicy.allowsFeature(name));
-    }, features);
+    }, asked);
     expect(allowed).toEqual(features);
     expect((await page.locator("main iframe").getAttribute("allow"))?.split("; ")).toEqual(
       features.map((name) => name + " https://frame.example"),

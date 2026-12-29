@@ -131,7 +131,18 @@ export const emptyBrowserEditingState: BrowserEditingState = {
   autofill: null,
   passwordSave: null,
 };
+/**
+ * How long a page's menu or copy still belongs to the click or key before it. The page has five
+ * seconds of its own (a Copy button that fetches first); the rest is the way there and back.
+ */
+const personActMs = 10_000;
+/** A menu needs no time of the page's own. */
+const menuActMs = 3_000;
 interface Target {
+  /** When the person last pressed a key or a button on this page. */
+  pressedAt?: number | undefined;
+  /** When they asked for its menu; one menu answers it. */
+  menuAskedAt?: number | undefined;
   readonly sessionId: string;
   readonly surfaceId: string;
   state: BrowserEditingState;
@@ -177,8 +188,35 @@ export class BrowserEditingStore {
     sendCommand: (sessionId: string, surfaceId: string, command: BrowserCommand) => void,
     legacyPlatform: (sessionId: string) => "mac" | "pc" | null = () => null,
   ) {
-    this.sendCommand = sendCommand;
+    this.sendCommand = (sessionId, surfaceId, command) => {
+      this.sent(sessionId, command);
+      sendCommand(sessionId, surfaceId, command);
+    };
     this.legacyPlatform = legacyPlatform;
+  }
+  /** Told what this viewer sends to a page, before it leaves: its menu and its copies answer that. */
+  sent(sessionId: string, command: BrowserCommand): void {
+    switch (command.type) {
+      case "input.pointer":
+        if (command.action === "move" || command.action === "leave") return;
+        break;
+      case "input.cancel":
+        if (command.surfaceId) this.#target(sessionId, command.surfaceId).menuAskedAt = undefined;
+        return;
+      case "input.key":
+      case "input.command":
+      case "clipboard.copy":
+      case "clipboard.cut":
+      case "clipboard.paste-data":
+        break;
+      default:
+        return;
+    }
+    const target = this.#target(sessionId, command.surfaceId);
+    target.pressedAt = Date.now();
+    if (asksForMenu(command)) target.menuAskedAt = target.pressedAt;
+    // A release belongs to the press before it: Windows and Linux open the menu then.
+    else if (!("action" in command) || command.action !== "up") target.menuAskedAt = undefined;
   }
   #target(sessionId: string, surfaceId: string): Target {
     const key = JSON.stringify([sessionId, surfaceId]);
@@ -671,6 +709,12 @@ export class BrowserEditingStore {
             : { geometryRevision: message.geometryRevision }),
         });
       } else if (target.active) {
+        const asked = answers(target.menuAskedAt, menuActMs);
+        target.menuAskedAt = undefined;
+        if (!asked) {
+          this.#count(this.diagnostics.refusals, "unasked-menu");
+          return;
+        }
         const { menuContext: _previous, ...rest } = target.state;
         const contextId = target.state.context?.contextId;
         this.#set(target, {
@@ -711,6 +755,10 @@ export class BrowserEditingStore {
           pending
         )
           return;
+        if (!answers(target.pressedAt, personActMs)) {
+          this.#count(this.diagnostics.refusals, "unasked-page-write");
+          return;
+        }
         const active = target.active;
         if (this.#pending.size >= 16) {
           this.#count(this.diagnostics.refusals, "clipboard-capacity");
@@ -840,6 +888,7 @@ export class BrowserEditingStore {
     for (const target of this.#targets.values()) {
       if (target.sessionId !== sessionId || (surfaceId && target.surfaceId !== surfaceId)) continue;
       this.#cancel(target, "The browser viewer disconnected.");
+      target.pressedAt = target.menuAskedAt = undefined;
       this.#set(target, emptyBrowserEditingState);
     }
   }
@@ -1030,4 +1079,24 @@ export class BrowserEditingStore {
       }
     }
   }
+}
+
+function answers(at: number | undefined, withinMs: number): boolean {
+  return at !== undefined && Date.now() - at <= withinMs;
+}
+
+/** What opens a page's menu on some platform: a right button, Control and the left one, or its keys. */
+function asksForMenu(command: BrowserCommand): boolean {
+  if (command.type === "input.pointer")
+    return (
+      command.action === "down" &&
+      (command.button === "right" ||
+        (command.button === "left" && command.modifiers?.includes("control") === true))
+    );
+  return (
+    command.type === "input.key" &&
+    command.action === "down" &&
+    (command.key === "ContextMenu" ||
+      (command.key === "F10" && command.modifiers.includes("shift")))
+  );
 }
