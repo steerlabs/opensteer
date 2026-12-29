@@ -6,7 +6,7 @@ import {
 import { decryptOAuthToken } from "better-auth/oauth2";
 import type { ControlPlaneAuth } from "../auth/auth.js";
 import { appleClientSecret, appleOrigin, type AppleSignInConfig } from "../auth/apple-sign-in.js";
-import type { ControlPlaneStore } from "../database/store.js";
+import type { AccountDeleting, ControlPlaneStore } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ConnectLifecycleService } from "./connect-lifecycle.js";
 
@@ -24,6 +24,7 @@ export class AccountDeletionService {
   readonly #fetch: typeof fetch;
   readonly #store: ControlPlaneStore;
   readonly #afterDelete: (() => void) | undefined;
+  readonly #deleting: AccountDeleting | undefined;
   readonly #destroyHostedApps: ((accountId: ControlPlaneAccountId) => Promise<void>) | undefined;
 
   constructor(dependencies: {
@@ -36,6 +37,7 @@ export class AccountDeletionService {
     readonly appleSignIn?: AppleSignInConfig;
     readonly auth: ControlPlaneAuth;
     readonly connectLifecycle: ConnectLifecycleService;
+    readonly deleting?: AccountDeleting;
     readonly destroyHostedApps?: (accountId: ControlPlaneAccountId) => Promise<void>;
     readonly fetch?: typeof fetch;
     readonly store: ControlPlaneStore;
@@ -47,6 +49,7 @@ export class AccountDeletionService {
     this.#fetch = dependencies.fetch ?? fetch;
     this.#store = dependencies.store;
     this.#afterDelete = dependencies.afterDelete;
+    this.#deleting = dependencies.deleting;
   }
 
   async delete(accountId: ControlPlaneAccountId): Promise<void> {
@@ -89,7 +92,7 @@ export class AccountDeletionService {
         ? await this.#store.oauthRefreshToken(accountId, "apple")
         : null;
       await this.#store.renewAccountDeletion(accountId, attemptId);
-      await this.#store.deleteAccount(accountId, attemptId);
+      await this.#store.deleteAccount(accountId, attemptId, this.#deleting);
     } catch (error) {
       await this.#store.abandonAccountDeletion(accountId, attemptId).catch(() => undefined);
       if (isNotFound(error)) return;

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   opensteerAccountNativeOAuthClients,
   opensteerDesktopClient,
@@ -13,28 +13,29 @@ import { sql } from "kysely";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ControlPlaneAuthenticator } from "../auth/auth.js";
 import { browserAppScope, browserAppScopes, ensureBrowserApps } from "./browser-app.js";
+import { newBrowserOnlyDeployment, secondFleet } from "./browser-fleet.js";
 import { controllerBodies, issueCloudBrowser, type ControllerRequest } from "./cloud-browser.js";
+import { browserAppSignIn, computerApp, scope } from "./browser-app.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 
-const computerApp = {
-  clientId: "example-browser",
-  name: "Example Browser",
-  redirectUri: "com.example.browser:/oauth/callback",
-};
 const phoneApp = {
   clientId: "example-browser-phone",
   name: "Example Browser on iPhone",
   redirectUri: "com.example.browser.phone:/oauth/callback",
 };
-const scope = browserAppScopes.join(" ");
 const page = "https://r1.h1.browsers.example/source/slot-3/?door=example";
 
 integration("The service owner's native browser apps", () => {
+  /** Whether the browser service's answer confirms the proof. */
+  let reads = true;
   const controller = vi.fn(async (call: ControllerRequest): Promise<unknown> => {
     if (call.path === "/exit") return { exit: call.body.exit, applies: "next-start", version: 1 };
     if (call.path === "/end") return { ended: true };
     if (call.path === "/close") return { closed: true, ms: 1 };
-    return { url: page };
+    return {
+      url: page,
+      ...(reads && "proof" in call.body && call.body.proof ? { bound: true } : {}),
+    };
   });
   const f = cloudComputerFixture({
     browserApps: [computerApp, phoneApp],
@@ -42,6 +43,7 @@ integration("The service owner's native browser apps", () => {
       views: async () => new Map(),
       change: async () => {},
       browserController: controller,
+      secondBrowserController: controller,
       deviceExit: true,
     },
   });
@@ -89,97 +91,7 @@ integration("The service owner's native browser apps", () => {
     return { id, account };
   }
 
-  async function authorize(account: Person | undefined, app: typeof computerApp, asked = scope) {
-    const verifier = randomBytes(32).toString("base64url");
-    const query = new URLSearchParams({
-      client_id: app.clientId,
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-      code_challenge_method: "S256",
-      redirect_uri: app.redirectUri,
-      resource: publicOrigin.origin,
-      response_type: "code",
-      scope: asked,
-      state: randomUUID(),
-    });
-    const response = await f.http({
-      method: "GET",
-      url: `/api/auth/oauth2/authorize?${query}`,
-      headers: { ...account?.headers, accept: "application/json" },
-      redirect: "manual",
-    });
-    if (!account) expect(response.statusCode, response.body).toBe(200);
-    const location = response.headers.location ?? response.json().url;
-    return { verifier, location: new URL(location, publicOrigin) };
-  }
-  const token = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
-    f.http({
-      method: "POST",
-      url: "/api/auth/oauth2/token",
-      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-      payload: new URLSearchParams({ resource: publicOrigin.origin, ...fields }).toString(),
-    });
-  /** Up to the app's callback, with the page in between where the Account shows it. */
-  async function allow(account: Person, app: typeof computerApp) {
-    const { verifier, location } = await authorize(account, app);
-    let callback = location;
-    if (location.pathname === "/consent") {
-      const consent = await f.http({
-        method: "POST",
-        url: "/consent",
-        headers: { ...account.headers, "content-type": "application/x-www-form-urlencoded" },
-        payload: new URLSearchParams({
-          decision: "accept",
-          oauth_query: location.search.slice(1),
-        }).toString(),
-        redirect: "manual",
-      });
-      expect(consent.statusCode, consent.body).toBe(302);
-      callback = new URL(consent.headers.location!);
-    }
-    expect(callback.href.split("?")[0]).toBe(app.redirectUri);
-    expect(callback.searchParams.get("iss")).toBe(publicOrigin.origin);
-    return {
-      asked: location.pathname === "/consent",
-      redeem: (redirectUri = app.redirectUri) =>
-        token({
-          client_id: app.clientId,
-          code: callback.searchParams.get("code")!,
-          code_verifier: verifier,
-          grant_type: "authorization_code",
-          redirect_uri: redirectUri,
-        }),
-    };
-  }
-  async function signIn(account: Person, app = computerApp) {
-    const answer = await (await allow(account, app)).redeem();
-    expect(answer.statusCode, answer.body).toBe(200);
-    return answer.json() as { access_token: string; refresh_token: string; scope: string };
-  }
-  const renew = (refresh: string, app = computerApp, headers = {}, asked = scope) =>
-    token(
-      {
-        client_id: app.clientId,
-        grant_type: "refresh_token",
-        refresh_token: refresh,
-        scope: asked,
-      },
-      headers,
-    );
-  async function ask(
-    method: "GET" | "POST",
-    path: string,
-    headers: Record<string, string>,
-    payload: object = {},
-  ) {
-    const response = await f.http({
-      method,
-      url: `/v1/cloud-browser/${path}`,
-      headers,
-      ...(method === "POST" ? { payload } : {}),
-    });
-    return [response.statusCode, response.body ? response.json() : undefined];
-  }
-  const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
+  const { allow, ask, authorize, bearer, renew, signIn, token } = browserAppSignIn(f, computerApp);
   const open = (value: string) => ask("POST", "open", bearer(value));
   const missing = [404, { error: "Not Found", message: "Route was not found", statusCode: 404 }];
   const out = [401, { signedOut: true }];
@@ -230,6 +142,65 @@ integration("The service owner's native browser apps", () => {
     await pass();
     expect(calls("/end")).toEqual([]);
     expect(await open(renewed.json().access_token)).toEqual([200, { url: page }]);
+  });
+
+  it("gives an address to the copy that asked for it, and to somebody without a computer no other", async () => {
+    const { id, account } = await owner();
+    const proof = "p".repeat(43);
+    const tokens = [await signIn(account), await signIn(account, phoneApp)].map(
+      (t) => t.access_token,
+    );
+    const opened = (body: object, value = tokens[0]!) => ask("POST", "open", bearer(value), body);
+    const last = () => controller.mock.calls.at(-1)![0].body;
+    // A Cloud Computer's: with a proof or without.
+    for (reads of [true, false]) {
+      expect(await opened({ proof })).toEqual([200, { url: page }]);
+      expect(last()).toMatchObject({ proof });
+      expect(await opened({})).toEqual([200, { url: page }]);
+      expect(last()).not.toHaveProperty("proof");
+    }
+    const asked = controller.mock.calls.length;
+    for (const bad of ["short", "p".repeat(44), "p".repeat(42) + "=", "", 7, null, [proof]])
+      expect((await opened({ proof: bad }))[0], JSON.stringify(bad)).toBe(400);
+    // Somebody's without a computer: with a proof, whichever app asks.
+    const nobody = newBrowserOnlyDeployment();
+    await db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable("cloudComputers")
+        .set({ browserOnly: true, tombstonedAt: f.now, deploymentId: nobody })
+        .where("id", "=", id)
+        .execute();
+      await issueCloudBrowser(tx, id, nobody, secondFleet);
+    });
+    await cloud.secondEgress.import({
+      endpointId: randomUUID(),
+      username: "example",
+      password: "dummy",
+      country: "US",
+      requiresCleartextAuth: false,
+    });
+    for (const value of tokens) expect((await opened({}, value))[0]).toBe(400);
+    const input = {
+      deviceSessionId: randomUUID(),
+      grantId: null,
+      signedInAt: f.now.toISOString(),
+      expiresAt: new Date(+f.now + 60_000).toISOString(),
+    };
+    const parent = f.portalOrigin.origin;
+    const watch = { watch: true as const, tab: "t1" };
+    const atHome = (more: object) => cloud.browsers.open(nobody, { ...input, ...more });
+    for (const more of [{}, { parent }, watch, { proof, parent }, { proof, ...watch }])
+      await expect(atHome(more), JSON.stringify(more)).rejects.toMatchObject({
+        code: "bad_request",
+      });
+    expect(controller.mock.calls.length).toBe(asked);
+    // The answer doesn't confirm the proof: no address is passed on until one does.
+    expect(await opened({ proof })).toEqual([200, { waiting: "opening", retryAfterMs: 1000 }]);
+    reads = true;
+    expect(await opened({ proof })).toEqual([200, { url: page }]);
+    expect(await atHome({ proof })).toEqual({ url: page });
+    // An agent has neither, and a socket of its own.
+    expect(await cloud.browsers.open(nobody, null)).toEqual({ url: page });
   });
 
   it("lets an opted-in app receive its answer on the loopback interface, varying only the port", async () => {
@@ -509,6 +480,71 @@ integration("The service owner's native browser apps", () => {
     expect(await open(phone.access_token)).toEqual(out);
     await pass();
     expect(calls("/end")).toHaveLength(2);
+  });
+
+  it("adds an app beside the others and signs nobody out, and pauses or ends it alone", async () => {
+    const { account } = await owner();
+    const [computer, phone] = [await signIn(account), await signIn(account, phoneApp)];
+    const desktop = await signedInDesktop(account);
+    const added = {
+      clientId: "example-browser-added",
+      name: "Example for Everybody",
+      redirectUri: "com.example.everybody:/oauth/callback",
+    };
+    /** Everything that keeps anybody signed in to any other app. */
+    const others = () =>
+      Promise.all([
+        db
+          .selectFrom("oauthRefreshToken")
+          .select(["id", "clientId", "revoked", "expiresAt"])
+          .where("clientId", "!=", added.clientId)
+          .orderBy("id")
+          .execute(),
+        db
+          .selectFrom("oauthConsents")
+          .select(["id", "clientId", "scopes"])
+          .where("clientId", "!=", added.clientId)
+          .orderBy("id")
+          .execute(),
+        db
+          .selectFrom("oauthClients")
+          .select(["id", "clientId", "name", "disabled", "redirectUris", "scopes"])
+          .where("clientId", "!=", added.clientId)
+          .orderBy("id")
+          .execute(),
+      ]);
+    const signedIn = async () =>
+      (
+        await db
+          .selectFrom("oauthRefreshToken")
+          .select("id")
+          .where("clientId", "=", added.clientId)
+          .execute()
+      ).length;
+    const before = await others();
+    expect(before[0].length).toBeGreaterThanOrEqual(3);
+
+    expect(await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp, added])).toBe(0);
+    expect(await others()).toEqual(before);
+    await signIn(await f.createAccount(), added);
+    expect(await signedIn()).toBe(1);
+    // Left out: its people wait. Ended: they are signed out. The others notice neither.
+    expect(await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp])).toBe(1);
+    expect(await signedIn()).toBe(1);
+    await ensureBrowserApps(db, publicOrigin, [computerApp, phoneApp, { ...added, ended: true }]);
+    expect(await signedIn()).toBe(0);
+    expect(await others()).toEqual(before);
+
+    for (const { access_token } of [computer, phone])
+      expect(await open(access_token)).toEqual([200, { url: page }]);
+    expect((await renew(computer.refresh_token)).statusCode).toBe(200);
+    expect((await renew(phone.refresh_token, phoneApp)).statusCode).toBe(200);
+    const listed = await f.http({
+      method: "GET",
+      url: accountCloudComputersPath,
+      headers: bearer(desktop),
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
   });
 
   it("ends a sign-in whose renewal is under way", async () => {

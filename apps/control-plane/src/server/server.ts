@@ -259,6 +259,12 @@ export async function createControlPlaneServer(
     ...(dependencies.appleSignIn ? { appleSignIn: dependencies.appleSignIn } : {}),
     auth: dependencies.auth,
     connectLifecycle: dependencies.connectLifecycle,
+    ...(dependencies.cloudComputers
+      ? {
+          deleting: (tx, accountId) =>
+            dependencies.cloudComputers!.store.browserOnly.deleting(tx, accountId),
+        }
+      : {}),
     ...(dependencies.hostedAppsBridge
       ? {
           destroyHostedApps: (accountId) =>
@@ -525,6 +531,8 @@ function registerAccountPages(
     readonly appReviewSignIn: boolean;
     readonly companySignIn: boolean;
     readonly auth: ControlPlaneAuth;
+    /** Its apps' names, for the page that signs a person in to one. */
+    readonly cloudComputers?: Pick<CloudComputerRouteOptions, "browserApps">;
     readonly companies?: CompanyStore;
     readonly fonts: BrowserPageFonts;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
@@ -705,6 +713,9 @@ function registerAccountPages(
     const reauthorization = oauthParams.get("max_age") === "0";
     const providerHint = input.providerHint ?? parseSignInProvider(oauthParams.get("login_hint"));
     const title = reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer";
+    const browserApp = dependencies.cloudComputers?.browserApps?.apps.find(
+      (one) => one.clientId === oauthParams.get("client_id"),
+    );
     const body = signInBody({
       hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
       reauthorization,
@@ -713,6 +724,7 @@ function registerAccountPages(
       appReviewSignIn,
       ...(companies ? { companySignInHref: `/sign-in/company?${targetQuery(input)}` } : {}),
       ...(input.returnTo ? { hostedOAuth: true } : {}),
+      ...(browserApp ? { browserApp: browserApp.name } : {}),
       ...(providerHint ? { providerHint } : {}),
     });
     return sendAccountPage(reply, title, body);

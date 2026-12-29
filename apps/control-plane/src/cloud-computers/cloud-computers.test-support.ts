@@ -55,6 +55,7 @@ import { ControlPlaneStore } from "../database/store.js";
 import { googleServiceAccountVerifier } from "./provisioner-verifier.js";
 import { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { createControlPlaneServer } from "../server/server.js";
+import type { BrowserControllerPort } from "./cloud-browser.js";
 import { CloudComputerClaims } from "./claim.js";
 import { loadCloudComputerConfig } from "./config.js";
 import { CloudComputerStore } from "./store.js";
@@ -176,14 +177,19 @@ export function cloudComputerFixture(
     endpoint: { requiresCleartextAuth: false, allowCleartextAuth: false },
   }));
   const controller = options.workspaces?.browserController;
+  const second = options.workspaces?.secondBrowserController;
+  const asksEndpoint =
+    (port: BrowserControllerPort): BrowserControllerPort =>
+    async (request, signal) =>
+      request.path === "/endpoint/read"
+        ? readEndpoint(request.body.endpointId)
+        : port(request, signal);
   const workspaces: typeof options.workspaces =
     options.workspaces && controller
       ? {
           ...options.workspaces,
-          browserController: async (request, signal) =>
-            request.path === "/endpoint/read"
-              ? readEndpoint(request.body.endpointId)
-              : controller(request, signal),
+          browserController: asksEndpoint(controller),
+          ...(second ? { secondBrowserController: asksEndpoint(second) } : {}),
         }
       : options.workspaces;
   const cloudOptions: ConstructorParameters<typeof CloudComputerStore>[1] = {

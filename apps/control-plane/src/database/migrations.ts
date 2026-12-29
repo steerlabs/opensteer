@@ -1,5 +1,7 @@
 import { deploymentAddressesMigration } from "./deployment-addresses.js";
 import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
+import { browserFleetMigration } from "../cloud-computers/browser-fleet-migration.js";
+import { browserOnlyMigration } from "../cloud-computers/browser-only-migration.js";
 import { cloudComputerInvitationMigration } from "../cloud-computers/invitations.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { companiesMigration } from "../companies/migration.js";
@@ -898,6 +900,8 @@ export const migrationProvider = {
         },
       },
       "0087_deployment_addresses": deploymentAddressesMigration,
+      "0088_browser_only": browserOnlyMigration,
+      "0089_second_browser_fleet": browserFleetMigration,
     };
   },
 };

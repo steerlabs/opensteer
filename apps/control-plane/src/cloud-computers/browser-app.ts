@@ -18,9 +18,11 @@ import {
   eraseBrowserInput,
   makeBrowserInput,
   nameBrowserInput,
+  openingProof,
   type CloudBrowsers,
   type ListedBrowser,
 } from "./cloud-browser.js";
+import { BrowserTermsSchema, type BrowserOnly } from "./browser-only.js";
 
 /**
  * Native apps of the service's owner, beside Opensteer's own, in which a person uses the browser of
@@ -235,20 +237,27 @@ const signedOut = { signedOut: true } as const;
 const nothing = z.strictObject({});
 const browserId = z.string().min(1).max(255);
 const oneOf = z.strictObject({ browserId: browserId.optional() });
+const openInput = oneOf.extend({ proof: openingProof });
+const waitInput = z.strictObject({ join: z.boolean() });
+const deleteInput = z.strictObject({ everything: z.literal(true) });
+/** The version of the terms the app showed, which the person agreed to. */
+const enterInput = z.strictObject({ terms: BrowserTermsSchema });
 
-/** What such an app asks: which browsers there are, to make, name and erase one, whether one can be
- * opened, how it goes out, to open it, to sign out. Without an ID it means the main one. */
+/** What such an app asks: whether the person may have a browser and to come in, which browsers there
+ * are, to make, name and erase one, whether one can be opened, how it goes out, to open it, to sign
+ * out. Without an ID it means the main one. */
 export function registerBrowserAppRoutes(
   app: FastifyInstance,
   options: {
     readonly apps: readonly BrowserApp[];
     readonly authenticator: Pick<ControlPlaneAuthenticator, "authenticate">;
     readonly browsers: CloudBrowsers;
+    readonly browserOnly: BrowserOnly;
     readonly database: Kysely<ControlPlaneDatabaseSchema>;
     readonly allow: (accountId: string, request: FastifyRequest) => boolean;
   },
 ) {
-  const { authenticator, browsers, database } = options;
+  const { authenticator, browserOnly, browsers, database } = options;
   const route = <Input>(
     method: "GET" | "POST",
     path: string,
@@ -331,6 +340,19 @@ export function registerBrowserAppRoutes(
       ? answered(computer.deploymentId!, answer.browser.browserId, true)
       : answer;
   };
+  // Of somebody who has no browser the routes below know nothing, as ever: these say why.
+  route("GET", "access", nothing, ({ accountId }) => browserOnly.access(accountId));
+  route("POST", "enter", enterInput, ({ accountId }, _reply, { terms }) =>
+    browserOnly.enter(accountId, terms),
+  );
+  route("POST", "waiting", waitInput, ({ accountId }, _reply, { join }) =>
+    browserOnly.wait(accountId, join),
+  );
+  route("POST", "delete", deleteInput, ({ accountId }) => browserOnly.delete(accountId));
+  route("GET", "data", nothing, ({ accountId }, reply) => {
+    void reply.header("content-disposition", 'attachment; filename="my-data.json"');
+    return browserOnly.data(accountId);
+  });
   route("GET", "browsers", nothing, async ({ accountId }, reply) => {
     const computer = await browsers.ofAccount(accountId);
     if (!computer) return reply.callNotFound();
@@ -392,7 +414,7 @@ export function registerBrowserAppRoutes(
     await deleteRefreshTokens(database, { authorizationCodeId });
     return { ended: true };
   });
-  route("POST", "open", oneOf, async (signIn, reply, { browserId }) => {
+  route("POST", "open", openInput, async (signIn, reply, { browserId, proof }) => {
     const computer = await browsers.ofAccount(signIn.accountId, browserId);
     if (!computer) return reply.callNotFound();
     const refused = refusal(computer);
@@ -406,6 +428,7 @@ export function registerBrowserAppRoutes(
         grantId: grant.grantId,
         signedInAt: signIn.signedInAt.toISOString(),
         expiresAt: grant.expiresAt.toISOString(),
+        proof,
       },
       browserId,
     );

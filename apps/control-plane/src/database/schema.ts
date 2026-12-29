@@ -646,9 +646,14 @@ export interface ControlPlaneDatabaseSchema {
   cloudComputerCheckouts: CloudComputerCheckoutTable;
   accountSignOuts: import("../cloud-computers/tables.js").AccountSignOutTable;
   cloudComputerInvitations: import("../cloud-computers/invitations.js").CloudComputerInvitationTable;
+  admissions: import("../cloud-computers/browser-only.js").AdmissionTable;
+  admissionSettings: import("../cloud-computers/browser-only.js").AdmissionSettingsTable;
+  stoppedPeople: import("../cloud-computers/browser-only.js").StoppedPersonTable;
   cloudComputerHealth: import("../cloud-computers/tables.js").CloudComputerHealthTable;
   homeReleases: import("../cloud-computers/tables.js").HomeReleaseTable;
   cloudComputerEgressEndpoints: CloudComputerEgressEndpointTable;
+  /** Those that the second browser service knows; see browser-fleet-migration.ts. */
+  cloudBrowserSecondExits: CloudComputerEgressEndpointTable;
   cloudComputerStripeEvents: CloudComputerStripeEventTable;
   cloudDeploymentOperations: CloudDeploymentOperationTable;
   users: UserTable;

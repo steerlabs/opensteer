@@ -1111,7 +1111,10 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
     ).rejects.toMatchObject({ code: "23505" });
 
     const later = await migrateControlPlaneToLatest(database);
-    expect(later.results?.map(({ migrationName }) => migrationName)).toEqual([]);
+    expect(later.results?.map(({ migrationName }) => migrationName)).toEqual([
+      "0088_browser_only",
+      "0089_second_browser_fleet",
+    ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
       select id, browser_mode, browser_slot_erased_at is not null as slot_erased
@@ -1977,47 +1980,53 @@ integration("companies from 0081 (0082_companies)", () => {
   });
 });
 
-integration("a given Cloud Computer taken back from 0084 (0085_given_taken_back)", () => {
-  it("lets people read their Cloud Computer while something holds the table", async () => {
-    const name = `opensteer_given_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const url = new URL(databaseUrl!);
-    url.pathname = "/postgres";
-    const maintenance = new Pool({ connectionString: url.toString() });
-    url.pathname = `/${name}`;
-    const open = () =>
-      createControlPlaneDatabase({ connectionString: url.toString(), maxConnections: 1 });
-    const [database, holder, reader] = [open(), open(), open()];
-    try {
-      await maintenance.query(`create database ${name}`);
-      await migrateControlPlaneTo(database, "0084_copy_after_purchase");
-      let migrated: ReturnType<typeof migrateControlPlaneTo> | undefined;
-      await holder.transaction().execute(async (long) => {
-        await sql`lock table public.cloud_computers in access share mode`.execute(long);
-        migrated = migrateControlPlaneTo(database, "0085_given_taken_back");
-        for (let read = 0; read < 3; read += 1) {
-          await vi.waitFor(
-            async () => {
-              const waits = await maintenance.query(
-                `select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'`,
-                [name],
-              );
-              expect(waits.rowCount).toBe(1);
-            },
-            { interval: 20, timeout: 10_000 },
-          );
-          const asked = performance.now();
-          await sql`select id from public.cloud_computers`.execute(reader);
-          expect(performance.now() - asked).toBeLessThan(900);
-        }
-      });
-      expect((await migrated!).results).toMatchObject([{ status: "Success" }]);
-      await sql`select taken_back_at from public.cloud_computers`.execute(reader);
-    } finally {
-      for (const each of [reader, holder, database]) await each.destroy();
-      await maintenance.query(`drop database if exists ${name}`);
-      await maintenance.end();
-    }
-  });
+integration("a step that changes Cloud Computers", () => {
+  it.each([
+    ["0084_copy_after_purchase", "0085_given_taken_back", "taken_back_at"],
+    ["0087_deployment_addresses", "0088_browser_only", "browser_only"],
+  ])(
+    "lets people read theirs while something holds the table (from %s to %s)",
+    async (from, to, column) => {
+      const name = `opensteer_given_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const url = new URL(databaseUrl!);
+      url.pathname = "/postgres";
+      const maintenance = new Pool({ connectionString: url.toString() });
+      url.pathname = `/${name}`;
+      const open = () =>
+        createControlPlaneDatabase({ connectionString: url.toString(), maxConnections: 1 });
+      const [database, holder, reader] = [open(), open(), open()];
+      try {
+        await maintenance.query(`create database ${name}`);
+        await migrateControlPlaneTo(database, from);
+        let migrated: ReturnType<typeof migrateControlPlaneTo> | undefined;
+        await holder.transaction().execute(async (long) => {
+          await sql`lock table public.cloud_computers in access share mode`.execute(long);
+          migrated = migrateControlPlaneTo(database, to);
+          for (let read = 0; read < 3; read += 1) {
+            await vi.waitFor(
+              async () => {
+                const waits = await maintenance.query(
+                  `select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'`,
+                  [name],
+                );
+                expect(waits.rowCount).toBe(1);
+              },
+              { interval: 20, timeout: 10_000 },
+            );
+            const asked = performance.now();
+            await sql`select id from public.cloud_computers`.execute(reader);
+            expect(performance.now() - asked).toBeLessThan(900);
+          }
+        });
+        expect((await migrated!).results).toMatchObject([{ status: "Success" }]);
+        await sql`select ${sql.ref(column)} from public.cloud_computers`.execute(reader);
+      } finally {
+        for (const each of [reader, holder, database]) await each.destroy();
+        await maintenance.query(`drop database if exists ${name}`);
+        await maintenance.end();
+      }
+    },
+  );
 });
 
 integration("agent access notices from 0085 (0086_agent_access_notifications)", () => {

@@ -8,6 +8,18 @@ Run `pnpm exec vitest run apps/control-plane/src/cloud-computers/cloud-browser.t
 
 Use the existing paths for v1. Changes within v1 are additive. Ignore unknown response fields. Release support for new optional request fields on the controller before sending them, especially on `/first` and `/close` which validate field names. Unknown exit kinds are errors. Wait for the fleet release announcement before calling a new route. A breaking change needs a new path. Keep supporting each major in use for at least 90 days after the minimum supported client has moved past it. Replay these same fixtures on both sides. Ordered issuance is part of the initial unreleased v1 baseline. Upgrade the door, controller and Account together before admitting callers.
 
+## Binding an address to one app copy
+
+An app that opens the browser by itself binds the address to itself. It makes a secret for each opening, 32 random bytes as base64url, and keeps it in memory. It sends `proof`, the base64url SHA-256 of those 43 letters, and Account passes it on `/first` or `/open`. Never send it with `parent`, `watch`, `update` or `agentWho`: 400, as for a malformed one. The app shows the secret to the run's origin alone, in the cookie `__Host-fleet-proof`, with the address and with everything after it. It never goes into an address, a log or to Account.
+
+A successful answer says `bound:true` beside `url` when the serving door holds the address to its proof, or to its page. For a row without a computer, Account passes an address on only with that word.
+
+## Stopping a browser for good
+
+`/end` ends sign-ins and leaves the browser running. `/stop` with `stopped:true` ends every sign-in and whatever runs, keeps the disk, and nothing opens the browser until `stopped:false`: `/first`, `/open` and `/agent` answer 409 with `reason:"stopped"`. Send the same `order` again about once a second until `handedBackMs` is a number: then no machine runs it. A later word needs a later `order`; an earlier one that arrives late changes nothing. A controller from before answers 400: the sign-ins are ended by `/end` all the same, and Account goes on asking.
+
+`person` on `/first`, `/open` and `/agent` is the same for all browsers of one person and never for two. It says nothing outside Account's database, and stays with a browser for good.
+
 ## Ordered issuance
 
 Every `/first`, `/open` including Watch, `/agent` and `/end` requires `order`, a decimal string from `"1"` through `"9223372036854775807"` without leading zeroes. Missing or malformed orders get HTTP 400. Use bigint comparisons.

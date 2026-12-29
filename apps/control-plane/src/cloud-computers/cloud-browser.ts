@@ -8,6 +8,15 @@ import {
 } from "@opensteer/control-plane-protocol/browser-exit";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { browserColours } from "./browser-colour.js";
+import {
+  firstFleet,
+  fleetOf,
+  fleetOfMain,
+  isOfFleet,
+  newBrowserId,
+  secondFleet,
+  type BrowserFleet,
+} from "./browser-fleet.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
@@ -67,6 +76,20 @@ const device = z.string();
 const allocation = z.string();
 const who = z.string();
 const parent = z.string().min(1).max(270).optional();
+/** The same for all browsers of one person and for nobody else's, so that a machine can be one
+ * person's alone. Nothing outside this database says whose it is. */
+const personId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,128}$/)
+  .optional();
+/**
+ * Binds an address to the copy of an app that asks for it: base64url of the SHA-256 of a secret the
+ * copy keeps to itself and shows only the browser's own door.
+ */
+export const openingProof = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{43}$/)
+  .optional();
 // An operation can be planned before its transaction assigns the order.
 const order = z
   .string()
@@ -80,16 +103,21 @@ export const controllerBodies = {
       allocation,
       who: who.optional(),
       parent,
+      proof: openingProof,
+      person: personId,
       agentWho: z.string().optional(),
       login,
       order,
     })
     .refine((body) => (body.who !== undefined) !== (body.agentWho !== undefined))
-    .refine((body) => body.agentWho === undefined || body.parent === undefined),
+    .refine((body) => body.agentWho === undefined || body.parent === undefined)
+    .refine((body) => body.proof === undefined || (body.agentWho ?? body.parent) === undefined),
   "/open": z
     .strictObject({
       browser,
       parent,
+      proof: openingProof,
+      person: personId,
       who,
       login,
       order,
@@ -101,9 +129,11 @@ export const controllerBodies = {
       ({ update, watch, tab, parent, login }) =>
         !update ||
         (!watch && tab === undefined && parent === undefined && (!login || update === "follow")),
-    ),
-  "/agent": z.strictObject({ browser, who: who.optional(), login, order }),
+    )
+    .refine((body) => body.proof === undefined || !(body.update ?? body.watch ?? body.parent)),
+  "/agent": z.strictObject({ browser, who: who.optional(), person: personId, login, order }),
   "/end": z.strictObject({ browser, who: who.nullable(), order }),
+  "/stop": z.strictObject({ browser, order, stopped: z.boolean() }),
   "/close": z.strictObject({ browser, allocation }),
   "/device": z.strictObject({ device, owner: z.string(), publicKey: z.string() }),
   "/device/remove": z.strictObject({ device }),
@@ -138,6 +168,7 @@ export type BrowserControllerPort = (
 ) => Promise<unknown>;
 const person = z.strictObject({
   parent,
+  proof: openingProof,
   deviceSessionId: z.string().min(1).max(255),
   grantId: z.string().min(1).max(255).nullable(),
   /** When the app signed in at its Home, which says so for one without a grant. */
@@ -152,6 +183,8 @@ type Person = z.infer<typeof browserOpenInput>;
 const response = z.object({
   update: HostedUpdateReplySchema.optional(),
   url: z.string().optional(),
+  /** The word that the door which serves the address reads its proof. */
+  bound: z.literal(true).optional(),
   // Null in every exit record that waits for nothing.
   waiting: z.string().nullish(),
   reason: z.string().optional(),
@@ -166,6 +199,15 @@ const response = z.object({
   exitVersionChanged: z.literal(true).optional(),
   version: z.int().nonnegative().optional(),
 });
+/** What the browser service says of an order to stop one: the word that holds, and how long it took
+ * until its last session had ended and until no machine ran it. */
+const stopAnswer = z.union([
+  z.object({ stopped: z.literal(true), handedBackMs: z.int().nonnegative().nullable() }),
+  z.object({ stopped: z.literal(false) }),
+  z.object({ closed: z.literal(true) }),
+]);
+/** From then on a stopped browser that no machine has handed back is the operator's to look at. */
+const handBackMs = 60_000;
 const wait = { waiting: "opening" } as const;
 /** Every host that could take the browser is full. It opens when it is asked for once there is room. */
 const full = { waiting: "full" } as const;
@@ -208,15 +250,36 @@ function encryptedLogins(controller: BrowserControllerPort): BrowserControllerPo
 }
 
 /**
+ * The way to one browser service, and the last look before a request leaves: it is about a browser
+ * of that service, or about a person's own computer as a way out, which only the first one has.
+ * Whether a login may travel is asked on the same way, for each service knows its own exits only.
+ */
+export function wayTo(
+  fleet: BrowserFleet,
+  controller: BrowserControllerPort,
+): BrowserControllerPort {
+  const send = encryptedLogins(controller);
+  return async (request, signal) => {
+    const theirs = "browser" in request.body ? fleetOf(request.body.browser) : firstFleet;
+    return theirs === fleet ? send(request, signal) : wait;
+  };
+}
+
+/**
  * The browser of a computer that has just become `deploymentId`'s, made in the transaction that
  * says so, with its row locked. The same Opensteer coming back finds its own; another Opensteer's
  * was retired by the same change (`cloud_browser_retire`).
  */
-export async function issueCloudBrowser(tx: Tx, computerId: CloudComputerId, deploymentId: string) {
+export async function issueCloudBrowser(
+  tx: Tx,
+  computerId: CloudComputerId,
+  deploymentId: string,
+  fleet: BrowserFleet = firstFleet,
+) {
   await tx
     .insertInto("cloudComputerBrowsers")
     .values({
-      browser: randomUUID(),
+      browser: newBrowserId(fleet, true),
       allocation: randomUUID(),
       computerId,
       deploymentId,
@@ -287,18 +350,32 @@ interface Options {
     tx: Tx,
     id: CloudComputerId,
     checkOnly?: boolean,
+    fleet?: BrowserFleet,
   ) => Promise<{ country: string; login: Login } | undefined>;
   hasWayOut: (tx: Tx, id: CloudComputerId) => Promise<boolean>;
   controller: BrowserControllerPort | undefined;
+  /** Of people without a Cloud Computer (`browser-fleet.ts`). */
+  secondController?: BrowserControllerPort | undefined;
+  secondDatabase?: Db | undefined;
+}
+/** Everything the calls to one browser service need, and share with no other. */
+interface Road {
+  readonly fleet: BrowserFleet;
+  readonly db: Db;
+  readonly operations: BrowserOperations;
 }
 export class CloudBrowsers {
   readonly #operations: BrowserOperations;
+  readonly #second: Road | undefined;
+  #secondPass: Promise<void> | undefined;
   private readonly db: Db;
   private readonly options: Options;
   readonly devices: DeviceExits | undefined;
   async exit(deploymentId: string, input: unknown) {
     if (!this.devices) throw new ControlPlaneError("unavailable", "Exit unavailable");
     const action = BrowserExitAction.parse(input);
+    if (fleetOf(action.browserId) !== firstFleet)
+      throw new ControlPlaneError("unavailable", "Exit unavailable");
     // The browser service lets a person's computer carry one browser: the main one.
     if (
       action.browserId.startsWith(furtherBrowserMark) &&
@@ -325,8 +402,17 @@ export class CloudBrowsers {
   constructor(db: Db, options: Options) {
     this.#operations = new BrowserOperations(
       db,
-      options.controller && encryptedLogins(options.controller),
+      options.controller && wayTo(firstFleet, options.controller),
     );
+    if (options.secondController) {
+      const own = options.secondDatabase ?? db;
+      const send = wayTo(secondFleet, options.secondController);
+      this.#second = {
+        fleet: secondFleet,
+        db: own,
+        operations: new BrowserOperations(own, send, secondFleet),
+      };
+    }
     if (options.deviceExit && options.controller)
       this.devices = new DeviceExits(db, options.now, async (tx, row, take) => {
         if (
@@ -344,6 +430,10 @@ export class CloudBrowsers {
     this.options = options;
   }
 
+  /** Whether there is a service for people without a Cloud Computer. Until then nobody is one. */
+  get hasSecondFleet() {
+    return this.#second !== undefined;
+  }
   /** The Home's browser of this id, or its main one. An id that is not its own finds nothing. */
   #current(db: Db, deploymentId: string, browserId?: string) {
     return db
@@ -490,7 +580,7 @@ export class CloudBrowsers {
       .select(["b.browser", "b.main", "b.name", "b.state"])
       // Two things end a further browser: the person's word (`erase`), and losing the computer.
       .select(
-        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null
+        sql<boolean>`c.deletion_requested_at is null and (c.tombstoned_at is null or c.browser_only)
           and c.state <> 'deleted' and c.account_id is not null`.as("kept"),
       )
       .where((eb) => eb.or([eb("b.state", "in", ["first", "open"]), eb("b.main", "=", false)]))
@@ -507,6 +597,15 @@ export class CloudBrowsers {
       colour: colours[at]!,
       ...(browser.erased && kept ? { erasedByPerson: true } : {}),
     }));
+  }
+  /** Which service this computer's browsers are at, and so whose exits it can be given. */
+  async fleetOfComputer(id: CloudComputerId): Promise<BrowserFleet> {
+    const row = await this.db
+      .selectFrom("cloudComputers")
+      .select("browserOnly")
+      .where("id", "=", id)
+      .executeTakeFirst();
+    return row?.browserOnly ? secondFleet : firstFleet;
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {
@@ -547,7 +646,7 @@ export class CloudBrowsers {
     return this.db.transaction().execute(async (tx) => {
       // The computer's row holds two requests apart.
       const held = await this.#current(tx, deploymentId)
-        .select(["c.id", "c.browserLimit as limit"])
+        .select(["c.id", "c.browserLimit as limit", "c.browserOnly"])
         .forNoKeyUpdate("c")
         .executeTakeFirst();
       if (!held) return closed;
@@ -564,7 +663,7 @@ export class CloudBrowsers {
       const made = await tx
         .insertInto("cloudComputerBrowsers")
         .values({
-          browser: furtherBrowserMark + randomUUID(),
+          browser: newBrowserId(held.browserOnly ? secondFleet : firstFleet, false),
           allocation: randomUUID(),
           computerId: held.id,
           deploymentId,
@@ -620,6 +719,75 @@ export class CloudBrowsers {
       return row.state === "closed" ? { erased: true as const } : { erasing: true as const };
     });
   }
+  /**
+   * Has the browser service stop every browser of this computer for good, or let them go on, in the
+   * transaction that says so, with the computer's row held. It ends the sign-ins and whatever runs
+   * in the browser, and keeps the disk.
+   */
+  async hold(tx: Tx, computerId: CloudComputerId, stopped: boolean) {
+    const rows = await tx
+      .selectFrom("cloudComputerBrowsers")
+      .select("browser")
+      .where("computerId", "=", computerId)
+      .where("state", "in", ["first", "open"])
+      .where("stopped", "!=", stopped)
+      .orderBy("browser")
+      .forNoKeyUpdate()
+      .execute();
+    const now = this.options.now();
+    for (const { browser } of rows)
+      await tx
+        .updateTable("cloudComputerBrowsers")
+        .set({
+          stopped,
+          operationNumber: sql<string>`operation_number+1`,
+          stopOrder: sql<string>`operation_number+1`,
+          stopAskedAt: now,
+          stopDueAt: now,
+          handedBackMs: null,
+        })
+        .where("browser", "=", browser)
+        .execute();
+  }
+  /**
+   * Before the computer's row, which is held, is turned off and its browsers are stopped: the open
+   * sign-ins, then the browsers, each in key order, as every writer of both takes them. Turning it
+   * off locks only the browsers that somebody is signed in to (`cloud_browser_retire`), and an
+   * earlier one after those could wait for whoever waits for them.
+   */
+  async lockToEnd(tx: Tx, computerId: CloudComputerId) {
+    await tx
+      .selectFrom("cloudBrowserSignIns as s")
+      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+      .select("s.who")
+      .where("b.computerId", "=", computerId)
+      .where("b.state", "in", ["first", "open"])
+      .where("s.revokedAt", "is", null)
+      .orderBy("s.browser")
+      .orderBy("s.who")
+      .forNoKeyUpdate("s")
+      .execute();
+    await tx
+      .selectFrom("cloudComputerBrowsers")
+      .select("browser")
+      .where("computerId", "=", computerId)
+      .where("state", "in", ["first", "open"])
+      .orderBy("browser")
+      .forNoKeyUpdate()
+      .execute();
+  }
+  /** Stopped ones that may still run somewhere, though nobody can open them. */
+  async unreturned() {
+    return this.db
+      .selectFrom("cloudComputerBrowsers")
+      .select(["browser", "computerId", "stopAskedAt as since"])
+      .where("stopped", "=", true)
+      .where("handedBackMs", "is", null)
+      .where("state", "in", ["first", "open"])
+      .orderBy("stopAskedAt")
+      .orderBy("browser")
+      .execute();
+  }
   /** The browsers of the Home's computer, also while that is suspended. */
   #kept(db: Db, deploymentId: string) {
     return db
@@ -630,7 +798,8 @@ export class CloudBrowsers {
       .where("c.bootstrapReceiptAt", "is not", null);
   }
   /** For an app of the person's own, which comes without their Home: the computer they have now,
-   * or the last one they had, and whether its browser of this ID, or its main one, can be opened. */
+   * or the last one they had, and whether its browser of this ID, or its main one, can be opened.
+   * Somebody whose browser came before their computer goes on with that browser. */
   async ofAccount(accountId: ControlPlaneAccountId, browserId?: string) {
     const row = await this.db
       .selectFrom("cloudComputers as c")
@@ -648,14 +817,17 @@ export class CloudBrowsers {
       )
       .where("c.accountId", "=", accountId)
       .select(["u.email", "c.deploymentId", "b.state", "b.exitDeviceId", "b.exitRevision"])
+      .select("c.browserOnly")
       .select(
-        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null`.as("current"),
+        sql<boolean>`c.deletion_requested_at is null
+          and (c.tombstoned_at is null or c.browser_only)`.as("current"),
       )
       .orderBy("current", "desc")
+      .orderBy("c.browserOnly", "desc")
       .limit(1)
       .executeTakeFirst();
     if (!row) return;
-    const { email, deploymentId, current, state, exitDeviceId, exitRevision } = row;
+    const { email, deploymentId, browserOnly, current, state, exitDeviceId, exitRevision } = row;
     const usable =
       current && deploymentId
         ? await this.#current(this.db, deploymentId, browserId)
@@ -665,6 +837,7 @@ export class CloudBrowsers {
     return {
       email,
       deploymentId,
+      browserOnly,
       // One that was asked for and is not there is closed, whatever else the computer has.
       current: current && (browserId === undefined || state !== null),
       usable: !!usable,
@@ -740,7 +913,16 @@ export class CloudBrowsers {
   }
 
   async open(deploymentId: string, input: Person | null, browserId?: string) {
-    return this.#operations.open(
+    const fleet = browserId === undefined ? fleetOfMain(deploymentId) : fleetOf(browserId);
+    const operations =
+      fleet === firstFleet
+        ? this.#operations
+        : fleet === secondFleet
+          ? this.#second?.operations
+          : undefined;
+    // Only the service that this browser is at.
+    if (!operations) return wait;
+    return operations.open(
       (operation) => this.#open(operation, deploymentId, input, browserId),
       "home:" + deploymentId,
       !!input,
@@ -756,19 +938,33 @@ export class CloudBrowsers {
     const update = input && "update" in input ? input.update : undefined;
     if (update && !browserId) return closed;
     const who = input ? this.options.who(input.deviceSessionId) : "agent";
-    const current = await this.#current(this.db, deploymentId, browserId)
-      .select("c.hostname")
+    const current = await this.#current(operation.db, deploymentId, browserId)
+      .select(["c.hostname", "c.browserOnly"])
       .selectAll("b")
       .executeTakeFirst();
     if (!current) return closed;
+    // No browser of somebody without a computer was ever made at the first service.
+    if (current.browserOnly !== (fleetOf(current.browser) === secondFleet)) return wait;
     // The authenticated Home selects a page. Account decides whether it is one of
     // this computer's pages. A native top-level view and an agent select none.
     const parent = input?.parent;
     if (parent !== undefined && !(await this.#ownPage(parent, deploymentId, current.hostname)))
       throw new ControlPlaneError("bad_request", "Invalid browser parent");
-    const frame = parent === undefined ? {} : { parent };
+    const proof = input?.proof;
+    if (proof !== undefined && (parent !== undefined || watch || update))
+      throw new ControlPlaneError("bad_request", "A proof is for a browser opened by itself");
+    // It hangs on the row, not on the app that asks.
+    const bound = current.browserOnly;
+    if (bound && input && !update && proof === undefined)
+      throw new ControlPlaneError("bad_request", "This browser opens only with a proof");
+    const frame = {
+      ...(parent === undefined ? {} : { parent }),
+      ...(proof === undefined ? {} : { proof }),
+    };
     if (watch && current.state === "first") return { asleep: true };
     const { browser, computerId, allocation } = current;
+    // For people without a computer only: everybody else's requests stay as they are.
+    const whose = current.browserOnly ? { person: computerId } : {};
     const grantId = input?.grantId ?? null;
     const expiresAt = input ? new Date(input.expiresAt) : new Date("9999-01-01");
     const associate = (tx: Tx) =>
@@ -799,7 +995,8 @@ export class CloudBrowsers {
         .selectAll("b")
         .executeTakeFirst();
 
-    const proxyFor = (tx: Tx, checkOnly: boolean) => this.options.proxy(tx, computerId, checkOnly);
+    const proxyFor = (tx: Tx, checkOnly: boolean) =>
+      this.options.proxy(tx, computerId, checkOnly, fleetOf(browser));
     const deviceFor = async (tx: Tx) => {
       if (!current.exitDeviceId || !this.devices) return;
       return tx
@@ -869,11 +1066,14 @@ export class CloudBrowsers {
           // Updates return status only. The page gets its own ticket on a separate open.
           const view = update
             ? { update, ...(update === "follow" && credentials) }
-            : { ...frame, ...credentials };
+            : { ...frame, ...whose, ...credentials };
           const request: ControllerRequest = refreshVersion
             ? { path: "/exit/read", body: { browser } }
             : watch
-              ? { path: "/open", body: { browser, who, ...frame, watch: true, tab: watch.tab } }
+              ? {
+                  path: "/open",
+                  body: { browser, who, ...frame, ...whose, watch: true, tab: watch.tab },
+                }
               : needsExit
                 ? {
                     path: "/exit",
@@ -891,12 +1091,13 @@ export class CloudBrowsers {
                         browser,
                         allocation,
                         ...(input ? { who, ...frame } : { agentWho: who }),
+                        ...whose,
                         ...credentials,
                       },
                     }
                   : input
                     ? { path: "/open", body: { browser, who, ...view } }
-                    : { path: "/agent", body: { browser, ...credentials } };
+                    : { path: "/agent", body: { browser, ...whose, ...credentials } };
           let still: Awaited<ReturnType<typeof proxyFor>>;
           return {
             request,
@@ -981,6 +1182,8 @@ export class CloudBrowsers {
                   .execute();
                 if (!input) return;
               }
+              // Only an answer that confirms the proof is passed on.
+              if (bound && proof !== undefined && !answer.bound) return wait;
               return answer.url ? { url: answer.url } : wait;
             },
           };
@@ -997,35 +1200,60 @@ export class CloudBrowsers {
     await this.poll(() => {
       failed = true;
     });
-    await this.#operations.finish();
+    await this.#finish();
     if (failed) throw new Error("Browser erasure or sign-out pending");
   }
   async shutdown() {
-    await this.#operations.finish(true);
+    await this.#finish(true);
+  }
+  /** Neither waits for the other's calls or passes. */
+  async #finish(shutdown = false) {
+    const second = async () => {
+      await this.#secondPass;
+      await this.#second?.operations.finish(shutdown);
+    };
+    await Promise.all([this.#operations.finish(shutdown), second()]);
   }
   /**
    * Every second, in every replica: a sign-out committed through another one, or a grant that just
    * ran out, tells nobody here, and must close its connections within that second.
    */
   async poll(report: () => void) {
+    try {
+      await this.#poll({ fleet: firstFleet, db: this.db, operations: this.#operations }, report);
+    } finally {
+      // After it and apart from it: however much is owed there, the next pass over the first
+      // service's browsers starts in its second.
+      const second = this.#second;
+      if (second)
+        this.#secondPass ??= this.#poll(second, report)
+          .catch(report)
+          .finally(() => {
+            this.#secondPass = undefined;
+          });
+    }
+  }
+  async #poll(road: Road, report: () => void) {
     const queue: BrowserJob[] = [];
     const now = this.options.now();
-    await this.#endSignIns(now);
-    if (await this.#owed(now)) {
-      await this.#jobs(queue, now);
-      await this.devices?.jobs(queue);
+    const devices = road.fleet === firstFleet ? this.devices : undefined;
+    await this.#endSignIns(now, road);
+    if (await this.#owed(now, road, devices)) {
+      await this.#jobs(queue, now, road);
+      await devices?.jobs(queue);
     }
-    this.#operations.schedule(queue, report);
+    road.operations.schedule(queue, report);
   }
   /** Whether any read for jobs would find one: the same conditions, in one statement. */
-  async #owed(now: Date) {
-    const { owed } = await this.db
+  async #owed(now: Date, { fleet, db }: Road, devices: DeviceExits | undefined) {
+    const { owed } = await db
       .selectNoFrom((eb) =>
         eb
           .or([
-            eb.exists(this.#closing(this.db, now).select("browser")),
-            eb.exists(this.#ending(this.db, now).select("s.browser")),
-            ...(this.devices?.owed().map((work) => eb.exists(work)) ?? []),
+            eb.exists(this.#closing(db, now, fleet).select("browser")),
+            eb.exists(this.#ending(db, now, fleet).select("s.browser")),
+            eb.exists(this.#stopping(db, now, fleet).select("browser")),
+            ...(devices?.owed().map((work) => eb.exists(work)) ?? []),
           ])
           .as("owed"),
       )
@@ -1033,20 +1261,32 @@ export class CloudBrowsers {
     return owed;
   }
   /** Browsers to close. */
-  #closing(db: Db, now: Date) {
-    return db.selectFrom("cloudComputerBrowsers").where("closeDueAt", "<=", now);
+  #closing(db: Db, now: Date, fleet: BrowserFleet) {
+    return db
+      .selectFrom("cloudComputerBrowsers")
+      .where("closeDueAt", "<=", now)
+      .where(isOfFleet("browser", fleet));
+  }
+  /** Browsers whose service is still to be told that they are stopped, or go on. */
+  #stopping(db: Db, now: Date, fleet: BrowserFleet) {
+    return db
+      .selectFrom("cloudComputerBrowsers")
+      .where("stopDueAt", "<=", now)
+      .where("state", "in", ["first", "open"])
+      .where(isOfFleet("browser", fleet));
   }
   /** Ended sign-ins the browser service is still to be told of. */
-  #ending(db: Db, now: Date) {
+  #ending(db: Db, now: Date, fleet: BrowserFleet) {
     return db
       .selectFrom("cloudBrowserSignIns as s")
       .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
       .where("b.state", "in", ["open", "first"])
-      .where("s.endDueAt", "<=", now);
+      .where("s.endDueAt", "<=", now)
+      .where(isOfFleet("s.browser", fleet));
   }
   /** Ends the sign-ins that ran out or lost their grant. One browser at a time: its sign-ins in key
    * order, then the browser, whose stop number they take. What a sign-out holds, it ends itself. */
-  async #endSignIns(now: Date) {
+  async #endSignIns(now: Date, { fleet, db: own }: Road) {
     const over = (db: Db) =>
       db
         .selectFrom("cloudBrowserSignIns as s")
@@ -1054,19 +1294,16 @@ export class CloudBrowsers {
         .innerJoin("cloudComputers as c", "c.id", "b.computerId")
         .where("b.state", "in", ["first", "open"])
         .where("s.revokedAt", "is", null)
+        .where(isOfFleet("s.browser", fleet))
         .where((eb) =>
           eb.or([
             eb("s.expiresAt", "<=", now),
             sql<boolean>`(s.grant_id is not null and not ${activeGrant})`,
           ]),
         );
-    const browsers = await over(this.db)
-      .select("b.browser")
-      .distinct()
-      .orderBy("b.browser")
-      .execute();
+    const browsers = await over(own).select("b.browser").distinct().orderBy("b.browser").execute();
     for (const { browser } of browsers)
-      await this.db.transaction().execute(async (tx) => {
+      await own.transaction().execute(async (tx) => {
         const ending = await over(tx)
           .where("s.browser", "=", browser)
           .select("s.who")
@@ -1088,9 +1325,69 @@ export class CloudBrowsers {
           .execute();
       });
   }
-  async #jobs(queue: BrowserJob[], now: Date) {
+  async #jobs(queue: BrowserJob[], now: Date, { fleet, db }: Road) {
     const retry = () => new Date(+this.options.now() + 1000);
-    const jobs = await this.#closing(this.db, now)
+    // First: this is somebody who has to be out within seconds.
+    const stops = await this.#stopping(db, now, fleet)
+      .select(["browser", "stopOrder"])
+      .orderBy("stopDueAt")
+      .orderBy("browser")
+      .limit(16)
+      .execute();
+    for (const { browser, stopOrder } of stops) {
+      if (!stopOrder) throw new Error("Browser stop without an order");
+      queue.push({
+        lane: "stop",
+        browser,
+        run: (op) =>
+          op.dispatch<void>(browser, async (tx) => {
+            const due = (tx: Tx) =>
+              tx
+                .selectFrom("cloudComputerBrowsers")
+                .select(["stopped", "stopAskedAt"])
+                .where("browser", "=", browser)
+                // A later word has a later number, and is its own job.
+                .where("stopOrder", "=", stopOrder)
+                .where("stopDueAt", "<=", now)
+                .where("state", "in", ["first", "open"])
+                .executeTakeFirst();
+            const word = await due(tx);
+            if (!word) return { done: undefined };
+            const { stopped } = word;
+            return {
+              request: { path: "/stop", body: { browser, order: stopOrder, stopped } },
+              commit: async (tx, reply) => {
+                const asked = await due(tx);
+                if (!asked) return;
+                const answer = stopAnswer.safeParse(reply).data;
+                const over =
+                  answer !== undefined &&
+                  ("closed" in answer ||
+                    (answer.stopped ? stopped && answer.handedBackMs !== null : !stopped));
+                // A service from before this order, or a machine that doesn't answer: the sign-ins
+                // are ended all the same, and it is asked again for as long as the word stands.
+                const late = +this.options.now() - +asked.stopAskedAt! >= handBackMs;
+                await tx
+                  .updateTable("cloudComputerBrowsers")
+                  .set(
+                    over
+                      ? {
+                          stopDueAt: null,
+                          // One that is being deleted runs nowhere any more, or soon won't.
+                          handedBackMs: stopped
+                            ? String("handedBackMs" in answer ? answer.handedBackMs : 0)
+                            : null,
+                        }
+                      : { stopDueAt: late ? new Date(+retry() + 29_000) : retry() },
+                  )
+                  .where("browser", "=", browser)
+                  .execute();
+              },
+            };
+          }),
+      });
+    }
+    const jobs = await this.#closing(db, now, fleet)
       .selectAll()
       .orderBy("closeDueAt")
       .limit(16)
@@ -1162,7 +1459,7 @@ export class CloudBrowsers {
           }),
       });
     }
-    const ends = await this.#ending(this.db, now)
+    const ends = await this.#ending(db, now, fleet)
       .selectAll("s")
       // An unresponsive browser with many revoked sessions gets one
       // position in each round, never the whole scan.

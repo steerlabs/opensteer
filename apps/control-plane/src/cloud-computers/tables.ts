@@ -15,6 +15,8 @@ export type BillingStatus =
   "active" | "payment_failed" | "past_due" | "unpaid" | "canceled" | "inactive";
 
 export interface CloudComputerTable {
+  /** Holds the cloud browser of somebody without a computer; see browser-only.ts. */
+  browserOnly: Generated<boolean>;
   personalLinux: Generated<boolean>;
   timeZone: Generated<string | null>;
   workspaceAllocated: Generated<boolean>;
@@ -232,6 +234,13 @@ export interface CloudBrowserTable {
   closeDueAt: Generated<Date | null>;
   closedAt: Generated<Date | null>;
   closeMs: Generated<number | null>;
+  /** The last word to the browser service: stopped for good, or going on. See `CloudBrowsers.hold`. */
+  stopped: Generated<boolean>;
+  stopOrder: Generated<string | null>;
+  stopAskedAt: Generated<Date | null>;
+  stopDueAt: Generated<Date | null>;
+  /** How long it took until no machine ran it any more; null until then. */
+  handedBackMs: Generated<string | null>;
 }
 export interface AccountSignOutTable {
   accountId: ControlPlaneAccountId;

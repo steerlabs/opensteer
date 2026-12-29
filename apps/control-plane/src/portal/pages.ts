@@ -151,6 +151,8 @@ export function signInBody(input: {
   readonly hiddenFields: string;
   readonly reauthorization: boolean;
   readonly hostedOAuth?: boolean;
+  /** The service owner's own app that asks (browser-app.ts), by the name its settings give it. */
+  readonly browserApp?: string;
   readonly googleSignIn: boolean;
   readonly appleSignIn?: boolean;
   /** The App Review account's email form, folded away under the providers. */
@@ -166,10 +168,14 @@ export function signInBody(input: {
       ? `Continue with ${accountSignInProviderLabel(activeHint)}, like last time.`
       : input.reauthorization
         ? "Sign in again to continue."
-        : undefined;
+        : input.browserApp
+          ? `${input.browserApp} uses your Opensteer account. New here? This makes one.`
+          : undefined;
   return frame({
     art: brandMark("large"),
-    title: input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer",
+    title: input.reauthorization
+      ? "Confirm it’s you"
+      : `Sign in to ${input.browserApp ?? "Opensteer"}`,
     ...(description ? { description } : {}),
     content: signInForms(input, activeHint),
   });

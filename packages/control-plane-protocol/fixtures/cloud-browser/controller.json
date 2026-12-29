@@ -13,6 +13,11 @@
       "answer": {"waiting":"no exit: its proxy px1 wants a login, and this open carries none for it"}
     },
     {
+      "path": "/first", "status": 200,
+      "body": {"order":"2","browser":"b1","allocation":"a1","who":"session-1","proof":"testproof_________________________________A"},
+      "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/?door=testbound_________________________________A","bound":true}
+    },
+    {
       "path": "/first", "status": 409,
       "body": {"order":"3","browser":"b1","allocation":"other","who":"session-1"},
       "answer": {"conflict":true}
@@ -26,6 +31,16 @@
       "path": "/open", "status": 200,
       "body": {"order":"5","browser":"b1","who":"session-1"},
       "answer": {"waiting":"opening"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"5","browser":"b1","who":"session-1","proof":"testproof_________________________________A"},
+      "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/?door=testbound_________________________________A","bound":true}
+    },
+    {
+      "path": "/open", "status": 400,
+      "body": {"order":"5","browser":"b1","who":"session-1","proof":"testproof_________________________________A","parent":"https://app.example"},
+      "answer": {"error":"bad request"}
     },
     {
       "path": "/open", "status": 200,
@@ -291,6 +306,56 @@
       "path": "/open", "status": 400,
       "body": {"order":"33","browser":"b3","who":"session-1","update":"check","watch":true,"tab":"t1"},
       "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/first", "status": 200,
+      "body": {"order":"2","browser":"s-b1","allocation":"a1","who":"session-1","person":"cc_1","proof":"testproof_________________________________A"},
+      "answer": {"waiting":"opening"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"5","browser":"s-b1","who":"session-1","person":"cc_1","proof":"testproof_________________________________A"},
+      "answer": {"waiting":"opening"}
+    },
+    {
+      "path": "/agent", "status": 200,
+      "body": {"order":"5","browser":"s-b1","person":"cc_1"},
+      "answer": {"waiting":"opening"}
+    },
+    {
+      "path": "/stop", "status": 200,
+      "body": {"order":"6","browser":"s-b1","stopped":true},
+      "answer": {"stopped":true,"sessionsEndedMs":140,"handedBackMs":null}
+    },
+    {
+      "path": "/stop", "status": 200,
+      "body": {"order":"6","browser":"s-b1","stopped":true},
+      "answer": {"stopped":true,"sessionsEndedMs":140,"handedBackMs":6200}
+    },
+    {
+      "path": "/stop", "status": 200,
+      "body": {"order":"7","browser":"s-b1","stopped":false},
+      "answer": {"stopped":false}
+    },
+    {
+      "path": "/stop", "status": 200,
+      "body": {"order":"8","browser":"s-b2","stopped":true},
+      "answer": {"closed":true}
+    },
+    {
+      "path": "/stop", "status": 409,
+      "body": {"order":"9","browser":"s-b3","stopped":true},
+      "answer": {"conflict":true}
+    },
+    {
+      "path": "/stop", "status": 400,
+      "body": {"order":"9","browser":"s-b1"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/open", "status": 409,
+      "body": {"order":"9","browser":"s-b1","who":"session-1","proof":"testproof_________________________________A"},
+      "answer": {"stopped":true,"reason":"stopped"}
     }
   ]
 }

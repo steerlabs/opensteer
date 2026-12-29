@@ -41,6 +41,9 @@ it("checks the page at Account but grants no frame with an update status", () =>
     ).toBe(false);
     expect(browserOpenInput.parse({ ...person, update, parent })).toMatchObject({ update, parent });
     expect(controllerBodies["/open"].safeParse({ ...body, parent }).success).toBe(false);
+    expect(controllerBodies["/open"].safeParse({ ...body, proof: "p".repeat(43) }).success).toBe(
+      false,
+    );
     expect(controllerBodies["/open"].safeParse({ ...body, login }).success).toBe(
       update === "follow",
     );
