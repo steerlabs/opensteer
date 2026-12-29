@@ -14,6 +14,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
   type RefObject,
@@ -61,6 +62,11 @@ export interface ComposerDictation {
   readonly voiceOn: boolean;
 }
 
+interface PendingCommit {
+  readonly owner: string;
+  readonly preview: NonNullable<DictationSnapshot["preview"]>;
+}
+
 /**
  * Shared dictation lifecycle for every mobile message composer: owns session
  * identity, live preview/restore in the native editor, durable draft commit,
@@ -88,10 +94,16 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
   draftText.current = text;
   const selection = useRef({ start: text.length, end: text.length });
 
+  const [pendingCommit, setPendingCommit] = useState<PendingCommit | null>(null);
   const speechView = dictationView(snapshot, owner);
   const preview = speechView.preview;
+  const activePreview =
+    preview ??
+    (pendingCommit?.owner === owner && text !== pendingCommit.preview.text
+      ? pendingCommit.preview
+      : null);
   const dictating = ["starting", "listening", "finishing"].includes(speechView.phase);
-  const displayedText = preview?.text ?? text;
+  const displayedText = activePreview?.text ?? text;
 
   const visible = useRef(false);
   const inView = usePaneInView();
@@ -108,16 +120,16 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
 
   // Dictation shows its words in the field without making them the draft or an undo
   // step; when it ends the field returns to the draft, with the words if they were kept.
-  const committedSelection = useRef<{ text: string; start: number; end: number } | null>(null);
+  const committedSelection = useRef<PendingCommit | null>(null);
   const dictationBase = useRef(selection.current);
   const previewGeneration = useRef<number | null>(null);
   useEffect(() => {
     const editor = inputRef.current;
-    if (preview) {
-      selection.current = preview.selection;
+    if (activePreview) {
+      selection.current = activePreview.selection;
       const current = editor?.readSnapshot();
       previewGeneration.current = current?.generation ?? -1;
-      if (editor && current) editor.preview({ ...current, composing: false, ...preview });
+      if (editor && current) editor.preview({ ...current, composing: false, ...activePreview });
       return;
     }
     if (previewGeneration.current === null) return;
@@ -126,7 +138,12 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
     const committed = committedSelection.current;
     committedSelection.current = null;
     const next = draftText.current;
-    const at = committed?.text === next ? committed : dictationBase.current;
+    const at =
+      committed?.owner === owner && committed.preview.text === next
+        ? committed.preview.selection
+        : dictationBase.current;
+    const restored = { start: Math.min(at.start, next.length), end: Math.min(at.end, next.length) };
+    selection.current = restored;
     if (editor === null) return;
     const current = editor.readSnapshot();
     // A parent reset (such as emptying the field on Send) already replaced the field.
@@ -134,10 +151,10 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
     editor.restore({
       composing: false,
       generation: current.generation,
-      selection: { start: Math.min(at.start, next.length), end: Math.min(at.end, next.length) },
+      selection: restored,
       text: next,
     });
-  }, [preview?.text]);
+  }, [activePreview?.text]);
 
   useEffect(() => {
     if (inactive) controller.leave(owner);
@@ -188,10 +205,19 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
       },
       commit: (next, caret, transcript) => {
         selection.current = caret;
-        if (mounted.current && currentOwner.current === owner)
-          committedSelection.current = { text: next, ...caret };
+        const pending: PendingCommit = { owner, preview: { text: next, selection: caret } };
+        if (mounted.current && currentOwner.current === owner) committedSelection.current = pending;
         if (drafts !== undefined && target !== null) {
-          dictationSave.current = drafts.keepDictation(target, readText, next, transcript);
+          const save = drafts.keepDictation(target, readText, next, transcript);
+          dictationSave.current = save;
+          if (mounted.current && currentOwner.current === owner) {
+            setPendingCommit(pending);
+            const clear = () => {
+              if (mounted.current)
+                setPendingCommit((current) => (current === pending ? null : current));
+            };
+            void save.then(clear, clear);
+          }
         } else {
           draftText.current = next;
           onCommitFallback?.(next);
@@ -203,6 +229,9 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
   };
 
   const release = (): void => {
+    committedSelection.current = null;
+    previewGeneration.current = null;
+    setPendingCommit(null);
     controller.release(owner);
   };
 

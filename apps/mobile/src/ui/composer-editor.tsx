@@ -144,7 +144,17 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     setConfirmed({ text, tokens });
   }
 
-  const selection = requestedSelection.current;
+  // Text arriving from outside (a starter, a restored draft, another unplaced parent change)
+  // puts the caret at its end, matching initial mount, unless a caller placed it explicitly.
+  const externalProbe =
+    preview.current === null && text !== latest.current.text ? revision.stamp(text, null) : null;
+  const externalText =
+    externalProbe !== null &&
+    !externalProbe.isNativeEcho &&
+    externalProbe.eventCount === revision.eventCount;
+  const selection = externalText
+    ? { start: text.length, end: text.length }
+    : requestedSelection.current;
   const stamp = revision.stamp(text, selection);
   const sentDocument = useRef<{
     readonly json: string;
@@ -173,17 +183,20 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
       !stamp.isNativeEcho &&
       stamp.eventCount === revision.eventCount &&
       text !== latest.current.text
-    )
-      latest.current = {
-        text,
-        selection: selection ?? { start: text.length, end: text.length },
-        composing: false,
-      };
+    ) {
+      const caret = selection ?? { start: text.length, end: text.length };
+      latest.current = { text, selection: caret, composing: false };
+      if (externalText) {
+        requestedSelection.current = caret;
+        callbacks.current.onSelectionChange?.(caret);
+      }
+    }
     revision.settle(stamp, text, selection);
     if (stamp.isNativeEcho || stamp.eventCount === revision.eventCount)
       sentDocument.current = { json: documentJson, generation: stamp.generation, tokens };
   }, [
     documentJson,
+    externalText,
     revision,
     selection,
     stamp.eventCount,

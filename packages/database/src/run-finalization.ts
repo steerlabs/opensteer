@@ -44,7 +44,7 @@ import {
   type MessageId,
 } from "@opensteer/core";
 import type { Kysely, Transaction } from "kysely";
-import { ensureQueuedRun } from "./thread-inbox.js";
+import { ensureQueuedRun, inputPick } from "./thread-inbox.js";
 import {
   isBatchedExecuteSteerPayload,
   isDeferredRestartPayload,
@@ -967,27 +967,27 @@ async function finalizeRunOutcome(
   if (!offline) {
     // Losing an engine ends its Run, never the task's queue. Only Stop pauses
     // it for the person. A usage limit holds the backlog to spare an empty account.
-    const pauseForUsageLimit =
+    const limited =
       normalizedFailure?.code === harnessUsageLimitFailureCode &&
       !run.maintenance &&
-      // A wake that comes before the reset must wait even if the queue was empty.
-      ((!run.assignmentId &&
-        normalizedFailure.usageLimitResetAt &&
-        Date.parse(normalizedFailure.usageLimitResetAt) > Date.now()) ||
-        (await transaction
-          .selectFrom("threadInputs")
-          .select("messageId")
-          .where("threadId", "=", run.threadId)
-          .where("state", "=", "pending")
-          .where("policy", "in", ["queue", "steer"])
-          .limit(1)
-          .executeTakeFirst()) !== undefined);
-    if (
-      pauseForUsageLimit &&
       thread.purpose !== "voice" &&
       !thread.chat &&
       !thread.doneAt &&
-      !thread.inputQueuePaused
+      !thread.inputQueuePaused;
+    const next = await ensureQueuedRun(
+      transaction,
+      thread,
+      limited ? { exhaustedAccount: run.harnessInstanceId } : {},
+    );
+    if (
+      limited &&
+      (next.run === null || next.run.harnessInstanceId === run.harnessInstanceId) &&
+      // A wake that comes before the reset must wait even if the queue was empty.
+      ((!run.assignmentId &&
+        thread.harnessInstanceId === run.harnessInstanceId &&
+        normalizedFailure?.usageLimitResetAt &&
+        Date.parse(normalizedFailure.usageLimitResetAt) > Date.now()) ||
+        (await waitsForAccount(transaction, thread, run.harnessInstanceId)))
     ) {
       await transaction
         .updateTable("threads")
@@ -1001,7 +1001,6 @@ async function finalizeRunOutcome(
       thread.inputQueuePaused = true;
       await refreshInputQueue(transaction, run.threadId);
     }
-    await ensureQueuedRun(transaction, thread);
     await updateExecutionThread(transaction, run.threadId, input.completedAt);
     if (input.status === "failed" && input.failure?.code === harnessUsageLimitFailureCode)
       await recordExecutionRunChange(transaction, mutation, {
@@ -1017,6 +1016,26 @@ async function finalizeRunOutcome(
   // Nodes and attempts rank last; the Run's lock already orders these writes.
   // When `!offline`, `settleFinishChildren` already locked every open attempt in ID order.
   await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
+}
+
+/** Whether a message that waits here would run on this account. */
+async function waitsForAccount(
+  transaction: Transaction<DatabaseSchema>,
+  thread: ThreadRow,
+  account: ThreadRow["harnessInstanceId"],
+): Promise<boolean> {
+  const waiting = await transaction
+    .selectFrom("threadInputs")
+    .select(["execution", "authoritySource"])
+    .where("threadId", "=", thread.id)
+    .where("state", "=", "pending")
+    .where("policy", "in", ["queue", "steer"])
+    .execute();
+  for (const input of waiting) {
+    const pick = await inputPick(transaction, thread, input);
+    if ((pick?.harnessInstanceId ?? thread.harnessInstanceId) === account) return true;
+  }
+  return false;
 }
 
 const quietUsageLimitMs = 24 * 60 * 60 * 1_000;

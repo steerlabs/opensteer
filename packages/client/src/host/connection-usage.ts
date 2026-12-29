@@ -65,9 +65,8 @@ export function currentConnectionUsage(
   // provider's word until the next inspection replaces it.
   if (!constrainingWindow && !accountLimitActive) return null;
   const windowExhausted =
-    constrainingWindow !== null &&
-    constrainingWindow.usedPercent >= 100 &&
-    (model !== undefined || usageWindowIsAccountWide(constrainingWindow));
+    model !== undefined &&
+    windows.some((window) => !usageWindowIsAccountWide(window) && window.usedPercent >= 100);
   return {
     constrainingWindow,
     limitReached: accountLimitActive || windowExhausted,
@@ -154,15 +153,26 @@ function windowAppliesTo(
   return model === undefined ? true : usageWindowAppliesToModel(window, model);
 }
 
-/** The window closest to running out is the one a reader has to plan around. */
+/**
+ * The window closest to running out is the one a reader has to plan around.
+ * Among exhausted windows, a blocking limit beats an informational bucket and
+ * the latest (or undated) reset wins — capacity does not return until it lifts.
+ */
 function mostConstrainingWindow(
   windows: readonly HarnessObservedUsageWindow[],
 ): HarnessObservedUsageWindow | null {
-  let constraining: HarnessObservedUsageWindow | null = null;
-  for (const window of windows) {
-    if (!constraining || window.usedPercent > constraining.usedPercent) constraining = window;
-  }
-  return constraining;
+  return windows.reduce<HarnessObservedUsageWindow | null>((best, next) => {
+    if (!best || next.usedPercent > best.usedPercent) return next;
+    if (next.usedPercent < best.usedPercent || next.usedPercent < 100) return best;
+    const info = Number(best.providerIds?.length === 0) - Number(next.providerIds?.length === 0);
+    if (info !== 0) return info > 0 ? next : best;
+    return resetOrder(next.resetsAt) > resetOrder(best.resetsAt) ? next : best;
+  }, null);
+}
+
+function resetOrder(resetsAt: string | null): number {
+  const time = Date.parse(resetsAt ?? "");
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
 }
 
 /** Provider window names are terse ("5h", "weekly"); only word labels are titled. */

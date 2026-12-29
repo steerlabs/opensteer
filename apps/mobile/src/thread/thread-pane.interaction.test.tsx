@@ -3,7 +3,7 @@ import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
 import { mockInputQueue, mockMainComputerStatus, withToolStep } from "@opensteer/client/mock";
-import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
+import { DeviceIdSchema, messageTextPartMaxLength, ModelSelectionSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
@@ -2402,6 +2402,67 @@ describe("a conversation with a page", () => {
       }),
     );
   });
+});
+
+it("resumes a stopped reply on the picked AI in the access mode picked with it", async () => {
+  const runId = createId("run");
+  const thread = base.threads.find(({ id }) => id === workId)!;
+  const other = base.harnesses.find(
+    ({ environmentId, id }) =>
+      environmentId === thread.environmentId && id !== thread.harnessInstanceId,
+  )!;
+  const modelSelection = ModelSelectionSchema.parse({
+    modelId: "claude-sonnet-5",
+    options: {},
+    providerId: "anthropic",
+  });
+  const host = fakeHost(
+    snapshotFor({
+      entries: [said("Fix the login bug", runId), ran(runId, { status: "failed", endedAt: at })],
+      run: null,
+      threadId: workId,
+    }),
+  );
+  const calls: unknown[] = [];
+  Object.assign(host.client, {
+    updateThreadAccess: async (id: string, accessMode: string) => {
+      calls.push(["access", id, accessMode]);
+      return { ...thread, accessMode };
+    },
+    updateThreadExecution: async (id: string, next: { readonly harnessInstanceId: string }) => {
+      calls.push(["execution", id, next.harnessInstanceId]);
+      return { ...thread, status: "running" };
+    },
+  });
+  const drafts = createThreadDraftStore({
+    filePath: "/private/drafts-v3.json",
+    now: () => new Date(at),
+    privateFiles: new MemoryPrivateFilesystem(),
+  });
+  await drafts.load();
+  await drafts.writePick(
+    deploymentId,
+    userId,
+    workId,
+    {
+      accessMode: "approval-required",
+      selection: {
+        environmentId: thread.environmentId,
+        harnessInstanceId: other.id,
+        modelSelection,
+      },
+    },
+    undefined,
+  );
+  expect(thread.accessMode).not.toBe("approval-required");
+  const { container } = await mount(host, workId, { drafts });
+
+  await press(container, "Resume");
+  // The mode is the task's before the switch can start any work.
+  expect(calls).toEqual([
+    ["access", workId, "approval-required"],
+    ["execution", workId, other.id],
+  ]);
 });
 
 it("does not render the pane for another thread's durable event or streaming append", async () => {

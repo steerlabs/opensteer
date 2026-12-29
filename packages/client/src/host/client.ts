@@ -1443,6 +1443,19 @@ export interface HostClient extends TabsClient {
     nodeId: string | undefined,
     listener: () => void,
   ): () => void;
+  /**
+   * Whether a watched subagent's own transcript is up to date, and which subscription it is of. A
+   * client without this has every step at hand.
+   */
+  getNodeTranscript?(
+    threadId: string,
+    nodeId: string,
+  ):
+    | {
+        getSnapshot(): { readonly generation: number; readonly synchronized: boolean };
+        subscribe(listener: () => void): () => void;
+      }
+    | undefined;
   readTranscriptItem(
     threadId: string,
     itemId: string,

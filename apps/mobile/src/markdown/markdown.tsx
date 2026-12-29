@@ -377,25 +377,59 @@ export const Markdown = memo(function Markdown(props: {
   );
 });
 
+/** Lines per native text layer so long code stays below GPU texture caps and streams in chunks. */
+const codeChunkLines = 40;
+
+function codeChunks(text: string): readonly string[] {
+  const lines = text.split("\n");
+  if (lines.length <= codeChunkLines) return [text];
+  const chunks: string[] = [];
+  for (let start = 0; start < lines.length; start += codeChunkLines) {
+    const previous = chunks[chunks.length - 1];
+    if (start + 1 === lines.length && lines[start] === "" && previous !== undefined) {
+      chunks[chunks.length - 1] = `${previous}\n`;
+      break;
+    }
+    chunks.push(lines.slice(start, start + codeChunkLines).join("\n"));
+  }
+  return chunks;
+}
+
+const CodeChunk = memo(function CodeChunk(props: {
+  readonly padded: boolean;
+  readonly selectable: boolean;
+  readonly text: string;
+}): ReactNode {
+  return (
+    <SelectableText
+      selectable={props.selectable}
+      selectionColor={color.selectionHighlight}
+      style={props.padded ? styles.codeText : styles.codeChunk}
+    >
+      {props.text}
+    </SelectableText>
+  );
+});
+
 /** Verbatim lines in their own sideways scroller, which must not take the vertical drag. */
 export function CodeLines(props: {
   readonly selectable?: boolean;
   readonly text: string;
 }): ReactNode {
+  const selectable = props.selectable !== false;
+  const chunks = useMemo(() => codeChunks(props.text), [props.text]);
+  const [only] = chunks;
   return (
-    <ScrollView
-      directionalLockEnabled
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={styles.codeScroll}
-    >
-      <SelectableText
-        selectable={props.selectable !== false}
-        selectionColor={color.selectionHighlight}
-        style={styles.codeText}
-      >
-        {props.text}
-      </SelectableText>
+    <ScrollView directionalLockEnabled horizontal showsHorizontalScrollIndicator={false}>
+      {chunks.length === 1 && only !== undefined ? (
+        <CodeChunk padded selectable={selectable} text={only} />
+      ) : (
+        <View style={styles.codeChunks}>
+          {chunks.map((chunk, index) => (
+            <CodeChunk key={index} padded={false} selectable={selectable} text={chunk} />
+          ))}
+        </View>
+      )}
     </ScrollView>
   );
 }
@@ -424,6 +458,13 @@ export function PlainProse(props: {
   );
 }
 
+const codeLine = {
+  color: color.textSoft,
+  fontFamily: monoFontFamily,
+  fontSize: 13,
+  lineHeight: 18,
+};
+
 const styles = StyleSheet.create({
   androidMenuAnchor: { bottom: 0, left: 0, position: "absolute" },
   block: {
@@ -433,12 +474,10 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   bubbleText: { ...type.bubble, color: color.text },
-  codeScroll: { maxHeight: 320 },
+  codeChunk: codeLine,
+  codeChunks: { paddingHorizontal: space[12], paddingVertical: space[10] },
   codeText: {
-    color: color.textSoft,
-    fontFamily: monoFontFamily,
-    fontSize: 13,
-    lineHeight: 18,
+    ...codeLine,
     paddingHorizontal: space[12],
     paddingVertical: space[10],
   },

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  EditingClipboardItemSchema,
   editingClipboardMaxBytes,
   editingClipboardMaxItems,
   editingClipboardPartMaxBytes,
@@ -291,12 +292,15 @@ export async function publishClipboardItems(
   items: readonly EngineClipboardItem[] | null,
   send: (message: BrowserRuntimeServerMessage) => Promise<void>,
 ): Promise<void> {
-  const size = items?.reduce((sum, item) => sum + item.bytes.length, 0) ?? 0;
-  if (!items?.length || size === 0) {
+  const publishable = items?.filter(
+    (item) => EditingClipboardItemSchema.shape.type.safeParse(item.type).success,
+  );
+  const size = publishable?.reduce((sum, item) => sum + item.bytes.length, 0) ?? 0;
+  if (!publishable?.length || size === 0) {
     if (message.type === "clipboard.result") await send({ ...message, outcome: "empty" });
     return;
   }
-  if (size > editingClipboardMaxBytes || items.length > editingClipboardMaxItems) {
+  if (size > editingClipboardMaxBytes || publishable.length > editingClipboardMaxItems) {
     await send({
       type: "clipboard.result",
       operationId: message.operationId,
@@ -306,13 +310,13 @@ export async function publishClipboardItems(
     });
     return;
   }
-  const descriptors: EditingClipboardItem[] = items.map((item) => ({
+  const descriptors: EditingClipboardItem[] = publishable.map((item) => ({
     type: item.type,
     size: item.bytes.length,
     ...(item.name ? { name: item.name } : {}),
   }));
   await send({ ...message, items: descriptors });
-  const bytes = Buffer.concat(items.map((item) => Buffer.from(item.bytes)));
+  const bytes = Buffer.concat(publishable.map((item) => Buffer.from(item.bytes)));
   for (let index = 0; index < editingClipboardPartCount(descriptors); index++)
     await send({
       type: "clipboard.part",

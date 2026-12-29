@@ -236,7 +236,7 @@ export class DictationController {
   /** The input handler has already adopted the displayed text plus the person's edit. */
   release(owner: string): void {
     if (this.#snapshot.notice?.owner === owner) this.dismissNotice();
-    if (this.#session?.target.owner === owner)
+    if (this.#session?.target.owner === owner && !this.#session.download)
       this.#terminate(this.#session, "cancelled", null, true);
   }
 

@@ -315,6 +315,10 @@ export class ScheduleResource<Wire, Data> {
 }
 export class SchedulesClient {
   readonly list: ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>;
+  readonly #byThread = new Map<
+    string,
+    ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>
+  >();
   readonly #details = new Map<string, ScheduleResource<TriggerDetail, ScheduleDetail>>();
   readonly #keys = new Map<string, string>();
   readonly #actions: ReturnType<
@@ -352,17 +356,36 @@ export class SchedulesClient {
               },
         ),
     });
-    this.list = new ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>(
-      client,
-      () => listAutomations(client),
+    this.list = this.#listResource();
+  }
+  #listResource(
+    anchorThreadId?: string,
+  ): ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]> {
+    return new ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>(
+      this.client,
+      () => listAutomations(this.client, anchorThreadId),
       scheduleList,
       false,
       (summaries, snapshot) =>
         summaries.map(
-          ({ anchorThreadId }) =>
-            snapshot.threads.find(({ id }) => id === anchorThreadId) ?? { id: anchorThreadId },
+          ({ anchorThreadId: id }) => snapshot.threads.find((row) => row.id === id) ?? { id },
         ),
     );
+  }
+  #invalidateLists(): void {
+    this.list.invalidate();
+    for (const resource of this.#byThread.values()) resource.invalidate();
+  }
+  listFor(
+    anchorThreadId?: string | null,
+  ): ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]> {
+    if (!anchorThreadId) return this.list;
+    let resource = this.#byThread.get(anchorThreadId);
+    if (!resource) {
+      resource = this.#listResource(anchorThreadId);
+      this.#byThread.set(anchorThreadId, resource);
+    }
+    return resource;
   }
   detail(triggerId: string): ScheduleResource<TriggerDetail, ScheduleDetail> {
     let resource = this.#details.get(triggerId);
@@ -395,7 +418,7 @@ export class SchedulesClient {
       type: "trigger.cancel",
     });
     this.detail(triggerId).invalidate();
-    this.list.invalidate();
+    this.#invalidateLists();
     if (answer.type !== "trigger.cancel") return null;
     if (answer.stoppingOccurrenceId === occurrenceId) return "Stopping";
     if (!answer.canceledOccurrenceIds.includes(occurrenceId)) return null;
@@ -422,7 +445,7 @@ export class SchedulesClient {
       if (outcome.kind === "confirmed") {
         this.#keys.delete(identity);
         this.detail(triggerId).invalidate();
-        this.list.invalidate();
+        this.#invalidateLists();
       } else if (outcome.kind === "unconfirmed") this.detail(triggerId).invalidate();
     });
     return pending;

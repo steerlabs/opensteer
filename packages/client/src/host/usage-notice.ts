@@ -62,7 +62,7 @@ export function usageLimitNotice(input: UsageLimitNoticeInput): UsageLimitNotice
   const model = selection.modelSelection;
   const connection = observedAccountConnection(placement.observedConnections);
   const usage = connection ? currentConnectionUsage(connection, now, model) : null;
-  const refusedRun = latestUsageLimitRun(input.entries ?? []);
+  const refusedRun = latestUsageLimitRun(input.entries ?? [], selection.harnessInstanceId);
   // A refusal from an expired window must not keep that window alive, even when
   // a separate healthy window (such as a weekly window) remains active.
   const refusalExpired =
@@ -208,13 +208,20 @@ function usageEpisodeKey(
 }
 
 /** The latest Run's id when it was refused for want of capacity; any later Run clears it. */
-function latestUsageLimitRun(
+export function latestUsageLimitRun(
   entries: readonly TranscriptEntry[],
+  harnessInstanceId?: string,
 ): Extract<TranscriptEntry, { kind: "run" }> | null {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry?.kind === "selection") return null;
     if (entry?.kind !== "run") continue;
+    if (
+      harnessInstanceId !== undefined &&
+      entry.harnessInstanceId !== undefined &&
+      entry.harnessInstanceId !== harnessInstanceId
+    )
+      return null;
     return entry.status === "failed" && entry.error?.code === harnessUsageLimitFailureCode
       ? entry
       : null;
