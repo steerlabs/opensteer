@@ -126,7 +126,7 @@ export function replyParts(text: string): readonly ReplyPart[] {
     parts.push({ kind: "code", language, source, text: body });
   };
 
-  for (const line of text.split("\n")) {
+  for (const line of text.split(/\r?\n/u)) {
     if (fence !== null) {
       const closing = closingFence.exec(line)?.[1];
       const closes =
