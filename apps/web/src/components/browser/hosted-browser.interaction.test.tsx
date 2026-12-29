@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { frontTabCases } from "@opensteer/client/test-support";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createId, TabSchema, ThreadIdSchema } from "@opensteer/core";
@@ -25,6 +26,7 @@ let receive: (data: unknown) => void;
 const wire = vi.hoisted(() => ({
   failNext: vi.fn(),
   silent: vi.fn(),
+  presented: vi.fn(),
   loseList: vi.fn(),
   history: vi.fn(),
   post: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock(import("./hosted-frame-host.js"), async (importOriginal) => ({
         v: 1,
         caps: {
           loading: true,
+          presented: !!wire.presented(),
           files: true,
           documentId: true,
           history: !!wire.history(),
@@ -609,6 +612,7 @@ it("reopens the selected page if the replacement connects but never sends its ta
 });
 
 it("keeps the same person frame behind New tab, creates once on Enter and releases it with the workspace", async () => {
+  wire.presented.mockReturnValueOnce(true);
   const { page, open, browser } = await hostedWorkspace();
   const surface = page.querySelector("[data-live-page]")!;
   await click(element(".side-new__main"));
@@ -619,12 +623,23 @@ it("keeps the same person frame behind New tab, creates once on Enter and releas
   expect(wire.post).toHaveBeenLastCalledWith({ t: "visibility", visible: false, focused: false });
   await typeInto(field, "https://example.org/next");
   expect(wire.clear).not.toHaveBeenCalled();
-  await pressEnter(field);
-  await until("no create", () =>
-    expect(wire.post).toHaveBeenCalledWith(expect.objectContaining({ t: "new-tab", typed: true })),
-  );
+  // Let the discrete event commit, then allow React's deferred work. A ready
+  // browser can start the new page in the first commit under the opening cover.
+  let sentOnEnter = 0;
+  await act(async () => {
+    flushSync(() => {
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }),
+      );
+    });
+    sentOnEnter = wire.post.mock.calls.filter(([m]) => m.t === "new-tab").length;
+  });
+  expect(page.querySelector(".browser-stage .place-state")).not.toBeNull();
+  await resize(390);
+  expect(page.querySelector(".browser-stage .place-state")).not.toBeNull();
   const creates = wire.post.mock.calls.filter(([m]) => m.t === "new-tab");
   expect(creates).toHaveLength(1);
+  expect(creates[0]![0]).toMatchObject({ typed: true, url: "https://example.org/next" });
   expect(browser.frame.visible).toBe(true);
   expect(surface.isConnected).toBe(true);
   const first = browser.getSnapshot().tabs[0]!;
@@ -640,6 +655,13 @@ it("keeps the same person frame behind New tab, creates once on Enter and releas
   await until("did not select new tab", () =>
     element('[data-browser-tab="' + browser.id("next") + '"]'),
   );
+  await act(async () => receive({ t: "presented", tabId: "one" }));
+  expect(browser.getSnapshot().painted).toBe(false);
+  await act(async () => receive({ t: "presented", tabId: "next" }));
+  expect(browser.getSnapshot().painted).toBe(true);
+  expect(surface.closest("[hidden],[inert]")).toBeNull();
+  expect(page.querySelector(".browser-stage .place-state, .browser-input-cover")).toBeNull();
+  expect(sentOnEnter).toBe(1);
   expect(surface.isConnected).toBe(true);
   expect(wire.load).toHaveBeenCalledOnce();
   expect(open).toHaveBeenCalledOnce();
