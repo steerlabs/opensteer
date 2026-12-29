@@ -580,6 +580,8 @@ export const MainComputerStatusSchema = z.object({
       cloudComputerIsOlder: z.literal(true).optional(),
       /** The other computer asked for nothing for a day. */
       targetSilent: z.literal(true).optional(),
+      /** The other computer is no device of this Opensteer any more: signed out, or removed. */
+      targetGone: z.literal(true).optional(),
       /**
        * Two files or folders, by their paths in Agent home, whose names are one name on the other
        * computer's disk, as `Notes.md` and `notes.md` are on most Macs: one has to be renamed.

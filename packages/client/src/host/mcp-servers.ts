@@ -31,6 +31,8 @@ type McpServersClient = Pick<HostClient, "dispatch"> & {
 };
 
 const freshMs = 30_000;
+/** An answer that took this long may lack servers that needed longer. */
+const slowMs = 10_000;
 
 /** What needs a hand comes first and what was never signed in to last; a switch moves nothing. */
 const rank = { failed: 0, off: 1, on: 1, "sign-in": 2 } as const satisfies Record<
@@ -115,26 +117,30 @@ function createMcpServers(
     publish({ servers: servers ?? null });
   };
 
+  const ask = async (keepOrder: boolean): Promise<void> => {
+    const began = ++step;
+    const answer = unwrapRpcResult(await client.rpc["harness.mcpServers.list"](account));
+    const servers = answer.servers.map((server) => {
+      const later = chosen.get(server.name);
+      return later && (later.at > began || view.saving.has(server.name))
+        ? { ...server, status: later.status }
+        : server;
+    });
+    // Where each stands on screen now; one that is new goes last.
+    const places = new Map(keepOrder ? view.servers?.map(({ name }, place) => [name, place]) : []);
+    const place = ({ name }: McpServer) => places.get(name) ?? places.size;
+    readAt = now();
+    publish({ servers: servers.sort((a, b) => place(a) - place(b) || byNeed(a, b)) });
+  };
   const read = (keepOrder = false): Promise<void> => {
     if (reading) return reading;
-    const began = ++step;
+    const askedAt = now();
     publish({ error: null, reading: true });
     reading = (async () => {
       try {
-        const answer = unwrapRpcResult(await client.rpc["harness.mcpServers.list"](account));
-        const servers = answer.servers.map((server) => {
-          const later = chosen.get(server.name);
-          return later && (later.at > began || view.saving.has(server.name))
-            ? { ...server, status: later.status }
-            : server;
-        });
-        // Where each stands on screen now; one that is new goes last.
-        const places = new Map(
-          keepOrder ? view.servers?.map(({ name }, place) => [name, place]) : [],
-        );
-        const place = ({ name }: McpServer) => places.get(name) ?? places.size;
-        readAt = now();
-        publish({ servers: servers.sort((a, b) => place(a) - place(b) || byNeed(a, b)) });
+        await ask(keepOrder);
+        // What came is on screen. Its computer still waits for the rest, and tells whoever asks now.
+        if (now() - askedAt >= slowMs) await ask(true).catch(() => undefined);
       } catch (error) {
         publish({ error: homeFailureText(error, "Couldn’t read the MCP servers.") });
       } finally {

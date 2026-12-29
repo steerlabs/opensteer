@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { lstat, mkdir, rm, truncate } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, truncate } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -18,6 +18,8 @@ import { MoveRecordSchema, type MoveFilesPort, type MoveRecord } from "./main-co
 
 const recordName = "main-computer-move.v2.json";
 const attemptsName = "main-computer-moves";
+/** In an ended attempt's folder: the record it had. */
+const leftName = "left.json";
 /**
  * How long a download may go without a byte before it is given up and tried again: the old main
  * computer may sleep or leave the network mid-download, and nothing else ends a connection to it.
@@ -154,6 +156,43 @@ export class NativeMoveFiles implements MoveFilesPort {
   async removeAttempt(transferId: string): Promise<void> {
     await rm(this.#attempt(transferId), { force: true, recursive: true });
     await syncDirectory(path.join(this.#root, attemptsName)).catch(() => undefined);
+  }
+
+  async leave(record: MoveRecord): Promise<void> {
+    await this.#ensureAttempt(record.transferId);
+    await replacePrivateFileAtomically(
+      path.join(this.#attempt(record.transferId), leftName),
+      JSON.stringify(MoveRecordSchema.parse(record)),
+    );
+  }
+
+  async left(): Promise<readonly MoveRecord[]> {
+    const attempts = path.join(this.#root, attemptsName);
+    const entries = await readdir(attempts, { withFileTypes: true }).catch((error: unknown) => {
+      if (nodeErrorCode(error) === "ENOENT") return [];
+      throw error;
+    });
+    const left: MoveRecord[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        // A folder without a note is a move under way, or of an app that wrote none.
+        const note = path.join(attempts, entry.name, leftName);
+        const text = await readPrivateFileText(note, 16 * 1_024, {
+          exposed: () => new Error("The note of an ended move is not private."),
+          invalid: () => new Error("The note of an ended move can't be read."),
+        });
+        const record = text === undefined ? null : MoveRecordSchema.parse(JSON.parse(text));
+        if (record?.transferId === entry.name) left.push(record);
+      } catch {
+        // Nobody can say whose that one is; the others are looked at all the same.
+      }
+    }
+    return left;
+  }
+
+  async takeUp(transferId: string): Promise<void> {
+    await rm(path.join(this.#attempt(transferId), leftName), { force: true });
   }
 
   #attempt(transferId: string): string {

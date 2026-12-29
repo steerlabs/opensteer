@@ -62,13 +62,16 @@ interface CodexMcpListInput {
   readonly off: readonly string[];
   readonly ownNames: ReadonlySet<string>;
   readonly version?: string | undefined;
+  /** Given the whole list when the answer is only what each server said by itself. */
+  readonly late?: ((whole: Promise<readonly HarnessMcpServer[]>) => void) | undefined;
 }
 
 export async function listCodexMcpServers(
   client: CodexMcpClient,
   input: CodexMcpListInput,
 ): Promise<readonly HarnessMcpServer[]> {
-  const whole = listAtOnce(client, input);
+  let complete = false;
+  const whole = listAtOnce(client, input).finally(() => (complete = true));
   if (!input.version || !meetsMinimumVersion(input.version, asksByNameFrom)) return whole;
   const after = (ms: number) =>
     new Promise<undefined>((resolve) => {
@@ -81,7 +84,10 @@ export async function listCodexMcpServers(
   return Promise.race([
     whole,
     named.then(
-      ([servers]) => servers,
+      ([servers]) => {
+        if (!complete) input.late?.(whole);
+        return servers;
+      },
       () => whole,
     ),
   ]);

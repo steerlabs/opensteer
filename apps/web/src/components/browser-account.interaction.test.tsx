@@ -172,6 +172,27 @@ describe("a sign-in in this browser that ended", () => {
     expect(text()).toBe("Signing you in…");
   });
 
+  it("says that Opensteer moved once more right after that, and goes on with one press", async () => {
+    window.sessionStorage.setItem("opensteer.left-to-sign-in", JSON.stringify([Date.now(), ""]));
+    const replace = await ended(Promise.resolve(Response.json({ stands: true })));
+    await vi.waitFor(() => expect(text()).toContain("Opensteer moved to another computer"));
+    expect(text()).not.toContain("ended");
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => button("Continue").click());
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${portalOrigin}/auth/sign-in?silent=1`);
+    expect(text()).toBe("Signing you in…");
+  });
+
+  it("offers the other ways to sign in there, and still doesn't say that it ended", async () => {
+    window.sessionStorage.setItem("opensteer.left-to-sign-in", JSON.stringify([Date.now(), ""]));
+    await ended(Promise.resolve(Response.json({ stands: true })));
+    await vi.waitFor(() => expect(text()).toContain("Opensteer moved to another computer"));
+    await act(async () => button("Sign in another way").click());
+    expect(text()).toContain("Sign in again");
+    expect(text()).toContain("Continue with Google");
+    expect(text()).not.toContain("ended");
+  });
+
   it("is asked for where it ran out or somebody ended it", async () => {
     let answer!: (response: Response) => void;
     const replace = await ended(new Promise((resolve) => (answer = resolve)));

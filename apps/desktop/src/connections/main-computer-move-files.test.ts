@@ -62,6 +62,46 @@ afterEach(async () => {
 const mode = async (file: string) => (await stat(file)).mode & 0o777;
 
 describe("the move's files on this Mac", () => {
+  it("finds an ended move by its note until its folder goes", async () => {
+    const files = new NativeMoveFiles({ dataDirectory: directory });
+    expect(await files.left()).toEqual([]);
+    const record = {
+      schemaVersion: 2,
+      account: { issuer: "https://account.example", subject: "acct_one" },
+      kind: "change",
+      deploymentId: "dep_one",
+      transferId: "dtr_1",
+      claimantKey: "A".repeat(43),
+      step: "copying",
+      hostInstanceId: "hin_new",
+      promoteRunnerId: "run_mac",
+      archiveBytes: null,
+      archiveId: "arc_1",
+      refusedDownloads: 0,
+    } as const;
+    // A move under way has a folder, too.
+    await files.writeSecret("dtr_2", "data-key", "key");
+    await files.leave(record);
+    expect(await mode(path.join(directory, "main-computer-moves", "dtr_1", "left.json"))).toBe(
+      0o600,
+    );
+    expect(await files.left()).toEqual([record]);
+    // Whatever else lies there hides none of them.
+    const attempts = path.join(directory, "main-computer-moves");
+    await writeFile(path.join(attempts, ".DS_Store"), "x");
+    await files.leave({ ...record, transferId: "dtr_0" });
+    await writeFile(path.join(attempts, "dtr_0", "left.json"), "{", { mode: 0o600 });
+    expect(await files.left()).toEqual([record]);
+    // Its move goes on: the note goes, and nothing else of the folder.
+    await files.writeSecret("dtr_1", "data-key", "key");
+    await files.takeUp("dtr_1");
+    expect(await files.left()).toEqual([]);
+    expect(await readFile(files.path("dtr_1", "data-key"), "utf8")).toBe("key\n");
+    await files.leave(record);
+    await files.removeAttempt("dtr_1");
+    expect(await files.left()).toEqual([]);
+  });
+
   it("keeps the record, the key and the token readable only by this user, and removes them", async () => {
     const files = new NativeMoveFiles({ dataDirectory: directory });
     await files.writeRecord({

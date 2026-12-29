@@ -721,9 +721,10 @@ export class HarnessRegistry {
     definition: HarnessInstanceDefinition,
     start: HarnessDefinitionStart,
     off: readonly string[],
+    late?: (whole: Promise<readonly McpServer[]>) => void,
   ): Promise<readonly McpServer[]> {
     const { context, servers } = await this.#mcpServers(definition, start);
-    return servers.list(context, off);
+    return servers.list(context, off, late);
   }
 
   async signInToMcpServer(

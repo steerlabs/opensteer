@@ -694,13 +694,23 @@ export class CodexHarnessDriver implements HarnessDriver {
 
   readonly mcpServers: HarnessMcpServers = {
     stateKinds: ["ambient"],
-    list: async (context, off) => {
+    list: async (context, off, late) => {
       const { client, close, version } = await this.#openMcpServers(context);
+      let handedOn = false;
       try {
-        const ownNames = codexOwnMcpServerNames;
-        return await listCodexMcpServers(client, { off, ownNames, version });
+        return await listCodexMcpServers(client, {
+          off,
+          ownNames: codexOwnMcpServerNames,
+          version,
+          late:
+            late &&
+            ((whole) => {
+              handedOn = true;
+              late(whole.finally(close));
+            }),
+        });
       } finally {
-        await close();
+        if (!handedOn) await close();
       }
     },
     signIn: async (context, name) => {

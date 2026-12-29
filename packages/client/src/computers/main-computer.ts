@@ -45,6 +45,8 @@ export const mainComputerCopy = {
   "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
   "switch.silent":
     "Couldn’t switch. The other computer stopped answering. Everything is still on {computer}.",
+  "switch.gone":
+    "Couldn’t switch. The other computer was signed out or removed. Everything is still on {computer}.",
   "switch.sameName":
     "Couldn’t switch. “{one}” and “{other}” have the same name on the other computer. Rename one of them in your agents’ folder, then switch again.",
   "switch.olderCloud":
@@ -353,6 +355,7 @@ export function mainComputerStayedLine(
   if (!status?.stayed) return null;
   if (status.stayed.cloudComputerIsOlder)
     return mainComputerWords("switch.olderCloud", { computer });
+  if (status.stayed.targetGone) return mainComputerWords("switch.gone", { computer });
   if (status.stayed.targetSilent) return mainComputerWords("switch.silent", { computer });
   if (status.stayed.sameName) {
     const [one, other] = status.stayed.sameName;

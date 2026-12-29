@@ -277,6 +277,7 @@ import {
   readMainComputer,
   resumeAfterRestore,
   readMainComputerName,
+  mainComputerTargetGone,
   resolveMainComputerTarget,
   settleSealedHomeWork,
   AttachmentStore,
@@ -6617,6 +6618,7 @@ export async function createHostRuntime(
             }
             return resolved;
           },
+          targetGone: (target) => mainComputerTargetGone(database, target),
           estimateBytes: () => readHomeDatabaseBytes(database),
           renewLease: async () => {
             await leaseKeeper?.renewNow();

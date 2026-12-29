@@ -136,6 +136,7 @@ it("has the files at the Cloud Computer before anybody moves, and sends only wha
       if (target.kind !== "cloud-computer") throw new Error("Only a Cloud Computer here");
       return target;
     },
+    targetGone: async () => false,
     renewLease: async () => undefined,
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
   });

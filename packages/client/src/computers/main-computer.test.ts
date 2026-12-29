@@ -238,6 +238,21 @@ describe("the computer Opensteer can switch to", () => {
           stayed: {
             reason: "write-failed",
             at: "2026-12-26T01:00:00.000Z",
+            targetGone: true,
+          },
+        },
+        "MacBook Pro",
+      ),
+    ).toBe(
+      "Couldn’t switch. The other computer was signed out or removed. Everything is still on MacBook Pro.",
+    );
+    expect(
+      mainComputerStayedLine(
+        {
+          ...status("ok"),
+          stayed: {
+            reason: "write-failed",
+            at: "2026-12-26T01:00:00.000Z",
             sameName: ["plans/notes.md", "plans/{one}.md"],
           },
         },

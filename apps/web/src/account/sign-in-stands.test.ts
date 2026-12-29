@@ -23,7 +23,7 @@ afterEach(() => {
 it("goes by what the computer says of the sign-in this browser holds", async () => {
   for (const stands of [true, false]) {
     home.mockResolvedValueOnce(Response.json({ stands }));
-    expect(await signInStands()).toBe(stands);
+    expect(await signInStands()).toBe(stands ? "leaves" : "ended");
   }
   expect(home.mock.calls[0]?.[0]).toBe(new URL(sessionExchangePath, window.location.origin).href);
 });
@@ -35,7 +35,7 @@ it("asks the person at once at an Opensteer that says no, or doesn't know the qu
       { status: 404 },
     ),
   );
-  expect(await signInStands()).toBe(false);
+  expect(await signInStands()).toBe("ended");
   expect(home).toHaveBeenCalledOnce();
 });
 
@@ -53,36 +53,41 @@ describe("while the computer that answers is still starting", () => {
     home.mockImplementation(async () => Response.json({ stands: true }));
     const stands = signInStands();
     await vi.advanceTimersByTimeAsync(30_000);
-    await expect(stands).resolves.toBe(true);
+    await expect(stands).resolves.toBe("leaves");
     expect(home).toHaveBeenCalledTimes(nothingYet.length + 1);
   });
 
   it("asks the person after a minute without one", async () => {
     vi.useFakeTimers();
     home.mockImplementation(nothingYet[1]!);
-    let answer: boolean | undefined;
+    let answer: string | undefined;
     void signInStands().then((stands) => {
       answer = stands;
     });
     await vi.advanceTimersByTimeAsync(50_000);
     expect(answer).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(answer).toBe(false);
+    // It doesn't say that it ended: nobody knows.
+    expect(answer).toBe("unsure");
   });
 });
 
 it("leaves once by itself, not in a circle", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   home.mockImplementation(async () => Response.json({ stands: true }));
-  expect(await signInStands()).toBe(true);
+  expect(await signInStands()).toBe("leaves");
   leaveToSignIn(website);
   expect(window.location.replace).toHaveBeenCalledExactlyOnceWith(website);
-  // It came back without a sign-in.
+  // It came back, and Opensteer switched once more, or it came back without a sign-in: either
+  // way nobody ended the one it holds, and it doesn't say so.
   returnToPlace();
-  expect(await signInStands()).toBe(false);
+  expect(await signInStands()).toBe("moved");
+  // One that did end is said, however soon.
+  home.mockImplementationOnce(async () => Response.json({ stands: false }));
+  expect(await signInStands()).toBe("ended");
   // A later switch is another matter.
   vi.setSystemTime(Date.now() + 61_000);
-  expect(await signInStands()).toBe(true);
+  expect(await signInStands()).toBe("leaves");
 });
 
 it("brings the tab back to where it was, once", () => {

@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { OpensteerError } from "@opensteer/core";
+import type { HarnessMcpServer } from "@opensteer/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexMcpSignIns, listCodexMcpServers, signInToCodexMcpServer } from "./mcp-servers.js";
 
@@ -119,7 +120,11 @@ describe("a list one server holds back", () => {
   const never = Number.POSITIVE_INFINITY;
   const listed = async (
     client: ReturnType<typeof holding>,
-    input: { readonly off?: readonly string[]; readonly version?: string } = {},
+    input: {
+      readonly late?: (whole: Promise<readonly HarnessMcpServer[]>) => void;
+      readonly off?: readonly string[];
+      readonly version?: string;
+    } = {},
   ) => {
     const from = Date.now();
     const request = { off: [], ownNames, version: "0.178.0", ...input };
@@ -161,6 +166,37 @@ describe("a list one server holds back", () => {
       seconds: 13,
     });
     expect(client.asked).toEqual(["all", "fast", "slow", "silent", "company.docs", "service"]);
+  });
+
+  it("hands on the whole list where the answer came before it", async () => {
+    const late = vi.fn<(whole: Promise<readonly HarnessMcpServer[]>) => void>();
+    const client = holding({ fast: 40, slow: 15_000 });
+    expect(await listed(client, { late })).toEqual({
+      result: [
+        ["fast", "on", undefined],
+        ["slow", "failed", "It didn't answer within 10 seconds"],
+      ],
+      seconds: 13,
+    });
+    expect(late).toHaveBeenCalledOnce();
+    expect((await late.mock.calls[0]![0]).map(({ name, status }) => [name, status])).toEqual([
+      ["fast", "on"],
+      ["slow", "on"],
+    ]);
+
+    // One that never answers holds it back for as long as the question for all may take.
+    const given = vi.fn((whole: Promise<readonly HarnessMcpServer[]>) => {
+      whole.catch(() => undefined);
+    });
+    const held = holding({ fast: 40, silent: never });
+    const from = Date.now();
+    await listed(held, { late: given });
+    await expect(given.mock.calls[0]![0]).rejects.toThrow("timed out");
+    expect(Date.now() - from).toBe(35_000);
+
+    const soon = vi.fn();
+    await listed(holding({ fast: 40, brought: 8_000 }, { plugin: "brought" }), { late: soon });
+    expect(soon).not.toHaveBeenCalled();
   });
 
   it("starts no server twice when the list comes soon", async () => {

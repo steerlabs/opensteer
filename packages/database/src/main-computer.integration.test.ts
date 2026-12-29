@@ -36,6 +36,7 @@ import {
   moveStopKey,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
+  mainComputerTargetGone,
   resolveMainComputerTarget,
 } from "./main-computer-store.js";
 import { createId, DeviceIdSchema, ThreadAccessModeSchema, type DeviceId } from "@opensteer/core";
@@ -966,6 +967,13 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     await expect(
       resolveMainComputerTarget(database, { kind: "cloud-computer", computerId: "cc_new" }, {}),
     ).resolves.toEqual({ kind: "cloud-computer", computerId: "cc_new" });
+    // What a move under way asks of its target.
+    for (const [target, isGone] of [
+      [{ kind: "device", deviceId: studio }, false],
+      [{ kind: "device", deviceId: gone }, true],
+      [{ kind: "cloud-computer" }, false],
+    ] as const)
+      expect(await mainComputerTargetGone(database, target)).toBe(isGone);
     expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
   });
 

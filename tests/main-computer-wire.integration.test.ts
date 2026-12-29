@@ -423,6 +423,7 @@ integration("main computer wire agreement: real Host client against real Account
       deploymentId: host.deploymentId,
       hostInstanceId: host.hostInstanceId,
       resolveTarget: input.resolveTarget,
+      targetGone: async () => false,
       renewLease: () => keeper.renewNow(),
       now: () => clock.wall(),
       retry: new AccountRetry(() => 50),

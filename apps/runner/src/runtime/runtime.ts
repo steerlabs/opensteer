@@ -671,6 +671,9 @@ const unprovenStopLastResortMs = 10_000;
 const harnessAuthenticationLifetimeMs = 15 * 60_000;
 /** Starting a dozen servers on a busy computer takes far longer than any other question to it. */
 const mcpServersReadTimeoutMs = 40_000;
+/** An app asks once more after a slow answer. That starts no servers again. */
+const slowMcpServersMs = 8_000;
+const slowMcpServersKeptMs = 3_000;
 const toolDeltaOmissionMarker = "\n… additional live output omitted; final tool output follows …\n";
 const toolDeltaContentMaxBytes = toolOutputTextMaxBytes - utf8ByteLength(toolDeltaOmissionMarker);
 
@@ -2190,20 +2193,29 @@ export class RunnerRuntime {
   }
 
   readonly #mcpServerReads = new Map<HarnessInstanceId, Promise<readonly McpServer[]>>();
+  /** Each has an engine open that ends with it, also one nobody is told of any more. */
+  readonly #openMcpServerReads = new Set<Promise<void>>();
 
   #mcpServerAccount(id: HarnessInstanceId) {
     return { profileDirectory: harnessProfileDirectory(this.#privateStateDirectory, id) };
   }
 
-  /** Lists an account's own MCP servers. Everyone asking at once shares one start of them. */
+  /**
+   * Lists an account's own MCP servers. Everyone asking at once shares one start of them, and
+   * whoever asks right after a slow answer gets what came late.
+   */
   listMcpServers(harness: HarnessInstanceDefinition): Promise<readonly McpServer[]> {
     const reading = this.#mcpServerReads.get(harness.id);
     if (reading) return reading;
     const deadline = AbortSignal.timeout(mcpServersReadTimeoutMs);
+    const began = performance.now();
+    let late: Promise<readonly McpServer[]> | undefined;
     const read = (async () => {
       const options = await this.#providerStateOptions(harness.driverKind);
       const { providerState } = await prepareHarnessProviderState(harness, options);
       const { off } = await readMcpServerChoices(providerState);
+      const bounded = (servers: readonly McpServer[]) =>
+        boundedMcpServers(servers, engineDiagnosticSecrets(options.environment));
       const servers = await this.#harnesses.listMcpServers(
         harness,
         {
@@ -2213,21 +2225,48 @@ export class RunnerRuntime {
           workingDirectory: this.#privateStateDirectory,
         },
         off,
+        (whole) => {
+          late = whole.then(bounded);
+          late.catch(() => undefined);
+        },
       );
-      return boundedMcpServers(servers, engineDiagnosticSecrets(options.environment));
-    })()
-      .catch((error: unknown) => {
-        if (!deadline.aborted) throw error;
-        throw new OpensteerError({
-          code: "timeout",
-          message: "The MCP servers didn’t answer in time. Try again.",
-          retryable: true,
-        });
-      })
-      .finally(() => {
-        if (this.#mcpServerReads.get(harness.id) === read) this.#mcpServerReads.delete(harness.id);
+      return bounded(servers);
+    })().catch((error: unknown) => {
+      if (!deadline.aborted) throw error;
+      throw new OpensteerError({
+        code: "timeout",
+        message: "The MCP servers didn’t answer in time. Try again.",
+        retryable: true,
       });
-    this.#mcpServerReads.set(harness.id, read);
+    });
+    const open = (reading: Promise<unknown>) => {
+      const ended = reading.then(
+        () => undefined,
+        () => undefined,
+      );
+      this.#openMcpServerReads.add(ended);
+      void ended.then(() => this.#openMcpServerReads.delete(ended));
+    };
+    open(read);
+    const reads = this.#mcpServerReads;
+    const follow = (current: Promise<readonly McpServer[]>, next?: typeof current) => {
+      // A choice made meanwhile let go of it already.
+      if (reads.get(harness.id) !== current) return;
+      if (!next) return void reads.delete(harness.id);
+      reads.set(harness.id, next);
+      const over = () => follow(next);
+      next.then(over, over);
+    };
+    read.then(
+      (servers) => {
+        const slow = performance.now() - began >= slowMcpServersMs;
+        const kept = () => sleep(slowMcpServersKeptMs, servers, { ref: false });
+        if (late) open(late);
+        follow(read, late ? late.catch(() => servers) : slow ? kept() : undefined);
+      },
+      () => follow(read),
+    );
+    reads.set(harness.id, read);
     return read;
   }
 
@@ -2401,6 +2440,7 @@ export class RunnerRuntime {
       });
     }
     this.#harnessMaintenance.add(harnessInstanceId);
+    this.#mcpServerReads.delete(harnessInstanceId);
     try {
       await this.#cancelBackgroundText((attempt) => attempt.accountId === harnessInstanceId);
       await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
@@ -2744,6 +2784,8 @@ export class RunnerRuntime {
     if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
     const accountReady = state.status === "ready" && !entry.mcpServer;
     if (state.status === "ready") {
+      // Whoever asks from now on hears what the sign-in changed.
+      this.#mcpServerReads.delete(harnessInstanceId);
       this.#harnesses.recycle(harnessInstanceId);
       // A task's idle engine may still hold work it started, and its next message replaces one
       // that has other servers; the account's own sign-in leaves none that could go on.
@@ -4828,6 +4870,7 @@ export class RunnerRuntime {
     await this.#watchSupervisor.close();
     await Promise.all([
       settlesWithin([...this.#harnessAuthenticationStartups], 2_000),
+      settlesWithin([...this.#openMcpServerReads], 2_000),
       settlesWithin([...this.#installationTasks], 2_000),
       settlesWithin(
         [...this.#driverInstallationInspections, ...this.#foregroundInstallationProbes],
