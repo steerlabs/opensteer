@@ -4,7 +4,6 @@ import {
   sectionAutomations,
   type HostClient,
   type HostSnapshot,
-  type ScheduleItem,
   type ScheduleState,
 } from "@opensteer/client/host";
 import { useHostSelector, useMinuteClock, useSchedules } from "@opensteer/client/react";
@@ -40,8 +39,8 @@ export type SchedulesScreenProps = StaticScreenProps<{
  * what repeats, what waits for an event, what is paused, and Opensteer's own
  * upkeep. A row opens the automation; its thread is one tap from there.
  *
- * With a `threadId`, from that conversation's menu, it lists that
- * conversation's automations only (`inConversation`), and its title says so.
+ * With a `threadId`, from that conversation's menu, it asks the Home for that
+ * conversation's family only, and its title says so.
  *
  * It reads only while it is in front: the list is a Host read this screen
  * asks for, never part of attaching, and a screen covered by another releases
@@ -57,24 +56,6 @@ export function SchedulesScreen(props: SchedulesScreenProps): ReactNode {
       hostClient={hostClient}
       threadId={threadId ?? null}
     />
-  );
-}
-
-/**
- * Whether an automation is one conversation's, as the Host lists a
- * conversation's family: anchored to it, or to a task it started for the
- * automation to run in, which no Assignment handed work.
- */
-export function inConversation(
-  item: Pick<ScheduleItem, "anchor">,
-  threadId: string,
-  snapshot: Pick<HostSnapshot, "assignments" | "threads">,
-): boolean {
-  const anchor = item.anchor.threadId;
-  if (anchor === threadId) return true;
-  return (
-    snapshot.threads.find(({ id }) => id === anchor)?.parentThreadId === threadId &&
-    !Object.values(snapshot.assignments).some(({ workerThread }) => workerThread.id === anchor)
   );
 }
 
@@ -138,12 +119,6 @@ export function ScheduleProblem(props: {
   return state.status === "ready" ? null : <PlaceholderRows />;
 }
 
-const selectFamily = (snapshot: HostSnapshot) => snapshot;
-const sameFamily = (
-  left: Pick<HostSnapshot, "assignments" | "threads">,
-  right: Pick<HostSnapshot, "assignments" | "threads">,
-) => left.assignments === right.assignments && left.threads === right.threads;
-
 function ScheduleList(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -153,16 +128,8 @@ function ScheduleList(props: {
   const navigation = useNavigation();
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  const state = useSchedules(hostClient, undefined, focused && foreground);
-  const every = useShownSchedule(state);
-  const family = useHostSelector(hostClient, selectFamily, sameFamily);
-  const items = useMemo(
-    () =>
-      every === null || threadId === null
-        ? every
-        : every.filter((item) => inConversation(item, threadId, family)),
-    [every, family, threadId],
-  );
+  const state = useSchedules(hostClient, undefined, focused && foreground, threadId);
+  const items = useShownSchedule(state);
   const now = useMinuteClock(focused && foreground);
 
   // A new one is asked for in words: in a new task from Home, or in the conversation that listed these.
@@ -192,9 +159,10 @@ function ScheduleList(props: {
   const reload = useCallback(
     () =>
       schedulesClient(hostClient)
-        .list.refresh()
+        .listFor(threadId)
+        .refresh()
         .catch(() => undefined),
-    [hostClient],
+    [hostClient, threadId],
   );
   const open = useCallback(
     (triggerId: string) =>

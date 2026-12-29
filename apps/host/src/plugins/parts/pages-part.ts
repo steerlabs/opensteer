@@ -337,7 +337,7 @@ export class PagesPart {
           Object.entries(pages.bundle).map(async ([path, entry]) => ({
             path,
             contentType: entry.contentType,
-            bytes: await this.#verified(join(this.#blobsDirectory, entry.sha256), entry),
+            bytes: await this.#verified(this.#blobsDirectory, entry),
           })),
         )
       : [{ path: "index.html", ...(await this.#htmlFile(pages, "/")) }];
@@ -386,7 +386,7 @@ export class PagesPart {
     if (path !== "/" || !pages.sha256 || !pages.sizeBytes) throw unavailable();
     return {
       contentType: "text/html; charset=utf-8",
-      bytes: await this.#verified(join(this.#directory, pages.sha256), {
+      bytes: await this.#verified(this.#directory, {
         sha256: pages.sha256,
         sizeBytes: pages.sizeBytes,
       }),
@@ -418,15 +418,17 @@ export class PagesPart {
     if (!entry) throw unavailable();
     return {
       contentType: entry.contentType,
-      bytes: await this.#verified(join(this.#blobsDirectory, entry.sha256), entry),
+      bytes: await this.#verified(this.#blobsDirectory, entry),
     };
   }
 
   /** The stored bytes, only when they still are what the version recorded. */
   async #verified(
-    path: string,
+    directory: string,
     expected: { readonly sha256: string; readonly sizeBytes: number },
   ): Promise<Buffer> {
+    if (!digestName.test(expected.sha256)) throw unavailable();
+    const path = join(directory, expected.sha256);
     const info = await stat(path).catch(() => null);
     if (!info || info.size !== expected.sizeBytes) throw unavailable();
     const bytes = await readFile(path).catch(() => null);

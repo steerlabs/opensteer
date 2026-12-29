@@ -70,6 +70,7 @@ export function ConversationLinksProvider(props: {
     /** The devices the menu offers; the address doesn't change them. */
     const places = () => {
       const snapshot = hostClient.getSnapshot();
+      if (snapshot.connection === "offline") return [];
       return linkPlaces(snapshot, {
         conversationRunnerId: conversationRunner(snapshot),
         hereId: here.runnerId,
@@ -91,6 +92,7 @@ export function ConversationLinksProvider(props: {
       });
     };
     let cachedMenuKey = "";
+    let cachedConnection: unknown = null;
     let cachedMachines: unknown = null;
     let cachedHomes: unknown = null;
     let cachedEnvironments: unknown = null;
@@ -98,6 +100,7 @@ export function ConversationLinksProvider(props: {
     const menuSignature = (): string => {
       const snapshot = hostClient.getSnapshot();
       if (
+        snapshot.connection === cachedConnection &&
         snapshot.machines === cachedMachines &&
         snapshot.browserProfileHomes === cachedHomes &&
         snapshot.environments === cachedEnvironments &&
@@ -105,6 +108,7 @@ export function ConversationLinksProvider(props: {
       ) {
         return cachedMenuKey;
       }
+      cachedConnection = snapshot.connection;
       cachedMachines = snapshot.machines;
       cachedHomes = snapshot.browserProfileHomes;
       cachedEnvironments = snapshot.environments;
@@ -164,8 +168,12 @@ export function ConversationLinksProvider(props: {
                 { group: 0, id: "open", image: "arrow.up.right", title: "Open" },
                 { group: 1, id: "copy", image: "doc.on.doc", title: "Copy" },
               ];
+        if (classifyHref(url).kind === "mail")
+          return [
+            { group: 0, id: "outside", image: "arrow.up.right", title: "Open" },
+            { group: 1, id: "copy-link", image: "link", title: "Copy link" },
+          ];
         const hold = places();
-        if (hold.length === 0) return [];
         return [
           ...hold.map((place) => ({
             group: 0,

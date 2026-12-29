@@ -2,20 +2,7 @@ import { useEffect, useState } from "react";
 import type { HostClient, MessageEntry } from "../host/client.js";
 import { hydrateTranscriptMessage } from "../host/transcript.js";
 import { useTranscriptBody } from "./use-transcript-body.js";
-import {
-  useItemText,
-  useThreadTranscriptSelector,
-  type ThreadTranscriptSnapshot,
-} from "./use-thread-transcript.js";
-
-const selectBodyScope = ({ generation, synchronized }: ThreadTranscriptSnapshot) => ({
-  generation,
-  synchronized,
-});
-const sameBodyScope = (
-  left: ReturnType<typeof selectBodyScope>,
-  right: ReturnType<typeof selectBodyScope>,
-) => left.generation === right.generation && left.synchronized === right.synchronized;
+import { useItemText } from "./use-thread-transcript.js";
 
 export function useTranscriptMessage(
   client: HostClient | null,
@@ -28,21 +15,12 @@ export function useTranscriptMessage(
     itemId && threadId ? client?.getThreadItemText(threadId) : undefined,
     itemId,
   );
-  const needsBody = expanded && message.previewTruncated === true;
-  const transcript = useThreadTranscriptSelector(
-    client,
-    needsBody && itemId ? threadId : null,
-    selectBodyScope,
-    sameBodyScope,
-    false,
-  );
   const body = useTranscriptBody({
     client,
     threadId,
     itemId,
     revision: message.itemRevision,
-    generation: transcript.generation,
-    enabled: needsBody && transcript.synchronized,
+    enabled: expanded && message.previewTruncated === true,
   }).data?.body;
   const revisionKey = `${itemId ?? message.id}:${message.itemRevision ?? ""}`;
   const [retained, setRetained] = useState<{
@@ -85,22 +63,14 @@ export function useTranscriptText(input: {
     threadId && itemId ? client?.getThreadItemText(threadId, nodeId) : undefined,
     itemId,
   );
-  const transcript = useThreadTranscriptSelector(
-    client ?? null,
-    input.expanded && !nodeId && itemId ? threadId : null,
-    selectBodyScope,
-    sameBodyScope,
-    false,
-  );
-  const ready = nodeId !== undefined ? true : transcript.synchronized;
   const body = useTranscriptBody({
     client,
     threadId,
     nodeId,
     itemId,
     revision: input.revision,
-    generation: input.generation ?? transcript.generation,
-    enabled: input.expanded && ready,
+    generation: input.generation,
+    enabled: input.expanded,
   }).data?.body;
   const revisionKey = `${itemId ?? ""}:${input.revision ?? ""}`;
   const [retained, setRetained] = useState<{

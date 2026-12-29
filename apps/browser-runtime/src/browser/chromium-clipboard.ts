@@ -8,7 +8,11 @@ import type {
   EngineClipboardItem,
   EngineClipboardScope,
 } from "@opensteer/browser-runtime-core";
-import { editingClipboardMaxBytes, editingClipboardMaxItems } from "@opensteer/protocol/editing";
+import {
+  editingClipboardMaxBytes,
+  editingClipboardMaxItems,
+  editingClipboardMimeTypePattern,
+} from "@opensteer/protocol/editing";
 
 const representations = z
   .array(z.object({ type: z.string(), data: z.string() }))
@@ -139,11 +143,13 @@ export class ChromiumClipboard implements EngineClipboard {
 
   async #fingerprint(): Promise<z.infer<typeof fingerprints>> {
     const fingerprint = await this.#page.evaluate(
-      async ({ maximum, items }) => {
+      async ({ maximum, items, pattern }) => {
+        const allowed = new RegExp(pattern);
         const result: { type: string; size: number; digest: string }[] = [];
         let total = 0;
         for (const item of await navigator.clipboard.read()) {
           for (const type of item.types) {
+            if (type.length > 255 || !allowed.test(type)) continue;
             const blob = await item.getType(type);
             total += blob.size;
             if (total > maximum || result.length >= items) return null;
@@ -159,7 +165,11 @@ export class ChromiumClipboard implements EngineClipboard {
         }
         return result;
       },
-      { maximum: editingClipboardMaxBytes, items: editingClipboardMaxItems },
+      {
+        maximum: editingClipboardMaxBytes,
+        items: editingClipboardMaxItems,
+        pattern: editingClipboardMimeTypePattern.source,
+      },
     );
     if (fingerprint === null)
       throw new BrowserRuntimeError("bad_message", "Clipboard data exceeds its bound.", {
@@ -169,23 +179,32 @@ export class ChromiumClipboard implements EngineClipboard {
   }
 
   async #read(): Promise<z.infer<typeof representations>> {
-    const data = await this.#page.evaluate(async (maximum) => {
-      const result: { type: string; data: string }[] = [];
-      let total = 0;
-      for (const item of await navigator.clipboard.read()) {
-        for (const type of item.types) {
-          const blob = await item.getType(type);
-          total += blob.size;
-          if (total > maximum || result.length >= 16) return null;
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          let binary = "";
-          for (let at = 0; at < bytes.length; at += 8192)
-            binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
-          result.push({ type, data: btoa(binary) });
+    const data = await this.#page.evaluate(
+      async ({ maximum, items, pattern }) => {
+        const allowed = new RegExp(pattern);
+        const result: { type: string; data: string }[] = [];
+        let total = 0;
+        for (const item of await navigator.clipboard.read()) {
+          for (const type of item.types) {
+            if (type.length > 255 || !allowed.test(type)) continue;
+            const blob = await item.getType(type);
+            total += blob.size;
+            if (total > maximum || result.length >= items) return null;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let binary = "";
+            for (let at = 0; at < bytes.length; at += 8192)
+              binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+            result.push({ type, data: btoa(binary) });
+          }
         }
-      }
-      return result;
-    }, editingClipboardMaxBytes);
+        return result;
+      },
+      {
+        maximum: editingClipboardMaxBytes,
+        items: editingClipboardMaxItems,
+        pattern: editingClipboardMimeTypePattern.source,
+      },
+    );
     if (data === null)
       throw new BrowserRuntimeError("bad_message", "Clipboard data exceeds its bound.", {
         reason: "clipboard-too-large",

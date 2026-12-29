@@ -4,6 +4,7 @@ import {
   harnessDriverLabel,
   isFreeModel,
   sameExecutionChoice,
+  threadAccessModeAtMost,
   ThreadAccessModeSchema,
   type ExecutionPreferences,
   type ThreadAccessMode,
@@ -23,6 +24,7 @@ import type { StoredMessage } from "./message-outbox.js";
 import { placementForSelection, runsChosenExecution } from "./model-catalog.js";
 import { outboxLane } from "./pending-send.js";
 import { accountGettingReady, type ThreadPlacementOption } from "./thread-placement.js";
+import { usageLimitReached } from "./usage-notice.js";
 
 /**
  * What the person picked for the message they are writing. It is part of the draft: Send carries
@@ -275,24 +277,80 @@ export function rememberFreePick(
 }
 
 /**
- * Makes a choice the task's own at once, where there is no message to carry it: Voice, and moving
- * off an account whose usage ran out.
+ * Makes a choice the task's own at once, where there is no message to carry it: Voice, moving off
+ * an account whose usage ran out, and Resume. `chosenMode` is the task's own unless the person
+ * picked another.
  */
 export async function applyTaskExecution(
   client: Pick<HostClient, "updateThreadAccess" | "updateThreadExecution">,
   thread: Pick<ThreadSummary, "accessMode" | "id">,
   selection: ExecutionSelection,
   placements: readonly ThreadPlacementOption[],
-): Promise<void> {
+  chosenMode: ThreadAccessMode = thread.accessMode,
+): Promise<ThreadSummary> {
   const placement = placementForSelection(placements, selection);
-  const accessMode = placement ? engineAccessMode(thread.accessMode, placement) : thread.accessMode;
+  const accessMode = placement ? engineAccessMode(chosenMode, placement) : chosenMode;
   if (accessMode === null) throw new Error("This AI needs more access than the task has.");
-  // The mode only ever narrows here, so it can stand alone should the Home refuse the engine.
+  // Before the engine, whose switch can start work. The mode only narrows or is the person's own
+  // choice, so it can stand alone should the Home refuse the engine.
   if (accessMode !== thread.accessMode) await client.updateThreadAccess(thread.id, accessMode);
-  await client.updateThreadExecution(thread.id, {
+  return client.updateThreadExecution(thread.id, {
     harnessInstanceId: selection.harnessInstanceId,
     modelSelection: selection.modelSelection,
   });
+}
+
+type ComposerPick = {
+  readonly execution: SentExecution | undefined;
+  readonly selection: ExecutionSelection;
+};
+
+/** Whether a composer pick moves a stopped task onto another AI that can run now. */
+export function pickedOtherReadyAi(
+  thread: Pick<ThreadSummary, "harnessInstanceId">,
+  pick: ComposerPick,
+  placements: readonly ThreadPlacementOption[],
+  now?: number,
+): boolean {
+  if (!pick.execution || pick.selection.harnessInstanceId === thread.harnessInstanceId)
+    return false;
+  const placement = placementForSelection(placements, pick.selection);
+  return (
+    placement?.available === true &&
+    !placement.reportedSignedOut &&
+    !usageLimitReached(placement, pick.selection.modelSelection, now)
+  );
+}
+
+/**
+ * Resumes a stopped reply on the composer's picked AI and in the mode it shows, or resumes a held
+ * queue as it stands.
+ */
+export async function resumeTaskExecution(
+  client: Pick<
+    HostClient,
+    "resumeThreadInputQueue" | "updateThreadAccess" | "updateThreadExecution"
+  >,
+  thread: Pick<ThreadSummary, "accessMode" | "id">,
+  resume: { readonly runId?: string | undefined },
+  pick: ComposerPick & { readonly keptAccessMode: ThreadAccessMode },
+  placements: readonly ThreadPlacementOption[],
+): Promise<void> {
+  if (resume.runId && pick.execution) {
+    // Without a mode of its own the pick shows the next message's, which counts where it is stricter.
+    const kept = threadAccessModeAtMost(pick.keptAccessMode, thread.accessMode)
+      ? pick.keptAccessMode
+      : thread.accessMode;
+    const updated = await applyTaskExecution(
+      client,
+      thread,
+      pick.selection,
+      placements,
+      pick.execution.accessMode ?? kept,
+    );
+    if (updated.status === "running") return;
+  }
+  await client.resumeThreadInputQueue(thread.id, resume.runId);
 }
 
 /** The transcript's one line where a reply ran on something else than the one before it. */

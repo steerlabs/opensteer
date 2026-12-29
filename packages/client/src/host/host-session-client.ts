@@ -1809,6 +1809,11 @@ export class HttpHostClient {
     };
   }
 
+  getNodeTranscript(threadId: string, nodeId: string) {
+    const scope = this.#detailScope(threadId, nodeId);
+    return scope && this.#stream.peekDetail(scope)?.transcript;
+  }
+
   async readTranscriptItem(threadId: string, itemId: string, nodeId?: string) {
     if (!nodeId) return this.#reader(threadId)?.body(itemId);
     const scope = this.#detailScope(threadId, nodeId);

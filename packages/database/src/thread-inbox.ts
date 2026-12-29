@@ -861,7 +861,7 @@ type QueuedPick = Pick<Selectable<ThreadInputTable>, "execution"> &
  * taken the chat to the other owner since it was sent, and then the message goes on with the
  * chat's own choice.
  */
-async function inputPick(
+export async function inputPick(
   tx: Kysely<DatabaseSchema>,
   chat: Pick<TaskChoice, "harnessInstanceId">,
   { execution, authoritySource }: QueuedPick,
@@ -4870,6 +4870,8 @@ export async function ensureQueuedRun(
     readonly hasPendingWork?: boolean;
     readonly parentsLocked?: boolean;
     readonly validatedRequesterId?: UserId;
+    /** The account whose usage limit was just reached: what would run on it now does not start. */
+    readonly exhaustedAccount?: ThreadRow["harnessInstanceId"];
   } = {},
 ): Promise<{
   readonly command: CommandRow | null;
@@ -5078,6 +5080,7 @@ export async function ensureQueuedRun(
   }
   if (!seed) return { command: null, run: null };
   thread = inputChoice(thread, await inputPick(transaction, thread, seed));
+  if (thread.harnessInstanceId === options.exhaustedAccount) return { command: null, run: null };
   const connectionId = thread.originConnectionId ?? seed.connectionId;
   // Until it starts, a Run shows the task's choice and the session it would continue; it starts
   // on the choice then (`startRunOnTaskChoice`). Compaction is of its own session.

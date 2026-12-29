@@ -364,47 +364,27 @@ describe("Schedules", () => {
     const summaries = await f.summaries();
     const seed = summaries[0]!;
     const anchor = ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0de");
-    const thread = f.snapshot().threads[0]!;
-    // A task it started for an automation to run in, and a task it handed work to.
-    const ownTask = {
-      ...thread,
-      id: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d1"),
-      parentThreadId: anchor,
-    };
-    const worker = {
-      ...thread,
-      id: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d2"),
-      parentThreadId: anchor,
-    };
-    const assignment = Object.values(f.snapshot().assignments)[0]!;
-    f.emit({
-      assignments: {
-        ...f.snapshot().assignments,
-        [assignment.id]: {
-          ...assignment,
-          parentThreadId: anchor,
-          workerThread: { ...assignment.workerThread, id: worker.id },
-        },
-      },
-      threads: [...f.snapshot().threads, { ...thread, id: anchor }, ownTask, worker],
-    });
+    const ownTaskId = ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d1");
+    const workerId = ThreadIdSchema.parse("thr_00000000-0000-4000-8000-00000000c0d2");
     const trigger = (name: string, anchorThreadId: typeof anchor) => ({
       ...seed,
       anchorThreadId,
       id: createId("trigger"),
       name,
     });
-    f.list.mockResolvedValue({
+    const family = [
+      trigger("Its own reminder", anchor),
+      trigger("Its own task's watch", ownTaskId),
+    ];
+    f.list.mockImplementation(async (input) => ({
       ok: true,
       data: {
-        triggers: [
-          ...summaries,
-          trigger("Its own reminder", anchor),
-          trigger("Its own task's watch", ownTask.id),
-          trigger("The worker's own reminder", worker.id),
-        ],
+        triggers:
+          input.anchorThreadId === anchor
+            ? family
+            : [...summaries, ...family, trigger("The worker's own reminder", workerId)],
       },
-    });
+    }));
     harness.routes = [
       { name: "Home", params: { deploymentId } },
       { name: "Thread", params: { deploymentId, threadId: anchor } },
@@ -419,6 +399,7 @@ describe("Schedules", () => {
     );
     expect(rows.sort()).toEqual(["Its own reminder", "Its own task's watch"]);
     expect(screen.textContent).not.toContain(seed.name);
+    expect(f.list.mock.calls[0]?.[0]).toEqual({ anchorThreadId: anchor });
   });
 
   it("opens the schedule a row names", async () => {

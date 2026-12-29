@@ -1803,8 +1803,9 @@ export class BrowserController {
     // The pointer of a viewer that is gone leaves the page, before anything sent after this. One that
     // only pointed may have no lane by now. An agent's stays: each of its programs lets go of the
     // page at its end, and the next goes on in the menu it opened.
+    const left = producerLeft(message);
     const pointedAt = new Set<BrowserSurfaceId>();
-    if (producerLeft(message))
+    if (left)
       for (const [surfaceId, { owner }] of this.hoverOwners)
         if (owner === producer) {
           pointedAt.add(surfaceId);
@@ -1817,7 +1818,10 @@ export class BrowserController {
         lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
-      lane.cancel((entry) => inputProducer(entry) === producer);
+      // A blur releases held keys without dropping a read-only copy already queued behind them.
+      lane.cancel(
+        (entry) => inputProducer(entry) === producer && (left || entry.type !== "clipboard.copy"),
+      );
       return concerned ? [{ surfaceId, done: lane.enqueue(message, true) }] : [];
     });
   }

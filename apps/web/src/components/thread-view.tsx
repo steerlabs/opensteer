@@ -68,9 +68,11 @@ import {
   type ExecutionComputer,
   applyTaskExecution,
   lastOwnMessage,
+  pickedOtherReadyAi,
   placementForSelection,
   quietReturn,
   readsAsConversation,
+  resumeTaskExecution,
   taskWorkView,
   threadActivity,
   threadComposerPlaceholder,
@@ -1631,7 +1633,8 @@ const ThreadView = memo(function ThreadView({
       : threadResume({
           entries,
           heldCount: held ? inputQueue!.items.length : 0,
-          limited: heldByLimit,
+          limited:
+            heldByLimit && (held || !pickedOtherReadyAi(thread, execution, executionPlacements)),
           pendingRequest: dockedRequests.length > 0,
           thread,
         });
@@ -2326,7 +2329,13 @@ const ThreadView = memo(function ThreadView({
                       resume
                         ? async () => {
                             try {
-                              await hostClient.resumeThreadInputQueue(thread.id, resume.runId);
+                              await resumeTaskExecution(
+                                hostClient,
+                                thread,
+                                resume,
+                                execution,
+                                executionPlacements,
+                              );
                             } catch (error) {
                               reportFailure("resume this task")(error);
                             }
@@ -2372,10 +2381,12 @@ const ThreadView = memo(function ThreadView({
                 {readOnlyVoice ||
                 dock.composerHidden ||
                 endedOriginMessage !== null ||
-                usageLimit !== null ? null : (
+                (usageLimit !== null &&
+                  execution.selection.harnessInstanceId === thread.harnessInstanceId) ? null : (
                   <UsageNotice
                     action={
-                      usageAlternative
+                      usageAlternative &&
+                      execution.selection.harnessInstanceId === thread.harnessInstanceId
                         ? {
                             disabled: usageAlternativeBlocked,
                             label: updatingExecution ? "Switching…" : "Switch account",
@@ -2393,7 +2404,7 @@ const ThreadView = memo(function ThreadView({
                     entries={entries}
                     placements={executionPlacements}
                     returnFocusTo={composerInputRef}
-                    selection={threadSelection}
+                    selection={execution.selection}
                   />
                 )}
               </div>

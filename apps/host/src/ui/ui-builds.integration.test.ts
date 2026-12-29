@@ -834,6 +834,29 @@ it("lets no narrowly granted agent publish or choose an interface, on either pla
   });
 });
 
+it("ignores a build row with an invalid file checksum", async () => {
+  await withHome(async (host, home) => {
+    await writeStamp(join(home, "build"));
+    await writeFile(join(home, "build", "index.html"), "<!doctype html><title>Mine</title>");
+    const build = await publish(host, "build");
+    const entry = {
+      path: "assets/other-12345678.js",
+      sha256: "../beside.js",
+      sizeBytes: 20,
+      contentType: "text/javascript; charset=utf-8",
+    };
+    await sql`update ui_builds set files = files || ${JSON.stringify([entry])}::jsonb
+      where build_id = ${build.buildId}`.execute(host.host.store.database);
+    const manifest = await page(host, `/v1/ui/builds/${build.buildId}/manifest`, {
+      ...apiVersionHeaders(),
+      cookie: host.sessionCookie,
+    });
+    expect(manifest.status).toBe(404);
+    // The person still has an interface.
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+  });
+});
+
 it("refuses screens on a Home with no separate address for pages, and takes the layout alone", async () => {
   await withHome(async (host, home) => {
     const plugin = await installPagePlugin(host, home);

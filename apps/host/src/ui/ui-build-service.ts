@@ -107,6 +107,14 @@ const phoneGuide = "references/phone.md of opensteer:interface";
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+/** A file's name here is the checksum of its bytes, as each build's row keeps it. */
+const checksum = UiBuildFileSchema.shape.sha256;
+const StoredBuildSchema = z.object({
+  buildId: UiBuildIdSchema,
+  files: z.array(z.object({ sha256: checksum })),
+});
+/** Whether a row names its build and its files as this Home does; any other is not served. */
+const namesItsFiles = (row: unknown) => StoredBuildSchema.safeParse(row).success;
 const unique = (ids: readonly (string | null)[]) =>
   [...new Set(ids.filter((id): id is string => id !== null))].sort();
 
@@ -270,6 +278,7 @@ export class UiBuildService {
         const kept: WebBuild[] = [];
         let active: WebBuild | null = null;
         for (const row of rows) {
+          if (!namesItsFiles(row)) continue;
           const build = {
             key: row.buildId + "." + row.activations,
             files: new Map(row.files.map((file) => [file.path, file])),
@@ -310,7 +319,7 @@ export class UiBuildService {
       .where("buildId", "=", buildId)
       .where("revoked", "=", false)
       .executeTakeFirst();
-    if (!row || (!row.active && !row.activations)) throw notFound();
+    if (!row || (!row.active && !row.activations) || !namesItsFiles(row)) throw notFound();
     const files = row.files;
     const stored = {
       manifest: {
@@ -325,7 +334,9 @@ export class UiBuildService {
     return stored;
   }
 
+  /** Where the file with this checksum is kept. Nothing else has a place here. */
   blobPath(sha256: string): string {
+    if (!checksum.safeParse(sha256).success) throw notFound();
     return join(this.#directory, sha256);
   }
 

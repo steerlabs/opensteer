@@ -43,6 +43,7 @@ import {
   continueOnMainOffer,
   passwordsSetupOffer,
   incomingTranscriptMessages,
+  latestUsageLimitRun,
   managerWords,
   observedPosition,
   placementAccountTitle,
@@ -385,6 +386,12 @@ function failedRead(resource: string, retry: () => void): ActionLineValue {
   });
 }
 
+type AnchorAttempt = { readonly id: string; readonly retryOn?: number };
+
+/** True once an anchored history read is in flight, landed, missing, or waiting on a newer connection. */
+const anchorSettled = (held: AnchorAttempt | null, id: string, revision: number): boolean =>
+  held?.id === id && (held.retryOn === undefined || held.retryOn === revision);
+
 /** The pane's complete read set; maps and run entries are scoped to this Thread. */
 function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
   const voiceHistory = voiceHistoryMode(snapshot, threadId);
@@ -701,6 +708,46 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () => hostClient.connection.getSnapshot().readyRevision,
   );
   useEffect(() => setFailure(null), [readyRevision]);
+  const latestRevision = useRef(readyRevision);
+  latestRevision.current = readyRevision;
+  const [anchorRetry, setAnchorRetry] = useState(0);
+  const loadThrough = useCallback(
+    (
+      ref: { current: AnchorAttempt | null },
+      id: string,
+      throughItemId: string,
+      onMissing: (retry: () => void) => void,
+    ): void => {
+      const run = (): void => {
+        const startedAt = latestRevision.current;
+        ref.current = { id };
+        setFailure(null);
+        const retryLater = () => {
+          ref.current = { id, retryOn: startedAt };
+          if (latestRevision.current !== startedAt) setAnchorRetry((count) => count + 1);
+        };
+        void hostClient
+          .loadEarlierTranscript(threadId, { throughItemId })
+          .then((landed) => {
+            if (!landed && ref.current?.id === id) retryLater();
+          })
+          .catch((error) => {
+            if (ref.current?.id !== id) return;
+            if (
+              (error as { code?: unknown } | null)?.code === "not_found" ||
+              isMissingClientResource(classifyClientFailure(error))
+            )
+              onMissing(run);
+            else {
+              retryLater();
+              setFailure(failedRead("that update", run));
+            }
+          });
+      };
+      run();
+    },
+    [hostClient, threadId],
+  );
   // A task whose computer was removed can never run again; one whose origin ended takes no more
   // messages either. Either says so where the composer was.
   const computerRemoved = taskComputerRemoved({
@@ -915,40 +962,29 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
    * the reader on that message with tail-follow off so arriving work does not
    * pull them away from what they came to read.
    */
-  const anchored = useRef<string | null>(null);
+  const anchored = useRef<AnchorAttempt | null>(null);
   useEffect(() => {
     if (
       !threadDetail.synchronized ||
       anchorMessageId === null ||
-      anchored.current === anchorMessageId
+      anchorSettled(anchored.current, anchorMessageId, readyRevision)
     )
       return;
-    anchored.current = anchorMessageId;
     follow(false);
-    const open = (): void => {
-      setFailure(null);
-      void hostClient
-        .loadEarlierTranscript(threadId, { throughItemId: anchorMessageId })
-        .catch((error) => {
-          if (anchored.current !== anchorMessageId) return;
-          const gap = isMissingClientResource(classifyClientFailure(error))
-            ? missingWorkAfterRestore(snapshot.restoredFrom)
-            : undefined;
-          setFailure(
-            gap
-              ? { key: anchorMessageId, text: gap, tone: "muted" }
-              : failedRead("that update", open),
-          );
-        });
-    };
-    open();
+    loadThrough(anchored, anchorMessageId, anchorMessageId, (retry) => {
+      const gap = missingWorkAfterRestore(snapshot.restoredFrom);
+      setFailure(
+        gap ? { key: anchorMessageId, text: gap, tone: "muted" } : failedRead("that update", retry),
+      );
+    });
   }, [
     anchorMessageId,
+    anchorRetry,
     follow,
-    hostClient,
+    loadThrough,
+    readyRevision,
     snapshot.restoredFrom,
     threadDetail.synchronized,
-    threadId,
   ]);
   const anchor = useMemo(
     () =>
@@ -1019,7 +1055,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     requestId !== null && (threadDetail.requests ?? []).some((request) => request.id === requestId);
   // An answer not loaded yet is loaded by extending history backward while staying tail-anchored.
   // One the Host no longer holds ends the link; nothing is paged through.
-  const soughtReceipt = useRef<string | null>(null);
+  const soughtReceipt = useRef<AnchorAttempt | null>(null);
   useEffect(() => {
     if (
       requestId === null ||
@@ -1027,23 +1063,21 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       receiptId !== null ||
       pendingRequest ||
       !threadDetail.synchronized ||
-      soughtReceipt.current === requestId
+      anchorSettled(soughtReceipt.current, requestId, readyRevision)
     )
       return;
-    soughtReceipt.current = requestId;
-    const seek = (): void => {
-      setFailure(null);
-      void hostClient
-        .loadEarlierTranscript(threadId, { throughItemId: `request:${requestId}` })
-        .catch((error) => {
-          // Gone, the link is spent; a read that failed on the way is the reader's to try again.
-          if ((error as { code?: unknown } | null)?.code === "not_found")
-            revealed.current = requestId;
-          else setFailure(failedRead("that update", seek));
-        });
-    };
-    seek();
-  }, [hostClient, pendingRequest, receiptId, requestId, threadDetail.synchronized, threadId]);
+    loadThrough(soughtReceipt, requestId, `request:${requestId}`, () => {
+      revealed.current = requestId;
+    });
+  }, [
+    anchorRetry,
+    loadThrough,
+    pendingRequest,
+    readyRevision,
+    receiptId,
+    requestId,
+    threadDetail.synchronized,
+  ]);
 
   // The navigation bar carries the task's name, where it works and its state,
   // and it is fed primitives rather than the Thread: a title that has not
@@ -1382,15 +1416,20 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : threadResume({
           entries,
           heldCount: held ? inputQueue!.items.length : 0,
-          limited: heldByLimit,
+          limited: heldByLimit && held,
           pendingRequest: dockableRequests.some(({ status }) => status === "pending"),
           thread,
         });
   const resumable = resumed !== null;
   const resumeRunId = resumed?.runId;
   const resume = useMemo(
-    () => (resumable ? (resumeRunId ? { runId: resumeRunId } : {}) : null),
-    [resumable, resumeRunId],
+    () =>
+      resumable
+        ? resumeRunId
+          ? { ...(heldByLimit ? { limited: true as const } : {}), runId: resumeRunId }
+          : {}
+        : null,
+    [heldByLimit, resumable, resumeRunId],
   );
   // The composer redraws for these alone, never for a task's every streamed event.
   const choice = useMemo(
@@ -1424,17 +1463,18 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     }),
     [reconnecting, snapshot.executionResourcesLoaded, snapshot.executionResourcesUnreadable],
   );
+  const usageLimitRun = useMemo(() => latestUsageLimitRun(entries), [entries]);
   const usageNotice = useMemo(
     () =>
-      thread === null || viewerUserId === null || usageLimit !== null
+      !voiceThread || thread === null || viewerUserId === null || usageLimit !== null
         ? null
         : usageLimitNotice({
-            entries,
+            ...(usageLimitRun ? { entries: [usageLimitRun] } : {}),
             placements,
             scope: { deploymentId, userId: viewerUserId },
             selection: thread,
           }),
-    [deploymentId, entries, placements, thread, usageLimit, viewerUserId],
+    [deploymentId, placements, thread, usageLimit, usageLimitRun, viewerUserId, voiceThread],
   );
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TranscriptItem>) =>
@@ -2224,7 +2264,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   disabledReason={disabledReason}
                   readOnly={thread.status === "archived"}
                   drafts={client.drafts}
-                  usageNotice={usageNotice}
+                  usageLimitRun={usageLimitRun}
+                  usageLimitShown={usageLimit !== null}
                   highlightRequestId={props.requestId}
                   hostClient={props.hostClient}
                   mutationGate={mutationGate}

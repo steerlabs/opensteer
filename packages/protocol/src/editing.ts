@@ -564,16 +564,15 @@ export const editingClipboardMaxParts = Math.ceil(
 );
 export const editingClipboardMaxItems = 16;
 
+export const editingClipboardMimeTypePattern =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
 /**
  * One clipboard representation. Its bytes (UTF-8 for text) follow in order
  * across the operation's parts, after the bytes of the items before it.
  */
 export const EditingClipboardItemSchema = z.strictObject({
-  type: z
-    .string()
-    .min(1)
-    .max(255)
-    .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/),
+  type: z.string().min(1).max(255).regex(editingClipboardMimeTypePattern),
   name: z.string().min(1).max(255).optional(),
   size: z.number().int().nonnegative().max(editingClipboardMaxBytes),
 });

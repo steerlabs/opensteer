@@ -41,14 +41,17 @@ import {
   findRoute,
   isPlacementPending,
   mutationIdempotencyKey,
+  pickedOtherReadyAi,
   placementForSelection,
+  resumeTaskExecution,
   runStopRequested,
   threadComposerPlaceholder,
+  usageLimitNotice,
   type HostClient,
   type HostSnapshot,
+  type RunEntry,
   type ThreadPlacementOption,
   type ThreadSummary,
-  type UsageLimitNotice,
 } from "@opensteer/client/host";
 import {
   attachmentMaxBytes,
@@ -163,7 +166,7 @@ export const Composer = memo(function Composer(props: {
   readonly focusDraft?: number;
   readonly running: boolean;
   /** What Resume goes on with after a stop or a failure: the empty bar's circle. Null for nothing. */
-  readonly resume?: { readonly runId?: string } | null;
+  readonly resume?: { readonly limited?: true; readonly runId?: string } | null;
   readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
@@ -171,8 +174,10 @@ export const Composer = memo(function Composer(props: {
   /** Why the model and access settings cannot be changed right now, or null. */
   readonly settingsDisabledReason: string | null;
   readonly threadId: string;
-  /** The line under the bar while this Thread's account is out of plan capacity. */
-  readonly usageNotice?: UsageLimitNotice | null;
+  /** Latest refused usage-limit run in the transcript, if any. */
+  readonly usageLimitRun?: RunEntry | null;
+  /** True while the turn's own usage-limit card is shown for the task's current account. */
+  readonly usageLimitShown?: boolean;
   readonly user: AuthenticatedUser;
   /** Home's composer, which offers the voice button beside the microphone. */
   readonly voice?: boolean;
@@ -210,6 +215,26 @@ export const Composer = memo(function Composer(props: {
     placements,
     thread: choice,
   });
+  const usageNotice = useMemo(
+    () =>
+      props.usageLimitShown && execution.selection.harnessInstanceId === choice.harnessInstanceId
+        ? null
+        : usageLimitNotice({
+            ...(props.usageLimitRun ? { entries: [props.usageLimitRun] } : {}),
+            placements,
+            scope: { deploymentId, userId },
+            selection: execution.selection,
+          }),
+    [
+      choice.harnessInstanceId,
+      deploymentId,
+      execution.selection,
+      placements,
+      props.usageLimitRun,
+      props.usageLimitShown,
+      userId,
+    ],
+  );
   const placement = placementForSelection(placements, execution.selection);
   const route = findRoute(placements, execution.selection);
   const modelName = useModelName(
@@ -261,7 +286,7 @@ export const Composer = memo(function Composer(props: {
     label: "resume the task",
     done: "resumed",
     execute: async () => {
-      await hostClient.resumeThreadInputQueue(threadId, props.resume?.runId);
+      await resumeTaskExecution(hostClient, choice, props.resume ?? {}, execution, placements);
     },
   });
   // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
@@ -392,7 +417,11 @@ export const Composer = memo(function Composer(props: {
     presenting: room.compact ? inUse : menuHeld,
     quote: quote !== null,
     readOnly,
-    resumable: props.resume != null && !executionBlockedReason && !executionPending,
+    resumable:
+      props.resume != null &&
+      !(props.resume.limited && !pickedOtherReadyAi(choice, execution, placements)) &&
+      !executionBlockedReason &&
+      !executionPending,
     running: props.running,
     sending,
     text: displayedText,
@@ -727,9 +756,7 @@ export const Composer = memo(function Composer(props: {
           <AppText role="caption">Show more requests</AppText>
         </Pressable>
       ) : null}
-      {view.readOnly ? null : (
-        <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
-      )}
+      {view.readOnly ? null : <UsageNotice notice={usageNotice} onOpen={props.onChangeModel} />}
       {done ? (
         <ComposerNotice icon="checkmark.circle">Done · Sending reopens it</ComposerNotice>
       ) : null}
