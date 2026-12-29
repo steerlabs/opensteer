@@ -118,7 +118,7 @@ export function Frame({
   // Admission has its own input cover. Only a new choice can arm a retained page again.
   const offerKeyboard = useRef(true);
   const lastTab = useRef(tabId);
-  const links = useRef<{ opener: string; child: string; closed: boolean }[]>([]);
+  const links = useRef<{ opener: string; child: string; returnKeyboard?: boolean }[]>([]);
   const keeper = useRef<HTMLDivElement>(null);
   const hold = useRef<LetterHold | null>(null);
   const report = useRef<() => void>(undefined);
@@ -285,7 +285,7 @@ export function Frame({
       const child = browser.getSnapshot().tabs.find((row) => row.id === guest);
       if (child && child.openerId === browser.guest(opener)) {
         if (links.current.at(-1)?.child !== opener) links.current = [];
-        links.current.push({ opener, child: tabId, closed: false });
+        links.current.push({ opener, child: tabId });
       }
     }
     lastTab.current = tabId;
@@ -328,11 +328,12 @@ export function Frame({
     // Its word can come before this document knows, so look again until both agree.
     let agree: number | undefined;
     const stopFocus = browser.onEvent((message) => {
-      // Capture the keyboard before the missing row hides the frame and releases it.
+      // Only the first list missing the child decides. Another reply can arrive
+      // before the hidden frame releases the keyboard, even after a manual close.
       if (message.t === "tabs") {
         const link = links.current.at(-1);
         if (link && link.child === tabId && browser.lacks(tabId)) {
-          link.closed =
+          link.returnKeyboard ??=
             !message.requestId &&
             browser.frame.visible &&
             document.hasFocus() &&
@@ -362,7 +363,7 @@ export function Frame({
   useLayoutEffect(() => {
     const link = links.current.at(-1);
     if (!link) return;
-    if (!link.closed) {
+    if (!link.returnKeyboard) {
       if (!shown || tabId !== link.child || focusDestination !== tabId) links.current = [];
       return;
     }

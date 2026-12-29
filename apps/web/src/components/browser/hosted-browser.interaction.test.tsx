@@ -1499,15 +1499,38 @@ it("leaves the keyboard in the composer when chosen during the return pause", as
   expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
 });
 
+it.each(["self-close", "requested close", "no keyboard"])(
+  "keeps the first keyboard decision across same-turn tab updates: %s",
+  async (mode) => {
+    const { first, frame, pause } = await followLink();
+    const update = { t: "tabs", active: "one", tabs: [first] };
+    await act(async () => {
+      if (mode === "no keyboard") frame.blur();
+      receive(
+        mode === "requested close" ? { ...update, requestId: "close", tabId: "two" } : update,
+      );
+      if (mode === "no keyboard") frame.focus();
+      receive(mode === "self-close" ? { ...update, requestId: "other", tabId: "one" } : update);
+    });
+    await pause(499);
+    expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+    await pause(1);
+    expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(
+      mode === "self-close" ? 1 : 0,
+    );
+  },
+);
+
 it("gives a manual close of a followed tab immediate focus only once", async () => {
   const { browser, first, pause } = await followLink();
   await act(async () =>
     element<HTMLElement>(`[data-place-key="${browser.id("two")}"] .side-tab__close`).click(),
   );
   const [close] = wire.post.mock.calls.find(([m]) => m.t === "close-tab")!;
-  await act(async () =>
-    receive({ t: "tabs", active: "one", tabs: [first], requestId: close.requestId, tabId: "two" }),
-  );
+  await act(async () => {
+    receive({ t: "tabs", active: "one", tabs: [first], requestId: close.requestId, tabId: "two" });
+    receive({ t: "tabs", active: "one", tabs: [first] });
+  });
   expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
   await pause();
   expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(1);
