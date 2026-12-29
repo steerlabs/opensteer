@@ -187,8 +187,11 @@ function AgentAuthorization(props: {
     onChange: setDraft,
     onMode: setMode,
   });
+  const showing = useScreenShowing();
+  const allowDisabled =
+    disabled || answered !== null || !valid || !label.trim() || code.length !== 6;
   const review = useAnswerPlace(
-    useScreenShowing(),
+    showing,
     JSON.stringify([
       load.kind === "ready" && load.consent,
       facts,
@@ -204,18 +207,27 @@ function AgentAuthorization(props: {
   // The system draws this form and tells no positions: time on screen and what it says still count.
   const { ref } = review;
   useLayoutEffect(() => ref(systemForm), [ref]);
-  const [allowAgain, setAllowAgain] = useState(false);
+  const [allowAgain, setAllowAgain] = useState(0);
+  const allowAgainState = useRef({ count: 0, armed: review.armed });
   useEffect(() => {
-    if (review.armed || disabled) setAllowAgain(false);
-  }, [review.armed, disabled]);
+    const previous = allowAgainState.current;
+    allowAgainState.current = { count: allowAgain, armed: review.armed };
+    if (!showing || allowDisabled) {
+      if (allowAgain !== 0) setAllowAgain(0);
+      return;
+    }
+    if (allowAgain !== 0 && allowAgain === previous.count && !previous.armed && review.armed)
+      setAllowAgain(0);
+  }, [allowAgain, review.armed, showing, allowDisabled]);
   const decide = async (approve: boolean) => {
     if (load.kind !== "ready" || busy !== null || (approve && !label.trim())) return;
     if (approve && (code.length !== 6 || !valid)) return;
     if (approve && !review.ready()) {
-      setAllowAgain(true);
+      setAllowAgain((count) => count + 1);
       AccessibilityInfo.announceForAccessibility(agentWords("consent.allowAgain"));
       return;
     }
+    setAllowAgain(0);
     const { consent } = load;
     setBusy(approve ? "allow" : "deny");
     setError(null);
@@ -362,7 +374,7 @@ function AgentAuthorization(props: {
         editing={sections.some((section) => section.key === "scope")}
         warning={warning}
         selectionInvalid={!valid}
-        allowAgain={allowAgain}
+        allowAgain={allowAgain > 0}
         busy={busy}
         code={{
           value: code,

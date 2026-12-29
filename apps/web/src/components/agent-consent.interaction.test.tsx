@@ -432,6 +432,101 @@ describe("agent consent", () => {
     },
   );
 
+  it("clears the Allow reminder when focus leaves, the page hides, or Allow is disabled", async () => {
+    host = consentHost();
+    const { container } = await mount(host);
+    const button = buttonNamed(container, "Allow");
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    const line = "Check the details, then press Allow again.";
+    const feedback = container.querySelector('.form-actions [role="status"]');
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const visibility = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    let hidden = false;
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (hidden ? "hidden" : "visible"),
+    });
+    try {
+      await act(async () => button.click());
+      expect(feedback?.textContent).toBe(line);
+
+      focused.mockReturnValue(false);
+      await act(async () => void window.dispatchEvent(new Event("blur")));
+      expect(feedback?.textContent).toBe("");
+
+      focused.mockReturnValue(true);
+      await act(async () => void window.dispatchEvent(new Event("focus")));
+      await act(async () => button.click());
+      expect(feedback?.textContent).toBe(line);
+
+      hidden = true;
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+      expect(feedback?.textContent).toBe("");
+
+      hidden = false;
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+      await act(async () => button.click());
+      expect(feedback?.textContent).toBe(line);
+
+      await typeInto(container.querySelector<HTMLInputElement>("#agent-consent-code")!, "12345");
+      expect(button.disabled).toBe(true);
+      expect(feedback?.textContent).toBe("");
+    } finally {
+      if (visibility) Object.defineProperty(document, "visibilityState", visibility);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    }
+  });
+
+  it.each(["pointer", "Space", "pointer before tick"] as const)(
+    "keeps the Allow reminder readable when a %s press starts early and ends after review",
+    async (press) => {
+      host = consentHost();
+      const dispatch = vi.spyOn(host, "dispatch");
+      const { container } = await mount(host);
+      const button = buttonNamed(container, "Allow");
+      await vi.waitFor(() => expect(button.disabled).toBe(false));
+      const line = "Check the details, then press Allow again.";
+      const feedback = container.querySelector('.form-actions [role="status"]');
+      const pointer = { bubbles: true, pointerId: 3 };
+      if (press === "pointer before tick") {
+        act(() => {
+          vi.advanceTimersByTime(750);
+        });
+      }
+      await act(async () => {
+        if (press === "Space")
+          button.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        else button.dispatchEvent(new PointerEvent("pointerdown", pointer));
+      });
+      if (press === "pointer before tick") {
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 350);
+      } else {
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+        });
+      }
+      await act(async () => {
+        if (press === "Space")
+          button.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        else {
+          button.dispatchEvent(new PointerEvent("pointerup", pointer));
+          button.dispatchEvent(new PointerEvent("click", { ...pointer, detail: 1 }));
+        }
+      });
+      expect(authorizeCalls(dispatch)).toHaveLength(0);
+      expect(feedback?.textContent).toBe(line);
+      if (press === "Space") {
+        vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        await act(async () => void window.dispatchEvent(new Event("blur")));
+        expect(feedback?.textContent).toBe("");
+        return;
+      }
+      await act(async () => button.click());
+      await vi.waitFor(() => expect(authorizeCalls(dispatch)).toHaveLength(1));
+      expect(feedback?.textContent).toBe("");
+    },
+  );
+
   it("restarts the Allow delay for a changed detail with the same grant", async () => {
     const original = access.agentConsentFacts;
     let changed = false;

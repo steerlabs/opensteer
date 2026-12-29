@@ -8,6 +8,26 @@ vi.mock("@expo/ui/jetpack-compose", async () => {
   const { compose } = await import("../../test-support/jetpack-compose-mock.js");
   return {
     ...compose,
+    RNHostView: ({
+      children,
+      matchContents,
+      modifiers,
+    }: {
+      children?: ReactNode;
+      matchContents?: boolean | { vertical?: boolean; horizontal?: boolean };
+      modifiers?: readonly { readonly kind: string }[];
+    }) => (
+      <div
+        data-fill-max-width={
+          modifiers?.some((modifier) => modifier.kind === "fillMaxWidth") ? "true" : "false"
+        }
+        data-match-contents={
+          matchContents === undefined ? undefined : JSON.stringify(matchContents)
+        }
+      >
+        {children}
+      </div>
+    ),
     // As the shared mock, saying which keyboard the field asks for.
     OutlinedTextField: Object.assign(
       ({
@@ -37,10 +57,9 @@ vi.mock("@expo/ui/jetpack-compose", async () => {
     ),
   };
 });
-const alpha = vi.hoisted(() => vi.fn((value: number) => ({ kind: "alpha", value })));
 vi.mock("@expo/ui/jetpack-compose/modifiers", async () => ({
   ...(await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
-  alpha,
+  fillMaxWidth: () => ({ kind: "fillMaxWidth" }),
 }));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
@@ -59,6 +78,26 @@ vi.mock("react-native-worklets", () => ({
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => false }));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("react-native", () => ({
+  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  View: ({
+    accessibilityElementsHidden,
+    children,
+    importantForAccessibility,
+    style,
+  }: {
+    accessibilityElementsHidden?: boolean;
+    children?: ReactNode;
+    importantForAccessibility?: string;
+    style?: { opacity?: number };
+  }) => (
+    <div
+      aria-hidden={accessibilityElementsHidden}
+      data-important-for-accessibility={importantForAccessibility}
+      data-opacity={style?.opacity === undefined ? undefined : String(style.opacity)}
+    >
+      {children}
+    </div>
+  ),
   useWindowDimensions: () => ({ fontScale: 1, height: 640, scale: 2, width: 320 }),
 }));
 
@@ -142,7 +181,7 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
   }
 });
 
-it("keeps room beside Allow while the reminder is transparent", async () => {
+it("keeps room beside Allow while the reminder is hidden from view and TalkBack", async () => {
   const element = document.createElement("div");
   const root = createRoot(element);
   const props = ready("482913");
@@ -152,10 +191,19 @@ it("keeps room beside Allow while the reminder is transparent", async () => {
       (text) => text.textContent === "Check the details, then press Allow again.",
     );
     expect(reminder).toBeDefined();
-    expect(alpha).toHaveBeenLastCalledWith(0);
+    const host = reminder!.closest<HTMLElement>("[data-important-for-accessibility]");
+    expect(host).not.toBeNull();
+    expect(host!.dataset.importantForAccessibility).toBe("no-hide-descendants");
+    expect(host!.getAttribute("aria-hidden")).toBe("true");
+    expect(host!.dataset.opacity).toBe("0");
+    const container = host!.closest<HTMLElement>("[data-match-contents]");
+    expect(container?.dataset.matchContents).toBe(JSON.stringify({ vertical: true }));
+    expect(container?.dataset.fillMaxWidth).toBe("true");
     await act(async () => root.render(<AgentAuthorizationForm {...props} allowAgain />));
     expect(element.contains(reminder!)).toBe(true);
-    expect(alpha).toHaveBeenLastCalledWith(1);
+    expect(host!.dataset.importantForAccessibility).toBe("auto");
+    expect(host!.getAttribute("aria-hidden")).toBe("false");
+    expect(host!.dataset.opacity).toBe("1");
   } finally {
     act(() => root.unmount());
   }
