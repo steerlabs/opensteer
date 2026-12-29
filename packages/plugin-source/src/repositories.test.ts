@@ -271,27 +271,28 @@ for (const backend of backends) {
 
       test("commits to different repositories at once", async () => {
         const repositories = backend.make(await scratch());
-        const ids = Array.from({ length: 8 }, code);
-        const heads = await Promise.all(
-          ids.map(async (id, index) => {
-            let head: string | null = null;
-            for (let round = 0; round < 3; round += 1)
-              head = (
-                await run(
-                  save(repositories, id, head, [
-                    { path: "index.ts", content: `${index}:${round}` },
-                    ...base.slice(1),
-                  ]),
-                )
-              ).commit;
-            return head;
-          }),
-        );
-        for (const [index, id] of ids.entries()) {
+        // Start both creates together, then both updates from their own previous heads.
+        const writers = [code(), code()].map((id) => ({ id, commits: [] as string[] }));
+        for (let round = 0; round < 3; round += 1) {
+          await Promise.all(
+            writers.map(async ({ id, commits }, index) => {
+              const saved = await run(
+                save(repositories, id, commits[0] ?? null, [
+                  { path: "index.ts", content: `${index}:${round}` },
+                  ...base.slice(1),
+                ]),
+              );
+              commits.unshift(saved.commit);
+            }),
+          );
+        }
+        for (const [index, { id, commits }] of writers.entries()) {
           const read = await run(repositories.read(id, "main"));
-          expect(read.commit).toBe(heads[index]);
+          expect(read.commit).toBe(commits[0]);
           expect(read.files).toContainEqual({ path: "index.ts", content: `${index}:2` });
-          expect(await run(repositories.history(id))).toHaveLength(3);
+          expect((await run(repositories.history(id))).map((entry) => entry.commit)).toEqual(
+            commits,
+          );
         }
       });
     },

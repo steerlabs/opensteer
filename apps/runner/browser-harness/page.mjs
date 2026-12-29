@@ -14,6 +14,7 @@ let nextOperation = 0;
 class RetryError extends Error {}
 class MissingElementError extends RetryError {}
 class ActionabilityError extends RetryError {}
+class InputConflictError extends RetryError {}
 class DeadlineError extends Error {}
 export class CdpProtocolError extends Error {}
 
@@ -326,10 +327,29 @@ class Operation {
     await this.prepareInput();
     if (this.dialogError) throw this.dialogError;
     if (performance.now() >= this.deadline) throw new DeadlineError("deadline exceeded");
+    const wasCommitted = this.committed;
+    const wasDispatched = this.dispatched;
     if (dispatch) this.committed = this.dispatched = true;
     const pending = this.environment.command(method, parameters, this.binding.sessionId);
     sent.value = true;
-    return this.reply(method, pending);
+    try {
+      const result = await this.reply(method, pending);
+      if (this.retryError instanceof InputConflictError) this.retryError = undefined;
+      return result;
+    } catch (error) {
+      // BrowserController.admitOwner refuses Input.* before touching Chromium while another
+      // producer holds a key or mouse button; retry until they release it.
+      if (
+        error?.reason === "browser-input-owner-conflict" ||
+        error?.code === "browser-input-owner-conflict"
+      ) {
+        sent.value = false;
+        this.committed = wasCommitted;
+        this.dispatched = wasDispatched;
+        if (!wasCommitted) throw new InputConflictError(error.message);
+      }
+      throw error;
+    }
   }
 
   /** Whether the document this attempt resolved against is gone, as after a navigation. */
@@ -814,7 +834,7 @@ export function createPage(environment) {
     const second = await geometry(operation, element, options);
     if (Object.keys(first.box).some((key) => first.box[key] !== second.box[key]))
       throw new RetryError("element is not stable");
-    operation.retryError = undefined;
+    if (!(operation.retryError instanceof InputConflictError)) operation.retryError = undefined;
     return second;
   };
   const evaluate = async (operation, objectId, fn, arg, locator, commit = false) => {

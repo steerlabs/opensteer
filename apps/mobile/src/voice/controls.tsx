@@ -1,6 +1,6 @@
 import { VoiceContext } from "@opensteer/client/react";
 import type { VoiceSnapshot } from "@opensteer/client/voice";
-import { useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useId, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, material, radius } from "../theme.js";
 import { ComposerGlyph } from "../thread/composer-bar.js";
@@ -89,17 +89,18 @@ export function VoiceMic(props: {
  * pushed screen's parent mounted, and a page keeps its side thread mounted but
  * hidden when the pair narrows, so a dock counts only while focused and in view.
  */
-let focusedDocks = 0;
+const focusedDocks: string[] = [];
 const dockListeners = new Set<() => void>();
 const dockStore = {
   subscribe(listener: () => void) {
     dockListeners.add(listener);
     return () => dockListeners.delete(listener);
   },
-  docked: () => focusedDocks > 0,
+  current: () => focusedDocks.at(-1) ?? null,
+  docked: () => focusedDocks.length > 0,
 };
-function changeDocks(delta: number) {
-  focusedDocks += delta;
+function changeDocks(change: () => void) {
+  change();
   for (const listener of dockListeners) listener();
 }
 
@@ -111,12 +112,20 @@ export function VoiceDock(props: { readonly slot?: boolean }): ReactNode {
   const focused = useInFront();
   const controller = useContext(VoiceContext);
   const showing = useVoiceShowing();
-  useEffect(() => {
+  const token = useId();
+  // Register in layout before `useSyncExternalStore`'s own layout check so a
+  // later `VoiceOverlay` (as in `app.tsx`) never misses the dock on mount.
+  useLayoutEffect(() => {
     if (!focused) return;
-    changeDocks(1);
-    return () => changeDocks(-1);
-  }, [focused]);
-  if (!focused || !controller || !showing) return null;
+    changeDocks(() => void focusedDocks.push(token));
+    return () =>
+      changeDocks(() => {
+        const index = focusedDocks.indexOf(token);
+        if (index >= 0) focusedDocks.splice(index, 1);
+      });
+  }, [focused, token]);
+  const active = useSyncExternalStore(dockStore.subscribe, dockStore.current);
+  if (!focused || active !== token || !controller || !showing) return null;
   return <DockedBar controller={controller} {...(props.slot === true ? { slot: true } : {})} />;
 }
 

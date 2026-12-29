@@ -28,7 +28,9 @@ test("fails wherever an old string is added, and only there", async (context) =>
     join(repository, "packages/plugin-engine/upstream-names.json"),
   );
   await write("THIRD_PARTY_NOTICES.md", `Derived from https://${domain}/.\n`);
-  await write("README.md", `ok\nSee https://${domain}/docs.\n`);
+  // One report per line, including case folds, CRLF and the final unterminated line.
+  const folded = domain.replace(/s/iu, "\u017f");
+  await write("README.md", `${folded}\r\nSee ${domain} and ${domain}.\r\n${domain}x\n${header}`);
   await write("apps/runner/src/headers.ts", `const name = "${header}";\n`);
   // The bare word is ordinary English outside plugin code, and a longer word is not a form.
   await write("apps/runner/src/queue.ts", `const ${bare} = pool; ${bare}.shutdown();\n`);
@@ -43,7 +45,9 @@ test("fails wherever an old string is added, and only there", async (context) =>
 
   expect(nameViolations(repository).sort()).toEqual(
     [
+      "README.md:1",
       "README.md:2",
+      "README.md:4",
       "apps/host/src/plugins/name.ts:1",
       "apps/runner/src/headers.ts:1",
       `docs/${domain}.md`,

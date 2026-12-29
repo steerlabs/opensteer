@@ -7,6 +7,7 @@
 export type SetupStepId = "ai" | "permissions" | "phone";
 
 const steps: readonly SetupStepId[] = ["ai", "permissions", "phone"];
+const startingKey = "opensteer.setup.v1:starting";
 
 function key(deploymentId: string): string {
   return `opensteer.setup.v1:${deploymentId}`;
@@ -34,6 +35,23 @@ export function forgetSetup(deploymentId: string): void {
     localStorage.removeItem(key(deploymentId));
   } catch {
     // Nothing to forget.
+  }
+}
+
+export function pendingLocalSetup(account: string): boolean {
+  try {
+    return localStorage.getItem(startingKey) === account;
+  } catch {
+    return false;
+  }
+}
+
+export function setPendingLocalSetup(account: string | null): void {
+  try {
+    if (account === null) localStorage.removeItem(startingKey);
+    else localStorage.setItem(startingKey, account);
+  } catch {
+    // Without storage setup still carries on while this window stays open.
   }
 }
 

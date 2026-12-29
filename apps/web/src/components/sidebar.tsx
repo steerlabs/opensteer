@@ -61,6 +61,7 @@ import {
   taskOutOfGroup,
   taskDoneLabel,
   taskList,
+  taskPlaceable,
   taskStep,
   taskGroupStep,
   tasksArrangeable,
@@ -103,6 +104,7 @@ import { setAsideStagedFiles } from "./attachments/use-staged-attachments.js";
 import {
   composerDraftKey,
   composerDrafts,
+  holdsContent,
   homeDraftId,
   managerDraftId,
   useComposerDraftIndex,
@@ -695,17 +697,42 @@ export function Sidebar({
           run: () => {
             void composerDrafts
               .transaction((store) => {
-                if (store.read(key)) return false;
+                const current = store.read(key);
+                if (current && holdsContent(current)) return "occupied" as const;
+                const recoveredSendKeys = [
+                  ...new Set([
+                    ...(draft.recoveredSendKeys ?? []),
+                    ...(current?.recoveredSendKeys ?? []),
+                  ]),
+                ].slice(-40);
                 return store.restore(key, {
                   ...draft,
+                  ...(current?.pick ? { pick: current.pick } : {}),
+                  ...(recoveredSendKeys.length > 0 ? { recoveredSendKeys } : {}),
                   editId: undefined,
                   editReserved: undefined,
-                });
+                })
+                  ? ("restored" as const)
+                  : ("failed" as const);
               })
-              .then((restored) => {
-                if (restored) files.takeBack();
-              })
-              .catch(() => {});
+              .then(
+                (result) => {
+                  if (result === "restored") {
+                    files.takeBack();
+                    return;
+                  }
+                  files.forget();
+                  popUps.failed(
+                    result === "occupied"
+                      ? "Couldn't restore the draft because something new is already there."
+                      : "Couldn't restore the draft.",
+                  );
+                },
+                () => {
+                  files.forget();
+                  popUps.failed("Couldn't restore the draft.");
+                },
+              );
           },
         });
       });
@@ -933,7 +960,7 @@ export function Sidebar({
         origin={origins.get(row.originConnectionId ?? "")}
         pinned={section?.pinned === true}
         row={row}
-        sort={tasksMovable && !row.chat ? taskSort.handle : null}
+        sort={tasksMovable && taskPlaceable(row) ? taskSort.handle : null}
         unsent={drafts.replies.has(row.threadId)}
       />
     );
@@ -1722,7 +1749,7 @@ const TaskRowItem = memo(function TaskRowItem({
     .filter(Boolean)
     .join(" — ");
   // Only an open task has a place in the list to pin or move; a chat stands over the list.
-  const placeable = onPlace !== null && !row.done && !chat;
+  const placeable = onPlace !== null && taskPlaceable(row);
   // Resolve step destinations only when a handle's menu opens.
   const moves = arranging && placeable && menuAt ? taskList(hostClient.getSnapshot()) : null;
   // Turning a chat off is the last thing its menu offers.

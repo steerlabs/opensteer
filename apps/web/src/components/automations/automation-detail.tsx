@@ -190,7 +190,7 @@ function AutomationView({
   const runNow = () =>
     act(async () => {
       const schedules = schedulesClient(client);
-      const outcome = await schedules.act(trigger.id, "run", undefined, { requestedFrom: "web" });
+      const outcome = await schedules.act(trigger.id, "run");
       if (outcome.kind !== "confirmed") {
         if (outcome.issue) popUps.failed(presentClientIssue(outcome.issue).title);
         return "";

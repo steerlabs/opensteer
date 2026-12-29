@@ -9,6 +9,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import type { TranscriptFixtureSnapshot } from "./client.js";
 import { placeList, samePlaceListSource } from "./places.js";
 import {
+  inlineAutocomplete,
   startPageIndex,
   startPageModel,
   startPageResults,
@@ -674,6 +675,53 @@ describe("start page projection", () => {
     } finally {
       client.dispose();
     }
+  });
+
+  it("opens the suggested path when two typed addresses differ in case", () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      const snapshot = { ...client.getSnapshot(), connection: "connected" as const };
+      const index = startPageIndex({ snapshot, places: [] });
+      const history = [
+        page(work, "https://example.com/docs", 1),
+        {
+          ...page(work, "https://example.com/Docs", 3),
+          visitCount: 3,
+          lastVisitAt: "2026-10-18T12:00:00.000Z",
+        },
+      ];
+      const prefix = "example.com/";
+      const completion = inlineAutocomplete(prefix, history);
+      expect(completion).toBe("example.com/Docs");
+      const choice = { kind: "profile", profileId: work } as const;
+      // Enter accepts the suggestion directly or after ArrowRight fills the input.
+      for (const query of [prefix, "example.com/Docs"]) {
+        const [suggested] = startPageResults(index, { query, choice, history, completion });
+        expect(suggested?.action).toMatchObject({
+          kind: "open-url",
+          url: "https://example.com/Docs",
+        });
+      }
+      const [typed] = startPageResults(index, { query: "example.com/docs", choice, history });
+      expect(typed?.action).toMatchObject({ kind: "open-url", url: "https://example.com/docs" });
+      const lower = "example.com/d";
+      const completed = inlineAutocomplete(lower, history);
+      expect(completed).toBe("example.com/docs");
+      for (const query of [lower, "example.com/docs"]) {
+        const [row] = startPageResults(index, { query, choice, history, completion: completed });
+        expect(row?.action).toMatchObject({ kind: "open-url", url: "https://example.com/docs" });
+      }
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("matches the host regardless of case and the rest of the typed address exactly", () => {
+    const history = [page(work, "https://example.com/docs?view=All#Top", 1)];
+    expect(inlineAutocomplete("Example.com/d", history)).toBe("Example.com/docs?view=All#Top");
+    expect(inlineAutocomplete("example.com/D", history)).toBeNull();
+    expect(inlineAutocomplete("example.com/docs?view=a", history)).toBeNull();
+    expect(inlineAutocomplete("example.com/docs?view=All#t", history)).toBeNull();
   });
 
   it("puts what was typed first, then what it finds, and without a browser only what this Home holds", async () => {

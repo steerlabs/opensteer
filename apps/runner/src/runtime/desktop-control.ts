@@ -17,6 +17,10 @@ export const runnerCgroupIdleHeader = "x-opensteer-runner-cgroup-idle";
  */
 export const runnerOnlyLookedHeader = "x-opensteer-runner-only-looked";
 
+const holdBackgroundHeader = "x-opensteer-runner-hold-background";
+/** `refused` is `any` for a computer whose main computer refuses this version. */
+export type HoldBackground = "none" | "quiet" | "any" | "refused";
+
 export const DesktopRunnerReadySchema = z.strictObject({
   port: z.number().int().min(1).max(65535),
   token: z.uuid(),
@@ -33,7 +37,7 @@ const sleepMs = 180_000;
 const wallAhead = () => Date.now() - performance.now();
 
 export async function startDesktopRunnerControl(
-  idle: () => boolean,
+  idle: (allowBackground?: HoldBackground) => boolean,
   earlierBootsContained = true,
   allowIdleCheck = false,
   cgroupIdle?: () => boolean,
@@ -128,7 +132,10 @@ export async function startDesktopRunnerControl(
       );
       return;
     }
-    if (request.url !== "/hold" || held() || !idle()) {
+    const allow = request.headers[holdBackgroundHeader];
+    const allowBackground: HoldBackground =
+      allow === "any" || allow === "quiet" || allow === "refused" ? allow : "none";
+    if (request.url !== "/hold" || held() || !idle(allowBackground)) {
       response.writeHead(409).end();
       return;
     }
@@ -153,11 +160,17 @@ export async function startDesktopRunnerControl(
 
 export async function holdDesktopRunnerIdle(
   ready: DesktopRunnerReady,
+  allowBackground: HoldBackground = "none",
 ): Promise<{ current(): boolean; release(): Promise<void> } | null> {
   const until = performance.now() + holdMs;
   const ask = (path: "/hold" | "/release") =>
     fetch(`http://127.0.0.1:${ready.port}${path}`, {
-      headers: { authorization: `Bearer ${ready.token}` },
+      headers: {
+        authorization: `Bearer ${ready.token}`,
+        ...(path === "/hold" && allowBackground !== "none"
+          ? { [holdBackgroundHeader]: allowBackground }
+          : {}),
+      },
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(1_000),

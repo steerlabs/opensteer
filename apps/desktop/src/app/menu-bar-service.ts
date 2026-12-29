@@ -32,6 +32,7 @@ export interface MenuBarHostedHome {
   readonly name: string;
   readonly state: DesktopPersonalDeploymentState;
   readonly runnerId: string | null;
+  readonly environmentId?: string | null;
 }
 
 export interface MenuBarDeviceHome {
@@ -316,7 +317,10 @@ export class DesktopMenuBarService {
       }),
     );
     const wanted = [...this.#keepAwake.values()].includes(true);
-    if (this.#keepAwake.size > 0 || left.length > 0 || working.size === 0)
+    const hasStarting = homes.some(
+      (home) => home.runnerId === null && !("signedOut" in home && home.signedOut),
+    );
+    if (this.#keepAwake.size > 0 || left.length > 0 || (working.size === 0 && !hasStarting))
       this.#options.onPowerStateObserved?.({ keepAwakeWhilePluggedIn: wanted });
   }
 
@@ -375,6 +379,7 @@ export class DesktopMenuBarService {
       this.#hostedRead = await readHome(this.#options.host(hostedHome.deploymentId), {
         deploymentId: hostedHome.deploymentId,
         runnerId: hostedHome.runnerId,
+        environmentId: hostedHome.environmentId ?? null,
         hosted: true,
         machines: machines(hostedHome.deploymentId),
       });

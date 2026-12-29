@@ -6,7 +6,7 @@ import {
   type ExecutionComputer,
   type NewTaskPlacePart,
 } from "@opensteer/client/host";
-import type { TaskGroupView } from "@opensteer/core";
+import { isAbsoluteThreadFolder, type TaskGroupView } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, space, touchTarget } from "../theme.js";
@@ -92,6 +92,17 @@ export function HomeContextLine(
         >
           {place.map((part) => {
             const menu = menus[part.kind];
+            if (part.kind === "computer" && folder && !isAbsoluteThreadFolder(folder))
+              return (
+                <View key={part.kind} style={[styles.part, room !== null && { maxWidth: room }]}>
+                  <AppText {...wordsProps} numberOfLines={1} style={styles.words}>
+                    {`${part.lead} `}
+                    <AppText inline style={styles.name}>
+                      {part.name}
+                    </AppText>
+                  </AppText>
+                </View>
+              );
             return (
               <NativeMenu
                 accessibilityHint={menu.hint}

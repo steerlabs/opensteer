@@ -14,6 +14,7 @@ import {
   TaskGroupIdSchema,
   ModelSelectionSchema,
   ThreadAccessModeSchema,
+  NewThreadFolderSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
@@ -168,7 +169,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .max(240)
         .optional()
         .describe("New task: 2–5 words naming the outcome; defaults to the first task line."),
-      folder: ThreadFolderSchema.optional().describe(
+      folder: NewThreadFolderSchema.optional().describe(
         "New delegations on the same computer inherit your folder. Relative paths start at Agent home (main computer only). Absolute paths need full access and an existing folder. Helpers can share a folder and commit (see the `code` skill). For separate work, pass a git worktree path and remove the worktree after merge.",
       ),
       taskId: ThreadIdSchema.optional().describe(

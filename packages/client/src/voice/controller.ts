@@ -680,13 +680,27 @@ export class VoiceController {
       (viewerKnown &&
         (snapshot.deploymentId !== session.baseline.deploymentId ||
           snapshot.user?.id !== session.baseline.user?.id ||
-          snapshot.session !== "authenticated")) ||
-      (viewerKnown &&
-        session.account !== null &&
-        accountResources.every((kind) => snapshot.loadedResources.includes(kind)) &&
-        !holdsAccount(snapshot, session.account))
+          snapshot.session !== "authenticated"))
     ) {
       void this.#end(session);
+      return;
+    }
+    const { account } = session;
+    if (
+      viewerKnown &&
+      account !== null &&
+      accountResources.every((kind) => snapshot.loadedResources.includes(kind)) &&
+      !holdsAccount(snapshot, account)
+    ) {
+      const environment = snapshot.environments.find(({ id }) => id === account.environmentId);
+      void this.#end(
+        session,
+        removedConversation(snapshot)
+          ? "computer-removed"
+          : !environment?.connected
+            ? "connection-lost"
+            : "ended",
+      );
       return;
     }
     if (!viewerKnown) return;

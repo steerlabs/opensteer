@@ -4534,6 +4534,50 @@ describe("RunnerRuntime", () => {
     },
   );
 
+  it("holds an update for a sign-in under way, not for one past its time", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-authentication-expired-"));
+    const registry = new HarnessRegistry();
+    const driverKind = HarnessIdSchema.parse("authentication-expired-test");
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      authenticate: async () => ({
+        cancel: async () => undefined,
+        challenge: {
+          kind: "device-code",
+          userCode: "OPEN-STEER",
+          verificationUrl: "https://example.test/device",
+        },
+        result: new Promise<never>(() => undefined),
+        status: "pending",
+      }),
+    });
+    const runtime = configuredRuntime({
+      environmentId: createId("environment"),
+      privateStateDirectory: join(temporaryRoot, "private"),
+      registry,
+    });
+    try {
+      await expect(
+        runtime.handleHarnessAuthentication({
+          action: "start",
+          harness: harnessDefinition(driverKind, "Expired", 1),
+          methodId: "device-code",
+        }),
+      ).resolves.toMatchObject({ state: { status: "pending" } });
+      expect(runtime.hasActiveAuthenticationAttempts()).toBe(true);
+      expect(runtime.canRestart()).toBe(false);
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 15 * 60_000 + 1);
+      expect(runtime.hasActiveAuthenticationAttempts()).toBe(false);
+      expect(runtime.canRestart()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await runtime.close();
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
   it("bounds a sign-in attempt, restarts a completed one, and forgets a cancelled one", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-authentication-lifetime-"));
     const registry = new HarnessRegistry();

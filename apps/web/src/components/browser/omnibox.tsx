@@ -10,7 +10,7 @@ import {
 } from "react";
 import {
   everyProfile,
-  inlineAutocomplete,
+  inlineCompletion,
   startPageResults,
   type BrowserIdentityChoice,
   type HostClient,
@@ -252,15 +252,10 @@ export function useOmnibox(options: {
         input.selectionStart === text.length &&
         input.selectionEnd === text.length;
       setText(text);
-      const completed = eligible ? inlineAutocomplete(text, history) : null;
-      const completedEntry = completed
-        ? history.find((entry) => inlineAutocomplete(text, [entry]) === completed)
-        : undefined;
-      completionUrl.current = completedEntry
-        ? historyPage(completedEntry.profileId, completedEntry.url)
-        : null;
-      setCompletion(completed);
-      if (completed) selection.current = { start: text.length, end: completed.length };
+      const match = eligible ? inlineCompletion(text, history) : null;
+      completionUrl.current = match ? historyPage(match.entry.profileId, match.entry.url) : null;
+      setCompletion(match?.text ?? null);
+      if (match) selection.current = { start: text.length, end: match.text.length };
       suppress.current = false;
     },
     onPaste: () => {

@@ -2,6 +2,7 @@ import type { ActionOutcome } from "@opensteer/client/actions";
 import {
   taskGroupOffer,
   taskList,
+  taskPlaceable,
   taskStep,
   type TaskList,
   type HostClient,
@@ -111,7 +112,7 @@ export function useTaskPlaceMenus(
     (row: TaskRow) => {
       const { hostClient, onArrange, onMove, arranges, menus } = held;
       // A chat stands above the tasks, so it has no place among them to change.
-      if (hostClient === null || !arranges || row.done || row.chat) return undefined;
+      if (hostClient === null || !arranges || !taskPlaceable(row)) return undefined;
       const position = positions.get(row.threadId);
       const up = position && position.index > 0;
       const down = position && position.index + 1 < position.size;

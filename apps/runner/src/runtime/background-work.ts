@@ -308,11 +308,12 @@ export class BackgroundWork {
   }
 
   /** Quiet work keeps its engine, but may let the computer sleep. */
-  holdsComputer() {
+  holdsComputer(includeListeners = true) {
     const cutoff = Date.now() - runBackgroundMaxMs;
     for (const { running } of this.#sessions.values())
-      for (const { detached, lastActivity } of running.values())
-        if (!detached && lastActivity > cutoff) return true;
+      for (const { detached, id, lastActivity } of running.values())
+        if (!detached && (includeListeners || id !== listenerId) && lastActivity > cutoff)
+          return true;
     return false;
   }
 

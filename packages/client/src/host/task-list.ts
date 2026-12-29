@@ -612,6 +612,11 @@ export function tasksArrangeable(snapshot: Pick<HostSnapshot, "taskGroups">): bo
   return snapshot.taskGroups !== null;
 }
 
+/** Whether a task stands in the open list, where a person can pin, group, or arrange it. */
+export function taskPlaceable(row: Pick<TaskRow, "chat" | "done" | "snoozedUntil">): boolean {
+  return !row.done && !row.chat && !row.snoozedUntil;
+}
+
 /** The rows of Pinned or of the rest that something can stand beside: all but the Done ones. */
 function openItemIds(items: readonly TaskListItem[]): readonly string[] {
   return items.flatMap((item) => (item.kind === "task" && item.row.done ? [] : [item.id]));
@@ -636,7 +641,7 @@ type Arranged = Pick<TaskList, "pinned" | "items" | "open" | "groups">;
  */
 function standing(list: Arranged, threadId: string) {
   const task = list.open.find((row) => row.threadId === threadId);
-  if (!task || task.done) return null;
+  if (!task || !taskPlaceable(task)) return null;
   const { pinned, groupId } = task;
   const ids =
     !pinned && groupId !== null

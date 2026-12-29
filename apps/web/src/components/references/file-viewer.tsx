@@ -11,12 +11,12 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
+import type { HostClient, OpenTranscriptFile, TranscriptFileState } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
 import { fileIcon, type FileOpenInput } from "@opensteer/client/references";
 import type { ThreadId } from "@opensteer/core";
-import type { FileResource, FileSource } from "@opensteer/protocol";
+import type { FileSource } from "@opensteer/protocol";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
 import { handleModalKeyDown } from "../dialog.js";
 import { saveFile } from "../file-actions.js";
@@ -146,9 +146,10 @@ export function FileViewer({
               {shown ? (
                 <DownloadButton
                   client={client}
+                  file={shown}
                   name={name}
-                  resource={shown.resource}
-                  sizeBytes={shown.sizeBytes}
+                  onRefreshed={setState}
+                  source={input.source}
                   threadId={threadId}
                 />
               ) : null}
@@ -168,6 +169,7 @@ export function FileViewer({
                 imageTarget={image.target}
                 input={input}
                 name={name}
+                onRefreshed={setState}
                 retry={retry}
                 state={state}
                 threadId={threadId}
@@ -202,6 +204,7 @@ function FileBody({
   imageTarget,
   input,
   name,
+  onRefreshed,
   retry,
   state,
   threadId,
@@ -210,6 +213,7 @@ function FileBody({
   readonly imageTarget: ImageActions["target"];
   readonly input: FileOpenInput;
   readonly name: string;
+  readonly onRefreshed: (state: TranscriptFileState) => void;
   readonly retry: () => void;
   readonly state: TranscriptFileState | null;
   readonly threadId: ThreadId | null;
@@ -317,10 +321,11 @@ function FileBody({
           action={
             <DownloadButton
               client={client}
+              file={state}
               labelled
               name={name}
-              resource={state.resource}
-              sizeBytes={state.sizeBytes}
+              onRefreshed={onRefreshed}
+              source={input.source}
               threadId={threadId}
             />
           }
@@ -507,17 +512,19 @@ function ViewerImage({
 
 function DownloadButton({
   client,
+  file,
   labelled = false,
   name,
-  resource,
-  sizeBytes,
+  onRefreshed,
+  source,
   threadId,
 }: {
   readonly client: HostClient;
+  readonly file: OpenTranscriptFile;
   readonly labelled?: boolean;
   readonly name: string;
-  readonly resource: FileResource;
-  readonly sizeBytes: number;
+  readonly onRefreshed: (state: TranscriptFileState) => void;
+  readonly source: FileSource;
   readonly threadId: ThreadId | null;
 }) {
   const [pending, setPending] = useState(false);
@@ -536,10 +543,14 @@ function DownloadButton({
     setPending(true);
     setError(null);
     void client.transcriptFiles
-      .whole(threadId, { resource, sizeBytes }, (there) => {
-        if (mounted.current) setShare(Math.floor(there * 100));
+      .readCurrent(threadId, source, file, (current) => {
+        if (mounted.current) setShare(null);
+        return client.transcriptFiles.whole(threadId, current, (there) => {
+          if (mounted.current) setShare(Math.floor(there * 100));
+        });
       })
-      .then((result) => {
+      .then(({ file: current, refreshed, result }) => {
+        if (mounted.current && refreshed?.status === "ok") onRefreshed(refreshed);
         if (result.status !== "ok") {
           if (mounted.current)
             setError(
@@ -551,7 +562,7 @@ function DownloadButton({
             );
           return;
         }
-        saveFile(result.bytes, name);
+        saveFile(result.bytes, current.name.split(/[\\/]/u).at(-1) ?? name);
       })
       .catch(() => {
         if (mounted.current)

@@ -3309,6 +3309,7 @@ async function runDesktop(
           name: personal.status.name ?? (await computerName()),
           state: personal.status.state,
           runnerId: manifest.runnerId,
+          environmentId: manifest.environmentId,
         }
       : null;
   };
@@ -3682,10 +3683,11 @@ async function runDesktop(
   shutdown.signal.throwIfAborted();
   const workStartedMessage = "Agent work started before the update could install.";
   /** Keeps new work off this computer until released; throws when something is under way. */
-  const holdIdleForUpdate = async () => {
+  const holdIdleForUpdate = async (allowBackground?: "none" | "quiet" | "any" | "refused") => {
     const results = await Promise.allSettled([
-      personal.holdIdleForUpdate(),
-      localRunner.holdIdleForUpdate(),
+      // This Mac's own Opensteer runs the same version, so it refuses none.
+      personal.holdIdleForUpdate(allowBackground === "refused" ? "any" : allowBackground),
+      localRunner.holdIdleForUpdate(allowBackground, updateFollower.blockedDeploymentId),
     ]);
     const holds = results.flatMap((result) =>
       result.status === "fulfilled" && result.value ? [result.value] : [],
@@ -3700,12 +3702,12 @@ async function runDesktop(
   };
   backgroundUpdate = new DesktopBackgroundUpdate({
     updater,
-    install: async (stillDue) => {
+    install: async (stillDue, allowBackground) => {
       // Preparing unpacks the whole app, so first ask whether everything here would let go of it.
-      await (await holdIdleForUpdate()).release();
+      await (await holdIdleForUpdate(allowBackground)).release();
       await requestInstall((handOver) =>
         localStop.whileModeStable(async () => {
-          const held = await holdIdleForUpdate();
+          const held = await holdIdleForUpdate(allowBackground);
           try {
             if (!(await stillDue()) || !held.current()) throw new Error(workStartedMessage);
             await handOver();
@@ -3730,6 +3732,7 @@ async function runDesktop(
     },
     stopping: () => shutdown.requested,
     log: reportEvent,
+    readySincePath: path.join(loaded.config.dataDirectory, "update-ready-since.json"),
   });
   backgroundUpdate.start(shutdown.signal);
   const openAppAt = async (route: Parameters<typeof appRouteScript>[0], deploymentId?: string) => {

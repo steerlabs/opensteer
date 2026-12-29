@@ -5,6 +5,7 @@ import {
   commandAgentStatus,
   idleTaskWork,
   isAbsoluteThreadFolder,
+  newThreadFolder,
   normalizeThreadFolder,
   threadAccessModeAtMost,
   utf8Prefix,
@@ -1840,8 +1841,7 @@ export class ProductToolHandlers {
           input,
           operationKey,
         });
-        const normalizedFolder =
-          input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
+        const normalizedFolder = input.folder !== undefined ? newThreadFolder(input.folder) : null;
         if (input.folder !== undefined && !normalizedFolder) {
           throw badRequest("Folder must be a valid relative subfolder or absolute path");
         }

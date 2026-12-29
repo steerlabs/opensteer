@@ -946,6 +946,7 @@ async function finalizeRunOutcome(
           doneReason: null,
           doneBy: "agent",
           pinned: false,
+          ...(Object.hasOwn(thread, "snoozedUntil") ? { snoozedUntil: null } : {}),
           inputQueuePaused: false,
           inputQueuePausedBy: null,
           limitRecovery: null,
@@ -957,6 +958,7 @@ async function finalizeRunOutcome(
         thread.doneAt = doneAt;
         thread.doneReason = null;
         thread.doneBy = "agent";
+        if (Object.hasOwn(thread, "snoozedUntil")) thread.snoozedUntil = null;
         thread.inputQueuePaused = false;
         if (!offline) await publishThreadSummary(transaction, run.threadId);
         if (!offline) await stopBackgroundWorkInTransaction(transaction, [run.threadId]);

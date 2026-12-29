@@ -360,6 +360,33 @@ describe("saving a login a person typed", () => {
     expect(step.begun()).toMatchObject([{ origin: page.origin, username: "framed@example.test" }]);
   });
 
+  it.each(["Target.attachToTarget", "Target.setAutoAttach"] as const)(
+    "counts a client that joins the page through %s",
+    async (method) => {
+      const page = await signInPage();
+      await page.open("/login");
+      await page.type("u", "joined@example.test");
+      await page.type("p", "joined-pw");
+      const client = page.controller.openStandardCdp(false, () => undefined);
+      try {
+        await client.send({
+          method,
+          parameters:
+            method === "Target.attachToTarget"
+              ? { targetId: page.rootTargetId, flatten: true }
+              : { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        });
+        await page.key("Enter");
+        await page.landed("/home");
+        // Comes back only after anything the submit began.
+        await page.read(page.id, "1");
+        expect(page.begun).toEqual([]);
+      } finally {
+        client.close();
+      }
+    },
+  );
+
   it("never offers a PIN, or a password an agent typed or touched before the submit", async () => {
     const page = await signInPage();
     // The page reports a submit before it navigates, and a save that may begin

@@ -1,6 +1,6 @@
 import { managerWords, type HostClient } from "@opensteer/client/host";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
-import { normalizeThreadFolder } from "@opensteer/core";
+import { newThreadFolder } from "@opensteer/core";
 import {
   useIsFocused,
   useNavigation,
@@ -87,7 +87,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       ...(place === "Tabs" && !noRow ? tabHeader : null),
     });
   }, [deploymentId, manager, navigation, noRow, place, tabHeader]);
-  const folder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
+  const folder = rawFolder ? newThreadFolder(rawFolder) : null;
   const composing = compose === true || folder !== null;
   const setHomeParams = useCallback(
     (next: {

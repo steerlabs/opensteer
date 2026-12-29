@@ -165,6 +165,8 @@ export interface StandardCdpAttachmentOptions {
     signal: AbortSignal,
   ) => Promise<unknown>;
   readonly answerDialog?: (targetId: string, parameters: CdpParameters) => Promise<unknown>;
+  /** Told of each page this attachment joins, asked for or by itself. */
+  readonly onAttachTarget?: (targetId: string) => void;
 }
 
 export interface StandardCdpAttachment {
@@ -1934,6 +1936,7 @@ export class SessionCdpRouter {
       }
     }
     attached.announced = true;
+    state.standard?.onAttachTarget?.(targetId);
     if (rootInfo) {
       this.#appendEvent(
         state,

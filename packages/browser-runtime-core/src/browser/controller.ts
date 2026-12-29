@@ -113,13 +113,7 @@ import { TabStream, type TabStreamDiagnostic, type TabStreamSink } from "../stre
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
 import type { SiteStorage } from "./site-storage.js";
-import type {
-  BrowserTargetActivity,
-  BrowserTargetResize,
-  PageSize,
-  SurfaceLedger,
-  SurfaceLedgerEvent,
-} from "./surface-ledger.js";
+import type { PageSize, SurfaceLedger, SurfaceLedgerEvent } from "./surface-ledger.js";
 
 export interface BrowserControllerSink {
   sendServer(message: BrowserRuntimeServerMessage): Promise<void>;
@@ -176,12 +170,6 @@ interface QueuedOperation {
 }
 
 type PointerButton = "left" | "middle" | "right";
-
-/** What the person did in a page since the agent last acted there, measured at attach. */
-interface AttachedActivity {
-  readonly pageResize: BrowserTargetResize | undefined;
-  readonly userActivity: BrowserTargetActivity | undefined;
-}
 
 /** One actor's cursor on one page. */
 interface AgentPointer {
@@ -1007,6 +995,7 @@ export class BrowserController {
         );
         return {};
       },
+      onAttachTarget: (targetId) => this.ledger.recordAgentCommand(targetId, true),
       onOverflow,
     });
     return {
@@ -4324,16 +4313,7 @@ export class BrowserController {
       const closing = this.ledger.surfaceIdForTarget(command.parameters.targetId);
       if (closing) await this.ledger.closeSurface(closing, "agent-closed");
     }
-    let attachedActivity: AttachedActivity | undefined;
-    if (attachTargetId) {
-      // Measured before this attach counts as the agent's latest command, so
-      // the agent hears once about what the person did since it last acted.
-      attachedActivity = {
-        pageResize: this.ledger.targetResize(attachTargetId),
-        userActivity: this.ledger.targetActivity(attachTargetId),
-      };
-      this.ledger.recordAgentCommand(attachTargetId);
-    }
+    if (attachTargetId) this.ledger.recordAgentCommand(attachTargetId, true);
     if (command.method === "Target.createTarget") {
       const targetId = targetIdFromResult(result);
       if (targetId && (await this.ledger.adoptTarget(targetId))) {
@@ -4374,7 +4354,7 @@ export class BrowserController {
         pointer: this.moveAgentPointer(actorToken, activitySurfaceId, aimed),
       });
     }
-    const reply = this.withTargetMetadata(command, result, attachedActivity);
+    const reply = this.withTargetMetadata(command, result);
     // A7: the command ran and its answer is here, over the caller's limit: a failure of the
     // command that names the answer's size, never an unknown outcome.
     if (message.replyBudget && boundedJsonSize(reply, message.replyBudget) === undefined)
@@ -4976,13 +4956,13 @@ export class BrowserController {
             userActivity: record.userActivity
               ? {
                   ...record.userActivity,
-                  sinceLastAgentCommand: record.userActivitySequence > record.agentSequence,
+                  sinceLastAgentCommand: record.userActivitySequence > record.agentHeardSequence,
                 }
               : null,
             pageResize: record.pageResize
               ? {
                   ...record.pageResize,
-                  sinceLastAgentCommand: record.pageResizeSequence > record.agentSequence,
+                  sinceLastAgentCommand: record.pageResizeSequence > record.agentHeardSequence,
                 }
               : null,
             dialog: dialog ? { id: dialog.id, message: dialog.message, type: dialog.type } : null,
@@ -5395,11 +5375,7 @@ export class BrowserController {
     return {};
   }
 
-  private withTargetMetadata(
-    command: CdpCommand,
-    result: unknown,
-    attachedActivity: AttachedActivity | undefined,
-  ): unknown {
+  private withTargetMetadata(command: CdpCommand, result: unknown): unknown {
     const method = command.method;
     if (
       method === "Target.createTarget" &&
@@ -5412,16 +5388,17 @@ export class BrowserController {
       if (surfaceId) return { ...result, surfaceId };
     }
     if (method === "Target.attachToTarget" && typeof command.parameters?.targetId === "string") {
-      const surfaceId = this.ledger.surfaceIdForTarget(command.parameters.targetId);
+      const targetId = command.parameters.targetId;
+      const surfaceId = this.ledger.surfaceIdForTarget(targetId);
       if (surfaceId && result !== null && typeof result === "object" && !Array.isArray(result)) {
+        const userActivity = this.ledger.targetActivity(targetId);
+        const pageResize = this.ledger.targetResize(targetId);
         const dialog = this.pageDialog(surfaceId);
         return {
           ...result,
           surfaceId,
-          ...(attachedActivity?.userActivity
-            ? { userActivity: attachedActivity.userActivity }
-            : {}),
-          ...(attachedActivity?.pageResize ? { pageResize: attachedActivity.pageResize } : {}),
+          ...(userActivity ? { userActivity } : {}),
+          ...(pageResize ? { pageResize } : {}),
           ...(dialog ? { dialog } : {}),
         };
       }

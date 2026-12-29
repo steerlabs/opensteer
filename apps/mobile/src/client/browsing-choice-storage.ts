@@ -74,15 +74,19 @@ export function createBrowsingChoiceStorage(file: {
     const value = visible();
     const encoded = JSON.stringify(value);
     if (new TextEncoder().encode(encoded).byteLength > maxBytes) return;
-    if (needsCreation) {
-      // A file may have appeared since the read. If the claim fails, try reading it
-      // on the next access while keeping these edits in memory.
-      confirmed = undefined;
-      needsCreation = false;
-      file.create({ intermediates: true, overwrite: false });
-      confirmed = {};
+    try {
+      if (needsCreation) {
+        // Another file may have appeared. Read it on the next access if creation fails.
+        confirmed = undefined;
+        needsCreation = false;
+        file.create({ intermediates: true, overwrite: false });
+        confirmed = {};
+      }
+      file.writeSync(encoded);
+    } catch {
+      // Favorites are rewritten one item at a time. Keep collecting edits for the next save.
+      return;
     }
-    file.writeSync(encoded);
     confirmed = value;
     edits.clear();
   };
@@ -90,11 +94,7 @@ export function createBrowsingChoiceStorage(file: {
   const read = () => {
     if (confirmed === undefined) {
       load();
-      try {
-        persist();
-      } catch {
-        // A recovered read may still have a refused write. Keep its choices in memory.
-      }
+      persist();
     }
     return edits.size === 0 ? (confirmed ?? {}) : visible();
   };

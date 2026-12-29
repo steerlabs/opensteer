@@ -49,7 +49,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
+import {
+  isPlaceContentPart,
+  placeContentLabel,
+  taskComputerRemovedSentence,
+  type Request,
+} from "@opensteer/core";
 import {
   type AssignmentEntry,
   type ConversationActivitySelection,
@@ -1764,9 +1769,11 @@ const ThreadView = memo(function ThreadView({
           mediaType: part.mediaType,
           sizeBytes: part.sizeBytes ?? 0,
         }));
+      const places = parts.filter(isPlaceContentPart);
       const saved = await composerDrafts.handBack(key, {
         edit: (held) => (held.trim() ? [held, text].filter(Boolean).join("\n\n") : text),
         files,
+        ...(places.length > 0 ? { places } : {}),
       });
       if (saved) requestAnimationFrame(() => composerInputRef.current?.focus());
       return saved;

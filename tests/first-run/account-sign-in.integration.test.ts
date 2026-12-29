@@ -44,6 +44,7 @@ integration("the first-run journey's account service", () => {
           auth_verifications,
           auth_sessions,
           auth_accounts,
+          deployment_connect_orphans,
           users
         cascade
       `.execute(database);

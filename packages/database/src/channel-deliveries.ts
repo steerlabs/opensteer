@@ -189,6 +189,8 @@ export async function enqueueChannelConversationStatus(
       content: jsonValue([{ text: stripRefs(input.text), type: "text" }]),
       status: "pending",
       receipt: null,
+      // heldUnsaid compares this notice with a Stop that can commit while this write waits.
+      createdAt: sql<Date>`clock_timestamp()`,
       nextAttemptAt: sql<Date>`statement_timestamp()`,
     })
     .execute();

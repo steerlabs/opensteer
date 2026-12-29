@@ -223,9 +223,14 @@ it.each(["keyboard", "pointer", "completion"])(
       visitCount: 1,
       lastVisitAt,
     }));
-    const get = vi
-      .spyOn(host.browserHistory.ports, "get")
-      .mockResolvedValue({ entries, icons: [] });
+    // Both addresses display as favicons.example/alpha. The second was typed more often.
+    const alternative = { ...entries[0]!, url: "http://favicons.example/alpha" };
+    entries[0]!.typedCount = 2;
+    entries[0]!.visitCount = 2;
+    const get = vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
+      entries: selection === "completion" ? [alternative, ...entries] : entries,
+      icons: [],
+    });
     await host.browserHistory.load(profileId);
     const index = startPageIndex({ snapshot, places: [] });
     const choose = vi.fn();
@@ -273,7 +278,9 @@ it.each(["keyboard", "pointer", "completion"])(
     const order = rows()
       .filter((row) => row.dataset.historyUrl !== entries[0]!.url)
       .map((row) => row.id);
-    get.mockResolvedValue({ entries: [entries[2]!, entries[1]!], icons: [] });
+    const remaining = [entries[2]!, entries[1]!];
+    if (selection === "completion") remaining.push(alternative);
+    get.mockResolvedValue({ entries: remaining, icons: [] });
     await act(async () => {
       host.browserHistory.changed(profileId);
       await host.browserHistory.load(profileId);
@@ -498,16 +505,14 @@ it.each(["ArrowRight", "End"] as const)(
     const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
     const lastVisitAt = new Date().toISOString();
     vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
-      entries: [
-        {
-          profileId,
-          url: "https://www.example.com/docs",
-          title: "Example Docs",
-          typedCount: 1,
-          visitCount: 1,
-          lastVisitAt,
-        },
-      ],
+      entries: ["docs", "Docs"].map((path, at) => ({
+        profileId,
+        url: `https://www.example.com/${path}`,
+        title: "Example Docs",
+        typedCount: 2 - at,
+        visitCount: 2 - at,
+        lastVisitAt,
+      })),
       icons: [],
     });
     await host.browserHistory.load(profileId);
@@ -560,7 +565,7 @@ it.each(["ArrowRight", "End"] as const)(
       expect.objectContaining({
         action: expect.objectContaining({
           kind: "open-url",
-          url: "https://www.example.com/docs",
+          url: "https://www.example.com/Docs",
         }),
       }),
     );

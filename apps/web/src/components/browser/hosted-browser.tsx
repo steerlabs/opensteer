@@ -6,7 +6,7 @@ import type {
   PlaceItem,
 } from "@opensteer/client/host";
 import { Link } from "react-router";
-import { hostedNoRoom, hostedRetryMessage } from "@opensteer/client/host";
+import { hostedNoRoom, hostedOpeningMessage, hostedRetryMessage } from "@opensteer/client/host";
 import {
   useHostedExit,
   useHostedMissing,
@@ -384,7 +384,7 @@ export function HostedBrowserView({
             </div>
           ) : failure || opening || (!tabId && browser.creating) || !browser.listed ? (
             <div role="status" className="place-state">
-              <span>{failure ?? "Opening your browser…"}</span>
+              <span>{failure ?? hostedOpeningMessage(state.phase)}</span>
               {retryMessage && !missing.erased ? (
                 <button
                   type="button"

@@ -4886,7 +4886,7 @@
     "trigger.update input.source.schedule.kind": "face 1: present, a connection outside the automation's lineage asks (X11); same class; omitted: unchanged (the store refuses a change of source kind, trigger-store.ts:595)",
     "trigger.update input.source.schedule.payload": "face 1: present, a connection outside the automation's lineage asks (X11); same class; omitted: unchanged (the store refuses a change of source kind, trigger-store.ts:595)",
     "trigger.status.set status": "face: paused narrow, archived narrow with Full access, active widen-self",
-    "trigger.run payload": "same class; omitted: no payload",
+    "trigger.run payload": "same class; omitted: the schedule's payload, or none",
     "trigger.cancel occurrenceId": "narrow. Omitting it cancels all queued runs. Stopping a running occurrence requires its ID.",
     "trigger.cancel stopRunning": "narrow. Stops only the specified manual run. Omitting it leaves a live run alone.",
     "trigger.secrets.set clearAll": "face 0 (`destroy`): explicit full wipe of stored secrets (including an unreadable envelope); asks below Full access and on selected grants",

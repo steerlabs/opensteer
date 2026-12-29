@@ -47,6 +47,7 @@ import { ExtraComputers } from "../workers/extra-computers.js";
 import { LostCommands, lossesVariable } from "../workers/lost-commands.js";
 import { RunMemory } from "../workers/run-memory.js";
 import {
+  liveFolderNotice,
   pccRunTakesFolder,
   sharedComputerEnvironment,
   sharedComputerNotice,
@@ -1195,12 +1196,12 @@ export class RunnerRuntime {
     return this.#voice.handle(userId, command);
   }
 
-  idleForUpdate(): boolean {
+  idleForUpdate(allowBackground: "none" | "quiet" | "any" = "none"): boolean {
     return (
       !this.#draining &&
       this.#runs.size === 0 &&
       this.#triggerPrograms.size === 0 &&
-      !this.#background.holdsComputer() &&
+      (allowBackground === "any" || !this.#background.holdsComputer(allowBackground === "none")) &&
       this.#backgroundText.size === 0 &&
       this.#harnessAuthenticationStartups.size === 0 &&
       this.#installationTasks.size === 0 &&
@@ -1209,18 +1210,30 @@ export class RunnerRuntime {
     );
   }
 
+  /**
+   * Whether something ended here that the Home has not acknowledged. Only this process can still
+   * tell it. A Home that refuses this version (`refused`) takes nothing more from it, unless it
+   * is connected all the same.
+   */
+  owesEnds(refused = false): boolean {
+    if (refused && this.#connection === null) return false;
+    return (
+      this.#settledRuns.size > 0 ||
+      this.#unverifiedRunEnds.size > 0 ||
+      this.#unverifiedTriggerEnds.size > 0 ||
+      [...this.#endedAttempts.values()].some(
+        (end) => typeof end !== "string" && end.type !== "runner.watch-status",
+      )
+    );
+  }
+
   /** A sleeping computer keeps these in memory. A replacement Runner cannot. */
-  canRestart(): boolean {
+  canRestart(includeWatches = true): boolean {
     return (
       this.idleForUpdate() &&
       !this.hasActiveAuthenticationAttempts() &&
-      this.#settledRuns.size === 0 &&
-      this.#unverifiedRunEnds.size === 0 &&
-      this.#unverifiedTriggerEnds.size === 0 &&
-      ![...this.#endedAttempts.values()].some(
-        (end) => typeof end !== "string" && end.type !== "runner.watch-status",
-      ) &&
-      this.activeWatchActivationIds().length === 0 &&
+      !this.owesEnds() &&
+      (!includeWatches || this.activeWatchActivationIds().length === 0) &&
       this.#background.canRestart()
     );
   }
@@ -1418,7 +1431,7 @@ export class RunnerRuntime {
   hasActiveAuthenticationAttempts(): boolean {
     if (this.#harnessAuthenticationStartups.size > 0) return true;
     for (const entry of this.#harnessAuthentications.values()) {
-      if (entry.state.status === "pending") return true;
+      if (entry.state.status === "pending" && entry.expiresAt > Date.now()) return true;
     }
     return false;
   }
@@ -5761,7 +5774,11 @@ export class RunnerRuntime {
           // Codex reads only in this mode, and elsewhere each command waits for the person.
           this.#extraComputers &&
             context.accessMode !== "approval-required" &&
-            sharedComputerNotice(this.#extraComputers.enabled(), pccRunTakesFolder()),
+            sharedComputerNotice(
+              this.#extraComputers.enabled(),
+              pccRunTakesFolder(),
+              liveFolderNotice(),
+            ),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -7109,7 +7126,14 @@ export class RunnerRuntime {
     kind: "credential" | "install" = "credential",
   ): Promise<void> {
     if (this.#draining || this.#installationLifetime.signal.aborted) return;
-    await this.#recheckExternalDriverAvailability(driverKind as HarnessId);
+    const availabilityChanged = await this.#recheckExternalDriverAvailability(
+      driverKind as HarnessId,
+    );
+    if (kind === "install" && !availabilityChanged) {
+      await this.#harnesses.invalidateDriver(driverKind as HarnessId);
+      this.#refreshDriverInstallation(driverKind as HarnessId, undefined, true);
+      this.#notifyEnginesChanged();
+    }
     const affected: HarnessInstanceId[] = [];
     const observedAt = Date.now();
     for (const { definition } of this.#harnesses.listInstances()) {

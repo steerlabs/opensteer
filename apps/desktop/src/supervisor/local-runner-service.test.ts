@@ -3598,6 +3598,44 @@ describe("LocalRunnerService", () => {
     running.service.dispose();
   });
 
+  it("waits for what ended at another Opensteer when one refuses this version", async () => {
+    const targets = mutableTargetAuthority();
+    const refusing = targets.add("https://first.opensteer.test");
+    const other = targets.add("https://second.opensteer.test");
+    const running = fixture(await configuration(await temporaryDirectory()), targets);
+    const asked = new Map<string, string | null>();
+    // Each Runner has an end its Home has not heard, and no connection now.
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const { pathname, port } = new URL(String(input));
+      if (pathname !== "/hold") return new Response(null, { status: 204 });
+      const level = new Headers(init?.headers).get("x-opensteer-runner-hold-background");
+      asked.set(port, level);
+      return new Response(null, { status: level === "refused" ? 204 : 409 });
+    });
+    try {
+      for (const [index, target] of [refusing, other].entries()) {
+        const starting = running.service.start(startInput(target.deploymentId));
+        await eventually(() => running.children.length === index + 1);
+        const child = childAt(running.children, index);
+        child.emit("message", {
+          type: "runner.worker.ready",
+          control: {
+            port: 32_123 + index,
+            token: crypto.randomUUID(),
+            earlierBootsContained: true,
+          },
+        });
+        connect(child);
+        await starting;
+      }
+      expect(await running.service.holdIdleForUpdate("refused", refusing.deploymentId)).toBeNull();
+      expect(Object.fromEntries(asked)).toEqual({ "32123": "refused", "32124": "any" });
+    } finally {
+      fetch.mockRestore();
+      running.service.dispose();
+    }
+  });
+
   it("invalidates update holds when a new Device starts connecting", async () => {
     const targets = mutableTargetAuthority();
     const first = targets.add("https://first.opensteer.test");
