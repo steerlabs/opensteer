@@ -591,6 +591,15 @@ export const LinuxWorkspaceSchema = z.object({
   // A recent observation can explain why the idle timer hasn't started.
   // Optional for existing Accounts and guests. Never authorizes a power change.
   idleBlocker: LinuxIdleBlockerSchema.optional(),
+  // The last reported folder fault. Null means verified recovery, omission means unknown.
+  sharedFolder: z
+    .object({
+      state: z.enum(["stopped", "down", "silent"]),
+      since: z.iso.datetime({ precision: 3 }),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
   // What that "program" is called, where the computer knows it. Display only.
   idleProgram: LinuxProgramNameSchema.optional().catch(undefined),
   /**

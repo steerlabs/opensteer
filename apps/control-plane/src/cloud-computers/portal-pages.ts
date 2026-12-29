@@ -8,6 +8,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  sharedFolderWarning,
   CloudComputerReasonCodeSchema,
   type CloudComputerCopyId,
   type CloudComputerDeletion,
@@ -206,6 +207,11 @@ export function cloudComputerLandingBody(input: {
     computer.reasonCode === "cloud-computer-deletion-pending";
   const linux =
     personal && computer.status === "ready" ? personalLinuxStatus(computer.workspace) : null;
+  const folderWarning =
+    computer.status === "ready" ? sharedFolderWarning(computer.workspace?.sharedFolder) : null;
+  const folder = folderWarning
+    ? row({ icon: "server", title: "Shared folder", detail: folderWarning, tone: "warn" })
+    : "";
   const silent = computer.status === "ready" && computer.silent === true;
   const status = silent
     ? row({
@@ -309,7 +315,7 @@ export function cloudComputerLandingBody(input: {
   return page({
     account,
     ...lead,
-    content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${status}${address}${egress}${details(computer)}</ul>
+    content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${folder}${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
     ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux" })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>

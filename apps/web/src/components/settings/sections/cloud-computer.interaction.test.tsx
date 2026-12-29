@@ -569,6 +569,28 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).not.toMatch(/private folder|Agent home/);
   });
 
+  it.each([false, true])(
+    "shows the shared folder observation with Home silent=%s",
+    async (silent) => {
+      const { page, update } = await currentCloud({ silent });
+      const since = "2026-12-29T04:30:00.000Z";
+      const warning = () => page.querySelector('.notice--caution[role="status"]')?.textContent;
+      expect(warning()).toBeUndefined();
+      await update({ sharedFolder: { state: "stopped", since } });
+      expect(warning()).toContain("Saving in ~/projects has stopped");
+      if (silent) expect(page.textContent).toContain("Not responding");
+      expect(page.textContent).toContain("Running");
+      const text = page.textContent!;
+      expect(text.indexOf("Saving in ~/projects")).toBeLessThan(
+        text.indexOf(silent ? "Not responding" : "Running"),
+      );
+      await update({ sharedFolder: null });
+      expect(warning()).toBeUndefined();
+      await update({ sharedFolder: { state: "silent", since } });
+      expect(warning()).toContain("isn’t answering");
+    },
+  );
+
   it("keeps a silent Home distinct from its running Ubuntu", async () => {
     const { page, update } = await currentCloud({ silent: true });
     expect(page.textContent).toContain("Not responding");

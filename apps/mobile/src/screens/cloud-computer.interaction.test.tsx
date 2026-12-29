@@ -330,6 +330,27 @@ describe("Opensteer Cloud Computer on the phone", () => {
     });
   });
 
+  it("shows the shared folder observation separately from a running computer", async () => {
+    const since = "2026-12-29T04:30:00.000Z";
+    const { update } = await openWorkspace({ device: "online" }, true);
+    expect(section("shared-folder")).toBeUndefined();
+    await update({ sharedFolder: { state: "stopped", since } });
+    expect(row("shared-folder", "warning")).toMatchObject({
+      kind: "status",
+      tone: "attention",
+      detail: expect.stringContaining("Saving in ~/projects has stopped"),
+    });
+    const keys = state.page!.sections.map((item) => item.key);
+    expect(keys.indexOf("shared-folder")).toBeLessThan(keys.indexOf("status"));
+    expect(row("status", "status").label).toBe("Running");
+    await update({ sharedFolder: null });
+    expect(section("shared-folder")).toBeUndefined();
+    await update({ sharedFolder: { state: "down", since } });
+    expect(row("shared-folder", "warning")).toMatchObject({
+      detail: expect.stringContaining("isn’t running"),
+    });
+  });
+
   it("follows personal Ubuntu setup and routes AI to the one ready Cloud Computer", async () => {
     const {
       update,

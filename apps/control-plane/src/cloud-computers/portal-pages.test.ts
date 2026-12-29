@@ -121,6 +121,23 @@ describe("Cloud Computer website pages", () => {
     expect(closed).not.toContain("/checkout");
   });
 
+  it("shows the shared folder observation before the computer status on the web", () => {
+    const since = "2026-12-29T04:30:00.000Z";
+    const message = words("Saving in ~/projects has stopped and won't resume on its own.");
+    for (const personal of [true, false]) {
+      const body = linux(
+        "running",
+        { device: "online", sharedFolder: { state: "stopped", since } },
+        personal,
+      );
+      expect(body).toContain(message);
+      expect(body).toContain(cloudWords("cloud.status.running"));
+      expect(body.indexOf(message)).toBeLessThan(body.indexOf(cloudWords("cloud.status.running")));
+      expect(linux("running", { sharedFolder: null }, personal)).not.toContain(message);
+      expect(linux("running", {}, personal)).not.toContain(message);
+    }
+  });
+
   it("reports the personal computer's actual state even when Account is already available", () => {
     for (const [label, html] of [
       ["Setting up Ubuntu", linux("available", { device: "available" }, true)],
