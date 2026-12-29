@@ -39,6 +39,106 @@ describe("composer drafts", () => {
     expect(storage.length).toBe(0);
   });
 
+  it.each(["", "Notes"])(
+    "serializes only the saved draft on each text edit starting from %j",
+    async (initial) => {
+      const storage = memoryStorage();
+      const key = reply("card");
+      const store = createComposerDraftStore(
+        () => storage,
+        () => 1,
+      );
+      const named = { mediaType: "text/plain", name: "notes.txt", sizeBytes: 3 };
+      const part = { ...named, artifactId: "notes", type: "artifact" } as const;
+      const files = initial ? [{ ...named, part }] : [];
+      if (initial) store.update(key, { text: initial, files });
+      store.open(key);
+      const seed = store.read(key);
+      let editId = seed?.editId;
+      const revisions = new Set<string>();
+      const writes = vi.spyOn(storage, "setItem");
+      let completed = 0;
+      let comparisons = 0;
+      let saves = 0;
+      const drafts = transactionalComposerDrafts(store, async (_, edit) => {
+        // Both comparison helpers serialize arrays. The stored draft is an object.
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+          if (edit("unchanged") === "unchanged") completed++;
+          for (const [value] of stringify.mock.calls) {
+            if (Array.isArray(value)) comparisons++;
+            else if (value && typeof value === "object" && "text" in value) saves++;
+          }
+        } finally {
+          stringify.mockRestore();
+        }
+      });
+
+      for (let i = 1; i <= 120; i++) {
+        const text = initial + "x".repeat(i);
+        expect(await drafts.update(key, { text }, editId)).toBe(true);
+        const reopened = createComposerDraftStore(() => storage).read(key)!;
+        editId ??= reopened.editId;
+        expect(reopened).toEqual({
+          editId: expect.any(String),
+          files,
+          quote: null,
+          revision: expect.any(String),
+          text,
+          updatedAt: 1,
+        });
+        expect(reopened.editId).toBe(editId);
+        expect(reopened.revision).not.toBe(seed?.revision);
+        revisions.add(reopened.revision!);
+      }
+      expect(revisions.size).toBe(120);
+      expect(writes).toHaveBeenCalledTimes(120);
+      expect({ completed, saves, comparisons }).toEqual({
+        completed: 120,
+        saves: 120,
+        comparisons: 0,
+      });
+    },
+  );
+
+  it("still compares files, quotes, places, targets and picks when the words match", () => {
+    const storage = memoryStorage();
+    const drafts = createComposerDraftStore(() => storage);
+    const key = task("a");
+    const text = "Keep these words";
+    const phone = {
+      type: "phone",
+      display: "main",
+      machineId: createId("device"),
+      name: "Phone",
+    } as const;
+    drafts.update(key, { text });
+    for (const change of [
+      { files: [{ mediaType: "text/plain", name: "notes.txt", part: null, sizeBytes: 3 }] },
+      { quote: { attribution: "Author", excerpt: "Notes", messageId: "message" } },
+      { places: [phone] },
+      { workspaceTarget: { environmentId: "computer", scope: "workspace" } },
+    ]) {
+      const before = drafts.read(key)!;
+      expect(drafts.update(key, { text, ...change })).toBe(true);
+      const saved = drafts.read(key)!;
+      expect(saved).toMatchObject({
+        ...before,
+        ...change,
+        revision: expect.any(String),
+        updatedAt: expect.any(Number),
+      });
+      expect(saved.revision).not.toBe(before.revision);
+    }
+    const revision = drafts.read(key)!.revision;
+    const pick = { freshContext: true } as const;
+    expect(drafts.update(key, { text, pick })).toBe(true);
+    expect(drafts.read(key)).toMatchObject({ text, pick, revision });
+    const writes = vi.spyOn(storage, "setItem");
+    expect(drafts.update(key, { text })).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+  });
+
   it("never lets one window's write disturb another window's draft", () => {
     const storage = memoryStorage();
     const first = createComposerDraftStore(() => storage);
@@ -837,17 +937,23 @@ describe("composer drafts", () => {
   it("keeps saying a draft is unsaved until storage takes it", () => {
     const storage = memoryStorage();
     const setItem = storage.setItem;
+    const files = [{ mediaType: "text/plain", name: "notes.txt", part: null, sizeBytes: 3 }];
+    const other = createComposerDraftStore(() => storage);
+    other.update(task("a"), { text: "saved", files });
     storage.setItem = () => {
       throw new DOMException("Full", "QuotaExceededError");
     };
     const drafts = createComposerDraftStore(() => storage);
-    drafts.update(task("a"), { text: "unsaved" });
+    expect(drafts.update(task("a"), { text: "unsaved" })).toBe(false);
+    expect(other.read(task("a"))).toMatchObject({ text: "saved", files });
+    expect(drafts.read(task("a"))).toMatchObject({ text: "unsaved", files });
 
     expect(drafts.update(task("a"), { text: "unsaved" })).toBe(false);
 
     storage.setItem = setItem;
     expect(drafts.update(task("a"), { text: "unsaved" })).toBe(true);
     expect(storage.getItem(task("a"))).toContain("unsaved");
+    expect(other.read(task("a"))).toEqual(drafts.read(task("a")));
   });
 
   it("works with no storage at all", () => {
