@@ -26,7 +26,7 @@ import { InlineFailure, Notice } from "../notice.js";
 interface Draft {
   anchorThreadId: string;
   atAnchor: string;
-  atEdit: { readonly value: string; readonly zone: string } | null;
+  atEdit: TimeEdit | null;
   expression: string;
   interpreterArgs: readonly string[];
   kind: "schedule" | "webhook" | "watch";
@@ -193,10 +193,9 @@ function EditorForm({
     setError(null);
     setDraft((current) => {
       if (!current.atEdit) return current;
-      const targetZone = browserTimeZone();
-      const converted = convertLocalDateTime(current.atEdit.value, current.atEdit.zone, targetZone);
+      const converted = convertLocalDateTime(current.atEdit, browserTimeZone());
       if (converted === null) return current;
-      return { ...current, atEdit: { value: converted, zone: targetZone } };
+      return { ...current, atEdit: converted };
     });
   };
 
@@ -450,9 +449,7 @@ function ScheduleFields({
   const toZoneLabel = mismatchedAt
     ? distinctZoneLabel(activeZone, mismatchedAt.zone)
     : activeZoneLabel;
-  const convertedAt = mismatchedAt
-    ? convertLocalDateTime(mismatchedAt.value, mismatchedAt.zone, activeZone)
-    : null;
+  const convertedAt = mismatchedAt ? convertLocalDateTime(mismatchedAt, activeZone) : null;
   const cronZone = draft.timezone ?? activeZone;
 
   return (
@@ -577,7 +574,10 @@ function sourceFrom(
     editing.revision.source.kind === "schedule" ? editing.revision.source.schedule : null;
   const payload = previous?.payload === undefined ? {} : { payload: previous.payload };
   if (draft.scheduleKind === "at") {
-    const at = draft.atEdit === null ? draft.atAnchor : parseLocalDateTimeToIso(draft.atEdit.value);
+    const at =
+      draft.atEdit === null
+        ? draft.atAnchor
+        : (draft.atEdit.instant ?? parseLocalDateTimeToIso(draft.atEdit.value));
     if (at === null) return null;
     return {
       kind: "schedule",
@@ -749,8 +749,15 @@ function zonedWallAsUtc(utcMs: number, timeZone: string): number {
   );
 }
 
-function convertLocalDateTime(value: string, fromZone: string, toZone: string): string | null {
-  const parsed = parseLocalDateTimeParts(value);
+interface TimeEdit {
+  // The same wall time can occur twice. Only Convert carries the exact instant forward.
+  readonly instant?: string;
+  readonly value: string;
+  readonly zone: string;
+}
+
+function convertLocalDateTime(edit: TimeEdit, toZone: string): TimeEdit | null {
+  const parsed = parseLocalDateTimeParts(edit.value);
   if (!parsed) return null;
   const wallUtc = Date.UTC(
     parsed.year,
@@ -761,11 +768,16 @@ function convertLocalDateTime(value: string, fromZone: string, toZone: string): 
     parsed.second,
   );
   try {
-    const offset1 = zonedWallAsUtc(wallUtc, fromZone) - wallUtc;
-    const guess1 = wallUtc - offset1;
-    const offset2 = zonedWallAsUtc(guess1, fromZone) - guess1;
-    const utcMs = wallUtc - offset2;
-    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, fromZone) !== wallUtc) return null;
+    let utcMs: number;
+    if (edit.instant !== undefined) {
+      utcMs = Date.parse(edit.instant);
+    } else {
+      const offset1 = zonedWallAsUtc(wallUtc, edit.zone) - wallUtc;
+      const guess1 = wallUtc - offset1;
+      const offset2 = zonedWallAsUtc(guess1, edit.zone) - guess1;
+      utcMs = wallUtc - offset2;
+    }
+    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, edit.zone) !== wallUtc) return null;
     const parts = new Intl.DateTimeFormat("en-US", {
       day: "2-digit",
       hour: "2-digit",
@@ -780,7 +792,11 @@ function convertLocalDateTime(value: string, fromZone: string, toZone: string): 
       parts.find((part) => part.type === type)?.value ?? "";
     const hour = pick("hour") === "24" ? "00" : pick("hour");
     const base = `${pick("year")}-${pick("month")}-${pick("day")}T${hour}:${pick("minute")}`;
-    return parsed.hasSeconds ? `${base}:${pick("second")}` : base;
+    return {
+      instant: new Date(utcMs).toISOString(),
+      value: parsed.hasSeconds ? `${base}:${pick("second")}` : base,
+      zone: toZone,
+    };
   } catch {
     return null;
   }
