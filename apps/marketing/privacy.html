@@ -14,7 +14,7 @@
     <main class="page">
       <div class="wrap">
         <header class="doc__head">
-          <p class="page__eyebrow">Effective December 22, 2026</p>
+          <p class="page__eyebrow">Effective December 29, 2026</p>
           <h1>Privacy Policy</h1>
           <p class="page__lede">
             TrendUp AI, Inc. operates Opensteer. This policy explains how Opensteer handles
@@ -138,30 +138,45 @@
             </p>
             <h2 id="opensteer-cloud-computer">Opensteer Cloud Computer</h2>
             <p>
-              An Opensteer Cloud Computer is a server we run for one person. Your Home runs on it,
-              so your conversations, tasks, files, connected-service credentials and browser
-              profiles, including the sites you sign in to in its browser, are stored on its disk.
-              We rent the server from Google Cloud, in the region your Cloud Computer page shows,
-              and Cloudflare serves its address. Its browser loads public pages through a proxy with
-              a fixed IP address, from a proxy provider we contract, so that provider carries that
-              browser traffic. Saved passwords and cards from Opensteer Passwords work only on a
-              Home on your Mac.
+              We run two machines for you at Google Cloud in the region shown on your Cloud Computer
+              page. One runs your Home and stores your conversations, tasks and sign-ins for
+              connected services. The other runs Ubuntu and holds your files, programs and AI
+              sign-ins. Cloudflare carries the connection to your Home.
             </p>
             <p>
-              Once a day the Cloud Computer attempts an encrypted backup of its data to
-              S3-compatible object storage, in a space set aside for that computer; an attempt can
-              fail, and its Cloud Computer page shows when the last backup was reported. Our Account
-              service creates the encryption key and keeps it in Google Cloud Secret Manager; the
-              Cloud Computer receives it when it starts. Backups are kept while the Cloud Computer
-              exists.
+              We run your browser separately. Its own disk holds your browser profile, including
+              website sign-ins. By default, a proxy provider carries the browser's traffic. If you
+              route browsing through your Mac, sites see its internet address instead. Saved
+              passwords and cards from Opensteer Passwords work only on a Home on your Mac.
             </p>
-            <p>Our operators run the machine, its disk and its backups, and can reach them.</p>
             <p>
-              For each Cloud Computer, our Account service keeps the records needed to run and bill
-              it: its address and region, its server's identifiers and IP addresses, its browser's
-              IP address, when it last reported a backup, and its Stripe customer, subscription and
-              checkout references and billing status. Stripe processes your payment. We don't
-              receive your card details.
+              Google Cloud is set to copy the Home and Ubuntu disks every hour and keep each copy
+              for 14 days. If we replace a disk, its copies can stay longer. We may make an extra
+              copy during recovery. That copy has no set expiry date.
+            </p>
+            <p>
+              One person at our company can reach these machines, their disks and the copies, and so
+              can the AI agents that help us run them.
+            </p>
+            <p>
+              Our Account service keeps your computer's address, region, size, machine and disk IDs
+              and billing status. It can also keep your time zone and the internet addresses
+              reported for the computer. We keep setup and connection details, including encrypted
+              credentials. We record errors, outages, suspensions and the steps taken to delete a
+              computer. We keep the latest health report from your Home. It can include the software
+              version, disk space and problems your Home reports.
+            </p>
+            <p>
+              For your cloud browser, our Account service keeps its ID, status and any name you give
+              the profile. It records which sign-ins can use the browser. If you use a proxy, our
+              Account service keeps the proxy ID and country. Our browser service knows the proxy's
+              internet address. If you route traffic through your Mac, our Account service records
+              which device you use and when it last connected.
+            </p>
+            <p>
+              If you pay for a Cloud Computer, our Account service also keeps references to your
+              Stripe customer, subscription and checkout records. Stripe processes your payment. We
+              don't receive your card details.
             </p>
 
             <h2 id="information-on-your-phone">Information on your phone</h2>
@@ -286,12 +301,11 @@
               provides Remote access tunnels and routing, and the addresses of Cloud Computers.
               Apple and Google provide sign-in; Apple delivers iOS push notifications and Google
               delivers Android push notifications through Firebase Cloud Messaging. Stripe processes
-              Cloud Computer payments. Google Cloud hosts Cloud Computers, S3-compatible object
-              storage keeps their encrypted backups, Google Cloud Secret Manager keeps the backup
-              keys, and a proxy provider carries their browsers' traffic. The website is hosted on
-              Vercel. Separately, when configured on our Account service, already-validated
-              anonymous Mac app telemetry batches may be forwarded to PostHog with IP capture and
-              GeoIP disabled.
+              Cloud Computer payments. Google Cloud hosts Cloud Computers and keeps copies of their
+              disks. By default, a proxy provider carries their browsers' traffic. The website is
+              hosted on Vercel. Separately, when configured on our Account service,
+              already-validated anonymous Mac app telemetry batches may be forwarded to PostHog with
+              IP capture and GeoIP disabled.
             </p>
             <p>
               Your chosen AI and connected-service providers also process information you instruct
@@ -375,16 +389,24 @@
               deletion cascades to associated push devices, deliveries and OAuth broker records.
             </p>
             <p>
-              If you have an Opensteer Cloud Computer, deleting your Opensteer account deletes it
-              too, the same way as deleting only the Cloud Computer, and your Opensteer account
-              itself is deleted at once. Its subscription is cancelled, normally within a minute,
-              and won't renew; the rest of the period already paid isn't refunded. If Stripe can't
-              be reached, we keep cancelling until Stripe confirms, and if a renewal is charged in
-              that time, we refund it. We destroy the computer and its disk, destroy the backup key,
-              which makes its backups unreadable, and remove the stored backup data. We delete the
-              payment details kept with Stripe for its subscription; Stripe keeps its own records of
-              past payments. Deleting only the Cloud Computer does all of this and keeps your
-              Opensteer account.
+              Deleting your Opensteer account also starts deletion of your Cloud Computer. Deleting
+              only the Cloud Computer keeps your Opensteer account.
+            </p>
+            <p>
+              We delete the Home and Ubuntu disks and their copies. This takes a while. Some copies
+              need to be removed by hand. Google may still be able to recover a deleted copy for a
+              time.
+            </p>
+            <p>
+              We also ask our browser service to delete your browser. Copies of its separate disk
+              can remain after the browser is gone. There is no set date for those copies to expire.
+            </p>
+            <p>
+              If you have a subscription for the computer, we ask Stripe to cancel it. If Stripe
+              can't be reached, we keep trying. If a renewal is charged in that time, we refund it.
+              The rest of the period already paid isn't refunded. We ask Stripe to delete the
+              customer record when no other subscription needs it. Stripe keeps its own records of
+              past payments.
             </p>
             <p>
               Some billing records remain in our Account database after your Opensteer account is

@@ -11,6 +11,7 @@ const pages = [
   "support",
   "privacy",
   "terms",
+  "acceptable-use",
   "google-oauth",
   "404",
 ];

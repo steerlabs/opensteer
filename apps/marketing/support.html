@@ -32,13 +32,14 @@
         <article class="prose">
           <h2 id="setup">Set up your Home first</h2>
           <p>
-            Opensteer keeps your browser profiles, apps, plugins, tasks and rules in one Home. Your
-            Home runs on your own Mac or on an Opensteer Cloud Computer, and the phone app connects
-            to it. Start Opensteer on your Mac, then follow the connection setup shown in the app.
+            Your Home keeps your tasks and rules. It runs on your own Mac, on a server you run or on
+            an Opensteer Cloud Computer. The phone app connects to your Home. On a Cloud Computer,
+            the browser runs separately and keeps your browser profile on its own disk. If you use a
+            Mac as your Home, start Opensteer on your Mac and follow the setup steps in the app.
             <a href="/download">Download Opensteer for Mac</a>.
           </p>
 
-          <h2 id="phone">If your phone cannot connect</h2>
+          <h2 id="phone">If your phone cannot connect to your Mac</h2>
           <p>
             Check that your Mac is awake, online and running Opensteer. For a local connection, put
             both devices on the same network and check the connection address. For remote access,
@@ -64,15 +65,26 @@
           <p>
             Set up, suspend or delete your Cloud Computer in Opensteer under Settings, then Account,
             or on your <a href="{{cloudComputer}}">Opensteer account's Cloud Computer page</a>. It
-            starts as a new Home, so connected agents connect again to its new address. Opensteer
-            bills you through Stripe for each billing period, and you can cancel any time. When a
-            subscription ends, the Cloud Computer is turned off and keeps its data until you delete
-            it. Deleting it cancels the subscription, normally within a minute, so it won't renew;
-            the rest of the period already paid isn't refunded. If Stripe can't be reached, we keep
-            cancelling until Stripe confirms, and if a renewal is charged in that time, we refund
-            it. The computer, its disk, its backups and the payment details kept with Stripe for its
-            subscription are deleted; Stripe keeps its own records of past payments. For billing
-            questions, email <a href="mailto:tim@opensteer.com">tim@opensteer.com</a>.
+            starts as a new Home, so connected agents connect again to its new address.
+          </p>
+          <p>
+            If you have a subscription, Stripe bills you each period. You can cancel at any time.
+            When the subscription ends, we turn the computer off and keep its data until you delete
+            it.
+          </p>
+          <p>
+            <strong>What happens when I delete my Cloud Computer?</strong> We delete the computer,
+            its disks and their copies. This takes a while. We also ask our browser service to
+            delete your browser. Copies of the browser's own disk can remain without a set end date.
+            Our <a href="/privacy#retention-and-deletion">Privacy Policy</a> says more.
+          </p>
+          <p>
+            When you delete a Cloud Computer, we ask Stripe to cancel any subscription for it. If
+            Stripe can't be reached, we keep trying. If a renewal is charged in that time, we refund
+            it. The rest of the period already paid isn't refunded. We ask Stripe to delete the
+            customer record when no other subscription needs it. Stripe keeps its own records of
+            past payments. For billing questions, email
+            <a href="mailto:tim@opensteer.com">tim@opensteer.com</a>.
           </p>
 
           <h2 id="account">Privacy and account deletion</h2>
@@ -84,10 +96,10 @@
           <p>
             To delete your Opensteer account, open Settings, then Account, then Delete Account. Sign
             in again if asked and confirm deletion on the Account page. This turns off Remote access
-            for the computers you own and deletes central account records; it does not erase work
-            stored on your own Mac or server, or by AI providers. Signing out alone does not delete
-            your Opensteer account. If you have an Opensteer Cloud Computer, it is deleted with your
-            Opensteer account, the same way, and your Opensteer account itself is deleted at once.
+            for the computers you own. It does not erase work stored on your own Mac or server or
+            data your AI providers keep. Signing out alone does not delete your Opensteer account.
+            Deleting your Opensteer account also starts deletion of your Cloud Computer. Deleting
+            only the Cloud Computer keeps your Opensteer account. Some billing records may remain.
             Email
             <a href="mailto:tim@opensteer.com">tim@opensteer.com</a> for privacy requests or if you
             cannot access the deletion flow.
