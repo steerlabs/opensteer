@@ -1,0 +1,44 @@
+name: Look at the label (trial)
+on:
+  push:
+    branches: ["ci-win/look/**"]
+permissions:
+  contents: read
+concurrency:
+  group: look-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  label:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - name: Motion as on a person's Mac
+        shell: bash
+        run: |
+          reads() { swift -e 'import AppKit; print("reduce motion:", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)'; }
+          reads; defaults read com.apple.universalaccess 2>&1 | head -12 || true
+          defaults write com.apple.universalaccess reduceMotion -bool false || echo "plain write refused"
+          sleep 1; reads
+      - run: pnpm exec tsx scripts/generate-apple-data-tools.ts
+      - name: Build
+        run: swift build --build-tests --package-path apps/desktop/native/computer-use 2>&1 | tail -5
+      - name: The label's own tests
+        if: ${{ !cancelled() }}
+        run: swift test --skip-build --package-path apps/desktop/native/computer-use --filter OverlayTrackingTests 2>&1 | grep -E 'Test Case.*(passed|failed|skipped)|Executed|error|skipped -' | cut -c1-260
+      - name: The label on a real window
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          CHIP_APP: TextEdit
+          CHIP_OUT: ${{ runner.temp }}/label
+        run: |
+          mkdir -p "$CHIP_OUT"; echo "A page of notes" > "$RUNNER_TEMP/Notes.txt"; open -a TextEdit "$RUNNER_TEMP/Notes.txt"; sleep 5
+          swift test --skip-build --package-path apps/desktop/native/computer-use --filter ChipPictureTests 2>&1 | grep -E 'CHIP|Test Case|Executed|error' | cut -c1-300 | tee "$CHIP_OUT/says.txt"
+          grep -q 'with 0 failures' "$CHIP_OUT/says.txt"; ! grep -q 'skipped' "$CHIP_OUT/says.txt"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: label, path: "${{ runner.temp }}/label", if-no-files-found: ignore, retention-days: 7}
