@@ -102,6 +102,14 @@ export function FileViewer({
     [client, name, shown, threadId],
   );
   const image = useImageActions(imageRead);
+  const download = useFileDownload({
+    client,
+    file: shown,
+    name,
+    onRefreshed: setState,
+    source: input.source,
+    threadId,
+  });
   return (
     <NativeBrowserOverlay source="file-viewer">
       <WindowLayer>
@@ -143,16 +151,7 @@ export function FileViewer({
                   <Icon name="copy" />
                 </button>
               ) : null}
-              {shown ? (
-                <DownloadButton
-                  client={client}
-                  file={shown}
-                  name={name}
-                  onRefreshed={setState}
-                  source={input.source}
-                  threadId={threadId}
-                />
-              ) : null}
+              {shown ? <DownloadButton action={download} /> : null}
               <button
                 aria-label="Close"
                 className="icon-btn"
@@ -164,12 +163,13 @@ export function FileViewer({
               </button>
             </header>
             <div className="file-viewer__body">
+              {download.error ? <InlineFailure>{download.error}</InlineFailure> : null}
               <FileBody
+                download={download}
                 client={client}
                 imageTarget={image.target}
                 input={input}
                 name={name}
-                onRefreshed={setState}
                 retry={retry}
                 state={state}
                 threadId={threadId}
@@ -201,19 +201,19 @@ function FolderPath({ dir }: { readonly dir: string }) {
 
 function FileBody({
   client,
+  download,
   imageTarget,
   input,
   name,
-  onRefreshed,
   retry,
   state,
   threadId,
 }: {
   readonly client: HostClient;
+  readonly download: ReturnType<typeof useFileDownload>;
   readonly imageTarget: ImageActions["target"];
   readonly input: FileOpenInput;
   readonly name: string;
-  readonly onRefreshed: (state: TranscriptFileState) => void;
   readonly retry: () => void;
   readonly state: TranscriptFileState | null;
   readonly threadId: ThreadId | null;
@@ -318,17 +318,7 @@ function FileBody({
         );
       return (
         <ViewerState
-          action={
-            <DownloadButton
-              client={client}
-              file={state}
-              labelled
-              name={name}
-              onRefreshed={onRefreshed}
-              source={input.source}
-              threadId={threadId}
-            />
-          }
+          action={<DownloadButton action={download} labelled />}
           body={attachmentDetail(name, state.mediaType, state.sizeBytes)}
           icon="file"
           title="This file can't be shown here"
@@ -510,18 +500,17 @@ function ViewerImage({
   );
 }
 
-function DownloadButton({
+/** The header and the file body offer the same download, including while it is in progress. */
+function useFileDownload({
   client,
   file,
-  labelled = false,
   name,
   onRefreshed,
   source,
   threadId,
 }: {
   readonly client: HostClient;
-  readonly file: OpenTranscriptFile;
-  readonly labelled?: boolean;
+  readonly file: OpenTranscriptFile | null;
   readonly name: string;
   readonly onRefreshed: (state: TranscriptFileState) => void;
   readonly source: FileSource;
@@ -531,28 +520,31 @@ function DownloadButton({
   /** How much of a large file is here, in percent. */
   const [share, setShare] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
+  const active = useRef<OpenTranscriptFile | null>(null);
+  useEffect(() => {
+    setPending(false);
+    setShare(null);
+    if (!file) setError(null);
+    return () => {
+      active.current = null;
+    };
+  }, [file]);
   const download = () => {
-    if (pending) return;
+    if (!file || active.current) return;
+    active.current = file;
     setPending(true);
     setError(null);
     void client.transcriptFiles
       .readCurrent(threadId, source, file, (current) => {
-        if (mounted.current) setShare(null);
+        if (active.current === file) setShare(null);
         return client.transcriptFiles.whole(threadId, current, (there) => {
-          if (mounted.current) setShare(Math.floor(there * 100));
+          if (active.current === file) setShare(Math.floor(there * 100));
         });
       })
       .then(({ file: current, refreshed, result }) => {
-        if (mounted.current && refreshed?.status === "ok") onRefreshed(refreshed);
+        if (active.current === file && refreshed?.status === "ok") onRefreshed(refreshed);
         if (result.status !== "ok") {
-          if (mounted.current)
+          if (active.current === file)
             setError(
               result.status === "unavailable"
                 ? presentClientIssue({ code: "access-lost" }).title
@@ -565,36 +557,44 @@ function DownloadButton({
         saveFile(result.bytes, current.name.split(/[\\/]/u).at(-1) ?? name);
       })
       .catch(() => {
-        if (mounted.current)
+        if (active.current === file)
           setError(presentClientIssue({ code: "rejected", action: "download this file" }).title);
       })
       .finally(() => {
-        if (!mounted.current) return;
+        if (active.current !== file) return;
+        active.current = null;
         setPending(false);
         setShare(null);
       });
   };
+  return { download, error, pending, share };
+}
+
+function DownloadButton({
+  action: { download, pending, share },
+  labelled = false,
+}: {
+  readonly action: ReturnType<typeof useFileDownload>;
+  readonly labelled?: boolean;
+}) {
   return (
-    <>
-      {error ? <InlineFailure>{error}</InlineFailure> : null}
-      <button
-        aria-busy={pending}
-        aria-label={labelled ? undefined : "Download"}
-        className={labelled ? "btn" : "icon-btn"}
-        disabled={pending}
-        onClick={download}
-        title="Download"
-        type="button"
-      >
-        <Icon name="download" />
-        {labelled || share !== null
-          ? share !== null
-            ? `${share}%`
-            : pending
-              ? "Downloading…"
-              : "Download"
-          : null}
-      </button>
-    </>
+    <button
+      aria-busy={pending}
+      aria-label={labelled ? undefined : "Download"}
+      className={labelled ? "btn" : "icon-btn"}
+      disabled={pending}
+      onClick={download}
+      title="Download"
+      type="button"
+    >
+      <Icon name="download" />
+      {labelled || share !== null
+        ? share !== null
+          ? `${share}%`
+          : pending
+            ? "Downloading…"
+            : "Download"
+        : null}
+    </button>
   );
 }
