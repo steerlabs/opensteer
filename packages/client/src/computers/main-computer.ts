@@ -19,11 +19,13 @@ import { mutationIdempotencyKey } from "../host/rpc-result.js";
 export const mainComputerCopy = {
   label: "Your agents run on",
   "export.title": "Export",
-  "export.detail": "Download everything in your Opensteer",
+  "export.detail":
+    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
   "export.action": "Download",
   "export.running": "Preparing…",
   "export.phone": "Export from a computer",
-  "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
+  "deletion.exportFirst":
+    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device. Deleting can’t be undone.",
   "switch.cloud": "Cloud Computer",
   "switch.action": "Switch",
   "switch.stop": "Stop switch",

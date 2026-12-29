@@ -487,6 +487,13 @@ describe("Run your agents here, on a computer's own page", () => {
 });
 
 describe("the words people see", () => {
+  it("explain how to keep unsent drafts before exporting or deleting", () => {
+    const detail =
+      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.";
+    expect(mainComputerCopy["export.detail"]).toBe(detail);
+    expect(mainComputerCopy["deletion.exportFirst"]).toBe(`${detail} Deleting can’t be undone.`);
+  });
+
   it("never say link, remote access, Home, server, Terminal, transfer or archive, and never shout", () => {
     const banned =
       /\b(link|remote access|private network|place|pair|home|server|terminal|recovery key|epoch|lease|transfer|archive|deployment|seal)\b/iu;

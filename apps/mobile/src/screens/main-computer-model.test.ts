@@ -171,7 +171,9 @@ describe("the phone's Export", () => {
   it("says what Export is and sends it to a computer, with nothing about backups", () => {
     const section = exportSection();
     expect(section.title).toBe("Export");
-    expect(section.rows.map((row) => row.label)).toEqual(["Download everything in your Opensteer"]);
+    expect(section.rows.map((row) => row.label)).toEqual([
+      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+    ]);
     expect(section.footer).toEqual({ text: "Export from a computer" });
     expect(JSON.stringify(section)).not.toMatch(/back(ed)? ?up/iu);
   });
