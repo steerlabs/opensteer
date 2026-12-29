@@ -89,6 +89,13 @@ export function FileViewer({
   const shown =
     state?.status === "unreachable" ? state.cached : state?.status === "ok" ? state : null;
   const parts = pathParts(input.source);
+  // Only a run-qualified relative path distinguishes a task file from its Agent home fallback.
+  const fromHome =
+    shown?.resource.kind === "home" &&
+    input.source.kind === "path" &&
+    input.source.runId !== undefined &&
+    !/^(?:[\\/]|~(?:[\\/]|$)|[a-z][a-z\d+.-]*:)/iu.test(input.source.path);
+  const dir = fromHome ? (parts.dir ? `Agent home · ${parts.dir}` : "Agent home") : parts.dir;
   const name = shown?.name ? (shown.name.split(/[\\/]/u).at(-1) ?? shown.name) : parts.name;
   const retry = () => setAttempt((value) => value + 1);
   const imageRead = useMemo(
@@ -139,7 +146,7 @@ export function FileViewer({
                 <h2 className="file-viewer__title" id={titleId} title={name}>
                   {name}
                 </h2>
-                {parts.dir ? <FolderPath dir={parts.dir} /> : null}
+                {dir ? <FolderPath dir={dir} /> : null}
               </div>
               {image.copy ? (
                 <button
