@@ -102,21 +102,22 @@ integration("the release a Cloud Computer is given", () => {
         url: cloudComputerReleaseFeedPath(id),
         headers: { authorization: `Basic ${secret}`, ...(tag && { "if-none-match": tag }) },
       });
-    return { id, post, feed };
+    return { id, post, feed, release: made.release };
   };
   const said = (event: string) => f.logs.filter((line) => line.includes(event));
 
   it("keeps conditional polls separate while a pinned update is in progress", async () => {
     const practice = await sold();
-    const other = await sold();
     const before = config.release;
     const next = { ...before, version: "1.2.4", installerSha256: "9".repeat(64) };
     const firstRelease = { computerIds: [practice.id], release: next, restore: read };
-    const oldTag = (await other.feed()).headers.etag!;
+    const oldTag = (await practice.feed()).headers.etag!;
     try {
       Object.assign(config, { restoreRead: undefined, firstRelease });
       await noteConfiguredRelease(database, before, f.now);
       await noteConfiguredRelease(database, next, f.now);
+      const other = await sold();
+      expect(other.release.version).toBe(before.version);
       expect((await other.feed(oldTag)).statusCode).toBe(304);
       const update = await practice.feed(oldTag);
       expect(update.statusCode).toBe(200);
@@ -126,8 +127,6 @@ integration("the release a Cloud Computer is given", () => {
       expect((await other.feed(oldTag)).statusCode).toBe(304);
       expect((await other.feed()).json()).toMatchObject({ release: { version: before.version } });
       expect((await practice.feed()).body).toBe(update.body);
-      const fresh = await f.buy();
-      expect((await f.getDesired(fresh.id))!.release.version).toBe(before.version);
 
       // One failure is visible to the operator. The second Home still has no pending update.
       const lastUpdate = {
