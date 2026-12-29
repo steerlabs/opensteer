@@ -676,12 +676,12 @@ No Apple developer image is bundled.
 | `github.com/Masterminds/semver`  | `v1.5.0`                             | MIT                         |
 | `github.com/google/uuid`         | `v1.1.2`                             | BSD-3-Clause                |
 | `github.com/google/btree`        | `v1.1.2`                             | Apache-2.0                  |
-| `golang.org/x/image`             | `v0.39.0`                            | BSD-3-Clause (notice below) |
+| `golang.org/x/image`             | `v0.41.0`                            | BSD-3-Clause (notice below) |
 | `golang.org/x/net`               | `v0.55.0`                            | BSD-3-Clause                |
 | `golang.org/x/sys`               | `v0.45.0`                            | BSD-3-Clause                |
 | `golang.org/x/text`              | `v0.37.0`                            | BSD-3-Clause                |
 | `golang.org/x/time`              | `v0.5.0`                             | BSD-3-Clause                |
-| `google.golang.org/protobuf`     | `v1.32.0`                            | BSD-3-Clause                |
+| `google.golang.org/protobuf`     | `v1.33.0`                            | BSD-3-Clause                |
 | `gvisor.dev/gvisor`              | `v0.0.0-20240405191320-0878b34101b5` | Apache-2.0                  |
 | `howett.net/plist`               | `v1.0.1`                             | MIT                         |
 
@@ -1411,7 +1411,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## golang.org/x/image v0.39.0 (iPhone screenshot scaling)
+## golang.org/x/image v0.41.0 (iPhone screenshot scaling)
 
 ```text
 Copyright 2009 The Go Authors.

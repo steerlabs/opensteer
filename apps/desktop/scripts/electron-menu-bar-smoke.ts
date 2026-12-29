@@ -218,13 +218,14 @@ function statusItem(input: {
           "[...document.querySelectorAll('button')].map((button) => button.textContent.trim())",
         ),
       );
-  const click = async (selector: string) =>
-    assert.equal(
-      await window().webContents.executeJavaScript(
-        `(() => { const target = document.querySelector(${JSON.stringify(selector)}); if (!target) return false; target.click(); return true; })()`,
-      ),
-      true,
-      `Nothing to click at ${selector}`,
+  /** Presses a button once it can be pressed: Stop and Resume rest a moment in each other's place. */
+  const click = (selector: string) =>
+    waitFor(
+      `a button to press at ${selector}`,
+      async () =>
+        (await window().webContents.executeJavaScript(
+          `(() => { const target = document.querySelector(${JSON.stringify(selector)}); if (!target || target.disabled) return false; target.click(); return true; })()`,
+        )) === true,
     );
   /** The status item shows exactly this glyph: the bitmap main last drew. */
   const shows = (icon: MenuBarIcon) => drawn !== null && drawn.equals(menuBarGlyph(32, icon));

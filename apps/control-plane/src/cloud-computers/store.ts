@@ -24,6 +24,7 @@ import type { WorkspaceProvider } from "./workspace-provider.js";
 import type {
   LinuxSshWakeRequest,
   LinuxWorkspaceChangeRequest,
+  WorkspaceMachineQuestion,
   WorkspacePermitCheck,
   WorkspaceWake,
 } from "@opensteer/control-plane-protocol";
@@ -3775,7 +3776,7 @@ export class CloudComputerStore {
     tx: TransactionDb,
     id: CloudComputerId,
     authorization: string | undefined,
-    input: WorkspaceWake | WorkspacePermitCheck,
+    input: WorkspaceMachineQuestion | WorkspaceWake | WorkspacePermitCheck,
   ) {
     const row = await this.#requireBootedHome(tx, id, authorization, "share");
     const denied = () =>
@@ -3795,7 +3796,7 @@ export class CloudComputerStore {
       // A recovering Home can renew its lease before the next readiness report.
       // Let it recheck queued work and active watches. Never retry a permit here.
       if (
-        "requestId" in input &&
+        !("permit" in input) &&
         row.generationReady &&
         (row.phase === "booting" ||
           row.phase === "provisioning" ||
@@ -3875,6 +3876,20 @@ export class CloudComputerStore {
       )
         throw missing();
       return provider.sshWake!(tx, id, input);
+    });
+  }
+
+  /** Which machine this Home's own computer runs on. Only that Home hears it. */
+  async workspaceMachine(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspaceMachineQuestion,
+  ) {
+    const provider = this.#options.workspaces;
+    if (!provider?.machine) throw missing();
+    return this.#db.transaction().execute(async (tx) => {
+      await this.#workspaceHome(tx, id, authorization, input);
+      return provider.machine!(tx, id, input.watched);
     });
   }
 

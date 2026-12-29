@@ -13,6 +13,8 @@ import {
   LinuxWorkspaceChangeRequestSchema,
   LinuxSshWakeRequestSchema,
   LinuxSshWakeResponseSchema,
+  WorkspaceMachineQuestionSchema,
+  WorkspaceMachineSchema,
   WorkspacePermitCheckSchema,
   WorkspacePermitReceiptSchema,
   WorkspaceWakeSchema,
@@ -612,6 +614,28 @@ export function registerCloudComputerRoutes(
             return reply.code(204).send();
           },
         );
+    }
+    if (store.workspaces.machine) {
+      const machineLimit = new BootRateLimit();
+      app.post(
+        `${provisionerPath}/workspace/machine`,
+        { bodyLimit: 2048 },
+        async (request, reply) => {
+          privateResponse(reply);
+          const { id } = params.parse(request.params);
+          if (!machineLimit.allow(id, request))
+            return reply
+              .code(429)
+              .header("retry-after", "5")
+              .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
+          const input = WorkspaceMachineQuestionSchema.safeParse(request.body);
+          if (!input.success)
+            throw new ControlPlaneError("bad_request", "Invalid workspace machine request.");
+          return WorkspaceMachineSchema.parse(
+            await store.workspaceMachine(id, request.headers.authorization, input.data),
+          );
+        },
+      );
     }
     if (store.workspaces.verifyPermit) {
       const checkLimit = new BootRateLimit();

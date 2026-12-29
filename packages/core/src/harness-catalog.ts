@@ -249,7 +249,7 @@ export const harnessCatalog = [
       path: "pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
       shape: "script",
       treeRoot: "pi",
-      expectedVersion: "1.10.0",
+      expectedVersion: "1.11.0",
       npmPackage: "@earendil-works/pi-coding-agent",
     },
     userEnvironmentVariables: ["PI_CODING_AGENT_DIR"],

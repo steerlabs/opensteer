@@ -9,6 +9,7 @@
     "./app-host-domain": "./src/app-host-domain.ts",
     "./browser-exit": "./src/browser-exit.ts",
     "./cloud-computer-copy": "./src/cloud-computer-copy.ts",
+    "./computer-proof": "./src/computer-proof.ts",
     "./broker-sealing": "./src/broker-sealing.ts",
     "./hosted-apps": "./src/hosted-apps.ts",
     "./main-computer": "./src/main-computer.ts",

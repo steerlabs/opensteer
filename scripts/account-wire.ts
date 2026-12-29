@@ -27,7 +27,10 @@ const recordedPath = (tag: string) => `packages/control-plane-protocol/wire.serv
 const stableTag = /^desktop-v(\d+)\.(\d+)\.(\d+)$/u;
 
 /** Schemas a peer sends and only the hosted service reads, beyond the ones named `*Request`. */
-const serviceReads = new Set(["HostNotificationPublicationSchema"]);
+const serviceReads = new Set([
+  "HostNotificationPublicationSchema",
+  "WorkspaceMachineQuestionSchema",
+]);
 
 /**
  * Who reads a schema decides what may change. Only the service reads a
