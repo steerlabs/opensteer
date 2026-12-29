@@ -83,7 +83,7 @@
     "typescript": "7.1.2",
     "typescript-5": "npm:typescript@5.9.3",
     "vite": "catalog:",
-    "vitest": "4.1.10",
+    "vitest": "catalog:",
     "ws": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:",

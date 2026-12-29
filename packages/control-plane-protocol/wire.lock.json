@@ -18901,6 +18901,110 @@
     ],
     "additionalProperties": false
   },
+  "WorkspaceMachineQuestionSchema": {
+    "type": "object",
+    "properties": {
+      "authority": {
+        "type": "object",
+        "properties": {
+          "canonicalOrigin": {
+            "type": "string",
+            "maxLength": 2048,
+            "format": "uri"
+          },
+          "deploymentId": {
+            "type": "string",
+            "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "hostKeyFingerprint": {
+            "type": "string",
+            "pattern": "^sha256:[A-Za-z0-9_-]{43}$"
+          }
+        },
+        "required": [
+          "canonicalOrigin",
+          "deploymentId",
+          "hostKeyFingerprint"
+        ],
+        "additionalProperties": false
+      },
+      "generation": {
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      },
+      "watched": {
+        "type": "object",
+        "properties": {
+          "machine": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "right",
+              "wrong",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "result"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "authority",
+      "generation"
+    ],
+    "additionalProperties": false
+  },
+  "WorkspaceMachineSchema": {
+    "type": "object",
+    "properties": {
+      "machine": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "key": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "runnerSigns": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "watch": {
+        "type": "boolean",
+        "const": true
+      }
+    },
+    "required": [
+      "machine",
+      "key",
+      "runnerSigns"
+    ]
+  },
   "WorkspacePermitCheckSchema": {
     "type": "object",
     "properties": {

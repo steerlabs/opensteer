@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -153,13 +153,6 @@ describe("the generated Opensteer extension", () => {
         stubContext({ answer: "never used", asked: editsAsked, cwd: edits.workspace }),
       ),
     ).toBeUndefined();
-    // Relative @-prefixed path inside workspace is auto-accepted.
-    expect(
-      await edits.toolCall(
-        { input: { edits: [], path: "@existing.ts" }, toolCallId: "c", toolName: "edit" },
-        stubContext({ answer: "never used", asked: editsAsked, cwd: edits.workspace }),
-      ),
-    ).toBeUndefined();
     expect(editsAsked).toEqual([]);
 
     // A command is still gated in auto-accept-edits.
@@ -173,6 +166,95 @@ describe("the generated Opensteer extension", () => {
     );
     expect(JSON.parse(editsAsked[0] ?? "{}").kind).toBe("command");
   });
+
+  it("checks both Pi readings of a write path", async () => {
+    const extension = await loadExtension({ accessMode: "auto-accept-edits" });
+    const asked: string[] = [];
+    const path = "@../outside.txt";
+    const result = await extension.toolCall(
+      { input: { path, content: "proposed" }, toolCallId: "c", toolName: "write" },
+      stubContext({
+        answer: JSON.stringify({ decision: "deny" }),
+        asked,
+        cwd: extension.workspace,
+      }),
+    );
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(asked[0] ?? "{}")).toMatchObject({ kind: "file-change", input: { path } });
+    expect(result).toMatchObject({ block: true });
+  });
+
+  it("checks for existing files under both Pi spellings before an edit", async () => {
+    const extension = await loadExtension({ accessMode: "auto-accept-edits" });
+    const asked: string[] = [];
+    const edit = () =>
+      extension.toolCall(
+        { input: { edits: [], path: "@existing.ts" }, toolCallId: "c", toolName: "edit" },
+        stubContext({
+          answer: JSON.stringify({ decision: "deny" }),
+          asked,
+          cwd: extension.workspace,
+        }),
+      );
+
+    await writeFile(join(extension.workspace, "existing.ts"), "other file");
+    expect(await edit()).toMatchObject({ block: true });
+    expect(asked).toHaveLength(1);
+
+    await rename(
+      join(extension.workspace, "existing.ts"),
+      join(extension.workspace, "@existing.ts"),
+    );
+    expect(await edit()).toMatchObject({ block: true });
+    expect(asked).toHaveLength(2);
+
+    await writeFile(join(extension.workspace, "existing.ts"), "inside");
+    expect(await edit()).toBeUndefined();
+    expect(asked).toHaveLength(2);
+  });
+
+  it.each([
+    ["write", "@types", "types"],
+    ["edit", "@types", "types"],
+    ["write", "my\u3000notes", "my notes"],
+    ["edit", "my\u3000notes", "my notes"],
+  ] as const)(
+    "checks %s with linked folders named %s and %s",
+    async (toolName, literal, legacy) => {
+      const file = toolName === "edit" ? "existing.txt" : "new.txt";
+      const path = join(literal, file);
+      for (const [linkName, inside] of [
+        [literal, legacy],
+        [legacy, literal],
+      ] as const) {
+        const extension = await loadExtension({ accessMode: "auto-accept-edits" });
+        const outside = await mkdtemp(join(tmpdir(), "opensteer-pi-outside-"));
+        temporaryDirectories.push(outside);
+        await mkdir(join(extension.workspace, inside));
+        await symlink(outside, join(extension.workspace, linkName), "dir");
+        if (toolName === "edit") {
+          await writeFile(join(extension.workspace, inside, file), "inside");
+          await writeFile(join(outside, file), "outside");
+        }
+
+        const asked: string[] = [];
+        const result = await extension.toolCall(
+          { input: { path }, toolCallId: "c", toolName },
+          stubContext({
+            answer: JSON.stringify({ decision: "deny" }),
+            asked,
+            cwd: extension.workspace,
+          }),
+        );
+        expect(asked, linkName).toHaveLength(1);
+        expect(JSON.parse(asked[0] ?? "{}")).toMatchObject({
+          kind: "file-change",
+          input: { path },
+        });
+        expect(result).toMatchObject({ block: true });
+      }
+    },
+  );
 
   it("rejects outside-workspace edits, symlinks, dangling symlinks, and hardlinks in auto-accept-edits", async () => {
     const extension = await loadExtension({ accessMode: "auto-accept-edits" });

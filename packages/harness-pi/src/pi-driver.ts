@@ -596,7 +596,7 @@ class PiHarnessAdapter implements HarnessAdapter {
               "--no-context-files",
               "--no-prompt-templates",
               // no-context-files excludes AGENTS.md and CLAUDE.md, but Pi
-              // 1.10.0 discovers SYSTEM.md and APPEND_SYSTEM.md separately
+              // 1.11.0 discovers SYSTEM.md and APPEND_SYSTEM.md separately
               // unless overridden.
               "--system-prompt",
               "Follow the prompt. Never use tools.",
@@ -2902,7 +2902,7 @@ function piDenialNote(kind: "command" | "file-change", note: string): string {
 /**
  * Pi's own non-retryable provider-limit classifier, copied verbatim from
  * `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` in `pi-mono/packages/ai/src/utils/retry.ts`
- * (v1.10.0). It is internal to `@earendil-works/pi-ai` and not re-exported, and Pi
+ * (v1.11.0). It is internal to `@earendil-works/pi-ai` and not re-exported, and Pi
  * surfaces a failure only as free text on an assistant message with
  * `stopReason: "error"` (pi-facts §10), so the classifier has to live here. It is
  * pinned to the tested Pi version and must be re-read on every upgrade.
@@ -2952,6 +2952,7 @@ export const piRetryablePattern = new RegExp(
     "timed? out",
     "timeout",
     "ResourceExhausted",
+    "schema_enforcement_failed",
   ].join("|"),
   "i",
 );
@@ -3316,7 +3317,7 @@ async function removePiCredential(
  * Pi loads a custom provider's models but leaves them unavailable unless
  * `models.json` names an `apiKey`. A key stored in `auth.json` under the same
  * provider id supersedes this value (measured), and a keyless server ignores
- * the bearer, so the real key never reaches this file. Pi 1.10.0 runs a value
+ * the bearer, so the real key never reaches this file. Pi 1.11.0 runs a value
  * starting with `!` as a shell command and interpolates `$NAME`; this one has
  * neither, so it is sent as the literal it is.
  */

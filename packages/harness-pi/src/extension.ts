@@ -212,11 +212,9 @@ function isInside(root, target) {
   return normalizedTarget.startsWith(prefix) && normalizedTarget !== normalizedRoot;
 }
 
-// Pi's built-in edit/write normalize these forms before resolving against cwd.
-// Leave Windows shell aliases, device paths, and ambiguous names for confirmation.
+// Leave Windows aliases and ambiguous names for confirmation.
 function resolveEditPath(input, cwd) {
-  let path = input.replace(/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g, " ");
-  if (path.startsWith("@")) path = path.slice(1);
+  let path = input;
   if (path === "~") path = NodeOS.homedir();
   else if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\\\"))) {
     path = NodePath.join(NodeOS.homedir(), path.slice(2));
@@ -260,36 +258,47 @@ async function isWorkspaceEdit(toolName, input, cwd, launchWorkspaceRoot) {
   try {
     const root = await NodeFSP.realpath(launchWorkspaceRoot);
     if (cwd !== launchWorkspaceRoot && (await NodeFSP.realpath(cwd)) !== root) return false;
-    const target = resolveEditPath(input.path, cwd);
-    if (target === undefined || (!isInside(cwd, target) && !isInside(root, target))) return false;
-    let candidate = target;
-    for (;;) {
-      const real = await NodeFSP.realpath(candidate).catch((error) => {
-        if (toolName === "write" && error?.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (real !== undefined) {
-        if (candidate === target) {
-          if (!isInside(root, real)) return false;
-          const file = await NodeFSP.stat(real);
-          return file.isFile() && file.nlink === 1;
-        }
-        return (real === root || isInside(root, real)) && (await NodeFSP.stat(real)).isDirectory();
-      }
-      // A dangling symlink is an existing entry even though realpath returned ENOENT.
-      const exists = await NodeFSP.lstat(candidate).then(
-        () => true,
-        (error) => {
-          if (error?.code === "ENOENT") return false;
-          throw error;
-        },
-      );
-      const parent = NodePath.dirname(candidate);
-      if (exists || parent === candidate) return false;
-      candidate = parent;
+    // Pi versions read a path differently, so each reading is checked.
+    const legacy = input.path
+      .replace(/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g, " ")
+      .replace(/^@/, "");
+    for (const path of new Set([input.path, legacy])) {
+      if (!(await isWorkspaceEditPath(toolName, path, cwd, root))) return false;
     }
+    return true;
   } catch {
     return false;
+  }
+}
+
+async function isWorkspaceEditPath(toolName, path, cwd, root) {
+  const target = resolveEditPath(path, cwd);
+  if (target === undefined || (!isInside(cwd, target) && !isInside(root, target))) return false;
+  let candidate = target;
+  for (;;) {
+    const real = await NodeFSP.realpath(candidate).catch((error) => {
+      if (toolName === "write" && error?.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (real !== undefined) {
+      if (candidate === target) {
+        if (!isInside(root, real)) return false;
+        const file = await NodeFSP.stat(real);
+        return file.isFile() && file.nlink === 1;
+      }
+      return (real === root || isInside(root, real)) && (await NodeFSP.stat(real)).isDirectory();
+    }
+    // A dangling symlink is an existing entry even though realpath returned ENOENT.
+    const exists = await NodeFSP.lstat(candidate).then(
+      () => true,
+      (error) => {
+        if (error?.code === "ENOENT") return false;
+        throw error;
+      },
+    );
+    const parent = NodePath.dirname(candidate);
+    if (exists || parent === candidate) return false;
+    candidate = parent;
   }
 }
 

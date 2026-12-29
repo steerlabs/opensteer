@@ -783,6 +783,33 @@ export const WorkspaceWakeSchema = z.strictObject({
   requestId: z.uuid(),
 });
 export type WorkspaceWake = z.infer<typeof WorkspaceWakeSchema>;
+const machineNumber = z.string().regex(/^[1-9][0-9]{0,19}$/u);
+/** Which machine the computer runs on now. It names no enrollment. */
+export const managedWorkspaceMachinePath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/workspace/machine`;
+export const WorkspaceMachineQuestionSchema = z.strictObject({
+  authority: z.strictObject(ManagedHomeClaimAuthoritySchema.shape),
+  generation: CloudComputerGenerationSchema,
+  /**
+   * How it went when the Home asked a Runner on its open line, once for each new line. Only for an
+   * Account that has said `watch`. An earlier one refuses it.
+   */
+  watched: z
+    .strictObject({ machine: machineNumber, result: z.enum(["right", "wrong", "none"]) })
+    .optional(),
+});
+export type WorkspaceMachineQuestion = z.infer<typeof WorkspaceMachineQuestionSchema>;
+export const WorkspaceMachineSchema = z.object({
+  /** The maker's number of it. Null while it is being replaced. */
+  machine: machineNumber.nullable(),
+  /** The public key of its security chip, PEM. Null until it is known. */
+  key: z.string().min(1).max(1_000).nullable(),
+  /** Whether the Runner there can have the chip sign. Null until the machine has said so itself. */
+  runnerSigns: z.boolean().nullable(),
+  /** The Runner there could have the chip sign: ask it on its open line. Nothing depends on it yet. */
+  watch: z.literal(true).optional(),
+});
+export type WorkspaceMachine = z.infer<typeof WorkspaceMachineSchema>;
 export const WorkspacePermitSchema = z.strictObject({ requestId: z.uuid(), proof: base64Url43 });
 export type WorkspacePermit = z.infer<typeof WorkspacePermitSchema>;
 export const WorkspacePermitCheckSchema = z.strictObject({

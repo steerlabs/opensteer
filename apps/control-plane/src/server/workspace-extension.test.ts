@@ -144,12 +144,51 @@ describe("Account workspace extension", () => {
       { ...provider, wake: 1 },
       { ...provider, register: "yes" },
       { ...provider, verifyPermit: null },
+      { ...provider, machine: {} },
+      { ...provider, arrivePersonalLinux: "yes" },
     ]) {
       const deps = workspaceDependencies(config, "1", async () => ({
         apiVersion: 1,
         open: async () => result,
       }));
       await expect(deps.workspaces!(database)).rejects.toThrow("invalid provider");
+    }
+  });
+
+  it("passes on every method of a provider, each still its own", async () => {
+    // A method that joins the provider has to join this list, too.
+    const names = Object.keys({
+      arrivePersonalLinux: true,
+      browserController: true,
+      change: true,
+      checkPersonalLinuxCapacity: true,
+      machine: true,
+      secondBrowserController: true,
+      setupPersonalLinux: true,
+      sshWake: true,
+      verifyPermit: true,
+      views: true,
+      wake: true,
+    } satisfies Record<Exclude<keyof WorkspaceProvider, "deviceExit" | "register">, true>);
+    const full: Record<string, unknown> = { register: () => {} };
+    for (const name of names)
+      full[name] = function (this: unknown) {
+        return [name, this === full];
+      };
+    const deps = workspaceDependencies(config, "1", async () => ({
+      apiVersion: 1,
+      open: async () => full,
+    }));
+    const passed = (await deps.workspaces!(database)) as unknown as Record<string, () => unknown>;
+    expect(passed).not.toBe(full);
+    for (const name of names) expect(passed[name]?.()).toEqual([name, true]);
+    // What is no second browser service is left out alone, and is never a reason not to start.
+    for (const none of [undefined, null, "not one"]) {
+      full.secondBrowserController = none;
+      const { secondBrowserController: _, ...rest } = passed;
+      const without = await deps.workspaces!(database);
+      expect(without).not.toHaveProperty("secondBrowserController");
+      expect(Object.keys(without).sort()).toEqual(Object.keys(rest).sort());
     }
   });
 

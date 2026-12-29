@@ -36,23 +36,33 @@ async function loadVersionOne(load: LoadExtension): Promise<WorkspaceExtensionV1
   throw new WorkspaceExtensionError("Account workspace extension does not implement API 1.");
 }
 
+type OptionalMethod = Exclude<keyof WorkspaceProvider, "change" | "deviceExit" | "views">;
+/**
+ * Every one of them. A provider's method that is missing here does not compile, so none is lost.
+ * False: anything else under that name is left out, and never a reason not to start.
+ */
+const optionalMethods = Object.entries({
+  arrivePersonalLinux: true,
+  browserController: true,
+  checkPersonalLinuxCapacity: true,
+  machine: true,
+  register: true,
+  secondBrowserController: false,
+  setupPersonalLinux: true,
+  sshWake: true,
+  verifyPermit: true,
+  wake: true,
+} satisfies Record<OptionalMethod, boolean>) as [OptionalMethod, boolean][];
+
 function isProvider(value: unknown): value is WorkspaceProvider {
+  if (typeof value !== "object" || value === null) return false;
+  const methods = value as Partial<Record<keyof WorkspaceProvider, unknown>>;
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "views" in value &&
-    typeof value.views === "function" &&
-    "change" in value &&
-    typeof value.change === "function" &&
-    (!("checkPersonalLinuxCapacity" in value) ||
-      typeof value.checkPersonalLinuxCapacity === "function") &&
-    (!("setupPersonalLinux" in value) || typeof value.setupPersonalLinux === "function") &&
-    (!("arrivePersonalLinux" in value) || typeof value.arrivePersonalLinux === "function") &&
-    (!("verifyPermit" in value) || typeof value.verifyPermit === "function") &&
-    (!("wake" in value) || typeof value.wake === "function") &&
-    (!("sshWake" in value) || typeof value.sshWake === "function") &&
-    (!("browserController" in value) || typeof value.browserController === "function") &&
-    (!("register" in value) || typeof value.register === "function")
+    typeof methods.views === "function" &&
+    typeof methods.change === "function" &&
+    optionalMethods.every(
+      ([name, required]) => !required || !(name in methods) || typeof methods[name] === "function",
+    )
   );
 }
 
@@ -65,27 +75,14 @@ function withSafeRegistration(provider: WorkspaceProvider): WorkspaceProvider {
     ...(provider.deviceExit === true && provider.browserController
       ? { deviceExit: true as const }
       : {}),
-    ...(provider.browserController
-      ? { browserController: provider.browserController.bind(provider) }
-      : {}),
-    // Never a reason not to start.
-    ...(typeof provider.secondBrowserController === "function"
-      ? { secondBrowserController: provider.secondBrowserController.bind(provider) }
-      : {}),
     views: provider.views.bind(provider),
     change: provider.change.bind(provider),
-    ...(provider.checkPersonalLinuxCapacity
-      ? { checkPersonalLinuxCapacity: provider.checkPersonalLinuxCapacity.bind(provider) }
-      : {}),
-    ...(provider.setupPersonalLinux
-      ? { setupPersonalLinux: provider.setupPersonalLinux.bind(provider) }
-      : {}),
-    ...(provider.arrivePersonalLinux
-      ? { arrivePersonalLinux: provider.arrivePersonalLinux.bind(provider) }
-      : {}),
-    ...(provider.verifyPermit ? { verifyPermit: provider.verifyPermit.bind(provider) } : {}),
-    ...(provider.wake ? { wake: provider.wake.bind(provider) } : {}),
-    ...(provider.sshWake ? { sshWake: provider.sshWake.bind(provider) } : {}),
+    ...Object.fromEntries(
+      optionalMethods.flatMap(([name]) => {
+        const method: unknown = provider[name];
+        return typeof method === "function" ? [[name, method.bind(provider)]] : [];
+      }),
+    ),
     register(app) {
       try {
         const result: unknown = register.call(provider, app);

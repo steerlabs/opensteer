@@ -128,6 +128,7 @@ describe("Pi protocol framing", () => {
       "503 Service Unavailable",
       "The service is temporarily unavailable",
       "server_busy",
+      "schema_enforcement_failed",
       "Error: 525",
       "socket hang up",
     ]) {

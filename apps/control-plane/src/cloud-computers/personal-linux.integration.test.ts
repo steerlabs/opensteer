@@ -7,6 +7,7 @@ import {
   GoogleComputeServerRefSchema,
   managedWorkspaceHeader,
   managedWorkspaceCheckPath,
+  managedWorkspaceMachinePath,
   type CloudComputerDesired,
 } from "@opensteer/control-plane-protocol";
 import {
@@ -38,6 +39,11 @@ integration("a small Home and a personal Linux main computer", () => {
   const change = vi.fn<WorkspaceProvider["change"]>(async () => {});
   const views = vi.fn<WorkspaceProvider["views"]>(async () => new Map());
   const verifyPermit = vi.fn<NonNullable<WorkspaceProvider["verifyPermit"]>>(async () => true);
+  const runsOn = vi.fn<NonNullable<WorkspaceProvider["machine"]>>(async () => ({
+    machine: "18446744073709551614",
+    key: null,
+    runnerSigns: null,
+  }));
   const arrive = vi.fn<NonNullable<WorkspaceProvider["arrivePersonalLinux"]>>(async () => true);
   const f = cloudComputerFixture({
     snapshotCapacity: 8,
@@ -50,6 +56,7 @@ integration("a small Home and a personal Linux main computer", () => {
       views,
       wake: async () => {},
       verifyPermit,
+      machine: runsOn,
     },
   });
   beforeEach(async () => {
@@ -236,6 +243,52 @@ integration("a small Home and a personal Linux main computer", () => {
     await f.cloud.mutate(id, "suspend");
     await ready();
     expect(setup).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells which machine a computer runs on only to its own Home, as it is now", async () => {
+    const { id, bound, authorization, claim, health } = await firstBoot();
+    expect(await claim()).toBe(true);
+    await health();
+    runsOn.mockClear();
+    const ask = (change: object = {}, credentials = authorization) =>
+      f.http({
+        method: "POST",
+        url: managedWorkspaceMachinePath(id),
+        headers: { authorization: credentials },
+        payload: {
+          generation: bound.generation,
+          authority: { ...f.identity, canonicalOrigin: "https://" + bound.hostname },
+          ...change,
+        },
+      });
+    const answer = await ask();
+    expect(answer.headers["cache-control"]).toContain("no-store");
+    expect(answer.json()).toEqual({
+      machine: "18446744073709551614",
+      key: null,
+      runnerSigns: null,
+    });
+    expect(runsOn).toHaveBeenCalledExactlyOnceWith(expect.anything(), id, undefined);
+    runsOn.mockResolvedValueOnce({ machine: null, key: null, runnerSigns: false });
+    expect((await ask()).json()).toEqual({ machine: null, key: null, runnerSigns: false });
+    // While nothing depends on it yet, its Home says how it went.
+    const watched = { machine: "7", result: "right" };
+    const watch = { machine: "7", key: "a key", runnerSigns: false, watch: true } as const;
+    runsOn.mockResolvedValueOnce(watch);
+    expect((await ask({ watched })).json()).toEqual(watch);
+    expect(runsOn).toHaveBeenLastCalledWith(expect.anything(), id, watched);
+    runsOn.mockClear();
+    for (const wrong of [
+      { result: "right" },
+      { ...watched, result: "yes" },
+      { ...watched, key: "k" },
+    ])
+      expect((await ask({ watched: wrong })).statusCode).toBe(400);
+    const other = "Basic " + Buffer.from(`${randomUUID()}:${"A".repeat(43)}`).toString("base64");
+    expect((await ask({}, other)).statusCode).toBe(401);
+    expect((await ask({ generation: bound.generation + 1 })).statusCode).toBe(403);
+    expect((await ask({ requestId: randomUUID() })).statusCode).toBe(400);
+    expect(runsOn).not.toHaveBeenCalled();
   });
 
   it("requires the provider to verify the computer’s enrollment permit", async () => {

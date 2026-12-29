@@ -4,6 +4,8 @@ import type {
   LinuxSshWakeResponse,
   LinuxWorkspace,
   LinuxWorkspaceChangeRequest,
+  WorkspaceMachine,
+  WorkspaceMachineQuestion,
   WorkspacePermit,
 } from "@opensteer/control-plane-protocol";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -84,6 +86,12 @@ export interface WorkspaceProvider {
     id: CloudComputerId,
     requestId: string,
   ): Promise<void>;
+  /** The machine the computer runs on now, and what is known of its security chip. */
+  machine?(
+    tx: Transaction<ControlPlaneDatabaseSchema>,
+    id: CloudComputerId,
+    watched?: WorkspaceMachineQuestion["watched"],
+  ): Promise<WorkspaceMachine>;
   /** Account locks and checks the current Home. The provider must verify
    * the enrolled key and live per-key permission before invoking wake. */
   sshWake?(
