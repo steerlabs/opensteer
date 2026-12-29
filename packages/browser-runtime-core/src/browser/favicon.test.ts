@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { FakeCdpSession } from "../test-support/fakes.js";
 import type { CdpSession } from "./backend.js";
 import { PageFavicon } from "./favicon.js";
 
@@ -65,4 +66,45 @@ it("does not read a found icon again because the page is asked twice in a row", 
   expect(asked.reads).toBe(1);
   expect(shown).toEqual([icon]);
   await favicon.close();
+});
+
+it("skips decoding an empty opaque icon read through the page session", async () => {
+  const cdp = new FakeCdpSession();
+  const published = Promise.withResolvers<string | null>();
+  const icon = new PageFavicon(cdp, "frame", published.resolve);
+  let marker = "";
+  cdp.responses.set("Page.createIsolatedWorld", { executionContextId: 1 });
+  cdp.responses.set("Network.getResponseBody", { body: "", base64Encoded: true });
+  cdp.responses.set("Runtime.evaluate", (params: Record<string, unknown>) => {
+    const expression = String(params.expression);
+    if (expression.includes("//# sourceURL=")) marker = expression.split("//# sourceURL=").at(-1)!;
+    if (expression === "globalThis.iconOwner.plan()")
+      return { result: { value: { key: "icon", count: 1 } } };
+    if (expression === "globalThis.iconOwner.read(0)") {
+      cdp.emit("Network.requestWillBeSent", {
+        frameId: "frame",
+        requestId: "icon",
+        initiator: { stack: { callFrames: [{ url: marker }] } },
+      });
+      cdp.emit("Network.responseReceived", {
+        requestId: "icon",
+        response: { status: 200, mimeType: "image/png" },
+      });
+      cdp.emit("Network.loadingFinished", { requestId: "icon" });
+      return { result: { value: { kind: "opaque" } } };
+    }
+    return {};
+  });
+  try {
+    icon.refresh("doc", "https://example.test/");
+    expect(await published.promise).toBeNull();
+    expect(cdp.sent.some(({ method }) => method === "Network.getResponseBody")).toBe(true);
+    expect(
+      cdp.sent.some(({ parameters }) =>
+        String(parameters?.expression).startsWith("globalThis.iconOwner.normalize("),
+      ),
+    ).toBe(false);
+  } finally {
+    await icon.close();
+  }
 });

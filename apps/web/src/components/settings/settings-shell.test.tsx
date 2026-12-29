@@ -91,12 +91,12 @@ describe("Settings over the workspace", () => {
       expect(links.map(([, href]) => href)).toEqual([
         "/settings/general",
         "/settings/account",
+        "/settings/devices",
+        "/settings/external-agents",
         "/settings/ai",
         "/settings/sign-ins",
-        "/settings/messaging",
-        "/settings/devices",
         "/settings/plugins",
-        "/settings/external-agents",
+        "/settings/messaging",
         "/settings/setup",
       ]);
       expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(3);

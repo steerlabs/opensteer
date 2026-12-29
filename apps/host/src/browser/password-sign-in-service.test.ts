@@ -910,6 +910,7 @@ describe("human Passwords settlement", () => {
         },
         requests: {
           get: async () => h.request(),
+          continuationGrant: async () => undefined,
           nextContinuationDeadline: async () => null,
           listPendingContinuations: vi.fn(async () =>
             h.request().status === "fulfilled"
@@ -980,6 +981,7 @@ describe("human Passwords settlement", () => {
         passwordSignIn: (id) => h.service.continuationState(id),
         requests: {
           get: async () => h.request(),
+          continuationGrant: async () => undefined,
           nextContinuationDeadline: async () => null,
           listPendingContinuations: async () => [],
           recordContinuationAttempt: async () => true,

@@ -882,6 +882,7 @@ describe("Opensteer MCP spine", () => {
     parentMode: null,
     parentConsentVersion: null,
     parentCoverage: null,
+    coverage: { devices: [], homes: [], resources: [], serverParts: [] },
     connectionState: "live",
     cleanupReason: null,
     revokedCause: null,
@@ -1280,6 +1281,27 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
+  it("passes the authenticated request origin to browser_connect", async () => {
+    const f = await httpFixture();
+    const handler = vi.fn(async () => ({
+      status: "completed",
+      operationId: createId("agentOperation"),
+    }));
+    f.handlers.browser_connect = handler;
+    const client = await connect(f.url, "connection");
+    try {
+      await client.callTool({ name: "browser_connect", arguments: { reason: "Read the page" } });
+      expect(handler).toHaveBeenCalledWith(
+        expect.objectContaining({
+          caller: expect.objectContaining({ requestOrigin: f.url.origin }),
+        }),
+      );
+    } finally {
+      await client.close();
+      await f.service.close();
+    }
+  });
+
   it.each([
     ["connection", "browser_use", "completed"],
     ["connection", "computer_use", "completed"],
@@ -1310,10 +1332,16 @@ describe("Opensteer MCP spine", () => {
             : {}),
         },
       });
-      expect(result.structuredContent).toEqual({ ...receipt, other: "structured only" });
+      const delivered = receipt.next
+        ? {
+            ...receipt,
+            next: "Tell the person Opensteer is waiting for their OK in Opensteer. " + receipt.next,
+          }
+        : receipt;
+      expect(result.structuredContent).toEqual({ ...delivered, other: "structured only" });
       expect(result.content).toEqual(
         caller === "connection"
-          ? [body, { type: "text", text: `Receipt: ${JSON.stringify(receipt)}` }]
+          ? [body, { type: "text", text: `Receipt: ${JSON.stringify(delivered)}` }]
           : [body],
       );
     } finally {
@@ -1697,7 +1725,11 @@ describe("Opensteer MCP spine", () => {
     const args = { executionId: "pending-provider" };
     const operationId = createId("agentOperation");
     const pending = { ...args, status: "pending" as const, next: "Call plugin_resume." };
-    f.handlers.plugin_resume = async () => pending;
+    const held = vi.fn();
+    f.handlers.plugin_resume = async (call) => {
+      held(call.hold !== false);
+      return pending;
+    };
     const query = {
       innerJoin: vi.fn().mockReturnThis(),
       selectAll: vi.fn().mockReturnThis(),
@@ -1725,6 +1757,7 @@ describe("Opensteer MCP spine", () => {
         { ...args, operationId },
         identity,
       );
+      expect(held).toHaveBeenCalledWith(true);
       expect(live.structuredContent).toEqual(pending);
       expect(saved.structuredContent).toEqual(pending);
     } finally {

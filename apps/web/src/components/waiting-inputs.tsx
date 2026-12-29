@@ -445,32 +445,34 @@ function useInPlaceEdit(
    */
   const sendAsNew = async (): Promise<void> => {
     const held = session.current;
-    if (!input || !held || !draft) return;
+    if (!input || !held || !draft || held.sending) return;
     const outbox = hostMessageOutbox(client);
     if (!outbox || !held.scope) throw storageUnavailable();
-    let submission = held.sending;
-    if (!submission) {
-      const current = await typed();
-      if (!current || session.current !== held || held.sending) return;
-      // Only words built on the full body leave: never the queue's clipped preview.
-      const outgoing = waitingDraftOutgoing(current);
-      if (!outgoing) return;
-      submission = {
-        attachments: [],
-        body: outgoing.text,
-        content: [...outgoing.content],
-        idempotencyKey: mutationIdempotencyKey("message"),
-      };
-      held.sending = submission;
+    const current = await typed();
+    if (!current || session.current !== held || held.sending) return;
+    // Only words built on the full body leave: never the queue's clipped preview.
+    const outgoing = waitingDraftOutgoing(current);
+    if (!outgoing) return;
+    const submission: PendingSubmission = {
+      attachments: [],
+      body: outgoing.text,
+      content: [...outgoing.content],
+      idempotencyKey: mutationIdempotencyKey("message"),
+    };
+    held.sending = submission;
+    try {
+      await outbox.enqueue(
+        sendMessageCommand(input.threadId, {
+          ...submission,
+          delivery: "queue",
+          execution: input.execution ?? undefined,
+        }),
+        { expectedLogin: held.scope },
+      );
+    } catch (error) {
+      if (held.sending === submission) held.sending = null;
+      throw error;
     }
-    await outbox.enqueue(
-      sendMessageCommand(input.threadId, {
-        ...submission,
-        delivery: "queue",
-        execution: input.execution ?? undefined,
-      }),
-      { expectedLogin: held.scope },
-    );
     finish(held);
   };
 

@@ -24,6 +24,7 @@ import {
 } from "@opensteer/protocol";
 import { BrowserSignInRequestResponseSchema } from "@opensteer/protocol/browser-sources";
 import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
+import { approvedProfile } from "../mcp/request-result.js";
 import type { PasswordSignInContinuationState } from "../browser/password-sign-in-service.js";
 const retryMs = 5_000;
 const cancelledContinuationReason = "Continuation delivery was cancelled by Thread input admission";
@@ -33,7 +34,11 @@ const tasklessContinuationReason =
   "Requests in no task receive no continuation: a connected agent's own ask is answered to the call that waits on it";
 type RequestContinuationStore = Pick<
   OpensteerStore["requests"],
-  "listPendingContinuations" | "nextContinuationDeadline" | "recordContinuationAttempt" | "get"
+  | "listPendingContinuations"
+  | "nextContinuationDeadline"
+  | "recordContinuationAttempt"
+  | "get"
+  | "continuationGrant"
 >;
 type ThreadInputDisposition = Awaited<
   ReturnType<CommandService["enqueueThreadInput"]>
@@ -108,6 +113,11 @@ export class ContinuationService {
       loginRef = state.loginRef;
       publicCard = state.publicCard;
       request = (await this.#requests.get(request.id)) ?? request;
+    }
+    if (request.kind === "browser.access" && request.status === "fulfilled") {
+      const grant = await this.#requests.continuationGrant(request);
+      if (grant === null || !approvedProfile(request, grant))
+        return { request, text: `Request ${request.id} was fulfilled.` };
     }
     const text =
       request.status === "withdrawn" ||

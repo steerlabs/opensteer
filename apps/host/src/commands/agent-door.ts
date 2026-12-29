@@ -158,7 +158,7 @@ export function agentCommandRegistry(families: AgentCommandFamilies): CommandReg
     if (tabs && agentTabTypes.has(type))
       // As the subject the door admitted; the tab authority admits it again.
       return agentHandler((agent, command, authority) =>
-        tabs.command(agent, authority.subject, command as AgentTabCommand),
+        tabs.command(agent, authority.subject, command as AgentTabCommand, authority.agentReason),
       );
     if (threads && agentThreadTypes.has(type))
       return agentHandler((agent, command, door) => threadCommand(threads, agent, command, door));

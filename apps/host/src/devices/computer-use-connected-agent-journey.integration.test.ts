@@ -411,7 +411,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       closing.resolve();
       await vi.waitFor(async () => expect(await evidence()).toEqual([]));
       expect(s.world.fakeMac.openSessions()).toEqual([]);
-      await expect(stopping).resolves.toEqual({ stopped: true });
+      await expect(stopping).resolves.toEqual({
+        stopped: true,
+        stoppedAt: expect.any(Date),
+        connectionIds: [s.record.id],
+      });
       await expect(s.call({ code: "return 2" })).rejects.toMatchObject({
         reason: "agent-stopped",
       });
@@ -447,7 +451,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         ending: "stopped",
       });
       gate.resolve();
-      await expect(stopping).resolves.toEqual({ stopped: true });
+      await expect(stopping).resolves.toEqual({
+        stopped: true,
+        stoppedAt: expect.any(Date),
+        connectionIds: [s.record.id],
+      });
       expect(
         await database
           .selectFrom("agentConnections")
@@ -1440,7 +1448,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       await Promise.race([reached.promise, listing]);
       expect(
         await s.agentWork.stop({ ownerUserId: s.world.owner.userId, connectionId: s.record.id }),
-      ).toEqual({ stopped: true });
+      ).toEqual({ stopped: true, stoppedAt: expect.any(Date), connectionIds: [s.record.id] });
       resume.resolve();
       await expect(listing).rejects.toMatchObject({ blocked: { code: "stopped_by_person" } });
       expect(s.fake.received("installed_apps")).toBe(0);
@@ -1806,36 +1814,24 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         expect(receipt).toMatchObject({
           operationId: expect.any(String),
           error: {
-            code: "stopped_by_person",
-            message: "The person stopped this work.",
-            // The Mac's Stop does not stop the agent, so nothing sends it to Resume.
-            next: sent
-              ? "Part of it may have happened. Check the current state before doing anything else."
-              : expect.not.stringContaining("Resume"),
+            code: "declined_by_person",
+            message:
+              "The person stopped your work on this Mac. You can continue elsewhere. Do not use this Mac again unless the person asks you to.",
+            next: sent ? "Part of it may have happened." : "Nothing was sent.",
           },
           status: sent ? "unknown" : "refused",
           ending: "stopped",
         });
         expect(JSON.stringify(answer)).not.toContain("private-");
-        const row = await s.operation("chip-stop");
-        // The live reply may be lost. Either way of reading the receipt must stand on its own.
-        for (const operationId of [undefined, receipt.operationId]) {
-          const replay = (await act(operationId)).structuredContent;
-          expect(replay).toMatchObject({
-            status: sent ? "unknown" : "refused",
-            ending: "stopped",
-            ...(sent
-              ? { next: expect.stringContaining("may have happened") }
-              : { error: { next: expect.stringContaining("Ask the person") } }),
-          });
-          expect(JSON.stringify(replay)).not.toContain("Resume");
-        }
+        expect((await act()).structuredContent).toEqual(receipt);
+        expect((await act(receipt.operationId)).structuredContent).toEqual(receipt);
         expect(mac.actReceivedCount).toBe(Number(sent));
+        const row = await s.operation("chip-stop");
         expect(row).toMatchObject({
           state: sent ? "unknown" : "refused",
           ending: "stopped",
-          resultSummary: null,
         });
+        expect(row.resultSummary).toEqual({ reason: "work-stopped" });
         // The Mac's Stop ends that device work only: the agent's work stays open and the agent
         // is not stopped.
         expect(await agentWorkOpen(database, row)).toBe(true);
@@ -2013,7 +2009,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           await fakeMac.reached("close");
           fakeMac.detach();
         } else await vi.waitFor(() => expect(fakeMac.closeCompletedCount).toBe(1));
-        await expect(stopping).resolves.toEqual({ stopped: true });
+        await expect(stopping).resolves.toEqual({
+          stopped: true,
+          stoppedAt: expect.any(Date),
+          connectionIds: [s.record.id],
+        });
         expect(fakeMac.openSessions()).toEqual(holds);
         expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
 
@@ -2115,7 +2115,12 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         await vi.waitFor(() => expect(s.fake.received("close")).toBeGreaterThan(0));
         expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
         resume();
-        if (stopping) await expect(stopping).resolves.toEqual({ stopped: true });
+        if (stopping)
+          await expect(stopping).resolves.toEqual({
+            stopped: true,
+            stoppedAt: expect.any(Date),
+            connectionIds: [s.record.id],
+          });
         await expect(s.call({ code: "return 1" })).rejects.toThrow();
         expect(s.fake.received("act")).toBe(1);
       } finally {

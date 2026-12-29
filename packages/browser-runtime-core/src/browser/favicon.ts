@@ -361,7 +361,7 @@ export class PageFavicon {
       await this.#cdp.send("Network.getResponseBody", { requestId: request.id }),
     );
     const bytes = Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8");
-    if (bytes.length > sourceLimit) return null;
+    if (bytes.length === 0 || bytes.length > sourceLimit) return null;
     const svg =
       request.mime === "image/svg+xml" ||
       /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(bytes.toString("utf8"));

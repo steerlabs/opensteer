@@ -34,6 +34,7 @@ import { browserLoginId, BrowserResume } from "./browser-resume.js";
 import { notificationPreviewNative } from "../modules/notification-preview/index.js";
 import { NotificationPreviews } from "./notifications/notification-preview.js";
 import { dropObsoleteTaskCache } from "./platform/obsolete-task-cache.js";
+import { confirmAgentDisconnect } from "./ui/confirm-agent-disconnect.js";
 import { ConnectionPill } from "./ui/connection-shell.js";
 import { OverlayPortalProvider } from "./ui/overlay-portal.js";
 import { VoiceOverlay } from "./voice/controls.js";
@@ -1026,6 +1027,7 @@ function AccessNotices(props: {
     hostClient,
     (connectionId) => navigationRef.navigate("ConnectedAgent", { deploymentId, connectionId }),
     reportFailure,
+    confirmAgentDisconnect,
   );
   const notices = useHostSelector(hostClient, selectConnectedNotices);
   const machines = useHostSelector(hostClient, selectConnectedMachines);

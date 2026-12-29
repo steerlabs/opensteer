@@ -29,21 +29,48 @@ function profileRefused(reason: CdpProfileRefusal): SessionCdpRouterError {
   return error;
 }
 
+// A connection still checks who attached a frame. Keep that evidence off the wire.
+const attachmentStacks = new WeakMap<CdpParameters, unknown>();
+
+export function frameAttachmentStack(params: CdpParameters): unknown {
+  return params.stack ?? attachmentStacks.get(params);
+}
+
+// A connection checks the source of a page error even when its script was removed.
+const exceptionSources = new WeakMap<CdpParameters, CdpParameters>();
+
+export function exceptionSource(details: CdpParameters): CdpParameters {
+  return exceptionSources.get(details) ?? details;
+}
+
+const toldWithoutStack: ReadonlySet<string> = new Set([
+  "Network.requestWillBeSent",
+  "Network.webSocketCreated",
+  "Runtime.consoleAPICalled",
+  "Runtime.exceptionThrown",
+]);
+
 /** Isolates the product's preload/IPC and platform state while leaving page worlds unrestricted. */
 export class CdpProductIsolation {
   readonly #contexts = new ExecutionContextInventory();
   readonly #scripts = new Map<string, boolean>();
   readonly #frames = new Set<string>();
-  readonly #bindings = new Set<string>();
+  readonly #bindings: Set<string>;
   readonly #newDocumentScripts = new Set<string>();
   /** Whether this inventory has heard anything of the page. */
   #observed = false;
+  constructor(platform?: CdpProductIsolation) {
+    // Platform binding names belong to the page. Contexts and scripts belong to a session.
+    this.#bindings = platform ? platform.#bindings : new Set();
+  }
   observePlatformCommand(method: string, params: CdpParameters = {}): void {
     if (method === "Runtime.addBinding" && typeof params.name === "string")
       this.#bindings.add(params.name);
   }
   observe(method: string, params: CdpParameters): boolean {
     this.#observed = true;
+    if (method === "Page.frameAttached" && this.#namesProduct(frameAttachmentStack(params)))
+      return false;
     const context = this.#contexts.observe(method, params);
     if (method === "Debugger.scriptParsed" || method === "Debugger.scriptFailedToParse") {
       const internal = this.#internalContext(params.executionContextId);
@@ -67,6 +94,48 @@ export class CdpProductIsolation {
       !this.#referencesInternal(params, true);
     if (!allowed && method === "Debugger.paused") this.#frames.clear();
     return allowed;
+  }
+  /**
+   * A request, message or frame of the page's own that `observe` held back only for its call stack:
+   * scripts are announced to whoever debugs, so to all others each one is unknown. It goes
+   * without any trace of the script. What is known as the product's, or can't be told to be the
+   * page's, still does not go at all.
+   */
+  withoutStack(method: string, params: CdpParameters): CdpParameters | null {
+    if (method === "Page.frameAttached") {
+      const { stack, ...frame } = params;
+      if (!stack) return null;
+      attachmentStacks.set(frame, stack);
+      return this.observe(method, frame) ? frame : null;
+    }
+    if (!toldWithoutStack.has(method)) return null;
+    const initiator = params.initiator as CdpParameters | undefined;
+    const details = params.exceptionDetails as CdpParameters | undefined;
+    if ([initiator, params.stackTrace, details].some((from) => this.#namesProduct(from)))
+      return null;
+    // A message says whose it is by its world; a request has none.
+    const world = details ? details.executionContextId : params.executionContextId;
+    if (method.startsWith("Runtime.") && typeof world !== "number") return null;
+    const bare = { ...params };
+    delete bare.stackTrace;
+    if (initiator) bare.initiator = { type: initiator.type };
+    if (details) {
+      const stripped = withoutScript(details);
+      exceptionSources.set(stripped, details);
+      bare.exceptionDetails = stripped;
+    }
+    return this.observe(method, bare) ? bare : null;
+  }
+  #namesProduct(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    if (Array.isArray(value)) return value.some((item) => this.#namesProduct(item));
+    return Object.entries(value).some(([key, field]) =>
+      key === "scriptId"
+        ? this.#scripts.get(String(field)) === true
+        : key === "url"
+          ? /^(?:file|node|electron)\b/u.test(String(field))
+          : this.#namesProduct(field),
+    );
   }
   observeResult(method: string, params: CdpParameters, result: unknown): void {
     if (!result || typeof result !== "object") return;
@@ -102,6 +171,10 @@ export class CdpProductIsolation {
       if (refusal) throw profileRefused(refusal);
       return;
     }
+    // Its own script failed: it hears why, as of the page's messages (`withoutStack`).
+    const details = record.exceptionDetails;
+    if (this.#referencesInternal(details, true) && !this.#namesProduct(details))
+      record.exceptionDetails = withoutScript(asRecord(details));
     if (this.#referencesInternal(result, true))
       throw new SessionCdpRouterError(
         "forbidden",
@@ -247,6 +320,11 @@ export class CdpProductIsolation {
     return false;
   }
 }
+export function withoutScript(details: CdpParameters): CdpParameters {
+  const { stackTrace: _stackTrace, scriptId: _scriptId, ...rest } = details;
+  return rest;
+}
+
 function isAllowedProductBreakpointUrl(value: unknown): boolean {
   if (typeof value !== "string") return false;
   try {

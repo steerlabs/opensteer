@@ -68,6 +68,7 @@ vi.mock("./external-agent-mark.js", async () => {
     ),
   };
 });
+vi.mock("expo-file-system", () => ({}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy", Light: "light", Medium: "medium" },

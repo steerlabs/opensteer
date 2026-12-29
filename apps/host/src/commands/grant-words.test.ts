@@ -1,5 +1,6 @@
 import {
   AgentGrantSchema,
+  excludedBrowsers,
   readOnlyTools,
   createId,
   DesktopAppIdentitySchema,
@@ -184,7 +185,7 @@ const said = (
     ],
   };
 };
-const everything = "everything on “Studio Mac”";
+const everything = "everything on “Studio Mac”, except browsers made for other agents";
 const files = "files and commands on “Studio Mac”";
 const all = { access: "read-write" };
 const account = (accountId: string, terms: object = all) => ({ accountId, ...terms });
@@ -223,7 +224,7 @@ describe("a card as a person reads it", () => {
 From now on it makes changes without asking you.
 ${appsWarning}
 It would lose
-• Your tasks
+• Your tasks, including files and commands on the main computer
 • “Mailboxes”, account “Work”: it can only read from now on
 It keeps
 • “Mailboxes”
@@ -288,7 +289,7 @@ It keeps nothing else.
     ).toBe(
       `From now on it asks you before each change.
 It would lose
-• Your tasks
+• Your tasks, including files and commands on the main computer
 • Everything else on “Studio Mac”
 • “Mailboxes”
 It keeps every app you allow on “Studio Mac”.
@@ -306,7 +307,7 @@ It keeps nothing else.
       ),
     ).toBe(
       `It could use
-• Your tasks
+• Your tasks, including files and commands on the main computer
 • Files and commands on “Studio Mac”
 It asks you before each change.
 It could use nothing else.`,
@@ -361,7 +362,7 @@ it("says what a list that is left out gives, which is on no line of the card", a
     said([], [kept], [files]),
   );
   expect(await change(grant([limited]), grant([limited], { files: [mac], tasks: true }))).toEqual(
-    said(["your tasks", files], [kept]),
+    said(["your tasks, including files and commands on the main computer", files], [kept]),
   );
 });
 
@@ -466,7 +467,7 @@ it("says every thing that is sent, also what another one of them covers", async 
       [
         files,
         "every app you allow on “Studio Mac”",
-        everything,
+        `${everything}. It can use and copy every sign-in in browsers you share on this computer, now and later.`,
         "Opensteer’s browser on “Studio Mac”",
         "“Mailboxes” on “Studio Mac”: can only read",
       ],
@@ -481,6 +482,15 @@ it("says every thing that is sent, also what another one of them covers", async 
   );
 });
 
+it("names a dedicated browser as new access when leaving Everything", async () => {
+  const grantNow = { scope: "everything", [excludedBrowsers]: new Set([work]) } as const;
+  const named = grant([{ kind: "browser-profile", profileId: work }]);
+  const review = await connection("connected agent", { grant: named }, grantNow, null, {
+    scope: "everything",
+  });
+  expect(review.gives).toBe("It could also use the browser profile “Work”.");
+});
+
 it("says that a plugin would outlast its agent, with or without more", async () => {
   const freed =
     "This plugin would keep its access after you disconnect “Research”, which ends it now.";
@@ -489,11 +499,14 @@ it("says that a plugin would outlast its agent, with or without more", async () 
     return [gives, ...lines];
   };
   const tasks = grant([], { tasks: true });
-  const kept = ["It keeps your tasks.", "It keeps nothing else."];
+  const kept = [
+    "It keeps your tasks, including files and commands on the main computer.",
+    "It keeps nothing else.",
+  ];
   expect(await set(tasks, tasks, "mcn_research")).toEqual([freed, ...kept]);
   expect(await set(tasks, tasks, null)).toEqual([null, ...kept]);
   expect(await set(grant([]), tasks, "mcn_research")).toEqual([
-    "It could also use your tasks.",
+    "It could also use your tasks, including files and commands on the main computer.",
     freed,
     "It keeps nothing else.",
   ]);
@@ -514,12 +527,24 @@ it("says that a plugin keeps only what it was given, also where its agent has le
   });
 });
 
+it("warns when giving a browser profile and leaves out that warning when taking it away", async () => {
+  const profile = grant([{ kind: "browser-profile", profileId: work }]);
+  const warning = "It can use and copy every sign-in in this browser.";
+  expect((await change(nothing, profile)).lines).toContain(warning);
+  const mixed = grant([{ kind: "browser-profile", profileId: work }, plugin(all)]);
+  expect((await change(nothing, mixed)).lines).toContain(
+    `• The browser profile “Work”. ${warning}`,
+  );
+  expect((await change(profile, nothing)).lines).not.toContain(warning);
+  expect((await change(profile, profile)).lines).not.toContain(warning);
+});
+
 it("says all of a first connection, and how it works", async () => {
   const how = "It makes changes without asking you.";
   const first = (grant: AgentGrant) =>
     connection("plugin", { grant, accessMode: "full-access" }, undefined);
   expect(await first(grant([], { tasks: true }))).toMatchObject({
-    gives: "It could use your tasks.",
+    gives: "It could use your tasks, including files and commands on the main computer.",
     lines: [how, "It could use nothing else."],
     rows: [],
   });
@@ -529,8 +554,12 @@ it("says all of a first connection, and how it works", async () => {
     rows: [],
   });
   expect(await first({ scope: "everything" })).toEqual({
-    gives: "It could use everything you allow.",
-    lines: [everythingWarning, how],
+    gives: "It could use everything you allow, except browsers made for other agents.",
+    lines: [
+      "It can use and copy every sign-in in browsers you share, now and later.",
+      everythingWarning,
+      how,
+    ],
     later: ["“Everything” includes things added later."],
     rows: [],
   });
@@ -559,7 +588,7 @@ it("says what goes and what stays of what it holds now", async () => {
       [],
       kept,
       [
-        "your tasks",
+        "your tasks, including files and commands on the main computer",
         "everything else on “Studio Mac”",
         {
           of: "“Mailboxes”",
@@ -577,7 +606,14 @@ it("says what goes and what stays of what it holds now", async () => {
     said([], kept, ["everything else you allow"]),
   );
   expect(await change(before, before)).toEqual(
-    said([], ["your tasks", everything, "“Mailboxes”, every account: all tools"]),
+    said(
+      [],
+      [
+        "your tasks, including files and commands on the main computer",
+        everything,
+        "“Mailboxes”, every account: all tools",
+      ],
+    ),
   );
   // What was held back on a device comes with the rest of it.
   const less = grant([device, plugin({ access: "read" }, mac)]);
@@ -627,8 +663,12 @@ it("says how it works on a line of its own, and as the sentence where that is al
   const how = "From now on it makes changes without asking you.";
   const kept = ["It keeps “Mailboxes”, every account: can only read.", "It keeps nothing else."];
   expect(await change(some, { scope: "everything" }, "full-access")).toEqual({
-    gives: "It could also use everything you allow.",
-    lines: [how, everythingWarning],
+    gives: "It could also use everything you allow, except browsers made for other agents.",
+    lines: [
+      "It can use and copy every sign-in in browsers you share, now and later.",
+      how,
+      everythingWarning,
+    ],
   });
   expect(await change(some, some, "full-access")).toEqual({ gives: how, lines: kept });
   expect(await change(some, some, "auto")).toEqual({
@@ -640,7 +680,7 @@ it("says how it works on a line of its own, and as the sentence where that is al
   });
   expect(await change({ scope: "everything" }, { scope: "everything" })).toEqual({
     gives: null,
-    lines: ["It keeps everything you allow."],
+    lines: ["It keeps everything you allow, except browsers made for other agents."],
   });
   for (const [accessMode, wording] of [
     ["approval-required", "It asks you before each change."],
@@ -655,7 +695,10 @@ it("says how it works on a line of its own, and as the sentence where that is al
         undefined,
       );
       expect([gives, ...lines]).toEqual([
-        ...written("It could use", ["your tasks", files]),
+        ...written("It could use", [
+          "your tasks, including files and commands on the main computer",
+          files,
+        ]),
         wording,
         "It could use nothing else.",
       ]);
@@ -1267,7 +1310,10 @@ it("describes generated selections when added to or removed from a connection", 
         const fields = { tasks, ...(some.length ? { files: some } : {}) };
         const before = grant([], fields);
         const after = grant([resource], fields);
-        const kept = [...(tasks ? ["your tasks"] : []), ...(some.length ? [files] : [])];
+        const kept = [
+          ...(tasks ? ["your tasks, including files and commands on the main computer"] : []),
+          ...(some.length ? [files] : []),
+        ];
         const warnings =
           resource.kind === "device"
             ? [everythingWarning]
@@ -1310,7 +1356,7 @@ it("shows additions and removals across mixed task, file, browser and account ed
     };
   };
   const entries: Record<string, Entry> = {
-    tasks: "your tasks",
+    tasks: "your tasks, including files and commands on the main computer",
     files,
     guest: "Opensteer’s browser on “Studio Mac”",
     mail: {

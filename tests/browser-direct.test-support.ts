@@ -1,3 +1,4 @@
+import { HomeAddressBook } from "../apps/host/src/browser/home-addresses.js";
 import type { StoreFixture } from "../packages/database/src/store.integration.test-support.js";
 import type { TabStore } from "../packages/database/src/tab-store.js";
 import type { BrowserService } from "../apps/host/src/browser/browser-service.js";
@@ -20,7 +21,12 @@ import {
 } from "../apps/host/src/tabs/tab-authority.js";
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
 
-export function directBrowser(fixture: StoreFixture, browser: BrowserService, rows: TabStore) {
+export function directBrowser(
+  fixture: StoreFixture,
+  browser: BrowserService,
+  rows: TabStore,
+  holdMs = 0,
+) {
   const { store } = fixture;
   const unexpected = async () => {
     throw new Error("This test uses only browser tabs.");
@@ -57,7 +63,7 @@ export function directBrowser(fixture: StoreFixture, browser: BrowserService, ro
   });
   const agentWork = new AgentWorkService({
     store,
-    holdMs: 0,
+    holdMs,
     onLiveWork: placeChanges((_ownerId, notice) => changes.push(notice)),
     resetBinding: (id, revision) => scripts.resetBrowserScriptsForBinding(id, revision),
     releaseBindingPlaces: (id) => browser.releaseHolds(id),
@@ -66,8 +72,17 @@ export function directBrowser(fixture: StoreFixture, browser: BrowserService, ro
   return {
     agentWork,
     changes,
-    serve: (homeUrl: string) =>
-      serveMcp(fixture, {
+    serve: async (homeUrl: string, browserUpgrades: import("node:http").Server) => {
+      // The MCP listener is a second route to this Home. Its upgrades use the real ticket route.
+      const canonicalOrigin = new URL(homeUrl.replace(/^ws/u, "http"));
+      const book = new HomeAddressBook({
+        canonicalOrigin,
+        listenPort: Number(canonicalOrigin.port),
+        personalRemoteAccess: true,
+        readRoute: async () => null,
+      });
+      const remote = await serveMcp(fixture, {
+        browserUpgrades,
         browser: new BrowserToolHandlers({
           agentWork,
           tabs,
@@ -76,9 +91,12 @@ export function directBrowser(fixture: StoreFixture, browser: BrowserService, ro
           profiles: (owner) => browser.listProfiles(owner),
           requireDevice: (runnerId) => store.requireSelfDeviceId(runnerId),
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          origin: new URL(homeUrl.replace(/^ws/u, "http")),
+          browserConnectionOrigin: (origin) => book.browserConnectionOrigin(origin),
         }),
-      }),
+      });
+      book.publish(remote.origin);
+      return remote;
+    },
     close: async () => {
       agentWork.shutdown();
       await scripts.close();

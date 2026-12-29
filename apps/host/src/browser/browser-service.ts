@@ -22,6 +22,7 @@ import {
   cdpCommandRefusal,
   connectionAutoAttachParameters,
   connectionCdpRefusal,
+  withoutCookieValues,
   extensionManagementRefusal,
   isExtensionMutationCommand,
   isPageCloseCommand,
@@ -48,8 +49,9 @@ import {
   standardCdpAdmissionMs,
   standardCdpMaxLivePerBinding,
   standardCdpMaxLivePerRunner,
+  type StandardCdpTransport,
 } from "./standard-cdp-transport.js";
-import type { AgentGrantTarget, DeviceId } from "@opensteer/core";
+import type { AgentGrant, AgentGrantTarget, DeviceId } from "@opensteer/core";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
 import type { PageTabsPort, TabActor } from "../tabs/ports.js";
@@ -61,12 +63,14 @@ import {
   type PageWrite,
   storablePageUrl,
   acquireBrowserStandardCdpLease,
+  type BrowserStandardCdpLease,
   listBrowserStandardCdpLeases,
   getStoredBrowserProfile,
   readLiveAgentConnectionRow,
   releaseBrowserStandardCdpLease,
   assertTaskScriptScope,
   executionAccess,
+  ownsConsentBrowser,
   executionMayManageExtensions,
   selectedGrantOf,
   type RequestCallIdentity,
@@ -171,6 +175,8 @@ import {
   OpensteerError,
   raisedBeforeEffect,
   agentGrantAllows,
+  consentAllowsSignInCopies,
+  operationReview,
   threadAccessModeAtMost,
   RunnerIdSchema,
   RunIdSchema,
@@ -190,6 +196,7 @@ import {
   type TabHolder,
   type UserId,
   type DeploymentId,
+  AgentConnectionIdSchema,
   type AgentConnectionId,
   type WorkOwner,
   type WorkOwnerKey,
@@ -297,6 +304,10 @@ const maxBrowserTextBytes = 1 * 1_024 * 1_024;
 const phoneEngines = new Set(["wkwebview", "android-webview"]);
 const maxPendingAgentRequests = 32;
 const agentRequestTimeoutMs = 15_000;
+/** As long as a stop waits for a computer's word that a direct connection has ended. */
+const standardCdpStopWaitMs = 3_000;
+/** What a computer knows a held profile by. */
+const leaseOf = ({ profileId, generation }: BrowserStandardCdpLease) => ({ profileId, generation });
 const tabPreviewTimeoutMs = browserTabPreviewLimits.captureMs + 1_000;
 /** The immediate close of a closed tab's page tries this many times, then leaves it to rule B. */
 const pageCloseAttempts = 3;
@@ -363,8 +374,24 @@ interface PageEnding {
   readonly settleDone: (closed: boolean) => void;
 }
 
+export const browserServiceClosing = unavailable("The Host browser service is shutting down.");
+
 export class BrowserCdpConnectionEnded extends Error {
   override readonly name = "BrowserCdpConnectionEnded";
+}
+
+export class BrowserRestarted extends BrowserCdpConnectionEnded {
+  constructor() {
+    super("The browser started anew. Connect again.");
+  }
+}
+
+export class BrowserRestartedDuringCommand extends OperationOutcomeUnknown {
+  constructor() {
+    super(
+      "The browser started anew. Connect again. The action may have happened. Check the page before trying again.",
+    );
+  }
 }
 
 /**
@@ -429,13 +456,13 @@ export class StandardCdpFreshness {
     return (
       !this.#refused &&
       this.#confirmedAt !== undefined &&
-      Date.now() - this.#confirmedAt < standardCdpFreshMs
+      performance.now() - this.#confirmedAt < standardCdpFreshMs
     );
   }
 
   /** Runs a check: an answer makes the authority fresh from when it began; a refusal, never again. */
   async confirm<T>(check: () => Promise<T>): Promise<T> {
-    const began = Date.now();
+    const began = performance.now();
     try {
       const value = await check();
       if (!this.#refused) this.#confirmedAt = Math.max(this.#confirmedAt ?? 0, began);
@@ -455,10 +482,10 @@ export class StandardCdpFreshness {
  */
 export function standardCdpUnansweredRetry(life: AbortSignal): (error: unknown) => Promise<void> {
   // From the command's first check, whatever each check's deadline.
-  const unconfirmedSince = Date.now();
+  const unconfirmedSince = performance.now();
   return async (error) => {
     if (life.aborted || standardCdpAuthorityRefused(error)) throw error;
-    if (Date.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
+    if (performance.now() - unconfirmedSince >= standardCdpUnconfirmedMs)
       throw new BrowserCdpAuthorityUnconfirmed();
     await delay(standardCdpUnconfirmedRetryMs, undefined, { signal: life, ref: false });
   };
@@ -478,6 +505,21 @@ function browserCommandOutcomeUnknown(cause: "disconnected" | "unanswered"): Ope
         ? "The browser disconnected before confirming the action. Observe the page before trying again."
         : "The browser did not confirm the action in time. It may have run. Observe the page before trying again.",
   });
+}
+
+function allowsProfile(
+  grant: AgentGrant | null | undefined,
+  profileId: string | null,
+  access: "read" | "read-write" = "read",
+) {
+  if (!grant) return true;
+  if (profileId === null) return grant.scope === "everything";
+  return agentGrantAllows(grant, { kind: "browser-profile", profileId }, access);
+}
+
+function tabOpenAuthorityRefused(error: unknown) {
+  if (!(error instanceof OpensteerError)) return false;
+  return error.code === "forbidden" || error.reason === "target-unavailable";
 }
 
 /** A viewer's message for a tab that closed, or was reopened, since it subscribed. */
@@ -562,6 +604,8 @@ const consumerMessageTypes: ReadonlySet<BrowserClientMessage["type"]> = new Set(
 ] satisfies readonly BrowserClientMessage["type"][]);
 
 export interface BrowserProfileRecord {
+  readonly madeForConnectionId?: string | null;
+  readonly keptFromAgents?: boolean;
   readonly homeRunnerId?: RunnerId | null;
   readonly id: BrowserProfileId;
   readonly name: string;
@@ -893,11 +937,16 @@ export interface BrowserRuntimeTarget {
   connect(ticket: string, reconnect?: PersonBrowserReconnect): BrowserRuntimeConnection;
   readonly wholeContextCdp?: boolean;
   readonly standardCdpLineage?: boolean;
+  readonly standardCdpDefaults?: boolean;
   /** The runtime holds a connected agent's CDP rules itself for a command marked as one's. */
   readonly connectionCommands?: boolean;
+  /** The runtime takes cookie commands of a connected agent whose consent the Home checks. */
+  readonly signInConsent?: boolean;
   readonly standardCdpRecovery?: {
     readonly relayId: string;
     boot(): Promise<string>;
+    /** Resolves once a held profile's writer has ended; refused only when this relay has. */
+    end(lease: StandardCdpLeaseReconciliation): Promise<string>;
     assertCurrent(): void;
   };
   reconcileStandardCdpAttempt?(attempt: StandardCdpAttemptReconciliation): Promise<string>;
@@ -1112,6 +1161,8 @@ interface BrowserServiceOptions {
   readonly onProfileArchived?: (profileId: BrowserProfileId) => void;
   /** A best-effort write that failed after the agent was already answered. */
   readonly onError?: (error: unknown) => void;
+  /** An agent's direct browser connection has ended: its Disconnect can settle. */
+  readonly onAttemptEvidence?: () => void;
   /** Drives activity expiry and place coalescing; browser commands and connection deadlines use real time. */
   readonly activityClock?: Clock;
   readonly actingWindowMs?: number;
@@ -1176,6 +1227,7 @@ type StandardCdpAuthority = Pick<StandardCdpFacts, "grantRevision" | "agentConne
   readonly manageExtensions: boolean;
 };
 interface StandardCdpEntry {
+  readonly signal: AbortSignal;
   readonly claims: StandardCdpTicketClaims;
   runnerId?: RunnerId;
   mode?: StandardCdpMode;
@@ -1320,6 +1372,7 @@ export class BrowserService {
   readonly #onUsageChanged: NonNullable<BrowserServiceOptions["onUsageChanged"]>;
   readonly #onProfileArchived: NonNullable<BrowserServiceOptions["onProfileArchived"]>;
   readonly #onError: NonNullable<BrowserServiceOptions["onError"]>;
+  readonly #onAttemptEvidence: NonNullable<BrowserServiceOptions["onAttemptEvidence"]>;
   readonly #activityClock: Clock;
   readonly #actingWindowMs: number;
   readonly #actorMetadataTimeoutMs: number;
@@ -1358,7 +1411,16 @@ export class BrowserService {
   ) => Promise<void>;
   readonly #detachRunnerAgents: BrowserServiceOptions["detachRunnerAgents"];
   readonly standardCdpTickets = new StandardCdpTickets();
+  readonly #hostedSettlements = new Set<Promise<unknown>>();
+  #settleHosted(work: Promise<unknown>) {
+    this.#hostedSettlements.add(work);
+    const forget = () => {
+      this.#hostedSettlements.delete(work);
+    };
+    void work.then(forget, forget);
+  }
   readonly #standardCdpAttachments = new Map<string, StandardCdpEntry>();
+  readonly #standardCdpEndings = new Map<string, Promise<string>>();
   readonly #standardCdpProfiles = new StandardCdpProfileLeases();
   readonly #deviceAttachments = new Map<
     string,
@@ -1526,6 +1588,7 @@ export class BrowserService {
     this.#onUsageChanged = options.onUsageChanged ?? (() => undefined);
     this.#onProfileArchived = options.onProfileArchived ?? (() => undefined);
     this.#onError = options.onError ?? (() => undefined);
+    this.#onAttemptEvidence = options.onAttemptEvidence ?? (() => undefined);
     this.#activityClock = options.activityClock ?? systemClock;
     this.#actingWindowMs = options.actingWindowMs ?? browserActingWindowMs;
     this.#actorMetadataTimeoutMs = options.actorMetadataTimeoutMs ?? browserActorMetadataTimeoutMs;
@@ -1590,10 +1653,17 @@ export class BrowserService {
     await this.pruneHistory();
   }
 
-  publicProfile(record: Omit<BrowserProfileRecord, "ownerId">): BrowserProfile {
-    const colour = this.hosted?.ofProfile(record.id)?.colour;
+  publicProfile(record: Omit<BrowserProfileRecord, "ownerId">, personal = false): BrowserProfile {
+    const hosted = this.hosted?.ofProfile(record.id);
+    const colour = hosted?.colour;
     return {
       homeRunnerId: record.homeRunnerId ?? null,
+      ...(personal && record.madeForConnectionId && hosted?.missing !== "erased"
+        ? { madeFor: AgentConnectionIdSchema.parse(record.madeForConnectionId) }
+        : {}),
+      ...(personal && record.keptFromAgents && hosted?.missing !== "erased"
+        ? { keptFromAgents: true as const }
+        : {}),
       id: record.id,
       name: record.name,
       ...(colour === undefined ? {} : { colour }),
@@ -1629,7 +1699,7 @@ export class BrowserService {
       throw new OpensteerError({ code: "conflict", message: "Browser catalog limit exceeded." });
     return {
       profileHomes: homes.filter((home) => !this.profileHomeRefusal(home)).map((home) => home.id),
-      profiles: profiles.map((profile) => this.publicProfile(profile)),
+      profiles: profiles.map((profile) => this.publicProfile(profile, true)),
       available:
         !this.#closed && this.#eligiblePlacements(homes).some((placement) => placement.available),
       placements: this.#eligiblePlacements(homes).map(publicPlacement),
@@ -1719,6 +1789,28 @@ export class BrowserService {
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
     return this.publicProfile(profile);
+  }
+
+  /** Only the Home orders a consent browser. Ordinary creation keys are bare digests. */
+  async orderConsentBrowser(runnerId: RunnerId | undefined, request: string, name: string) {
+    if (!runnerId || !this.hosted?.runs(runnerId))
+      throw new OpensteerError({
+        code: "runner_offline",
+        message: "The cloud browser isn’t ready yet. Try connecting again in a moment.",
+      });
+    const key = (order: string) =>
+      "consent_" + createHash("sha256").update(order).digest("base64url");
+    const { catalog, made } = await this.hosted.make(
+      key(request),
+      profileName(name),
+      request.startsWith("edit-browser:") ? (erased) => key(`${request}:${erased}`) : undefined,
+    );
+    return {
+      profileId: catalog.profileId,
+      browserId: catalog.browserId,
+      sessionId: catalog.sessionId,
+      made,
+    };
   }
 
   /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
@@ -2270,13 +2362,13 @@ export class BrowserService {
     };
   }
 
-  async #connectedSelectedGrant(agent: { ownerId: UserId; agentBindingId: string }) {
+  async #connectedGrant(agent: { ownerId: UserId; agentBindingId: string }) {
     const authority = await this.#repository.resolveResourceAccess?.({
       ownerUserId: agent.ownerId,
       agentBindingId: agent.agentBindingId,
       explicitAccess: "read-write",
     });
-    return authority ? selectedGrantOf(authority.execution) : null;
+    return authority?.execution.agentConnection?.grant ?? null;
   }
 
   async #resolveIdentityOpen(
@@ -2297,10 +2389,9 @@ export class BrowserService {
   }> {
     const profileId = command.identity.kind === "profile" ? command.identity.profileId : null;
     const identityKey = profileId ?? "guest";
-    const grant = agent && profileId ? await this.#connectedSelectedGrant(agent) : null;
+    const grant = agent && profileId ? await this.#connectedGrant(agent) : null;
     const profile =
-      profileId &&
-      (!grant || agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read-write"))
+      profileId && allowsProfile(grant, profileId, "read-write")
         ? agent
           ? await this.#repository.getBrowserProfile(profileId, ownerId)
           : await this.#repository.getStoredBrowserProfile(profileId, ownerId)
@@ -2590,8 +2681,7 @@ export class BrowserService {
             )?.catch(() => undefined);
           }
           if (settled?.outcome.kind === "failed")
-            throw (error instanceof OpensteerError && error.code === "forbidden") ||
-              error instanceof BrowserCdpConnectionEnded
+            throw tabOpenAuthorityRefused(error) || error instanceof BrowserCdpConnectionEnded
               ? error
               : this.#tabOpenFailure(settled);
         } catch (settlementError) {
@@ -2613,6 +2703,11 @@ export class BrowserService {
     }
   }
 
+  #admitTabOpen(agent: BrowserTabOpenAgent, guest: boolean) {
+    const opening = guest ? { profileId: null } : undefined;
+    return this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, opening);
+  }
+
   #openTab(
     ownerId: UserId,
     input: BrowserTabOpenCommand,
@@ -2631,7 +2726,7 @@ export class BrowserService {
         const fingerprint = createHash("sha256").update(JSON.stringify(command)).digest("hex");
         const earlier = await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey);
         if (earlier) {
-          if (agent) await this.admitAgentBrowser(agent);
+          if (agent) await this.#admitTabOpen(agent, command.identity?.kind === "guest");
           if (earlier.requestFingerprint !== fingerprint)
             throw new OpensteerError({
               code: "conflict",
@@ -2649,7 +2744,7 @@ export class BrowserService {
         let pendingFinish: (() => Promise<BrowserTabOpenBinding | null>) | undefined;
         const select = async () => {
           budget.signal.throwIfAborted();
-          if (agent) await this.admitAgentBrowser(agent);
+          if (agent) await this.#admitTabOpen(agent, command.identity?.kind === "guest");
           let record: BrowserSessionRecord | null = null;
           let opening: StartBrowserSessionInput | null = null;
           let identityKey: string | null = null;
@@ -2841,9 +2936,7 @@ export class BrowserService {
           });
           // A refusal of the task's authority stays a refusal; anything else failed to open.
           if (settled?.outcome.kind === "failed")
-            throw error instanceof OpensteerError && error.code === "forbidden"
-              ? error
-              : this.#tabOpenFailure(settled, error);
+            throw tabOpenAuthorityRefused(error) ? error : this.#tabOpenFailure(settled, error);
         }
         throw error;
       }
@@ -3451,6 +3544,7 @@ export class BrowserService {
   async readablePlaces<T extends { readonly threadId: ThreadId; readonly part: PlaceContentPart }>(
     ownerId: UserId,
     references: readonly T[],
+    grant?: AgentGrant,
   ): Promise<T[]> {
     if (references.length === 0) return [];
     const pages = references.flatMap(({ part }) => (part.type === "browser-page" ? [part] : []));
@@ -3471,13 +3565,15 @@ export class BrowserService {
       ) ?? new Map<DeviceId, { readonly effectiveOwner: UserId | null }>(),
     ]);
     const visibleThreads = new Set(threads);
-    const visibleSessions = new Set(sessions.map(({ id }) => id));
+    const visibleSessions = new Set(
+      sessions.filter((row) => allowsProfile(grant, row.profileId)).map(({ id }) => id),
+    );
     return references.filter(
       ({ threadId, part }) =>
         visibleThreads.has(threadId) &&
         (part.type === "browser-page"
           ? part.sessionId === noBrowserSessionId
-            ? tabs.has(part.tabId)
+            ? tabs.has(part.tabId) && allowsProfile(grant, tabs.get(part.tabId)!)
             : visibleSessions.has(part.sessionId)
           : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
@@ -4162,7 +4258,7 @@ export class BrowserService {
     },
     input: BrowserAgentTabOpenInput,
   ): Promise<BrowserAgentTabOpenResult> {
-    const scope = await this.admitAgentBrowser(agent);
+    const scope = await this.#admitTabOpen(agent, input.identity.kind === "guest");
     if (scope && !sameOwner({ kind: "task", threadId: scope.threadId }, agent.owner))
       throw new OpensteerError({
         code: "forbidden",
@@ -4170,11 +4266,9 @@ export class BrowserService {
       });
     let identity: NonNullable<BrowserTabOpenCommand["identity"]>;
     if (input.identity.kind === "profile") {
-      const grant = await this.#connectedSelectedGrant(agent);
-      const profiles = (await this.#repository.listBrowserProfiles(agent.ownerId)).filter(
-        (p) =>
-          !grant ||
-          agentGrantAllows(grant, { kind: "browser-profile", profileId: p.id }, "read-write"),
+      const grant = await this.#connectedGrant(agent);
+      const profiles = (await this.#repository.listBrowserProfiles(agent.ownerId)).filter((p) =>
+        allowsProfile(grant, p.id, "read-write"),
       );
       const name = input.identity.profile;
       const byId = profiles.find((profile) => profile.id === name);
@@ -4349,7 +4443,7 @@ export class BrowserService {
       try {
         await cdp.closeTab(row.id);
       } finally {
-        cdp.close();
+        cdp.close(false);
       }
     },
     closeViewers: async (ownerId, row, closePage) => {
@@ -5282,7 +5376,7 @@ export class BrowserService {
         input.ownerId,
       );
       if (!record || this.#ended(record)) {
-        throw hiddenTarget("Browser tab unavailable.", "not_found");
+        throw hiddenTarget("Browser unavailable.");
       }
       const accessGeneration = this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
       if (!(await this.agentMayAccessSession(input, record))) {
@@ -5302,11 +5396,13 @@ export class BrowserService {
     if (
       input.profileId &&
       !(await this.#repository.getBrowserProfile(input.profileId, input.ownerId))
-    )
+    ) {
+      if (await this.#connectedGrant(input)) throw hiddenTarget("Browser unavailable.");
       throw new OpensteerError({
         code: "forbidden",
         message: "This browser profile is unavailable.",
       });
+    }
     // The exact profile, or Guest, before any browser starts for this binding.
     const globalAccessGeneration = this.#accessGeneration;
     await this.admitAgentBrowser(input, "read-write", [], this.#repository, false, {
@@ -5483,6 +5579,7 @@ export class BrowserService {
    */
   async #admitAgentBackend(
     input: {
+      readonly requiresOwnBrowser?: true;
       readonly agentBindingId: string;
       readonly ownerId: UserId;
       readonly sessionId?: BrowserSessionId;
@@ -5703,20 +5800,24 @@ export class BrowserService {
         .filter((lease) => lease.relayId !== relayId)
         .map(async (lease) => {
           try {
-            const bootId = await reconcile({
-              profileId: lease.profileId,
-              generation: lease.generation,
-            });
-            await this.#standardCdpProfiles.release(lease.profileId, lease.generation, () =>
-              releaseBrowserStandardCdpLease(database, lease, {
-                contactLost: bootId !== lease.bootId,
-              }),
-            );
+            await this.#endedStandardCdpLease(database, lease, await reconcile(leaseOf(lease)));
           } catch (error) {
             this.#onError(error);
           }
         }),
     );
+  }
+
+  /** A held profile is given back: the computer says its writer has ended, or knows it no more. */
+  async #endedStandardCdpLease(
+    database: OpensteerStore["database"],
+    lease: BrowserStandardCdpLease,
+    bootId: string,
+  ): Promise<void> {
+    await this.#standardCdpProfiles.release(lease.profileId, lease.generation, () =>
+      releaseBrowserStandardCdpLease(database, lease, { contactLost: bootId !== lease.bootId }),
+    );
+    this.#onAttemptEvidence();
   }
 
   /** The cloud browser of this very session, also of a separate one. */
@@ -5775,6 +5876,8 @@ export class BrowserService {
       abandonedContexts: hosted.abandonedContexts,
       ...(this.#homeAddresses ? { homeAddresses: this.#homeAddresses } : {}),
       connection: !!facts?.agentConnectionId,
+      // As the ticket's claim says it to a browser on a computer.
+      signInConsent: true,
       ...(isolated ? { isolated: true } : { catalog }),
       targets: catalog.targets.bind(catalog),
       ...(facts?.owner ? { openedBy: tabOpenedBy(facts.owner) } : {}),
@@ -5837,7 +5940,7 @@ export class BrowserService {
           });
           id = catalog.id(await cdp.create(url));
         } finally {
-          cdp.close();
+          cdp.close(false);
         }
         await this.#repository.settleBrowserTabOpen({
           ...binding,
@@ -5888,6 +5991,7 @@ export class BrowserService {
     }
     const facts: StandardCdpFacts = {
       profileId: record.profileId,
+      ...(authority.requiresOwnBrowser ? { requiresOwnBrowser: true } : {}),
       profileBindingId: catalog.browserId,
       placementKey: record.placementKey,
       runtimeId: record.runtimeId,
@@ -5915,11 +6019,19 @@ export class BrowserService {
       readonly mode: NonNullable<StandardCdpFacts["accessMode"]>;
       readonly targetGeneration: number | null;
     };
-  }): Promise<{ readonly ticket: string; readonly path: string; readonly mode: StandardCdpMode }> {
-    const { facts, mode, record } = await (this.hosted?.ofSession(input.browserSessionId)
+  }): Promise<{
+    readonly ticket: string;
+    readonly expiresAt: number;
+    readonly connectionExpiresAt?: number;
+    readonly path: string;
+    readonly mode: StandardCdpMode;
+    readonly standardCdpDefaults?: boolean;
+  }> {
+    const admission = await (this.hosted?.ofSession(input.browserSessionId)
       ? this.#hostedStandardAdmission(input.authority, input.browserSessionId, input.seedTabId)
       : this.#standardCdpAdmission(input, input.seedTabId));
 
+    const { facts, mode, record } = admission;
     const witness = input.operationWitness;
     if (
       witness &&
@@ -5933,13 +6045,35 @@ export class BrowserService {
     if (this.#closed || this.#endedBindings.has(input.authority.agentBindingId))
       throw new BrowserCdpConnectionEnded("This browser authority has ended.");
 
-    const ticket = this.standardCdpTickets.issue({ ...input, facts, mode });
+    // One approval and an exclusive profile lease each cover at most ten minutes.
+    const connectionExpiresAt =
+      mode === "whole-context" ||
+      (witness && operationReview(witness.mode, "write", "direct") === "ask")
+        ? Math.min(input.authority.expiresAt ?? Infinity, Date.now() + 10 * 60_000)
+        : input.authority.expiresAt;
+    const { ticket, expiresAt } = this.standardCdpTickets.issueWithExpiry({
+      ...input,
+      facts,
+      mode,
+      authority:
+        connectionExpiresAt === undefined
+          ? input.authority
+          : { ...input.authority, expiresAt: connectionExpiresAt },
+    });
     // V4: the seed tab is the agent's from its wake until the client attaches or the link
     // expires, so it cannot go to sleep before attachment.
 
     if (facts.seed && !this.hosted?.ofSession(record.id))
       this.#holdForAttach(record.id, facts.seed.surfaceId, input.ttl ?? 60_000);
-    return { ticket, path: `${standardCdpConnectPrefix}${ticket}`, mode };
+    return {
+      ticket,
+      expiresAt,
+      ...(connectionExpiresAt === undefined ? {} : { connectionExpiresAt }),
+      path: `${standardCdpConnectPrefix}${ticket}`,
+      mode,
+      standardCdpDefaults:
+        !("target" in admission) || admission.target.standardCdpDefaults === true,
+    };
   }
 
   async attachStandardCdpForAgent(
@@ -5951,12 +6085,15 @@ export class BrowserService {
 
     const ending = new AbortController();
     const entry: StandardCdpEntry = {
+      signal,
       claims,
       close: (reason) => ending.abort(new BrowserCdpConnectionEnded(reason)),
     };
     if (
       [...this.#standardCdpAttachments.values()].filter(
-        (other) => other.claims.authority.agentBindingId === claims.authority.agentBindingId,
+        (other) =>
+          !other.signal.aborted &&
+          other.claims.authority.agentBindingId === claims.authority.agentBindingId,
       ).length >= standardCdpMaxLivePerBinding
     ) {
       throw new BrowserCdpConnectionEnded("This task has too many live browser connections.");
@@ -6000,13 +6137,18 @@ export class BrowserService {
           {
             ...this.#hostedOptions(claims.authority, record, detail),
             ...(claims.facts.seed ? { seed: claims.facts.seed.surfaceId } : {}),
-            lost: (outcome) =>
+            lost: (outcome, source) =>
               ending.abort(
-                outcome ?? new BrowserCdpConnectionEnded("The browser connection ended."),
+                source === "home"
+                  ? (outcome ?? new BrowserConnectionLost())
+                  : outcome
+                    ? new BrowserRestartedDuringCommand()
+                    : new BrowserRestarted(),
               ),
           },
           life,
         );
+        this.#settleHosted(transport.settled);
         entry.runnerId = record.runnerId;
         entry.mode = transport.mode;
         entry.since = new Date().toISOString();
@@ -6019,6 +6161,7 @@ export class BrowserService {
         });
         return {
           ...transport,
+          onFrame: this.#agreedFrames(claims.authority.agentBindingId, transport),
           close,
           reauthorize: async (signal?: AbortSignal) => {
             await recheck(signal);
@@ -6030,16 +6173,12 @@ export class BrowserService {
         throw error;
       }
     }
-    let profileLease: { profileId: BrowserProfileId; generation: number } | undefined;
+    let profileLease: BrowserStandardCdpLease | undefined;
     const database =
       this.#repository instanceof OpensteerStore ? this.#repository.database : undefined;
     const releaseProfile = (held: NonNullable<typeof profileLease>) =>
       this.#standardCdpProfiles.release(held.profileId, held.generation, async () => {
-        if (database)
-          await releaseBrowserStandardCdpLease(database, {
-            ...held,
-            sessionId: claims.browserSessionId,
-          });
+        if (database) await releaseBrowserStandardCdpLease(database, held);
       });
     const attempts =
       this.#repository instanceof OpensteerStore && claims.facts.agentConnectionId
@@ -6047,6 +6186,14 @@ export class BrowserService {
         : undefined;
     let attemptRecorded = false;
     let handedOff = false;
+    let recovery: BrowserRuntimeTarget["standardCdpRecovery"];
+    let watched = false;
+    // A computer waits only a moment for the last command and is still there: it is asked for
+    // the end. One that is away is asked when it is back.
+    const askForEnd = async (held: BrowserStandardCdpLease) => {
+      const bootId = await recovery?.end(leaseOf(held)).catch(() => undefined);
+      if (database && bootId) await this.#endedStandardCdpLease(database, held, bootId);
+    };
 
     const verify = async (check: AbortSignal, expiresAt: number, checkSeed = false) => {
       const checked = AbortSignal.any([life, check]);
@@ -6083,7 +6230,7 @@ export class BrowserService {
         const current = profileId ? this.#standardCdpProfiles.held(profileId) : undefined;
         if (current)
           throw new BrowserCdpConnectionEnded("This browser profile is already exclusively held.");
-        const recovery =
+        recovery =
           claims.mode === "whole-context" ? verified.target.standardCdpRecovery : undefined;
         const bootId = recovery ? await recovery.boot() : undefined;
         deadline.throwIfAborted();
@@ -6096,16 +6243,21 @@ export class BrowserService {
               }
             : undefined;
         if (lease && profileId) {
-          profileLease = { profileId, generation: lease.generation };
+          const holding = {
+            profileId,
+            sessionId: claims.browserSessionId,
+            generation: lease.generation,
+            ...(bootId ? { bootId } : {}),
+            ...(recovery ? { relayId: recovery.relayId } : {}),
+            ...(attempts ? { attemptId: id } : {}),
+          };
+          profileLease = holding;
           if (database)
             await withDatabaseOperationSignal(deadline, expiresAt, () =>
               acquireBrowserStandardCdpLease(database, {
-                profileId,
-                sessionId: claims.browserSessionId,
+                ...holding,
                 ownerId: claims.authority.ownerId,
-                ...lease,
-                ...(recovery ? { relayId: recovery.relayId } : {}),
-                ...(attempts ? { attemptId: id } : {}),
+                bindingId: lease.bindingId,
               }),
             );
         }
@@ -6195,6 +6347,8 @@ export class BrowserService {
                 },
               }
             : {}),
+          // The route holds its commands to the consent (`signIns`), and `#agreedFrames` its events.
+          ...(claims.facts.agentConnectionId && target.signInConsent ? { signInConsent: 1 } : {}),
           ...(lease ? { standardCdpLease: lease } : {}),
           identity: identity ?? { kind: "fresh" },
           runtimeId: target.runtimeId,
@@ -6217,6 +6371,7 @@ export class BrowserService {
       // V4: the agent has its tab now; the hold from its wake ends.
       if (claims.facts.seed) this.#releaseAttachHold(record.id, claims.facts.seed.surfaceId);
       const held = profileLease;
+      watched = true;
 
       const terminal = transport.contactLost
         ? Promise.race([transport.settled, transport.contactLost])
@@ -6231,11 +6386,15 @@ export class BrowserService {
         })
         .catch(this.#onError);
       if (attempts) {
-        void transport.settled.then(() => attempts.settled(record.id, id)).catch(this.#onError);
+        void transport.settled
+          .then((end) => (end ? attempts.unknown(record.id, id) : attempts.settled(record.id, id)))
+          .then(this.#onAttemptEvidence)
+          .catch(this.#onError);
         if (transport.contactLost)
           void transport.contactLost.then(() => attempts.lost(record.id, id)).catch(this.#onError);
       }
       if (held) void transport.settled.then(() => releaseProfile(held)).catch(this.#onError);
+      if (held) void transport.contactLost?.then(() => askForEnd(held)).catch(this.#onError);
 
       const close = () => transport.close();
       if (life.aborted) close();
@@ -6256,6 +6415,7 @@ export class BrowserService {
       entry.since = new Date().toISOString();
       return {
         ...transport,
+        onFrame: this.#agreedFrames(claims.authority.agentBindingId, transport),
         signal: life,
         close: () => entry.close("CDP client disconnected."),
         reauthorize: async (signal = AbortSignal.timeout(standardCdpCheckDeadlineMs)) => {
@@ -6299,11 +6459,16 @@ export class BrowserService {
       this.#standardCdpAttachments.delete(id);
       entry.close("CDP attachment refused.");
 
-      if (attempts && attemptRecorded) {
-        if (handedOff) await attempts.lost(claims.browserSessionId, id);
-        else await attempts.settled(claims.browserSessionId, id);
+      try {
+        if (attempts && attemptRecorded) {
+          if (handedOff) await attempts.lost(claims.browserSessionId, id);
+          else await attempts.settled(claims.browserSessionId, id);
+        }
+      } finally {
+        if (profileLease && !handedOff) await releaseProfile(profileLease).catch(this.#onError);
+        // Nobody heard whether the computer let a writer in: it says so, and lets none in later.
+        else if (profileLease && !watched) void askForEnd(profileLease).catch(this.#onError);
       }
-      if (profileLease && !handedOff) await releaseProfile(profileLease).catch(this.#onError);
 
       throw error;
     }
@@ -6330,13 +6495,31 @@ export class BrowserService {
     this.#standardCdpAttachments.get(id)?.close("Agent connection authority ended.");
   }
 
+  /**
+   * What the computer says of a confined attempt's end. A stop waits for it only a moment; an end
+   * that comes later is told as evidence, and asked for once, however often a stop is tried.
+   */
   async reconcileConfinedStandardCdpAttempt(
     runnerId: RunnerId,
     attempt: StandardCdpAttemptReconciliation,
   ): Promise<"ended" | "contact-lost" | undefined> {
     const target = this.#resolveTarget({ kind: "runner", runnerId });
     if (!target?.reconcileStandardCdpAttempt) return;
-    const bootId = await target.reconcileStandardCdpAttempt(attempt);
+    let ending = this.#standardCdpEndings.get(attempt.attachmentId);
+    if (!ending) {
+      ending = target
+        .reconcileStandardCdpAttempt(attempt)
+        .finally(() => this.#standardCdpEndings.delete(attempt.attachmentId));
+      this.#standardCdpEndings.set(attempt.attachmentId, ending);
+    }
+    const bootId = await Promise.race([
+      ending,
+      delay(standardCdpStopWaitMs, undefined, { ref: false }),
+    ]);
+    if (bootId === undefined) {
+      void ending.then(this.#onAttemptEvidence, () => undefined);
+      return;
+    }
     return bootId === attempt.runtimeBootId ? "ended" : "contact-lost";
   }
 
@@ -6356,6 +6539,37 @@ export class BrowserService {
         !threadAccessModeAtMost(facts.accessMode, accessMode)
       )
         this.stopStandardCdpAttempt(id);
+  }
+
+  /**
+   * Whether the person of the work's connection agreed to cookies, as its latest admission read it:
+   * each command and each recheck of an attachment is one. Work of no connection always may.
+   */
+  readonly #cookiesAgreed = new Map<string, boolean | "own">();
+  #agreements = 0;
+
+  /** An agent's grant changed, and its consent may have: until read anew, none is taken as given. */
+  forgetCookieConsents(): void {
+    this.#agreements++;
+    for (const [binding, agreed] of this.#cookiesAgreed)
+      if (agreed !== "own") this.#cookiesAgreed.delete(binding);
+  }
+
+  /** A raw connection's frames, whose events follow the connection's consent. */
+  #agreedFrames(
+    agentBindingId: string,
+    transport: StandardCdpTransport,
+  ): StandardCdpTransport["onFrame"] {
+    return (listener) =>
+      transport.onFrame((frame) => {
+        if (this.#cookiesAgreed.get(agentBindingId)) return listener(frame);
+        const text = frame.toString("utf8");
+        if (!/cookie/iu.test(text)) return listener(frame);
+        const { method, params, ...rest } = JSON.parse(text) as Record<string, unknown>;
+        if (typeof method !== "string") return listener(frame);
+        const parameters = withoutCookieValues(method, (params ?? {}) as Record<string, unknown>);
+        listener(Buffer.from(JSON.stringify({ ...rest, method, params: parameters }), "utf8"));
+      });
   }
 
   /**
@@ -6485,6 +6699,7 @@ export class BrowserService {
       throw new BrowserCdpConnectionEnded("The saved browser profile is unavailable.");
     const facts: StandardCdpFacts = {
       profileId: record.profileId,
+      ...(authority.requiresOwnBrowser ? { requiresOwnBrowser: true } : {}),
       profileBindingId: identity?.binding.bindingId ?? null,
       runtimeId: target.runtimeId,
       placementKey: target.placementKey,
@@ -6529,7 +6744,7 @@ export class BrowserService {
 
       readonly signal?: AbortSignal;
     },
-    onEvent: (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void,
+    hear: (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void,
     onClosed?: () => void,
   ): Promise<{
     readonly session: HostedBrowserSession;
@@ -6548,6 +6763,13 @@ export class BrowserService {
     ): Promise<{ readonly result: Promise<unknown> }>;
     request(command: BrowserCdpRequest["command"]): Promise<unknown>;
   }> {
+    // Its events follow the connection's consent, wherever the browser runs.
+    const onEvent: typeof hear = (event) =>
+      hear(
+        this.#cookiesAgreed.get(input.agentBindingId)
+          ? event
+          : { ...event, parameters: { ...withoutCookieValues(event.method, event.parameters) } },
+      );
     const record = input.sessionId
       ? await this.#usableAgentSession(input, input.sessionId, false)
       : await this.#followedAgentSession(input, false);
@@ -6569,17 +6791,23 @@ export class BrowserService {
             onEvent({ ...event, parameters: { ...event.parameters } });
         },
       });
-      const life = input.signal
-        ? AbortSignal.any([input.signal, this.#closing.signal])
-        : this.#closing.signal;
+      const ending = new AbortController();
+      const life = AbortSignal.any([
+        ending.signal,
+        this.#closing.signal,
+        ...(input.signal ? [input.signal] : []),
+      ]);
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const close = () => {
+      const close = () => finish(false);
+      const finish = (orderly: boolean) => {
         if (closed) return;
         closed = true;
         clearTimeout(timer);
         life.removeEventListener("abort", close);
         this.#deviceAttachments.delete(id);
-        cdp.close();
+        ending.abort();
+        cdp.close(orderly);
+        this.#settleHosted(cdp.settled);
         onClosed?.();
       };
       life.throwIfAborted();
@@ -6603,10 +6831,11 @@ export class BrowserService {
         if (closed) throw new BrowserCdpConnectionEnded("Browser connection ended.");
         caller?.throwIfAborted();
         confirmed?.signal?.throwIfAborted();
-        const signal =
-          confirmed?.signal && caller
-            ? AbortSignal.any([confirmed.signal, caller])
-            : (confirmed?.signal ?? caller);
+        const signal = AbortSignal.any([
+          life,
+          ...(confirmed?.signal ? [confirmed.signal] : []),
+          ...(caller ? [caller] : []),
+        ]);
         const { result } = await cdp.dispatch(
           {
             method: command.method,
@@ -6636,7 +6865,7 @@ export class BrowserService {
       };
       return {
         session: publicSession(record),
-        close,
+        close: () => finish(true),
         dispatch,
         request: async (command) => (await dispatch(command)).result,
       };
@@ -6705,6 +6934,8 @@ export class BrowserService {
     const accessGeneration = this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
     // A runtime that says it can hold the rules itself is told the work is a connection's, so a
     // command it unpacks is checked where it is unpacked; the Home's gate stays for any other.
+    const holdsConsent =
+      connectionWork && this.#resolveTarget(placementOf(record))?.signInConsent === true;
     const runtimeHoldsConnection =
       connectionWork && this.#resolveTarget(placementOf(record))?.connectionCommands === true;
 
@@ -7328,6 +7559,7 @@ export class BrowserService {
                   ...(actorToken ? { actorToken } : {}),
                   ...(nativeAttachment ? { attachmentId: nativeAttachment.attachmentId } : {}),
                   ...(runtimeHoldsConnection ? { connection: true as const } : {}),
+                  ...(holdsConsent ? { signInConsent: true as const } : {}),
                   ...(canManageExtensions &&
                   isExtensionMutationCommand(command.method, command.parameters)
                     ? { manageExtensions: true as const }
@@ -7542,6 +7774,7 @@ export class BrowserService {
    * the owner chooses, creates, or declines a profile in Opensteer's approval UI.
    */
   async requestAccess(input: {
+    grant?: AgentGrant | undefined;
     callId: string;
     ownerId: UserId;
     reason: string;
@@ -7565,6 +7798,7 @@ export class BrowserService {
     if (
       input.suggestion.kind === "existing" &&
       (await this.#repository.getBrowserProfile(input.suggestion.profileId, input.ownerId)) &&
+      allowsProfile(input.grant, input.suggestion.profileId) &&
       !(await this.#repository.requests.findByCallIdentity({
         callId: input.callId,
         ...origin,
@@ -7598,7 +7832,7 @@ export class BrowserService {
         : undefined;
     return {
       kind: "browser.access",
-      ...approved,
+      ...(approved && allowsProfile(input.grant, approved.profile.id) ? approved : {}),
       replayed: created.replayed,
       requestId: created.request.id,
       status: created.request.status,
@@ -8412,7 +8646,7 @@ export class BrowserService {
       if (!stillOpen()) return "session-closed";
       throw error;
     } finally {
-      cdp.close();
+      cdp.close(false);
     }
   }
 
@@ -8934,7 +9168,7 @@ export class BrowserService {
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
-    this.#closing.abort(unavailable("The Host browser service is shutting down."));
+    this.#closing.abort(browserServiceClosing);
 
     this.#onTabsChanged();
     this.#authorityGeneration++;
@@ -8956,6 +9190,7 @@ export class BrowserService {
     // A drain is the next Home's to go on with, from the retired target's record (W8).
 
     this.#closePromise = (async () => {
+      await Promise.allSettled(this.#hostedSettlements);
       await this.#runPlaces.close();
       await Promise.allSettled(this.#sessionOperations.values());
       await this.#operationTail;
@@ -9560,7 +9795,12 @@ export class BrowserService {
    * after `resolveResourceAccess` with a single `getBrowserSessionForOwner` read.
    */
   async #admitAgentSession(
-    input: { ownerId: UserId; agentBindingId?: string; script?: CdpAuthority["script"] },
+    input: {
+      ownerId: UserId;
+      agentBindingId?: string;
+      script?: CdpAuthority["script"];
+      requiresOwnBrowser?: true;
+    },
     sessionId: BrowserSessionId,
     endedBindingAnswers = false,
     captureAuthority?: (facts: StandardCdpAuthority) => void,
@@ -9587,6 +9827,7 @@ export class BrowserService {
         });
       await this.#repository.assertActiveGrant?.(scope);
     }
+    const agreements = this.#agreements;
     const authority = this.#repository.resolveResourceAccess
       ? await this.#repository.resolveResourceAccess({
           ownerUserId: input.ownerId,
@@ -9594,6 +9835,12 @@ export class BrowserService {
           explicitAccess: "read-write",
         })
       : null;
+    const connection = authority?.execution.agentConnection;
+    if (agreements === this.#agreements && !this.#endedBindings.has(input.agentBindingId))
+      this.#cookiesAgreed.set(
+        input.agentBindingId,
+        connection ? consentAllowsSignInCopies(connection.consentVersion) : "own",
+      );
     if (authority) {
       if (input.script) assertTaskScriptScope(input.script, authority.execution);
       captureAuthority?.({
@@ -9612,10 +9859,24 @@ export class BrowserService {
         });
     }
     const record = await this.#loadUsableOwnedSession(input, sessionId);
+    if (
+      input.requiresOwnBrowser &&
+      (!authority ||
+        !record.profileId ||
+        !this.#repository.database ||
+        !(await ownsConsentBrowser(
+          this.#repository.database,
+          authority.execution,
+          record.profileId,
+        )))
+    )
+      throw new BrowserCdpConnectionEnded("This browser authority changed.");
     if (input.script && record.profileId !== input.script?.profileId)
       throw new BrowserCdpConnectionEnded("The script is limited to its reviewed browser profile.");
     if (authority) {
-      const grant = selectedGrantOf(authority.execution);
+      const grant = record.profileId
+        ? authority.execution.agentConnection?.grant
+        : selectedGrantOf(authority.execution);
       // A Guest session is the Guest browser of the computer it runs on.
       const target: AgentGrantTarget | null = !grant
         ? null
@@ -9628,10 +9889,8 @@ export class BrowserService {
       if (grant && (!target || !agentGrantAllows(grant, target, "read-write"))) {
         if (isAgentWorkBinding(input.agentBindingId))
           throw hiddenTarget("Tab not found.", "not_found");
-        throw hiddenTarget(
-          "That browser profile is unavailable to this connected agent.",
-          "forbidden",
-        );
+        if (!record.profileId) throw hiddenTarget("Guest is unavailable.", "forbidden");
+        throw hiddenTarget("Browser unavailable.");
       }
       if (authority.execution.agentConnection && record.profileId === null)
         throw new OpensteerError({
@@ -9739,7 +9998,7 @@ export class BrowserService {
           ? { grantTarget: { kind: "browser-profile", profileId: opening.profileId } }
           : {}),
       });
-      const grant = selectedGrantOf(authority.execution);
+      const grant = authority.execution.agentConnection?.grant;
       if (input.script) assertTaskScriptScope(input.script, authority.execution);
       captureAuthority?.({
         mode: authority.execution.mode,
@@ -9758,8 +10017,7 @@ export class BrowserService {
               ? "Raw browser control cannot pause for approval. Use browser_use to submit one script for review."
               : "This task cannot read browser tabs.",
         });
-      // A connection's selected grant reaches only the browser profiles it names, checked on the
-      // exact profile before anything starts; Guest is never one of them.
+      // Check the exact profile before anything starts.
       const profiles = [
         ...records.map((record) => record.profileId),
         ...(opening ? [opening.profileId] : []),
@@ -9769,30 +10027,18 @@ export class BrowserService {
           "The script is limited to its reviewed browser profile.",
         );
       if (
-        grant &&
-        (profiles.length
-          ? profiles.some(
-              (profileId) =>
-                !profileId ||
-                !agentGrantAllows(grant, { kind: "browser-profile", profileId }, access),
-            )
-          : // It may read the grant itself: browser profiles, no device and no approval.
-            !grant.resources.some((resource) => resource.kind === "browser-profile"))
-      ) {
-        if (profiles.length) {
-          if (isAgentWorkBinding(input.agentBindingId))
-            throw hiddenTarget("Tab not found.", "not_found");
-          throw hiddenTarget(
-            "That browser profile is unavailable to this connected agent.",
-            "forbidden",
-          );
-        }
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "No browser profile is shared with this connected agent.",
-        });
+        grant?.scope === "selected" &&
+        !profiles.length &&
+        !grant.resources.some((resource) => resource.kind === "browser-profile")
+      )
+        throw hiddenTarget("Browser profile not found.");
+      if (profiles.some((id) => !allowsProfile(grant, id, access))) {
+        if (isAgentWorkBinding(input.agentBindingId)) throw hiddenTarget("Tab not found.");
+        if (profiles.every((id) => id === null))
+          throw hiddenTarget("Guest is unavailable.", "forbidden");
+        throw hiddenTarget("Browser unavailable.");
       }
-      if (authority.execution.agentConnection && profiles.includes(null))
+      if (grant && profiles.includes(null))
         throw new OpensteerError({
           code: "forbidden",
           message: "This connected agent needs a saved browser profile. Guest is unavailable.",
@@ -9847,19 +10093,10 @@ export class BrowserService {
           })
         ).execution.agentConnection?.grant
       : undefined;
-    // A selected grant reaches only the sessions of the profiles it names.
+    // List only sessions in profiles the connection may use.
     const records = (
       await repository.listBrowserSessions(input.ownerId, { forAgent: true })
-    ).filter(
-      (record) =>
-        grant?.scope !== "selected" ||
-        (record.profileId !== null &&
-          agentGrantAllows(
-            grant,
-            { kind: "browser-profile", profileId: record.profileId },
-            access,
-          )),
-    );
+    ).filter(({ profileId }) => allowsProfile(grant, profileId, access));
     const runners = [...new Set(records.map((record) => record.runnerId))];
     // An offline computer's tabs stay listed; using one says the computer is offline.
     const admissions = await Promise.allSettled(
@@ -10212,6 +10449,7 @@ export class BrowserService {
       if (actor.binding === agentBindingId) this.#clearActor(actor);
     this.releaseHolds(agentBindingId);
     const now = this.#activityClock.now();
+    this.#cookiesAgreed.delete(agentBindingId);
     this.#endedBindings.delete(agentBindingId);
     this.#endedBindings.set(agentBindingId, now);
     // Kept in the order they ended, so the oldest are first to go.

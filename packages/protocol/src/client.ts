@@ -217,6 +217,7 @@ export const TaskEntryViewSchema = z.object({
   runQueued: z.boolean().optional(),
   /** The person waits for the Run under way, as on the shell's task row. */
   personWaiting: z.boolean().optional().catch(undefined),
+  queuedForAgent: z.string().min(1).max(120).optional().catch(undefined),
   /** Newest non-maintenance Run after rewind. Older Homes omit it. */
   latestRunStatus: RunStatusSchema.nullable().optional().catch(undefined),
   /** Active provider retry on the task's executing Run, when retrying. */
@@ -234,6 +235,7 @@ export function taskPageEntryView({
   runQueued,
   personWaiting,
   latestRunStatus,
+  queuedForAgent,
   retry,
   work,
 }: Omit<TaskEntryView, "originConnectionId"> & {
@@ -246,6 +248,7 @@ export function taskPageEntryView({
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
     ...(personWaiting === undefined ? {} : { personWaiting }),
+    ...(queuedForAgent ? { queuedForAgent } : {}),
     ...(latestRunStatus === undefined ? {} : { latestRunStatus }),
     ...(retry === undefined ? {} : { retry }),
     ...(work === undefined ? {} : { work }),

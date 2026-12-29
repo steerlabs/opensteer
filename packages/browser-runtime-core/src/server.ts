@@ -540,8 +540,8 @@ export class BrowserRuntimeServer {
         void ready.then(async (client) => {
           if (!client) return;
           client.close();
-          await client.settled;
-          close(1000, standardCdpSettledReason);
+          const end = await client.settled;
+          close(1000, end ? "CDP attachment ended by time" : standardCdpSettledReason);
         });
         return;
       }

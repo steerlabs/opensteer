@@ -6,6 +6,17 @@ import { FiringInterruptLoop } from "./firing-interrupt-loop.js";
 describe("FiringInterruptLoop (AA10)", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("reads again for a Stop committed while it was reading the previous one", async () => {
+    const listPausedRunningFirings = vi.fn(async () => []);
+    const loop = new FiringInterruptLoop({
+      runners: { dispatch: vi.fn(), identityForEnvironment: vi.fn() },
+      store: { isFiringStillRunning: vi.fn(), listPausedRunningFirings },
+    });
+    await Promise.all([loop.wake(), loop.wake(), loop.wake()]);
+    expect(listPausedRunningFirings).toHaveBeenCalledTimes(2);
+    loop.close();
+  });
+
   it("retries trigger.interrupt after dispatch failure until terminal evidence settles the firing", async () => {
     vi.useFakeTimers();
     const environmentId = createId("environment");

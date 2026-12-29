@@ -11,7 +11,6 @@ import {
   executionAccess,
   executionOwner,
   isAgentWorkBinding,
-  selectedGrantOf,
   type OpensteerStore,
 } from "@opensteer/database";
 
@@ -111,7 +110,7 @@ function tabAccess(
     },
     async open(input, key, signal) {
       const { execution, actor } = await actorFor(signal);
-      const grant = selectedGrantOf(execution);
+      const grant = execution.agentConnection?.grant;
       const requested = BrowserProfileIdSchema.safeParse(input.profileId).data;
       if (input.profileId !== undefined && !requested)
         throw refused("bad_request", "Use a browser profile ID for profileId.");
@@ -123,6 +122,8 @@ function tabAccess(
           (!grant ||
             agentGrantAllows(grant, { kind: "browser-profile", profileId: id }, "read-write")),
       );
+      if (!granted.length && requested && grant)
+        throw refused("not_found", "Browser profile not found.");
       if (!granted.length)
         throw refused("forbidden", "No granted browser profile matches this request.");
       if (granted.length > 1)
@@ -164,6 +165,7 @@ export class BrowserScriptService {
     };
     const working = (call: BrowserUseCall, tabId: string) => {
       if (call.signal.aborted) return false;
+      call.workingIn?.(tabId);
       const binding = this.#bindingOf.get(call.contextKey);
       if (binding !== undefined) services.workingIn?.(binding, tabId as TabId);
       return true;
@@ -208,12 +210,14 @@ export class BrowserScriptService {
     code,
     signal,
     recheck,
+    workingIn,
   }: {
     authority: CdpAuthority;
     contextKey: string;
     code: string;
     signal?: AbortSignal;
     recheck?: () => Promise<void>;
+    workingIn?: (tabId: TabId) => void;
   }) {
     signal?.throwIfAborted();
     if (this.#closed) throw refused("conflict", "The browser script service has closed.");
@@ -279,13 +283,22 @@ export class BrowserScriptService {
         this.#repl.disposeContext(key);
       this.#revisions.set(key, grantRevision);
     }
-    return this.#repl.execute(
-      key,
-      code,
-      callSignal ? AbortSignal.any([callSignal, binding.lifetime.signal]) : binding.lifetime.signal,
-      JSON.stringify([ownerId, agentBindingId]),
-      recheck,
-    );
+    try {
+      return await this.#repl.execute(
+        key,
+        code,
+        callSignal
+          ? AbortSignal.any([callSignal, binding.lifetime.signal])
+          : binding.lifetime.signal,
+        JSON.stringify([ownerId, agentBindingId]),
+        recheck,
+        workingIn ? (tabId) => workingIn(tabId as TabId) : undefined,
+      );
+    } finally {
+      // Include the last navigation's title in history, even if the script failed.
+      if (workingIn)
+        await this.#services.browser.flushPendingTabDescriptors().catch(() => undefined);
+    }
   }
 
   /**

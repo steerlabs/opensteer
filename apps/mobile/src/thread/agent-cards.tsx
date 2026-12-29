@@ -1,17 +1,18 @@
-import { useAnswerDelay } from "@opensteer/client/react";
+import { useAnswerDelay, type useAgentView } from "@opensteer/client/react";
 import { answerEvents } from "./answer-place.js";
 import { useScreenShowing } from "./screen-showing.js";
 import { useSecondClock } from "./second-clock.js";
 import {
-  accessModeOptions,
+  connectedAgentRosterName,
   agentQuestionShare,
   agentQuestionTitleParts,
   agentWords,
   canRespondToRequests,
-  connectedAgentNamePart,
+  connectedAgentDistinctions,
   deriveSurface,
-  formatClockTime,
-  formatTimeAgo,
+  agentDockTime,
+  holdingControl,
+  type AgentHolding,
   mutationIdempotencyKey,
   operationRequestView,
   phoneSentence,
@@ -24,14 +25,15 @@ import {
   type HostClient,
   type HostSnapshot,
   type OperationRequestView,
-  type OperationRow,
   type RequestView,
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { ExternalAgentMark } from "../screens/external-agent-mark.js";
 import { bottomBarHeight } from "../shell/bottom-bar.js";
+import { Symbol } from "../ui/symbol.js";
+import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
@@ -40,7 +42,6 @@ import { GlassSurface } from "../ui/glass.js";
 import { useHostValue, useMobileClient } from "../ui/mobile-client-context.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
-import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { RequestPageLink } from "./request-page-link.js";
 import { QuestionCard } from "./waiting-questions.js";
 
@@ -66,7 +67,13 @@ export function AgentAsk(props: {
   const { connections, request } = props;
   const connectionId = requestAgentId(request);
   const connection = connections?.find(({ id }) => id === connectionId) ?? null;
-  const view = operationRequestView({ request, connection });
+  const view = operationRequestView({
+    distinction: connectionId
+      ? connectedAgentDistinctions(connections ?? []).get(connectionId)
+      : undefined,
+    request,
+    connection,
+  });
   return (
     <View testID={`agent-ask:${request.id}`}>
       {view === null ? (
@@ -140,83 +147,6 @@ export function AgentQuestionCard(props: {
   );
 }
 
-const glyphs: Readonly<Record<OperationRow["glyph"], SFSymbolName>> = {
-  globe: "globe",
-  app: "square.grid.2x2",
-  plugin: "puzzlepiece.extension",
-  list: "list.bullet",
-};
-const tones: Readonly<Record<OperationRow["outcome"]["tone"], string>> = {
-  ok: color.green,
-  bad: color.red,
-  warn: color.amber,
-  muted: color.muted,
-  busy: color.textSoft,
-};
-
-/** One operation: what it did, who allowed it, and how it ended, stated plainly. */
-export function OperationRowView({
-  row,
-  showModeAndTime,
-}: {
-  readonly row: OperationRow;
-  readonly showModeAndTime?: boolean;
-}): ReactNode {
-  const stacked = useStackedLayout();
-  const glyph = <Symbol name={glyphs[row.glyph]} size={15} tint={color.textSoft} />;
-  const mode = showModeAndTime
-    ? accessModeOptions.find((option) => option.mode === row.mode)?.label
-    : null;
-  const words = (
-    <View style={stacked ? undefined : styles.grow}>
-      <AppText role="secondary">
-        {phoneSentence(row.actionParts ?? [row.action], { quoteNames: false })}
-      </AppText>
-      <AppText role="caption" tone="muted">
-        {[mode, row.allowedBy !== mode ? row.allowedBy : null, row.outcome.label]
-          .filter(Boolean)
-          .join(" · ")}
-      </AppText>
-      {showModeAndTime ? (
-        <AppText role="caption" tone="muted">
-          {formatClockTime(row.at)}
-        </AppText>
-      ) : null}
-      {row.detail === null ? null : (
-        <AppText role="caption" tone="muted">
-          {row.detail}
-        </AppText>
-      )}
-    </View>
-  );
-  const chip = (
-    <View style={[styles.chip, { borderColor: tones[row.outcome.tone] }]}>
-      <AppText role="caption" style={{ color: tones[row.outcome.tone] }}>
-        {row.outcome.label}
-      </AppText>
-    </View>
-  );
-  // At an accessibility text size the mark and the outcome take the top line and the words the
-  // full width under them: beside both, every word of a sentence broke inside itself.
-  if (stacked)
-    return (
-      <View style={styles.operationStacked} testID={`operation:${row.id}`}>
-        <View style={styles.operationTop}>
-          {glyph}
-          {chip}
-        </View>
-        {words}
-      </View>
-    );
-  return (
-    <View style={styles.operation} testID={`operation:${row.id}`}>
-      {glyph}
-      {words}
-      {chip}
-    </View>
-  );
-}
-
 const answerSpec = {
   label: "send your answer",
   done: "sent",
@@ -261,7 +191,7 @@ export function OperationRequestCard(props: {
           size={20}
         />
         <AppText role="secondaryMedium" tone="muted">
-          {phoneSentence([connectedAgentNamePart(view.agent)], { quoteNames: true })}
+          {phoneSentence(view.by, { quoteNames: true })}
         </AppText>
       </View>
       <AppText role="bodyMedium">{view.question}</AppText>
@@ -359,7 +289,6 @@ const statusDot: Readonly<
 > = {
   working: { tone: "green", live: true },
   asking: { tone: "amber", live: false },
-  failed: { tone: "red", live: false },
   quiet: { tone: "muted", live: false },
   ended: { tone: "muted", live: false },
 };
@@ -373,46 +302,84 @@ const statusDot: Readonly<
 export function AgentDockBar(props: {
   readonly busy: boolean;
   readonly dock: AgentDock;
+  readonly disclosure: ReturnType<typeof useAgentView>["disclosure"];
   readonly distinction: string | null;
   readonly issue: ActionLineValue | null;
-  /** When its history last saw it work, for a quiet line with no time of its own. */
-  readonly lastAt: string | null;
+  readonly minute: number;
   readonly onControl: () => void;
   readonly onWatch: (() => void) | null;
 }): ReactNode {
-  const { dock } = props;
+  const { dock, disclosure } = props;
+  const stacked = useStackedLayout();
+  const { width } = useWindowDimensions();
   const { status, control } = dock;
   const dot = statusDot[status.tone];
+  const split = status.parts.length > 0 && !!control && (stacked || width < 560);
   const distinction = props.distinction ?? undefined;
+  const toggle = disclosure && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: disclosure.expanded }}
+      accessibilityLabel={disclosure.label}
+      onPress={disclosure.toggle}
+      testID="agent-holdings-toggle"
+      style={styles.toggle}
+    >
+      <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        numberOfLines={1}
+        role="secondaryMedium"
+        style={styles.barWords}
+      >
+        {disclosure.label}
+      </AppText>
+      <Symbol
+        name={disclosure.expanded ? "chevron.down" : "chevron.up"}
+        size={11}
+        tint={color.textSoft}
+      />
+    </Pressable>
+  );
   return (
     <View style={styles.barStack} testID="agent-dock">
       {props.issue === null ? null : <ActionLine line={props.issue} />}
-      <GlassSurface shape="capsule" style={styles.bar}>
+      <GlassSurface shape={split ? "rounded" : "capsule"} style={styles.bar}>
         <View
           accessibilityHint={dock.noComposer}
           accessibilityLiveRegion="polite"
           accessible
-          style={styles.barStatus}
+          style={[styles.barStatus, split && styles.fullStatus]}
           testID="agent-dock-status"
         >
           <StatusDot live={dot.live} size={8} tone={dot.tone} />
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="secondaryMedium"
-            style={styles.barWords}
-            tone={status.tone === "ended" || status.tone === "quiet" ? "muted" : "default"}
-          >
-            {phoneSentence(status.parts, status.plainNames ? { quoteNames: false } : {})}
-          </AppText>
-          <AgentTime
-            at={status.at ?? (dock.state === "quiet" ? props.lastAt : null)}
-            since={status.since}
-          />
+          {status.parts.length ? (
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              {...(dock.state === "stopped" ? {} : { numberOfLines: 1 })}
+              role="secondaryMedium"
+              style={styles.barWords}
+              tone={status.tone === "ended" || status.tone === "quiet" ? "muted" : "default"}
+            >
+              {phoneSentence(status.parts, status.plainNames ? { quoteNames: false } : {})}
+              {status.place && (
+                <AppText
+                  inline
+                  style={{ color: color.muted }}
+                >{` ${phoneSentence(status.place, { quoteNames: false })}`}</AppText>
+              )}
+            </AppText>
+          ) : null}
+          {status.more && (
+            <AppText role="caption" tone="muted">
+              {status.more}
+            </AppText>
+          )}
+          {!split && <AgentTime status={status} minute={props.minute} />}
         </View>
+        {toggle}
         {props.onWatch === null ? null : (
           <DockButton
-            label={phoneSentence(agentActionParts("work.watch", dock.agent, distinction))}
+            label={phoneSentence(agentActionParts("work.watchPhone", dock.agent, distinction))}
             onPress={props.onWatch}
             testID="agent-dock-watch"
             word={agentWords("agent.watch")}
@@ -434,6 +401,11 @@ export function AgentDockBar(props: {
             testID={`agent-dock-${control.kind}`}
             tone={control.kind === "stop" ? "danger" : "ember"}
             word={control.word}
+            name={
+              stacked || width < 350
+                ? ""
+                : phoneSentence(connectedAgentRosterName(dock.agent).parts, { quoteNames: false })
+            }
           />
         )}
       </GlassSurface>
@@ -449,6 +421,7 @@ function DockButton(props: {
   readonly testID: string;
   readonly tone?: "danger" | "ember";
   readonly word: string;
+  readonly name?: string;
 }): ReactNode {
   const busy = props.busy === true;
   return (
@@ -459,7 +432,11 @@ function DockButton(props: {
       accessibilityState={{ busy, disabled: busy }}
       disabled={busy}
       onPress={props.onPress}
-      style={({ pressed }) => [styles.dockButton, pressed && styles.dockButtonPressed]}
+      style={({ pressed }) => [
+        styles.dockButton,
+        !!props.name && styles.namedButton,
+        pressed && styles.dockButtonPressed,
+      ]}
       testID={props.testID}
     >
       <AppText
@@ -469,18 +446,74 @@ function DockButton(props: {
       >
         {props.word}
       </AppText>
+      {props.name ? (
+        <AppText
+          numberOfLines={1}
+          style={styles.barWords}
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          role="secondaryMedium"
+          tone={busy ? "muted" : props.tone === "danger" ? "danger" : "ember"}
+        >{` ${props.name}`}</AppText>
+      ) : null}
     </Pressable>
+  );
+}
+
+export function AgentHoldingRow({
+  host,
+  holding,
+  onOpen,
+}: {
+  host: HostClient;
+  holding: AgentHolding;
+  onOpen: () => void;
+}) {
+  const tab = holding.kind === "tab";
+  const action = useScreenAction(
+    host,
+    tab ? tabActionKey("close", holding.id) : `agent-stop-task:${holding.id}`,
+    tab
+      ? tabActionSpecs.close
+      : {
+          label: "stop this task",
+          done: "stopped",
+          happened: "this task stopped",
+          execute: (run: () => Promise<unknown>) => run(),
+        },
+  );
+  const word = holdingControl(holding);
+  return (
+    <>
+      <View style={styles.held}>
+        <Pressable accessibilityRole="button" onPress={onOpen} style={styles.heldName}>
+          <AppText role="secondaryMedium" numberOfLines={1}>
+            {holding.name}
+          </AppText>
+        </Pressable>
+        <DockButton
+          busy={action.running}
+          label={phoneSentence([word + " ", { name: holding.name }])}
+          onPress={() =>
+            void action.run(() => (tab ? closeTabs(host, [holding.id]) : host.stopTask(holding.id)))
+          }
+          testID={`agent-holding-${holding.id}`}
+          word={word}
+        />
+      </View>
+      {action.line && <ActionLine line={action.line} />}
+    </>
   );
 }
 
 /** The step's running clock while it works or asks, else when it last moved. */
 function AgentTime(props: {
-  readonly since: string | null;
-  readonly at: string | null;
+  readonly status: AgentDock["status"];
+  readonly minute: number;
 }): ReactNode {
-  const { since, at } = props;
+  const { since } = props.status;
   const now = new Date(useSecondClock(since !== null));
-  const text = since !== null ? workClock(since, now) : at !== null ? formatTimeAgo(at) : null;
+  const text =
+    since !== null ? workClock(since, now) : agentDockTime(props.status, new Date(props.minute));
   if (!text) return null;
   return (
     <AppText
@@ -514,6 +547,8 @@ const styles = StyleSheet.create({
   answers: { flexDirection: "row", gap: space[8] },
   // As tall as the composer's resting capsule, so the screen keeps a task's rhythm.
   bar: {
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
     alignItems: "center",
     flexDirection: "row",
     gap: space[4],
@@ -522,7 +557,25 @@ const styles = StyleSheet.create({
     paddingStart: space[16],
   },
   barStack: { gap: space[8] },
-  barStatus: { alignItems: "center", flex: 1, flexDirection: "row", gap: space[8], minWidth: 0 },
+  fullStatus: { flex: 0, flexBasis: "100%", paddingTop: space[8], paddingEnd: space[12] },
+  barStatus: {
+    alignItems: "center",
+    flex: 1,
+    flexDirection: "row",
+    gap: space[8],
+    minWidth: 8,
+    overflow: "hidden",
+  },
+  toggle: {
+    marginEnd: "auto",
+    flexDirection: "row",
+    minHeight: touchTarget,
+    alignItems: "center",
+    gap: space[4],
+    flexShrink: 1,
+  },
+  held: { flexDirection: "row", alignItems: "center", gap: space[8] },
+  heldName: { flex: 1, minHeight: touchTarget, justifyContent: "center" },
   barWords: { flexShrink: 1 },
   calls: { backgroundColor: color.surfaceCode, fontFamily: "Menlo", padding: space[8] },
   card: {
@@ -531,13 +584,10 @@ const styles = StyleSheet.create({
     gap: space[8],
     padding: space[12],
   },
-  chip: {
-    borderRadius: radius.xs,
-    borderWidth: 1,
-    paddingHorizontal: space[6],
-    paddingVertical: 2,
-  },
+  namedButton: { maxWidth: "50%" },
   dockButton: {
+    flexDirection: "row",
+    flexShrink: 0,
     alignItems: "center",
     borderRadius: radius.full,
     justifyContent: "center",
@@ -546,16 +596,8 @@ const styles = StyleSheet.create({
   },
   dockButtonPressed: { backgroundColor: color.surfaceRaised },
   figures: { fontVariant: ["tabular-nums"] },
-  grow: { flex: 1, minWidth: 0 },
   italic: { fontStyle: "italic" },
   link: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
-  operation: { alignItems: "flex-start", flexDirection: "row", gap: space[8] },
-  operationStacked: { gap: space[4] },
-  operationTop: {
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
   primary: { backgroundColor: color.emberWash, borderColor: color.emberLine },
   question: { gap: space[4] },
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },

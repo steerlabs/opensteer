@@ -525,7 +525,7 @@ integration("a second agent on the person's computer", () => {
     if (!expectedRevision) throw new Error("The Request has no revision to answer");
     const field = request.presentation.fields[0]!;
     const value = field.choices?.find(({ label }) =>
-      choice === "allow" ? /^Allow( once)?$/u.test(label) : label === "Don't allow",
+      choice === "allow" ? /^Allow( once| for 10 minutes)?$/u.test(label) : label === "Don't allow",
     )?.value;
     if (!value) throw new Error(`The Request offers no "${choice}"`);
     ok(
@@ -540,9 +540,21 @@ integration("a second agent on the person's computer", () => {
     return waiting;
   }
 
+  /** A sends its person to the question, then waits on that same operation. */
+  async function waitForAnswer(name: string, args: Record<string, unknown>) {
+    const first = structured(await a.call(name, args));
+    expect(first).toMatchObject({
+      status: "pending",
+      operationId: expect.stringMatching(/^aop_/u),
+      requestId: expect.stringMatching(/^req_/u),
+      next: expect.stringContaining(`${new URL(home.hostOrigin).origin}/?ask=${first.requestId}`),
+    });
+    return a.call(name, { ...args, operationId: first.operationId });
+  }
+
   /** Runs one of A's scripts, which waits for the person; the person allows it. */
   async function allowedScript(code: string, args: Record<string, unknown> = {}) {
-    const call = a.call("browser_use", { code, ...args });
+    const call = waitForAnswer("browser_use", { code, ...args });
     await decide(script, "allow");
     return call;
   }
@@ -848,9 +860,9 @@ integration("a second agent on the person's computer", () => {
     );
   }, 240_000);
 
-  it("in approval-required, holds an effect for the person, finishes the same call on Allow and refuses on Don't allow", async () => {
+  it("in approval-required, holds an effect for the person, resumes the operation on Allow and refuses on Don't allow", async () => {
     const approvedProbe = `/account?probe=${randomUUID()}`;
-    const call = a.call("browser_use", {
+    const call = waitForAnswer("browser_use", {
       code: `await newPage(${JSON.stringify(new URL(approvedProbe, siteOrigin).href)}); print("done");`,
       reason: "Look at the order page",
     });
@@ -874,7 +886,7 @@ integration("a second agent on the person's computer", () => {
     expect(site.hits.some(({ path }) => path === approvedProbe)).toBe(true);
 
     const refusedProbe = `/account?probe=${randomUUID()}`;
-    const refusedCall = a.call("browser_use", {
+    const refusedCall = waitForAnswer("browser_use", {
       code: `await newPage(${JSON.stringify(new URL(refusedProbe, siteOrigin).href)});`,
     });
     await decide(script, "refuse");
@@ -888,7 +900,7 @@ integration("a second agent on the person's computer", () => {
   }, 180_000);
 
   it("asks in the fixed words, naming the agent", async () => {
-    const call = a.call("browser_use", { code: `print("named")` });
+    const call = waitForAnswer("browser_use", { code: `print("named")` });
     const waiting = await decide(script, "allow");
     await call;
     const form = waiting.request.presentation;
@@ -898,14 +910,14 @@ integration("a second agent on the person's computer", () => {
       "Allow once",
       "Don't allow",
     ]);
-    const connecting = a.call("browser_connect", {});
+    const connecting = waitForAnswer("browser_connect", {});
     const connect = await decide(direct, "refuse");
     await connecting;
     expect(connect.request.presentation.title).toBe(
       `Let “Agent A” take direct control of ${profileA.name}?`,
     );
     expect(personWords(connect.request.presentation)).toContain(
-      "It can control its own pages and access every cookie and signed-in site in this profile.",
+      `wants to control its own pages in ${profileA.name}. It can use and copy every sign-in in this browser.`,
     );
     expect(connect.request.presentation.detail).toContain(
       `Control of the agent's own pages in the browser profile "${profileA.name}" on ${deviceName} for up to 10 minutes, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile.`,
@@ -1227,7 +1239,7 @@ integration("a second agent on the person's computer", () => {
 
   it("on Disconnect, closes A's socket, refuses its next call and token, reaches Stopped, and B finishes", async () => {
     // A holds a raw attachment of its own, which the person allows.
-    const attachA = a.call("browser_connect", {});
+    const attachA = waitForAnswer("browser_connect", {});
     await decide(direct, "allow");
     const attachedA = structured(await attachA);
     expect(attachedA).toMatchObject({ status: "completed" });

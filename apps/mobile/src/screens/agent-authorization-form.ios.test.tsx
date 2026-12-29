@@ -66,6 +66,7 @@ vi.mock("@expo/ui/swift-ui", () => {
   };
 });
 const modifiers = vi.hoisted(() => [
+  "accessibilityHint",
   "accessibilityLabel",
   "autocorrectionDisabled",
   "contentShape",
@@ -90,7 +91,9 @@ vi.mock("../theme.js", () => ({
 const text = vi.hoisted(() => ({ stacked: false }));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => text.stacked }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
-vi.mock("./native-settings-page.ios.js", () => ({ NativeSettingsSections: () => null }));
+vi.mock("./native-settings-page.ios.js", () => ({
+  NativeSettingsSections: () => <div data-access />,
+}));
 vi.mock("./settings-page-layout.js", () => ({
   SettingsPageLayout: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -117,8 +120,7 @@ function ready(
     title: "Claude",
     mark: { providerId: "anthropic", initial: "C" },
     destination: null,
-    who: { heading: "Verified", origins: [], verified: true, warning: "Only allow this." },
-    expected: "You started connecting Claude a moment ago.",
+    who: { heading: "Verified", origins: [], verified: true, warning: null },
     sameAgent: null,
     code: {
       value: code,
@@ -145,9 +147,14 @@ it("asks for the code on the number pad, offered from Messages, and allows only 
     const props = ready("48291");
     await act(async () => root.render(<AgentAuthorizationForm {...props} />));
     const field = element.querySelector<HTMLInputElement>('input[placeholder="6-digit code"]')!;
+    expect(
+      field.compareDocumentPosition(element.querySelector("[data-access]")!) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
     const applied = JSON.parse(field.dataset.modifiers!) as { name: string; args: unknown[] }[];
     expect(applied).toEqual(
       expect.arrayContaining([
+        { name: "accessibilityHint", args: [expect.stringContaining("Only enter a code")] },
         { name: "keyboardType", args: ["numeric"] },
         { name: "textContentType", args: ["oneTimeCode"] },
       ]),
@@ -155,9 +162,8 @@ it("asks for the code on the number pad, offered from Messages, and allows only 
     expect(element.textContent).toContain(
       "Enter the code shown where you started connecting Claude.",
     );
-    expect(element.textContent).toContain("You started connecting Claude a moment ago.");
-    // The Home's warning gives way to the line that says the person started it.
-    expect(element.textContent).not.toContain("Only allow this.");
+    expect(element.textContent).not.toContain("Only enter a code");
+    expect(element.textContent).toContain("Only allow this if you started it yourself.");
     const allow = () =>
       [...element.querySelectorAll('[data-native="Button"]')].find((button) =>
         button.textContent?.includes("Allow"),

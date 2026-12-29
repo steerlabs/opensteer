@@ -55,11 +55,11 @@ export function formatRelativeTime(isoTimestamp: string, now = new Date()): stri
 }
 
 /** A past moment as a phrase: "just now", "5m ago", "3d ago", then its date ("Nov 7"). */
-export function formatTimeAgo(isoTimestamp: string, now = new Date()): string {
+export function formatTimeAgo(isoTimestamp: string, now = new Date(), datePrefix = ""): string {
   const time = relativeTime(isoTimestamp, now);
   if (time === null) return "";
   if (time.kind === "now") return "just now";
-  return time.kind === "elapsed" ? `${time.text} ago` : time.text;
+  return time.kind === "elapsed" ? `${time.text} ago` : datePrefix + time.text;
 }
 
 function relativeTime(

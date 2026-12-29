@@ -6,6 +6,7 @@ import {
   AgentGrantSchema,
   AgentGrantViewSchema,
   agentGrantAccess,
+  excludedBrowsers,
   agentGrantAllows,
   agentGrantAllowsTasks,
   agentGrantHolds,
@@ -286,6 +287,24 @@ describe("agent grants", () => {
       expect(agentGrantWidened(grant(), grant(entry))).toBe(false);
       expect(agentGrantNarrowed(grant(entry), grant())).toBe(false);
     }
+  });
+
+  it("treats naming a dedicated browser as new access and keeps the exclusion off the wire", () => {
+    const all = { scope: "everything", [excludedBrowsers]: new Set([profile]) } as const;
+    const target = {
+      kind: "browser-profile",
+      profileId: BrowserProfileIdSchema.parse(profile),
+    } as const;
+    const named = { scope: "selected", tasks: false, resources: [target] } as const;
+    expect(agentGrantAccess(all, target)).toBeNull();
+    expect(agentGrantHolds(all, target)).toBe(false);
+    expect(agentGrantAccess(all, { ...target, profileId: otherProfile })).toBe("read-write");
+    expect(agentGrantWidened(all, named)).toBe(true);
+    expect(agentGrantNarrowed(named, all)).toBe(true);
+    expect(JSON.stringify(all)).toBe('{"scope":"everything"}');
+    expect(
+      AgentGrantSchema.safeParse({ scope: "everything", excludedBrowsers: [profile] }).success,
+    ).toBe(false);
   });
 
   it("tells a narrowing edit from a widening one", () => {

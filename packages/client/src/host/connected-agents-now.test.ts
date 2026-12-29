@@ -7,6 +7,9 @@ import {
 } from "@opensteer/core";
 import { mockAgentLiveEpoch, mockAgentWork, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
+import { operationDecisionField } from "./agent-work.js";
+import { agentStepParts, connectedAgentRoster } from "./connected-agent-roster.js";
+import { plainSentence } from "./sentence-parts.js";
 import type { WaitingRequestView } from "./client.js";
 import {
   connectedAgentsNow,
@@ -105,8 +108,42 @@ describe("connected agents now", () => {
     expect(result[0]).toMatchObject({
       state: "working",
       places: [{ name: "Shopping" }, { name: "Helium" }],
-      action: "Running a script on Helium",
+      action: "Working in Helium + 1 more",
     });
+  });
+
+  it("keeps the newest live reason separate from the count and drops it when that call ends", () => {
+    const first = running(shopping);
+    const next = { ...running(shopping, "browser_use", 2), agentReason: "Read the page" };
+    const [both] = view(byAgent(live(grok, { operations: [first, next] })));
+    expect(both?.action).toBe("Read the page + 1 more");
+    expect(both?.actionParts[0]).toEqual({ name: "Read the page" });
+    expect(view(byAgent(live(grok, { operations: [first] })))[0]?.action).toBe(
+      "Working in Shopping",
+    );
+  });
+
+  it("uses the live page only when the agent holds it in the right browser", () => {
+    const current = live(grok, {
+      operations: [running(shopping)],
+      place: { kind: "tab", tabId: "tab_orders" as never },
+    });
+    const action = (connectionId: string, profileId: string) => {
+      const tab = {
+        tabId: "tab_orders",
+        title: "Orders",
+        profile: { profileId },
+        usedBy: [{ connectionId }],
+      };
+      return connectedAgentsNow({
+        agentLive: byAgent(current),
+        waitingRequests: [],
+        tabs: { rows: new Map([[tab.tabId, tab]]) } as never,
+      })[0]?.action;
+    };
+    expect(action(grok, "shopping")).toBe("Working in Orders");
+    expect(action(claude, "shopping")).toBe("Working in Shopping");
+    expect(action(grok, "other")).toBe("Working in Shopping");
   });
 
   it("says it controls the browser its held connection reaches, whatever ran last elsewhere", () => {
@@ -119,13 +156,13 @@ describe("connected agents now", () => {
         }),
       ),
     );
-    expect(result[0]?.action).toBe("Controlling Shopping");
+    expect(result[0]?.action).toBe("Working in Shopping");
     expect(result[0]?.places).toEqual([shopping]);
   });
 
   it("names where it works between quick calls, without guessing an action", () => {
     expect(view(byAgent(live(grok, { connections: 1 })))).toMatchObject([
-      { state: "working", action: null, places: [{ name: "Shopping" }] },
+      { state: "working", action: "Working", places: [{ name: "Shopping" }] },
     ]);
   });
 
@@ -143,6 +180,51 @@ describe("connected agents now", () => {
         waiting: request,
       },
     ]);
+  });
+
+  it("puts a sign-in question on the agent line while a browser approval also waits", () => {
+    const prompt = "Let “Claude” copy sign-ins from “Travel”?";
+    const { agentOperation: _operation, ...question } = request.request;
+    const copy: WaitingRequestView = {
+      ...request,
+      request: {
+        ...question,
+        id: "req_copy" as typeof ask.id,
+        createdAt: "2026-11-20T11:58:00.000Z",
+        presentation: {
+          kind: "form",
+          title: prompt,
+          detail: "It can use and copy every sign-in in this browser.",
+          detailFormat: "plain",
+          fields: [
+            {
+              id: "decision",
+              prompt,
+              choices: [
+                { label: "Allow", value: "allow" },
+                { label: "Not now", value: "deny" },
+              ],
+              custom: false,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      },
+    };
+    const line = (waiting: WaitingRequestView[]) =>
+      connectedAgentRoster({
+        now: view(byAgent(live(claude)), waiting),
+        connections: connections.map((agent) => ({ ...agent, latestOperation: null })),
+        clock: now,
+      }).find((entry) => entry.connectionId === claude)!;
+    // The Home supplied its own answers. This question does not have an Allow once action.
+    expect(operationDecisionField(copy.request)).toBeNull();
+    const current = line([request, copy]);
+    expect(current.state).toBe("asking");
+    expect(plainSentence(agentStepParts(current))).toBe(prompt);
+    expect(line([request]).headline).toBe("Run a script in Travel?");
+    expect(line([]).state).toBe("working");
   });
 
   it("lists an agent that asks with no live record, and never a task's ask", () => {

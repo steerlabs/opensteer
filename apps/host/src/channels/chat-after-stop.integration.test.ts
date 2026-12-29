@@ -1,5 +1,9 @@
 import { harnessUsageLimitFailureCode, ThreadIdSchema, type ThreadId } from "@opensteer/core";
-import { ChannelStore, chatNotices } from "@opensteer/database";
+import { ChannelStore, chatNotices, recordBackgroundReport } from "@opensteer/database";
+import {
+  autoArmUsageLimitRecovery,
+  backfillUsageLimitResetAt,
+} from "@opensteer/database/usage-limit-recovery";
 import {
   createStoreFixture,
   pendingEvent,
@@ -673,6 +677,135 @@ describe("linked chat after stop", () => {
       expect((await f.taskById(task!.id)).inputQueuePaused).toBe(false);
       expect(await f.runSeedTexts(task!.id)).toEqual(["Coordinate the work", "Try another plan"]);
       expect(await f.notices()).toEqual([]);
+    } finally {
+      await f.service.close();
+      await storeFixture.close();
+    }
+  });
+
+  it.each([false, true])(
+    "goes on by itself once the end of a usage limit is known, unless the chat stopped it (%s)",
+    async (stops) => {
+      const storeFixture = await createStoreFixture();
+      const f = await host(storeFixture, {}, `late-limit-${stops}`);
+      try {
+        const { database } = storeFixture;
+        const t0 = Date.now() - 10_000;
+        await storeFixture.store.notificationState.setUsageLimitRecoveryPolicy({
+          userId: f.fixture.userId,
+          policy: { autoResume: true },
+        });
+        await f.send({
+          eventId: "l1",
+          text: "Run the report",
+          occurredAt: new Date(t0).toISOString(),
+        });
+        const [task] = await f.tasks();
+        const [run] = await f.runsOf(task!.id);
+        const emit = await f.beginRun(run!.id, task!.id, "l1");
+        // The refusal does not say when the limit ends.
+        await emit("run.failed", {
+          status: "failed",
+          code: harnessUsageLimitFailureCode,
+          message: "Usage limit reached",
+          retryable: false,
+        });
+        if (stops)
+          expect(
+            await f.send({
+              eventId: "l2",
+              text: "stop",
+              occurredAt: new Date(t0 + 1_000).toISOString(),
+            }),
+          ).toMatchObject({ status: "adopted" });
+
+        // The account's own reading does, after the Stop.
+        expect(
+          await backfillUsageLimitResetAt(database, {
+            environmentId: f.fixture.environmentId,
+            harnessInstanceId: f.fixture.harnessInstance.id,
+            usage: {
+              limitReached: false,
+              observedAt: new Date().toISOString(),
+              windows: [
+                {
+                  label: "5h",
+                  resetsAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+                  usedPercent: 100,
+                },
+              ],
+            },
+          }),
+        ).toEqual([task!.id]);
+        const { usageLimitResetAt } = await database
+          .selectFrom("threads")
+          .select("usageLimitResetAt")
+          .where("id", "=", task!.id)
+          .executeTakeFirstOrThrow();
+        expect(
+          await autoArmUsageLimitRecovery(database, {
+            threadId: task!.id,
+            runId: run!.id,
+            resetAt: usageLimitResetAt!.toISOString(),
+          }),
+        ).toBe(!stops);
+        if (stops) expect((await f.taskById(task!.id)).limitRecovery).toBeNull();
+      } finally {
+        await f.service.close();
+        await storeFixture.close();
+      }
+    },
+  );
+
+  it("starts nothing for late news of work the chat stopped, and starts again for newer work", async () => {
+    const storeFixture = await createStoreFixture();
+    const f = await host(storeFixture, {}, "late-news-stop");
+    try {
+      const t0 = Date.now() - 10_000;
+      await f.send({
+        eventId: "n1",
+        text: "Export it",
+        occurredAt: new Date(t0).toISOString(),
+      });
+      const [task] = await f.tasks();
+      const [first] = await f.runsOf(task!.id);
+      const emit = await f.beginRun(first!.id, task!.id, "n1");
+      await f.send({
+        eventId: "n2",
+        text: "stop",
+        occurredAt: new Date(t0 + 1_000).toISOString(),
+      });
+      await emit("run.interrupted", { status: "interrupted" });
+      const news = (runId: typeof first, text: string) =>
+        recordBackgroundReport(storeFixture.database, [f.fixture.environmentId], {
+          reportId: crypto.randomUUID(),
+          threadId: task!.id,
+          runId: runId!.id,
+          text,
+          wakes: true,
+        });
+      await news(first, "The first export is done.");
+      expect(await f.runsOf(task!.id)).toHaveLength(1);
+      // Kept for its next message, not lost.
+      expect(
+        await storeFixture.database
+          .selectFrom("threadInputs")
+          .select(["policy", "state"])
+          .where("threadId", "=", task!.id)
+          .where("idempotencyKey", "like", "background-work:%")
+          .execute(),
+      ).toEqual([{ policy: "report", state: "pending" }]);
+
+      await f.send({
+        eventId: "n3",
+        text: "Export it again",
+        occurredAt: new Date(t0 + 2_000).toISOString(),
+      });
+      const second = (await f.runsOf(task!.id))[1];
+      const emitSecond = await f.beginRun(second!.id, task!.id, "n3");
+      await emitSecond("run.completed", { status: "completed" });
+      await news(second, "The second export is done.");
+      expect(await f.runsOf(task!.id)).toHaveLength(3);
     } finally {
       await f.service.close();
       await storeFixture.close();

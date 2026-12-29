@@ -51,6 +51,7 @@ it("says a new device joined on other devices, opens its page from View, and dis
     ),
   ).toEqual(["View", "Close"]);
 
+  expect(notice()!.hasAttribute("data-layout")).toBe(false);
   const dismissButton = notice()!.querySelector<HTMLButtonElement>('[aria-label="Close"]');
   await click(dismissButton!);
   await vi.waitFor(() => {
@@ -76,7 +77,7 @@ it("waits while Add a device is open, which says a phone joined itself", async (
   await mount(devicesRoute);
   const add = await vi.waitFor(() => {
     const action = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (entry) => entry.textContent?.trim() === "Add a device",
+      (entry) => entry.textContent?.trim() === "Add",
     );
     if (!action) throw new Error("No Add a device");
     return action;
@@ -131,7 +132,9 @@ it("leaves out only this window’s changes when two edits arrive before the rep
   const here = client.dispatch(change);
   await act(async () => committed.promise);
   expect(client.getSnapshot().agentAccessNotices).toHaveLength(2);
-  expect(document.body.textContent).not.toContain("“Helper” can now use your tasks");
+  expect(document.body.textContent).not.toContain(
+    "“Helper” can now run tasks with files and commands on",
+  );
   expect(document.body.textContent).not.toContain("“Helper” connected");
   // The other window writes to the same Home, without dispatching through this client.
   const elsewhere = await send({
@@ -152,7 +155,9 @@ it("leaves out only this window’s changes when two edits arrive before the rep
   const close = document.querySelector<HTMLButtonElement>('.pop-up [aria-label="Close"]')!;
   await click(close);
   await vi.waitFor(() => expect(client.getSnapshot().agentAccessNotices).toHaveLength(2));
-  expect(document.body.textContent).not.toContain("“Helper”");
+  // The sidebar names the connected agent. No notice does.
+  const notices = [...document.querySelectorAll(".pop-up")].map((notice) => notice.textContent);
+  expect(notices.join(" ")).not.toContain("“Helper”");
 });
 
 it("shows another agent right away and waits at most two seconds for a matching reply", async () => {
@@ -221,6 +226,43 @@ it("shows another agent right away and waits at most two seconds for a matching 
   }
 });
 
+it("withdraws only this window’s notice if its reply arrives after the safety timeout", async () => {
+  await mount("/");
+  const send = client.rpc["commands.dispatch"];
+  const release = Promise.withResolvers<void>();
+  const committed = Promise.withResolvers<void>();
+  Object.defineProperty(client.rpc, "commands.dispatch", {
+    value: vi.fn(send).mockImplementationOnce(async (command) => {
+      const result = await send(command);
+      committed.resolve();
+      await release.promise;
+      return result;
+    }),
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const local = client.dispatch({
+    type: "connection.token.create",
+    label: "Helper",
+    accessMode: "auto",
+    grant: { scope: "everything" },
+    idempotencyKey: "late-reply",
+  });
+  try {
+    await act(async () => committed.promise);
+    await act(async () => vi.advanceTimersByTimeAsync(2100).then(() => undefined));
+    expect(document.body.textContent).toContain("“Helper” can now use everything you allow");
+    await act(async () => {
+      release.resolve();
+      await local;
+    });
+    expect(document.body.textContent).not.toContain("“Helper” can now use everything you allow");
+    expect(client.getSnapshot().agentAccessNotices).toHaveLength(1);
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+  }
+});
+
 it("still shows a direct change when the Home gives no notice id", async () => {
   await mount("/");
   const send = client.rpc["commands.dispatch"];
@@ -261,7 +303,7 @@ it("bounds the expiry timer with the Home clock ahead", async () => {
   );
 });
 
-it("opens the agent from the sentence and disconnects it without another question", async () => {
+it("opens the agent from the sentence and asks before disconnecting the named connection", async () => {
   await mount("/");
   const dispatch = vi.spyOn(client, "dispatch");
   const create = async (key: string) => {
@@ -285,13 +327,33 @@ it("opens the agent from the sentence and disconnects it without another questio
       return current;
     });
   const id = await create("access-open");
+  expect((await card()).dataset["layout"]).toBe("agent-access");
   await click((await card()).querySelector<HTMLButtonElement>(".pop-up__title")!);
   await vi.waitFor(() => expect(history.at(-1)?.path).toBe(`/settings/external-agents/${id}`));
   await vi.waitFor(() => expect(client.getSnapshot().agentAccessNotices).toEqual([]));
   const other = await create("access-remove");
-  const remove = (await card()).querySelector<HTMLButtonElement>(".pop-up__action")!;
-  expect(remove.textContent).toBe("Disconnect");
-  await click(remove);
+  const ask = async () => {
+    const remove = await vi.waitFor(async () => {
+      const action = (await card()).querySelector<HTMLButtonElement>(".pop-up__action");
+      if (!action) throw new Error("Missing Disconnect");
+      return action;
+    });
+    expect(remove.textContent).toBe("Disconnect");
+    await click(remove);
+    const dialog = [...document.querySelectorAll(".dialog")].find((element) =>
+      element.textContent?.includes("Disconnect “Helper”?"),
+    );
+    expect(dialog).toBeDefined();
+    return (label: string) =>
+      [...dialog!.querySelectorAll("button")].find((button) => button.textContent === label)!;
+  };
+  const question = await ask();
+  await click(question("Cancel"));
+  expect(document.body.textContent).not.toContain("Disconnect “Helper”?");
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "connection.revoke" }));
+  expect(client.getSnapshot().agentAccessNotices).toHaveLength(1);
+  const again = await ask();
+  await click(again("Disconnect"));
   await vi.waitFor(() => expect(document.body.textContent).toContain("Agent disconnected"));
   expect(dispatch).toHaveBeenCalledWith(
     expect.objectContaining({ type: "connection.revoke", connectionId: other }),

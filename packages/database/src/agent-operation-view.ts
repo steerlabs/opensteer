@@ -1,20 +1,34 @@
 import {
+  AgentOperationPageSchema,
   agentOperationFailureMaxLength,
   TabIdSchema,
+  type AgentOperationPage,
   type AgentOperationEnding,
   type AgentOperationFailure,
   type AgentOperationView,
 } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { Selectable } from "kysely";
-import type { AgentOperationTable } from "./schema.js";
+import type { AgentOperationTable, PersonalTabTable } from "./schema.js";
 
-/**
- * One operation as the person's activity list shows it, from its stored row alone. What the
- * row keeps beyond that (the exact calls, the agent's own reason, the work's summary) stays on
- * the Home; only two facts are read out of the summary, each the way the person may see it.
- */
-export function agentOperationView(row: Selectable<AgentOperationTable>): AgentOperationView {
+/** The entries that say a connected agent copied sign-ins, or changed them. */
+export const signInCopyTool = "browser_sign_ins_copy";
+export const signInChangeTool = "browser_sign_ins_change";
+
+export function operationPage(
+  tab: Pick<Selectable<PersonalTabTable>, "id" | "title" | "url">,
+): AgentOperationPage {
+  const site = tab.url && URL.canParse(tab.url) ? new URL(tab.url).host : "";
+  return { tabId: tab.id, title: outsideName(tab.title, 255), site: outsideName(site, 255) };
+}
+
+/** The owner's roster gets the page. Only their history gets reasons and the calls affordance. */
+export function agentOperationView(
+  row: Selectable<AgentOperationTable>,
+  owner: boolean | "roster" = false,
+): AgentOperationView {
+  const page = owner ? AgentOperationPageSchema.safeParse(row.resultSummary?.page).data : undefined;
+  const agentReason = owner === true && row.agentReason ? outsideName(row.agentReason, 2_000) : "";
   const failure = operationFailure(row);
   const tabId = TabIdSchema.safeParse(row.resultSummary?.tabId).data;
   return {
@@ -24,13 +38,17 @@ export function agentOperationView(row: Selectable<AgentOperationTable>): AgentO
     mode: row.mode,
     effect: row.effect,
     state: row.state,
-    decision: row.decision,
+    // The Home takes a note as a read; to a person the entry says all there is.
+    decision: row.tool === signInCopyTool || row.tool === signInChangeTool ? null : row.decision,
     outcome: row.outcome,
     ending: row.ending,
     requestId: row.requestId,
     createdAt: row.createdAt.toISOString(),
     handedOffAt: row.handedOffAt?.toISOString() ?? null,
     completedAt: row.completedAt?.toISOString() ?? null,
+    ...(page ? { page } : {}),
+    ...(agentReason ? { agentReason } : {}),
+    ...(owner === true && row.calls ? { canReadCalls: true } : {}),
     ...(failure ? { failure } : {}),
     ...(tabId ? { tabId } : {}),
   };

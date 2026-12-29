@@ -26,3 +26,6 @@ export type {
   MachineAccessShare,
 } from "@opensteer/protocol";
 export type { ToolScope, DeviceReachRule, AccessDecision } from "@opensteer/core";
+export * from "./available-access.js";
+export * from "./agent-use.js";
+export * from "./agent-consent.js";

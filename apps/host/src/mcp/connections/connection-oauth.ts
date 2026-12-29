@@ -1,6 +1,8 @@
 import {
   OpensteerError,
   type UserId,
+  type RunnerId,
+  type AgentGrant,
   type AuthSessionId,
   type DeploymentId,
 } from "@opensteer/core";
@@ -8,6 +10,7 @@ import {
   agentConnectionAccessTokenMilliseconds,
   agentConnectionSignInWindowMilliseconds,
   type AgentConnectionStore,
+  type HostedConsentOrder,
   type Company,
 } from "@opensteer/database";
 import type {
@@ -242,6 +245,15 @@ interface ConnectionOAuthOptions {
    */
   readonly formerOrigins?: readonly string[];
   readonly now?: () => number;
+  readonly refreshHostedProfiles?: () => Promise<void>;
+  readonly hostedProfileErased?: (id: string) => boolean;
+  /** A managed main computer provisions its browsers through the Account. */
+  readonly makeHostedProfile?: (
+    userId: UserId,
+    homeRunnerId: RunnerId | null,
+    name: string,
+    key: string,
+  ) => Promise<HostedConsentOrder | null>;
   readonly onMaintenanceChanged?: () => void;
   /**
    * The waiting sign-ins or the connections changed on their own (one arrived, was decided or
@@ -729,7 +741,8 @@ export class ConnectionOAuth {
             ...(this.#options.directory?.issuer
               ? { directoryIssuer: this.#options.directory.issuer }
               : {}),
-            grant: decision.grant,
+            ...this.#browserGrant(userId, decision, key),
+            sawSignInWarning: decision.sawSignInWarning === true,
           });
           connectionId = connection.id;
           this.#options.onMaintenanceChanged?.();
@@ -877,6 +890,54 @@ export class ConnectionOAuth {
     pending.expiresAt = expiresAt;
     return pending.completion;
   }
+  browserForEdit(userId: UserId, connectionId: string, homeRunnerId: RunnerId | null) {
+    const make = this.#options.makeHostedProfile;
+    return {
+      homeRunnerId,
+      ...(make
+        ? {
+            refresh: this.#options.refreshHostedProfiles,
+            erased: this.#options.hostedProfileErased,
+            orderFor: (label: string) =>
+              make(
+                userId,
+                homeRunnerId,
+                `${outsideName(label, 110)}’s browser`,
+                `edit-browser:${connectionId}`,
+              ),
+          }
+        : {}),
+    };
+  }
+
+  #browserGrant(
+    userId: UserId,
+    input: {
+      label: string;
+      grant: AgentGrant;
+      newBrowser?: { homeRunnerId: RunnerId | null } | undefined;
+    },
+    key: string,
+  ) {
+    const { grant, newBrowser } = input;
+    const make = this.#options.makeHostedProfile;
+    if (newBrowser && make)
+      return {
+        grant,
+        newBrowser: {
+          ...newBrowser,
+          order: () =>
+            make(
+              userId,
+              newBrowser.homeRunnerId,
+              `${outsideName(input.label, 110)}’s browser`,
+              `consent-browser:${key}`,
+            ),
+        },
+      };
+    return { grant, newBrowser };
+  }
+
   /**
    * Creates a direct access-token connection for an agent or script that cannot sign in with OAuth.
    * Both the connection id and bearer token are derived from the secret that moves with the
@@ -904,7 +965,8 @@ export class ConnectionOAuth {
       connectionId,
       label: command.label,
       accessMode: command.accessMode,
-      grant: command.grant,
+      ...this.#browserGrant(userId, command, connectionId),
+      sawSignInWarning: command.sawSignInWarning === true,
       tokenHash: credentialHash(token),
     });
     if (created) {

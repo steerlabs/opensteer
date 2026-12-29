@@ -25,7 +25,7 @@ import { mockConnectedAgentScenes, type MockConnectedAgentScene } from "./scenes
  * agent's page show, and a consent waiting at `/mcp-authorization?request=` the scene's
  * `requestId`. `?mock-agents=expired` holds no consent, so its page says it expired.
  * Other scenes change who asks: `verified` (a verified platform), `pair` (a verified pairing),
- * `local` (an app on this computer), `long` (long names) and
+ * `local` (an app on a computer), `long` (long names) and
  * `changed` (verified when read, no longer by the time the person allows it). `chats` adds
  * chats in each state a person can see (live, paused by the person on Slack and on iMessage,
  * paused because its account needs attention, ended), with the Messaging accounts they speak
@@ -97,7 +97,7 @@ function selfNamed(
       verified: false,
       selfAsserted: true,
       heading: clientName,
-      detail: isLoopback || !redirectOrigin ? "an app on this computer" : redirectOrigin,
+      detail: isLoopback || !redirectOrigin ? "an app on a computer" : redirectOrigin,
       origins:
         isLoopback || !redirectOrigin
           ? []

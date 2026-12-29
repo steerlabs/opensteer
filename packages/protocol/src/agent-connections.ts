@@ -7,6 +7,7 @@ import {
   AgentOperationEndingSchema,
   AgentOperationViewSchema,
   RunIdSchema,
+  ThreadIdSchema,
   ThreadAccessModeSchema,
   UserIdSchema,
   DeploymentIdSchema,
@@ -188,6 +189,8 @@ export const AgentConnectionSchema = z.object({
    * while it may work. Not a `state`: a stopped agent is still connected, with its grant.
    */
   stoppedAt: z.iso.datetime({ offset: true }).nullable(),
+  /** Work covered by this Stop still lacks evidence that it ended. Absent on older Homes. */
+  stopPending: z.boolean().optional(),
   /**
    * Who ended a connected agent: the person, or the Home when one of its refresh tokens was used
    * twice (someone else held a copy). A cause from a newer Home reads as not said.
@@ -231,6 +234,12 @@ export const AgentConnectionListingSchema = AgentConnectionSchema.extend({
    * rest); null when it has made none.
    */
   latestOperation: AgentOperationViewSchema.nullable(),
+  stoppedWork: z
+    .object({ tasks: z.number().int().nonnegative(), automations: z.boolean() })
+    .optional()
+    .catch(undefined),
+  /** Work covered by this agent's Stop, including tasks its plugins started. */
+  tasks: z.array(z.object({ id: ThreadIdSchema, title: z.string() })).optional(),
 });
 export type AgentConnectionListing = z.infer<typeof AgentConnectionListingSchema>;
 export const AgentConnectionConsentSchema = z.object({
@@ -303,6 +312,14 @@ export const AgentConnectionSignInStatusSchema = z.discriminatedUnion("status", 
   z.object({ status: z.literal("expired") }),
 ]);
 export type AgentConnectionSignInStatus = z.infer<typeof AgentConnectionSignInStatusSchema>;
+
+/** Shown beside the browser choice on settings and approval cards. */
+export const browserProfileAccessWarning = "It can use and copy every sign-in in this browser.";
+export const selectedBrowsersAccessWarning = "It can use and copy every sign-in in these browsers.";
+export const computerBrowsersAccessWarning =
+  "It can use and copy every sign-in in browsers you share on this computer, now and later.";
+export const allBrowsersAccessWarning =
+  "It can use and copy every sign-in in browsers you share, now and later.";
 
 export const agentConnectionVerificationChangedMessage =
   "This agent’s verification changed. Review it again.";

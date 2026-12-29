@@ -1,4 +1,9 @@
-import { agentLiveOf, agentWatchTab, type HostClient } from "@opensteer/client/host";
+import {
+  agentLiveOf,
+  agentWatchPlace,
+  agentWatchTab,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { AgentConnectionId } from "@opensteer/core";
 import { agentViewPath, type WorkspaceNavigation } from "./navigation.js";
 import { taskAppWatch } from "./task-app-watch.js";
@@ -17,7 +22,7 @@ export function watchAgent(
   connectionId: AgentConnectionId,
 ): void {
   const snapshot = client.getSnapshot();
-  const place = agentLiveOf(snapshot, connectionId)?.place ?? null;
+  const place = agentWatchPlace(agentLiveOf(snapshot, connectionId));
   const computerId = place?.kind === "computer" ? place.computerId : null;
   const app = taskAppWatch({
     hostConnected: snapshot.connection === "connected",

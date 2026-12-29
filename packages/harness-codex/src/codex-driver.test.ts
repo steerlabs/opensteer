@@ -1097,7 +1097,7 @@ describe("Codex app-server harness", () => {
     });
 
     expect(inspected).toMatchObject({
-      detail: "Sign in to Codex on this Runner before using the Codex engine",
+      detail: "Sign in to Codex to use it on this computer.",
       status: "authentication-required",
     });
   });
@@ -1184,6 +1184,9 @@ describe("Codex app-server harness", () => {
     if (started.status !== "pending" || started.challenge.kind !== "browser-code") {
       throw new Error("Expected browser-code challenge");
     }
+    expect(started.challenge.inputPrompt).toBe(
+      "If asked, paste the full address from your browser after signing in.",
+    );
     const authUrl = new URL(started.challenge.authorizationUrl);
     const redirectUri = authUrl.searchParams.get("redirect_uri");
     const state = authUrl.searchParams.get("state");
@@ -1456,7 +1459,11 @@ describe("Codex app-server harness", () => {
       await expect(driver.inspect(context)).resolves.toMatchObject({
         status: "authentication-required",
         setupMethods: expect.arrayContaining([
-          expect.objectContaining({ methodId: "codex-subscription" }),
+          expect.objectContaining({
+            methodId: "codex-subscription",
+            label: "ChatGPT with a code",
+            detail: "Enter a code to sign in with your ChatGPT subscription.",
+          }),
         ]),
       });
     } finally {

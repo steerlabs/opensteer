@@ -190,14 +190,30 @@ export function liveConnection(
   return sql<boolean>`(${connectionState(database, now)} = 'live')`;
 }
 
-/** It waits: a chat its account or computer holds, or whatever the company holds. */
-export function connectionWaits(database: Kysely<DatabaseSchema>): RawBuilder<boolean> {
-  const waits = sql<boolean>`${connectionState(database)} = 'waiting'`;
-  return agentsHeld(database)
-    ? waits
-    : sql<boolean>`agent_connections.bridge_account_id is not null
-      and ${waits}`;
+/** A plugin can start work both for itself and for its parent. The connection
+ * here is the recorded origin, independent of who edits or runs the work. */
+export function startedByAgent(starter: RawBuilder<unknown>) {
+  return sql<boolean>`${starter} in (agent_connections.id, agent_connections.parent_connection_id)`;
 }
+
+/** A plugin stopped with its parent rests for the same reason. */
+export const stoppedBy = sql<string | null>`(select starter.label from agent_connections starter
+  where ${startedByAgent(sql.ref("starter.id"))} and starter.stopped_at is not null
+    and (agent_connections.stopped_at is null or starter.stopped_at = agent_connections.stopped_at)
+  order by starter.id = agent_connections.id limit 1)`;
+
+/** All delegated work waits together. An ended connection never comes back. */
+export function connectionWaits(database: Kysely<DatabaseSchema>) {
+  return sql<boolean>`(case ${connectionState(database)}
+    when 'ended' then false
+    when 'waiting' then true
+    else exists (select 1 from agent_connections starter
+      where ${startedByAgent(sql.ref("starter.id"))} and starter.stopped_at is not null)
+    end)`;
+}
+
+/** A Stop belongs to this attempt even after Resume. A proven unsent retry clears it. */
+export const firingStopped = sql<boolean>`(trigger_occurrences.error->>'agentStopped' is not distinct from 'true')`;
 
 /** It has no authority and never will again, which no company's limit makes so. */
 export function connectionEnded(now: Date = new Date()): RawBuilder<boolean> {

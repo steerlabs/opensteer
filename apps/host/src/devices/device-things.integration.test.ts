@@ -1,3 +1,4 @@
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { ofNoCompany } from "@opensteer/database/test-support/company";
 import {
   canonicalDesktopAppIdentity,
@@ -71,6 +72,31 @@ it("shows what agents can use on a Home without a device yet, where setup starts
   const f = await fixture(test);
   await f.database.updateTable("devices").set({ removedAt: new Date() }).execute();
   expect((await accessView(f.database, f.owner)).devices).toEqual([]);
+});
+
+it("says who can reach each device to the person, and nothing of others to any agent", async (test) => {
+  const f = await fixture(test);
+  await f.choose({ kind: "device", deviceId: f.mac, access: "allow" });
+  const { reach } = await accessView(f.database, f.owner, null, undefined, { reach: true });
+  expect(reach?.localBrowserConsent).toBe(true);
+  putCompanyInForce(f.database, { limits: { access: "approval-required" } });
+  try {
+    const limited = await accessView(f.database, f.owner, null, undefined, { reach: true });
+    expect(limited.reach?.localBrowserConsent).toBeUndefined();
+  } finally {
+    putCompanyInForce(f.database, null);
+  }
+  expect(reach?.devices.find(({ deviceId }) => deviceId === f.mac)).toMatchObject({
+    tasks: true,
+    agents: [],
+  });
+  const given = selected([{ kind: "device", deviceId: f.mac }]);
+  // Nor to a task of the person's own, which reads with no grant and doesn't ask for it.
+  expect(await accessView(f.database, f.owner)).not.toHaveProperty("reach");
+  for (const grant of [given, { scope: "everything" as const }])
+    expect(
+      await accessView(f.database, f.owner, grant, undefined, { reach: true }),
+    ).not.toHaveProperty("reach");
 });
 
 it("answers for an app, a screen and a feature from the device's own rule, and stores none of them", async (test) => {

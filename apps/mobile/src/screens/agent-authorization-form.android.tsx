@@ -1,3 +1,4 @@
+import { accessCopy, agentUseWords } from "@opensteer/client/access";
 import {
   Box,
   CircularProgressIndicator,
@@ -5,7 +6,7 @@ import {
   Text,
   TextButton,
 } from "@expo/ui/jetpack-compose";
-import { fillMaxWidth, padding } from "@expo/ui/jetpack-compose/modifiers";
+import { fillMaxWidth, padding, semantics } from "@expo/ui/jetpack-compose/modifiers";
 import type { ReactNode } from "react";
 import { color } from "../theme.js";
 import {
@@ -88,15 +89,9 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         <NoteRow key={line} text={line} />
       ))}
       {props.destination === null ? null : <NoteRow text={props.destination} />}
-      {props.expected !== null ? (
-        <Text
-          color={color.green}
-          modifiers={[padding(16, 0, 16, 8)]}
-          style={{ typography: "bodySmall" }}
-        >
-          {`✓ ${props.expected}`}
-        </Text>
-      ) : props.who.warning === null ? null : (
+      {props.who.warning === null ? (
+        <NoteRow text={agentUseWords.started} />
+      ) : (
         <Text
           color={color.text}
           modifiers={[padding(16, 0, 16, 8)]}
@@ -115,17 +110,27 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         </Text>
       )}
       <NativeSettingsSections sections={props.sections} />
-      <Section footer={props.finePrint} title={agentWords("consent.name.title")}>
-        <InputRow
-          label={agentWords("consent.name.placeholder")}
-          maxLength={agentAuthorizationLabelLimit}
-          onChange={props.onLabel}
-          value={props.label}
-          disabled={busy}
-        />
-      </Section>
-      <Section footer={agentAuthorizationCode.warning} title={agentAuthorizationCode.label}>
-        <NoteRow text={props.code.prompt} />
+      {props.editing !== false ? (
+        <Section footer={props.finePrint} title={agentWords("consent.name.title")}>
+          <InputRow
+            label={agentWords("consent.name.placeholder")}
+            maxLength={agentAuthorizationLabelLimit}
+            onChange={props.onLabel}
+            value={props.label}
+            disabled={busy}
+          />
+        </Section>
+      ) : null}
+      <Section title={agentAuthorizationCode.label}>
+        <Box
+          modifiers={[
+            semantics({
+              contentDescription: [props.code.prompt, agentAuthorizationCode.warning].join(" "),
+            }),
+          ]}
+        >
+          <NoteRow text={props.code.prompt} />
+        </Box>
         <InputRow
           digits
           disabled={busy}
@@ -138,6 +143,8 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         />
         <ErrorText detail={props.code.error} />
       </Section>
+
+      {props.warning ? <NoteRow text={props.warning} /> : null}
       {props.notice === null ? null : (
         <Text
           color={color.amber}
@@ -162,8 +169,8 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       />
       <Box contentAlignment="center" modifiers={[fillMaxWidth()]}>
         <TextButton enabled={!busy} onClick={props.onDeny}>
-          <Text color={busy ? color.mutedDim : color.red}>
-            {props.busy === "deny" ? agentWords("consent.denying") : agentWords("consent.deny")}
+          <Text color={busy ? color.mutedDim : color.text}>
+            {props.busy === "deny" ? agentWords("consent.denying") : accessCopy.notNow}
           </Text>
         </TextButton>
       </Box>

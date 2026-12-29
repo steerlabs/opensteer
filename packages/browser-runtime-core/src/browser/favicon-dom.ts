@@ -233,11 +233,12 @@ export function installFaviconObserver(
         });
         if (response.type === "opaque")
           return includeOpaqueUrl ? { kind: "opaque", url } : { kind: "opaque" };
-        if (!response.ok || !response.body) return { kind: "miss" };
+        if (!response.ok || response.status === 204 || !response.body) return { kind: "miss" };
         const bytes = await readBoundedResponse(response, {
           maximumBytes: limit,
           signal: reading.signal,
         });
+        if (bytes.byteLength === 0) return { kind: "miss" };
         const contentType = response.headers.get("content-type") || "";
         const svg =
           /image\/svg\+xml/i.test(contentType) ||

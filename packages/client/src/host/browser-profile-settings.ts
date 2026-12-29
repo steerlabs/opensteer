@@ -1,3 +1,5 @@
+import { classifyClientFailure } from "../connections/operation-error.js";
+import { homeFailureText } from "./failure-text.js";
 import type { BrowserSignInProblem } from "@opensteer/protocol";
 import { orderedBrowserProfiles } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
@@ -265,8 +267,10 @@ export interface ProfileHomeChoice {
   readonly options: readonly ProfileHomeOption[];
 }
 
+export const noComputerCanBrowse = "No computer can browse right now.";
+
 /** The Cloud Computers without room: each profile there is a browser of its own. */
-function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined) {
+export function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined) {
   return hostedPlaces(placements).filter(({ placement }) => !placement.hostedRoom);
 }
 
@@ -289,6 +293,18 @@ export function profileRoomRefusal(
   return count > 1
     ? `This Cloud Computer has room for ${count} browser profiles.`
     : "This Cloud Computer has room for one browser profile.";
+}
+
+/** A confirmed capacity refusal can arrive before the refreshed placements. The Home
+ * sends these conflicts without a separate reason, including its original one-profile wording. */
+export function isProfileRoomError(error: unknown): boolean {
+  const failure = classifyClientFailure(error);
+  if (failure.reason !== "conflict" || failure.outcomeUnknown) return false;
+  const text = homeFailureText(error, "");
+  return (
+    text === "This cloud browser has one profile." ||
+    /^This Cloud Computer has room for (?:one browser profile|\d+ browser profiles)\.$/u.test(text)
+  );
 }
 
 /** Show even a sole destination. Start on the Home unless an agent requested its own computer. */

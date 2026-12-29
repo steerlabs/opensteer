@@ -1,6 +1,7 @@
+import { usePopUps } from "../ui/pop-up.js";
 import { useAnswerDelay } from "@opensteer/client/react";
 import { useScreenShowing } from "./screen-showing.js";
-import { requestDecision, type ReviewedRequest } from "@opensteer/client/host";
+import { chromeSkipWords, requestDecision, type ReviewedRequest } from "@opensteer/client/host";
 import type { CardChoice } from "@opensteer/protocol";
 import {
   browserSiteLabel,
@@ -192,6 +193,7 @@ export function useRequestResponse(input: {
     });
   };
 
+  const popUps = usePopUps();
   // A sign-in has its own command: the answer names a Chrome and may need that
   // Chrome to finish, so the Host replies with what happened.
   const respondSignIn: RequestResponder["respondSignIn"] = (decision, busyId) => {
@@ -214,6 +216,19 @@ export function useRequestResponse(input: {
         type: "browser.sign-in.respond",
       });
       if (session.heldSignIn === held) session.heldSignIn = null;
+      // A sheet closes as soon as the Home takes the answer.
+      if (decision.decision === "skip" && result.type === "browser.sign-in.respond") {
+        const allowed = session.allowed !== null;
+        void hostClient.rpc["browser.sources.get"]({}).then(
+          (reply) =>
+            popUps.show(request.id, {
+              title: chromeSkipWords(
+                reply.ok ? reply.data.sites.some((grant) => grant.site === payload.site) : allowed,
+              ),
+            }),
+          () => popUps.show(request.id, { title: chromeSkipWords(allowed) }),
+        );
+      }
       const outcome = result.type === "browser.sign-in.respond" ? result.outcome : null;
       if (
         outcome === null ||

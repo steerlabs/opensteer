@@ -72,6 +72,9 @@ release its Opensteer account names.
   without a connection it still shows them, for up to 7 days after its last contact.
 - Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)
   can transfer a site's sign-in from a Chrome profile. Your Chrome tabs stay in Chrome.
+- After a Home is restored from a backup, a further cloud browser that it finds but didn't
+  order itself stays closed to agents until you give it to one. No step yet opens it to all
+  agents at once.
 - [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
   must be online to fill them, even when you approve a request from your phone.
 - Agents can use an iPhone's photos, location, calendar, contacts and reminders only while
@@ -93,8 +96,12 @@ new version arrives, that part can be lost. An edit made while the project is be
 can reach the command in one file and not yet in another.
 
 [Stopping an agent](connecting-an-agent.md) leaves completed actions in place. A
-[plugin](plugins-and-custom-ui.md) with its own connection can keep running independently.
+[plugin](plugins-and-custom-ui.md) it made rests with it until you resume the agent.
 If a computer goes offline, Opensteer may show **Stopping** until it can confirm the result.
+A direct browser connection counts as ended after about half a minute; what it was at on that
+computer may still finish when the computer is back. If a page has stopped answering by then, the
+script that keeps it busy is stopped, even if it is the page's own. Under a dialog nothing is
+stopped: your answer counts, and a script that waits for it goes on.
 When you disconnect an agent or lower its access, everything left running in the tasks it made
 or worked in is stopped, also what you had started there. On a computer that is away it ends
 once that computer is back. Until that is confirmed, a program you start in such a task

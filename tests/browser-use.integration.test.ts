@@ -516,7 +516,7 @@ it
       confinement,
       scripts,
       tabs,
-      origin: new URL(origin),
+      browserConnectionOrigin: () => origin,
       profiles: async () =>
         [profile, otherProfile].map((profile) => ({
           ...profile,
@@ -528,14 +528,13 @@ it
         throw new Error("No raw control");
       },
     });
+    const run = vi.spyOn(scripts, "runBrowserScript");
+    const code = `// note\u200B\u2028\tconst page=await newPage("about:blank",{profileId:${JSON.stringify(profile.id)}}); print(await page.js("2+3"));`;
     const invoke = (operationKey: string, profileId = profile.id) =>
       handlers.browser_use({
         caller,
         operationKey,
-        input: {
-          profileId,
-          code: `const page=await newPage("about:blank",{profileId:${JSON.stringify(profile.id)}}); print(await page.js("2+3"));`,
-        },
+        input: { profileId, code },
       });
     try {
       for (const allow of [false, true]) {
@@ -547,6 +546,9 @@ it
           .where("originatingRunId", "=", first.runId)
           .where("status", "=", "pending")
           .executeTakeFirstOrThrow();
+        const review = await store.requests.get(requestId);
+        expect(review?.presentation.detail?.endsWith(code)).toBe(true);
+        expect(run).not.toHaveBeenCalled();
         await store.requests.answerPersonQuestion({
           requestId,
           expectedRevision: (await store.requests.revision(requestId))!,
@@ -557,6 +559,7 @@ it
         else {
           await expect(invoke(requestId, otherProfile.id)).rejects.toThrow(/changed/u);
           const done = await invoke(requestId);
+          expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code }));
           expect(done, JSON.stringify(done)).toMatchObject({
             content: [{ type: "text", text: expect.stringContaining("5") }],
           });
@@ -949,9 +952,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       decodeURIComponent(/outcome:([^:"\\]*):end/u.exec(ownText)?.[1] ?? "%5B%5D"),
     ) as string[];
     expect(ownSent, ownText.slice(0, 2000)).toHaveLength(2);
-    for (const line of ownSent) expect(line).not.toMatch(/not available to a connected agent/u);
+    for (const line of ownSent) expect(line).not.toMatch(/not available in this browser/u);
     const outside = (method: string) =>
-      new RegExp(`^${method.replaceAll(".", "\\.")} is not available to a connected agent\\.`, "u");
+      new RegExp(`^${method.replaceAll(".", "\\.")} is not available in this browser\\.`, "u");
 
     // The same Run in a connected agent's lineage: its relay sends only the standard lists.
     const connections = new AgentConnectionStore(database);
@@ -1057,7 +1060,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       confinement: new BrowserScriptConfinement(),
       scripts,
       tabs,
-      origin: new URL(origin),
+      browserConnectionOrigin: () => origin,
       profiles: async () => [
         {
           ...profile,
@@ -1382,7 +1385,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const outsideMessage = (name: string, method = name) =>
       expect.stringMatching(
         new RegExp(
-          `^${name.replaceAll(".", "\\.")}: .*${method.replaceAll(".", "\\.")} is not available to a connected agent\\.`,
+          `^${name.replaceAll(".", "\\.")}: .*${method.replaceAll(".", "\\.")} is not available in this browser\\.`,
           "u",
         ),
       );

@@ -164,6 +164,8 @@ export interface ServerPartOptions {
   readonly tookOver?: (runnerId: RunnerId) => void;
   /** A Mac has a newer version of an app than this Home, and needs this Home to have it too. */
   readonly outdated?: () => void;
+  /** A computer is back and what it runs is known: a removal that waited for it can go on. */
+  readonly reconciled?: () => void;
 }
 
 type ServerCleanup = "prepared" | "data";
@@ -625,43 +627,52 @@ export class ServerPart {
 
   async remove(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
+      let firstError: unknown;
       for (const row of (await this.#options.store.list()).filter(
         (r) => r.ownerId === input.owner && r.pluginId === input.pluginId,
       )) {
-        if (row.staged) await this.#haltStaged(stagedGeneration(row));
-        const server = currentGeneration(row);
-        const pending = await this.#attempts({ pluginId: row.installationId });
-        if (
-          server &&
-          (server.descriptor.kind === "start" ||
-            (server.descriptor.kind !== "app" && !row.retired && row.desiredState === "running") ||
-            pending.length)
-        ) {
-          await this.#stop(
-            { owner: input.owner, pluginId: input.pluginId, command: input.command },
-            server,
-            "data",
-          );
+        try {
+          if (row.staged) await this.#haltStaged(stagedGeneration(row));
+          const server = currentGeneration(row);
+          const pending = await this.#attempts({ pluginId: row.installationId });
+          if (
+            server &&
+            (server.descriptor.kind === "start" ||
+              (server.descriptor.kind !== "app" &&
+                !row.retired &&
+                row.desiredState === "running") ||
+              pending.length)
+          ) {
+            await this.#stop(
+              { owner: input.owner, pluginId: input.pluginId, command: input.command },
+              server,
+              "data",
+            );
+          }
+          const removals = new Map<RunnerId, Set<string>>();
+          const remember = (runnerId: RunnerId, descriptor: ServerDescriptor | null) => {
+            const dataKey = serverDataKey(descriptor, input.pluginId);
+            if (!dataKey) return;
+            const keys = removals.get(runnerId) ?? new Set<string>();
+            keys.add(dataKey);
+            removals.set(runnerId, keys);
+          };
+          if (server) remember(server.runnerId, server.descriptor);
+          // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
+          for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
+            remember(row.computerId, version.server);
+          await withPersonalTransaction(this.#options.store.database, async (tx) => {
+            if (!(await this.#options.store.releaseRemoved(tx, row.installationId))) return;
+            for (const [runnerId, keys] of removals)
+              for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
+          });
+          this.#actual.delete(row.installationId);
+          this.#refusals.delete(row.installationId);
+        } catch (error) {
+          firstError ??= error;
         }
-        const removals = new Map<RunnerId, Set<string>>();
-        const remember = (runnerId: RunnerId, descriptor: ServerDescriptor | null) => {
-          const dataKey = serverDataKey(descriptor, input.pluginId);
-          if (!dataKey) return;
-          const keys = removals.get(runnerId) ?? new Set<string>();
-          keys.add(dataKey);
-          removals.set(runnerId, keys);
-        };
-        if (server) remember(server.runnerId, server.descriptor);
-        // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
-        for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
-          remember(row.computerId, version.server);
-        await withPersonalTransaction(this.#options.store.database, async (tx) => {
-          for (const [runnerId, keys] of removals)
-            for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
-        });
-        this.#actual.delete(row.installationId);
-        this.#refusals.delete(row.installationId);
       }
+      if (firstError !== undefined) throw firstError;
     });
   }
 
@@ -1228,6 +1239,7 @@ export class ServerPart {
         ),
       );
       await this.deliverDataRemovals(runnerId);
+      this.#options.reconciled?.();
     }
     return httpReady || Boolean(this.#options.computer.mcpServerFence(runnerId));
   }

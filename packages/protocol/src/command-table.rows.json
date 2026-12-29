@@ -3962,8 +3962,7 @@
             "a": "now",
             "b": "ask",
             "c": "now",
-            "d": "now",
-            "b:auto": "now"
+            "d": "now"
           }
         },
         {
@@ -3977,7 +3976,7 @@
           }
         }
       ],
-      "note": "same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy",
+      "note": "Only Full access can copy between allowed profiles without asking. Paired Chrome always asks once for the whole copy.",
       "effect": {
         "where": "outside",
         "why": "browser-source-registration.ts:106: copies cookies between browsers",
@@ -4796,6 +4795,7 @@
     "personal.accountLink.complete completion.sealedCompletion.version": "same class (identity)",
     "personal.accountLink.complete completion.schemaVersion": "same class (identity)",
     "connection.authorize decision.kind": "face: approve widen-other (points at the consent), deny narrow",
+    "connection.authorize decision.newBrowser": "Only the person can create this browser at consent.",
     "connection.authorize decision.accessMode": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.verificationSnapshot": "same class as the approve face (widen-other); the person's screen; omitted: no verification shown (schema only)",
     "connection.authorize decision.grant.scope": "same class as the approve face (widen-other); the person's screen",
@@ -4805,6 +4805,9 @@
     "connection.authorize decision.grant.resources.[].target.kind": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].access": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.confirmationCode": "secret path, the person's to type (or the page that started the sign-in reads it); omitted: an approval is refused until it is given (connection-oauth.ts decide)",
+    "connection.token.create newBrowser": "Only the person can create this browser at consent.",
+    "connection.authorize decision.sawSignInWarning": "same class as the approve face (widen-other); the person's screen says what it showed them; omitted: the agent asks them before it copies sign-ins",
+    "connection.token.create sawSignInWarning": "person-view: only the person creates a token connection; dropped without their session (connection-routes.ts); omitted: the agent asks them before it copies sign-ins",
     "connection.token.create accessMode": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.scope": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.tasks": "person-view: only the person creates a token connection; agents get not_found",
@@ -4812,7 +4815,9 @@
     "connection.token.create grant.resources.[].access": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].app.kind": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].target.kind": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.update newBrowser": "Only the person can create a browser while editing access. Agents cannot propose it.",
     "connection.update label": "stored face; omitted: unchanged",
+    "connection.update sawSignInWarning": "the person's own screen alone says it, never a proposal (connection-routes.ts); omitted: an agent given more browsers asks before it copies sign-ins",
     "connection.update accessMode": "stored face: at or below the stored mode with a grant no larger narrow, else widen-other; omitted: unchanged",
     "connection.update grant": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389); omitted: unchanged",
     "connection.update grant.scope": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",

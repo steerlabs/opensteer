@@ -3,6 +3,8 @@ import { createBrowserSessionId } from "@opensteer/protocol";
 import { createHash } from "node:crypto";
 import {
   DeviceIdSchema,
+  excludedBrowsers,
+  type AgentGrant,
   MessageContentSchema,
   OpensteerError,
   PendingRequestSchema,
@@ -601,6 +603,26 @@ describe("continuationMessage", () => {
     expect(message).toContain("did not decline");
     expect(message).toContain("saved_login_request");
   });
+  it("names a chosen browser in the continuation only when the task may use it", async () => {
+    const profile = { id: createId("browserProfile"), name: "Travel" };
+    const request = RequestSchema.parse({
+      ...fulfilledRequest("browser.access"),
+      response: { kind: "external", value: { decision: "fulfilled", profile } },
+    });
+    const text = async (grant: AgentGrant | null) => {
+      const fixture = makeService([request], { grant });
+      fixture.service.notify();
+      await fixture.service.close();
+      expect(fixture.errors).toEqual([]);
+      return fixture.enqueueThreadInput.mock.calls[0]![0].content[0].text as string;
+    };
+    const hidden = await text({ scope: "everything", [excludedBrowsers]: new Set([profile.id]) });
+    expect.soft(hidden).not.toContain(profile.id);
+    expect.soft(hidden).not.toContain(profile.name);
+    expect.soft(await text(null)).not.toContain(profile.id);
+    expect.soft(await text({ scope: "everything" })).toContain(profile.id);
+  });
+
   it.each(["browser.access"] as const)(
     "names the exact Host-recorded profile for %s",
     async (kind) => {
@@ -742,6 +764,7 @@ function browserSignInRequest(value: BrowserSignInRequestResponse) {
 function makeService(
   requests: readonly Request[],
   options: {
+    grant?: AgentGrant | null;
     enqueueThreadInput?: ReturnType<typeof vi.fn>;
     passwordSignIn?: ConstructorParameters<typeof ContinuationService>[0]["passwordSignIn"];
     nextContinuationDeadline?: (
@@ -773,13 +796,18 @@ function makeService(
       : {}),
     onError: (error) => errors.push(error),
     requests: {
+      continuationGrant: async () => options.grant,
       get: async (id: Request["id"]) => requests.find((request) => request.id === id) ?? null,
       listPendingContinuations,
       nextContinuationDeadline: options.nextContinuationDeadline ?? (async () => null),
       recordContinuationAttempt,
     } as unknown as Pick<
       OpensteerStore["requests"],
-      "listPendingContinuations" | "nextContinuationDeadline" | "recordContinuationAttempt" | "get"
+      | "listPendingContinuations"
+      | "nextContinuationDeadline"
+      | "recordContinuationAttempt"
+      | "get"
+      | "continuationGrant"
     >,
   });
   return {

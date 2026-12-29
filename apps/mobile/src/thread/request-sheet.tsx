@@ -1,5 +1,5 @@
 import { answerEvents } from "./answer-place.js";
-import { useAccessRequest } from "@opensteer/client/react";
+import { useSkippedChromeSignIn, useAccessRequest } from "@opensteer/client/react";
 import { AccessReceipt } from "./access-receipt.js";
 import { accessProposal } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
@@ -8,6 +8,7 @@ import { classifyClientFailure, isMissingClientResource } from "@opensteer/clien
 import type { ClientReadState } from "@opensteer/client/reads";
 import {
   browserAccessChoices,
+  browserAccessChoiceWords,
   browserAccessGrantable,
   browserAccessHomeChoice,
   profileRoomRefusal,
@@ -23,6 +24,7 @@ import {
   chromeCandidateDetail,
   deriveSurface,
   isQuestionRequest,
+  requestDetailText,
   threadPlacementOptions,
   requestedSignIn,
   passwordSignInAccountList,
@@ -520,7 +522,12 @@ function SettledRequest(props: {
 }): ReactNode {
   const { request } = props;
   const { card } = useAccessRequest(props.hostClient, request);
-  const question = answeredQuestion(request);
+  const skipped = useSkippedChromeSignIn(
+    props.hostClient,
+    request.payload.kind === "browser.sign-in" ? request.payload.site : null,
+    request.response?.kind === "external" ? request.response.value : null,
+  );
+  const question = skipped ? null : answeredQuestion(request);
   const [open, setOpen] = useState(true);
   return (
     <ScrollView stickyHeaderIndices={[0]} style={styles.referenced}>
@@ -547,7 +554,7 @@ function SettledRequest(props: {
             <View style={styles.settledHead}>
               <Symbol name="hand.raised" size={18} tint={color.muted} />
               <AppText role="caption" tone="muted">
-                {settledWords[request.status]}
+                {skipped ?? settledWords[request.status]}
               </AppText>
             </View>
             <AppText role="title">{requestTitleLine(request)}</AppText>
@@ -766,11 +773,7 @@ export function RequestSheetContent(props: {
   const sides = { marginLeft: insets.left, marginRight: insets.right };
   // The agent's reason is labelled as the agent's in the password body below.
   const detail =
-    request.presentation.detail === undefined ||
-    request.presentation.detail === "" ||
-    request.payload.kind === "browser.password-sign-in"
-      ? null
-      : request.presentation.detail;
+    request.payload.kind === "browser.password-sign-in" ? null : requestDetailText(request) || null;
   // While an answer is in flight the busy control already says so, and where.
   const blocked = session.pendingId === null ? props.disabledReason : null;
   // "Say why" comes from the card's menu by route, or from this sheet's own.
@@ -1199,7 +1202,7 @@ function RequestBody(props: {
 }
 
 /**
- * Which browser profile the person's agents may use, including empty creation.
+ * Which browser profile the person chooses for this task.
  * Profiles come from the Host snapshot, never from the agent's words.
  */
 function BrowserAccessBody(props: {
@@ -1249,7 +1252,11 @@ function BrowserAccessBody(props: {
       <View style={styles.group}>
         {choices.profiles.map((profile, index) => (
           <FormChoiceRow
-            description={undefined}
+            description={
+              selection?.kind === "existing" && selection.profileId === profile.id
+                ? browserAccessChoiceWords.existing
+                : undefined
+            }
             disabled={busy}
             hint="Choose one"
             key={profile.id}
@@ -1261,7 +1268,7 @@ function BrowserAccessBody(props: {
           />
         ))}
         <FormChoiceRow
-          description={undefined}
+          description={selection?.kind === "new" ? browserAccessChoiceWords.new : undefined}
           disabled={busy}
           hint="Choose one"
           label="New profile"
@@ -1319,10 +1326,6 @@ function BrowserAccessBody(props: {
           ) : null}
         </View>
       ) : null}
-      <AppText role="caption" tone="muted">
-        Your agent gets full control of the profile you choose, including every signed-in account,
-        cookie and tab in it.
-      </AppText>
       <ResponseStatus failure={props.failure} reason={props.reason} />
       <AnswerRow delay={props.delay} key={JSON.stringify([selection, home])}>
         <AnswerPill
@@ -1335,7 +1338,11 @@ function BrowserAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "browser-access-grant"}
           disabled={disabled || !browserAccessGrantable(selection, name, profiles, noRoom)}
-          label={selection?.kind === "new" ? "Create and allow" : agentAskAnswers.allow}
+          label={
+            selection?.kind === "new"
+              ? browserAccessChoiceWords.create
+              : browserAccessChoiceWords.use
+          }
           onPress={() => props.onRespond(selection, name, home)}
           tone="primary"
         />
@@ -1424,6 +1431,13 @@ function BrowserSignInBody(props: {
         role="caption"
         tone="soft"
       />
+      {!offerSkip && selected && (
+        <AddressSentence
+          parts={sentence`Allow adds ${domain} to your allowed sites.`}
+          role="caption"
+          tone="soft"
+        />
+      )}
       <View
         accessibilityLiveRegion="polite"
         accessible

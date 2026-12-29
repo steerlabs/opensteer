@@ -34,12 +34,19 @@ export function agentAccessPlaces(held: AgentGrant, before?: AgentGrant) {
   return { devices: [...devices], profiles, tasks: delta.tasks };
 }
 
+type AccessPlace = string | { readonly ownBrowsers: number };
+
 /** Count a covered profile unless its own computer is already named in this notice. */
 export function agentAccessNames(
   grant: AgentGrant,
-  profiles: readonly { name: string; deviceId: string | null }[],
+  profiles: readonly {
+    name: string;
+    deviceId: string | null;
+    madeForConnectionId: string | null;
+  }[],
   devices: readonly { id: string; name: string }[],
-) {
+  connectionId: string,
+): AccessPlace[] {
   const named = new Set(devices.map((device) => device.id));
   const whole = new Set<string>(
     grant.scope === "selected"
@@ -48,13 +55,25 @@ export function agentAccessNames(
         )
       : [],
   );
-  return [
-    ...profiles.filter((profile) => !profile.deviceId || !whole.has(profile.deviceId)),
-    ...devices,
-  ].map((row) => row.name);
+  const shown = profiles.filter((profile) => !profile.deviceId || !whole.has(profile.deviceId));
+  const others = shown.filter((profile) => profile.madeForConnectionId !== connectionId);
+  const ownBrowsers = shown.length - others.length;
+  const names: AccessPlace[] = [...others, ...devices].map((row) => row.name);
+  if (ownBrowsers) names.unshift({ ownBrowsers });
+  return names;
 }
 
-const limit = 48;
+const agentNameLimit = 26;
+
+function shortName(value: string, maximum: number) {
+  const name = outsideName(value, value.length);
+  return name.length > maximum ? `${outsideName(name, maximum - 1)}…` : name;
+}
+
+function placeName(place: AccessPlace, maximum = 48) {
+  if (typeof place === "string") return quotedName(shortName(place, maximum), maximum);
+  return place.ownBrowsers === 1 ? "its own browser" : "its own browsers";
+}
 
 /** The same name as the roster, with the boundary a name needs inside a sentence. */
 export function agentAccessSentence(
@@ -62,21 +81,35 @@ export function agentAccessSentence(
     AgentConnection,
     "label" | "clientName" | "identityAtConsent" | "verificationWithdrawnAt" | "grant"
   >,
-  places: readonly string[],
+  places: readonly AccessPlace[],
+  main?: string | null,
 ): string {
   const identity = connection.identityAtConsent;
   const verified = identity?.kind === "verified" && !connection.verificationWithdrawnAt;
-  const name = connectedAgentDisplayName(connection, verified ? identity.displayName : null);
-  const who = verified ? outsideText(outsideName(name, limit)) : quotedName(name, limit);
+  const name = shortName(
+    connectedAgentDisplayName(connection, verified ? identity.displayName : null),
+    agentNameLimit,
+  );
+  const who = verified ? outsideText(name) : quotedName(name, agentNameLimit);
   const [first, second] = places;
-  if (connection.grant.scope === "everything") return `${who} can now use everything you allow`;
-  if (first === undefined)
-    return connection.grant.tasks ? `${who} can now use your tasks` : `${who} connected`;
+  if (connection.grant.scope === "everything")
+    return `${who} can now use everything you allow, except browsers made for other agents`;
+  if (connection.grant.tasks && main !== null) {
+    const computer = main ? placeName(main, 26) : "the main computer";
+    const tasks = `run tasks with files and commands on ${computer}`;
+    if (first === undefined) return `${who} can now ${tasks}`;
+    const use = `${who} can now use ${placeName(first, 26)}`;
+    if (typeof first !== "string" && second !== undefined && places.length === 2)
+      return `${use} and ${placeName(second, 26)}, and ${tasks}`;
+    const more = places.length > 1 ? ` and ${places.length - 1} more,` : "";
+    return `${use}${more} and ${tasks}`;
+  }
+  if (first === undefined) return `${who} connected`;
   const more =
     places.length > 2
       ? ` and ${places.length - 1} more`
       : second !== undefined
-        ? ` and ${quotedName(second, limit)}`
+        ? ` and ${placeName(second)}`
         : "";
-  return `${who} can now use ${quotedName(first, limit)}${more}`;
+  return `${who} can now use ${placeName(first)}${more}`;
 }

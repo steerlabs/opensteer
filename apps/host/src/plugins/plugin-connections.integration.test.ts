@@ -3,12 +3,15 @@ import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   AgentConnectionStore,
+  AgentStopped,
   PluginAgentStore,
   PluginStore,
   admitCommand,
   admitExecution,
   directOperationsAllowed,
   liveAgentConnection,
+  resumeAgent,
+  stopAgent,
   type AuthoritySubject,
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
@@ -580,7 +583,63 @@ describeStore("plugin connections", (test) => {
     });
   });
 
-  for (const ending of ["before-send", "after-send", "child-stop"] as const) {
+  test("stops a published page with the agent that made it, until the agent resumes", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const { userId } = await startRunFixture("plugin-parent-stop");
+    const connections = new AgentConnectionStore(database);
+    const parent = await connections.create({
+      userId,
+      label: "Publisher",
+      clientName: "Publisher",
+      accessMode: "full-access",
+      resource: "local",
+      grant: everything,
+    });
+    await connections.connect(parent.id, { accessHash: randomUUID() });
+    const app = await new PagePlugins(database).commit({
+      scope: { userId, threadId: null, runId: null, originConnectionId: parent.id },
+      name: "Publisher page",
+      publishKey: randomUUID(),
+      html: { sha256: "a".repeat(64), sizeBytes: 20 },
+      pluginBinding: {
+        userId,
+        originConnectionId: parent.id,
+        subject: { kind: "connection", agentConnectionId: parent.id },
+        connection: { grant: everything, accessMode: "full-access" },
+        widening: "parent-delegation",
+      },
+    });
+    const child = await connections.pluginBinding(userId, app.appId, app.version);
+    const acts = () => liveAgentConnection(database, userId, child!.id, { acting: true });
+    const agent = { userId, connectionId: AgentConnectionIdSchema.parse(parent.id) };
+    await expect(acts()).resolves.toMatchObject({ principalKind: "plugin" });
+    const plugin = { userId, connectionId: AgentConnectionIdSchema.parse(child!.id) };
+    expect(await stopAgent(database, agent)).toMatchObject({
+      connectionIds: [agent.connectionId, plugin.connectionId],
+    });
+    await expect(acts()).rejects.toBeInstanceOf(AgentStopped);
+    // One made for it while it is stopped carries no Stop of its own, and is held by the agent's.
+    const made = database
+      .updateTable("agentConnections")
+      .set({ stoppedAt: null })
+      .where("id", "=", plugin.connectionId);
+    await made.execute();
+    await expect(acts()).rejects.toBeInstanceOf(AgentStopped);
+    await resumeAgent(database, agent);
+    await expect(acts()).resolves.toMatchObject({ principalKind: "plugin" });
+    // Stopped with the agent, it goes on with it; stopped by itself before, it stays stopped.
+    await stopAgent(database, agent);
+    await resumeAgent(database, agent);
+    await expect(acts()).resolves.toMatchObject({ principalKind: "plugin" });
+    await stopAgent(database, plugin);
+    await stopAgent(database, agent);
+    expect(await resumeAgent(database, agent)).toEqual({ resumed: true });
+    await expect(acts()).rejects.toBeInstanceOf(AgentStopped);
+  });
+
+  for (const ending of ["before-send", "after-send", "child-stop", "parent-stop"] as const) {
     test(`settles a bound page's direct work at ${ending}`, async ({ storeFixture }) => {
       const { database, store, startRunFixture } = storeFixture;
       const { userId } = await startRunFixture(`plugin-${ending}`);
@@ -650,15 +709,22 @@ describeStore("plugin connections", (test) => {
           if (ending === "child-stop") {
             expect(await agentWork.stop({ ownerUserId: userId, connectionId: childId })).toEqual({
               stopped: true,
+              connectionIds: [childId],
+              stoppedAt: expect.any(Date),
             });
             expect(
               await liveAgentConnection(database, userId, parent.id, { acting: false }),
             ).toMatchObject({
               principalKind: "mcp",
             });
-          } else await connections.revoke(userId, parent.id);
+          } else if (ending === "parent-stop")
+            await agentWork.stop({
+              ownerUserId: userId,
+              connectionId: AgentConnectionIdSchema.parse(parent.id),
+            });
+          else await connections.revoke(userId, parent.id);
           release.resolve();
-          if (ending === "child-stop")
+          if (ending === "child-stop" || ending === "parent-stop")
             await expect(operation).rejects.toMatchObject({
               receipt: { status: "unknown", ending: "stopped" },
             });

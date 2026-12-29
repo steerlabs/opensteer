@@ -2169,7 +2169,16 @@ export class CloudComputerStore {
     if (after) query = query.where("id", ">", after);
     const rows = await query.execute();
     const page = rows.slice(0, limit);
-    const computers = await Promise.all(
+    async function finishPage<T>(work: Promise<T>[]) {
+      try {
+        return await Promise.all(work);
+      } catch (error) {
+        // Keep the first rejection while the remaining first-boot transactions finish.
+        await Promise.allSettled(work);
+        throw error;
+      }
+    }
+    const computers = await finishPage(
       page.map(async (snapshot) => {
         let row = snapshot;
         if (awaitsFirstBoot(row)) {

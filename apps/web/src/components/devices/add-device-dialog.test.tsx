@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AddDeviceDialog } from "./add-device-dialog.js";
@@ -44,10 +44,16 @@ function heading() {
   return document.querySelector(".dialog__title, [role=dialog] h2")?.textContent;
 }
 
+function Location() {
+  return <output>{useLocation().pathname}</output>;
+}
+
 async function openAddDevice(
   options: {
     readonly portalOrigin?: string;
     readonly noScreen?: boolean;
+    readonly homeKind?: "mac" | "server" | "cloud-computer";
+    readonly homePlatform?: "windows" | "linux";
     readonly refused?: { readonly computers: string; readonly phones?: string };
   } = {},
 ) {
@@ -61,12 +67,15 @@ async function openAddDevice(
   const snapshot = client.getSnapshot();
   shell = {
     hostClient: client,
-    snapshot: options.portalOrigin
-      ? {
-          ...snapshot,
-          identityConfig: { ...snapshot.identityConfig, portalOrigin: options.portalOrigin },
-        }
-      : snapshot,
+    snapshot: {
+      ...snapshot,
+      identityConfig: {
+        ...snapshot.identityConfig,
+        homeKind: options.homePlatform ? undefined : (options.homeKind ?? "mac"),
+        homePlatform: options.homePlatform,
+        ...(options.portalOrigin ? { portalOrigin: options.portalOrigin } : {}),
+      },
+    },
   };
   const container = document.createElement("div");
   document.body.append(container);
@@ -74,6 +83,7 @@ async function openAddDevice(
   await act(async () => {
     root!.render(
       <MemoryRouter>
+        <Location />
         <AddDeviceDialog homeName="Studio Mac" onClose={() => undefined} />
       </MemoryRouter>,
     );
@@ -97,6 +107,7 @@ it("adds a phone where the company takes no computer, and offers nothing of its 
   const mac = page.querySelector<HTMLButtonElement>(".add-device__choices > .option-row")!;
   expect(mac.textContent).toBe("MacNot allowed by Acme.");
   expect(mac.disabled).toBe(true);
+  expect(titles()).not.toContain("Cloud Computer");
   await click("Phone");
   expect(page.querySelector(".add-device__qr")).not.toBeNull();
   expect(titles()).toEqual([]);
@@ -106,11 +117,39 @@ it("adds a phone where the company takes no computer, and offers nothing of its 
   expect(page.textContent).toContain("Done");
 });
 
-it("offers Mac and Phone, and adds a phone by its code until the phone signs in", async () => {
+it("offers Cloud Computer both at first and after coming back from Mac", async () => {
+  const page = await openAddDevice();
+  expect(titles()).toEqual(["Mac", "Phone", "Cloud Computer"]);
+  await click("Mac");
+  expect(page.textContent).toContain("Install Opensteer on the Mac.");
+  await click("Back");
+  expect(titles()).toEqual(["Mac", "Phone", "Cloud Computer"]);
+  expect(page.textContent).toContain("Stays on when your Mac is closed.");
+  await click("Cloud Computer");
+  expect(page.querySelector("output")?.textContent).toBe("/settings/account/cloud-computer");
+});
+
+it.each(["server", "cloud-computer"] as const)(
+  "does not offer Cloud Computer on a %s Home",
+  async (homeKind) => {
+    await openAddDevice({ homeKind });
+    expect(titles()).toEqual(["Mac", "Phone"]);
+  },
+);
+
+it.each(["windows", "linux"] as const)("uses computer wording on %s", async (homePlatform) => {
+  const page = await openAddDevice({ homePlatform });
+  expect(titles()).toContain("Cloud Computer");
+  expect(page.textContent).toContain("Stays on when your computer is off.");
+  expect(page.textContent).not.toContain("your Mac is closed");
+});
+
+it("offers Mac, Phone and Cloud Computer, and adds a phone by its code until the phone signs in", async () => {
   const page = await openAddDevice({ portalOrigin: "https://opensteer.example" });
   expect(titles(".dialog__body > .add-device__choices > .option-row .option-row__title")).toEqual([
     "Mac",
     "Phone",
+    "Cloud Computer",
   ]);
   for (const gone of ["Advanced", "Connect another way", "Linux server", "Chrome", "Agent Phone"])
     expect(page.textContent).not.toContain(gone);

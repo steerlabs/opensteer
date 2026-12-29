@@ -274,7 +274,6 @@ export class ProductToolHandlers {
     }
     // And only a place the grant reaches now: a page in a profile it still names.
     const grant = callerLineage(caller)?.grant;
-    const selected = grant?.scope === "selected" ? grant : null;
     const visible = await Promise.all(
       rows.map(
         async (row) =>
@@ -286,13 +285,13 @@ export class ProductToolHandlers {
                 { agentConnection: lineage },
                 { kind: tab.kind, site: row.site },
               ) &&
-              (!selected ||
-                (tab.kind === "page" &&
-                  !!tab.profile &&
-                  agentGrantAccess(selected, {
-                    kind: "browser-profile",
-                    profileId: tab.profile.profileId,
-                  }) !== null)),
+              (!grant ||
+                (tab.kind === "page" && tab.profile
+                  ? agentGrantAccess(grant, {
+                      kind: "browser-profile",
+                      profileId: tab.profile.profileId,
+                    }) !== null
+                  : grant.scope === "everything")),
             () => false,
           ),
       ),
@@ -403,7 +402,7 @@ export class ProductToolHandlers {
       caller.kind === "run"
         ? this.#store.runPlaceCapabilities(caller.claims.runId)
         : ([] as readonly string[]),
-      this.#browser.readablePlaces(caller.userId, parts),
+      this.#browser.readablePlaces(caller.userId, parts, callerLineage(caller)?.grant),
     ]);
     const readableParts = new Set(readable.map(({ part }) => part));
     return messages.map((message) => ({
@@ -1339,7 +1338,10 @@ export class ProductToolHandlers {
       };
       await this.#through(caller, respond, (door) => this.answerRequest(caller, respond, door));
       const { request, revision } = await this.#visibleRequest(caller, respond.requestId);
-      return { request: { ...agentRequest(request, "full"), revision }, next: "Answer recorded." };
+      return {
+        request: { ...agentRequest(request, "full", callerLineage(caller)?.grant), revision },
+        next: "Answer recorded.",
+      };
     }
     if (input.action === "read") {
       const id = input.requestId!;
@@ -1389,7 +1391,7 @@ export class ProductToolHandlers {
             (request.command?.proposer.connectionId ?? null) ===
               (caller.agentConnection?.agentConnectionId ?? null);
       const receipt = own && request.command ? commandReceipt(request) : undefined;
-      const view = agentRequest(request, "full");
+      const view = agentRequest(request, "full", callerLineage(caller)?.grant);
       const question = "question" in view ? view.question : undefined;
       const answered =
         request.status === "declined" ||
@@ -1525,7 +1527,7 @@ export class ProductToolHandlers {
       withdrawnBy: claims.requestedBy,
     });
     return {
-      request: agentRequest(withdrawn.request, "full"),
+      request: agentRequest(withdrawn.request, "full", callerLineage(caller)?.grant),
       replayed: withdrawn.replayed,
       next: withdrawn.replayed ? "Already withdrawn." : "Request withdrawn.",
     };
@@ -2051,6 +2053,7 @@ export class ProductToolHandlers {
     const requestId = operationId(activeCaller, operationKey, "access_request");
 
     const result = await this.#browser.requestAccess({
+      grant: callerLineage(caller)?.grant,
       callId: requestId,
       ownerId: activeCaller.userId,
       reason: input.reason,

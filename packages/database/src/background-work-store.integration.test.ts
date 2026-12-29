@@ -534,4 +534,15 @@ describeStore("Work a task left running", (it) => {
     await task.list([server]);
     expect(await threadIsQuiet(database, task.thread.id, later)).toBe(false);
   });
+
+  it("stores background work lists and reports that contain a lone surrogate", async ({
+    storeFixture: fixture,
+  }) => {
+    const task = await finishedTask(fixture, "background-surrogate");
+    await task.list([{ ...server, label: "serve \uD83D" }]);
+    expect(await task.shown()).toEqual({ items: [{ ...server, label: "serve \uFFFD" }] });
+
+    await task.report("build \uDE80 done", true);
+    expect(await task.told()).toMatchObject([{ text: "build \uFFFD done" }]);
+  });
 });

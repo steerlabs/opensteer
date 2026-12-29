@@ -30,6 +30,7 @@
     "@opensteer/media": "workspace:*",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
+    "puppeteer-core": "26.3.0",
     "tsup": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

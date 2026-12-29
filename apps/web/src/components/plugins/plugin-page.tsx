@@ -814,7 +814,7 @@ function StartWorkflow({
   const { hostClient } = useShell();
   const form = pluginInputForm(workflow.inputSchema);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const action = usePluginAction();
+  const action = usePluginAction({ label: "start this workflow", done: "started" });
   const titleId = useId();
   const content = pluginInputContent(form, answers);
   return (

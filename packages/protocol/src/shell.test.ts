@@ -18,6 +18,7 @@ import {
   machineAccessMaxShares,
   machineAccessShareComponents,
   machineAccessShareIssues,
+  sharesMayReachBrowserProfiles,
   machineAccessWidens,
   newDeviceAccessPolicy,
   machineAccessSharePathByteLength,
@@ -35,6 +36,62 @@ function runnerId(ordinal: number): RunnerId {
   const suffix = ordinal.toString(16).padStart(12, "0");
   return RunnerIdSchema.parse(`rnr_00000000-0000-4000-8000-${suffix}`);
 }
+
+describe("local browser profiles in shared folders", () => {
+  const folder = (path: string) => ({ mode: "read" as const, path });
+  const root = "/Users/Pat/Library/Application Support/Opensteer";
+  const profiles = root + "/session/browser-profiles";
+  it("counts a parent, the profile folder itself and any part of it, even read-only", () => {
+    for (const path of [
+      "/",
+      "~",
+      "~/Library",
+      "/Users",
+      "/Users/Pat",
+      "/Users/Pat/Library/Application Support",
+      root,
+      root + " Beta/session",
+      root + "/browser-profiles",
+      profiles,
+      profiles + "/deployment/profiles/personal/native",
+      "/home/pat/.config/Opensteer",
+      "C:\\Users\\Pat\\AppData\\Roaming\\OPENSTEER",
+      "C:/Users/Pat/AppData",
+    ])
+      expect(sharesMayReachBrowserProfiles([folder(path)]), path).toBe(true);
+    expect(
+      sharesMayReachBrowserProfiles([folder("~/Projects"), { path: root, mode: "read-write" }]),
+    ).toBe(true);
+  });
+
+  it("keeps disjoint folders separate, including names with a shared prefix", () => {
+    expect(sharesMayReachBrowserProfiles([])).toBe(false);
+    for (const path of [
+      "~/Projects",
+      "/Users/Pat/Projects",
+      "/Users/Pat/Library2",
+      root + "Notes",
+      root + "/logs",
+      profiles + "-copy",
+      "/home/pat/Documents",
+      "C:\\Users\\Pat\\Projects",
+    ])
+      expect(sharesMayReachBrowserProfiles([folder(path)]), path).toBe(false);
+  });
+
+  it("treats ambiguous and unrecognized paths as possible access", () => {
+    for (const path of [
+      "/mnt/redirected-home",
+      "relative/path",
+      "~/Projects/../Library",
+      "~/Projects//work",
+      "~/Projects/link -> ~/Library",
+      "C:\\Users\\Pat\\AppData\\Roaming\\OPENST~1",
+      "\\\\server\\home",
+    ])
+      expect(sharesMayReachBrowserProfiles([folder(path)]), path).toBe(true);
+  });
+});
 
 describe("machine access share paths", () => {
   it("accepts an absolute, component-normalized path", () => {

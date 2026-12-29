@@ -58,9 +58,9 @@ it("keeps a failed approval beside the selected profile and retries without an e
   const selected = () => container.querySelector<HTMLInputElement>('input[type="radio"]:checked');
   const submit = () => {
     const button = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Allow",
+      (button) => button.textContent === "Use for this task",
     );
-    if (!button) throw new Error("Missing Allow button");
+    if (!button) throw new Error("Missing profile choice button");
     return button;
   };
   vi.advanceTimersByTime(1_000);
@@ -101,11 +101,20 @@ it("creates no profile for the agent where there is no room, and still allows on
     expect(container.textContent).toContain(
       "This Cloud Computer has room for one browser profile.",
     );
+    const warning = "It can use and copy every sign-in in this browser.";
+    expect(container.querySelector(".action-row--selected")?.textContent).toContain(
+      "This profile starts signed out and stays in your list until you remove it.",
+    );
     expect(grant().disabled).toBe(true);
+    expect(container.textContent).not.toContain(warning);
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[type="radio"]')!.click(),
     );
     expect(grant().disabled).toBe(false);
+    expect(container.querySelector(".action-row--selected")?.textContent).toContain(
+      "Your agent keeps its current access. It can use and copy every sign-in in this browser.",
+    );
+    expect(container.textContent).not.toContain("starts signed out");
   } finally {
     Object.assign(shell.snapshot, { browserProfileHomes: undefined, browserPlacements: undefined });
   }

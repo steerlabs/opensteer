@@ -1617,6 +1617,22 @@ describe("act observation binding", () => {
 });
 
 describe("ComputerUseService call lifecycle", () => {
+  it("reports a Stop on the Mac while preparing the next call", async () => {
+    const test = harness();
+    try {
+      await observe(test.service, callable, context);
+      const sessionId = test.service.sessionsForRunner(runnerId)[0]!.sessionId;
+      const preparing = test.service.prepare(callable, context);
+      test.service.handleHelperEvent(runnerId, {
+        event: "session.stopped",
+        params: { sessionId, reason: "user" },
+      });
+      await expect(preparing).rejects.toMatchObject({ code: "stopped-by-user" });
+    } finally {
+      await test.service.shutdown();
+    }
+  });
+
   it("reads the title while readying a call and reasserts authority immediately before dispatch", async () => {
     const runIsActive = vi.fn(async () => true);
     const threadTitle = vi.fn(async () => "Tidy the notes");
@@ -2503,6 +2519,40 @@ describe("saved login batch admission", () => {
       })),
     };
   }
+  it.each(["validation", "sealing"])(
+    "reports a Stop on the Mac during saved login %s",
+    async (step) => {
+      const passwords = authority();
+      const test = harness({ passwords, loginReceiver: () => receiver });
+      try {
+        await observe(test.service, callable, context);
+        const sessionId = test.service.sessionsForRunner(runnerId)[0]!.sessionId;
+        const stop = () =>
+          test.service.handleHelperEvent(runnerId, {
+            event: "session.stopped",
+            params: { sessionId, reason: "user" },
+          });
+        if (step === "validation") {
+          passwords.validateLease.mockImplementationOnce(() => {
+            stop();
+            return true;
+          });
+        } else {
+          const seal = passwords.seal.getMockImplementation()!;
+          passwords.seal.mockImplementationOnce(async (input) => {
+            stop();
+            return seal(input);
+          });
+        }
+        await expect(
+          sendAct(test.service, callable, { snapshot: "obs-1", actions: savedActions }, context),
+        ).rejects.toMatchObject({ code: "stopped-by-user" });
+        expect(test.sent.map(({ operation }) => operation)).toEqual(["observe"]);
+      } finally {
+        await test.service.shutdown();
+      }
+    },
+  );
   for (const kind of ["app", "display"] as const) {
     const firstAction =
       kind === "app"

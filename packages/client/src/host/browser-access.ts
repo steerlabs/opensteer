@@ -1,5 +1,6 @@
 import type { BrowserAccessSuggestion, RequestResponse } from "@opensteer/core";
 import type { Request } from "@opensteer/core";
+import { browserProfileAccessWarning } from "@opensteer/protocol";
 import { profileHomeChoice, type ProfileHomeChoice } from "./browser-profile-settings.js";
 import type { HostSnapshot } from "./client.js";
 import type { ClientCommandInput } from "./device-commands.js";
@@ -12,6 +13,13 @@ import type { ClientCommandInput } from "./device-commands.js";
  */
 export type BrowserAccessSelection =
   { readonly kind: "existing"; readonly profileId: string } | { readonly kind: "new" };
+
+export const browserAccessChoiceWords = {
+  existing: `Your agent keeps its current access. ${browserProfileAccessWarning}`,
+  new: "This profile starts signed out and stays in your list until you remove it.",
+  use: "Use for this task",
+  create: "Create profile",
+} as const;
 
 export function browserAccessResponse(
   selection: BrowserAccessSelection | null,

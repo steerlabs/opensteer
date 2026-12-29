@@ -2,7 +2,9 @@
 import { act, createElement, memo, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { MessageEntry } from "../host/client.js";
+import { clientLoginId } from "../connections/connection-controller.js";
+import { HostTransportError } from "../connections/host-transport-error.js";
+import { HostClientRequestError, type MessageEntry } from "../host/client.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { TaskHistoryContext, useTaskHistory, forkNotice } from "./use-task-history.js";
 
@@ -68,7 +70,7 @@ async function open(initial: { readonly threadId: string; readonly revision: str
     log,
     host,
     show,
-    sent: () => dispatch.mock.calls.map(([command]) => command),
+    sent: () => vi.mocked(host.dispatch).mock.calls.map(([command]) => command),
     /** The actions as the row last received them. */
     row: () => actions!,
     async confirm() {
@@ -233,7 +235,7 @@ it("lets an edit run while a fork is still waiting", async () => {
     });
     task.row().edit(message);
     await task.confirm();
-    expect(task.sent()).toEqual([
+    expect(task.sent().filter(({ type }) => type === "thread.rewind")).toEqual([
       expect.objectContaining({
         type: "thread.rewind",
         threadId: "thr_a",
@@ -282,5 +284,90 @@ it("forks another message while one waits, without asking twice for the same rep
       first.resolve({ type: "thread.fork", threadId: "thr_copy_1" });
       second.resolve({ type: "thread.fork", threadId: "thr_copy_2" });
     });
+  }
+});
+
+function losesFirstAnswer(host: MockHostClient) {
+  let key: string | undefined;
+  vi.mocked(host.dispatch).mockImplementation((async (command: {
+    readonly type: string;
+    readonly idempotencyKey?: string;
+  }) => {
+    if (key === undefined) {
+      key = command.idempotencyKey;
+      host.connection.stop();
+      throw new HostTransportError("unreachable");
+    }
+    if (command.idempotencyKey !== key)
+      throw new HostClientRequestError({
+        code: "conflict",
+        message: "Task moved on",
+        status: 409,
+      });
+    return { type: "thread.rewind", content: [{ type: "text", text: "Earlier words" }] };
+  }) as never);
+}
+
+it.each(["stays", "goes to another task"])(
+  "gives the words back once the Home is reached after a lost answer, when the person %s",
+  async (person) => {
+    const task = await open({ threadId: "thr_a", revision: "4" });
+    losesFirstAnswer(task.host);
+    task.row().edit(message);
+    await task.confirm();
+    expect(task.log).toEqual([]);
+    if (person !== "stays") task.show({ threadId: "thr_b", revision: "9" });
+    await act(async () => void task.host.connection.start());
+    await vi.waitFor(() => expect(task.log).toEqual(["thr_a restored Earlier words"]));
+    expect(task.host.dispatch).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("never asks again after a refusal, or for somebody who signed in meanwhile", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  vi.useFakeTimers();
+  try {
+    vi.mocked(task.host.dispatch).mockRejectedValueOnce(
+      new HostClientRequestError({ code: "conflict", message: "Task moved on", status: 409 }),
+    );
+    task.row().edit(message);
+    await task.confirm();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+    expect(task.host.dispatch).toHaveBeenCalledTimes(1);
+    expect(task.log).toEqual(["thr_a failed: Couldn't edit this message."]);
+
+    task.log.length = 0;
+    losesFirstAnswer(task.host);
+    task.row().edit(message);
+    await task.confirm();
+    await act(async () => {
+      task.host.connection.setLocalScope({
+        authorityKey: "mock",
+        deploymentId: "dep_other",
+        viewerId: "usr_other",
+        loginId: clientLoginId("login_other"),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(task.host.dispatch).toHaveBeenCalledTimes(2);
+    expect(task.log).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("says that it couldn't confirm an edit when the answer stays away", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  vi.mocked(task.host.dispatch).mockRejectedValue(new HostTransportError("unreachable"));
+  vi.useFakeTimers();
+  try {
+    task.row().edit(message);
+    await task.confirm();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+    expect(task.log).toEqual(["thr_a failed: Couldn't confirm this change."]);
+    expect(task.host.dispatch).toHaveBeenCalledTimes(4);
+    expect(new Set(task.sent().map((command) => JSON.stringify(command))).size).toBe(1);
+  } finally {
+    vi.useRealTimers();
   }
 });

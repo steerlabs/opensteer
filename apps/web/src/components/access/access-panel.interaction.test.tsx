@@ -153,7 +153,7 @@ describe("what the panel offers, read from the real rules", () => {
       "All files and commands",
       "Ask first",
       "Only these folders",
-      "Off",
+      "No access",
     ]);
     expect(files.options.find((o) => o.value === "selected")?.note).toBe("Commands stay off");
   });
@@ -223,8 +223,8 @@ async function wait(expected: string) {
     await vi.waitFor(() => expect(text()).toContain(expected), { interval: 10 });
   });
 }
-function radio(label: string) {
-  const input = [...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((el) =>
+function radio(label: string, scope: ParentNode = document) {
+  const input = [...scope.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((el) =>
     el.closest("label")?.textContent?.startsWith(label),
   );
   if (!input) throw new Error(`Missing radio ${label} in ${text()}`);
@@ -386,7 +386,7 @@ describe("the panel", () => {
     expect(select("Messages").value).toBe("allow");
   });
 
-  it("shows a blocked app another developer has since signed as Off, once and first", async () => {
+  it("shows a blocked app another developer has since signed with no access, once and first", async () => {
     const [app1, app2, app3] = appsOf(3);
     const saved = { ...app3!.identity, teamId: "ABCDE12345" };
     const resigned = { ...app3!, identity: { ...app3!.identity, teamId: "VWXYZ67890" } };
@@ -399,6 +399,7 @@ describe("the panel", () => {
       [...document.querySelectorAll(".access-row__name")].map((name) => name.textContent),
     ).toEqual(["App 003", "App 001", "App 002", "Other apps"]);
     expect(select("App 003").value).toBe("refuse");
+    expect(select("App 003").selectedOptions[0]?.textContent).toBe("No access");
   });
 
   it("lets tasks run here only beside all files and commands, and keeps that choice", async () => {
@@ -409,8 +410,8 @@ describe("the panel", () => {
     expect(tasks()?.checked).toBe(true);
     await act(async () => tasks()!.click());
     expect(tasks()?.checked).toBe(false);
-    for (const rule of ["Only these folders", "Off"]) {
-      await act(async () => radio(rule).click());
+    for (const rule of ["Only these folders", "No access"]) {
+      await act(async () => radio(rule, document.querySelector(".access-files")!).click());
       expect(tasks()).toBeNull();
     }
     await act(async () => radio("All files and commands").click());
@@ -442,7 +443,7 @@ describe("the panel", () => {
     await mount(draft("macos", true));
     expect(document.querySelector('[role="tablist"]')).toBeNull();
     expect(text()).toContain("Files and commands are always on here");
-    expect(text()).not.toContain("No access");
+    expect(() => radio("No access")).toThrow("Missing radio");
   });
 
   it("lists nothing under No access, and Other apps where apps can't be listed yet", async () => {

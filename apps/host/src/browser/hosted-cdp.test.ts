@@ -1,4 +1,4 @@
-import { standardCdpMaxPending } from "@opensteer/browser-core/session-cdp-router";
+import { type CdpEvent, standardCdpMaxPending } from "@opensteer/browser-core/session-cdp-router";
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -6,7 +6,7 @@ import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { TabIdSchema, isRaisedBeforeEffect } from "@opensteer/core";
 import { isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog } from "./hosted-catalog.js";
-import { BrowserConnectionLost, HostedCdp } from "./hosted-cdp.js";
+import { BrowserConnectionLost, HostedCdp, hostedStandard } from "./hosted-cdp.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -65,6 +65,7 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
     },
   });
   const tab = TabIdSchema.parse("hbt:fixture:desk");
+  const events: CdpEvent[] = [];
   const cdp = new HostedCdp({
     standard: standard === true,
     ...(standard === "script"
@@ -87,6 +88,7 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
     }),
     connect: () => wire as unknown as WebSocket,
     onEvent: (event) => {
+      events.push(event);
       // browser_use closes its relay as soon as the script's root ends.
       if (standard === "script" && event.method === "Target.targetDestroyed") cdp.close();
     },
@@ -108,8 +110,80 @@ async function fixture(standard: boolean | "script" = true, lost = vi.fn()) {
           ? { targetInfo: { type: "iframe", targetId: "frame", parentId } }
           : { targetId: "frame" },
     });
-  return { cdp, send, frame, receive, held, sent, sessionId, socket, retire };
+  return { cdp, send, frame, receive, held, sent, sessionId, socket, retire, events };
 }
+
+it.each([true, "script"] as const)(
+  "keeps a lost child write uncertain and settles reads (%s)",
+  async (standard) => {
+    const lost = vi.fn();
+    const f = await fixture(standard, lost);
+    try {
+      f.receive({
+        sessionId: "wire",
+        method: "Target.attachedToTarget",
+        params: {
+          sessionId: "frame",
+          targetInfo: { type: "iframe", targetId: "frame", url: "https://frame.example/" },
+        },
+      });
+      const sessionId = String(
+        f.events.findLast((e) => e.method === "Target.attachedToTarget")!.parameters.sessionId,
+      );
+      const write = await f.cdp.dispatch({
+        method: "Runtime.evaluate",
+        sessionId,
+        parameters: { expression: "window.name='set'" },
+      });
+      const read = await f.cdp.dispatch({ method: "Page.enable", sessionId });
+      const answers = Promise.allSettled([write.result, read.result]);
+      if (standard === true)
+        f.receive({
+          sessionId: "wire",
+          method: "Target.detachedFromTarget",
+          params: { sessionId: "frame" },
+        });
+      else {
+        f.socket.emit("close");
+        expect(lost).toHaveBeenCalledWith(expect.any(OperationOutcomeUnknown), "browser");
+      }
+      const result = await Promise.race([answers, new Promise((resolve) => setImmediate(resolve))]);
+      expect(result).toMatchObject([
+        { status: "rejected", reason: expect.any(OperationOutcomeUnknown) },
+        { status: "rejected", reason: expect.any(Error) },
+      ]);
+      expect((await answers)[1]).not.toMatchObject({ reason: expect.any(OperationOutcomeUnknown) });
+    } finally {
+      f.cdp.close();
+    }
+  },
+);
+
+it("keeps listening to the hosted page and its sibling frames after one detaches", async () => {
+  const f = await fixture();
+  try {
+    const emit = (method: string, params: object) =>
+      f.receive({ sessionId: "wire", method, params });
+    const ended = () => f.events.filter((e) => e.method === "Target.detachedFromTarget");
+    for (const id of ["first", "second"])
+      emit("Target.attachedToTarget", {
+        sessionId: id,
+        targetInfo: { type: "iframe", targetId: id, url: "https://frame.example/" },
+      });
+    emit("Target.detachedFromTarget", { sessionId: "first" });
+    await vi.waitFor(() => expect(ended()).toHaveLength(1));
+    await expect(f.cdp.request({ method: "Page.enable", sessionId: f.sessionId })).resolves.toEqual(
+      {},
+    );
+    emit("Target.detachedFromTarget", { sessionId: "second" });
+    await vi.waitFor(() => expect(ended()).toHaveLength(2));
+    expect(f.sent).not.toContainEqual(
+      expect.objectContaining({ method: "Target.detachFromTarget" }),
+    );
+  } finally {
+    f.cdp.close();
+  }
+});
 
 it("keeps Opensteer's own pages with the person in a cloud browser as well", async () => {
   const f = await fixture();
@@ -120,12 +194,15 @@ it("keeps Opensteer's own pages with the person in a cloud browser as well", asy
       await expect(go(url)).rejects.toMatchObject({ code: "not_found" });
     // What answers on the cloud browser's own loopback is somebody's work, not the Home.
     await expect(go("http://localhost:4310/")).resolves.toBeDefined();
+    f.sent.length = 0;
     f.receive({
       method: "Target.targetInfoChanged",
       params: {
         targetInfo: { type: "page", targetId: "page", url: "https://accounts.example/sign-in" },
       },
     });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.sent.some((call) => call.method === "Opensteer.tabs")).toBe(false);
     await expect(go("https://example.test/")).rejects.toMatchObject({ code: "not_found" });
   } finally {
     f.cdp.close();
@@ -297,7 +374,7 @@ it("preserves the unknown outcome through the standard client and its disconnect
     const { result } = await f.send();
     f.socket.emit("close");
     await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
-    expect(lost).toHaveBeenCalledWith(expect.any(OperationOutcomeUnknown));
+    expect(lost).toHaveBeenCalledWith(expect.any(OperationOutcomeUnknown), "browser");
     expect(f.held).toHaveLength(1);
   } finally {
     f.cdp.close();
@@ -446,28 +523,167 @@ it("follows a nested iframe to its page without restarting the grace period", as
   }
 });
 
+it("reports a hosted write interrupted on the upstream socket through the transport", async () => {
+  const socket = new EventEmitter();
+  const lost = vi.fn();
+  const wire = Object.assign(socket, {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: () => {},
+    send: (raw: string) => {
+      const { id, method } = JSON.parse(raw);
+      if (method === "Target.createTarget") return;
+      socket.emit(
+        "message",
+        JSON.stringify({ id, result: method === "Opensteer.tabs" ? { tabs: [] } : {} }),
+      );
+    },
+  });
+  const transport = hostedStandard(
+    {
+      lost,
+      grant: async () => "ws://example.test",
+      authorize: async () => {},
+      connect: () => wire as unknown as WebSocket,
+      targets: async () => {},
+    },
+    new AbortController().signal,
+  );
+  await transport.send(
+    Buffer.from(
+      JSON.stringify({ id: 1, method: "Target.createTarget", params: { url: "about:blank" } }),
+    ),
+  );
+  socket.emit("close");
+  await transport.settled;
+  expect(lost).toHaveBeenCalledWith(expect.any(OperationOutcomeUnknown), "browser");
+});
+
+it("reports router refusals but keeps browser errors private on a hosted connection", async () => {
+  const socket = new EventEmitter();
+  const reply = (value: unknown) => socket.emit("message", JSON.stringify(value));
+  const isPinned = vi.fn(async () => true);
+  const wire = Object.assign(socket, {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: () => {},
+    send(frame: string) {
+      const { id, method } = JSON.parse(frame);
+      if (method === "Target.setDiscoverTargets")
+        reply({
+          method: "Target.targetCreated",
+          params: {
+            targetInfo: { type: "page", targetId: "page", url: "https://home.example/settings" },
+          },
+        });
+      if (method === "Browser.getVersion")
+        return void reply({ id, error: { code: -32000, message: "another tab" } });
+      reply({
+        id,
+        result:
+          method === "Opensteer.tabs"
+            ? {
+                tabs: [
+                  {
+                    id: "tab",
+                    targetId: "page",
+                    title: "Desk",
+                    url: "https://example.test",
+                    openerId: null,
+                    documentId: "doc",
+                  },
+                ],
+              }
+            : {},
+      });
+    },
+  });
+  const transport = hostedStandard(
+    {
+      catalog: {
+        id: (id: string) => id,
+        observeTargets: () => () => {},
+        tabs: { isPinned },
+      } as unknown as HostedCatalog,
+      connection: true,
+      grant: async () => "ws://example.test",
+      connect: () => wire as unknown as WebSocket,
+      authorize: async () => {},
+      targets: async () => {},
+      homeAddresses: () => ({
+        origins: ["https://home.example"],
+        loopbackPorts: [],
+        accountOrigins: [],
+      }),
+    },
+    new AbortController().signal,
+  );
+  const ask = async (method: string, params = {}) => {
+    const answer = Promise.withResolvers<string>();
+    transport.onFrame((frame) => {
+      const msg = JSON.parse(frame.toString());
+      if (msg.id === 1) answer.resolve(msg.error?.message);
+    });
+    await transport.send(Buffer.from(JSON.stringify({ id: 1, method, params })));
+    return answer.promise;
+  };
+  try {
+    expect(await ask("Target.createBrowserContext")).toBe(
+      "This browser already has its context. Open a page in it: browser.contexts()[0].newPage() in Playwright, browser.newPage() in Puppeteer.",
+    );
+    expect(await ask("Browser.getVersion")).toBe("Browser command refused or interrupted.");
+    expect(await ask("Target.createTarget", { url: "https://home.example/" })).toBe(
+      "That page is not available here.",
+    );
+    for (const method of ["Target.activateTarget", "Target.closeTarget", "Target.attachToTarget"])
+      for (const targetId of ["page", "absent"])
+        expect(await ask(method, { targetId, flatten: true })).toBe(
+          "That page is not available here.",
+        );
+    expect(isPinned).not.toHaveBeenCalled();
+  } finally {
+    transport.close();
+  }
+});
+
 /** A cloud browser whose tabs the test sets, and what the Home hears of them. */
 async function tabs(...ids: string[]) {
   const socket = new EventEmitter();
   const receive = (frame: unknown) => socket.emit("message", JSON.stringify(frame));
+  const guestIds = new Map<string, string>();
   const row = (id: string) => ({
-    id: "tab-" + id,
+    id: guestIds.get(id) ?? "tab-" + id,
     targetId: id,
     title: id,
     url: "https://example.test/" + id,
     openerId: null,
     documentId: id,
   });
+  const events: CdpEvent[] = [];
+  const sent: string[] = [];
   const f = {
+    receive,
+    socket,
+    guestIds,
+    hold: false,
+    held: [] as (() => void)[],
+    fail: false,
+    lost: vi.fn(),
+    observed: vi.fn(),
+    snapshots: [] as string[][],
+    events,
+    sent,
     open: ids,
     closed: [] as string[],
     /** How often the browser was asked for its list. */
     looks: 0,
-    says: (method: string, targetId: string) =>
+    says: (method: string, targetId: string, openerId?: string) =>
       receive({
         method: "Target." + method,
         params:
-          method === "targetDestroyed" ? { targetId } : { targetInfo: { type: "page", targetId } },
+          method === "targetDestroyed"
+            ? { targetId }
+            : { targetInfo: { type: "page", targetId, openerId } },
       }),
   };
   const wire = Object.assign(socket, {
@@ -476,25 +692,273 @@ async function tabs(...ids: string[]) {
     terminate: () => {},
     send(frame: string) {
       const { id, method } = JSON.parse(frame);
-      const answer = () =>
-        receive({ id, result: method === "Opensteer.tabs" ? { tabs: f.open.map(row) } : {} });
+      sent.push(method);
       if (method === "Opensteer.tabs") f.looks++;
+      if (f.hold) {
+        const tabs = f.open.map(row);
+        f.held.push(() => {
+          receive({ id, result: { tabs } });
+        });
+        return;
+      }
+      if (method === "Target.getTargetInfo")
+        return void receive({
+          id,
+          result: {
+            targetInfo: {
+              ...row(JSON.parse(frame).params.targetId),
+              type: "page",
+              attached: false,
+            },
+          },
+        });
+      if (method === "Target.attachToTarget")
+        return void receive({ id, result: { sessionId: "session-" + id } });
+      const answer = () =>
+        receive({
+          id,
+          result:
+            method === "Opensteer.tabs"
+              ? { tabs: f.open.map(row) }
+              : method === "Target.getTargets"
+                ? {
+                    targetInfos: f.open.map((id) => ({
+                      ...row(id),
+                      type: "page",
+                      attached: false,
+                    })),
+                  }
+                : {},
+        });
       answer();
     },
   });
   const cdp = new HostedCdp({
     standard: true,
+    lost: f.lost,
+    catalog: {
+      observeTargets: f.observed,
+      id: (id: string) => id,
+      tabs: { isPinned: async () => false },
+    } as unknown as HostedCatalog,
     grant: async () => "ws://example.test",
     authorize: async () => {},
     connect: () => wire as unknown as WebSocket,
-    onEvent: () => {},
+    onEvent: (event) => events.push(event),
     targets: async (_tabs, closed) => {
+      if (f.fail) throw new Error("database unavailable");
+      f.snapshots.push(_tabs.map((t) => t.targetId));
       f.closed.push(...(closed ?? []));
     },
   });
   await cdp.request({ method: "Target.getTargets" });
   return { ...f, f, cdp };
 }
+
+it("rejects a pending write at stop without asking for a final snapshot", async () => {
+  const f = await fixture();
+  const { result } = await f.send();
+  f.receive({
+    method: "Target.targetInfoChanged",
+    params: { targetInfo: { type: "page", targetId: "page" } },
+  });
+  f.sent.length = 0;
+  f.cdp.close(false);
+  f.receive({ id: f.held[0], result: {} });
+  await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  await f.cdp.settled;
+  expect(f.sent).toEqual([]);
+});
+
+it("checks each owned popup up to eight times between commands, including overlapping notices", async () => {
+  const { cdp, f } = await tabs("one");
+  try {
+    await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+    f.sent.length = 0;
+    f.hold = true;
+    const popup = (id: string) => {
+      f.open.push(id);
+      f.says("targetCreated", id, "one");
+    };
+    popup("first");
+    await vi.waitFor(() => expect(f.held).toHaveLength(1));
+    popup("second");
+    f.hold = false;
+    f.held[0]!();
+    await vi.waitFor(() =>
+      expect(f.events.at(-1)).toMatchObject({ parameters: { targetInfo: { targetId: "second" } } }),
+    );
+    for (let n = 3; n <= 9; n++) {
+      popup("child-" + n);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(f.sent).toHaveLength(Math.min(n, 8));
+    }
+    await cdp.request({ method: "Target.getTargets" });
+    f.sent.length = 0;
+    popup("next");
+    await vi.waitFor(() => expect(f.sent).toEqual(["Opensteer.tabs"]));
+  } finally {
+    cdp.close();
+  }
+});
+
+it("looks once on orderly close without leaving an agent reader on the catalog", async () => {
+  const { cdp, f } = await tabs("one", "two");
+  expect(f.observed).not.toHaveBeenCalled();
+  f.open = ["one"];
+  f.says("targetInfoChanged", "one");
+  f.says("targetDestroyed", "two");
+  f.sent.length = 0;
+  cdp.close();
+  await cdp.settled;
+  expect(f.sent).toEqual(["Opensteer.tabs"]);
+  expect(f.snapshots.at(-1)).toEqual(["one"]);
+  expect(f.closed).toEqual(["tab-two"]);
+});
+
+it("bounds the last look even when the browser stops answering", async () => {
+  const { cdp, f } = await tabs("one");
+  vi.useFakeTimers();
+  f.hold = true;
+  f.says("targetInfoChanged", "one");
+  cdp.close();
+  await vi.advanceTimersByTimeAsync(1001);
+  await cdp.settled;
+  expect(f.looks).toBe(2);
+});
+
+it("does not take a last look on upstream loss", async () => {
+  const { cdp, f } = await tabs("one");
+  f.says("targetInfoChanged", "one");
+  f.socket.emit("close");
+  cdp.close();
+  await cdp.settled;
+  expect(f.looks).toBe(1);
+  expect(f.lost).toHaveBeenCalledWith(undefined, "browser");
+});
+
+it("does not report a catalog failure as a browser restart", async () => {
+  const { cdp, f } = await tabs("one");
+  await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+  f.fail = true;
+  f.says("targetCreated", "two");
+  await vi.waitFor(() => expect(f.lost).toHaveBeenCalledWith(undefined, "home"));
+  cdp.close();
+});
+
+it("auto-attaches a new target on a browser alias and accepts a reused target id", async () => {
+  const { cdp, f } = await tabs("one");
+  try {
+    const { sessionId } = (await cdp.request({ method: "Target.attachToBrowserTarget" })) as {
+      sessionId: string;
+    };
+    await cdp.request({
+      method: "Target.setAutoAttach",
+      sessionId,
+      parameters: { autoAttach: true, flatten: true, waitForDebuggerOnStart: false },
+    });
+    f.events.length = 0;
+    f.says("targetDestroyed", "one");
+    f.guestIds.set("one", "replacement");
+    f.says("targetCreated", "one");
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          method: "Target.attachedToTarget",
+          sessionId,
+          parameters: expect.objectContaining({
+            targetInfo: expect.objectContaining({ targetId: "one" }),
+          }),
+        }),
+      ),
+    );
+    expect(f.closed).toEqual(["tab-one"]);
+  } finally {
+    cdp.close();
+  }
+});
+
+it("leaves more than five quiet minutes between unsolicited popup checks", async () => {
+  const { cdp, f } = await tabs("one");
+  try {
+    await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    f.sent.length = 0;
+    for (let n = 0; n <= 6; n++) {
+      f.says("targetCreated", "child-" + n);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(f.sent).toHaveLength(n === 6 ? 2 : 1);
+      vi.advanceTimersByTime(60000);
+    }
+  } finally {
+    cdp.close();
+  }
+});
+
+it("keeps a minute of tab and icon changes off the wire and looks once before the next command", async () => {
+  const { cdp, f } = await tabs("one", "two");
+  try {
+    await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+    vi.useFakeTimers();
+    f.sent.length = 0;
+    for (let n = 0; n < 120; n++) {
+      f.receive({
+        method: "Target.targetInfoChanged",
+        params: {
+          targetInfo: {
+            type: "page",
+            targetId: "two",
+            url: "https://example.test/" + n,
+            title: String(n),
+          },
+        },
+      });
+      f.receive({ method: "Opensteer.tabIconsChanged" });
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(f.events.at(-1)).toMatchObject({
+      method: "Target.targetInfoChanged",
+      parameters: { targetInfo: { title: "119" } },
+    });
+    f.open = ["one"];
+    f.says("targetDestroyed", "two");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.events.at(-1)).toMatchObject({
+      method: "Target.targetDestroyed",
+      parameters: { targetId: "two" },
+    });
+    expect(f.sent).toEqual([]);
+    await cdp.request({ method: "Target.getTargets" });
+    expect(f.sent).toEqual(["Opensteer.tabs", "Target.getTargets"]);
+    expect(f.closed).toEqual(["tab-two"]);
+  } finally {
+    cdp.close();
+  }
+});
+
+it("confirms a discovered popup once while the agent waits", async () => {
+  const { cdp, f } = await tabs("one");
+  try {
+    await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+    f.sent.length = 0;
+    f.open.push("child");
+    f.says("targetCreated", "child");
+    await vi.waitFor(() =>
+      expect(f.events.at(-1)).toMatchObject({
+        method: "Target.targetCreated",
+        parameters: { targetInfo: { targetId: "child" } },
+      }),
+    );
+    f.open.push("other");
+    f.says("targetCreated", "other");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.sent).toEqual(["Opensteer.tabs"]);
+    await cdp.request({ method: "Target.getTargets" });
+    expect(f.sent).toEqual(["Opensteer.tabs", "Opensteer.tabs", "Target.getTargets"]);
+  } finally {
+    cdp.close();
+  }
+});
 
 it.each([
   ["the word that it is gone comes alone", ["targetDestroyed"]],
@@ -505,6 +969,7 @@ it.each([
   try {
     f.open = ["one"];
     for (const word of words) f.says(word, "two");
+    await cdp.request({ method: "Target.getTargets" });
     await vi.waitFor(() => expect(f.closed).toEqual(["tab-two"]));
     f.says("targetInfoChanged", "one");
     await cdp.request({ method: "Target.getTargets" });
@@ -519,14 +984,15 @@ it("says that a tab is closed when the browser's own list still had it at the fi
   try {
     const { looks } = f;
     f.says("targetDestroyed", "two");
-    await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
+    expect(f.looks).toBe(looks);
     expect(f.closed).toEqual([]);
     // A stale inventory must not give the agent the destroyed target back.
     await expect(
       cdp.request({ method: "Target.closeTarget", parameters: { targetId: "two" } }),
-    ).rejects.toThrow(/outside this Browser Session/);
-    // Nothing more is heard of it.
+    ).rejects.toThrow("That page is not available here.");
+    // Nothing more is heard of it. The next request confirms the stable tab is gone.
     f.open = ["one"];
+    await cdp.request({ method: "Target.getTargets" });
     await vi.waitFor(() => expect(f.closed).toEqual(["tab-two"]));
   } finally {
     cdp.close();
@@ -562,7 +1028,8 @@ it.each([
         if (word === "list") f.open = ["one"];
         else {
           f.says(word, word === "targetInfoChanged" ? "one" : "two");
-          await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
+          if (word === "targetDestroyed")
+            await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
         }
       }
       await close;

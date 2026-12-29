@@ -8,7 +8,18 @@ import {
 import { connectionToolDescription } from "./connection-tools.js";
 import { computer_use, plugin_call, plugin_execute } from "./tools/index.js";
 import { expect, it } from "vitest";
+import { connectionToolInput } from "./connection-tools.js";
+import { ask_person } from "./tools/person.js";
 import { toolsFor } from "./tools-for.js";
+
+it("keeps the Home's review format out of an agent's question", () => {
+  const words = { title: "Allow?", detail: "A draft", questions: [{ question: "Allow?" }] };
+  const connected = connectionToolInput(ask_person, { scope: "everything" });
+  for (const input of [ask_person.input, connected]) {
+    expect(input.safeParse(words).success).toBe(true);
+    expect(input.safeParse({ ...words, detailFormat: "plain" }).success).toBe(false);
+  }
+});
 
 it("offers discovery for both browser grants and reserves saved fills for profiles", () => {
   const offered = (resource: unknown) =>

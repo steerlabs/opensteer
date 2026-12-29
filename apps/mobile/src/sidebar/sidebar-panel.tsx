@@ -1,3 +1,4 @@
+import { agentUseWords } from "@opensteer/client/access";
 import { WorkspaceRows } from "../voice/workspace-items.js";
 import { useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
 import { earlierCallsLabel } from "@opensteer/client/voice";
@@ -1510,8 +1511,8 @@ function VoiceRows(props: {
 }
 
 const agentsSymbol: SymbolName = "agents";
-const agentsName = "Connected agents";
-const agentsHint = "Opens Connected agents";
+const agentsName = agentUseWords.agents;
+const agentsHint = `Opens ${agentsName}`;
 
 /**
  * Connected agents, with a dot at the row's end only when there is something to say:

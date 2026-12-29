@@ -1189,7 +1189,11 @@ it(
 );
 
 /** A made-up manifest for an archive that is refused before its database is read. */
-function plainManifest(): ArchiveManifest {
+async function plainManifest(database: Kysely<DatabaseSchema>): Promise<ArchiveManifest> {
+  // Match the receiving server so the archive reaches the refusal each test exercises.
+  const result = await sql<{
+    major: number;
+  }>`select current_setting('server_version_num')::int / 10000 as major`.execute(database);
   return {
     format: 1,
     deploymentId: createId("deployment"),
@@ -1211,13 +1215,15 @@ function plainManifest(): ArchiveManifest {
       ],
     },
     trees: [],
-    database: { postgresMajor: 18, latestMigration: "0003_browser_source_binding" },
+    database: {
+      postgresMajor: result.rows[0]!.major,
+      latestMigration: "0003_browser_source_binding",
+    },
   };
 }
 
 function plainArchiveInput(dump: string, spool: string) {
   return {
-    manifest: plainManifest(),
     databaseDumpPath: dump,
     trees: [],
     credentialKey: Buffer.alloc(32, 1),
@@ -1232,9 +1238,10 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
     const destination = await computer("newer", target.url, scratch);
     const dump = join(scratch, "database.dump");
     await writeFile(dump, "not read");
+    const current = await plainManifest(target.database);
     const manifest: ArchiveManifest = {
-      ...plainManifest(),
-      database: { postgresMajor: 18, latestMigration: "9999_from_the_future" },
+      ...current,
+      database: { ...current.database, latestMigration: "9999_from_the_future" },
     };
     const archivePath = join(scratch, "newer.osarchive");
     await packArchive(
@@ -1264,7 +1271,10 @@ it("refuses an archive made while Opensteer was running, writing nothing", async
     await writeFile(dump, "not read");
     const archivePath = join(scratch, "live.osarchive");
     await packArchive(
-      { ...plainArchiveInput(dump, scratch), manifest: { ...plainManifest(), quiesced: false } },
+      {
+        ...plainArchiveInput(dump, scratch),
+        manifest: { ...(await plainManifest(target.database)), quiesced: false },
+      },
       createWriteStream(archivePath, { flags: "wx" }),
     );
     await expect(
@@ -1295,7 +1305,10 @@ it("refuses a work folder it did not make on a fresh attempt, and deletes nothin
         await mkdir(directory, { recursive: true });
         trees.push({ root, directory });
       }
-      const manifest: ArchiveManifest = { ...plainManifest(), trees: [...archiveTreeRoots] };
+      const manifest: ArchiveManifest = {
+        ...(await plainManifest(target.database)),
+        trees: [...archiveTreeRoots],
+      };
       const archivePath = join(scratch, "work.osarchive");
       await packArchive(
         { ...plainArchiveInput(dump, scratch), manifest, trees },

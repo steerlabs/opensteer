@@ -4457,6 +4457,7 @@ describe("a phone carrying a steering decision from the previous release", () =>
     };
     const file = {
       attachmentId: "att_0192f4a1-5555-4000-8000-000000000005",
+      expiresAt: null,
       localUri: null,
       mediaType: "application/pdf",
       name: "agenda.pdf",
@@ -5191,6 +5192,7 @@ describe("a task", () => {
         workId,
         Array.from({ length: 10 }, (_, index) => ({
           attachmentId: createId("attachment"),
+          expiresAt: null,
           localUri: null,
           mediaType: "text/plain",
           name: `file-${index}.txt`,
@@ -8607,6 +8609,7 @@ it("keeps a declined message's text, files and quote without claiming or dispatc
     await drafts.writeDraftAttachments(deploymentId, userId, workId, [
       {
         attachmentId: "art_file",
+        expiresAt: null,
         localUri: null,
         name: "notes.txt",
         mediaType: "text/plain",

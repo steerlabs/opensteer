@@ -32,6 +32,7 @@ import {
 } from "@opensteer/protocol/browser-relay";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -76,6 +77,7 @@ export type BrowserRuntimeRelayEvent = Exclude<
 >;
 
 const requestTimeoutMs = 5_000;
+const leaseEndAgainMs = 1_000;
 const erasureTimeoutMs = 120_000;
 const maxPendingRequests = 64;
 const maxQueuedControlBytes = 2 * 1_024 * 1_024;
@@ -357,12 +359,16 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,
       standardCdpLineage: browser.standardCdpLineage === 1,
+      standardCdpDefaults: browser.standardCdpDefaults === 1,
       connectionCommands: browser.connectionCommands === 1,
+      signInConsent: browser.signInConsent === 1,
       ...(browser.standardCdpLeaseRecovery === 1
         ? {
             standardCdpRecovery: {
               relayId: expectedFence.auxiliaryStreamId,
               boot: () => this.#reconcileStandardCdpLease(expectedFence),
+              end: (lease: StandardCdpLeaseReconciliation) =>
+                this.#standardCdpLeaseEnd(expectedFence, lease),
               assertCurrent: () => {
                 this.#requireExpectedStream(placement.runnerId, expectedFence);
               },
@@ -421,6 +427,22 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       throw relayError("The browser did not acknowledge CDP settlement.");
     this.#requireExpectedStream(fence.runnerId, fence);
     return result.runtimeBootId;
+  }
+
+  /** Its last command can take longer than one question does: asked until the relay ends. */
+  async #standardCdpLeaseEnd(
+    fence: RunnerAuxiliaryFrameFence,
+    lease: StandardCdpLeaseReconciliation,
+  ): Promise<string> {
+    for (;;) {
+      try {
+        return await this.#reconcileStandardCdpLease(fence, lease);
+      } catch (error) {
+        if (this.#closed) throw error;
+        this.#requireExpectedStream(fence.runnerId, fence);
+        await delay(leaseEndAgainMs, undefined, { ref: false });
+      }
+    }
   }
 
   async #connectStandard(
@@ -825,7 +847,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
           void this.#onStandardCdpReconnect?.(
             stream.identity.runnerId,
             stream.fence.auxiliaryStreamId,
-            (lease) => this.#reconcileStandardCdpLease(stream.fence, lease),
+            (lease) => this.#standardCdpLeaseEnd(stream.fence, lease),
           );
       }
       return;

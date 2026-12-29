@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { WorkspaceFor } from "../identity/managed-workspace.js";
 import { workspaceReturnLabel, type WorkspaceReturn } from "@opensteer/protocol";
 import {
@@ -7,6 +8,7 @@ import {
 import { newTaskSelection } from "../agents/new-task-selection.js";
 import type { AuthSessionId } from "@opensteer/core";
 import {
+  AgentConnectionIdSchema,
   notAllowedByCompany,
   threadAccessModeAtMost,
   enforceableAccessMode,
@@ -35,6 +37,8 @@ import type {
   ThreadMutationAdmission,
 } from "@opensteer/database";
 import {
+  refreshAgentQueues,
+  stopAgent,
   earlierBootProvenContained,
   requireAccountInPlace,
   type AccountInPlace,
@@ -61,6 +65,7 @@ import type { FollowingWork } from "../main-computer/following-work.js";
 type ThreadActor =
   | {
       readonly kind: "person";
+      readonly agentStop?: { readonly connectionId: string; readonly stoppedAt: Date } | undefined;
       readonly userId: UserId;
     }
   | AgentCaller;
@@ -107,6 +112,7 @@ export type ThreadServiceStore = Pick<
   | "readTask"
   | "readThreadUnconfirmedStop"
   | "stopBackgroundWork"
+  | "activeAgentTasks"
 > & {
   readonly requests?: Pick<
     OpensteerStore["requests"],
@@ -939,6 +945,86 @@ export class ThreadService {
         });
     }
   }
+  /** Repair a Stop committed before its sweep, or a queue held across a previous Resume. */
+  async recoverAgentStops(
+    database: OpensteerStore["database"],
+    watchStop?: (userId: UserId, connectionId: string, stoppedAt: Date) => Promise<void>,
+  ) {
+    const stopped = await database
+      .selectFrom("agentConnections")
+      .select(["id", "userId"])
+      .where("stoppedAt", "is not", null)
+      .where("revokedAt", "is", null)
+      // A plugin stopped with its parent belongs to the parent's sweep and count.
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("agentConnections as parent")
+              .select("parent.id")
+              .whereRef("parent.id", "=", "agentConnections.parentConnectionId")
+              .whereRef("parent.stoppedAt", "=", "agentConnections.stoppedAt"),
+          ),
+        ),
+      )
+      .orderBy("id")
+      .execute();
+    for (const { id, userId } of stopped) {
+      const stop = await stopAgent(database, {
+        userId,
+        connectionId: AgentConnectionIdSchema.parse(id),
+      });
+      if (stop.stoppedAt) await watchStop?.(userId, id, stop.stoppedAt);
+      await this.stopTasksWith(userId, "recovery", stop);
+    }
+    await refreshAgentQueues(database);
+  }
+
+  /** Work winding down may have started another task during the sweep. A task
+   * already asked to stop may still be waiting for its computer. */
+  async stopTasksWith(
+    userId: UserId,
+    key: string,
+    source:
+      | { connectionIds: readonly string[]; stoppedAt: Date | null }
+      | { threadIds: readonly ThreadId[] },
+  ) {
+    const agentStop =
+      "connectionIds" in source && source.stoppedAt
+        ? { connectionId: source.connectionIds[0]!, stoppedAt: source.stoppedAt }
+        : undefined;
+    if ("connectionIds" in source && !agentStop) return;
+    const stopKey = agentStop
+      ? `agent-stop:${agentStop.connectionId}:${agentStop.stoppedAt.toISOString()}`
+      : key;
+    const seen = new Set<ThreadId>();
+    for (;;) {
+      const tasks =
+        "threadIds" in source
+          ? source.threadIds
+          : await this.options.store.activeAgentTasks(userId, source.connectionIds);
+      const before = seen.size;
+      for (const threadId of tasks) {
+        if (seen.has(threadId)) continue;
+        seen.add(threadId);
+        await this.stopTask(
+          { kind: "person", userId, agentStop },
+          {
+            type: "thread.stop",
+            threadId,
+            idempotencyKey: `stop-with:${createHash("sha256").update(`${stopKey}\0${threadId}`).digest("base64url")}`,
+          },
+        ).catch((error: unknown) =>
+          console.warn("A task could not be stopped with its agent or its computer", {
+            threadId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      if ("threadIds" in source || seen.size === before) break;
+    }
+  }
+
   async stopTask(actor: ThreadActor, command: Command<"thread.stop">, door?: CommandAuthority) {
     if (actor.kind !== "person" && (!door || !isCommandAuthority(door)))
       throw new OpensteerError({
@@ -950,9 +1036,17 @@ export class ThreadService {
       requestedBy: actor.userId,
       subject: door?.subject ?? { kind: "person" },
       ...(door?.approved ? { readmit: door.approved } : {}),
+      ...(actor.kind === "person" && actor.agentStop ? { agentStop: actor.agentStop } : {}),
       authoritySource: door?.identity.authoritySource ?? {
         kind: "user-session",
         userId: actor.userId,
+        ...(actor.kind === "person" && actor.agentStop
+          ? {
+              stoppedWithAgent: true,
+              stoppedByConnection: actor.agentStop.connectionId,
+              agentStoppedAt: actor.agentStop.stoppedAt.toISOString(),
+            }
+          : {}),
       },
     });
   }

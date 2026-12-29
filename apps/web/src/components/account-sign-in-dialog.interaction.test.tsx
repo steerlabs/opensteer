@@ -57,7 +57,11 @@ function flowAt(state: AccountSignInState, tabId: TabId | null = null) {
 
 async function mount(
   state: AccountSignInState,
-  options: { readonly onShowTab?: (tabId: TabId) => void; readonly tabId?: TabId } = {},
+  options: {
+    readonly whereLabel?: string;
+    readonly onShowTab?: (tabId: TabId) => void;
+    readonly tabId?: TabId;
+  } = {},
 ) {
   const flow = flowAt(state, options.tabId ?? null);
   const onClose = vi.fn();
@@ -73,7 +77,7 @@ async function mount(
         onDone={vi.fn()}
         onShowTab={options.onShowTab}
         title="Add Codex account"
-        whereLabel="MacBook Pro"
+        whereLabel={options.whereLabel ?? "MacBook Pro"}
       />,
     ),
   );
@@ -85,6 +89,25 @@ function primary(): HTMLAnchorElement {
   if (!link) throw new Error("The main action is missing");
   return link;
 }
+
+it.each(["codex-api-key", "api-key"])(
+  "names the main computer plainly for %s",
+  async (methodId) => {
+    await mount(
+      {
+        ...deviceCode,
+        methodId,
+        methods: [{ inputLabel: "API key", kind: "secret-input", label: "API key", methodId }],
+        session: null,
+      },
+      { whereLabel: "Main" },
+    );
+    expect(document.body.textContent).toContain("Stored only on the computer running Opensteer.");
+    expect(document.body.textContent).not.toMatch(
+      /Runner|engine|Main|device code|redirect address/iu,
+    );
+  },
+);
 
 describe("the one-time code", () => {
   it("copies and opens in one press, then says it is waiting", async () => {

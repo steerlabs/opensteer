@@ -13,6 +13,23 @@ it("a stopped operation says what ended without assuming the connection needs Re
 });
 
 describe("directOperationCopy", () => {
+  it.each([
+    ["browser_connect", "control its own pages in Work"],
+    ["browser_use", "run a script in Work"],
+  ] as const)("puts the sign-in warning beside the browser name for %s", (tool, action) => {
+    const copy = directOperationCopy(
+      tool,
+      { grant: { kind: "browser-profile", profileId: "bpr_test" }, name: "Work", device: null },
+      "Research",
+    );
+    if (tool === "browser_connect") expect(copy.title).toContain("Research");
+    expect(copy.title).toContain("Work");
+    expect(copy.summary).toContain("Research");
+    expect(copy.summary).toContain(
+      `wants to ${action}. It can use and copy every sign-in in this browser.`,
+    );
+  });
+
   it("quotes and bidi-isolates the agent name in titles and summaries", () => {
     const rtlAgent = "\u0639\u0645\u064A\u0644 2";
     const copy = directOperationCopy(

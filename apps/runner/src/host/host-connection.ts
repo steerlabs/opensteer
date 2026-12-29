@@ -1990,7 +1990,7 @@ export class ReconnectingHostConnection {
           acceptsRunPlacement: welcome.acceptsRunPlacement === true,
           hostTransport: this.#hostTransport,
           environmentId: () => requiredEnvironmentId(this.#identity),
-          fail: (reason) => socket.close(1011, reason),
+          fail: (reason) => socket.close(1011, reason.toWellFormed()),
           fence: this.#fence,
           heartbeatNow: () => sendHeartbeat(),
           logger: this.#logger,
@@ -4474,5 +4474,6 @@ function stripHarnessCatalogV2(catalog: HarnessInstanceCatalog): Record<string, 
 function safeErrorMessage(error: unknown): string {
   return (error instanceof Error ? error.message : "Runner connection failed")
     .replace(/runner[_-]enrollment[_-]token[^\s]*/gi, "Runner enrollment token [redacted]")
-    .slice(0, 2_000);
+    .slice(0, 2_000)
+    .toWellFormed();
 }

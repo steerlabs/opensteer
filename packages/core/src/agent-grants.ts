@@ -191,8 +191,10 @@ const AgentGrantInputSchema = z.discriminatedUnion("scope", [
   }),
 ]);
 
+/** Only on a grant as held. Never part of a stored or transmitted grant. */
+export const excludedBrowsers = Symbol("excludedBrowsers");
 export type AgentGrant =
-  | { readonly scope: "everything" }
+  | { readonly scope: "everything"; readonly [excludedBrowsers]?: ReadonlySet<string> }
   | {
       readonly scope: "selected";
       readonly tasks: boolean;
@@ -424,7 +426,10 @@ export function agentGrantAccess(
   target: AgentGrantTarget,
   tool?: import("./access-rule.js").RuledTool,
 ): ResourceAccessLevel | null {
-  if (grant.scope === "everything") return "read-write";
+  if (grant.scope === "everything")
+    return target.kind === "browser-profile" && grant[excludedBrowsers]?.has(target.profileId)
+      ? null
+      : "read-write";
   if (target.kind === "shell" && grant.files?.includes(target.deviceId)) return "read-write";
   const row = grantedResource(grant, target);
   if (!row || givesNothing(row)) return null;
@@ -499,7 +504,9 @@ export function agentGrantToolFamilies(grant: AgentGrant): ReadonlySet<AgentGran
  * nothing is always held.
  */
 export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource): boolean {
-  if (grant.scope === "everything" || givesNothing(resource)) return true;
+  if (grant.scope === "everything")
+    return resource.kind !== "browser-profile" || agentGrantAccess(grant, resource) !== null;
+  if (givesNothing(resource)) return true;
   switch (resource.kind) {
     case "device":
       return grant.resources.some(
@@ -549,7 +556,10 @@ export interface AgentGrantBeyond {
  */
 export function agentGrantBeyond(grant: AgentGrant, within: AgentGrant): AgentGrantBeyond {
   const none = { everything: false, tasks: false, files: [], resources: [] };
-  if (within.scope === "everything") return none;
+  if (within.scope === "everything")
+    return grant.scope === "everything" || !within[excludedBrowsers]
+      ? none
+      : { ...none, resources: grant.resources.filter((row) => !agentGrantHolds(within, row)) };
   if (grant.scope === "everything") return { ...none, everything: true };
   const beyond = (resource: AgentGrantResource) =>
     agentGrantHolds(within, resource) ? [] : [resource];
@@ -757,4 +767,14 @@ export const directWorkConsentVersion = 2;
 
 export function consentAllowsDirectWork(consentVersion: number): boolean {
   return consentVersion >= directWorkConsentVersion;
+}
+
+/**
+ * From this version on the person also read `browserProfileAccessWarning` before they agreed: the
+ * agent may use the cookies of a browser it was given. One below it asks them first.
+ */
+export const signInCopyConsentVersion = 3;
+
+export function consentAllowsSignInCopies(consentVersion: number): boolean {
+  return consentVersion >= signInCopyConsentVersion;
 }

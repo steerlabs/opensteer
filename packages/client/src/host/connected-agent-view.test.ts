@@ -1,6 +1,7 @@
 import { AgentConnectionIdSchema, UserIdSchema, type AgentGrant } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { hostApi, type AgentConnection } from "@opensteer/protocol";
+import { agentBrowserRoom } from "../test-support/agent-consent-cases.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { describe, expect, it } from "vitest";
 import { accessModeOptions, connectionAccessModeOptions } from "./access-modes.js";
@@ -26,10 +27,18 @@ import {
   type AgentGrantDraft,
 } from "./connected-agent-view.js";
 import {
+  agentWords,
   anyoneChatModeDescriptions,
   connectionModeDescriptions,
   ownerChatModeDescriptions,
 } from "./connected-agents-copy.js";
+
+it("distinguishes empty activity from an empty list of chat tasks", () => {
+  expect(agentWords("agent.activity.empty")).toBe(
+    "It hasn’t used any of your browsers, devices or plugins yet.",
+  );
+  expect(agentWords("chat.tasks.empty")).toBe("Nothing yet.");
+});
 
 const now = new Date("2026-11-19T12:00:00Z");
 const profile = "bpr_00000000-0000-4000-8000-000000000003";
@@ -336,12 +345,46 @@ describe("connected agents list", () => {
 });
 
 describe("connected agent identity", () => {
-  it("shows a provider mark only for a platform the Home verified, never for a domain or a name", () => {
-    // A redirect domain proves nothing on its own: without the Home's report, no mark.
+  it("uses service marks only for matching HTTPS sign-in addresses recorded by the Home", () => {
+    const mark = (redirectOrigin: string, extra: Partial<AgentConnection> = {}) =>
+      connectedAgentIdentity(
+        connection({
+          label: "ChatGPT",
+          clientName: "ChatGPT",
+          client: { fingerprint: null, redirectOrigin },
+          ...extra,
+        }),
+      ).providerId;
+    expect(mark("https://chatgpt.com")).toBe("openai");
     expect(
       connectedAgentIdentity(
         connection({ client: { fingerprint: null, redirectOrigin: "https://chatgpt.com" } }),
-      ).providerId,
+      ).who.serviceDestination,
+    ).toBe("Access goes to chatgpt.com.");
+    expect(mark("https://claude.ai")).toBe("anthropic");
+    for (const origin of [
+      "https://stranger.example",
+      "https://chatgpt.com.example.org",
+      "https://sub.chatgpt.com",
+      "http://chatgpt.com",
+      "https://chatgpt.com:444",
+      "https://stranger.example@chatgpt.com",
+      "https://chatgpt.com@stranger.example",
+    ]) {
+      expect(mark(origin)).toBeNull();
+    }
+    expect(mark("https://chatgpt.com", { credential: "token" })).toBeNull();
+    expect(
+      mark("https://chatgpt.com", {
+        identityAtConsent: {
+          kind: "unverified",
+          redirectOrigin: "https://claude.ai",
+          clientName: "ChatGPT",
+          isLoopback: false,
+          recordedAt: "2026-11-03T10:00:00.000Z",
+          directoryRevision: null,
+        },
+      }),
     ).toBeNull();
     expect(
       connectedAgentIdentity(
@@ -406,6 +449,22 @@ describe("connected agent identity", () => {
 });
 
 describe("connected agent detail", () => {
+  it("says what the person's Stop still waits for while the agent stays connected", () => {
+    const pending = connection({ stoppedAt: "2026-11-19T11:30:00.000Z", stopPending: true });
+    const detail = connectedAgentDetail(pending, names, { now });
+    expect(detail.status).toEqual({
+      label: "Stopping…",
+      detail: "It can’t start anything new. What it already began is still ending.",
+      tone: "attention",
+      steps: [],
+    });
+    expect(detail.editable).toBe(true);
+    expect(detail.row.phase).toBe("active");
+    expect(
+      connectedAgentDetail({ ...pending, stopPending: false }, names, { now }).status.label,
+    ).toBe("Stopped");
+  });
+
   it("says Stopped while the person has stopped it, and how it stands once resumed", () => {
     const stoppedAt = "2026-11-19T11:30:00.000Z";
     const stopped = connectedAgentDetail(connection({ stoppedAt }), names, {
@@ -546,7 +605,7 @@ describe("grant drafts", () => {
     expect(grantFromDraft({ ...draft, scope: "everything" })).toEqual({ scope: "everything" });
   });
 
-  it("knows when nothing is chosen and which shared profiles hold sign-ins", () => {
+  it("recognizes an empty draft and names the available browser choices", () => {
     expect(draftChoosesSomething(empty)).toBe(false);
     expect(draftChoosesSomething({ ...empty, newProfile: { homeRunnerId: null } })).toBe(true);
     const shared = toggleDraftResource(
@@ -555,6 +614,7 @@ describe("grant drafts", () => {
       true,
     );
     expect(draftSharedProfiles(shared, names)).toEqual(["Shopping"]);
+    expect(draftSharedProfiles(shared, { profiles: [] })).toEqual([]);
     expect(draftSharedProfiles({ ...shared, scope: "everything" }, names)).toEqual([]);
   });
 
@@ -687,6 +747,77 @@ describe("consent option sources", () => {
     expect(
       agentBrowserOptions({ browserProfiles: [], browserProfileHomes: [], machines }).homes,
     ).toEqual([]);
+  });
+
+  it("offers new profiles only on computers with room, keeping existing profiles", () => {
+    const cloud = "rnr_00000000-0000-4000-8000-000000000001";
+    const mac = "rnr_00000000-0000-4000-8000-000000000002";
+    function options(hostedRoom: number | undefined, homes = [cloud]) {
+      const snapshot = {
+        ...agentBrowserRoom(cloud, hostedRoom),
+        machines,
+        browserProfileHomes: homes,
+        browserProfiles: [{ id: profile, name: "Shopping", homeRunnerId: cloud }],
+      };
+      return agentBrowserOptions(snapshot);
+    }
+    const full = options(0);
+    expect(full.profiles.map((p) => p.id)).toEqual([profile]);
+    expect(full.homes).toEqual([]);
+    expect(startingAgentDraft(full)).toEqual({
+      scope: "selected",
+      tasks: false,
+      resources: [],
+      newProfile: null,
+    });
+    const two = options(0, [cloud, mac]);
+    expect(two.homes?.map((h) => h.runnerId)).toEqual([mac]);
+    expect(startingAgentDraft(two).newProfile).toEqual({ homeRunnerId: mac });
+    expect(startingAgentDraft(options(1)).newProfile).toEqual({ homeRunnerId: cloud });
+    const single = options(undefined);
+    expect(single).toMatchObject({ homes: [], noRoom: { computer: "Cloud Computer" } });
+    expect(startingAgentDraft(single).newProfile).toBeNull();
+    expect(startingAgentDraft(options(undefined, [cloud, mac])).newProfile).toEqual({
+      homeRunnerId: mac,
+    });
+    const local = agentBrowserOptions({
+      browserPlacements: [
+        {
+          kind: "runner",
+          runnerId: mac,
+          label: "MacBook Pro",
+          available: true,
+          environmentIds: [],
+          runtimeId: null,
+        },
+      ],
+      machines,
+      browserProfileHomes: [mac],
+      browserProfiles: [],
+    });
+    expect(local.homes?.map((h) => h.runnerId)).toEqual([mac]);
+    expect(startingAgentDraft(local).newProfile).toEqual({ homeRunnerId: mac });
+  });
+
+  it("holds a refusal for just that computer until the next placement list", () => {
+    const cloud = "rnr_00000000-0000-4000-8000-000000000001";
+    const mac = "rnr_00000000-0000-4000-8000-000000000002";
+    const snapshot = {
+      ...agentBrowserRoom(cloud, 1),
+      browserProfileHomes: [cloud, mac],
+      browserProfiles: [],
+      machines,
+    };
+    const refusal = {
+      runnerId: cloud,
+      placements: snapshot.browserPlacements,
+    };
+    const after = agentBrowserOptions(snapshot, refusal);
+    expect(after.homes?.map((h) => h.runnerId)).toEqual([mac]);
+    expect(after.noRoom).toBeUndefined();
+    expect(after.refusedComputer).toBe("Cloud Computer");
+    const refreshed = { ...snapshot, ...agentBrowserRoom(cloud, 1) };
+    expect(agentBrowserOptions(refreshed, refusal).defaultHome).toBe(cloud);
   });
 
   it("starts a consent on a new profile alone, or on nothing where none can live", () => {

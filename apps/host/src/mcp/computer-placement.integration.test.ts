@@ -1,3 +1,4 @@
+import { commandActivity } from "../commands/activity.js";
 import { macAppTarget } from "./device-things.test-support.js";
 import {
   createId,
@@ -556,6 +557,89 @@ describeStore("computerId placement and live facts", (it) => {
     const homeTaskId = ThreadIdSchema.parse(
       (onHome.structuredContent as { taskId: string }).taskId,
     );
+    const sent = await selected.client.callTool({
+      name: "opensteer_task_send",
+      arguments: { taskId: homeTaskId, message: "Check the time", delivery: "queue" },
+    });
+    expect(sent.isError, JSON.stringify(sent.content)).not.toBe(true);
+    const history = await commandActivity(
+      store.database,
+      { name: async () => null },
+      {
+        userId: f.userId,
+        connectionId: selected.id,
+      },
+    );
+    const task = { id: homeTaskId, title: "Home task" };
+    expect(history.entries).toMatchObject([
+      { type: "thread.sendMessage", task },
+      { type: "thread.start", task },
+    ]);
+    const message = await store.database
+      .selectFrom("threadInputs")
+      .select(["messageId"])
+      .where("threadId", "=", homeTaskId)
+      .where("state", "=", "pending")
+      .orderBy("createdAt", "desc")
+      .executeTakeFirstOrThrow();
+    const queued = {
+      threadId: homeTaskId,
+      requestedBy: f.userId,
+      messageId: message.messageId,
+      beforeMessageId: null,
+    };
+    await store.moveThreadInput({ ...queued, idempotencyKey: "person-moved" });
+    await store.moveThreadInput({
+      ...queued,
+      idempotencyKey: "agent-moved",
+      authority: {
+        kind: "connection",
+        connectionId: selected.id,
+        userId: f.userId,
+        accessMode: "full-access",
+      },
+    });
+    await store.cancelThreadInput({
+      threadId: homeTaskId,
+      requestedBy: f.userId,
+      messageId: message.messageId,
+      idempotencyKey: "person-cancelled",
+    });
+    const after = await commandActivity(
+      store.database,
+      { name: async () => null },
+      { userId: f.userId, connectionId: selected.id },
+    );
+    expect(after.entries).toMatchObject([
+      { type: "thread.input.move", task },
+      { type: "thread.start", task },
+    ]);
+    const receipts = await store.database
+      .selectFrom("commands")
+      .select("authoritySource")
+      .where("idempotencyKey", "in", ["person-moved", "person-cancelled"])
+      .execute();
+    expect(receipts.map((row) => row.authoritySource.kind)).toEqual([
+      "user-session",
+      "user-session",
+    ]);
+    // An older receipt that copied the input's original sender is not evidence of a move.
+    await store.database
+      .updateTable("commands")
+      .set({
+        authoritySource: sql`jsonb_build_object('kind','connection','connectionId',${selected.id}::text)`,
+      })
+      .where("idempotencyKey", "=", "person-moved")
+      .execute();
+    expect(
+      (
+        await commandActivity(
+          store.database,
+          { name: async () => null },
+          { userId: f.userId, connectionId: selected.id },
+        )
+      ).entries,
+    ).toEqual(after.entries);
     expect(
       (
         await store.database
@@ -987,6 +1071,62 @@ describeStore("computerId placement and live facts", (it) => {
         access: { policy: { use: false, apps: true } },
       },
     ]);
+  });
+
+  it("gives the same empty discovery with no computer and with another agent's computer", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("discovery-placement");
+    const { store } = storeFixture;
+    const connected = new Set<RunnerId>();
+    const administration = new AdministrationToolHandlers(
+      new AdministrationService(
+        {
+          store,
+          runners: {
+            isRunnerConnected: (id: RunnerId) => connected.has(id),
+            wakesForWork: () => false,
+          },
+        } as unknown as AdministrationDependencies,
+        vi.fn(),
+      ),
+    );
+    const url = await serveMcp(storeFixture, { administration });
+    const agent = await connection(store, url, {
+      userId: home.userId,
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    const discover = async (client: typeof agent.client) =>
+      (await client.callTool({ name: "discover", arguments: {} })).structuredContent;
+    const empty = await discover(agent.client);
+    expect(empty).toEqual({
+      items: [],
+      nextCursor: null,
+      next: "No browser, app or plugin is listed here. No computer can run tasks right now.",
+    });
+
+    const laptop = await seedComputer(store, {
+      name: "Laptop",
+      ownerId: home.userId,
+      withEngine: true,
+    });
+    connected.add(laptop.runnerId);
+    const other = await connection(store, url, {
+      userId: home.userId,
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [], files: [laptop.deviceId] },
+    });
+    expect(await discover(other.client)).toHaveProperty(
+      "next",
+      "No browser, app or plugin is listed here. You can start tasks with opensteer_task_create.",
+    );
+    expect(await discover(agent.client)).toEqual(empty);
+    connected.add(home.runnerId);
+    expect(await discover(agent.client)).toHaveProperty(
+      "next",
+      "No browser, app or plugin is listed here. You can start tasks with opensteer_task_create.",
+    );
   });
 
   it("says canRunTasks exactly where naming the computer is admitted, and refuses a temporary computer while it is gone", async ({

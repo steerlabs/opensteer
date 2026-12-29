@@ -389,6 +389,14 @@ describe("a Device's row", () => {
     expect(row(machine("MacBook Air", { access: access("ask", false) })).detail).toBe(
       "Awake · No access",
     );
+    expect(
+      row(
+        machine("MacBook Air", {
+          status: "offline",
+          access: access("ask", false),
+        }),
+      ).detail,
+    ).toContain("No access");
     // Where this person may not see the choice, it says only that it is awake.
     expect(
       row({ ...machine("MacBook Air", { access: null }), capabilities: undefined }).detail,

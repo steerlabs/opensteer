@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentSignInLink,
   claudeCodeAddCommand,
   claudeConnectorLink,
   codexAddCommand,
@@ -15,6 +16,22 @@ import {
   vscodeAddCommand,
   type ConnectAgentId,
 } from "./agent-setup.js";
+
+it("offers only the corresponding chat service when it is not already connected", () => {
+  expect(agentSignInLink("codex", ["anthropic"])).toEqual({
+    agent: "chatgpt",
+    service: "ChatGPT",
+    label: "Connect ChatGPT",
+  });
+  expect(agentSignInLink("claude", ["openai"])).toEqual({
+    agent: "claude",
+    service: "Claude",
+    label: "Connect Claude",
+  });
+  expect(agentSignInLink("claude", ["anthropic"])).toBeNull();
+  expect(agentSignInLink("codex", ["openai"])).toBeNull();
+  expect(agentSignInLink("cursor", [])).toBeNull();
+});
 
 const address = "https://mac.connect.example/internal/v1/mcp";
 
@@ -95,7 +112,25 @@ describe("the links and commands that add Opensteer to an agent", () => {
     expect(() => accessTokenSetup(address, "ost_mcp_x'; rm -rf /")).toThrow("Not an access token");
   });
 
-  it("gives every tile one action and one step, and only Any MCP client a token fallback", () => {
+  it("takes ChatGPT through installing the plugin and connecting", () => {
+    const { action, steps, note } = setupCard("chatgpt", address);
+    expect(action).toEqual({
+      kind: "address",
+      value: address,
+      open: { label: "Open ChatGPT", href: "https://chatgpt.com/plugins" },
+    });
+    expect(steps).toEqual([
+      "In Plugins, choose +, then Add custom MCP server.",
+      "Name it Opensteer. Under Server URL, paste the address you copied.",
+      "Choose OAuth. Read the warning and tick the box if you agree.",
+      "Choose Create as a plugin, then Install plugin and Connect.",
+    ]);
+    expect(note).toEqual({
+      summary: "Can't find it?",
+      body: "An admin allows Create plugins with MCPs in Workspace settings → Permissions & roles.",
+    });
+  });
+  it("gives every tile one action and its instructions, and only Any MCP client a token fallback", () => {
     const ids = [...connectTiles.map(({ id }) => id), ...moreAgents.map(({ id }) => id)];
     expect(new Set(ids).size).toBe(ids.length);
     expect(connectTiles).toHaveLength(12);
@@ -106,7 +141,8 @@ describe("the links and commands that add Opensteer to an agent", () => {
         .filter((id) => id !== "more")
         .map((id) => {
           const card = setupCard(id as ConnectAgentId, address);
-          expect(card.step.length, id).toBeGreaterThan(0);
+          expect(card.steps.length, id).toBeGreaterThan(0);
+          for (const step of card.steps) expect(step.length, id).toBeGreaterThan(0);
           expect(card.expectsSignIn, id).toBe(id !== "other");
           expect(card.tokenFallback, id).toBe(id === "other");
           return [id, card.action.kind];

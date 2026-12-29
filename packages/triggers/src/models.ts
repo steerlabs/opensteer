@@ -13,6 +13,7 @@ import {
   utf8ByteLength,
 } from "@opensteer/core";
 import { z } from "zod";
+import { MAX_CRON_LENGTH } from "./bounds.js";
 import { AutomationScriptSchema, AutomationScriptViewSchema } from "./script.js";
 
 export const TriggerStatusSchema = z.enum(["active", "paused", "archived"]);
@@ -29,7 +30,7 @@ export const TriggerScheduleSchema = z.discriminatedUnion("kind", [
     payload: z.unknown().optional(),
   }),
   z.strictObject({
-    expression: z.string().trim().min(1).max(255),
+    expression: z.string().trim().min(1).max(MAX_CRON_LENGTH),
     kind: z.literal("cron"),
     payload: z.unknown().optional(),
     timezone: z.string().trim().min(1).max(255),
@@ -300,7 +301,7 @@ export function triggerOccurrenceErrorMessage(error: unknown): string | null {
 export const TriggerSourceInputSchema = z
   .strictObject({
     at: IsoDateTimeSchema.optional(),
-    cron: z.string().trim().min(1).max(255).optional(),
+    cron: z.string().trim().min(1).max(MAX_CRON_LENGTH).optional(),
     kind: z.enum(["schedule", "webhook", "watch"]),
     payload: z.unknown().optional(),
     timezone: z.string().trim().min(1).max(255).optional(),

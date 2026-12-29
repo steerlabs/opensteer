@@ -187,6 +187,43 @@ function shareIsInside(inner: readonly string[], outer: readonly string[]): bool
   return outer.every((component, index) => component === inner[index]);
 }
 
+// Desktop stores profiles under the app-data directory, either directly or
+// in Electron's session tree (desktopDeploymentPaths).
+const browserProfileRoots = [
+  ["library", "application support"],
+  [".config"],
+  ["appdata", "roaming"],
+].flatMap((base) => [
+  [...base, "opensteer", "session", "browser-profiles"],
+  [...base, "opensteer", "browser-profiles"],
+]);
+
+/**
+ * A read-only share can expose profile data too. Compare whole components
+ * in either direction. Unknown layouts and ambiguous paths count as possible
+ * access. A path alone cannot reveal a link target on another computer.
+ */
+export function sharesMayReachBrowserProfiles(shares: readonly MachineAccessShare[]): boolean {
+  return shares.some(({ path }) => {
+    const expanded = path.startsWith("~\\")
+      ? "C:\\Users\\_" + path.slice(1)
+      : path.replace(/^~(?=\/|$)/u, "/home/_");
+    const parts = machineAccessShareComponents(expanded)?.map((part) => part.toLowerCase());
+    if (!parts || parts.some((part) => /[~\\]| -> |\.lnk$/u.test(part))) return true;
+    if (/^[a-z]:$/u.test(parts[0]!)) parts.shift();
+    const root = parts[0];
+    if (root !== "users" && root !== "home" && root !== "root") return true;
+    const relative = parts.slice(root === "root" ? 1 : 2);
+    if (relative.includes("browser-profiles")) return true;
+    const folder = relative.map((part) =>
+      /^opensteer (beta|development|test|trial)$/u.test(part) ? "opensteer" : part,
+    );
+    return browserProfileRoots.some(
+      (profile) => shareIsInside(profile, folder) || shareIsInside(folder, profile),
+    );
+  });
+}
+
 /**
  * Every reason a set of shares cannot be stored, each a complete sentence that
  * names the folders involved.

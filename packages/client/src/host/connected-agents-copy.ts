@@ -3,7 +3,11 @@ import {
   chatEndedMessage,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import { agentConnectionVerificationChangedMessage } from "@opensteer/protocol";
+import {
+  agentConnectionVerificationChangedMessage,
+  allBrowsersAccessWarning,
+  selectedBrowsersAccessWarning,
+} from "@opensteer/protocol";
 import { plainSentence, sentenceWith, type SentencePart } from "./sentence-parts.js";
 
 /**
@@ -114,20 +118,18 @@ export const connectedAgentsCopy = {
   "consent.scope.selected.label": "Choose what it can use",
   "consent.scope.selected.detail": "Only what you pick below.",
   "consent.scope.everything.label": "Everything Opensteer can do",
-  "consent.scope.everything.detail":
-    "Every browser profile, app, plugin and device, and Tasks. For an agent you trust as much as yourself.",
+  "consent.scope.everything.detail": `All devices, apps, plugins, Tasks and shared browsers. ${allBrowsersAccessWarning} For an agent you trust as much as yourself.`,
   "consent.scope.everything.settingsNote": "Changing your settings also needs Full access.",
   "consent.scope.nothingChosen":
     "{agent} can connect, but can’t use anything until you choose something.",
   "consent.browser.title": "Browser",
-  "consent.browser.newProfile": "New dedicated profile",
+  "consent.browser.newProfile": "A browser of its own",
   "consent.browser.newProfile.detail": "Starts signed out. Sign in only to what it needs.",
   "consent.browser.existing.summary": "Signed in to the sites you use there",
   "consent.browser.keepOn": "Keep it on",
   "consent.browser.shareWarning":
-    "{agent} can use every site you’re signed in to in {profile}, as you. A new profile starts signed out.",
-  "consent.browser.pickerFooter":
-    "{agent} gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
+    "{agent} can use {profile} as you. {warning} A new profile starts signed out.",
+  "consent.browser.pickerFooter": `{agent} gets full control of each profile you pick. ${selectedBrowsersAccessWarning} It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in. Once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.`,
   "consent.browser.device.online": "{device} · Online",
   "consent.browser.device.offline": "{device} · Offline",
   "consent.browser.device.unknown": "Not opened on a device yet",
@@ -147,11 +149,11 @@ export const connectedAgentsCopy = {
   "consent.name.title": "Name",
   "consent.name.placeholder": "Connection name",
   "consent.finePrint":
-    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it.",
   "consent.finePrint.everything":
-    "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+    "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
   "consent.finePrint.everythingFull":
-    "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+    "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings.",
   "consent.allow": "Allow",
   "consent.allowing": "Allowing…",
   "consent.deny": "Deny",
@@ -162,7 +164,7 @@ export const connectedAgentsCopy = {
   "consent.missing": "This connection request is missing. Start again from the agent.",
   "consent.code.label": "Code",
   "consent.code.shown":
-    "When Opensteer asks for a code to approve this agent, enter this one. Only enter it on your own devices.",
+    "The Opensteer app asks for this code when you approve. Only enter it on your own devices.",
   "consent.code.prompt": "Enter the code shown where you started connecting {agent}.",
   "consent.code.placeholder": "6-digit code",
   "consent.code.warning":
@@ -174,9 +176,11 @@ export const connectedAgentsCopy = {
   "consent.finishing": "Approved. Finishing the connection…",
   "consent.finishIn": "Finish in {agent}",
   "consent.answeredElsewhere": "Done. {agent} finishes connecting where it started.",
+  "consent.browser.may":
+    "Starts signed out. {agent} might work there without asking, sending and buying included.",
+  "consent.browser.own":
+    "Starts signed out. {agent} can work there without asking, sending and buying included.",
   "consent.expected": "You started connecting {agent} a moment ago.",
-  "consent.unexpected":
-    "You didn’t start connecting {agent} from Opensteer. Only allow it if you started it yourself.",
   "consent.sameAgentWaiting":
     "{count} sign-ins for {agent} are waiting. Enter the code shown where you started.",
   "consent.deniedElsewhere": "Denied. {agent} isn’t connected.",
@@ -207,8 +211,11 @@ export const connectedAgentsCopy = {
   "consent.edge.openDevices": "Open Devices",
   "consent.launch.title": "Review the agent in Opensteer",
   "consent.launch.lead":
-    "Open the Opensteer app on this {device} to choose what the agent can do. This link carries no sign-in and approves nothing.",
+    "An agent wants to connect. Open the Opensteer app on this {device} to choose what it can do. Nothing is allowed until you say so.",
+  "consent.launch.signInLead":
+    "An agent wants to connect. Open the Opensteer app on this {device}, or sign in here, to choose what it can do. Nothing is allowed until you say so.",
   "consent.launch.open": "Open Opensteer",
+  "consent.launch.signIn": "Sign in here",
   "consent.launch.qr": "Or scan with your phone to review it there.",
   "consent.launch.qrLabel": "Code that opens this request in Opensteer on your phone",
   "consent.launch.invalid": "This connection request is invalid. Start again from the agent.",
@@ -221,6 +228,11 @@ export const connectedAgentsCopy = {
   "common.cancel": "Cancel",
 
   "agent.status.working": "Working now",
+  "agent.status.stoppingDetail":
+    "It can’t start anything new. What it already began is still ending.",
+  "agent.status.awaitingStop":
+    "It can’t start anything new. Opensteer hasn’t heard yet that everything it began has ended.",
+  "agent.status.stoppedUntilResume": "Stopped until you press Resume.",
   "agent.status.stopped": "Stopped",
   "agent.status.stoppedDetail": "You stopped it. It can’t do anything until you resume it.",
   "agent.status.idle": "Not doing anything",
@@ -358,7 +370,7 @@ export const connectedAgentsCopy = {
   "agent.activity.title": "Recent activity",
   "agent.activity.unavailable":
     "This Opensteer doesn’t keep a list of what connected agents did yet.",
-  "agent.activity.empty": "Nothing yet.",
+  "agent.activity.empty": "It hasn’t used any of your browsers, devices or plugins yet.",
   "agent.about.title": "About",
   "agent.about.name": "Name",
   "agent.about.says": "Calls itself",
@@ -408,7 +420,7 @@ export const connectedAgentsCopy = {
     "You deleted the browser profile {agent} was using. Part of its work may have happened. Check before you rely on it.",
   "disconnect.uncertain.device": "It was on {device}.",
   "grant.device": "Everything on {device}",
-  "grant.deviceApps": "All apps on {device}",
+  "grant.deviceApps": "All allowed apps on {device}",
   "grant.guestBrowser": "Guest browser on {device}",
   "grant.removedDevice": "a removed device",
   "grant.someDevice": "a device",

@@ -6,7 +6,7 @@ exports[`snapshots the personal guide and model-facing inventory 1`] = `
 discover lists what is shared, with the IDs the tools below take.
 Available directly: browser_use for one script or browser_connect for a CDP endpoint (Playwright or Puppeteer); computer_use for a device script; plugin_call for a plugin.
 The person can watch what you do and stop it at any time.
-If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.
+When a call is waiting for the person, tell them Opensteer is waiting for their OK and share the question link if provided. If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.
 For pending plugin input, use plugin_resume with the returned executionId instead.
 If a call returns unknown or breaks off without an answer, it may have happened. Check the current state before acting again. For stopped_by_person or a stopped ending, ask before restarting the work. For declined_by_person, do not retry that action.
 opensteer_task_* tools drive tasks run by the person's own agents; their taskId names such a task and nothing you do directly.
@@ -881,7 +881,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "connection",
     ],
-    "description": "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
+    "description": "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile). Use the returned connect line once within a minute, before expiresAt. The connection lasts as long as your access. Supervised approvals and exclusive connections last at most 10 minutes.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

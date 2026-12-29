@@ -47,7 +47,10 @@ import {
   lookForDueWork,
 } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { connectPluginMac } from "../apps/host/src/runtime/plugin-mac.test-support.js";
-import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
+import {
+  callAndWait,
+  connectAgent,
+} from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
   connectCallerMachine,
@@ -319,7 +322,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
         input: Record<string, unknown>,
         operationKey = randomUUID(),
       ) =>
-        connected.call("plugin_call", {
+        callAndWait(connected, "plugin_call", {
           operationKey,
           reason: "Security review call",
           calls: { path: `tools.${pluginSlug}.${tool}`, input },
@@ -617,6 +620,12 @@ async function readBody(req: IncomingMessage): Promise<string> {
       const { work, personal, shared, slug, pluginId } = mailboxes;
       const { call } = await trigger("trigger-plugin");
       const before = registry.requests.length;
+      // Each set of accounts has its own listing. Wait for it before making the call once.
+      const listed = async (tool: string) => {
+        const path = `tools.${slug}.${tool}`;
+        const reply = await soon(() => call("plugin_describe", { paths: [path] }));
+        expect(reply.structuredContent).toMatchObject({ items: [{ path }] });
+      };
       const read = (input: object) => ({ calls: { path: `tools.${slug}.named.read`, input } });
       const refused = async (name: string, args: Record<string, unknown>) => {
         const told = JSON.stringify(await call(name, args));
@@ -628,12 +637,14 @@ async function readBody(req: IncomingMessage): Promise<string> {
       };
 
       await env.rule(pluginId, work, "ask");
+      await listed("named.read");
       await refused("plugin_call", read(named(work)));
       await refused("plugin_execute", {
         code: `return { list: await tools.${slug}.list({}), ask: await tools.${slug}.named.read(${JSON.stringify(named(work))}) };`,
       });
       // The only one there is, which the call doesn't name.
       for (const other of [personal, shared]) await env.rule(pluginId, other, "refuse");
+      await listed("writeAny");
       await refused("plugin_call", { calls: { path: `tools.${slug}.writeAny`, input: {} } });
       // The plugin itself may be used, so a tool it does not have is just that.
       const absent = `tools.${slug}.never.there`;
@@ -648,6 +659,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
       }
       // Several that ask, and none it may use.
       await env.rule(pluginId, personal, "ask");
+      await listed("named.read");
       await refused("plugin_call", read({ input: {} }));
       // The whole plugin.
       for (const account of [work, personal, shared]) await env.rule(pluginId, account, null);

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ChildCdpCommandInterrupted,
+  pageCookieMethods,
+  profileCookieMethods,
   SessionCdpRouter,
   SessionCdpRouterError,
   type BrowserCdpBackend,
@@ -37,9 +40,17 @@ class FakeChannel implements CdpChannel {
     return Promise.resolve();
   }
 
-  onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void {
+  detached: (() => void) | undefined;
+  onEvent(
+    listener: (method: string, parameters: CdpParameters) => void,
+    detached?: () => void,
+  ): () => void {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    if (detached) this.detached = detached;
+    return () => {
+      this.listeners.delete(listener);
+      if (detached) this.detached = undefined;
+    };
   }
 
   async send(method: string, parameters?: CdpParameters): Promise<unknown> {
@@ -321,8 +332,9 @@ describe("SessionCdpRouter", () => {
       expect(announced("Target.targetCreated", root)).toEqual(
         targets(["seed", targetId, "popup"]).targetInfos,
       );
+      // The popup was attached automatically and again by the client.
       expect(announced("Target.attachedToTarget", root)).toEqual(
-        targets(["seed", targetId, "popup"]).targetInfos,
+        targets(["seed", targetId, "popup", "popup"]).targetInfos,
       );
     }
     await router.close();
@@ -690,6 +702,265 @@ describe("SessionCdpRouter", () => {
     },
   );
 
+  it("attaches pages for tab filters and answers client setup without browser effects", async () => {
+    const backend = new FakeBackend();
+    backend.targetInfos = [{ targetId: "seed", type: "page" }];
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", { wholeContext: false, connection: true });
+    const events: CdpEvent[] = [];
+    client.onEvent((event) => events.push(event));
+    const enable = (filter: unknown) =>
+      client.send({
+        method: "Target.setAutoAttach",
+        parameters: { autoAttach: true, flatten: true, filter },
+      });
+    await expect(enable([{ exclude: 1 }])).rejects.toThrow("Invalid CDP target filter.");
+    await enable([{ type: "worker" }]);
+    expect(backend.channels.size).toBe(0);
+    await enable([{ type: "page", exclude: true }, {}]);
+    const sessionId = String(
+      events.find((e) => e.method === "Target.attachedToTarget")!.parameters.sessionId,
+    );
+    for (const method of ["Audits.enable", "Audits.disable"]) {
+      await expect(client.send({ method, sessionId })).resolves.toEqual({});
+      await expect(client.send({ method })).rejects.toThrow();
+    }
+    expect(backend.channels.get("seed")!.commands.some((c) => c.method.startsWith("Audits."))).toBe(
+      false,
+    );
+    const method = "Browser.setDownloadBehavior";
+    const parameters = { behavior: "allowAndName", eventsEnabled: true };
+    await expect(client.send({ method, parameters })).resolves.toEqual({});
+    await expect(client.send({ method, parameters, sessionId })).rejects.toThrow();
+    await expect(
+      client.send({ method, parameters: { ...parameters, eventsEnabled: false } }),
+    ).rejects.toThrow();
+    expect(backend.commands.some((c) => c.method === method)).toBe(false);
+    await expect(client.send({ method: "Target.createBrowserContext" })).rejects.toThrow(
+      "This browser already has its context. Open a page in it: browser.contexts()[0].newPage() in Playwright, browser.newPage() in Puppeteer.",
+    );
+    await expect(client.send({ method: "Target.disposeBrowserContext" })).rejects.toThrow(
+      "is not available in this browser",
+    );
+    await enable([{ type: "worker" }]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        method: "Target.detachedFromTarget",
+        parameters: expect.objectContaining({ sessionId }),
+      }),
+    );
+    await expect(client.send({ method: "Page.enable", sessionId })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await router.close();
+  });
+
+  it.each([true, false])(
+    "discovers the virtual browser once without granting a target (connected %s)",
+    async (connection) => {
+      const backend = new FakeBackend();
+      backend.targetInfos = [
+        { type: "browser", targetId: "physical", title: "private" },
+        { type: "page", targetId: "seed" },
+      ];
+      const router = new SessionCdpRouter(backend);
+      router.registerSession("a", "seed", async () => true, "/files/a");
+      const client = router.openStandardClient("a", { wholeContext: false, connection });
+      const browsers: CdpParameters[] = [];
+      client.onEvent(({ method, parameters }) => {
+        const info = parameters.targetInfo as CdpParameters;
+        if (method === "Target.targetCreated" && info.type === "browser") browsers.push(info);
+      });
+      const discover = (filter: CdpParameters[]) =>
+        client.send({
+          method: "Target.setDiscoverTargets",
+          parameters: { discover: true, filter },
+        });
+      await discover([{ type: "browser", exclude: true }, {}]);
+      expect(browsers).toEqual([]);
+      await discover([{}]);
+      await discover([{}]);
+      await discover([{ type: "browser" }]);
+      const targetId = "browser_a";
+      expect(browsers).toEqual([
+        { type: "browser", targetId, attached: true, canAccessOpener: false, title: "", url: "" },
+      ]);
+      await expect(client.send({ method: "Target.getTargetInfo" })).resolves.toEqual({
+        targetInfo: browsers[0],
+      });
+      expect(router.listOwnedTargets("a")).toEqual(["seed"]);
+      for (const method of ["Target.attachToTarget", "Target.closeTarget", "Target.activateTarget"])
+        await expect(client.send({ method, parameters: { targetId } })).rejects.toMatchObject({
+          code: "forbidden",
+        });
+      await expect(client.send({ method: "Browser.close" })).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      expect(backend.commands.every(({ method }) => method === "Target.getTargets")).toBe(true);
+      await router.close();
+    },
+  );
+
+  it("discovers existing and newly opened pages with a tab-only filter", async () => {
+    const backend = new FakeBackend();
+    const seed = { targetId: "seed", type: "page" };
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", { wholeContext: false });
+    const events: CdpEvent[] = [];
+    client.onEvent((e) => events.push(e));
+    vi.spyOn(backend, "send").mockImplementationOnce(async (_, params) => ({
+      targetInfos: ((params?.filter ?? []) as { type: string }[]).some((e) => e.type === "page")
+        ? [seed]
+        : [],
+    }));
+    await client.send({
+      method: "Target.setDiscoverTargets",
+      parameters: { discover: true, filter: [{ type: "tab" }] },
+    });
+    router.claimPopup("a", "new", "seed");
+    backend.emit("Target.targetCreated", { targetInfo: { type: "page", targetId: "new" } });
+    expect(events.map((e) => (e.parameters.targetInfo as CdpParameters).targetId)).toEqual([
+      "seed",
+      "new",
+    ]);
+    await router.close();
+  });
+
+  it.each([
+    "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup",
+    "https://home.example/private",
+  ])("drops a popup that reaches %s during attachment", async (url) => {
+    const backend = new FakeBackend();
+    const popup = { targetId: "popup", type: "page", url: "", openerId: "seed" };
+    backend.targetInfos = [popup];
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    await router.setHomeAddresses({
+      origins: ["https://home.example"],
+      loopbackPorts: [],
+      accountOrigins: [],
+    });
+    const client = router.openStandardClient("a", { wholeContext: false, connection: true });
+    router.claimPopup("a", "popup", "seed");
+    const events: CdpEvent[] = [];
+    client.onEvent((e) => events.push(e));
+    backend.prepareChannel = () =>
+      backend.emit("Target.targetInfoChanged", { targetInfo: { ...popup, url } });
+    await expect(
+      client.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "popup", flatten: true },
+      }),
+    ).rejects.toThrow("That page is not available here.");
+    expect(events).toEqual([]);
+    expect(backend.channels.get("popup")?.closed).toBe(true);
+    await router.close();
+  });
+
+  it.each(["attach", "address check"])(
+    "ends a late channel once when Stop arrives during %s",
+    async (stage) => {
+      const backend = new FakeBackend();
+      const control = vi.fn();
+      backend.setConnectionControlled = control;
+      backend.targetInfos = [{ targetId: "seed", type: "page" }];
+      const router = new SessionCdpRouter(backend);
+      router.registerSession("a", "seed", async () => true, "/files/a");
+      const client = router.openStandardClient("a", { wholeContext: false, connection: true });
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const gone = Promise.withResolvers<void>();
+      const channel = Object.assign(new FakeChannel(), { gone: () => gone.promise });
+      const close = vi.spyOn(channel, "close");
+      if (stage === "address check") {
+        Object.assign(backend, {
+          setHomeAddresses: (_home: unknown, leave: (id: string) => Promise<void>) => leave("seed"),
+        });
+        await router.setHomeAddresses({
+          origins: ["https://home.example"],
+          loopbackPorts: [],
+          accountOrigins: [],
+        });
+        channel.results.set(
+          "Page.getFrameTree",
+          resume.promise.then(() => ({ frameTree: { frame: { url: "about:blank" } } })),
+        );
+        const send = channel.send.bind(channel);
+        channel.send = (method, parameters) => {
+          entered.resolve();
+          return send(method, parameters);
+        };
+      }
+      backend.attach = async () => {
+        if (stage === "attach") {
+          entered.resolve();
+          await resume.promise;
+        }
+        return channel;
+      };
+      const settled = vi.fn();
+      void client.settled.then(settled);
+      const opening = client.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed" },
+      });
+      await entered.promise;
+      client.close();
+      await expect(opening).rejects.toThrow("CDP connection closed");
+      if (stage === "attach") resume.resolve();
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(control).not.toHaveBeenCalled();
+        expect(channel.commands.map((c) => c.method)).not.toContain("Runtime.enable");
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(settled).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        gone.resolve();
+        await client.settled;
+        await router.close();
+      }
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("announces a popup with the URL it reached while its channel opened", async () => {
+    const backend = new FakeBackend();
+    const popup = { targetId: "popup", type: "page", url: "", openerId: "seed" };
+    backend.targetInfos = [{ targetId: "seed", type: "page" }, popup];
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", { wholeContext: false, connection: true });
+    await client.send({
+      method: "Target.setAutoAttach",
+      parameters: { flatten: true, autoAttach: true },
+    });
+    const opened = Promise.withResolvers<unknown>();
+    client.onEvent((event) => {
+      if (event.method === "Target.attachedToTarget") opened.resolve(event.parameters.targetInfo);
+    });
+    backend.prepareChannel = () =>
+      backend.emit("Target.targetInfoChanged", {
+        targetInfo: { ...popup, url: "https://example.test/" },
+      });
+    router.claimPopup("a", "popup", "seed");
+    expect(await opened.promise).toMatchObject({ targetId: "popup", url: "https://example.test/" });
+    await router.close();
+  });
+
+  it("admits 512 outstanding commands and refuses the next one immediately", async () => {
+    const router = new SessionCdpRouter(new FakeBackend());
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", { wholeContext: false });
+    const send = () => client.send({ method: "Browser.getVersion" });
+    const batch = Promise.all(Array.from({ length: 512 }, send));
+    await expect(send()).rejects.toMatchObject({ code: "too_large" });
+    await batch;
+    await router.close();
+  });
+
   it("opens a virtual browser root and announces only owned pages before replying", async () => {
     const backend = new FakeBackend();
     const root = { targetId: "root-a", type: "page", browserContextId: "profile" };
@@ -711,7 +982,7 @@ describe("SessionCdpRouter", () => {
         method: "Browser.setDownloadBehavior",
         parameters: { behavior: "allowAndName", downloadPath: "/agent", eventsEnabled: true },
       }),
-    ).rejects.toThrow("requires a whole browser context grant");
+    ).resolves.toEqual({});
     await expect(enabled).resolves.toEqual({});
     const attached = events.filter((event) => event.method === "Target.attachedToTarget");
     expect(attached).toEqual([
@@ -729,17 +1000,16 @@ describe("SessionCdpRouter", () => {
     await expect(client.send({ method: "Target.getTargetInfo" })).resolves.toMatchObject({
       targetInfo: { type: "browser", targetId: "browser_a" },
     });
-    await expect(
-      client.send({
-        method: "Target.attachToTarget",
-        parameters: { targetId: "root-a", flatten: true },
-      }),
-    ).resolves.toEqual({ sessionId });
-    expect([...backend.channels.keys()]).toEqual(["root-a"]);
-    expect(backend.commands).toEqual([
-      { method: "Target.getTargetInfo", parameters: { targetId: "root-a" } },
-    ]);
-    expect(events).toEqual(attached);
+    const automatic = backend.channels.get("root-a")!;
+    const manual = await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "root-a", flatten: true },
+    });
+    expect(manual).not.toEqual({ sessionId });
+    expect(events.at(-1)).toMatchObject({ method: "Target.attachedToTarget", parameters: manual });
+    const tool = backend.channels.get("root-a")!;
+    expect(tool).not.toBe(automatic);
+    expect(events).toHaveLength(2);
 
     await client.send({ method: "Target.detachFromTarget", parameters: { sessionId } });
     expect(events.at(-1)).toMatchObject({
@@ -755,6 +1025,9 @@ describe("SessionCdpRouter", () => {
       parameters: explicit,
     });
     expect(explicit).not.toEqual({ sessionId });
+    expect(explicit).not.toEqual(manual);
+    expect(automatic.closed).toBe(true);
+    expect(tool.closed).toBe(false);
     await router.close();
   });
 
@@ -1402,44 +1675,6 @@ describe("SessionCdpRouter", () => {
     await expect(
       owner.send({ method: "Target.getTargetInfo", parameters: { targetId: "worker" } }),
     ).rejects.toMatchObject({ code: "forbidden" });
-    await router.close();
-  });
-
-  it("keeps the physical parent channel until pending child work is acknowledged", async () => {
-    const backend = new FakeBackend();
-    backend.dedicatedContext = true;
-    backend.targetInfos = [{ targetId: "root", type: "page" }];
-    const router = new SessionCdpRouter(backend);
-    router.registerSession("a", "root", async () => true, "/files/a");
-    const client = router.openStandardClient("a", { wholeContext: true });
-    const child = Promise.withResolvers<string>();
-    client.onEvent((event) => {
-      if (event.method === "Target.attachedToTarget" && event.sessionId)
-        child.resolve(String(event.parameters.sessionId));
-    });
-    await client.send({ method: "Target.attachToTarget", parameters: { targetId: "root" } });
-    const channel = backend.channels.get("root")!;
-    channel.emit("Target.attachedToTarget", {
-      targetInfo: { targetId: "worker", type: "worker" },
-      sessionId: "physical-worker",
-    });
-    const { promise: childSession } = child;
-    const command = expect(
-      client.send({ method: "Runtime.evaluate", sessionId: await childSession }),
-    ).rejects.toThrow("CDP connection closed");
-    const { id } = JSON.parse(String(channel.commands.at(-1)?.parameters?.message));
-    expect(id).toBe(1);
-    client.close();
-    await command;
-    expect(channel.closed).toBe(false);
-    expect(router.hasExclusiveContextClient).toBe(true);
-    channel.emit("Target.receivedMessageFromTarget", {
-      sessionId: "physical-worker",
-      message: JSON.stringify({ id, result: {} }),
-    });
-    await client.settled;
-    expect(channel.closed).toBe(true);
-    expect(router.hasExclusiveContextClient).toBe(false);
     await router.close();
   });
 
@@ -2174,7 +2409,30 @@ describe("full page CDP with routing isolation", () => {
     ]);
     await f.router.close();
   });
-  it("virtualizes OOPIF and worker attachments under the admitted page and closes all channels on Stop", async () => {
+  it("reports a frame added by a script inside an out-of-process iframe", async () => {
+    const f = await fixture();
+    f.backend.protectProductWorlds = true;
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "physical-child",
+      targetInfo: { type: "iframe", targetId: "child" },
+    });
+    const sessionId = f.events.at(-1)?.parameters.sessionId;
+    const ids = { frameId: "nested", parentFrameId: "child" };
+    for (const url of ["", "file:///app/preload.cjs"])
+      f.channel.emit("Target.receivedMessageFromTarget", {
+        sessionId: "physical-child",
+        message: JSON.stringify({
+          method: "Page.frameAttached",
+          params: { ...ids, stack: { callFrames: [{ scriptId: "45", url }] } },
+        }),
+      });
+    const attached = f.events.filter((event) => event.method === "Page.frameAttached");
+    expect(attached).toHaveLength(1);
+    expect(attached[0]?.sessionId).toBe(sessionId);
+    expect(attached[0]?.parameters).toEqual(ids);
+    await f.router.close();
+  });
+  it("keeps the frame under its page until the browser confirms its end on Stop", async () => {
     const f = await fixture();
     await f.send("Target.setAutoAttach", {
       autoAttach: true,
@@ -2213,10 +2471,13 @@ describe("full page CDP with routing isolation", () => {
     ).rejects.toMatchObject({ code: "not_found" });
     const pending = f.router.send("a", { method: "Runtime.evaluate", sessionId: childId });
     const rejection = expect(pending).rejects.toMatchObject({ code: "not_found" });
-    await f.router.unregisterSession("a");
+    const stopped = f.router.unregisterSession("a", true);
     await rejection;
-    expect(f.channel.closed).toBe(true);
     await expect(f.send("Network.enable")).rejects.toMatchObject({ code: "not_found" });
+    expect(f.channel.closed).toBe(false);
+    f.channel.emit("Target.detachedFromTarget", { sessionId: "physical-child" });
+    await stopped;
+    expect(f.channel.closed).toBe(true);
     await f.router.close();
   });
   it("rejects foreign targets, sessions and shared-engine control regardless of the command's domain", async () => {
@@ -2467,7 +2728,7 @@ describe("SessionCdpRouter clipboard and browser permissions", () => {
 });
 
 describe("SessionCdpRouter under a connection: the standard lists, profile cookies, history and children", () => {
-  async function standard(connection: boolean, wholeContext = false) {
+  async function standard(connection: boolean, wholeContext = false, signInConsent = true) {
     const backend = new FakeBackend();
     backend.dedicatedContext = true;
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
@@ -2476,7 +2737,7 @@ describe("SessionCdpRouter under a connection: the standard lists, profile cooki
     const client = router.openStandardClient("a", {
       wholeContext,
       ...(connection
-        ? { connection, lineage: { attachmentId: "agent", seedTargetId: "seed" } }
+        ? { connection, signInConsent, lineage: { attachmentId: "agent", seedTargetId: "seed" } }
         : {}),
     });
     const { sessionId } = (await client.send({
@@ -2488,10 +2749,197 @@ describe("SessionCdpRouter under a connection: the standard lists, profile cooki
       client.send({ method, parameters, sessionId }).catch((error: unknown) => error);
     return { router, channel, page, sessionId, client };
   }
-  const outside = (method: string) =>
-    `${method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`;
+  const outside = (method: string) => `${method} is not available in this browser.`;
 
-  it("names the refused method and the page domains to a connection, and keeps the person's own wording", async () => {
+  it.each(["DOM.setFileInputFiles", "Input.dispatchDragEvent"])(
+    "lets a connected client clear files with %s but never name a staged file",
+    async (method) => {
+      const f = await standard(true);
+      const send = (files: string[]) =>
+        f.page(method, method === "DOM.setFileInputFiles" ? { files } : { data: { files } });
+      const before = f.channel.commands.length;
+      expect(await send(["/files/a/one.txt"])).toMatchObject({ code: "forbidden" });
+      expect(f.channel.commands).toHaveLength(before);
+      expect(await send([])).toEqual({ method });
+      await f.router.close();
+    },
+  );
+
+  it.each([false, true])(
+    "scopes PDF streams to their printing channel (whole context %s)",
+    async (whole) => {
+      const a = await standard(true, whole);
+      const b = await standard(true, whole);
+      a.channel.results.set("Page.printToPDF", { data: "pdf" });
+      expect(await a.page("Page.printToPDF")).toEqual({ data: "pdf" });
+      a.channel.results.set("Page.printToPDF", { data: "", stream: "42" });
+      expect(await a.page("Page.printToPDF", { transferMode: "ReturnAsStream" })).toMatchObject({
+        stream: "42",
+      });
+      for (const method of ["IO.read", "IO.close"]) {
+        for (const [client, handle] of [
+          [a, "blob:example"],
+          [b, "42"],
+        ] as const) {
+          const count = client.channel.commands.length;
+          expect(await client.page(method, { handle })).toMatchObject({ code: "forbidden" });
+          expect(client.channel.commands).toHaveLength(count);
+        }
+        expect(await a.page(method, { handle: "42" })).toEqual({ method });
+      }
+      expect(await a.page("IO.read", { handle: "42" })).toMatchObject({ code: "forbidden" });
+      await a.router.close();
+      await b.router.close();
+    },
+  );
+
+  it("keeps a PDF stream with one attachment even on a shared browser", async () => {
+    const a = await standard(true);
+    const b = a.router.openStandardClient("a", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "second", seedTargetId: "seed" },
+    });
+    const attach = {
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    };
+    const other = (await b.send(attach)) as { sessionId: string };
+    a.channel.results.set("Page.printToPDF", { stream: "7" });
+    await a.page("Page.printToPDF", { transferMode: "ReturnAsStream" });
+    const read = { method: "IO.read", parameters: { handle: "7" } };
+    await expect(b.send({ ...read, sessionId: other.sessionId })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    const most = 4 * 1024 * 1024;
+    for (const [size, sent] of [
+      [undefined, most],
+      [1_000, 1_000],
+      [most * 3, most],
+    ]) {
+      const parameters = { ...read.parameters, ...(size ? { size } : {}) };
+      expect(await a.page(read.method, parameters)).toEqual({ method: "IO.read" });
+      expect(a.channel.commands.at(-1)?.parameters).toEqual({ handle: "7", size: sent });
+    }
+    for (let count = 1; count < 16; count++) {
+      a.channel.results.set("Page.printToPDF", { stream: `more-${count}` });
+      await a.page("Page.printToPDF", { transferMode: "ReturnAsStream" });
+    }
+    expect(await a.page("Page.printToPDF")).toMatchObject({ code: "too_large" });
+    await a.client.send({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: a.sessionId },
+    });
+    // The page's session may be shared: what this client left open is closed for it.
+    const closed = a.channel.commands.filter(({ method }) => method === "IO.close");
+    expect(closed.map(({ parameters }) => parameters?.handle)).toContain("7");
+    expect(closed).toHaveLength(16);
+    const next = (await a.client.send(attach)) as { sessionId: string };
+    await expect(a.client.send({ ...read, sessionId: next.sessionId })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await a.router.close();
+  });
+
+  it("shares the PDF limit across attachments and releases a place on close", async () => {
+    const f = await standard(true);
+    const method = "Page.printToPDF";
+    const attach = {
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    };
+    const other = (await f.client.send(attach)) as { sessionId: string };
+    const print = () => f.client.send({ method, sessionId: other.sessionId });
+    for (let i = 0; i < 16; i++) {
+      f.channel.results.set(method, { stream: String(i) });
+      await f.page(method, { transferMode: "ReturnAsStream" });
+    }
+    await expect(print()).rejects.toMatchObject({ code: "too_large", unsent: true });
+    const second = f.router.openStandardClient("a", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "second", seedTargetId: "seed" },
+    });
+    const own = (await second.send(attach)) as { sessionId: string };
+    await expect(second.send({ method, sessionId: own.sessionId })).resolves.toEqual({ method });
+    await f.page("IO.close", { handle: "0" });
+    await expect(print()).resolves.toEqual({ method });
+    await f.router.close();
+  });
+
+  it("counts the PDFs still printing, and closes one that comes after its channel", async () => {
+    const f = await standard(true);
+    const other = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    })) as { sessionId: string };
+    const answer = Promise.withResolvers<unknown>();
+    f.channel.results.set("Page.printToPDF", answer.promise);
+    const prints = Array.from({ length: 16 }, () =>
+      f.client
+        .send({ method: "Page.printToPDF", sessionId: f.sessionId })
+        .catch((error: unknown) => error),
+    );
+    await expect(
+      f.client.send({ method: "Page.printToPDF", sessionId: other.sessionId }),
+    ).rejects.toMatchObject({ code: "too_large" });
+    const parameters = { sessionId: f.sessionId };
+    await f.client.send({ method: "Target.detachFromTarget", parameters });
+    answer.resolve({ stream: "late" });
+    await Promise.all(prints);
+    await vi.waitFor(() =>
+      expect(f.channel.commands).toContainEqual({
+        method: "IO.close",
+        parameters: { handle: "late" },
+      }),
+    );
+    await f.router.close();
+  });
+
+  it("writes a page's content in the agent's own frames only", async () => {
+    const f = await standard(true);
+    f.router.registerSession("b", "elsewhere", async () => true, "/files/b");
+    const method = "Page.setDocumentContent";
+    const content = { html: "<p>Hello</p>" };
+    expect(await f.page(method, { ...content, frameId: "elsewhere" })).toMatchObject({
+      code: "forbidden",
+    });
+    expect(f.channel.commands.some((command) => command.method === method)).toBe(false);
+    expect(await f.page(method, { ...content, frameId: "main" })).toEqual({ method });
+    await f.router.close();
+  });
+
+  it("keeps file inputs and drops within the session's staged files", async () => {
+    const f = await standard(false);
+    f.router.registerSession("b", "elsewhere", async () => true, "/files/b");
+    for (const method of ["DOM.setFileInputFiles", "Input.dispatchDragEvent"]) {
+      const send = (files: string[]) =>
+        f.page(method, method === "DOM.setFileInputFiles" ? { files } : { data: { files } });
+      const before = f.channel.commands.length;
+      expect(await send(["/files/a/one.txt", "/files/b/two.txt"])).toMatchObject({
+        code: "forbidden",
+      });
+      expect(f.channel.commands).toHaveLength(before);
+      expect(await send(["/files/a/one.txt"])).toEqual({ method });
+    }
+    await f.router.close();
+  });
+
+  it("says what an agent's own files need, for an input and for a drop", async () => {
+    const f = await standard(true);
+    const files = ["/Users/agent/a.txt"];
+    expect(await f.page("DOM.setFileInputFiles", { files })).toMatchObject({
+      message:
+        "This browser can't read files on your computer. Send the file's contents instead: Playwright's setInputFiles does that, or set input.files in the page from a DataTransfer.",
+    });
+    expect(await f.page("Input.dispatchDragEvent", { data: { files } })).toMatchObject({
+      message:
+        "This browser can't read files on your computer. Send the file's contents instead: dispatch a drop event in the page with a DataTransfer that holds them.",
+    });
+    await f.router.close();
+  });
+
+  it("names the refused method to a connection, and keeps the person's own wording", async () => {
     const connected = await standard(true);
     await expect(
       connected.page("Storage.clearDataForOrigin", {
@@ -2510,42 +2958,93 @@ describe("SessionCdpRouter under a connection: the standard lists, profile cooki
     await own.router.close();
   });
 
-  it("limits Playwright's storage-state service worker setting to a whole-context client's page", async () => {
-    const method = "Network.setBypassServiceWorker";
-    const parameters = { bypass: true };
-    const whole = await standard(true, true);
-    const confined = await standard(true);
-    try {
-      await expect(whole.page(method, parameters)).resolves.toEqual({ method });
-      await expect(whole.client.send({ method, parameters })).rejects.toMatchObject({
-        code: "forbidden",
+  it.each([true, false])(
+    "acknowledges only idle throttling settings locally (connected %s)",
+    async (connection) => {
+      const f = await standard(connection);
+      const online = { offline: false, latency: 0, uploadThroughput: -1, downloadThroughput: -1 };
+      const rule = { urlPattern: "", ...online };
+      const byRule = "Network.emulateNetworkConditionsByRule";
+      const cpu = "Emulation.setCPUThrottlingRate";
+      const before = f.channel.commands.length;
+      for (const method of ["Network.overrideNetworkState", "Network.emulateNetworkConditions"]) {
+        await expect(f.page(method, online)).resolves.toEqual({});
+        for (const change of [
+          { offline: true },
+          { latency: 1 },
+          { uploadThroughput: 0 },
+          { downloadThroughput: 10 },
+          { packetLoss: 1 },
+        ]) {
+          await expect(f.page(method, { ...online, ...change })).resolves.toMatchObject({
+            code: "forbidden",
+          });
+          await expect(
+            f.page(byRule, { matchedNetworkConditions: [{ ...rule, ...change }] }),
+          ).resolves.toMatchObject({ code: "forbidden" });
+        }
+      }
+      await expect(f.page(byRule, { matchedNetworkConditions: [rule] })).resolves.toEqual({
+        ruleIds: [expect.any(String)],
       });
-      await expect(confined.page(method, parameters)).resolves.toMatchObject({ code: "forbidden" });
-      expect(whole.channel.commands.filter((command) => command.method === method)).toEqual([
-        { method, parameters },
-      ]);
-      expect(confined.channel.commands.some((command) => command.method === method)).toBe(false);
-    } finally {
-      await whole.router.close();
-      await confined.router.close();
-    }
-  });
+      for (const rules of [[], [null], [rule, rule], [{ ...rule, urlPattern: "*" }]])
+        await expect(f.page(byRule, { matchedNetworkConditions: rules })).resolves.toMatchObject({
+          code: "forbidden",
+        });
+      await expect(f.page(cpu, { rate: 1 })).resolves.toEqual({});
+      for (const parameters of [{ rate: 2 }, { rate: "1" }, { rate: 1, extra: true }, {}])
+        await expect(f.page(cpu, parameters)).resolves.toMatchObject({ code: "forbidden" });
+      for (const sessionId of [undefined, "missing"])
+        await expect(
+          f.client.send({
+            method: cpu,
+            parameters: { rate: 1 },
+            ...(sessionId ? { sessionId } : {}),
+          }),
+        ).rejects.toThrow();
+      expect(f.channel.commands).toHaveLength(before);
+      await expect(
+        f.page("Emulation.setEmulatedMedia", {
+          features: [{ name: "prefers-color-scheme", value: "dark" }],
+        }),
+      ).resolves.toEqual({ method: "Emulation.setEmulatedMedia" });
+      await f.router.close();
+    },
+  );
 
-  it("keeps a granted profile's cookies through the whole-context branch only", async () => {
-    const whole = await standard(true, true);
-    for (const scope of [{}, { sessionId: whole.sessionId }])
-      await expect(whole.client.send({ method: "Storage.getCookies", ...scope })).resolves.toEqual({
-        ok: true,
-      });
-    for (const method of ["Network.getAllCookies", "Network.getCookies"])
-      await expect(whole.page(method), method).resolves.toMatchObject({ code: "forbidden" });
-    const confined = await standard(true);
-    await expect(confined.page("Storage.getCookies")).resolves.toMatchObject({
-      code: "forbidden",
-      message: outside("Storage.getCookies"),
-    });
-    await whole.router.close();
-    await confined.router.close();
+  it("opens the browser's cookies to an agent that was given it, alone in it or not", async () => {
+    const connected = [await standard(true, true), await standard(true)];
+    for (const f of connected) {
+      for (const scope of [{}, { sessionId: f.sessionId }])
+        for (const method of ["Storage.getCookies", "Storage.setCookies", "Storage.clearCookies"])
+          await expect(f.client.send({ method, ...scope }), method).resolves.toEqual({ ok: true });
+      for (const method of [
+        "Network.getCookies",
+        "Network.setCookie",
+        "Network.setCookies",
+        "Network.deleteCookies",
+        "Network.setBypassServiceWorker",
+      ]) {
+        await expect(f.page(method), method).resolves.toEqual({ method });
+        await expect(f.client.send({ method })).rejects.toMatchObject({ code: "forbidden" });
+      }
+      for (const method of ["Browser.setPermission", "Browser.cancelDownload"])
+        await expect(f.client.send({ method })).rejects.toMatchObject({ code: "forbidden" });
+      await f.router.close();
+    }
+    // A Home that does not say it checks the person's consent has none of it opened.
+    for (const f of [await standard(true, true, false), await standard(true, false, false)]) {
+      for (const method of [...profileCookieMethods, ...pageCookieMethods]) {
+        await expect(f.page(method), method).resolves.toMatchObject({ code: "forbidden" });
+        await expect(f.client.send({ method })).rejects.toMatchObject({ code: "forbidden" });
+      }
+      await f.router.close();
+    }
+    // Whoever is no connected agent keeps needing the browser to itself.
+    const own = await standard(false);
+    for (const method of ["Storage.getCookies", "Network.getCookies"])
+      await expect(own.page(method), method).resolves.toMatchObject({ code: "forbidden" });
+    await own.router.close();
   });
 
   it("traverses history only to an entry whose address passes the navigation rule", async () => {
@@ -2663,6 +3162,33 @@ describe("SessionCdpRouter nested messages: one decoder, and the rules where the
     return { router, backend, send, sessionId, channel: backend.channels.get("seed")! };
   }
 
+  for (const connection of [false, true]) {
+    it.each([
+      ["Page.setDocumentContent", { html: "<p>Hello</p>" }],
+      ["Page.navigate", { url: "https://example.test" }],
+      ["Page.createIsolatedWorld", {}],
+      ["DOM.getFrameOwner", {}],
+    ] as const)(
+      `checks the script's frames for %s (connected ${connection})`,
+      async (method, params) => {
+        const f = await relay("script", connection);
+        f.router.claimTarget("a", "other-tab");
+        const send = (frameId: string) =>
+          f.send({
+            method,
+            sessionId: f.sessionId,
+            parameters: { ...params, frameId },
+            ...(connection ? { connection: true } : {}),
+          });
+        const before = f.channel.commands.length;
+        expect(await send("other-tab")).toMatchObject({ code: "forbidden" });
+        expect(f.channel.commands).toHaveLength(before);
+        expect(await send("seed")).toEqual({ method });
+        await f.router.close();
+      },
+    );
+  }
+
   for (const kind of ["script", "root"] as const)
     it(`refuses a nested message that is not a JSON string of one command, for everyone (${kind})`, async () => {
       for (const connection of [true, false]) {
@@ -2686,7 +3212,7 @@ describe("SessionCdpRouter nested messages: one decoder, and the rules where the
     it(`holds the standard lists itself for a command marked as a connection's (${kind})`, async () => {
       const connected = await relay(kind, true);
       const outside = expect.stringMatching(
-        /^(Tracing\.start|Storage\.clearDataForOrigin|Page\.crash) is not available to a connected agent\./u,
+        /^(Tracing\.start|Storage\.clearDataForOrigin|Page\.crash) is not available in this browser\./u,
       );
       for (const command of [
         { method: "Tracing.start", parameters: {} },
@@ -2739,9 +3265,12 @@ describe("SessionCdpRouter nested messages: one decoder, and the rules where the
 });
 
 describe("SessionCdpRouter under a connection: cookies in events, one sentence, workers, history", () => {
-  const sentence = (method: string) =>
-    `${method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`;
-  async function standard(options: { connection: boolean; wholeContext?: boolean }) {
+  const sentence = (method: string) => `${method} is not available in this browser.`;
+  async function standard(options: {
+    connection: boolean;
+    wholeContext?: boolean;
+    signInConsent?: boolean;
+  }) {
     const backend = new FakeBackend();
     backend.dedicatedContext = true;
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
@@ -2749,6 +3278,7 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     router.registerSession("a", "seed", async () => true, "/files/a");
     const client = router.openStandardClient("a", {
       wholeContext: options.wholeContext === true,
+      signInConsent: options.signInConsent === true,
       ...(options.connection
         ? { connection: true, lineage: { attachmentId: "agent", seedTargetId: "seed" } }
         : {}),
@@ -2766,6 +3296,1532 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
         .catch((error: unknown) => error);
     return { router, backend, client, channel, events, send, sessionId };
   }
+
+  const subscribe = {
+    method: "Browser.setDownloadBehavior",
+    parameters: { behavior: "allowAndName", eventsEnabled: true, downloadPath: "/client" },
+  };
+  const csv = {
+    frameId: "seed",
+    guid: "download-1",
+    url: "https://example.test/a.csv",
+    suggestedFilename: "a.csv",
+  };
+  it.each([true, false])(
+    "reports a download once to each listening browser session (connected %s)",
+    async (connection) => {
+      const f = await standard({ connection });
+      const alias = async () =>
+        ((await f.client.send({ method: "Target.attachToBrowserTarget" })) as { sessionId: string })
+          .sessionId;
+      const listening = await alias();
+      await alias();
+      await f.client.send({ ...subscribe, sessionId: listening });
+      await f.client.send({ method: "Page.enable", sessionId: f.sessionId });
+      f.channel.emit("Page.downloadWillBegin", csv);
+      await f.client.send(subscribe);
+      const { sessionId } = (await f.client.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+      })) as { sessionId: string };
+      await f.client.send({ method: "Page.enable", sessionId });
+      const next = { ...csv, guid: "download-2" };
+      for (const channel of [f.channel, f.backend.channels.get("seed")!]) {
+        channel.emit("Page.downloadWillBegin", { ...next, filePath: "/private/a.csv" });
+        channel.emit("Page.downloadProgress", {
+          guid: next.guid,
+          receivedBytes: 3,
+          totalBytes: 3,
+          state: "completed",
+          filePath: "/private/a.csv",
+        });
+      }
+      const reports = (sessionId: string | undefined) =>
+        f.events
+          .filter((e) => e.method.startsWith("Browser.download") && e.sessionId === sessionId)
+          .map(({ method, parameters }) => ({ method, parameters }));
+      const pair = (file: typeof csv) => [
+        { method: "Browser.downloadWillBegin", parameters: file },
+        {
+          method: "Browser.downloadProgress",
+          parameters: { guid: file.guid, totalBytes: 0, receivedBytes: 0, state: "canceled" },
+        },
+      ];
+      expect(reports(undefined)).toEqual(pair(next));
+      expect(reports(listening)).toEqual([...pair(csv), ...pair(next)]);
+      expect(f.events.filter((e) => e.method.startsWith("Browser.download"))).toHaveLength(6);
+      expect(JSON.stringify(f.events)).not.toContain("/private");
+      expect(f.backend.commands.some((c) => c.method.includes("Download"))).toBe(false);
+      await f.router.close();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps downloads with their attached page through handoff (connected %s)",
+    async (connection) => {
+      const f = await standard({ connection });
+      await f.router.setHomeAddresses({
+        origins: ["https://home.test"],
+        loopbackPorts: [],
+        accountOrigins: ["https://account.test"],
+      });
+      f.router.claimTarget("a", "other");
+      const other = f.router.openStandardClient("a", {
+        connection: true,
+        wholeContext: false,
+        lineage: { attachmentId: "other", seedTargetId: "other" },
+      });
+      const heard: CdpEvent[] = [];
+      other.onEvent((event) => heard.push(event));
+      await other.send(subscribe);
+      await f.client.send(subscribe);
+      await f.client.send({ method: "Page.enable", sessionId: f.sessionId });
+      const hidden = { ...csv, guid: "hidden", suggestedFilename: "private.csv" };
+      for (const url of [
+        "https://home.test/a",
+        "https://account.test/a",
+        "file:///private/a",
+        "chrome-extension://private/a",
+      ]) {
+        f.channel.emit("Page.downloadWillBegin", { ...hidden, url });
+      }
+      f.channel.emit("Page.downloadWillBegin", { ...hidden, frameId: "other" });
+      f.channel.emit("Page.downloadProgress", {
+        guid: hidden.guid,
+        state: "completed",
+        filePath: "/private/a.csv",
+      });
+      f.backend.emit("Browser.downloadWillBegin", hidden);
+      f.channel.emit("Browser.downloadWillBegin", hidden);
+      f.channel.emit("Browser.downloadProgress", {
+        guid: hidden.guid,
+        state: "completed",
+        filePath: "/private/a.csv",
+      });
+      f.channel.emit("Page.downloadWillBegin", csv);
+      f.router.releaseTarget("a", "seed");
+      f.channel.emit("Page.downloadWillBegin", hidden);
+      f.backend.emit("Browser.downloadProgress", {
+        guid: csv.guid,
+        state: "completed",
+        filePath: "/private/a.csv",
+      });
+      expect(heard).toEqual([]);
+      expect(f.events.filter((e) => e.method.includes("download")).map((e) => e.method)).toEqual([
+        "Page.downloadWillBegin",
+        "Browser.downloadWillBegin",
+        "Browser.downloadProgress",
+      ]);
+      expect(JSON.stringify(f.events)).not.toMatch(/hidden|private/);
+      await f.router.close();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps manual and automatic attachments independent (manual first %s)",
+    async (manualFirst) => {
+      const f = await standard({ connection: true });
+      const auto = (autoAttach: boolean) =>
+        f.client.send({
+          method: "Target.setAutoAttach",
+          parameters: { autoAttach, flatten: true },
+        });
+      await auto(true);
+      const attached = () => f.events.filter((event) => event.method === "Target.attachedToTarget");
+      expect(attached()).toHaveLength(2);
+      const other = String(attached()[1]!.parameters.sessionId);
+      const automatic = f.backend.channels.get("seed")!;
+      const manual = () =>
+        f.client.send({
+          method: "Target.detachFromTarget",
+          parameters: { sessionId: f.sessionId },
+        });
+      const departing = manualFirst ? f.channel : automatic;
+      const staying = manualFirst ? automatic : f.channel;
+      const left = manualFirst ? f.sessionId : other;
+      const live = manualFirst ? other : f.sessionId;
+      const waiting = Promise.withResolvers<unknown>();
+      staying.results.set("Runtime.evaluate", waiting.promise);
+      const inFlight = f.client.send({ sessionId: live, method: "Runtime.evaluate" });
+      await vi.waitFor(() => expect(staying.commands.at(-1)?.method).toBe("Runtime.evaluate"));
+      if (manualFirst) await manual();
+      else await auto(false);
+      expect(departing.closed).toBe(true);
+      expect(staying.closed).toBe(false);
+      await expect(f.client.send({ sessionId: left, method: "Page.enable" })).rejects.toMatchObject(
+        { code: "not_found" },
+      );
+      waiting.resolve({ result: { value: 42 } });
+      await expect(inFlight).resolves.toEqual({ result: { value: 42 } });
+      if (manualFirst) {
+        f.backend.emit("Target.targetInfoChanged", { targetInfo: f.backend.targetInfos[0] });
+        await auto(true);
+        expect(attached()).toHaveLength(2);
+        await auto(false);
+      } else await manual();
+      expect(staying.closed).toBe(true);
+      await f.router.close();
+    },
+  );
+
+  it("checks worlds, subscriptions and input separately and retires both sessions on handoff", async () => {
+    const f = await standard({ connection: true });
+    f.backend.prepareChannel = (channel) => {
+      channel.contexts = [frameWorld(2), isolatedWorld(1, "isolated")];
+    };
+    const { sessionId } = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    })) as { sessionId: string };
+    const tool = f.backend.channels.get("seed")!;
+    await f.client.send({ method: "Runtime.enable", sessionId: f.sessionId });
+    await f.client.send({ method: "Debugger.enable", sessionId: f.sessionId });
+    f.channel.emit("Debugger.scriptParsed", {
+      scriptId: "33",
+      executionContextId: 1,
+      url: "https://example.test/page.js",
+    });
+    expect(
+      f.events
+        .filter((e) => e.method === "Runtime.executionContextCreated")
+        .map((e) => e.sessionId),
+    ).toEqual([f.sessionId]);
+    for (const [method, parameters] of [
+      ["Runtime.evaluate", { contextId: 1, expression: "1" }],
+      ["Runtime.getProperties", { objectId: "55.1.2" }],
+      ["Debugger.getScriptSource", { scriptId: "33" }],
+    ] as const) {
+      await expect(
+        f.client.send({ method, sessionId: f.sessionId, parameters }),
+      ).resolves.toBeDefined();
+      await expect(f.client.send({ method, sessionId, parameters })).rejects.toMatchObject({
+        code: "not_found",
+      });
+    }
+    for (const id of [f.sessionId, sessionId]) {
+      await expect(
+        f.client.send({
+          sessionId: id,
+          method: "Input.dispatchKeyEvent",
+          parameters: { type: "keyDown", key: "v", modifiers: 4 },
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+    expect(tool.commands.map((c) => c.method)).toEqual(["Runtime.enable"]);
+    tool.emit("Page.frameNavigated", {
+      frame: { id: "seed", url: "chrome-extension://private/page" },
+    });
+    expect([tool.closed, f.channel.closed]).toEqual([true, true]);
+    await f.router.close();
+  });
+
+  it.each(["close", "stop"])("ends all sessions and their pending replies on %s", async (how) => {
+    const f = await standard({ connection: false });
+    const { sessionId } = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed" },
+    })) as { sessionId: string };
+    const tool = f.backend.channels.get("seed")!;
+    const pending = Promise.withResolvers<unknown>();
+    for (const channel of [tool, f.channel])
+      channel.results.set("Runtime.evaluate", pending.promise);
+    const replies = [sessionId, f.sessionId].map((id) =>
+      expect(f.client.send({ sessionId: id, method: "Runtime.evaluate" })).rejects.toMatchObject({
+        code: "not_found",
+      }),
+    );
+    if (how === "close") f.router.releaseTarget("a", "seed");
+    else f.client.close();
+    await Promise.all(replies);
+    pending.resolve({});
+    await vi.waitFor(() => expect([tool.closed, f.channel.closed]).toEqual([true, true]));
+    await f.router.close();
+  });
+
+  /** As a real one: the end of a session rejects what the browser has not answered in it. */
+  const unanswered = (channel: FakeChannel) => {
+    const answer = Promise.withResolvers<unknown>();
+    answer.promise.catch(() => undefined);
+    channel.results.set("Runtime.evaluate", answer.promise);
+    channel.close = () => {
+      channel.closed = true;
+      answer.reject(new Error("Session closed."));
+      return Promise.resolve();
+    };
+    return answer;
+  };
+  /** What a session asked the page to wait for goes on when the session lets go of it. */
+  const onLettingGo = (channel: FakeChannel, method: string, goOn: () => void) => {
+    const send = channel.send.bind(channel);
+    channel.send = (sent, parameters) => {
+      if (sent === method) goOn();
+      return send(sent, parameters);
+    };
+  };
+
+  /** A page that hangs answers nothing until it wakes, and then all it was sent, in order. */
+  const hanging = (channel: FakeChannel, awake: Promise<void>) => {
+    const send = channel.send.bind(channel);
+    const gone = Promise.withResolvers<never>();
+    gone.promise.catch(() => undefined);
+    channel.send = (method, parameters) =>
+      // The browser itself answers these.
+      method === "Runtime.terminateExecution"
+        ? send(method, parameters)
+        : Promise.race([awake.then(() => send(method, parameters)), gone.promise]);
+    channel.close = () => {
+      channel.closed = true;
+      gone.reject(new Error("Session closed."));
+      return Promise.resolve();
+    };
+  };
+
+  it("counts a click into a hanging page once, and lets nobody click there before it", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false, wholeContext: true });
+      const awake = Promise.withResolvers<void>();
+      let clicks = 0;
+      const click = { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 };
+      f.channel.send = (method) => {
+        // The click is with the page already: it counts whether its sender is still there or not.
+        if (method === "Input.dispatchMouseEvent") void awake.promise.then(() => clicks++);
+        return new Promise(() => undefined);
+      };
+      const buy = f.send("Input.dispatchMouseEvent", click);
+      f.client.close();
+      expect(await buy).toMatchObject({ code: "not_found" });
+      const settled = vi.fn();
+      void f.client.settled.then(settled);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(settled).toHaveBeenCalledExactlyOnceWith("unknown");
+      expect(f.channel.closed).toBe(true);
+      // The profile is free; only this page isn't, as long as it says nothing.
+      expect(f.router.hasExclusiveContextClient).toBe(false);
+      f.backend.prepareChannel = (channel) => hanging(channel, awake.promise);
+      const next = f.router.openStandardClient("a", { wholeContext: true });
+      const attach = () =>
+        next.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId: "seed", flatten: true },
+        });
+      const refused = attach().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await refused).toMatchObject({
+        code: "conflict",
+        message: "The page is not answering; try again.",
+        unsent: true,
+      });
+      awake.resolve();
+      expect(await attach()).toHaveProperty("sessionId");
+      expect(clicks).toBe(1);
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["a script", "Runtime.evaluate", true],
+    ["a promise", "Runtime.awaitPromise", true],
+    ["input", "Input.dispatchKeyEvent", true],
+    ["a picture", "Page.captureScreenshot", true],
+    ["a command to the browser", "Browser.getVersion", false],
+  ])(
+    "ends a connection after half a minute whose last command, %s, is never answered",
+    async (_what, method, page) => {
+      vi.useFakeTimers();
+      try {
+        const f = await standard({ connection: false, wholeContext: true });
+        const never = () => new Promise<unknown>(() => undefined);
+        const send = f.channel.send.bind(f.channel);
+        f.channel.send = (sent, parameters) => (sent === method ? never() : send(sent, parameters));
+        const browser = f.backend.send.bind(f.backend);
+        f.backend.send = (sent, parameters) =>
+          sent === method ? never() : browser(sent, parameters);
+        void f.send(method, {}, page);
+        await vi.advanceTimersByTimeAsync(0);
+        f.client.close();
+        const settled = vi.fn();
+        void f.client.settled.then(settled);
+        await vi.advanceTimersByTimeAsync(29_900);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(3_200);
+        expect(settled).toHaveBeenCalledExactlyOnceWith("unknown");
+        expect(f.channel.closed).toBe(true);
+        expect(f.router.hasExclusiveContextClient).toBe(false);
+        await f.router.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("lets the next one in to answer a dialog that an unanswered click has opened", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const send = f.channel.send.bind(f.channel);
+      f.channel.send = (method, parameters) =>
+        /^(?:Input|Runtime)\./u.test(method)
+          ? new Promise(() => undefined)
+          : send(method, parameters);
+      void f.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1 });
+      void f.send("Runtime.evaluate");
+      await vi.advanceTimersByTimeAsync(0);
+      f.channel.emit("Page.javascriptDialogOpening", { type: "confirm", message: "Buy it?" });
+      f.client.close();
+      f.backend.prepareChannel = (channel) => {
+        const answers = channel.send.bind(channel);
+        channel.send = (method, parameters) =>
+          method === "Page.handleJavaScriptDialog"
+            ? answers(method, parameters)
+            : new Promise(() => undefined);
+      };
+      const next = f.router.openStandardClient("a", { wholeContext: false });
+      const { sessionId } = (await next.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+      })) as { sessionId: string };
+      await next.send({
+        method: "Page.handleJavaScriptDialog",
+        parameters: { accept: true },
+        sessionId,
+      });
+      // Your answer goes on where the page asked for it: its script isn't stopped.
+      await vi.advanceTimersByTimeAsync(33_100);
+      expect(await f.client.settled).toBe("unknown");
+      expect(f.channel.commands).not.toContainEqual({ method: "Runtime.terminateExecution" });
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the next one in when a late click opens a dialog in a page that has woken", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const tellsDialogs = f.router.useDialogEvents("a");
+      const never = () => new Promise<unknown>(() => undefined);
+      f.channel.send = never;
+      void f.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      f.client.close();
+      f.backend.prepareChannel = (channel) => {
+        channel.send = never;
+      };
+      const next = f.router.openStandardClient("a", { wholeContext: false });
+      const attach = () =>
+        next.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId: "seed", flatten: true },
+        });
+      const refused = attach().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await refused).toMatchObject({ code: "conflict", unsent: true });
+      tellsDialogs("seed", "Page.javascriptDialogOpening", { type: "confirm" });
+      expect(await attach()).toHaveProperty("sessionId");
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks a silent page again if the client leaves as its check ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const input = Promise.withResolvers<void>();
+      f.channel.results.set("Input.insertText", input.promise);
+      void f.send("Input.insertText", { text: "a" });
+      await vi.advanceTimersByTimeAsync(0);
+      f.client.close();
+
+      const attach = {
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+      };
+      const probing = f.router.openStandardClient("a", { wholeContext: false });
+      const probe = Promise.withResolvers<unknown>();
+      const ask = vi.fn(() => probe.promise);
+      f.backend.prepareChannel = (channel) => {
+        channel.send = ask;
+      };
+      const opening = probing.send(attach).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ask).toHaveBeenCalledWith("Page.getFrameTree");
+      // The channel's refusal and the client leaving reach the router in the same turn.
+      probe.reject(new Error("Session closed."));
+      await probe.promise.catch(() => undefined);
+      probing.close();
+      expect(await opening).toMatchObject({ code: "not_found" });
+
+      f.backend.prepareChannel = (channel) => hanging(channel, input.promise);
+      const next = f.router.openStandardClient("a", { wholeContext: false });
+      const checked = next.send(attach).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await checked).toMatchObject({
+        code: "conflict",
+        message: "The page is not answering; try again.",
+        unsent: true,
+      });
+      input.resolve();
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the only page falling silent while auto-attach is opening it", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const input = Promise.withResolvers<void>();
+      f.channel.results.set("Input.insertText", input.promise);
+      void f.send("Input.insertText", { text: "a" });
+      await vi.advanceTimersByTimeAsync(0);
+      const next = f.router.openStandardClient("a", { wholeContext: false });
+      f.backend.prepareChannel = (channel) => {
+        // The page was still available when the new client counted its pages.
+        f.client.close();
+        hanging(channel, input.promise);
+      };
+      const connecting = next
+        .send({
+          method: "Target.setAutoAttach",
+          parameters: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await connecting).toMatchObject({
+        code: "conflict",
+        message: "The page is not answering; try again.",
+        unsent: true,
+      });
+      input.resolve();
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["one of two pages", ["seed"], "other", undefined, ["other"], undefined],
+    [
+      "two of three pages, asked at once",
+      ["seed", "third"],
+      "other",
+      undefined,
+      ["other"],
+      undefined,
+    ],
+    ["the only page", ["seed"], undefined, undefined, [], "The page is not answering; try again."],
+    [
+      "one page, and you are on the other",
+      ["seed"],
+      undefined,
+      "other",
+      [],
+      "The page is not answering; try again.",
+    ],
+    ["none, and you are on the only page", [], undefined, "seed", [], undefined],
+  ] as const)(
+    "attaches a client to every page that answers: %s hangs",
+    async (_which, hangs, answers, yours, expected, refusal) => {
+      vi.useFakeTimers();
+      try {
+        const f = await standard({ connection: false });
+        const never = () => new Promise<unknown>(() => undefined);
+        const others = [...new Set([...hangs, answers, yours])].filter(
+          (id): id is "other" | "third" => id !== undefined && id !== "seed",
+        );
+        for (const id of others) {
+          f.backend.targetInfos.push({ targetId: id, type: "page" });
+          f.router.claimTarget("a", id);
+        }
+        for (const id of hangs) {
+          const { sessionId } = (await f.client.send({
+            method: "Target.attachToTarget",
+            parameters: { targetId: id, flatten: true },
+          })) as { sessionId: string };
+          f.backend.channels.get(id)!.send = never;
+          void f.client
+            .send({ method: "Input.insertText", parameters: { text: "a" }, sessionId })
+            .catch(() => undefined);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        f.client.close();
+        if (yours) {
+          await f.router.setHomeAddresses({
+            origins: ["https://home.test"],
+            loopbackPorts: [],
+            accountOrigins: [],
+          });
+          const targetInfo = { targetId: yours, type: "page", url: "https://home.test/tasks" };
+          f.backend.targetInfos = f.backend.targetInfos.map((info) =>
+            info.targetId === yours ? targetInfo : info,
+          );
+          f.backend.emit("Target.targetInfoChanged", { targetInfo });
+        }
+        f.backend.prepareChannel = (channel, id) => {
+          if (hangs.some((hanging) => hanging === id)) channel.send = never;
+        };
+        const next = f.router.openStandardClient("a", { wholeContext: false });
+        const pages: string[] = [];
+        next.onEvent(({ method, parameters }) => {
+          if (method !== "Target.attachedToTarget") return;
+          const { targetInfo } = parameters as { targetInfo: { targetId: string } };
+          pages.push(targetInfo.targetId);
+        });
+        const connecting = next
+          .send({
+            method: "Target.setAutoAttach",
+            parameters: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+          })
+          .then(
+            () => undefined,
+            (error: Error) => error.message,
+          );
+        // Two seconds for all of them, however many there are.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await connecting).toBe(refusal);
+        expect(pages).toEqual(expected);
+        await f.router.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["iframe", "Runtime.evaluate", "unknown"],
+    ["worker", "Runtime.evaluate", "unknown"],
+    ["iframe", "Input.insertText", "unknown"],
+    // It takes the browser a moment, whether anybody hears of it or not.
+    ["iframe", "Runtime.enable", undefined],
+    ["iframe", undefined, undefined],
+  ] as const)(
+    "says what it knows of an %s that was still at %s when its tool left",
+    async (type, method, end) => {
+      const f = await standard({ connection: false });
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: type,
+        targetInfo: { targetId: type, type, url: "https://example.test/" },
+      });
+      const { sessionId } = f.events.findLast(
+        (event) => event.method === "Target.attachedToTarget" && event.sessionId === f.sessionId,
+      )!.parameters as { sessionId: string };
+      if (method) void f.client.send({ method, parameters: {}, sessionId }).catch(() => undefined);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      f.client.close();
+      // Only the page session goes away. The page and its children can still run.
+      f.channel.detached?.();
+      expect(await f.client.settled).toBe(end);
+      await f.router.close();
+    },
+  );
+
+  it.each([
+    ["lets go of it first", "unknown"],
+    ["sees it end", undefined],
+    ["sees its page close", undefined],
+  ] as const)("says what it knows of a script in a frame when its tool %s", async (how, end) => {
+    const f = await standard({ connection: false });
+    const targetInfo = { targetId: "frame", type: "iframe", url: "https://example.test/" };
+    f.channel.emit("Target.attachedToTarget", { sessionId: "frame", targetInfo });
+    const { sessionId } = f.events.findLast(
+      (event) => event.method === "Target.attachedToTarget" && event.sessionId === f.sessionId,
+    )!.parameters as { sessionId: string };
+    void f.client.send({ method: "Runtime.evaluate", sessionId }).catch(() => undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (how === "lets go of it first")
+      await f.client.send({
+        method: "Target.detachFromTarget",
+        parameters: { sessionId },
+        sessionId: f.sessionId,
+      });
+    else if (how === "sees it end")
+      f.channel.emit("Target.detachedFromTarget", { sessionId: "frame", targetId: "frame" });
+    else f.backend.emit("Target.targetDestroyed", { targetId: "seed" });
+    f.client.close();
+    if (how === "lets go of it first") f.channel.detached?.();
+    expect(await f.client.settled).toBe(end);
+    await f.router.close();
+  });
+
+  it("still fails a client's connection for any other conflict", async () => {
+    const f = await standard({ connection: false });
+    f.backend.attach = () =>
+      Promise.reject(new SessionCdpRouterError("conflict", "The browser is busy."));
+    const next = f.router.openStandardClient("a", { wholeContext: false });
+    await expect(
+      next.send({
+        method: "Target.setAutoAttach",
+        parameters: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      }),
+    ).rejects.toThrow("The browser is busy.");
+    await f.router.close();
+  });
+
+  it("knows the end of a last command that is answered just in time", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const answer = unanswered(f.channel);
+      void f.send("Runtime.evaluate");
+      f.client.close();
+      await vi.advanceTimersByTimeAsync(29_000);
+      answer.resolve({});
+      expect(await f.client.settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.channel.commands).not.toContainEqual({ method: "Runtime.terminateExecution" });
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["stops a script that still runs", true],
+    ["leaves a page alone that only waits", false],
+  ])("%s when a connection is ended by time", async (_does, runs) => {
+    vi.useFakeTimers();
+    try {
+      const f = await standard({ connection: false });
+      const never = () => new Promise<unknown>(() => undefined);
+      const send = f.channel.send.bind(f.channel);
+      f.channel.send = (method, parameters) =>
+        method === "Runtime.evaluate" || (runs && method === "Runtime.getIsolateId")
+          ? never()
+          : send(method, parameters);
+      void f.send("Runtime.evaluate");
+      f.client.close();
+      const closed = vi.spyOn(f.channel, "close");
+      await vi.advanceTimersByTimeAsync(33_100);
+      expect(await f.client.settled).toBe("unknown");
+      expect(closed).toHaveBeenCalledOnce();
+      expect(
+        f.channel.commands.map(({ method }) => method).includes("Runtime.terminateExecution"),
+      ).toBe(runs);
+      await f.router.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles a connection when its last command has ended", async () => {
+    const f = await standard({ connection: false, wholeContext: true });
+    const answer = unanswered(f.channel);
+    const settled = vi.fn();
+    void f.client.settled.then(settled);
+    const reply = f.send("Runtime.evaluate");
+    f.client.close();
+    expect(await reply).toMatchObject({ code: "not_found" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    expect(f.router.hasExclusiveContextClient).toBe(true);
+    expect(f.channel.closed).toBe(false);
+    // What it could keep the page, or you, waiting for, it has let go of by then.
+    expect(f.channel.commands.slice(-4)).toEqual([
+      { method: "Fetch.disable" },
+      { method: "Debugger.disable" },
+      {
+        method: "Target.setAutoAttach",
+        parameters: { autoAttach: false, waitForDebuggerOnStart: false, flatten: false },
+      },
+      { method: "Page.setInterceptFileChooserDialog", parameters: { enabled: false } },
+    ]);
+    answer.resolve({});
+    await f.client.settled;
+    expect(f.channel.closed).toBe(true);
+    expect(f.router.hasExclusiveContextClient).toBe(false);
+    await f.router.close();
+  });
+
+  it.each([
+    "Fetch.disable",
+    "Debugger.disable",
+    "Target.setAutoAttach",
+    "Page.setInterceptFileChooserDialog",
+  ])("settles a connection whose own command waits for %s", async (method) => {
+    const f = await standard({ connection: false });
+    const answer = unanswered(f.channel);
+    onLettingGo(f.channel, method, () => setImmediate(() => answer.resolve({})));
+    const closed = vi.spyOn(f.channel, "close");
+    const reply = f.send("Runtime.evaluate");
+    f.client.close();
+    expect(closed).not.toHaveBeenCalled();
+    expect(await reply).toMatchObject({ code: "not_found" });
+    await f.client.settled;
+    await expect(answer.promise).resolves.toEqual({});
+    expect(closed).toHaveBeenCalledOnce();
+    await f.router.close();
+  });
+
+  type Standard = Awaited<ReturnType<typeof standard>>;
+  const session = (f: Standard) => f.channel.detached!();
+  const page = (method: string) => (f: Standard) => f.backend.emit(method, { targetId: "seed" });
+  it.each([
+    ["the browser ends its session after it has left", true, session],
+    ["the browser ended its session before it left", false, session],
+    ["its page closes after it has left", true, page("Target.targetDestroyed")],
+    ["its page closed before it left", false, page("Target.targetDestroyed")],
+    ["its page crashes after it has left", true, page("Target.targetCrashed")],
+    ["its page crashed before it left", false, page("Target.targetCrashed")],
+  ])("settles a connection without its last answer when %s", async (when, left, ends) => {
+    const f = await standard({ connection: false, wholeContext: true });
+    unanswered(f.channel);
+    const { channel } = f;
+    const settled = vi.fn();
+    void f.client.settled.then(settled);
+    const reply = f.send("Runtime.evaluate");
+    if (left) {
+      f.client.close();
+      // What the page says meanwhile is nobody's any more, and ends nothing.
+      channel.emit("Page.loadEventFired", { timestamp: 1 });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+    }
+    ends(f);
+    if (!left) {
+      // Only what was open ends with a crash: the session is still there.
+      if (when.includes("crashed")) {
+        expect(await reply).toMatchObject({ code: "conflict" });
+        expect(channel.closed).toBe(false);
+      }
+      f.client.close();
+    }
+    await reply;
+    await f.client.settled;
+    expect(channel.closed).toBe(true);
+    expect(channel.listeners.size).toBe(0);
+    expect(f.router.hasExclusiveContextClient).toBe(false);
+    await f.router.close();
+  });
+
+  it("keeps input queued at a crash out of the reloaded page", async () => {
+    const f = await standard({ connection: false });
+    const resume = Promise.withResolvers<void>();
+    const input = f.client
+      .send({
+        method: "Input.dispatchKeyEvent",
+        parameters: { type: "keyDown", key: "a" },
+        sessionId: f.sessionId,
+        dispatchInput: (forward) => resume.promise.then(forward),
+      })
+      .catch((error: unknown) => error);
+    f.backend.emit("Target.targetCrashed", { targetId: "seed" });
+    expect(await input).toMatchObject({ code: "conflict", unsent: true });
+    await f.send("Page.reload");
+    resume.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.channel.commands.map(({ method }) => method)).not.toContain("Input.dispatchKeyEvent");
+    await f.router.close();
+  });
+
+  it("waits for a last command sent after its page crashed and loaded again", async () => {
+    const f = await standard({ connection: false });
+    unanswered(f.channel);
+    const lost = f.send("Runtime.evaluate");
+    page("Target.targetCrashed")(f);
+    expect(await lost).toMatchObject({ code: "conflict" });
+    expect(await f.send("Page.reload")).toEqual({ method: "Page.reload" });
+    const answer = unanswered(f.channel);
+    const settled = vi.fn();
+    void f.client.settled.then(settled);
+    const reply = f.send("Runtime.evaluate");
+    f.client.close();
+    expect(await reply).toMatchObject({ code: "not_found" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    answer.resolve({});
+    await f.client.settled;
+    expect(f.channel.closed).toBe(true);
+    await f.router.close();
+  });
+
+  it("holds up no other session of the page while its own last command goes on", async () => {
+    const f = await standard({ connection: false });
+    const { sessionId } = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed" },
+    })) as { sessionId: string };
+    const tool = f.backend.channels.get("seed")!;
+    const own = unanswered(tool);
+    const other = unanswered(f.channel);
+    onLettingGo(tool, "Fetch.disable", () => other.resolve({ result: { value: 200 } }));
+    const reply = expect(
+      f.client.send({ sessionId, method: "Runtime.evaluate" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const waiting = f.send("Runtime.evaluate");
+    await f.client.send({ method: "Target.detachFromTarget", parameters: { sessionId } });
+    await reply;
+    await expect(waiting).resolves.toEqual({ result: { value: 200 } });
+    expect([tool.closed, f.channel.closed]).toEqual([false, false]);
+    own.resolve({});
+    await vi.waitFor(() => expect(tool.closed).toBe(true));
+    // And one that leaves with nothing under way waits for nobody.
+    const still = unanswered(f.channel);
+    const going = f.send("Runtime.evaluate");
+    const third = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed" },
+    })) as { sessionId: string };
+    const idle = f.backend.channels.get("seed")!;
+    await f.client.send({ method: "Target.detachFromTarget", parameters: third });
+    expect([idle.closed, f.channel.closed]).toEqual([true, false]);
+    still.resolve({});
+    await going;
+    await f.router.close();
+  });
+
+  it.each(["before", "after"] as const)(
+    "knows whether a frame replied %s the page was given to the person",
+    async (when) => {
+      const f = await standard({ connection: false });
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: "frame",
+        targetInfo: { targetId: "frame", type: "iframe", url: "https://other.test/" },
+      });
+      const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+      const reply = f.client.send({
+        sessionId,
+        method: "Input.insertText",
+        parameters: { text: "a" },
+      });
+      const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+      const answer = () =>
+        f.channel.emit("Target.receivedMessageFromTarget", {
+          sessionId: "frame",
+          message: JSON.stringify({ id, result: {} }),
+        });
+      f.client.close();
+      await expect(reply).rejects.toMatchObject({ unsent: false });
+      Object.assign(f.backend, {
+        setHomeAddresses: (_home: unknown, leave: (id: string) => Promise<void>) => leave("seed"),
+      });
+      if (when === "before") answer();
+      await f.router.setHomeAddresses({
+        origins: ["https://home.example"],
+        loopbackPorts: [],
+        accountOrigins: [],
+      });
+      if (when === "after") answer();
+      expect(await f.client.settled).toBe(when === "before" ? undefined : "unknown");
+      await f.router.close();
+    },
+  );
+
+  it.each([
+    ["iframe", "reply"],
+    ["worker", "reply"],
+    ["iframe", "detach"],
+    ["iframe", "target"],
+    ["worker", "page"],
+    ["worker", "router shutdown"],
+    ["iframe", "router shutdown"],
+    ["worker", "page detach"],
+    ["worker", "page crash"],
+    ["iframe", "crash"],
+  ])("waits for the %s command after the client leaves (%s)", async (type, end) => {
+    const f = await standard({ connection: false, wholeContext: true });
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "child",
+      targetInfo: { targetId: type, type, url: "https://other.test/" },
+    });
+    const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+    const command =
+      type === "iframe" && end === "router shutdown" ? "Input.insertText" : "Runtime.evaluate";
+    const reply = f.client.send({ sessionId, method: command });
+    const { id, method } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+    expect(method).toBe(command);
+    const settled = vi.fn();
+    void f.client.settled.then(settled);
+    f.client.close();
+    await expect(reply).rejects.toMatchObject({ code: "not_found", unsent: false });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    expect(f.router.hasExclusiveContextClient).toBe(true);
+    expect(f.channel.closed).toBe(false);
+    const cleanup = f.channel.commands
+      .slice(1)
+      .filter(({ method }) => method === "Target.sendMessageToTarget")
+      .map(({ parameters }) => JSON.parse(String(parameters?.message)));
+    expect(cleanup.map(({ method }) => method)).toEqual(
+      expect.arrayContaining(["Fetch.disable", "Debugger.disable", "Target.setAutoAttach"]),
+    );
+    if (type === "iframe")
+      expect(cleanup).toContainEqual(
+        expect.objectContaining({
+          method: "Page.setInterceptFileChooserDialog",
+          params: { enabled: false },
+        }),
+      );
+    if (end === "reply")
+      f.channel.emit("Target.receivedMessageFromTarget", {
+        sessionId: "child",
+        message: JSON.stringify({ id, result: {} }),
+      });
+    if (end === "detach") f.channel.emit("Target.detachedFromTarget", { sessionId: "child" });
+    if (end === "target") f.backend.emit("Target.targetDestroyed", { targetId: type });
+    if (end === "page") f.backend.emit("Target.targetDestroyed", { targetId: "seed" });
+    if (end === "router shutdown") await f.router.close();
+    if (end === "page detach") f.channel.detached?.();
+    if (end === "page crash") f.backend.emit("Target.targetCrashed", { targetId: "seed" });
+    if (end === "crash") f.backend.emit("Target.targetCrashed", { targetId: type });
+    const cutOff = end === "page detach" || end === "router shutdown";
+    expect(await f.client.settled).toBe(cutOff ? "unknown" : undefined);
+    expect(f.channel.listeners.size).toBe(0);
+    expect(f.channel.closed).toBe(true);
+    expect(f.router.hasExclusiveContextClient).toBe(false);
+    await f.router.close();
+  });
+
+  it.each(["closed", "closing", "waiting for the browser", "target removed"])(
+    "releases unanswered commands when the connection ends by time (%s)",
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        const f = await standard({ connection: false });
+        const finished = Promise.withResolvers<void>();
+        if (stage === "closing" || stage === "target removed")
+          f.channel.close = () => finished.promise;
+        const gone = vi.fn(() => finished.promise);
+        if (stage === "waiting for the browser") Object.assign(f.channel, { gone });
+        f.channel.results.set("Runtime.evaluate", new Promise(() => undefined));
+        const last = f.send("Runtime.evaluate");
+        f.client.close();
+        expect(await last).toMatchObject({ code: "not_found" });
+        await vi.advanceTimersByTimeAsync(33_100);
+        expect(await f.client.settled).toBe("unknown");
+        await f.router.unregisterSession("a");
+        f.router.registerSession("next", "seed", async () => true, "/files/next");
+        // The person's page still waits for the browser to confirm the physical close.
+        Object.assign(f.backend, {
+          setHomeAddresses: (_home: unknown, leave: (id: string) => Promise<void>) => leave("seed"),
+        });
+        const left = vi.fn();
+        const leaving = f.router
+          .setHomeAddresses({
+            origins: ["https://home.example"],
+            loopbackPorts: [],
+            accountOrigins: [],
+          })
+          .then(left);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(left).toHaveBeenCalledTimes(stage === "closed" ? 1 : 0);
+        if (stage === "target removed") {
+          f.backend.emit("Target.targetDestroyed", { targetId: "seed" });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(left).toHaveBeenCalledOnce();
+        }
+        finished.resolve();
+        await leaving;
+        expect(left).toHaveBeenCalledOnce();
+        if (stage === "waiting for the browser") expect(gone).toHaveBeenCalledOnce();
+        await f.router.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["iframe", "running", true],
+    ["worker", "running", true],
+    ["iframe", "idle", false],
+    ["worker", "idle", false],
+    ["iframe", "page dialog", false],
+    ["iframe", "page dialog during the probe", false],
+    ["worker", "page dialog", true],
+  ] as const)(
+    "finishes the %s on its own session when the connection ends by time (%s)",
+    async (type, when, stop) => {
+      vi.useFakeTimers();
+      try {
+        const f = await standard({ connection: false });
+        f.channel.emit("Target.attachedToTarget", {
+          sessionId: "child",
+          targetInfo: { targetId: type, type, url: "https://other.test/" },
+        });
+        const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+        const childMethods = () =>
+          f.channel.commands
+            .filter(({ parameters }) => parameters?.sessionId === "child" && parameters.message)
+            .map(
+              ({ parameters }) =>
+                JSON.parse(String(parameters?.message)) as { id: number; method: string },
+            );
+        const dialog = f.router.useDialogEvents("a");
+        const reply = f.client.send({ sessionId, method: "Runtime.evaluate" });
+        if (when === "page dialog")
+          dialog("seed", "Page.javascriptDialogOpening", { type: "confirm" });
+        f.client.close();
+        await expect(reply).rejects.toMatchObject({ code: "not_found", unsent: false });
+        await vi.advanceTimersByTimeAsync(30_000);
+        const probe = childMethods().find(({ method }) => method === "Runtime.getIsolateId");
+        if (type === "iframe" && when === "page dialog") expect(probe).toBeUndefined();
+        else {
+          expect(probe).toBeDefined();
+          expect(f.channel.closed).toBe(false);
+        }
+        if (when === "page dialog during the probe")
+          dialog("seed", "Page.javascriptDialogOpening", { type: "confirm" });
+        if (when === "idle")
+          f.channel.emit("Target.receivedMessageFromTarget", {
+            sessionId: "child",
+            message: JSON.stringify({ id: probe!.id, result: {} }),
+          });
+        await vi.advanceTimersByTimeAsync(3_100);
+        expect(await f.client.settled).toBe("unknown");
+        expect(
+          childMethods().filter(({ method }) => method === "Runtime.terminateExecution"),
+        ).toHaveLength(stop ? 1 : 0);
+        expect(f.channel.commands.map(({ method }) => method)).not.toContain(
+          "Runtime.terminateExecution",
+        );
+        expect(f.channel.closed).toBe(true);
+        await f.router.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps a frame awaiting its own Runtime.enable when its page crashes", async () => {
+    const f = await standard({ connection: true });
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "frame",
+      targetInfo: { targetId: "frame", type: "iframe", url: "https://other.test/" },
+    });
+    const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+    const { id, method } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+    expect(method).toBe("Runtime.enable");
+    f.backend.emit("Target.targetCrashed", { targetId: "seed" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.client.attachedTargetId(sessionId)).toBe("seed");
+    expect(f.router.listOwnedTargets("a")).toContain("frame");
+    f.channel.emit("Target.receivedMessageFromTarget", {
+      sessionId: "frame",
+      message: JSON.stringify({ id, result: {} }),
+    });
+    await f.router.close();
+  });
+
+  it.each(["frame", "seed"])("accepts new frame commands after %s recovers", async (targetId) => {
+    const f = await standard({ connection: false });
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "frame",
+      targetInfo: { targetId: "frame", type: "iframe" },
+    });
+    const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+    const command = () => f.client.send({ sessionId, method: "Runtime.evaluate" });
+    const lost = command().catch((error: unknown) => error);
+    f.backend.emit("Target.targetCrashed", { targetId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const later = command();
+    const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+    f.channel.emit("Target.receivedMessageFromTarget", {
+      sessionId: "frame",
+      message: JSON.stringify({ id, result: { answered: true } }),
+    });
+    await expect(later).resolves.toEqual({ answered: true });
+    const interrupted = await lost;
+    expect(interrupted).toBeInstanceOf(ChildCdpCommandInterrupted);
+    expect(interrupted).toMatchObject({
+      code: "conflict",
+      message: "The page crashed before it answered.",
+      unsent: false,
+    });
+    await f.router.close();
+  });
+
+  it.each(["busy", "idle", "late"])(
+    "lets a child start while a frame finishes (%s)",
+    async (when) => {
+      const f = await standard({ connection: false });
+      await f.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true });
+      const attach = (id: string, type: string, waitingForDebugger: boolean) =>
+        f.channel.emit("Target.attachedToTarget", {
+          sessionId: id,
+          targetInfo: { targetId: id, type },
+          waitingForDebugger,
+        });
+      attach("frame", "iframe", when === "busy");
+      const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+      const reply = f.client.send({ sessionId, method: "Runtime.evaluate" });
+      const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+      if (when === "idle") attach("other", "worker", true);
+      const start = f.channel.commands.length;
+      f.client.close();
+      if (when === "late") attach("other", "worker", true);
+      await expect(reply).rejects.toMatchObject({ code: "not_found" });
+      const commands = f.channel.commands.slice(start);
+      if (when !== "late") {
+        const paused = when === "busy" ? "frame" : "other";
+        const calls = commands
+          .filter(
+            (c) => c.method === "Target.sendMessageToTarget" && c.parameters?.sessionId === paused,
+          )
+          .map((c) => JSON.parse(String(c.parameters?.message)).method);
+        expect(calls.slice(0, 3)).toEqual([
+          "Fetch.disable",
+          "Debugger.disable",
+          "Runtime.runIfWaitingForDebugger",
+        ]);
+        if (when === "idle")
+          expect(commands).toContainEqual({
+            method: "Target.detachFromTarget",
+            parameters: { sessionId: "other" },
+          });
+      } else {
+        expect(commands).toContainEqual({
+          method: "Target.detachFromTarget",
+          parameters: { sessionId: "other" },
+        });
+        expect(f.router.listOwnedTargets("a")).not.toContain("other");
+      }
+      expect(f.channel.closed).toBe(false);
+      f.channel.emit("Target.receivedMessageFromTarget", {
+        sessionId: "frame",
+        message: JSON.stringify({ id, result: {} }),
+      });
+      await f.client.settled;
+      await f.router.close();
+    },
+  );
+
+  it.each(["page", "frame", "off", "unset"])(
+    "releases only this tool's drag interception while it finishes (%s)",
+    async (where) => {
+      const f = await standard({ connection: false });
+      const other = f.router.openStandardClient("a", { wholeContext: false });
+      const { sessionId } = (await other.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+      })) as { sessionId: string };
+      const staying = f.backend.channels.get("seed")!;
+      const method = "Input.setInterceptDrags";
+      await other.send({ sessionId, method, parameters: { enabled: true } });
+      if (where === "frame") {
+        f.channel.emit("Target.attachedToTarget", {
+          sessionId: "frame",
+          targetInfo: { targetId: "frame", type: "iframe" },
+        });
+        const set = f.client.send({
+          sessionId: String(f.events.at(-1)!.parameters.sessionId),
+          method,
+          parameters: { enabled: true },
+        });
+        const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+        f.channel.emit("Target.receivedMessageFromTarget", {
+          sessionId: "frame",
+          message: JSON.stringify({ id, result: {} }),
+        });
+        await set;
+      } else if (where !== "unset") {
+        await f.send(method, { enabled: true });
+        if (where === "off") await f.send(method, { enabled: false });
+      }
+      const answer = unanswered(f.channel);
+      const last = f.send("Runtime.evaluate");
+      const start = f.channel.commands.length;
+      f.client.close();
+      expect(await last).toMatchObject({ code: "not_found" });
+      const released = f.channel.commands.slice(start).flatMap((call) => {
+        if (call.method === method && call.parameters?.enabled === false) return ["page"];
+        if (call.method !== "Target.sendMessageToTarget") return [];
+        const command = JSON.parse(String(call.parameters?.message));
+        return command.method === method && command.params.enabled === false
+          ? [call.parameters?.sessionId]
+          : [];
+      });
+      expect(released).toEqual(where === "page" || where === "frame" ? [where] : []);
+      expect(staying.commands.filter((c) => c.method === method)).toEqual([
+        { method, parameters: { enabled: true } },
+      ]);
+      expect(f.channel.closed).toBe(false);
+      answer.resolve({});
+      await f.client.settled;
+      other.close();
+      await f.router.close();
+    },
+  );
+
+  it("detaches an idle frame when a connected tool detaches from its busy page", async () => {
+    const f = await standard({ connection: true });
+    await f.send("Runtime.enable");
+    const answer = unanswered(f.channel);
+    const last = f.send("Runtime.evaluate");
+    await vi.waitFor(() => expect(f.channel.commands.at(-1)?.method).toBe("Runtime.evaluate"));
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "idle",
+      targetInfo: { targetId: "idle", type: "iframe", url: "https://other.test/" },
+    });
+    await f.client.send({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: f.sessionId },
+    });
+    expect(await last).toMatchObject({ code: "not_found" });
+    expect(f.channel.closed).toBe(false);
+    expect(f.channel.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: "idle" },
+    });
+    answer.resolve({});
+    f.client.close();
+    await f.client.settled;
+    await f.router.close();
+  });
+
+  it("detaches each finished frame while its page carries another reply", async () => {
+    const f = await standard({ connection: false });
+    const attach = (id: string) => {
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: id,
+        targetInfo: { targetId: id, type: "iframe" },
+      });
+      return String(f.events.at(-1)!.parameters.sessionId);
+    };
+    const start = (frame: string) => {
+      const reply = f.client.send({ sessionId: attach(frame), method: "Runtime.evaluate" });
+      const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+      return {
+        reply,
+        answer: () =>
+          f.channel.emit("Target.receivedMessageFromTarget", {
+            sessionId: frame,
+            message: JSON.stringify({ id, result: {} }),
+          }),
+      };
+    };
+    const slow = start("slow");
+    const fast = start("fast");
+    const gone = start("gone");
+    attach("idle");
+    const detaches = () =>
+      f.channel.commands
+        .filter(({ method }) => method === "Target.detachFromTarget")
+        .map(({ parameters }) => parameters?.sessionId);
+    // The parent's detach requests may have no answer of their own.
+    f.channel.results.set("Target.detachFromTarget", new Promise(() => {}));
+    f.client.close();
+    await Promise.all(
+      [slow, fast, gone].map(({ reply }) =>
+        expect(reply).rejects.toMatchObject({ code: "not_found" }),
+      ),
+    );
+    expect(detaches()).toEqual(["idle"]);
+    f.channel.emit("Target.detachedFromTarget", { sessionId: "gone" });
+    fast.answer();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(detaches()).toEqual(["idle", "fast"]);
+    expect(f.channel.closed).toBe(false);
+    slow.answer();
+    await f.client.settled;
+    expect(f.channel.closed).toBe(true);
+    await f.router.close();
+  });
+
+  it("releases a worker announced on an idle frame as the tool leaves", async () => {
+    const f = await standard({ connection: false });
+    const answer = unanswered(f.channel);
+    const reply = f.send("Runtime.evaluate");
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "idle",
+      targetInfo: { targetId: "idle", type: "iframe" },
+    });
+    const send = f.channel.send.bind(f.channel);
+    let announced = false;
+    f.channel.send = (method, params) => {
+      if (!announced && params?.sessionId === "idle" && method === "Target.sendMessageToTarget") {
+        announced = true;
+        f.channel.emit("Target.receivedMessageFromTarget", {
+          sessionId: "idle",
+          message: JSON.stringify({
+            method: "Target.attachedToTarget",
+            params: {
+              sessionId: "worker",
+              waitingForDebugger: true,
+              targetInfo: { targetId: "worker", type: "worker" },
+            },
+          }),
+        });
+      }
+      return send(method, params);
+    };
+    f.client.close();
+    expect(await reply).toMatchObject({ code: "not_found" });
+    expect(
+      f.channel.commands.some(
+        ({ parameters }) =>
+          parameters?.sessionId === "idle" &&
+          parameters.message &&
+          JSON.parse(String(parameters.message)).params?.sessionId === "worker",
+      ),
+    ).toBe(true);
+    expect(f.channel.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: "idle" },
+    });
+    expect(f.channel.closed).toBe(false);
+    answer.resolve({});
+    await f.client.settled;
+    await f.router.close();
+  });
+
+  it.each(["reply", "frame detach"])(
+    "keeps the route to a frame's worker open (%s)",
+    async (end) => {
+      const f = await standard({ connection: false });
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: "frame",
+        targetInfo: { targetId: "frame", type: "iframe" },
+      });
+      const frame = (message: object) =>
+        f.channel.emit("Target.receivedMessageFromTarget", {
+          sessionId: "frame",
+          message: JSON.stringify(message),
+        });
+      frame({
+        method: "Target.attachedToTarget",
+        params: { sessionId: "worker", targetInfo: { targetId: "worker", type: "worker" } },
+      });
+      const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+      const reply = f.client
+        .send({ sessionId, method: "Runtime.evaluate" })
+        .catch((e: unknown) => e);
+      const sent = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+      const { id } = JSON.parse(sent.params.message);
+      frame({ id: sent.id, result: {} });
+      await f.client.send({ method: "Target.detachFromTarget", parameters: { sessionId } });
+      expect(await reply).toMatchObject({ code: "not_found", unsent: false });
+      await expect(f.send("Page.enable")).resolves.toEqual({ method: "Page.enable" });
+      f.client.close();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.channel.closed).toBe(false);
+      if (end === "reply")
+        frame({
+          method: "Target.receivedMessageFromTarget",
+          params: { sessionId: "worker", message: JSON.stringify({ id, result: {} }) },
+        });
+      else f.channel.emit("Target.detachedFromTarget", { sessionId: "frame" });
+      expect(await f.client.settled).toBeUndefined();
+      expect(f.channel.closed).toBe(true);
+      await f.router.close();
+    },
+  );
+
+  it.each(["page", "connection", "page with a reply budget", "frame with its page"])(
+    "marks queued input as unsent on closing the %s",
+    async (end) => {
+      const f = await standard({ connection: false });
+      let sessionId = f.sessionId;
+      if (end === "frame with its page") {
+        f.channel.emit("Target.attachedToTarget", {
+          sessionId: "frame",
+          targetInfo: { type: "iframe", targetId: "frame" },
+        });
+        sessionId = String(f.events.at(-1)!.parameters.sessionId);
+      }
+      const queued = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const input = f.client
+        .send({
+          method: "Input.dispatchKeyEvent",
+          parameters: { type: "keyDown", key: "a" },
+          sessionId,
+          ...(end === "page with a reply budget"
+            ? { replyBudget: { maxBytes: 1024, maxDepth: 10, maxEntries: 100 } }
+            : {}),
+          dispatchInput: (forward) => {
+            queued.resolve();
+            return resume.promise.then(forward);
+          },
+        })
+        .catch((error: unknown) => error);
+      await queued.promise;
+      if (end === "frame with its page") {
+        const settled = vi.fn();
+        void f.client.settled.then(settled);
+        f.client.close();
+        f.channel.detached!();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toHaveBeenCalledOnce();
+      } else if (end === "connection") f.client.close();
+      else
+        await f.client.send({
+          method: "Target.detachFromTarget",
+          parameters: { sessionId: f.sessionId },
+        });
+      resume.resolve();
+      expect(await input).toMatchObject({ code: "not_found", unsent: true });
+      f.client.close();
+      await f.client.settled;
+      expect(JSON.stringify(f.channel.commands)).not.toContain("Input.dispatchKeyEvent");
+      await f.router.close();
+    },
+  );
+
+  it("retires the one page session the browser ended", async () => {
+    const f = await standard({ connection: false });
+    const { sessionId } = (await f.client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed" },
+    })) as { sessionId: string };
+    const tool = f.backend.channels.get("seed")!;
+    tool.detached?.();
+    expect(f.client.attachedTargetId(sessionId)).toBeNull();
+    expect(f.events.at(-1)).toMatchObject({
+      method: "Target.detachedFromTarget",
+      parameters: { sessionId },
+    });
+    expect(f.channel.closed).toBe(false);
+    await f.router.close();
+  });
+
+  it("limits attachments even when all of them belong to one page", async () => {
+    const f = await standard({ connection: false });
+    const attach = () =>
+      f.client.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+      });
+    const opening = vi.spyOn(f.backend, "attach");
+    const batch = await Promise.allSettled(Array.from({ length: 128 }, attach));
+    expect(batch.filter((r) => r.status === "fulfilled")).toHaveLength(127);
+    expect(opening).toHaveBeenCalledTimes(127);
+    await expect(attach()).rejects.toMatchObject({
+      code: "too_large",
+      message: expect.stringContaining("128"),
+    });
+    await f.client.send({
+      method: "Target.detachFromTarget",
+      parameters: { sessionId: f.sessionId },
+    });
+    await expect(attach()).resolves.toHaveProperty("sessionId");
+    await f.router.close();
+  });
+
+  it("lets the page session take its live children with it when the tab closes", async () => {
+    const f = await standard({ connection: false });
+    for (const type of ["iframe", "worker"]) {
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: type,
+        targetInfo: { targetId: type, type, url: "https://example.test/" },
+      });
+    }
+    expect(
+      f.events.filter((e) => e.method === "Target.attachedToTarget" && e.sessionId === f.sessionId),
+    ).toHaveLength(2);
+    await f.client.send({ method: "Target.closeTarget", parameters: { targetId: "seed" } });
+    await f.router.close();
+    expect(f.channel.closed).toBe(true);
+    expect(f.channel.commands.map((c) => c.method)).not.toContain("Target.detachFromTarget");
+  });
 
   it.each([false, true])(
     "says nothing more to a session the browser has already ended (connection %s)",
@@ -2795,8 +4851,13 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
       for (const sessionId of ["worker", "iframe"])
         f.channel.emit("Target.detachedFromTarget", { sessionId, targetId: sessionId });
       expect(told("Target.detachedFromTarget")).toHaveLength(2);
-      // One that still runs is let go when the client leaves.
+      // The client releases one live worker explicitly. The other goes with the page.
       begin("worker", "running");
+      await f.client.send({
+        method: "Target.detachFromTarget",
+        parameters: { sessionId: told("Target.attachedToTarget").at(-1)!.parameters.sessionId },
+      });
+      begin("worker", "with-page");
       await f.send("Page.enable");
       f.client.close();
       await f.router.close();
@@ -2869,7 +4930,7 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     expect(answer).toMatchObject({ message: "CDP connection closed." });
   });
 
-  it("keeps Network and Fetch events for the person's own agent", async () => {
+  it("keeps Network and Fetch events whole for the person's own agent, and by consent for a connection", async () => {
     const cookie = "sentinel-elsewhere";
     const raise = (channel: FakeChannel) => {
       channel.emit("Network.requestWillBeSentExtraInfo", {
@@ -2907,8 +4968,57 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     };
     const own = await standard({ connection: false });
     raise(own.channel);
-    expect(own.events.filter(({ method }) => /^(Network|Fetch)\./u.test(method))).toHaveLength(5);
+    const network = (events: readonly CdpEvent[]) =>
+      events.filter(({ method }) => /^(Network|Fetch)\./u.test(method));
+    expect(network(own.events)).toHaveLength(5);
+    const said = network(own.events).map(({ method, parameters }) => ({ method, parameters }));
     await own.router.close();
+    // A connection's follow what its Home says: whole where it checks the consent, else without
+    // the values. The same for a client and a script.
+    for (const signInConsent of [true, false]) {
+      const f = await standard({ connection: true, signInConsent });
+      raise(f.channel);
+      const script: CdpEvent[] = [];
+      f.router.openScriptAttachment(
+        "a",
+        "script",
+        "seed",
+        { maxBytes: 1_000_000, maxDepth: 32, maxEntries: 16_384 },
+        (event) => script.push(event),
+        { connection: true },
+      );
+      await f.router.send("a", {
+        method: "Target.attachToTarget",
+        parameters: { targetId: "seed", flatten: true },
+        scriptAttachmentId: "script",
+        connection: true,
+        ...(signInConsent ? { signInConsent } : {}),
+      });
+      raise(f.backend.channels.get("seed")!);
+      for (const events of [f.events, script]) {
+        const heard = network(events);
+        expect(new Set(heard.map(({ method }) => method)).size).toBe(5);
+        if (signInConsent)
+          for (const event of heard)
+            expect(said).toContainEqual({ method: event.method, parameters: event.parameters });
+        else expect(JSON.stringify(heard)).not.toContain(cookie);
+      }
+      await f.router.close();
+    }
+  });
+
+  it("names the level where the client can send a command", async () => {
+    const f = await standard({ connection: true });
+    expect(await f.send("Browser.getVersion")).toMatchObject({
+      message: "Browser.getVersion works on the browser connection, not on a page.",
+    });
+    expect(await f.send("Page.reload", {}, false)).toMatchObject({
+      message: "Page.reload works on a page, not on the browser connection.",
+    });
+    expect(await f.send("Tracing.start")).toMatchObject({
+      message: "Tracing.start is not available in this browser.",
+    });
+    await f.router.close();
   });
 
   it("answers a connection the same method sentence whichever check refuses it", async () => {
@@ -2916,7 +5026,7 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     for (const [method, page] of [
       ["Browser.crash", false],
       ["Opensteer.fillLogin", true],
-      ["Storage.getCookies", true],
+      ["Network.getAllCookies", true],
       ["Storage.clearDataForOrigin", true],
       ["Tracing.start", false],
     ] as const)
@@ -2924,6 +5034,135 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
         code: "forbidden",
         message: sentence(method),
       });
+    await f.router.close();
+  });
+
+  it("replays only live page worlds after an earlier frame tree even when Runtime answers first", async () => {
+    const f = await standard({ connection: true });
+    const tree = Promise.withResolvers<unknown>();
+    f.channel.results.set("Page.getFrameTree", tree.promise);
+    const heard: string[] = [];
+    f.client.onEvent(({ method, parameters }) => {
+      if (method === "Runtime.executionContextCreated")
+        heard.push(`context ${(parameters.context as CdpParameters).id}`);
+    });
+    const read = f.send("Page.getFrameTree").then(() => heard.push("tree"));
+    const enabled = f.send("Runtime.enable").then(() => heard.push("enabled"));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(heard).toEqual([]);
+    f.channel.emit("Runtime.executionContextsCleared", {});
+    for (const context of [frameWorld(2), isolatedWorld(3)])
+      f.channel.emit("Runtime.executionContextCreated", { context });
+    tree.resolve({ frameTree: { frame: { id: "main" } } });
+    await Promise.all([read, enabled]);
+    expect(heard).toEqual(["tree", "context 2", "enabled"]);
+    await f.router.close();
+  });
+
+  it("lets a dialog answer and Runtime.disable through while the frame tree is pending", async () => {
+    const f = await standard({ connection: true });
+    const tree = Promise.withResolvers<unknown>();
+    f.channel.results.set("Page.getFrameTree", tree.promise);
+    const read = f.send("Page.getFrameTree");
+    const enabled = f.send("Runtime.enable");
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(f.send("Page.handleJavaScriptDialog", { accept: true })).resolves.toMatchObject({
+      method: "Page.handleJavaScriptDialog",
+    });
+    await f.send("Runtime.disable");
+    tree.reject(new Error("Frame gone"));
+    await Promise.all([read, enabled]);
+    expect(f.events.some((event) => event.method === "Runtime.executionContextCreated")).toBe(
+      false,
+    );
+    await f.router.close();
+  });
+
+  it("handles worker and frame detaches locally during navigation", async () => {
+    const f = await standard({ connection: true });
+    for (const type of ["iframe", "worker"]) {
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: type,
+        targetInfo: { targetId: type, type, url: "https://example.test/" },
+      });
+      const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+      f.channel.emit("Target.receivedMessageFromTarget", {
+        sessionId: type,
+        message: JSON.stringify({ id, result: {} }),
+      });
+    }
+    await f.client.send({
+      method: "Page.navigate",
+      parameters: { url: "https://example.test/two" },
+      sessionId: f.sessionId,
+    });
+    f.channel.emit("Target.detachedFromTarget", { sessionId: "worker", targetId: "worker" });
+    const enabled = f.client.send({ method: "Page.enable", sessionId: f.sessionId });
+    f.channel.emit("Target.detachedFromTarget", { sessionId: "iframe", targetId: "iframe" });
+    await enabled;
+    expect(f.events.filter((e) => e.method === "Target.detachedFromTarget")).toHaveLength(2);
+    expect(f.client.signal.aborted).toBe(false);
+    expect(f.router.listOwnedTargets("a")).toEqual(["seed"]);
+    f.channel.results.set("Page.getNavigationHistory", {
+      entries: [{ id: 4, url: "https://example.test/work" }],
+    });
+    await f.client.send({
+      method: "Page.navigateToHistoryEntry",
+      parameters: { entryId: 4 },
+      sessionId: f.sessionId,
+    });
+    expect(f.channel.commands.map((c) => c.method)).not.toContain("Target.detachFromTarget");
+    await f.client.send({ method: "Target.closeTarget", parameters: { targetId: "seed" } });
+    expect(f.channel.closed).toBe(true);
+    await f.router.close();
+  });
+
+  it("keeps a child reply received in the same turn as detach", async () => {
+    const f = await standard({ connection: false });
+    f.channel.emit("Target.attachedToTarget", {
+      sessionId: "frame",
+      targetInfo: { targetId: "frame", type: "iframe", url: "https://frame.test/" },
+    });
+    const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+    const reply = f.client.send({ sessionId, method: "Page.enable" });
+    const { id } = JSON.parse(String(f.channel.commands.at(-1)?.parameters?.message));
+    f.channel.emit("Target.receivedMessageFromTarget", {
+      sessionId: "frame",
+      message: JSON.stringify({ id, result: { answered: true } }),
+    });
+    f.channel.emit("Target.detachedFromTarget", { sessionId: "frame" });
+    await expect(reply).resolves.toEqual({ answered: true });
+    await f.router.close();
+  });
+
+  it("acknowledges audits on a frame only and releases its unanswered command on detach", async () => {
+    const f = await standard({ connection: false });
+    const initial = f.channel.listeners.size;
+    for (const type of ["worker", "iframe"]) {
+      f.channel.emit("Target.attachedToTarget", {
+        sessionId: type,
+        targetInfo: { targetId: type, type, url: "https://example.test/" },
+      });
+      const sessionId = String(f.events.at(-1)!.parameters.sessionId);
+      for (const method of ["Audits.enable", "Audits.disable"]) {
+        const result = f.client.send({ sessionId, method });
+        if (type === "worker") await expect(result).rejects.toMatchObject({ code: "forbidden" });
+        else await expect(result).resolves.toEqual({});
+      }
+      const reply = f.client.send({ sessionId, method: "Page.enable" });
+      await vi.waitFor(() =>
+        expect(f.channel.commands).toContainEqual(
+          expect.objectContaining({
+            method: "Target.sendMessageToTarget",
+            parameters: expect.objectContaining({ sessionId: type }),
+          }),
+        ),
+      );
+      f.channel.emit("Target.detachedFromTarget", { sessionId: type });
+      expect(f.channel.listeners.size).toBe(initial);
+      await expect(reply).rejects.toThrow();
+    }
+    expect(JSON.stringify(f.channel.commands)).not.toContain("Audits.");
     await f.router.close();
   });
 
@@ -2983,8 +5222,15 @@ describe("Opensteer's own methods for a connection", () => {
       "Opensteer.fillCard",
     ])
       expect(connectionCdpRefusal(method, {}, true), method).toBeUndefined();
+    for (const method of [
+      "Network.emulateNetworkConditions",
+      "Network.emulateNetworkConditionsByRule",
+      "Network.overrideNetworkState",
+      "Emulation.setCPUThrottlingRate",
+    ])
+      expect(connectionCdpRefusal(method, {}, true), method).toBeDefined();
     expect(connectionCdpRefusal("Opensteer.testDiagnostics", {}, true)).toMatch(
-      /^Opensteer\.testDiagnostics is not available to a connected agent\./u,
+      /^Opensteer\.testDiagnostics is not available in this browser\./u,
     );
     expect(
       connectionCdpRefusal(
@@ -2995,13 +5241,12 @@ describe("Opensteer's own methods for a connection", () => {
         },
         true,
       ),
-    ).toMatch(/^Opensteer\.stageFile is not available to a connected agent\./u);
+    ).toMatch(/^Opensteer\.stageFile is not available in this browser\./u);
   });
 });
 
 describe("SessionCdpRouter: a connection's list comes before every other check", () => {
-  const sentence = (method: string) =>
-    `${method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`;
+  const sentence = (method: string) => `${method} is not available in this browser.`;
   async function client(connection: boolean) {
     const backend = new FakeBackend();
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
@@ -3036,17 +5281,38 @@ describe("SessionCdpRouter: a connection's list comes before every other check",
     return { router, send, sessionId, standard };
   }
 
+  it("does not suggest a browser session to a nonstandard client", async () => {
+    const backend = new FakeBackend();
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const method = "Target.attachToBrowserTarget";
+    for (const connection of [{ connection: true as const }, {}]) {
+      const { sessionId } = (await router.send("a", {
+        method: "Target.attachToTarget",
+        ...connection,
+        parameters: { targetId: "seed" },
+      })) as { sessionId: string };
+      for (const scope of [{}, { sessionId }])
+        await expect(router.send("a", { method, ...connection, ...scope })).rejects.toMatchObject({
+          message: sentence(method),
+        });
+    }
+    await router.close();
+  });
+
   it("answers the one sentence for a command outside the list, whichever check would have refused it", async () => {
     const f = await client(true);
     for (const [method, page] of [
       ["SystemInfo.getProcessInfo", false],
       ["Browser.getBrowserCommandLine", false],
       ["Page.close", true],
-      ["Target.attachToBrowserTarget", true],
     ] as const)
       expect(await f.send(method, {}, page ? f.sessionId : undefined), method).toBe(
         sentence(method),
       );
+    expect(await f.send("Target.attachToBrowserTarget", {}, f.sessionId)).toBe(
+      "Target.attachToBrowserTarget works on the browser connection, not on a page.",
+    );
     // A listed command still meets the backend's own check, and the alias root's rule.
     expect(await f.send("DOM.setFileInputFiles", { files: [] }, f.sessionId)).toBe(
       "DOM.setFileInputFiles is unavailable on this tab.",
@@ -3236,8 +5502,17 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
           url: "https://d.test/",
         },
       });
-      // A shown web target's own download, at a web address, still reaches both.
-      backend.emit("Browser.downloadWillBegin", {
+      // A browser event by frame alone does not establish which page session saw the download.
+      await standard.send({
+        method: "Browser.setDownloadBehavior",
+        parameters: { behavior: "allowAndName", eventsEnabled: true },
+      });
+      const { sessionId } = (await standard.send({
+        method: "Target.attachToTarget",
+        parameters: { targetId: "root", flatten: true },
+      })) as { sessionId: string };
+      await standard.send({ method: "Page.enable", sessionId });
+      backend.channels.get("root")!.emit("Page.downloadWillBegin", {
         frameId: "root",
         guid: "g-2",
         url: "https://root.test/file.txt",
@@ -3255,8 +5530,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
           }),
         );
       }
-      // A script hears browser-level events by target ID only, as before; a standard client also
-      // by frame ID.
+      // The standard client hears its page's download at the browser level.
       expect(standardEvents).toContainEqual(
         expect.objectContaining({
           method: "Browser.downloadWillBegin",
@@ -3787,9 +6061,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
       connClient.send({ method: "Page.getResourceTree", sessionId: connSession }),
     ).rejects.toMatchObject({
       code: "forbidden",
-      message: expect.stringContaining(
-        "Page.getResourceTree is not available to a connected agent.",
-      ),
+      message: expect.stringContaining("Page.getResourceTree is not available in this browser."),
     });
     connChannel.results.set("Page.getFrameTree", {
       frameTree: {
@@ -4183,6 +6455,28 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
 
     await router.close();
   });
+
+  it.each(["Target.activateTarget", "Target.closeTarget"])(
+    "refuses %s for an extension on a shared root",
+    async (method) => {
+      const backend = new FakeBackend();
+      backend.extensions = true;
+      const router = new SessionCdpRouter(backend);
+      const activate = vi.fn(async () => true);
+      router.registerSession("a", "seed", activate, "/files/a");
+      const targetId = "extension";
+      router.claimTarget("a", targetId, "seed");
+      backend.emit("Target.targetInfoChanged", {
+        targetInfo: { targetId, type: "page", url: extPopupUrl },
+      });
+      await expect(
+        router.send("a", { method, parameters: { targetId }, connection: true }),
+      ).rejects.toMatchObject({ code: "not_found", message: "That page is not available here." });
+      expect(activate).not.toHaveBeenCalled();
+      expect(backend.commands.some((command) => command.method === method)).toBe(false);
+      await router.close();
+    },
+  );
 
   it("isolates connection-flagged commands sent on a Run's root session without a script attachment (M3)", async () => {
     const backend = new FakeBackend();
@@ -4870,7 +7164,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     expect(JSON.stringify(stdEvents)).not.toContain("ext-popup");
     expect(JSON.stringify(scriptEvents)).not.toContain("ext-popup");
 
-    // S6: a synchronous compromise during attach throws "The target is no longer available."
+    // S6: a synchronous compromise during attach throws "That page is not available here."
     // and emits NO Target.attachedToTarget and NO stray Target.detachedFromTarget.
     backend.prepareChannel = (channel) => {
       const origSend = channel.send.bind(channel);
@@ -4895,7 +7189,7 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
         method: "Target.attachToTarget",
         parameters: { targetId: "seed", flatten: true },
       }),
-    ).rejects.toMatchObject({ code: "not_found", message: "The target is no longer available." });
+    ).rejects.toMatchObject({ code: "not_found", message: "That page is not available here." });
     expect(stdEvents.filter((e) => e.method === "Target.attachedToTarget")).toHaveLength(0);
     expect(stdEvents.filter((e) => e.method === "Target.detachedFromTarget")).toHaveLength(0);
 
@@ -5007,4 +7301,34 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     await heldClient.settled;
     await router.close();
   });
+});
+
+it("keeps an extension's frame visible to an own agent", async () => {
+  const backend = new FakeBackend();
+  backend.targetInfos = [{ targetId: "seed", type: "page" }];
+  const router = new SessionCdpRouter(backend);
+  router.registerSession("a", "seed", async () => true, "/files/a");
+  const client = router.openStandardClient("a", { wholeContext: false, connection: false });
+  const events: CdpEvent[] = [];
+  client.onEvent((event) => events.push(event));
+  try {
+    await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    });
+    backend.channels.get("seed")!.emit("Page.frameAttached", {
+      frameId: "child",
+      parentFrameId: "seed",
+      stack: { callFrames: [{ url: "chrome-extension://" + "a".repeat(32) + "/content.js" }] },
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        method: "Page.frameAttached",
+        parameters: expect.objectContaining({ frameId: "child" }),
+      }),
+    );
+  } finally {
+    client.close();
+    await router.close();
+  }
 });

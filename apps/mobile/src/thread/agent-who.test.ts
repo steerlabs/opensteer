@@ -30,7 +30,7 @@ describe("who the agent is, on the phone", () => {
     });
     expect(readAsDrawn(whoLines(who("Claude Code"), { consent: true }))).toMatchObject({
       heading: "Says it is “Claude Code”",
-      detail: "an app on this computer",
+      detail: "an app on a computer",
     });
   });
 

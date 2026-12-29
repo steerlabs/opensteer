@@ -1,4 +1,4 @@
-import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { DeploymentIdSchema, DeviceIdSchema, resolveHostHomeKind } from "@opensteer/core";
 import { deviceWords, isPhoneMachine } from "@opensteer/client/computers";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { companyRefuses, dismissDeviceConnectedNotice } from "@opensteer/client/host";
@@ -9,7 +9,7 @@ import {
   type PhonePlatform,
 } from "@opensteer/client/integrations";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useHostSelector, usePersonalRemoteAccess } from "@opensteer/client/react";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
@@ -22,6 +22,8 @@ import { QrCode } from "../first-run/qr-code.js";
 import { Icon, type IconName } from "../icon.js";
 import { OptionRow } from "../option-row.js";
 import { AddIphoneDialog } from "./add-iphone-dialog.js";
+import { cloudComputerPath } from "../settings/sections/cloud-computer.js";
+import { useHomeKind } from "./home-facts.js";
 import { useAddDeviceOpen } from "./adding-device.js";
 import { deviceRoute } from "./device-routes.js";
 import { IphoneSetupOnMac } from "./iphone-setup-needs.js";
@@ -44,7 +46,7 @@ type Step =
   | { readonly kind: "screen"; readonly phone: Phone | null; readonly platform: PhonePlatform };
 
 /**
- * Adding a device starts with Mac or Phone. A phone joins by signing in to the Opensteer app;
+ * A personal computer can also offer a Cloud Computer. A phone joins by signing in to the Opensteer app;
  * its screen control is set up by cable, from here or from the phone's own page.
  */
 const choices: readonly {
@@ -79,11 +81,11 @@ export function AddDeviceDialog({
 }: {
   readonly homeName: string;
   /** Straight to one kind, for a door that already said which (the New task page's cards). */
-  readonly initial?: "mac" | "phone" | null;
+  readonly initial?: "phone" | null;
   readonly onClose: () => void;
 }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
-  // A door that already said which kind opens on that step; Back still leads to the choice.
+  // The phone card skips the choice. Back still leads to it.
   const [steps, setSteps] = useState<readonly Step[]>(() =>
     initial ? [{ kind: "choose" }, { kind: initial }] : [{ kind: "choose" }],
   );
@@ -99,6 +101,8 @@ export function AddDeviceDialog({
   }, [steps]);
   const go = (next: Step) => setSteps((current) => [...current, next]);
   const back = () => setSteps((current) => current.slice(0, -1));
+  const navigate = useNavigate();
+  const home = useHomeKind();
   const deploymentName = snapshot.identityConfig?.deployment.name ?? "Opensteer";
   // Setup picks the physical iPhone, so only Opensteer on the Mac it plugs into offers it.
   const iphoneSetup = hostClient.iphoneSetup;
@@ -267,6 +271,28 @@ export function AddDeviceDialog({
               trailing={<Icon name="chevron-right" />}
             />
           ))}
+          {computerRefused === null && (home.kind === "mac" || home.kind === "this-mac") && (
+            <OptionRow
+              as="button"
+              title={deviceWords("add.cloud")}
+              detail={deviceWords(
+                resolveHostHomeKind(snapshot.identityConfig) === "mac"
+                  ? "add.cloud.mac"
+                  : "add.cloud.computer",
+              )}
+              framed
+              leading={
+                <span className="option-row__glyph option-row__glyph--outline">
+                  <Icon name="cloud" />
+                </span>
+              }
+              onClick={() => {
+                onClose();
+                void navigate(cloudComputerPath);
+              }}
+              trailing={<Icon name="chevron-right" />}
+            />
+          )}
         </div>
       )}
     </Dialog>

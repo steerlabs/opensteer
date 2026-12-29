@@ -1,4 +1,5 @@
-import type { TabId } from "@opensteer/core";
+import { BrowserConnectionLost } from "./hosted-cdp.js";
+import { OpensteerError, type TabId } from "@opensteer/core";
 import {
   standardCdpBufferedMaxBytes,
   standardCdpMaxPending,
@@ -10,12 +11,20 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
+import { installWebSocketLiveness } from "../server/websocket-liveness.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import {
+  OperationOutcomeUnknown,
+  signInsUnavailable,
+  type AgentWorkService,
+} from "../agent-work/agent-work-service.js";
 import { connectionBrokeDuringCommand } from "../../../runner/browser-harness/browser-command.mjs";
 import { browserGrantKey, type AgentLiveWork } from "../agent-work/agent-live-work.js";
 import {
   cdpCommandRefusal,
+  connectionNestedCookiesRefusal,
+  nestsCookies,
+  usesCookies,
   connectionAutoAttachParameters,
   connectionNestedAutoAttachRefusal,
   nestsAutoAttach,
@@ -24,6 +33,9 @@ import {
   BrowserCdpConnectionEnded,
   BrowserCdpAuthorityUnconfirmed,
   StandardCdpFreshness,
+  BrowserRestarted,
+  browserServiceClosing,
+  BrowserRestartedDuringCommand,
   standardCdpAuthorityRefused as authorityRefused,
   standardCdpCheckDeadlineMs,
   standardCdpUnconfirmedMs,
@@ -34,6 +46,7 @@ import { standardCdpConnectPrefix, type StandardCdpTicketClaims } from "./standa
 import {
   RawCdpRequestSchema,
   standardCdpAdmissionMs,
+  standardCdpClientClosed,
   standardCdpMaxLivePerBinding,
 } from "./standard-cdp-transport.js";
 
@@ -48,16 +61,17 @@ const replyId = z.object({
 });
 const commandKey = (id: number, sessionId?: string) => JSON.stringify([id, sessionId]);
 
+type MoveGate = Pick<import("../main-computer/sealed-home.js").SealedHome, "sealed" | "admit">;
+
 type StandardCdpBrowser = Pick<BrowserService, "standardCdpTickets" | "attachStandardCdpForAgent">;
 
 /**
  * What the route tells a connected agent's live work: each raw connection of a binding once the
  * browser admitted it, by the browser it reaches (`browserGrantKey`), and released once as the
- * relay ends (the agent is at work while one is attached); and the tab its commands reach.
+ * relay ends; and the tab its commands reach.
  */
-export interface StandardCdpLiveWork extends Pick<AgentLiveWork, "note"> {
-  connectionOpened(bindingId: string, browser: string | null): (() => void) | undefined;
-}
+export interface StandardCdpLiveWork
+  extends Pick<AgentLiveWork, "note">, Pick<AgentWorkService, "connectionOpened"> {}
 
 export function registerStandardCdpRoute(
   app: FastifyInstance,
@@ -67,10 +81,10 @@ export function registerStandardCdpRoute(
    * A command leaving the Home for the browser: counted until the browser took it, or refused
    * (undefined) while this Home is sealed for a move (`SealedHome.admit`).
    */
-  admitSend?: () => (() => void) | undefined,
+  gate?: MoveGate,
 ): void {
   const upgrades = new WeakMap<object, StandardCdpTicketClaims>();
-  const liveByBinding = new Map<string, number>();
+  const liveByBinding = new Map<string, Set<ReturnType<typeof relayStandardCdp>>>();
   app.get(
     `${standardCdpConnectPrefix}:ticket`,
     {
@@ -103,18 +117,27 @@ export function registerStandardCdpRoute(
         return;
       }
       const binding = claims.authority.agentBindingId;
-      const live = liveByBinding.get(binding) ?? 0;
-      if (live >= standardCdpMaxLivePerBinding) {
-        closeStandardSocket(socket, 1013, "Too many live browser connections for this task.");
-        return;
+      const live = liveByBinding.get(binding) ?? new Set<ReturnType<typeof relayStandardCdp>>();
+      for (const relay of live) relay.releaseIfClosing();
+      if (live.size >= standardCdpMaxLivePerBinding) {
+        const oldest = [...live].sort((a, b) => a.idleSince() - b.idleSince())[0]!;
+        if (performance.now() - oldest.idleSince() < 60_000) {
+          closeStandardSocket(socket, 1013, "Too many live browser connections for this task.");
+          return;
+        }
+        oldest.retire();
       }
-      liveByBinding.set(binding, live + 1);
-      socket.once("close", () => {
-        const remaining = (liveByBinding.get(binding) ?? 1) - 1;
-        if (remaining) liveByBinding.set(binding, remaining);
-        else liveByBinding.delete(binding);
-      });
-      relayStandardCdp(socket, claims, browser, liveWork, admitSend);
+      const relay = relayStandardCdp(socket, claims, browser, liveWork, gate);
+      live.add(relay);
+      liveByBinding.set(binding, live);
+      relay.signal.addEventListener(
+        "abort",
+        () => {
+          live.delete(relay);
+          if (!live.size) liveByBinding.delete(binding);
+        },
+        { once: true },
+      );
     },
   );
 }
@@ -124,12 +147,13 @@ function relayStandardCdp(
   claims: StandardCdpTicketClaims,
   browser: StandardCdpBrowser,
   liveWork?: StandardCdpLiveWork,
-  admitSend?: () => (() => void) | undefined,
-): void {
+  gate?: MoveGate,
+) {
+  installWebSocketLiveness(socket);
   const stopping = new AbortController();
   // The agent's work while the browser holds this attachment: counted once the browser admits
   // it, released once as the relay ends, whichever way it ends.
-  let attachedWork: (() => void) | undefined;
+  let attachedWork: ReturnType<AgentWorkService["connectionOpened"]>;
   // A session ticket reaches one tab. A whole-context client can address any page.
   const tabId = claims.mode === "session" ? claims.facts.seed?.surfaceId : undefined;
   // Settled when the ticket was issued, from the one authority rule's resolution of its binding.
@@ -138,6 +162,22 @@ function relayStandardCdp(
   // Sessions the router opened as aliases of the browser root: their auto-attach is the root's.
   const rootAliases = new Set<string>();
   const aliasRequests = new Set<string>();
+  /** A connected agent's reads of the browser's cookies, until one of them was noted. */
+  const cookieReads = new Map<string, () => Promise<void>>();
+  let copyNoted = false;
+  let changeNoted = false;
+  /** Without the note the agent is not given the answer: the connection ends instead. */
+  const noteCopy = async (frame: Buffer) => {
+    if (copyNoted || !cookieReads.size || stopping.signal.aborted) return;
+    const { id, sessionId, result } = replyId.parse(JSON.parse(frame.toString("utf8")));
+    const copied = id === undefined ? undefined : cookieReads.get(commandKey(id, sessionId));
+    if (!copied) return;
+    cookieReads.delete(commandKey(id!, sessionId));
+    if (!result) return;
+    await copied();
+    copyNoted = true;
+    cookieReads.clear();
+  };
   let inBytes = 0;
   let outBytes = 0;
   let sending = Promise.resolve();
@@ -146,10 +186,10 @@ function relayStandardCdp(
   let refusalTimer: NodeJS.Timeout | undefined;
   let expiryTimer: NodeJS.Timeout | undefined;
 
-  const end = (code: number, reason: string) => {
+  const end = (code: number, reason: string, orderly = false) => {
     if (stopping.signal.aborted) return;
-    stopping.abort();
-    attachedWork?.();
+    stopping.abort(orderly ? standardCdpClientClosed : undefined);
+    attachedWork?.release();
     attachedWork = undefined;
     clearInterval(recheck);
     clearTimeout(refusalTimer);
@@ -158,22 +198,29 @@ function relayStandardCdp(
     closeStandardSocket(socket, code, reason);
   };
   const overload = () => end(1013, "CDP relay overloaded");
-  const send = (data: Buffer): Promise<void> =>
+  const send = (data: Buffer, answer = true): Promise<void> =>
     new Promise((resolve, reject) => {
       if (stopping.signal.aborted || socket.readyState !== WebSocket.OPEN) {
         resolve();
         return;
       }
-      socket.send(data, { binary: false }, (error) => (error ? reject(error) : resolve()));
+      socket.send(data, { binary: false }, (error) => {
+        if (error) return reject(error);
+        const now = performance.now();
+        if (answer || now - lastCommand < eventActivityMs) lastFrame = now;
+        resolve();
+      });
     });
   // The last frame from the browser to have its turn: the next is handed over only after it.
   let delivered: Promise<void> = Promise.resolve();
-  // When the authority checks stopped being answered; undefined while the last one was.
   // When the connection opened: its authority counts as confirmed from then until a check answers.
-  const openedAt = Date.now();
+  const openedAt = performance.now();
+  const eventActivityMs = 10 * 60_000;
+  let lastCommand = openedAt;
+  let lastFrame = openedAt;
   /** No positive check has begun for `standardCdpUnconfirmedMs`, whatever each check's deadline. */
   const unconfirmed = () =>
-    Date.now() - (freshness.confirmedAt ?? openedAt) >= standardCdpUnconfirmedMs;
+    performance.now() - (freshness.confirmedAt ?? openedAt) >= standardCdpUnconfirmedMs;
   /**
    * A positive answer before anything passes: a refusal throws at once; a check that does not
    * answer is asked again until one does, or until the connection has gone unconfirmed too long
@@ -244,8 +291,19 @@ function relayStandardCdp(
       }
       const ended = () => {
         if (attached.signal.reason === 1013) overload();
+        else if (
+          attached.signal.reason instanceof BrowserRestarted ||
+          attached.signal.reason instanceof BrowserRestartedDuringCommand
+        )
+          end(1011, attached.signal.reason.message);
         else if (attached.signal.reason instanceof OperationOutcomeUnknown)
           end(1011, connectionBrokeDuringCommand);
+        else if (attached.signal.reason === browserServiceClosing)
+          end(1001, "Host is shutting down");
+        else if (attached.signal.reason instanceof BrowserCdpConnectionEnded)
+          end(1008, "Browser authority ended");
+        else if (attached.signal.reason instanceof BrowserConnectionLost)
+          end(1011, "Browser connection interrupted");
         else end(1000, "Browser attachment ended");
       };
       attached.signal.addEventListener("abort", ended, { once: true });
@@ -261,6 +319,7 @@ function relayStandardCdp(
             ? { kind: "browser-profile", profileId: claims.facts.profileId }
             : { kind: "none" },
         ),
+        claims.browserSessionId,
       );
       attached.onFrame((frame) => {
         if (stopping.signal.aborted) return;
@@ -277,7 +336,7 @@ function relayStandardCdp(
         // Each frame waits for a positive check (joining the one in flight), and is handed to the
         // agent only after the frame before it: a retried check never lets a later frame overtake.
         const confirmed = confirm(attached.reauthorize);
-        const turn = delivered.then(() => confirmed);
+        const turn = delivered.then(() => confirmed).then(() => noteCopy(frame));
         void turn
           .then(async () => {
             if (stopping.signal.aborted) return;
@@ -285,7 +344,7 @@ function relayStandardCdp(
             const key = id === undefined ? undefined : commandKey(id, sessionId);
             if (key !== undefined && aliasRequests.delete(key) && result?.sessionId)
               rootAliases.add(result.sessionId);
-            await send(frame);
+            await send(frame, key !== undefined && pending.has(key));
             if (key !== undefined && pending.has(key)) {
               inBytes -= pending.get(key)!;
               pending.delete(key);
@@ -301,6 +360,7 @@ function relayStandardCdp(
         );
       });
       recheck = setInterval(() => {
+        if (gate?.sealed()) return end(1008, movingRefusal);
         if (!stopping.signal.aborted)
           void authorize(attached.reauthorize).then(
             () => {},
@@ -330,7 +390,7 @@ function relayStandardCdp(
     );
     expiryTimer.unref();
   }
-  socket.once("close", () => end(1000, "CDP disconnected"));
+  socket.once("close", (code) => end(1000, "CDP disconnected", code === 1000 || code === 1005));
   socket.on("error", () => end(1011, "CDP transport failed"));
   socket.on("message", (raw: RawData, binary: boolean) => {
     if (stopping.signal.aborted) return;
@@ -362,6 +422,8 @@ function relayStandardCdp(
       end(1007, "Duplicate pending CDP command");
       return;
     }
+    lastCommand = performance.now();
+    lastFrame = lastCommand;
     pending.set(key, frame.length);
     inBytes += frame.length;
     if (request.method === "Target.attachToBrowserTarget" && !request.sessionId)
@@ -370,74 +432,117 @@ function relayStandardCdp(
       const detached = request.params?.sessionId;
       if (typeof detached === "string") rootAliases.delete(detached);
     }
-    sending = sending
-      .then(async () => {
-        const attached = await ready;
-        if (!attached || stopping.signal.aborted) return;
-        if (typeof attached === "string") {
-          const data = Buffer.from(
-            JSON.stringify({
-              id: request.id,
-              sessionId: request.sessionId,
-              error: { code: -32000, message: attached },
-            }),
-          );
-          await send(data);
-          end(1008, "Browser attachment refused");
-          return;
-        }
-        // Refused here for every runtime, before anything reaches the browser.
-        // The method list itself is the runtime router's, whose standard client also admits the
-        // whole-context branch; a connection's page auto-attach is limited here as well, so a
-        // runtime of any version receives it limited.
-        const release = admitSend ? admitSend() : () => undefined;
-        // Released on every path once the frame is sent or refused.
-        try {
-          const refusal =
-            (release ? undefined : movingRefusal) ??
-            cdpCommandRefusal(request.method, request.params, connectionWork) ??
-            (connectionWork && nestsAutoAttach(request.method, request.params)
-              ? connectionNestedAutoAttachRefusal
-              : undefined);
-          if (refusal) {
-            await send(
-              Buffer.from(
-                JSON.stringify({
-                  id: request.id,
-                  sessionId: request.sessionId,
-                  error: { code: -32000, message: refusal },
-                }),
-              ),
+    const refuse = async (message: string) => {
+      await send(
+        Buffer.from(
+          JSON.stringify({
+            id: request.id,
+            sessionId: request.sessionId,
+            error: { code: -32000, message },
+          }),
+        ),
+      );
+      if (pending.has(key)) {
+        inBytes -= pending.get(key)!;
+        pending.delete(key);
+      }
+    };
+    const fail = (error: unknown) => endForAuthority(error, "Browser authority or runtime ended");
+    const forward = () => {
+      sending = sending
+        .then(async () => {
+          const attached = await ready;
+          if (!attached || stopping.signal.aborted) return;
+          if (typeof attached === "string") {
+            const data = Buffer.from(
+              JSON.stringify({
+                id: request.id,
+                sessionId: request.sessionId,
+                error: { code: -32000, message: attached },
+              }),
             );
-            if (pending.has(key)) {
-              inBytes -= pending.get(key)!;
-              pending.delete(key);
-            }
+            await send(data);
+            end(1008, "Browser attachment refused");
             return;
           }
-          await confirm(attached.reauthorize);
-          // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
-          if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
-          const sent =
-            connectionWork &&
-            request.method === "Target.setAutoAttach" &&
-            request.sessionId &&
-            !rootAliases.has(request.sessionId)
-              ? Buffer.from(
-                  JSON.stringify({
-                    ...request,
-                    params: connectionAutoAttachParameters(request.params),
-                  }),
-                  "utf8",
-                )
-              : frame;
-          if (!stopping.signal.aborted) await attached.send(sent);
-        } finally {
-          release?.();
-        }
-      })
-      .catch((error: unknown) => endForAuthority(error, "Browser authority or runtime ended"));
+          // Refused here for every runtime, before anything reaches the browser.
+          // The method list itself is the runtime router's, whose standard client also admits the
+          // whole-context branch; a connection's page auto-attach is limited here as well, so a
+          // runtime of any version receives it limited.
+          const release = gate ? gate.admit("an agent's browser connection") : () => undefined;
+          // Released on every path once the frame is sent or refused.
+          try {
+            const refusal =
+              (release ? undefined : movingRefusal) ??
+              cdpCommandRefusal(request.method, request.params, connectionWork) ??
+              (connectionWork && nestsAutoAttach(request.method, request.params)
+                ? connectionNestedAutoAttachRefusal
+                : connectionWork && nestsCookies(request.method, request.params)
+                  ? connectionNestedCookiesRefusal
+                  : undefined);
+            if (refusal) return await refuse(refusal);
+            await confirm(attached.reauthorize);
+            if (connectionWork && usesCookies(request.method)) {
+              const signIns = attachedWork?.signIns;
+              if (!signIns) return await refuse(signInsUnavailable);
+              const allowed = await signIns.allowed().catch(() => null);
+              if (allowed === null) return await refuse(signInsUnavailable);
+              if (!allowed) {
+                // Other commands go on while this one waits. A yes is read again before it leaves.
+                void signIns
+                  .ask()
+                  .then(forward, (error: unknown) =>
+                    refuse(error instanceof OpensteerError ? error.message : signInsUnavailable),
+                  )
+                  .catch(fail);
+                return;
+              }
+              if (request.method.endsWith(".getCookies")) {
+                if (!copyNoted) cookieReads.set(key, signIns.copied);
+              } else if (!changeNoted) {
+                // Before it leaves: a client can go before the browser answers.
+                await signIns.changed();
+                changeNoted = true;
+              }
+            }
+            attachedWork?.activity();
+            // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
+            if (tabId !== undefined)
+              liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
+            const sent =
+              connectionWork &&
+              request.method === "Target.setAutoAttach" &&
+              request.sessionId &&
+              !rootAliases.has(request.sessionId)
+                ? Buffer.from(
+                    JSON.stringify({
+                      ...request,
+                      params: connectionAutoAttachParameters(request.params),
+                    }),
+                    "utf8",
+                  )
+                : frame;
+            if (!stopping.signal.aborted) await attached.send(sent);
+          } finally {
+            release?.();
+          }
+        })
+        .catch(fail);
+    };
+    forward();
   });
+  return {
+    signal: stopping.signal,
+    // A page can keep sending events long after its client has stopped working.
+    idleSince: () =>
+      pending.size || (outBytes && performance.now() - lastCommand < eventActivityMs)
+        ? Infinity
+        : lastFrame,
+    releaseIfClosing: () => {
+      if (socket.readyState !== WebSocket.OPEN) end(1000, "CDP disconnected");
+    },
+    retire: () => end(1000, "Idle browser connection closed to make room for a new connection."),
+  };
 }
 
 /** While this Home is sealed for a move nothing an agent does here reaches the browser. */

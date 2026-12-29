@@ -6,14 +6,11 @@ import {
   connectedAgentDistinctions,
   connectedAgentRosterName,
   agentHistoryDayLabel,
-  agentHistoryLastAt,
-  formatClockTime,
-  formatTimeAgo,
+  agentDockTime,
   requestScope,
   workClock,
   workWords,
   type AgentDock,
-  type AgentHistoryItem,
   type HostClient,
 } from "@opensteer/client/host";
 import { useAgentView } from "@opensteer/client/react";
@@ -21,8 +18,8 @@ import { AgentConnectionIdSchema, type AgentConnectionId } from "@opensteer/core
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { ActionLine } from "./action-line.js";
+import { AgentHoldings } from "./agent-holdings.js";
 import { TraceStretch, agentActionLabel } from "./agent-work.js";
-import { TraceLine } from "./trace.js";
 import { useShell } from "./app-shell.js";
 import { EarlierButton } from "./earlier-button.js";
 import { Icon } from "./icon.js";
@@ -65,7 +62,7 @@ export function focusedRequest(state: unknown): string | null {
 
 /**
  * A connected agent's one view: everything it did here, oldest first, one day after another,
- * then what it asks now and how it stands. The person steers the agent from its own app, so the
+ * then what it asks now, the tabs and tasks it is at, and how it stands. The person steers the agent from its own app, so the
  * foot holds its state with Stop or Resume and Watch, never a box to type in. Its access and
  * connection live in Settings, one press away under Access.
  */
@@ -84,6 +81,7 @@ function AgentView({
   const focus = focusedRequest(location.state);
   const view = useAgentView(client, connectionId, { requestId: focus });
   const { agents, connection, history, dock } = view;
+  const { holdings } = view;
   const scope = requestScope({ kind: "agent", connectionId });
   const items = useDockedRequests(
     client,
@@ -106,18 +104,16 @@ function AgentView({
   const atEnd = useRef(true);
   const lastKey = history.days.at(-1)?.items.at(-1)?.key ?? null;
   const stepCount = history.days.reduce(
-    (sum, day) =>
-      sum +
-      day.items.reduce(
-        (count, item) => count + (item.kind === "stretch" ? item.stretch.steps.length : 1),
-        0,
-      ),
+    (sum, day) => sum + day.items.reduce((count, item) => count + item.steps.length, 0),
     0,
   );
+  // Its history can be there before the place that shows it, and an opened list takes room there.
+  const shown = Boolean(connection && dock);
+  const listed = view.disclosure?.expanded ?? false;
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (node && atEnd.current) node.scrollTop = node.scrollHeight;
-  }, [lastKey, stepCount, items.length]);
+  }, [shown, listed, lastKey, stepCount, items.length]);
   // Paging can move the control to a different day or remove it on the last page.
   useLayoutEffect(() => {
     if (!pagingWithKeyboard.current || history.more?.disabled) return;
@@ -146,7 +142,6 @@ function AgentView({
   const distinction =
     connectedAgentDistinctions(agents.connections ?? []).get(connectionId) ?? null;
   const settingsPath = `/settings/external-agents/${encodeURIComponent(connectionId)}`;
-  const headerState = dock.state === "stopped" ? agentWords("agent.status.stopped") : null;
   const earlier = history.more ? (
     <EarlierButton
       className="agent-view__earlier"
@@ -182,18 +177,15 @@ function AgentView({
                 ) : null}
               </span>
             </h1>
-          </div>
-          <div className="conv-header__end">
-            {headerState ? <span className="conv-header__state">{headerState}</span> : null}
-            <button
-              aria-label="Access"
-              className="icon-btn conv-header__access"
-              onClick={() => void navigate(settingsPath)}
-              title="Access"
-              type="button"
-            >
-              <Icon name="shield" />
-            </button>
+            {view.access.length > 0 && (
+              <button
+                className="conv-header__access"
+                type="button"
+                onClick={() => void navigate(settingsPath)}
+              >
+                <SentenceText parts={view.access} quoteNames={false} />
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -245,7 +237,12 @@ function AgentView({
                     </div>
                     {index === 0 ? earlierIssue : null}
                     {day.items.map((item) => (
-                      <HistoryItem item={item} key={item.key} />
+                      <TraceStretch
+                        client={client}
+                        connectionId={connectionId}
+                        stretch={item}
+                        key={item.key}
+                      />
                     ))}
                   </section>
                 );
@@ -264,11 +261,13 @@ function AgentView({
           openId={openId}
           scope={scope}
         />
+        {view.disclosure?.expanded && <AgentHoldings client={client} holdings={holdings} />}
         <AgentDockBar
+          connectionId={connectionId}
+          disclosure={view.disclosure}
           busy={view.controlBusy}
           dock={dock}
           distinction={distinction}
-          lastAt={agentHistoryLastAt(history)}
           minute={minute}
           onControl={() => void (dock.control?.kind === "resume" ? view.resume() : view.stop())}
           onWatch={dock.watch ? () => watchAgent(nav, client, connectionId) : null}
@@ -277,31 +276,6 @@ function AgentView({
           issue={agents.issue && !agents.readFailed ? actionLine(agents.issue, null) : null}
         />
       </div>
-    </div>
-  );
-}
-
-function HistoryItem({ item }: { readonly item: AgentHistoryItem }) {
-  if (item.kind === "stretch") return <TraceStretch stretch={item.stretch} />;
-  const { row } = item;
-  return (
-    <div className="work-trace__stretch agent-view__command">
-      <TraceLine
-        className="work-trace__place"
-        detail={
-          <span
-            className={`chip chip--${row.outcome.tone === "busy" ? "muted" : row.outcome.tone}`}
-          >
-            {row.outcome.label}
-          </span>
-        }
-        icon={<Icon name="list" />}
-        label={row.action}
-        duration={<time dateTime={row.at}>{formatClockTime(row.at)}</time>}
-        wrap
-      >
-        {row.detail ? <p className="work-step__why">{row.detail}</p> : null}
-      </TraceLine>
     </div>
   );
 }
@@ -317,59 +291,82 @@ function WorkTime({ since }: { since: string }) {
  * that is said to assistive technology.
  */
 function AgentDockBar({
+  connectionId,
   busy,
   dock,
+  disclosure,
   distinction,
   issue,
-  lastAt,
   minute,
   onControl,
   onWatch,
 }: {
   readonly busy: boolean;
   readonly dock: AgentDock;
+  readonly connectionId: string;
+  readonly disclosure: ReturnType<typeof useAgentView>["disclosure"];
   readonly distinction: string | null;
   readonly issue: ReturnType<typeof actionLine> | null;
-  /** When the history last saw it work, for a quiet line with no time of its own. */
-  readonly lastAt: string | null;
   readonly minute: number;
   readonly onControl: () => void;
   readonly onWatch: (() => void) | null;
 }) {
   const { status, control } = dock;
   const since = status.since;
-  const at = status.at ?? (dock.state === "quiet" ? lastAt : null);
   const time =
-    since !== null ? <WorkTime since={since} /> : at ? formatTimeAgo(at, new Date(minute)) : null;
+    since !== null ? <WorkTime since={since} /> : agentDockTime(status, new Date(minute));
+  const watch = agentActionLabel("work.watch", dock.agent, distinction ?? undefined);
+  const toggle = disclosure && (
+    <button
+      type="button"
+      className="agent-dock__toggle"
+      aria-expanded={disclosure.expanded}
+      onClick={disclosure.toggle}
+    >
+      {disclosure.label}
+      <Icon name={disclosure.expanded ? "chevron-down" : "chevron-up"} />
+    </button>
+  );
   return (
     <div aria-description={dock.noComposer} className="agent-dock" title={dock.noComposer}>
-      <div className="agent-dock__row">
-        <span aria-hidden className={`agent-dock__dot agent-dock__dot--${status.tone}`} />
-        <span aria-live="polite" className="agent-dock__status" role="status">
-          <SentenceText
-            parts={status.parts}
-            {...(status.plainNames ? { quoteNames: false } : {})}
-          />
-        </span>
-        {time ? (
-          <span className="agent-dock__time" {...(since === null ? {} : { "aria-hidden": true })}>
-            {time}
+      <div className="agent-dock__row" data-state={dock.state}>
+        <div className="agent-dock__activity">
+          <span aria-hidden className={`agent-dock__dot agent-dock__dot--${status.tone}`} />
+          <span aria-live="polite" className="agent-dock__status" role="status">
+            <SentenceText
+              parts={status.parts}
+              {...(status.plainNames ? { quoteNames: false } : {})}
+            />
+            {status.place && (
+              <span className="agent-dock__place">
+                {" "}
+                <SentenceText parts={status.place} quoteNames={false} />
+              </span>
+            )}
           </span>
-        ) : null}
+          {status.more && <span className="agent-dock__more">{status.more}</span>}
+          {time ? (
+            <span className="agent-dock__time" {...(since === null ? {} : { "aria-hidden": true })}>
+              {time}
+            </span>
+          ) : null}
+        </div>
+        {toggle}
         {onWatch ? (
           <button
-            aria-label={agentActionLabel("work.watch", dock.agent, distinction ?? undefined)}
+            aria-label={watch}
+            title={watch}
             className="btn btn--small btn--ghost agent-dock__watch"
             onClick={onWatch}
             type="button"
           >
             <Icon name="eye" />
-            {agentWords("agent.watch")}
+            <span className="agent-dock__watch-word">{agentWords("agent.watch")}</span>
           </button>
         ) : null}
         {control ? (
           <button
-            key={control.kind}
+            key={connectionId + control.kind}
             aria-label={agentActionLabel(
               control.kind === "stop" ? "work.stop" : "work.resume",
               dock.agent,
@@ -384,7 +381,15 @@ function AgentDockBar({
             type="button"
           >
             <Icon name={control.kind === "stop" ? "stop" : "arrow-right"} />
-            {control.word}
+            <span className="agent-dock__words">
+              {control.word}{" "}
+              <span className="agent-dock__name">
+                <SentenceText
+                  parts={connectedAgentRosterName(dock.agent).parts}
+                  quoteNames={false}
+                />
+              </span>
+            </span>
           </button>
         ) : null}
       </div>

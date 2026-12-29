@@ -118,8 +118,8 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
     ].join(" ");
   if (tool.name === "browser_connect")
     return [
-      "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint)) or Puppeteer; context.newCDPSession(page) works. Attach within a minute; renew with the returned tabId.",
-      "A profile connection controls your own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
+      "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint)) or Puppeteer; context.newCDPSession(page) works. Use the address once within a minute, before expiresAt. For another address, reuse the returned tabId.",
+      "A profile connection controls your own pages, with every cookie and signed-in site in the profile. Without tabId it opens a blank tab. The connection lasts as long as your access. Supervised approvals and exclusive connections last at most 10 minutes.",
     ].join(" ");
   return descriptions[tool.name as keyof typeof descriptions] ?? tool.description;
 }

@@ -123,7 +123,7 @@ export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>
   },
   "external-agents": {
     id: "external-agents",
-    label: connectedAgentsCopy["agents.settings.label"],
+    label: "Agents",
     description: connectedAgentsCopy["agents.settings.description"],
   },
   account: {
@@ -147,8 +147,8 @@ export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>
  * Setup stays available at the foot of the list, outside the everyday groups. */
 export const settingsGroups = [
   { label: null, sections: ["general", "account"] },
-  { label: "Agents", sections: ["ai", "sign-ins", "messaging"] },
-  { label: "Connections", sections: ["devices", "plugins", "external-agents"] },
+  { label: "Connections", sections: ["devices", "external-agents"] },
+  { label: "Tools", sections: ["ai", "sign-ins", "plugins", "messaging"] },
 ] as const satisfies readonly { label: string | null; sections: readonly SettingsSectionId[] }[];
 
 /** Company stands in the list, and in what a search finds, only with one. */

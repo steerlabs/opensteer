@@ -1,4 +1,4 @@
-import { statSync, watch, type FSWatcher } from "node:fs";
+import { lstatSync, statSync, watch, type FSWatcher } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { AgentHomeSettingsSchema, agentHomeSettingsFileName } from "@opensteer/core";
@@ -14,7 +14,7 @@ export async function readAgentHomeSettings(agentHomePath: string): Promise<Agen
   const path = join(agentHomePath, agentHomeSettingsFileName);
   const invalid = (error: Omit<AgentHomeSettingsError, "path">): AgentHomeSettingsRead => ({
     status: "invalid",
-    error: { path, ...error, message: error.message.slice(0, 500) },
+    error: { path, ...error, message: error.message.slice(0, 500).toWellFormed() },
   });
   let bytes: Buffer | null;
   try {
@@ -116,9 +116,11 @@ function jsonErrorOffset(text: string): number {
 // Directory notifications can be coalesced or lost during a VM resume or
 // a busy filesystem's initial watch. Inspect only this entry's metadata.
 // Unlike watchFile, lstat never follows a settings symlink.
-async function settingsVersion(path: string): Promise<string> {
+async function settingsVersion(path: string, look: "first" | "later"): Promise<string> {
   try {
-    const stat = await lstat(path, { bigint: true });
+    // The Runner can read the settings as soon as the watcher returns.
+    const stat =
+      look === "first" ? lstatSync(path, { bigint: true }) : await lstat(path, { bigint: true });
     return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
   } catch (error) {
     return (error as NodeJS.ErrnoException).code ?? "unavailable";
@@ -140,7 +142,7 @@ const recoveryFallbackMs = 2_000;
 export function watchAgentHomeSettings(agentHomePath: string, changed: () => void): () => void {
   const path = join(agentHomePath, agentHomeSettingsFileName);
   const homeBase = basename(agentHomePath);
-  let version = settingsVersion(path);
+  let version = settingsVersion(path, "first");
   let stopped = false;
   let checking = false;
   let timer: NodeJS.Timeout | undefined;
@@ -166,7 +168,7 @@ export function watchAgentHomeSettings(agentHomePath: string, changed: () => voi
     if (checking) return;
     checking = true;
     const before = await version;
-    version = settingsVersion(path);
+    version = settingsVersion(path, "later");
     const after = await version;
     checking = false;
     if (!stopped && before !== after) changed();

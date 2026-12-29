@@ -120,6 +120,38 @@ button.pop-up__title {
   height: 14px;
 }
 
+.pop-up[data-layout="agent-access"] .pop-up__title {
+  -webkit-line-clamp: none;
+}
+
+/* In a short window, leave room to scroll Settings as well as the notice. */
+@media (max-width: 900px) {
+  body:has(.settings-layout) .pop-ups[data-standing] > .pop-up {
+    max-height: max(var(--touch-target), (100dvh - var(--pop-ups-top)) / 2);
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 680px) {
+  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] .pop-up__action {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+    margin-inline-start: calc(-1 * var(--space-8));
+  }
+
+  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] .pop-up__close {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
 .pop-up--failed > svg {
   color: var(--red);
 }

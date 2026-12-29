@@ -12,7 +12,6 @@ import {
   dispatchCallerRun,
   resetMachineAccessDatabase,
   startMachineAccessWireHost,
-  waitForCondition,
 } from "../apps/host/src/runtime/machine-access-protocol.test-support.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 
@@ -172,12 +171,16 @@ integration("what asks first, in every listing an agent reads", () => {
 
       // The promise the note makes: the call asks the person, and runs once they allow it.
       const list = (await toolsOf("Asking")).find(({ name }) => name.endsWith("list_events"))!;
-      const called = agent.call("plugin_call", { calls: { path: list.id, input: {} } });
-      await waitForCondition(
-        async () =>
-          (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 }))
-            .requests.length === 1,
-      );
+      const args = { calls: { path: list.id, input: {} } };
+      const pending = (await agent.call("plugin_call", args)).structuredContent;
+      expect(pending).toMatchObject({
+        status: "pending",
+        phase: "access",
+        operationId: expect.any(String),
+      });
+      expect(
+        (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests,
+      ).toHaveLength(1);
       expect(mac.calls).toEqual([]);
       await choose({
         kind: "plugin",
@@ -185,7 +188,11 @@ integration("what asks first, in every listing an agent reads", () => {
         source: { kind: "device", deviceId: mac.deviceId },
         rule: "allow",
       });
-      expect((await called).structuredContent).toMatchObject({ status: "completed" });
+      const called = await agent.call("plugin_call", {
+        ...args,
+        operationId: pending!.operationId,
+      });
+      expect(called.structuredContent).toMatchObject({ status: "completed" });
       expect(mac.calls).toHaveLength(1);
     },
   );

@@ -5,6 +5,8 @@ import WebSocket from "ws";
 import { z } from "zod";
 import type { BrowserRuntimeConnection } from "./browser-service.js";
 
+export const standardCdpClientClosed = Symbol("CDP client closed");
+
 export const standardCdpAdmissionMs = 5_000;
 export const standardCdpMaxLivePerBinding = 4;
 export const standardCdpMaxLivePerRunner = 16;
@@ -21,7 +23,7 @@ export const RawCdpRequestSchema = z
 export interface StandardCdpTransport {
   readonly mode: StandardCdpMode;
   readonly signal: AbortSignal;
-  readonly settled: Promise<void>;
+  readonly settled: StandardCdpAttachment["settled"];
   readonly contactLost?: Promise<void>;
   close(): void;
   onFrame(listener: (frame: Buffer) => void): void;

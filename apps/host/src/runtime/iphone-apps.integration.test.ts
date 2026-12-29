@@ -166,8 +166,9 @@ integration.sequential("iPhone Host contract", () => {
     agent: Awaited<ReturnType<typeof connectAgent>>,
     toolPath: string,
     input: Record<string, unknown> = {},
+    operationId?: string,
   ) => {
-    const raw = await agent.call("plugin_call", { calls: { path: toolPath, input } });
+    const raw = await agent.call("plugin_call", { calls: { path: toolPath, input }, operationId });
     const result = raw.structuredContent as Record<string, unknown> | undefined;
     const execution = (result?.result as { execution?: { ok?: boolean; value?: unknown } })
       ?.execution;
@@ -259,30 +260,33 @@ integration.sequential("iPhone Host contract", () => {
     // Its write tools are offered as usable: supervised asks, it does not forbid.
     expect(JSON.stringify(detail)).toContain("create_event");
     expect(JSON.stringify(detail)).not.toContain("runs read-only");
-    const create = (operationKey: string) =>
-      agent.call("plugin_call", {
-        calls: { path: path(first, "create_event"), input: dentist },
-        operationKey,
-      });
-    // The Host holds the call while the person is asked: exactly one Request waits and nothing
-    // reached the phone; the person's answer settles the same call.
     const asked = async (operationKey: string) => {
-      const call = create(operationKey);
-      await waitForCondition(async () => (await waitingRequests()).length > 0);
-      const [request, ...more] = await waitingRequests();
-      expect(more).toEqual([]);
-      return { call, requestId: request!.id };
+      const args = { calls: { path: path(first, "create_event"), input: dentist }, operationKey };
+      const pending = (await agent.call("plugin_call", args)).structuredContent;
+      const requests = await waitingRequests();
+      expect(requests).toHaveLength(1);
+      const requestId = requests[0]!.id;
+      expect(pending).toMatchObject({
+        status: "pending",
+        phase: "approval",
+        requestId,
+        operationId: expect.any(String),
+      });
+      return {
+        resume: () => agent.call("plugin_call", { ...args, operationId: pending!.operationId }),
+        requestId,
+      };
     };
     const allowed = await asked("supervised-create");
     expect(creates(first)).toBe(0);
     await answerRequest(allowed.requestId, "allow");
-    const done = (await allowed.call).structuredContent;
+    const done = (await allowed.resume()).structuredContent;
     expect(done, JSON.stringify(done)).toMatchObject({ status: "completed" });
     expect(creates(first)).toBe(1);
 
     const refused = await asked("supervised-refused");
     await answerRequest(refused.requestId, "deny");
-    expect(JSON.stringify(await refused.call)).toContain("The person did not allow it.");
+    expect(JSON.stringify(await refused.resume())).toContain("The person did not allow it.");
     expect(creates(first)).toBe(1);
     expect(await waitingRequests()).toEqual([]);
   });
@@ -291,8 +295,13 @@ integration.sequential("iPhone Host contract", () => {
     const { first } = await calendarsAllowed();
     await choose(first.deviceId, "calendar", "ask");
     const agent = keep(await connectAgent(host, { scope: "everything" }));
-    const calling = agentPluginCall(agent, path(first));
-    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const pending = (await agentPluginCall(agent, path(first))).raw.structuredContent;
+    expect(pending).toMatchObject({
+      phase: "access",
+      status: "pending",
+      operationId: expect.any(String),
+    });
+    expect(await waitingRequests()).toHaveLength(1);
     const [asked] = await waitingRequests();
     expect(first.invocations).toEqual([]);
     const request = await host.store.requests.get(asked!.id);
@@ -300,9 +309,9 @@ integration.sequential("iPhone Host contract", () => {
       type: "access.set",
       change: { kind: "calendar", deviceId: first.deviceId, rule: "allow" },
     });
-    // Always allow is the same change the phone's page makes, and the held call goes on.
+    // Always allow is the same change the phone's page makes, and the agent can resume.
     await choose(first.deviceId, "calendar", "allow");
-    const answered = await calling;
+    const answered = await agentPluginCall(agent, path(first), {}, pending!.operationId as string);
     expect(answered, JSON.stringify(answered.raw)).toMatchObject({ value: { calendars: [] } });
     expect(first.invocations).toHaveLength(1);
     expect(await waitingRequests()).toEqual([]);
@@ -335,10 +344,15 @@ integration.sequential("iPhone Host contract", () => {
     const allowed = await agentPluginCall(agent, path(first));
     expect(allowed, JSON.stringify(allowed.raw)).toMatchObject({ value: { calendars: [] } });
     await choose(deviceId, "calendar", "ask");
-    const asking = agentPluginCall(agent, path(first));
-    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const pending = (await agentPluginCall(agent, path(first))).raw.structuredContent;
+    expect(pending).toMatchObject({
+      phase: "access",
+      status: "pending",
+      operationId: expect.any(String),
+    });
+    expect(await waitingRequests()).toHaveLength(1);
     await choose(deviceId, "calendar", "allow");
-    const answered = await asking;
+    const answered = await agentPluginCall(agent, path(first), {}, pending!.operationId as string);
     expect(answered, JSON.stringify(answered.raw)).toMatchObject({ value: { calendars: [] } });
     expect(await settings()).toEqual([]);
   });

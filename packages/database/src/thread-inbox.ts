@@ -1,6 +1,6 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { PersonalInputQueue } from "@opensteer/protocol";
-import { findModel, type AuthSessionId } from "@opensteer/core";
+import { agentResumeReason, findModel, type AuthSessionId } from "@opensteer/core";
 import { modeWithinCeiling } from "./access-ceiling.js";
 import {
   accountOwnerRefusal,
@@ -36,7 +36,7 @@ import {
   clearInputLease,
 } from "./waiting-inputs.js";
 import { companyOf } from "./company.js";
-import { agentsHeld, connectionWaits } from "./connection-liveness.js";
+import { agentsHeld, connectionWaits, stoppedBy } from "./connection-liveness.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
 import { earlierSession } from "./earlier-session.js";
 import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
@@ -168,6 +168,7 @@ import {
   requireBoundedIdentity,
   requireExecutionEnvironmentAccess,
   safeCount,
+  stoppedFromChat,
   systemPrincipalId,
   threadExecutionIsAvailableToUser,
   threadPathLinks,
@@ -205,7 +206,7 @@ import {
   supersedeCurrentAttempt,
   type ResolvedRunHolder,
 } from "./run-attempts.js";
-import { claimMessageAttachments } from "./attachment-store.js";
+import { claimMessageAttachments, requestResolvedCause } from "./attachment-store.js";
 import { resolveMessageQuote } from "./message-quotes.js";
 import { describeTranscriptMessage, transcriptMessageTextBytes } from "./transcript-store.js";
 import {
@@ -224,13 +225,21 @@ import {
 } from "./thread-caller.js";
 import { runLiveAssignment } from "./work-predicates.js";
 
+/** A steer keeps the original source unless reviewed. A move or cancellation
+ * records who changed the queue, independently of who sent the message. */
 function queueEditSource(
   request: SteerThreadInputRequest | MoveThreadInputRequest | CancelThreadInputRequest,
-  row: Pick<Selectable<ThreadInputTable>, "authoritySource">,
+  row?: Pick<Selectable<ThreadInputTable>, "authoritySource">,
 ) {
-  return request.authority?.kind === "connection" && request.authority.approved
-    ? jsonValue(callerAuthoritySource(request.authority, request.requestedBy))
-    : row.authoritySource;
+  const caller = request.authority;
+  if (caller?.kind === "connection" && caller.approved)
+    return jsonValue(callerAuthoritySource(caller, request.requestedBy));
+  if (row) return row.authoritySource;
+  return jsonValue(
+    caller?.kind === "connection"
+      ? { kind: "personal", callerKey: `connection:${caller.connectionId}` }
+      : callerAuthoritySource(caller, request.requestedBy),
+  );
 }
 
 function canManageQueuedInput(
@@ -347,14 +356,19 @@ export async function readThreadInputQueue(
   const head = runs[0];
   const active =
     head && steerableRunStatuses.some((status) => status === head.status) ? head : undefined;
-  const steerTarget =
+  // Most open tasks have nothing to steer, so that is asked first.
+  const target =
     !thread.inputQueuePaused &&
     thread.status !== "archived" &&
     active !== undefined &&
     active.requestedBy === request.requestedBy &&
-    active.environmentId === thread.environmentId &&
-    (await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy))
+    active.environmentId === thread.environmentId
       ? await resolveSteerTarget(transaction, active)
+      : null;
+  const steerTarget =
+    target !== null &&
+    (await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy))
+      ? target
       : null;
   const rows = await waitingThreadInputs(transaction, thread.id);
   const messages = rows.length
@@ -411,7 +425,7 @@ export async function readThreadInputQueue(
   const items: WaitingInputView[] = [];
   let queuedChoice = thread;
   // The first message that waits for its agent holds back those behind it (`ensureQueuedRun`).
-  const heldFrom = await firstHeldByCompany(transaction, thread, rows);
+  const heldFrom = await firstHeldByConnection(transaction, thread, rows);
   for (const [index, row] of rows.entries()) {
     const message = byId.get(row.messageId);
     if (!message) throw new Error("Pending input lost its message");
@@ -501,25 +515,26 @@ export async function readThreadInputQueue(
   };
 }
 
-/** The first of a task's waiting messages that the company's limit on other agents holds. */
-async function firstHeldByCompany(
+/** The first of a task's waiting messages that its connection holds. */
+async function firstHeldByConnection(
   transaction: Transaction<DatabaseSchema>,
   thread: Pick<ThreadRow, "originConnectionId">,
   rows: readonly Pick<Selectable<ThreadInputTable>, "connectionId">[],
 ): Promise<{ readonly index: number; readonly reason: string } | null> {
-  const reason = agentsHeld(transaction);
-  if (!reason) return null;
   const connections = rows.map((row) => thread.originConnectionId ?? row.connectionId);
   const named = connections.filter((id) => id !== null);
   if (!named.length) return null;
   const waiting = await transaction
     .selectFrom("agentConnections")
-    .select("id")
+    .select(["id", stoppedBy.as("label")])
     .where("id", "in", named)
     .where(connectionWaits(transaction))
     .execute();
   const index = connections.findIndex((id) => waiting.some((connection) => connection.id === id));
-  return index < 0 ? null : { index, reason };
+  if (index < 0) return null;
+  const label = waiting.find((row) => row.id === connections[index])?.label;
+  const reason = agentsHeld(transaction) ?? (label && agentResumeReason(label));
+  return reason ? { index, reason } : null;
 }
 
 const steerableRunStatuses = ["queued", "starting", "running"] as const;
@@ -1861,7 +1876,7 @@ export async function moveThreadInputInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId: row.actorPrincipalId,
-      authoritySource: queueEditSource(request, row),
+      authoritySource: queueEditSource(request),
       dispatcherId: null,
       environmentId: thread.environmentId,
       id: createId("command"),
@@ -1980,7 +1995,7 @@ export async function cancelThreadInputInTransaction(
     .insertInto("commands")
     .values({
       actorPrincipalId: row.actorPrincipalId,
-      authoritySource: queueEditSource(request, row),
+      authoritySource: queueEditSource(request),
       dispatcherId: null,
       environmentId: thread.environmentId,
       id: createId("command"),
@@ -2010,6 +2025,60 @@ export async function cancelThreadInputInTransaction(
   await refreshInputQueue(transaction, thread.id, input.messageId);
   const advanced = await advanceThreadQueue(transaction, thread);
   return { ...advanced, input, wasDuplicate: false };
+}
+
+/** Stop withdraws the agent's waiting work. A reserved seed ends with its Run. */
+export async function cancelAgentInputs(
+  database: Kysely<DatabaseSchema>,
+  connectionIds: readonly string[],
+  stoppedAt: Date,
+) {
+  const pending = (tx: Kysely<DatabaseSchema>) =>
+    tx
+      .selectFrom("threadInputs")
+      .where("connectionId", "in", connectionIds)
+      .where("state", "=", "pending")
+      .where("policy", "=", "queue")
+      .where(sql<boolean>`authority_source->>'kind' is distinct from 'user-session'`);
+  const tasks = await pending(database).select("threadId").distinct().orderBy("threadId").execute();
+  // Each queue starts again at Runs in the lock order, after the connection commit.
+  for (const { threadId } of tasks)
+    await commitPersonalMutation(database, async (tx) => {
+      const held = await tx
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", connectionIds[0]!)
+        .where("stoppedAt", "=", stoppedAt)
+        .where("revokedAt", "is", null)
+        .forShare()
+        .executeTakeFirst();
+      if (!held) return;
+      const thread = await lockInputQueueProjection(tx, threadId);
+      const rows = await tx
+        .updateTable("threadInputs")
+        .set({
+          ...clearInputLease,
+          cancelReason: "stopped",
+          state: "cancelled",
+          updatedAt: new Date(),
+        })
+        .where("messageId", "in", pending(tx).select("messageId").where("threadId", "=", threadId))
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("runs")
+                .select("id")
+                .whereRef("seedInputId", "=", "threadInputs.messageId")
+                .where("status", "in", nonTerminalRunStatuses),
+            ),
+          ),
+        )
+        .returning("messageId")
+        .execute();
+      for (const { messageId } of rows) await refreshInputQueue(tx, threadId, messageId);
+      if (!thread.originConnectionId && rows.length) await ensureQueuedRun(tx, thread);
+    });
 }
 
 /**
@@ -3232,6 +3301,36 @@ export async function validateAttachmentRoute(
   });
 }
 
+/**
+ * Whether this comes from work a Stop from a linked chat ended, with nobody asking for it now: news
+ * of what a Run left running, or a question of its closed without the person's answer.
+ */
+async function endedByChatStop(
+  transaction: Transaction<DatabaseSchema>,
+  { source, threadId }: Pick<EnqueueThreadInputRequest, "source" | "threadId">,
+): Promise<boolean> {
+  if (
+    source.kind !== "platform" ||
+    !source.sourceRunId ||
+    (source.cause !== backgroundWakeCause && source.cause !== requestResolvedCause)
+  )
+    return false;
+  const run = await transaction
+    .selectFrom("runs")
+    .select("createdAt")
+    .where("id", "=", source.sourceRunId)
+    .executeTakeFirst();
+  if (!run || !(await stoppedFromChat(transaction, threadId, run.createdAt))) return false;
+  if (source.cause === backgroundWakeCause) return true;
+  const closed = await transaction
+    .selectFrom("requests")
+    .select("id")
+    .where("id", "=", source.referenceId as RequestId)
+    .where("status", "not in", ["fulfilled", "declined"])
+    .executeTakeFirst();
+  return closed !== undefined;
+}
+
 export async function enqueueThreadInputInTransaction(
   transaction: Transaction<DatabaseSchema>,
   request: EnqueueThreadInputRequest,
@@ -3248,8 +3347,8 @@ export async function enqueueThreadInputInTransaction(
       message: "An agent can forward place references only through delegation.",
     });
   }
-  const automatic = request.policy === "auto";
-  const policy = ThreadInputPolicySchema.parse(automatic ? "queue" : request.policy);
+  let automatic = request.policy === "auto";
+  let policy = ThreadInputPolicySchema.parse(automatic ? "queue" : request.policy);
   if (request.freshContext && policy !== "queue")
     throw new OpensteerError({
       code: "bad_request",
@@ -3329,9 +3428,24 @@ export async function enqueueThreadInputInTransaction(
       .where("ownerId", "=", request.requestedBy)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
+  // Take the origin after preferences and before Runs. The message either sees
+  // Resume or commits in time for Resume to find it.
+  if (request.source.kind === "human" && !request.startsTask)
+    await transaction
+      .selectFrom("agentConnections")
+      .innerJoin("threads", "threads.originConnectionId", "agentConnections.id")
+      .select("agentConnections.id")
+      .where("threads.id", "=", request.threadId)
+      .forShare("agentConnections")
+      .executeTakeFirst();
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, pickedAccount, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
+  if (await endedByChatStop(transaction, request)) {
+    // The task reads it with its next message.
+    automatic = false;
+    policy = "report";
+  }
   let execution =
     request.execution && pickedAccount
       ? { ...request.execution, harnessInstanceId: pickedAccount }
@@ -3469,8 +3583,6 @@ export async function enqueueThreadInputInTransaction(
   const inputConnectionId = await threadInputLineageId(transaction, request.source);
   await assertInputLineage(transaction, request.requestedBy, thread, {
     connectionId: inputConnectionId,
-    // A connection's own message is refused while the person has it stopped; its Runs' and
-    // automations' input goes on.
     acting: request.source.kind === "connection",
   });
   // The connection a Run started from this input works for: the task's own, else the input's.
@@ -3593,13 +3705,27 @@ export async function enqueueThreadInputInTransaction(
     };
     await publishThreadSummary(transaction, thread.id);
   }
-  // Stop holds what was waiting so nothing starts behind the person's back; the person
-  // writing again is the go-ahead. What was held goes first, then this message, as if
-  // they had pressed Resume and sent it.
+  // Only a direct message from the starter can lift its own hold. A separate
+  // Stop of the task still needs the person or an explicit task resume.
+  const starterWrites =
+    thread.inputQueuePaused &&
+    request.source.kind === "connection" &&
+    inputConnectionId === thread.originConnectionId &&
+    (
+      await transaction
+        .selectFrom("commands")
+        .select("authoritySource")
+        .where("threadId", "=", thread.id)
+        .where("type", "in", ["thread.stop", "run.interrupt"])
+        .orderBy("createdAt", "desc")
+        .orderBy("id", "desc")
+        .limit(1)
+        .executeTakeFirst()
+    )?.authoritySource.stoppedWithAgent === true;
   if (
     wakeAfterLimit ||
     (thread.inputQueuePaused &&
-      request.source.kind === "human" &&
+      (request.source.kind === "human" || starterWrites) &&
       policy !== "report" &&
       executionValid)
   ) {
@@ -5044,7 +5170,6 @@ export async function ensureQueuedRun(
         candidate.requestedBy,
         thread.originConnectionId,
         candidate.connectionId,
-        // Queued work starting in a task: the task's, which Stop does not reach.
         { acting: false },
       )
         .then(() =>
@@ -5775,20 +5900,9 @@ async function deliverAssignmentReturnTransaction(
   // instead of starting one. So does a task's after a Stop from its linked chat, and that of every
   // task the Stop reached below: whatever it had handed out by then waits, also a result just on
   // its way back. The Stop stands at each of them (`stopTask`), however its work was handed out.
-  const stoppedFromChat = await transaction
-    .selectFrom("commands")
-    .select("id")
-    .where("threadId", "=", parent.id)
-    .where("type", "=", "thread.stop")
-    .where(
-      sql<boolean>`(authority_source->'chat' is not null or authority_source->>'fromChat' = 'true')`,
-    )
-    .where("createdAt", ">=", assignment.createdAt)
-    .limit(1)
-    .executeTakeFirst();
   const policy =
     parent.doneAt ||
-    stoppedFromChat ||
+    (await stoppedFromChat(transaction, parent.id, assignment.createdAt)) ||
     (assignment.status === "cancelled" &&
       (!assignment.resultRunId ||
         (parent.chat && (await runStoppedByPerson(transaction, assignment.resultRunId)))))

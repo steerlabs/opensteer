@@ -10,9 +10,13 @@ import {
   browserSignInCopyResultWords,
   type BrowserProfileSettingsRow,
 } from "../host/browser-profile-settings.js";
-import { createDedicatedProfile } from "../host/connected-agents.js";
+import { createNamedProfile } from "../host/connected-agents.js";
 import type { BrowserProfileSummary, HostClient } from "../host/client.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/rpc-result.js";
+import { accessRead } from "../access/client.js";
+import { accessCopy } from "../access/copy.js";
+import { useClientRead } from "./use-client-read.js";
+import { chromeSkipWords, skippedChromeSignIn } from "../host/browser-sign-in.js";
 import { useHostRead } from "./use-host-read.js";
 
 function chromeLabel(name: string) {
@@ -320,6 +324,18 @@ export function useProfileSignIns(
 ) {
   // With a single profile only Chrome could supply another choice.
   const saved = target.signInCopy;
+  const access = useClientRead(editing ? accessRead(client) : null);
+  const profile = access.data?.reach?.browsers.find((b) => b.profileId === target.profile.id);
+  const agents =
+    profile?.agents
+      .filter((a) => profile.withoutAsking?.includes(a.connectionId))
+      .map((a) => a.name) ?? [];
+  const warning =
+    access.issue || !profile?.withoutAsking
+      ? accessCopy.possibleSignIns
+      : profile.withoutAsking.length
+        ? accessCopy.copiedSignIns(agents)
+        : null;
   useEffect(() => {
     if (saved) for (const request of pendingCopies.get(client) ?? []) request.observe(saved);
   }, [client, saved]);
@@ -372,7 +388,7 @@ export function useProfileSignIns(
   const hint =
     from && !selected
       ? "Choose another source."
-      : `${selected ? copyScope(selected) + " " : ""}Replaces matching sign-ins in ${profileLabel(target)}.`;
+      : `${selected ? copyScope(selected) + " " : ""}Replaces matching sign-ins in ${profileLabel(target)}.${warning ? " " + warning : ""}`;
   return {
     available,
     options,
@@ -457,7 +473,7 @@ export function useNewProfileSignIns(
   };
 
   const create = async (name: string, home: string | null, signal: AbortSignal) => {
-    const id = await createDedicatedProfile(client, {
+    const id = await createNamedProfile(client, {
       name,
       homeRunnerId: home,
       idempotencyKey: mutationIdempotencyKey("browser-profile"),
@@ -468,4 +484,24 @@ export function useNewProfileSignIns(
     return id;
   };
   return { choices, choose, create, from, forHome, pending, pendingTo, result };
+}
+
+/** Read the current permission even if another window answered the earlier question. */
+export function useSkippedChromeSignIn(
+  client: Pick<HostClient, "connection" | "rpc">,
+  site: string | null,
+  value: unknown,
+) {
+  const skipped = site && skippedChromeSignIn(value);
+  const read = useHostRead(
+    skipped
+      ? async () =>
+          unwrapRpcResult(await client.rpc["browser.sources.get"]({})).sites.some(
+            (grant) => grant.site === site,
+          )
+      : null,
+    "skipped-chrome:" + site,
+    client,
+  );
+  return skipped ? chromeSkipWords(read.data === true) : null;
 }

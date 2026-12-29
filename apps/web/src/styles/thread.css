@@ -2092,6 +2092,35 @@ fieldset.action-panel {
 .execution-menu__scroll > .picker__setup {
   margin-left: var(--space-12);
 }
+.execution-menu__choices {
+  overflow: auto;
+  flex: 0 1 auto;
+}
+.execution-menu__choices section {
+  display: grid;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  overflow-wrap: anywhere;
+  font-size: var(--text-lg);
+}
+.execution-menu__choices section + section {
+  border-top: 1px solid var(--line);
+}
+.execution-menu__choices .execution-menu__attention {
+  display: contents;
+}
+.execution-menu__choices .picker__empty,
+.execution-menu__choices .execution-menu__attention span {
+  padding: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+.execution-menu__choices .picker__setup {
+  margin: 0;
+  text-decoration: none;
+}
 .execution-menu__search {
   display: flex;
   flex: none;

@@ -110,6 +110,7 @@ export type ObserveCommandEffect = (
 type RegisterCommandReceipt = (committed: () => Promise<boolean>) => void;
 
 export interface CommandDoor {
+  readonly agentReason?: string | undefined;
   readonly registry: CommandRegistry;
   /**
    * The company's limits on what may be added, for the person and for every agent. A stand-in
@@ -534,6 +535,7 @@ async function dispatchAdmittedAgentCommand(
       command,
       row,
       door.secretDigestKey,
+      door.agentReason,
       observeEffect &&
         ((read) => {
           committed = read;
@@ -618,6 +620,7 @@ async function dispatchAdmittedAgentCommand(
 
 /** What a handler written for agents is given: the identity its store admits at commit. */
 export interface CommandAuthority {
+  readonly agentReason?: string | undefined;
   readonly approved?: NonNullable<CommandProposal["readmit"]>;
   readonly caller: AgentCaller;
   /** The subject the door admitted this command as: every later admission reads it again. */
@@ -671,6 +674,7 @@ export async function approvedTaskAuthority(
     commandRow(command.type) as CommandRow,
     secretDigestKey,
     undefined,
+    undefined,
     async (transaction) => {
       await readmit(transaction);
       if (command.type === "run.interrupt" || command.type === "thread.input.steer") {
@@ -701,6 +705,7 @@ function commandAuthority(
   command: HostApiCommand,
   row: CommandRow,
   secretDigestKey: Buffer,
+  agentReason: string | undefined,
   registerReceipt?: RegisterCommandReceipt,
   approved?: CommandProposal["readmit"],
 ): CommandAuthority {
@@ -718,6 +723,7 @@ function commandAuthority(
     userId: caller.userId,
   });
   const authority = Object.freeze({
+    agentReason,
     caller,
     subject,
     ...(registerReceipt ? { registerReceipt } : {}),

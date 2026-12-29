@@ -32,6 +32,7 @@ import {
 } from "@opensteer/protocol/browser";
 import {
   BrowserPageContentPartSchema,
+  excludedBrowsers,
   createId,
   noBrowserSessionId,
   OpensteerError,
@@ -10878,6 +10879,88 @@ describe("a connected agent's selected grant admits the exact profile before any
   }
   const refusal = { code: "forbidden", reason: "target-unavailable" };
 
+  it("answers a named tab open the same when the last profile leaves the grant", async () => {
+    const { ownerId, withdrawn, service, repository, nothingStarted } = await setup();
+    cleanups.push(async () => service.close());
+    repository.granted = [];
+    const agent = {
+      ownerId,
+      agentBindingId: "run:selected-open",
+      owner: { kind: "task" as const, threadId: createId("thread") },
+    };
+    for (const profile of [withdrawn.id, withdrawn.name, createId("browserProfile")])
+      await expect
+        .soft(
+          service.openAgentTab(agent, {
+            identity: { kind: "profile", profile },
+            operationKey: profile,
+          }),
+        )
+        .rejects.toMatchObject({ code: "not_found", message: "Browser profile not found." });
+    await expect(
+      service.openAgentTab(agent, { identity: { kind: "guest" }, operationKey: "guest" }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    nothingStarted();
+  });
+
+  it("answers browser suggestions and reads structured places under the same grant", async () => {
+    const { ownerId, kept, withdrawn, service, repository } = await setup();
+    cleanups.push(async () => service.close());
+    const threadId = createId("thread"),
+      runId = createId("run"),
+      sessionId = createBrowserSessionId();
+    const grant = { scope: "everything", [excludedBrowsers]: new Set([withdrawn.id]) } as const;
+    Object.assign(repository, { authorizedPlaceThreadIds: async () => [threadId] });
+    repository.pageProfiles = new Map([
+      ["kept", kept.id],
+      ["other", withdrawn.id],
+    ]);
+    vi.spyOn(repository, "listBrowserSessions").mockResolvedValue([
+      { id: sessionId, profileId: withdrawn.id },
+    ] as never);
+    const pages = ["kept", "other", "session"].map((tabId) => ({
+      threadId,
+      part: BrowserPageContentPartSchema.parse({
+        type: "browser-page",
+        sessionId: tabId === "session" ? sessionId : noBrowserSessionId,
+        tabId,
+        title: "Details",
+        url: "https://example.test/",
+      }),
+    }));
+    expect.soft(await service.readablePlaces(ownerId, pages, grant)).toEqual([pages[0]]);
+    expect.soft(await service.readablePlaces(ownerId, pages)).toEqual(pages);
+    for (const profileId of [withdrawn.id, createId("browserProfile")]) {
+      const request = {
+        ownerId,
+        threadId,
+        runId,
+        grant,
+        callId: profileId,
+        reason: "Review",
+        suggestion: { kind: "existing" as const, profileId },
+      };
+      await expect
+        .soft(service.requestAccess(request))
+        .resolves.toMatchObject({ status: "pending", replayed: false });
+      await expect(service.requestAccess(request)).resolves.toMatchObject({
+        status: "pending",
+        replayed: true,
+      });
+    }
+    await expect(
+      service.requestAccess({
+        ownerId,
+        threadId,
+        runId,
+        grant,
+        callId: kept.id,
+        reason: "Review",
+        suggestion: { kind: "existing", profileId: kept.id },
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
   it("is told of a page named by its tab only when that is in a profile the agent is given", async () => {
     const { ownerId, kept, withdrawn, service, repository } = await setup();
     cleanups.push(async () => service.close());
@@ -11028,7 +11111,9 @@ describe("a connected agent's selected grant admits the exact profile before any
           ownerId,
           ...(which === "guest" ? { fresh: true as const } : { profileId: withdrawn.id }),
         }),
-      ).rejects.toMatchObject(refusal);
+      ).rejects.toMatchObject(
+        which === "withdrawn" ? { code: "not_found", reason: "target-unavailable" } : refusal,
+      );
       nothingStarted();
       expect(await service.listAgentSessions({ agentBindingId: binding, ownerId })).toEqual([]);
     },
@@ -11121,6 +11206,7 @@ describe("a connected agent's selected grant admits the exact profile before any
         return Reflect.apply(send, this, args);
       });
       // Changed after the attach was admitted and before the command is enqueued.
+      const code = change === "a lowered mode" ? "forbidden" : "not_found";
       if (change === "a lowered mode") repository.mode = "approval-required";
       else repository.granted = [];
       await expect(
@@ -11128,7 +11214,7 @@ describe("a connected agent's selected grant admits the exact profile before any
       ).rejects.toMatchObject({ code: "forbidden" });
       await expect(
         service.attachCdpForAgent({ ...authority, sessionId: opened.session.id }, () => undefined),
-      ).rejects.toMatchObject({ code: "forbidden" });
+      ).rejects.toMatchObject({ code });
       expect(forwarded).toEqual([]);
     },
   );
@@ -11164,7 +11250,7 @@ describe("a connected agent's selected grant admits the exact profile before any
               },
               agent,
             ),
-      ).rejects.toMatchObject({ code: "forbidden" });
+      ).rejects.toMatchObject({ code: "not_found" });
       expect(create).toHaveBeenCalledOnce();
       const sessionId = create.mock.calls[0]![0].id;
       // The browser it started is stopped, not left running for nobody.
@@ -11443,7 +11529,7 @@ describe("work under a connection's authority never uses the clipboard or change
             index === outsideList.length - 1
               ? "A connected agent sends Target.setAutoAttach to the page itself, not inside Target.sendMessageToTarget."
               : // The exact sentence every door gives for a command outside the list.
-                `${index === outsideList.length - 2 ? "Storage.clearDataForOrigin" : method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`,
+                `${index === outsideList.length - 2 ? "Storage.clearDataForOrigin" : method} is not available in this browser.`,
         });
       }
     });
@@ -11659,7 +11745,7 @@ describe("work under a connection's authority never uses the clipboard or change
         await expect(cdp.dispatch({ method: "Browser.getVersion" })).rejects.toMatchObject(
           bindingKind === "agent"
             ? { code: "not_found", message: "Tab not found." }
-            : { code: "forbidden" },
+            : { code: "not_found", message: "Browser unavailable." },
         );
         expect(runtime.receivedCommands()).toHaveLength(before);
       }
@@ -12205,9 +12291,9 @@ describe("work under a connection's authority never uses the clipboard or change
     );
     await expect(
       connectedCdp.request({ method: "Extensions.loadUnpacked", parameters: { path: "/tmp/ext" } }),
-    ).rejects.toThrow(/Extensions\.loadUnpacked is not available to a connected agent/u);
+    ).rejects.toThrow(/Extensions\.loadUnpacked is not available in this browser/u);
     await expect(connectedCdp.request({ method: "Extensions.getExtensions" })).rejects.toThrow(
-      /Extensions\.getExtensions is not available to a connected agent/u,
+      /Extensions\.getExtensions is not available in this browser/u,
     );
 
     // S-c & S4: root-state Target.* events naming chrome-extension: targets AND subsequent no-URL

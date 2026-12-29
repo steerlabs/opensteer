@@ -1,4 +1,5 @@
 import { createClientActionFamily, type ActionOutcome } from "../actions/client-action.js";
+import { clientScopeKey } from "../connections/connection-controller.js";
 import type { HostApiCommandOutput } from "@opensteer/protocol";
 import { createClientRead, type ClientRead, type ClientReadState } from "../reads/client-read.js";
 import { presentClientIssue } from "../feedback/client-issue.js";
@@ -314,6 +315,21 @@ export class ScheduleResource<Wire, Data> {
   evict = (): void => this.resource.evict();
   dispose = (): void => this.resource.dispose();
 }
+
+interface ManualRunRequest {
+  readonly key: string;
+  readonly scope: string | null;
+  readonly before: ReadonlySet<string> | undefined;
+  receipt?: Pick<TriggerOccurrence, "id" | "createdAt">;
+}
+
+// triggers.get returns the running occurrence first, then the most recent ones.
+const detailHistoryLimit = 25;
+
+function inProgress(run: TriggerOccurrence) {
+  return run.status === "pending" || run.status === "running";
+}
+
 export class SchedulesClient {
   readonly list: ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>;
   readonly #byThread = new Map<
@@ -321,14 +337,13 @@ export class SchedulesClient {
     ScheduleResource<readonly TriggerSummary[], readonly ScheduleItem[]>
   >();
   readonly #details = new Map<string, ScheduleResource<TriggerDetail, ScheduleDetail>>();
-  readonly #keys = new Map<string, string>();
+  readonly #runs = new Map<string, ManualRunRequest>();
   readonly #actions: ReturnType<
     typeof createClientActionFamily<
       {
         readonly triggerId: string;
         readonly action: "pause" | "resume" | "run";
         readonly idempotencyKey: string;
-        readonly payload?: unknown;
       },
       HostApiCommandOutput
     >
@@ -340,15 +355,10 @@ export class SchedulesClient {
     this.deploymentId = deploymentId;
     this.#actions = createClientActionFamily(client, {
       label: "change this schedule",
-      execute: ({ triggerId, action, idempotencyKey, payload }) =>
+      execute: ({ triggerId, action, idempotencyKey }) =>
         client.dispatch(
           action === "run"
-            ? {
-                type: "trigger.run",
-                triggerId,
-                idempotencyKey,
-                ...(payload === undefined ? {} : { payload }),
-              }
+            ? { type: "trigger.run", triggerId, idempotencyKey }
             : {
                 type: "trigger.status.set",
                 triggerId,
@@ -425,26 +435,75 @@ export class SchedulesClient {
     if (!answer.canceledOccurrenceIds.includes(occurrenceId)) return null;
     return action === "Mark unknown" ? "Marked unknown" : "Canceled";
   }
+  #runEnded(triggerId: string, request: ManualRunRequest): boolean {
+    const state = this.detail(triggerId).resource.getSnapshot();
+    if (state.status !== "ready") return false;
+    const runs = state.data.occurrences;
+    const receipt = request.receipt;
+    if (receipt) {
+      const run = runs.find(({ id }) => id === receipt.id);
+      // A terminal state stays terminal while history refreshes.
+      if (run) return !inProgress(run);
+      // The receipt can also fall off a full page of newer completed runs.
+      const createdAt = Date.parse(receipt.createdAt);
+      return (
+        !state.stale &&
+        runs.length >= detailHistoryLimit &&
+        runs.every((r) => !inProgress(r) && Date.parse(r.createdAt) >= createdAt)
+      );
+    }
+    // With no receipt, look for a new manual run since the tap. The Home supplies its input.
+    const before = request.before;
+    if (!before || state.stale || runs.some(inProgress)) return false;
+    return runs.some((run) => run.event.source.kind === "manual" && !before.has(run.id));
+  }
+  prepareRun(triggerId: string) {
+    const prior = this.#runs.get(triggerId);
+    if (prior && prior.scope === clientScopeKey(this.client.connection.getSnapshot().scope)) {
+      const sending = this.#actions.for(`${triggerId}:run`).getSnapshot().running;
+      if (sending || !this.#runEnded(triggerId, prior)) return { key: prior.key, retry: true };
+    }
+    return { key: mutationIdempotencyKey(`schedule:${triggerId}:run`), retry: false };
+  }
   act(
     triggerId: string,
     action: "pause" | "resume" | "run",
     idempotencyKey?: string,
-    payload?: unknown,
   ): Promise<ActionOutcome<HostApiCommandOutput>> {
     const identity = `${triggerId}:${action}`;
     const owner = this.#actions.for(identity);
     const key =
-      idempotencyKey ?? this.#keys.get(identity) ?? mutationIdempotencyKey(`schedule:${identity}`);
-    this.#keys.set(identity, key);
-    const pending = owner.run({
-      triggerId,
-      action,
-      idempotencyKey: key,
-      ...(payload === undefined ? {} : { payload }),
-    });
+      idempotencyKey ??
+      (action === "run"
+        ? this.prepareRun(triggerId).key
+        : mutationIdempotencyKey(`schedule:${identity}`));
+    const joined = owner.getSnapshot().running;
+    const pending = owner.run({ triggerId, action, idempotencyKey: key });
+    if (joined) return pending;
+    const prior = this.#runs.get(triggerId);
+    if (action === "run" && prior?.key !== key) {
+      const detail = this.detail(triggerId).resource.getSnapshot();
+      this.#runs.set(triggerId, {
+        key,
+        scope: clientScopeKey(this.client.connection.getSnapshot().scope),
+        before:
+          detail.status === "ready" && !detail.stale
+            ? new Set(detail.data.occurrences.map(({ id }) => id))
+            : undefined,
+      });
+    }
     void pending.then((outcome) => {
+      const request = this.#runs.get(triggerId);
+      if (action === "run" && request?.key === key) {
+        if (outcome.kind === "confirmed" && outcome.value.type === "trigger.run") {
+          const run = outcome.value.occurrence;
+          if (inProgress(run)) request.receipt = { id: run.id, createdAt: run.createdAt };
+          else this.#runs.delete(triggerId);
+        } else if (prior !== request && outcome.kind !== "unconfirmed") {
+          this.#runs.delete(triggerId);
+        }
+      }
       if (outcome.kind === "confirmed") {
-        this.#keys.delete(identity);
         this.detail(triggerId).invalidate();
         this.#invalidateLists();
       } else if (outcome.kind === "unconfirmed") this.detail(triggerId).invalidate();

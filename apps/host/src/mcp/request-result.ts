@@ -1,6 +1,8 @@
 import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
   answeredQuestionPreviewBytes,
+  agentGrantAllows,
+  type AgentGrant,
   BrowserRequestOutcomeSchema,
   OpensteerError,
   RequestIdSchema,
@@ -75,7 +77,7 @@ export function pluginAccountResult(request: Pick<Request, "id" | "status">, man
 
 const requestQuestionFullBytes = 16 * 1024;
 
-export function agentRequest(request: Request, detail: "full" | "list" = "full") {
+export function agentRequest(request: Request, detail: "full" | "list", grant?: AgentGrant) {
   // A command an agent proposed reads as what was sent and where it stands: never the Home's
   // sentence, card or anything it looked up (rule 5).
   if (request.command) {
@@ -114,7 +116,7 @@ export function agentRequest(request: Request, detail: "full" | "list" = "full")
             : ("person-action" as const),
         }
       : {}),
-    ...(detail === "full" && request.kind === "browser.access" ? approvedProfile(request) : {}),
+    ...(detail === "full" ? approvedProfile(request, grant) : {}),
     ...(request.cancellationReason ? { cancellationReason: request.cancellationReason } : {}),
     title: requestTitleText(request.presentation),
     reason:
@@ -162,15 +164,18 @@ function requestQuestion(request: Request, detail: "full" | "list" = "full") {
   return question;
 }
 
-/** The actual choice recorded by the Host, never the profile the caller suggested. */
-export function approvedProfile(request: Request) {
+/** The Host's actual choice. A null result also withholds the text naming that choice. */
+export function approvedProfile(request: Request, grant?: AgentGrant) {
   const choice =
     request.kind === "browser.access" &&
     request.status === "fulfilled" &&
     request.response?.kind === "external"
       ? BrowserRequestOutcomeSchema.safeParse(request.response.value).data
       : undefined;
-  return choice ? { profile: choice.profile } : {};
+  if (!choice) return {};
+  const profileId = choice.profile.id;
+  const shared = !grant || agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read");
+  return shared ? { profile: choice.profile } : null;
 }
 
 /** A task command can stop at a person decision before it has a normal tool result. */

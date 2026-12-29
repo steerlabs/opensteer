@@ -44,6 +44,8 @@ export const chatScreenHooks = {
     "The phone's editor of what one agent may use: reads what the person allows (access.get); its screen sends the grant.",
   useConnectedAgents:
     "Sends and reads only what these lists hold (Stop and Resume are `agent.stop` and `agent.resume`): its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
+  useAgentView:
+    "The agent's page: Stop and Resume go through useConnectedAgents above; the rest reads its history, holdings and asks; sends nothing of its own.",
   useConnectReach:
     "Says where agents reach this Home for Connect an agent: it hands the client only to usePersonalRemoteAccess; sends nothing of its own.",
   useConnectAgentFlow:

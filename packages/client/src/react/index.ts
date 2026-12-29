@@ -37,9 +37,12 @@ export * from "./use-app-view.js";
 export * from "./use-connected-agent-history.js";
 export * from "./use-connected-agents-now.js";
 export * from "./use-connected-agent-roster.js";
+export * from "./use-shared-list.js";
 export * from "./use-agent-view.js";
+export * from "./use-agent-stopping-detail.js";
 export * from "./use-resume-delay.js";
 export * from "./use-connected-agents.js";
+export * from "./use-address-setup.js";
 export * from "./use-connection-attempts.js";
 export { useVoice, useVoiceOn, useVoiceValue, VoiceContext } from "./use-voice.js";
 

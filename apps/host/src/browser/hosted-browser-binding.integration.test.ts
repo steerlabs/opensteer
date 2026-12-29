@@ -110,6 +110,7 @@ class AgentSocket extends EventEmitter {
   documentId = "doc";
   favicon: string | null = null;
   children: { id: string; openerId: string }[] = [];
+  readonly replacements = new Map<string, string>();
   readyState = 1;
   bufferedAmount = 0;
   readonly calls: { method: string; params?: Record<string, unknown> }[] = [];
@@ -130,7 +131,7 @@ class AgentSocket extends EventEmitter {
         ...(params?.icons ? { favicon: this.favicon } : {}),
         ...(id === "sheet" ? { popup: true, openerId: "root" } : {}),
         ...this.children.find((child) => child.id === id),
-        targetId: id + "-target",
+        targetId: this.replacements.get(id) ?? id + "-target",
         contextId: id === "private" ? "isolated" : "",
       }),
     );
@@ -267,11 +268,12 @@ it.each(["script", "standard"])(
     const f = await hostedFixture();
     const live = new AgentSocket();
     const root = f.id("root");
+    const onEvent = vi.fn();
     const cdp = new HostedCdp({
       grant: async () => "test",
       authorize: async () => {},
       connect: () => live as unknown as WebSocket,
-      onEvent: () => {},
+      onEvent,
       connection: true,
       ...(kind === "script" ? { script: root } : { standard: true, seed: root }),
       catalog: f.catalog,
@@ -285,6 +287,9 @@ it.each(["script", "standard"])(
     };
     try {
       expect(await targets()).toEqual(["root-target"]);
+      if (kind === "standard")
+        await cdp.request({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
+      live.calls.length = 0;
       live.children = [
         { id: "grandchild", openerId: "child" },
         { id: "child", openerId: "root" },
@@ -296,10 +301,34 @@ it.each(["script", "standard"])(
         JSON.stringify({
           method: "Target.targetCreated",
           params: {
-            targetInfo: { type: "page", targetId: "unrelated-target", openerId: "root-target" },
+            targetInfo: { type: "page", targetId: "unrelated-target" },
           },
         }),
       );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(live.calls).toEqual([]);
+      live.emit(
+        "message",
+        JSON.stringify({
+          method: "Target.targetCreated",
+          params: {
+            targetInfo: { type: "page", targetId: "child-target", openerId: "root-target" },
+          },
+        }),
+      );
+      if (kind === "standard") {
+        await vi.waitFor(() =>
+          expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+              method: "Target.targetCreated",
+              parameters: expect.objectContaining({
+                targetInfo: expect.objectContaining({ targetId: "child-target" }),
+              }),
+            }),
+          ),
+        );
+        expect(live.calls.map((call) => call.method)).toEqual(["Opensteer.tabs"]);
+      }
       await cdp.request({ method: "Opensteer.resumeTab", parameters: { surfaceId: root } });
       expect(await targets()).toEqual(["child-target", "grandchild-target", "root-target"]);
       await expect(
@@ -308,6 +337,22 @@ it.each(["script", "standard"])(
           parameters: { targetId: "unrelated-target", flatten: true },
         }),
       ).rejects.toThrow();
+      // Reusing the stable id after destruction follows the new opener in either direction.
+      for (const id of ["child", "unrelated"]) {
+        live.emit(
+          "message",
+          JSON.stringify({
+            method: "Target.targetDestroyed",
+            params: { targetId: id + "-target" },
+          }),
+        );
+        live.replacements.set(id, id + "-new");
+      }
+      live.children = [
+        { id: "child", openerId: "other" },
+        { id: "unrelated", openerId: "root" },
+      ];
+      expect(await targets()).toEqual(["root-target", "unrelated-new"]);
     } finally {
       cdp.close();
       await f.close();
@@ -1073,8 +1118,10 @@ describeStore("Hosted Home", (it) => {
     const endpoint = "ws://127.0.0.1:" + address.port;
     const inventory = [{ ...page("personal"), targetId: "T1" }];
     const grant = vi.spyOn(home.main, "agent").mockResolvedValue(endpoint);
+    const traffic = vi.fn();
     door.on("connection", (socket) => {
       socket.on("message", (data) => {
+        traffic();
         const { id, method, params } = JSON.parse(data.toString());
         const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
         if (method === "Target.createTarget") {
@@ -1217,6 +1264,10 @@ describeStore("Hosted Home", (it) => {
         id: 42,
         result: { targetInfos: [{ targetId: "T1" }, { targetId: "T2" }] },
       });
+      // Idle authority checks stay in the Home, even with the browser connected.
+      traffic.mockClear();
+      await link.reauthorize();
+      expect(traffic).not.toHaveBeenCalled();
       expect(grant).toHaveBeenCalledTimes(4);
       browser.closeStandardCdpForBinding(authority.agentBindingId, "stopped");
       expect(link.signal.aborted).toBe(true);
@@ -1252,6 +1303,7 @@ describeStore("Hosted Home", (it) => {
       for (const socket of door.clients) socket.terminate();
       await vi.waitFor(() => expect(automation).toHaveBeenCalledTimes(1));
       expect(program.signal.aborted).toBe(true);
+      expect(program.signal.reason.message).toBe("The browser started anew. Connect again.");
       // A connection closed while the browser still opens asks for its address no longer.
       const asked = Promise.withResolvers<AbortSignal | undefined>();
       grant.mockImplementationOnce((signal) => {
@@ -1264,6 +1316,28 @@ describeStore("Hosted Home", (it) => {
       expect(opening?.aborted).toBe(false);
       early.close();
       expect(opening?.aborted).toBe(true);
+
+      // Shutdown ends the command immediately but drains the catalog before the store closes.
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.spyOn(catalog, "targets").mockImplementationOnce(async () => {
+        writing.resolve();
+        await release.promise;
+      });
+      const final = await browser.attachCdpForAgent(again, () => {});
+      const rejected = vi.fn();
+      const result = final.request({ method: "Target.getTargets" }).catch(rejected);
+      await writing.promise;
+      const done = vi.fn();
+      const shutdown = browser.close().then(done);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(rejected).toHaveBeenCalledOnce();
+        expect(done).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await Promise.all([result, shutdown]);
+      }
     } finally {
       for (const socket of door.clients) socket.terminate();
       door.close();
@@ -1316,7 +1390,7 @@ it("refuses an agent close of a pinned guest before forwarding it", async () => 
   }
 });
 
-it("learns icon changes on the Home inventory without a viewer or an agent event", async () => {
+it("learns icon changes on the next command without a viewer or an agent event", async () => {
   const f = await hostedFixture();
   const live = new AgentSocket();
   const onEvent = vi.fn();
@@ -1332,7 +1406,12 @@ it("learns icon changes on the Home inventory without a viewer or an agent event
     await cdp.request({ method: "Target.getTargets" });
     live.favicon =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    live.calls.length = 0;
     live.emit("message", JSON.stringify({ method: "Opensteer.tabIconsChanged" }));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(live.calls).toEqual([]);
+    await cdp.request({ method: "Target.getTargets" });
+    expect(live.calls.map((call) => call.method)).toEqual(["Opensteer.tabs", "Target.getTargets"]);
     await vi.waitFor(async () =>
       expect((await f.catalog.tabs.get(f.catalog.ownerId, f.id("root")))?.favicon).toBe(
         live.favicon,

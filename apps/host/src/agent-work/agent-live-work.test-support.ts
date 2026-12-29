@@ -58,6 +58,6 @@ export function knowWork(
 export function cdpLiveWorkOf(work: AgentWorkService): StandardCdpLiveWork {
   return {
     note: (bindingId, tabId) => work.liveWork.note(bindingId, tabId),
-    connectionOpened: (bindingId, browser) => work.connectionOpened(bindingId, browser),
+    connectionOpened: (...opened) => work.connectionOpened(...opened),
   };
 }

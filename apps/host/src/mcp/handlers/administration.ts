@@ -92,6 +92,13 @@ export class AdministrationToolHandlers {
     );
     return (computerId) => computers.has(computerId);
   }
+  /** Tasks can use the Home computer even when the connection has no devices to list. */
+  async canStartTask(caller: AgentCaller): Promise<boolean> {
+    const { store } = this.service.dependencies;
+    const environments = await store.listEnvironmentsForUser(caller.userId);
+    const taking = await this.takesTasks(caller, environments);
+    return environments.some(({ runnerId }) => runnerId !== null && taking(runnerId));
+  }
   async computer_list({ caller, input }: ToolCall<"computer_list">) {
     const { store, runners } = this.service.dependencies;
     await this.service.actor(caller);
@@ -336,9 +343,9 @@ export class AdministrationToolHandlers {
     ]);
     // A profile's home is named only on a Device of what the one rule lends a selected grant now.
     const grantedDevices = selected ? (lent?.deviceIds ?? new Set<string>()) : null;
-    const profiles = selected
+    const profiles = grant
       ? allProfiles.filter((profile) =>
-          agentGrantAllows(selected, { kind: "browser-profile", profileId: profile.id }, "read"),
+          agentGrantAllows(grant, { kind: "browser-profile", profileId: profile.id }, "read"),
         )
       : allProfiles;
     // A browser may be online for the person and switched off for agents. Read the

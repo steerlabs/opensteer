@@ -102,6 +102,7 @@ vi.mock("../client/mobile-client.js", () => ({
 }));
 vi.mock("../ui/ai-sharing.js", () => import("../../test-support/ai-sharing.js"));
 vi.mock("../navigation-ref.js", () => ({ pushSubagent: vi.fn() }));
+vi.mock("../ui/pop-up.js", () => ({ usePopUps: () => ({ show: vi.fn() }) }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
 }));
@@ -619,11 +620,11 @@ describe("answering a question", () => {
     expect(document.querySelector('a[href="https://example.test"]')).toBeNull();
   });
 
-  it("shows every character of a managed browser script in the shared Request panel", async () => {
+  it("shows every character of a computer script in the shared Request panel", async () => {
     const surface = asking([refund], "person.question");
     const { request } = surface;
     if (request.presentation.kind !== "form") throw new Error("Expected a form.");
-    const calls = "print(`\n# Heading\n**bold** _emphasis_ <tag>\n`)";
+    const calls = "print(`\n# Heading\n**bold** _emphasis_ <tag>\n`)\n\t// note\rprint(2)";
     const detail = formatRequestOperationDetail({
       summary: "Run a script in Work?",
       titleLine: "",
@@ -634,10 +635,11 @@ describe("answering a question", () => {
       ...surface,
       request: {
         ...request,
+        callId: "script:computer_use:review",
         presentation: { ...request.presentation, detail, detailFormat: "plain" },
       },
     });
-    expect(document.body.textContent).toContain(detail);
+    expect(document.body.textContent).toContain(detail.replace("\r", "\\u000D\n"));
   });
 
   it("lets ask_person's question be dismissed, and not an engine's", async () => {

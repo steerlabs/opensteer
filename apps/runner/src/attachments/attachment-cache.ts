@@ -2,7 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { open, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { AttachmentPageSchema, ThreadIdSchema, type ReadyAttachment } from "@opensteer/core";
+import {
+  AttachmentPageSchema,
+  impossibleOnWindows,
+  ThreadIdSchema,
+  type ReadyAttachment,
+} from "@opensteer/core";
 import { hostRoute, runnerFileRoutePaths, type RunAttachmentPlan } from "@opensteer/protocol";
 import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import {
@@ -206,9 +211,9 @@ export class AttachmentCache {
         for (const attachment of pending) {
           signal.throwIfAborted();
           const folder = join(directory, attachment.id);
-          await ensurePrivateDirectory(folder, "Attachment cache entry is not a directory");
           const path = join(folder, attachmentFileName(attachment.name));
           try {
+            await ensurePrivateDirectory(folder, "Attachment cache entry is not a directory");
             await this.#ensureVerified(path, attachment, scoped);
           } catch (error) {
             if (signal.aborted || input.required.has(attachment.id)) throw error;
@@ -349,13 +354,21 @@ export class AttachmentCache {
   }
 }
 
-/** The user's file name as one path segment of at most 255 bytes, extension kept. */
-export function attachmentFileName(name: string): string {
-  const cleaned = name.replace(/[/\\\p{Cc}]/gu, "_").trim();
-  const safe = cleaned === "" || cleaned === "." || cleaned === ".." ? "attachment" : cleaned;
+function fitFileName(safe: string): string {
   if (Buffer.byteLength(safe, "utf8") <= 255) return safe;
   const extension = extname(safe).slice(0, 16);
   let stem = safe.slice(0, safe.length - extension.length);
   while (Buffer.byteLength(stem + extension, "utf8") > 255) stem = stem.slice(0, -1);
-  return stem + extension;
+  return stem.toWellFormed() + extension;
+}
+
+/** The user's file name as one path segment of at most 255 bytes, extension kept. */
+export function attachmentFileName(name: string): string {
+  const win = process.platform === "win32";
+  const cleaned = name.replace(win ? /[/\\<>:"|?*\p{Cc}]/gu : /[/\\\p{Cc}]/gu, "_").trim();
+  let safe = win ? cleaned.toWellFormed().replace(/[. ]+$/u, "") : cleaned;
+  if (safe === "" || safe === "." || safe === "..") safe = "attachment";
+  safe = fitFileName(safe);
+  if (win && impossibleOnWindows([safe])) safe = fitFileName(`_${safe.replace(/[. ]+$/u, "")}`);
+  return safe;
 }

@@ -1080,6 +1080,16 @@ export class PluginAuthority {
         if (current?.version?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
       }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
+      if (
+        (input.workflowRun ||
+          input.scheduledExecution ||
+          input.operation === "background" ||
+          input.operation === "personWorkflow" ||
+          input.operation === "webhook" ||
+          (pinned?.own.unattended && !pinned.own.readOnly)) &&
+        this.options.computerStopped?.()
+      )
+        return { allowed: false, reason: pluginComputerStoppedReason };
       // Nobody is watching this one: the plugin's tools and accounts limit it as they do an agent.
       if (pinned?.own.unattended)
         return {
@@ -1092,11 +1102,6 @@ export class PluginAuthority {
           pinnedVersion: pinned.version,
           ...pluginAccountLimits(settings, undefined, aliases),
         };
-      if (
-        (input.operation === "background" || input.operation === "webhook") &&
-        this.options.computerStopped?.()
-      )
-        return { allowed: false, reason: pluginComputerStoppedReason };
       let grant: AgentGrant | undefined;
       let agent = false;
       if (input.schedule && input.plugin) {

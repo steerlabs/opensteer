@@ -773,6 +773,51 @@ it("names discover, never a lookup it lacks, when a connection omits the namespa
   );
 });
 
+it.each(["allow", "ask"] as const)(
+  "keeps the same plugin when a program looks again after an account decision of %s",
+  async (answer) => {
+    const pluginId = "plg_mail";
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: "plg_other", slug: "mail", activeVersion: "v1", name: "Other" },
+      ]);
+    const handlers = new PluginToolHandlers({
+      service: { list },
+      agentWork: () => ({}),
+      authority: {
+        admit: () => ({ caller: "connection", mode: "automatic" }),
+        scoped: (_caller: unknown, work: () => unknown) => work(),
+      },
+      settings: {
+        settings: async () => [
+          { pluginId, decision: "ask", access: "off", linkedAccounts: ["acc_work"] },
+        ],
+      },
+      owner: () => ({ agentInventory: async () => [{ id: pluginId, namespace: "mail" }] }),
+      access: () => ({ decision: async () => ({ answer }), ask: async () => null }),
+    } as unknown as PluginToolHandlers["options"]).handlers();
+    // The grant holds both plugins. Only the one the program started with can answer.
+    const caller = {
+      kind: "connection",
+      userId: "usr_test",
+      connectionId: "agc_test",
+      grant: { scope: "everything" },
+    } as unknown as AgentCaller;
+    const error = await handlers.plugin_execute!({
+      caller,
+      input: { namespace: "tools.mail", code: "return 1" },
+      operationKey: "mail",
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(agentToolFailure(error, "write", undefined, true).code).toBe("not_found");
+  },
+);
+
 describe("plugin_call's reason for a tool that is there but cannot run", () => {
   // A local provider with a write tool "x%" (the engine's path `x%25`) and a read tool "x%25"
   // (its path `x%2525`), both blocked, each for its own reason.

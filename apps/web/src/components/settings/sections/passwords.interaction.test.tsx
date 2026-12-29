@@ -51,10 +51,15 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
     const page = await mount({ bridge: fakeBridge(available("not-set-up")).bridge });
     const links = [
       ...page.querySelectorAll<HTMLAnchorElement>(
-        "div.settings-navigation__group:nth-of-type(2) .settings-navigation__link",
+        "div.settings-navigation__group:nth-of-type(3) .settings-navigation__link",
       ),
     ].map((link) => link.getAttribute("href"));
-    expect(links).toEqual(["/settings/ai", "/settings/sign-ins", "/settings/messaging"]);
+    expect(links).toEqual([
+      "/settings/ai",
+      "/settings/sign-ins",
+      "/settings/plugins",
+      "/settings/messaging",
+    ]);
     expect(page.querySelector("h2.settings-group__title")?.textContent).toBe("Passwords");
   });
 

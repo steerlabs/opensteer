@@ -248,3 +248,211 @@ a.rule-row:hover,
     --surface-elevated: #98938e;
   }
 }
+
+/* One device and its browsers. A link opens a place, only its switch shares it. */
+.device-tree {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-tree .card__row.device-tree__row {
+  min-height: 46px;
+  gap: var(--space-12);
+  padding: var(--space-6) var(--space-16);
+  position: relative;
+}
+.device-tree__device + .device-tree__device,
+.device-tree > .device-tree__row + div,
+.device-tree__browsers .device-tree__row {
+  border-top: 1px solid var(--rim-plate);
+}
+.device-tree__browsers {
+  margin-inline-start: var(--space-32);
+}
+.device-tree__mark {
+  width: 20px;
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--text-soft);
+}
+.device-tree .card__row-title {
+  font-size: var(--text-xl);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.device-tree .device-tree__row .card__row-detail,
+.device-tree__offline {
+  line-height: 1.4;
+  font-size: var(--text-md);
+  color: var(--muted);
+  white-space: normal;
+}
+.device-tree .settings-select {
+  max-width: 34%;
+  font-size: var(--text-md);
+}
+.device-tree__open,
+.device-tree__more,
+.device-tree__operators {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+.device-tree__operators {
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 55%;
+  position: relative;
+}
+.device-tree__open {
+  text-align: start;
+  text-decoration: none;
+  color: inherit;
+  min-width: 0;
+  cursor: pointer;
+}
+.device-tree__open > svg {
+  flex: none;
+  color: var(--muted);
+  width: 14px;
+}
+.device-tree__open:hover {
+  text-decoration: underline;
+}
+.device-tree .settings-link.device-tree__more {
+  padding: var(--space-10) var(--space-16);
+}
+.device-tree__more > svg {
+  width: 14px;
+}
+.agent-history .settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-height);
+}
+.agent-options > summary,
+.agent-activity > summary {
+  color: var(--muted);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+.agent-options[open] > summary,
+.agent-activity[open] > summary {
+  margin-bottom: var(--space-12);
+}
+.agent-control {
+  flex: none;
+}
+
+.agent-current {
+  gap: var(--space-16);
+  font-size: var(--text-xl);
+  overflow-wrap: anywhere;
+}
+.agent-current--working {
+  padding-block: var(--space-16);
+  border-block: 1px solid var(--rim-plate);
+}
+.settings-layout .agent-current--working .agent-control {
+  padding: var(--space-8) var(--space-16);
+  font-size: var(--text-md);
+}
+.agent-current .settings-link svg {
+  display: inline;
+  vertical-align: middle;
+  width: 14px;
+}
+.settings-layout .read-gate:has(.agent-may-use) {
+  gap: var(--space-12);
+}
+.settings-layout .agent-consent .agent-grant__part:has(> .device-tree),
+.settings-layout .read-gate .agent-may-use ~ .agent-grant__part {
+  margin-top: 0;
+  gap: var(--space-16);
+}
+.settings-layout .agent-current .settings-link {
+  font-size: var(--text-xl);
+  color: var(--text);
+}
+.settings-layout .agent-current--working .settings-link {
+  font-size: var(--text-2xl);
+}
+.settings-layout .agent-may-use {
+  margin-top: var(--space-4);
+}
+.settings-layout .agent-may-use ~ .connected-agent__end {
+  margin-top: var(--space-4);
+}
+.connected-agent__end {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+.settings-layout .agent-grant__part:has(> .agent-options:not([open])) + .agent-activity {
+  margin-top: calc(-1 * var(--space-12));
+}
+.agent-grant__part .segmented + .settings-footnote,
+.agent-consent .agent-grant__part + .settings-footnote {
+  margin-inline: 0;
+}
+
+.connect-providers {
+  display: grid;
+  gap: var(--space-8);
+}
+.connect-providers .btn {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 14px;
+  gap: var(--space-10);
+  height: auto;
+  padding-block: var(--space-12);
+  white-space: normal;
+  text-align: start;
+}
+.connect-providers .btn > :first-child {
+  max-width: 18px;
+  max-height: 18px;
+}
+.connect-providers .btn > :last-child {
+  width: 14px;
+}
+.connect-providers small {
+  display: block;
+  margin-top: var(--space-2);
+  text-wrap: balance;
+  line-height: 1.35;
+  color: var(--text-soft);
+  font-weight: normal;
+}
+.devices-extra:empty {
+  display: none;
+}
+
+.connect-dialog .device-tree .card__row-detail,
+.connect-dialog .settings-footnote,
+.connect-dialog .agent-options summary {
+  color: var(--text-soft);
+}
+.agent-grant__part .card__row-detail {
+  text-wrap: pretty;
+}
+.settings-layout .device-tree .card__row-body {
+  gap: var(--space-2);
+}
+.settings-layout .agent-may-use ~ .agent-grant__part .settings-footnote {
+  max-width: none;
+}
+.settings-layout .agent-may-use ~ .agent-grant__part .device-tree {
+  flex-shrink: 0;
+}
+.settings-layout .agent-may-use ~ .agent-grant__part .device-tree__row {
+  padding-block: var(--space-12);
+}
+.settings-layout .agent-activity > summary,
+.settings-layout .agent-options > summary {
+  min-height: var(--control-height);
+  align-content: center;
+  padding: var(--space-4) 0;
+}

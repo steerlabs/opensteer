@@ -1,5 +1,6 @@
 import { cloudComputerCopy } from "@opensteer/client/computers";
-import { connectedAgentsCopy, type NamedPlace } from "@opensteer/client/host";
+import { agentUseWords } from "@opensteer/client/access";
+import type { NamedPlace } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
@@ -683,7 +684,7 @@ const RootStack = createNativeStackNavigator({
       screen: lazySheetChrome(
         () => (require("./screens/agents.js") as typeof import("./screens/agents.js")).AgentsScreen,
       ),
-      options: sheet("Agents", "Connected agents"),
+      options: sheet("Agents", agentUseWords.agents),
     },
     SettingsSetup: {
       screen: lazyScreen(
@@ -782,7 +783,7 @@ const RootStack = createNativeStackNavigator({
           (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
             .SettingsExternalAgentsScreen,
       ),
-      options: { title: connectedAgentsCopy["agents.settings.label"] },
+      options: { title: agentUseWords.agents },
     },
     ConnectedAgent: {
       screen: lazyScreen(
@@ -1116,7 +1117,10 @@ type OpensteerRootParamList = {
     readonly threadId: string;
   };
   readonly RunningNow: { readonly deploymentId: string; readonly threadId: string };
-  readonly Agents: { readonly deploymentId: string };
+  readonly Agents: {
+    readonly deploymentId: string;
+    readonly connect?: "choose" | "chatgpt" | "claude";
+  };
   readonly MessageHistory: {
     readonly deploymentId: string;
     readonly messageId: string;

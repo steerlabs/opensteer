@@ -244,7 +244,7 @@ describe("the computer Opensteer can switch to", () => {
         "MacBook Pro",
       ),
     ).toBe(
-      "Couldn’t switch. The other computer was signed out or removed. Everything is still on MacBook Pro.",
+      "Couldn’t switch. The other computer was signed out or removed. Everything is still on MacBook Pro. Sign in there and switch again.",
     );
     expect(
       mainComputerStayedLine(

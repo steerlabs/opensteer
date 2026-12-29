@@ -142,6 +142,7 @@ it("derives the shared ticket vectors, with every claim a phone browser can rece
     "standardCdpLease",
     "standardCdpLineage",
     "standardCdpAttempt",
+    "signInConsent",
     "reattach",
     "actor",
     // This Home's addresses go only beside the actor claim.

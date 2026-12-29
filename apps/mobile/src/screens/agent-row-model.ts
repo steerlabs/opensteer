@@ -54,7 +54,11 @@ const sentence = (parts: readonly SentencePart[]) => phoneSentence(parts, { quot
 /** A roster line (`useConnectedAgentRoster`) as its row. `opens` is what a tap does, for its hint. */
 export function rosterAgentRow(
   line: ConnectedAgentRosterLine,
-  options: { readonly now?: Date; readonly opens: "work" | "page" },
+  options: {
+    readonly now?: Date;
+    readonly opens: "work" | "page";
+    readonly access?: readonly SentencePart[];
+  },
 ): AgentRowModel {
   const now = options.now ?? new Date();
   const live = line.state === "working" || line.state === "asking";
@@ -65,7 +69,9 @@ export function rosterAgentRow(
   const failure = line.state === "failed" && headline !== null;
   const text =
     line.state === "quiet" || headline === null
-      ? null
+      ? line.state === "quiet" && options.access
+        ? sentence(options.access)
+        : null
       : failure && reason !== null
         ? `${headline} · ${reason}`
         : headline;
@@ -87,7 +93,7 @@ export function rosterAgentRow(
           ? [spokenWho, plainHeadline, plainReason, spokenUsed]
           : line.state === "stopped"
             ? [spokenWho, plainHeadline, spokenUsed]
-            : [spokenWho, spokenUsed];
+            : [spokenWho, text, spokenUsed];
   return {
     key: line.connectionId,
     mark: { initial: line.agent.initial, providerId: line.agent.providerId },

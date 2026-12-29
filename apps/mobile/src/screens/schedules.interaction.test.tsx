@@ -2,6 +2,7 @@ import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import {
   HostClientRequestError,
+  formatMoment,
   scheduleList,
   sectionAutomations,
   unwrapRpcResult,
@@ -822,6 +823,33 @@ describe("One schedule", () => {
     ]);
   });
 
+  it("explains a saved short schedule alongside its next run", async () => {
+    const f = host();
+    const summary = await named(f, "Nightly typecheck");
+    const data = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const nextFireAt = "2099-06-01T00:00:00.000Z";
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...data,
+        trigger: { ...data.trigger, nextFireAt },
+        revision: {
+          ...data.revision,
+          source: {
+            kind: "schedule",
+            schedule: { kind: "cron", expression: "1 * *", timezone: "UTC" },
+          },
+        },
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Next run", "the schedule never loaded");
+    expect(screen.textContent).toContain(
+      "This schedule is missing a part, so it runs once at the first matching time. Check it.",
+    );
+    expect(screen.textContent).toContain(formatMoment(nextFireAt, Date.now()));
+  });
+
   it("keeps Run now off a repeating schedule when the Home paused it", async () => {
     const f = host();
     const summary = await named(f, "Nightly typecheck");
@@ -1116,6 +1144,30 @@ describe("One schedule", () => {
     expect(f.dispatch.mock.calls[1]![0]).toEqual(f.dispatch.mock.calls[0]![0]);
     expect(button(screen, "Run now").disabled).toBe(true);
     expect(button(screen, "Cancel").disabled).toBe(false);
+  });
+
+  it.each(["Check", "Run now"])("uses the right receipt for %s after a run ends", async (label) => {
+    const f = host();
+    const { id } = await named(f, "Nightly typecheck");
+    const screen = await act(async () => detailScreen(id));
+    f.dispatch.mockImplementationOnce(async (command) => {
+      await f.mock.dispatch(command);
+      throw new Error("Lost answer");
+    });
+    await act(async () => button(screen, "Run now").click());
+    expect(screen.textContent).toContain("Couldn't confirm the run was queued.");
+    expect(button(screen, "Run now").disabled).toBe(true);
+    await f.mock.dispatch({ type: "trigger.cancel", triggerId: id, idempotencyKey: "cancel" });
+    await act(async () => f.emit({ triggerRevision: f.snapshot().triggerRevision + 1 }));
+    expect(button(screen, "Run now").disabled).toBe(false);
+    const ended = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: id }));
+    if (label === "Check")
+      f.dispatch.mockResolvedValueOnce({ type: "trigger.run", occurrence: ended.occurrences[0]! });
+    await act(async () => button(screen, label).click());
+    expect(f.dispatch).toHaveBeenCalledTimes(2);
+    const [first, second] = f.dispatch.mock.calls;
+    if (label === "Check") expect(second).toEqual(first);
+    else expect(second).not.toEqual(first);
   });
 
   it("keeps the unknown run warning visible when confirmation reads also fail", async () => {

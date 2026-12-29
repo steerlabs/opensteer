@@ -122,7 +122,7 @@ integration("Host, Runner, and Codex harness integration", () => {
         harnesses: fakeCodexRegistry("signed-out-without-auth-flag"),
         runTimeoutMs: 15_000,
       }),
-    ).rejects.toThrow("authentication-required: Sign in to Codex on this Runner");
+    ).rejects.toThrow("authentication-required: Sign in to Codex to use it on this computer");
   }, 30_000);
   it.skipIf(process.platform === "win32")(
     "opens a reply's folder twice locally without sending its contents",

@@ -3462,3 +3462,369 @@ it("settles a publish the Home died in after its server staged: nothing is swept
     { type: "host.app.start", generation: 1 },
   ]);
 });
+
+async function twoRunningLaunchCopies(test: TestContext) {
+  const f = await fixture(test);
+  const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  const rules = { preset: "allow", kept: { browser: true, runTasks: true, forwarding: false } };
+  await sql`update devices set access_policy = access_policy || ${JSON.stringify({ rules })}::jsonb`.execute(
+    f.database,
+  );
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [
+    { ...launchWithData, launch: { ...launchWithData.launch, cwd: "/tmp" } },
+  ]);
+  type McpFence = {
+    runnerId: typeof f.home.runnerId;
+    runnerBootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    runnerConnectionId: ReturnType<typeof RunnerAuxiliaryStreamIdSchema.parse>;
+  };
+  const newFence = (runnerId: typeof f.home.runnerId): McpFence => ({
+    runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
+  });
+  const fences = new Map<typeof f.home.runnerId, McpFence>([
+    [f.home.runnerId, newFence(f.home.runnerId)],
+    [otherRunnerId, newFence(otherRunnerId)],
+  ]);
+  const openSessions = new Map<typeof f.home.runnerId, Set<() => Promise<void>>>([
+    [f.home.runnerId, new Set()],
+    [otherRunnerId, new Set()],
+  ]);
+  const stopCalls = new Map<typeof f.home.runnerId, number>();
+  const stopErrors = new Map<typeof f.home.runnerId, string[]>();
+  const removedData: { runnerId: typeof f.home.runnerId; dataKey: string }[] = [];
+  const errors: unknown[] = [];
+  let publisher!: PluginPublisher;
+  const server = new ServerPart({
+    store: f.store,
+    sources: {} as ServerSources,
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("No HTTP");
+      },
+      requestApp: async () => {
+        throw new Error("No HTTP");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      mcpServerFence: (runnerId) => fences.get(runnerId),
+      openMcpSession: async (input) => {
+        const upstream = new McpServer(
+          { name: "computer", version: "1" },
+          { capabilities: { tools: {} } },
+        );
+        upstream.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [{ name: "ping", description: input.runnerId, inputSchema: { type: "object" } }],
+        }));
+        const [toServer, toClient] = InMemoryTransport.createLinkedPair();
+        await upstream.connect(toServer);
+        await input.beforeHandoff?.();
+        toClient.onmessage = input.onmessage;
+        await toClient.start();
+        const close = async () => {
+          openSessions.get(input.runnerId)?.delete(close);
+          await toClient.close();
+          await upstream.close();
+        };
+        openSessions.get(input.runnerId)!.add(close);
+        return {
+          send: (message) => toClient.send(JSONRPCMessageSchema.parse(message)),
+          close,
+        };
+      },
+      stopMcpServer: async (runnerId, _serverId, fence) => {
+        stopCalls.set(runnerId, (stopCalls.get(runnerId) ?? 0) + 1);
+        const live = fences.get(runnerId);
+        if (!live || (fence && live.runnerConnectionId !== fence.runnerConnectionId)) {
+          const message = `offline or stale stream for ${runnerId}`;
+          stopErrors.set(runnerId, [...(stopErrors.get(runnerId) ?? []), message]);
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "outcome_unknown",
+            message: "The computer did not confirm the plugin server stopped.",
+          });
+        }
+        const closing = [...(openSessions.get(runnerId) ?? [])];
+        for (const close of closing) await close();
+      },
+      removePluginData: async (runnerId, dataKey) => {
+        if (fences.has(runnerId)) removedData.push({ runnerId, dataKey });
+      },
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("No files");
+    },
+    runnerForDevice: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    deviceId: async (id) => (id === otherRunnerId ? otherDeviceId : f.deviceId),
+    reconciled: () => void publisher.finishRemovals(owner),
+  });
+  test.onTestFinished(() => server.close());
+  publisher = publisherOver(f, server, { errors });
+
+  await server.install({
+    owner,
+    pluginId,
+    deviceId: otherDeviceId,
+    command: {
+      type: "plugins.server.install",
+      pluginId,
+      deviceId: otherDeviceId,
+      idempotencyKey: "install-other",
+    },
+  });
+  await server.start({
+    owner,
+    pluginId,
+    installationId: pluginId,
+    command: {
+      type: "plugins.server.start",
+      deviceId: f.deviceId,
+      pluginId,
+      idempotencyKey: "start-home",
+    },
+  });
+  const rows = (await f.store.list()).filter((r) => r.ownerId === owner && r.pluginId === pluginId);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(openSessions.get(row.computerId)?.size).toBe(1);
+    expect(await f.store.attempts({ pluginId: row.installationId })).toHaveLength(1);
+  }
+  return {
+    f,
+    owner,
+    pluginId,
+    server,
+    publisher,
+    fences,
+    newFence,
+    openSessions,
+    stopCalls,
+    stopErrors,
+    removedData,
+    errors,
+    rows,
+  };
+}
+
+it("stops a removed launch plugin server and removes its data on both online computers", async (test) => {
+  const { f, owner, pluginId, publisher, openSessions, removedData, errors, rows } =
+    await twoRunningLaunchCopies(test);
+
+  await publisher.remove({ owner }, removal(pluginId, "remove-two-online"));
+
+  expect(errors).toEqual([]);
+  for (const row of rows) {
+    expect(openSessions.get(row.computerId)?.size).toBe(0);
+    expect(await f.store.attempts({ pluginId: row.installationId })).toEqual([]);
+    await vi.waitFor(() =>
+      expect(removedData).toContainEqual({ runnerId: row.computerId, dataKey: "launch-data" }),
+    );
+  }
+  expect(await pluginRows(f, pluginId)).toEqual([]);
+});
+
+it("stops a removed launch plugin server on an online computer while another is offline and finishes on reconnect", async (test) => {
+  const {
+    f,
+    owner,
+    pluginId,
+    server,
+    publisher,
+    fences,
+    newFence,
+    openSessions,
+    stopCalls,
+    stopErrors,
+    removedData,
+    errors,
+    rows,
+  } = await twoRunningLaunchCopies(test);
+  const [absentRow, awakeRow] = rows as [(typeof rows)[number], (typeof rows)[number]];
+  const absent = absentRow.computerId;
+  const awake = awakeRow.computerId;
+
+  // Keep the offline computer first regardless of database scan order after markDeleting.
+  const originalList = f.store.list.bind(f.store);
+  vi.spyOn(f.store, "list").mockImplementation(async (computerId) => {
+    const listed = await originalList(computerId);
+    return computerId
+      ? listed
+      : [...listed].sort((a, b) =>
+          a.computerId === absent ? -1 : b.computerId === absent ? 1 : 0,
+        );
+  });
+
+  const oldFence = fences.get(absent)!;
+  fences.delete(absent);
+  await server.onRunnerDisconnected(absent, oldFence.runnerConnectionId);
+
+  let removeError: unknown;
+  try {
+    await publisher.remove({ owner }, removal(pluginId, "remove-one-offline"));
+  } catch (error) {
+    removeError = error;
+  }
+  const detail = () =>
+    JSON.stringify({
+      removeError: removeError instanceof Error ? removeError.message : String(removeError),
+      copies: Object.fromEntries(
+        rows.map((row) => [
+          row.computerId,
+          {
+            online: fences.has(row.computerId),
+            openSessions: openSessions.get(row.computerId)?.size ?? 0,
+            stopCalls: stopCalls.get(row.computerId) ?? 0,
+            stopErrors: stopErrors.get(row.computerId) ?? [],
+          },
+        ]),
+      ),
+    });
+
+  expect(removeError, detail()).toBeInstanceOf(OperationOutcomeUnknown);
+  expect((removeError as Error).message, detail()).toBe(
+    "The computer did not confirm the plugin server stopped.",
+  );
+  expect(openSessions.get(awake)?.size, detail()).toBe(0);
+  expect(await f.store.attempts({ pluginId: awakeRow.installationId }), detail()).toEqual([]);
+  await vi.waitFor(() =>
+    expect(removedData, detail()).toContainEqual({ runnerId: awake, dataKey: "launch-data" }),
+  );
+  expect(await pluginRows(f, pluginId), detail()).toEqual([{ deleting: true }]);
+  expect(await f.store.attempts({ pluginId: absentRow.installationId }), detail()).toHaveLength(1);
+
+  fences.set(absent, newFence(absent));
+  await server.connected(absent);
+
+  await vi.waitFor(async () => expect(await pluginRows(f, pluginId), detail()).toEqual([]));
+  expect(errors, detail()).toEqual([]);
+  expect(openSessions.get(absent)?.size, detail()).toBe(0);
+  expect(await f.store.attempts({ pluginId: absentRow.installationId }), detail()).toEqual([]);
+  await vi.waitFor(() =>
+    expect(removedData, detail()).toContainEqual({ runnerId: absent, dataKey: "launch-data" }),
+  );
+
+  await server.onDataRemoved(awake, "launch-data");
+  await server.onDataRemoved(absent, "launch-data");
+  expect(await queuedData(f), detail()).toEqual([]);
+});
+
+it("sweeps once more, not once for each reconnect, while a removal waits for a sleeping computer", async (test) => {
+  const { f, owner, pluginId, server, publisher, fences, rows } =
+    await twoRunningLaunchCopies(test);
+  const [absent, awake] = rows.map((row) => row.computerId) as [
+    (typeof rows)[number]["computerId"],
+    (typeof rows)[number]["computerId"],
+  ];
+  const oldFence = fences.get(absent)!;
+  fences.delete(absent);
+  await server.onRunnerDisconnected(absent, oldFence.runnerConnectionId);
+  await expect(
+    publisher.remove({ owner }, removal(pluginId, "remove-one-asleep")),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+
+  const gate = Promise.withResolvers<void>();
+  const remove = server.remove.bind(server);
+  const removes = vi.spyOn(server, "remove").mockImplementation(async (input) => {
+    await gate.promise;
+    await remove(input);
+  });
+  await server.connected(awake);
+  await vi.waitFor(() => expect(removes).toHaveBeenCalledTimes(1));
+  for (let reconnect = 0; reconnect < 8; reconnect++) await server.connected(awake);
+  const last = publisher.finishRemovals(owner);
+  gate.resolve();
+  await last;
+
+  expect(removes).toHaveBeenCalledTimes(2);
+  expect(await pluginRows(f, pluginId)).toEqual([{ deleting: true }]);
+});
+
+it("does nothing more for a plugin whose removal finished while a sweep waited behind it", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const { pluginId } = await f.first();
+  const reached = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const removed = vi.fn(async () => {
+    reached.resolve();
+    await gate.promise;
+  });
+  const publisher = publisherOver(f, f.part, { removed });
+  const removing = publisher.remove({ owner }, removal(pluginId, "remove-before-sweep"));
+  await Promise.race([reached.promise, removing]);
+
+  // The sweep still finds the plugin hidden, and waits for the removal at work.
+  const deleting = vi.spyOn(f.plugins, "deleting");
+  const sweep = publisher.finishRemovals(owner);
+  expect(await deleting.mock.results[0]!.value).toEqual([pluginId]);
+  gate.resolve();
+  await removing;
+  await sweep;
+
+  expect(removed).toHaveBeenCalledTimes(1);
+  expect(await pluginRows(f, pluginId)).toEqual([]);
+});
+
+it("queues a removed copy's data once, however often its computer connects while another is away", async (test) => {
+  const { f, owner, pluginId, server, publisher, fences, removedData, rows } =
+    await twoRunningLaunchCopies(test);
+  const absent = rows[0]!.computerId;
+  const awake = rows[1]!.computerId;
+  const oldFence = fences.get(absent)!;
+  fences.delete(absent);
+  await server.onRunnerDisconnected(absent, oldFence.runnerConnectionId);
+  await expect(
+    publisher.remove({ owner }, removal(pluginId, "remove-data-once")),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  await vi.waitFor(() =>
+    expect(removedData).toContainEqual({ runnerId: awake, dataKey: "launch-data" }),
+  );
+  await server.onDataRemoved(awake, "launch-data");
+
+  // Another plugin may keep its data under that key by now.
+  await server.connected(awake);
+  await publisher.finishRemovals(owner);
+
+  expect(await queuedData(f)).toEqual([]);
+  expect(await pluginRows(f, pluginId)).toEqual([{ deleting: true }]);
+});
+
+it("keeps data another plugin uses, and data on a computer that hasn't confirmed its stop, while a removal waits", async (test) => {
+  const { f, owner, pluginId, server, publisher, fences, newFence, removedData, rows } =
+    await twoRunningLaunchCopies(test);
+  const awake = f.home.runnerId;
+  const absent = rows.find((row) => row.computerId !== awake)!.computerId;
+  const other = await versioned(f, [launchWithData]);
+  const oldFence = fences.get(absent)!;
+  fences.delete(absent);
+  await server.onRunnerDisconnected(absent, oldFence.runnerConnectionId);
+  // Left by a plugin removed earlier, and held back since by the one that still ran there.
+  await withPersonalTransaction(f.database, (tx) =>
+    f.store.queueDataRemoval(tx, absent, "launch-data"),
+  );
+
+  await expect(
+    publisher.remove({ owner }, removal(pluginId, "remove-shared-data")),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.pendingDataRemovals()).toEqual([]);
+
+  fences.set(absent, newFence(absent));
+  await server.connected(absent);
+  await vi.waitFor(async () => expect(await pluginRows(f, pluginId)).toEqual([]));
+  await vi.waitFor(() =>
+    expect(removedData).toContainEqual({ runnerId: absent, dataKey: "launch-data" }),
+  );
+  expect(removedData).not.toContainEqual({ runnerId: awake, dataKey: "launch-data" });
+  expect(await pluginRows(f, other)).toEqual([{ deleting: false }]);
+});

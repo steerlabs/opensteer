@@ -78,17 +78,102 @@ async function mount(kind: "cron" | "at" | "overdue" | "watch" = "cron") {
 function button(node: HTMLElement, name: string) {
   return [...node.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
 }
-/** Saves in the editor; the new version redraws the form before the answer, which waits. */
-async function saveHeld() {
-  const { node, trigger } = await mount();
+async function openEditor(node: HTMLElement, triggerId: string) {
   await act(async () =>
-    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${triggerId}/edit"]`)!.click(),
   );
-  const form = await vi.waitFor(() => {
+  return vi.waitFor(() => {
     const found = node.querySelector("form");
     if (!found) throw new Error("The editor never opened");
     return found;
   });
+}
+
+async function editField(form: HTMLFormElement, label: string, value: string) {
+  const field = [...form.querySelectorAll("label")]
+    .find((item) => item.querySelector(".field__label")?.textContent === label)!
+    .querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return field;
+}
+
+const fiveFields =
+  "Use five fields (minute, hour, day, month and weekday), for example 0 9 * * MON-FRI.";
+
+it("explains the five fields in the editor and sends only the corrected schedule", async () => {
+  const { node, trigger } = await mount();
+  const form = await openEditor(node, trigger.id);
+  const dispatch = vi.spyOn(client, "dispatch");
+  const field = await editField(form, "Cron expression", "  9  * * MON-FRI  ");
+  expect.soft(field.closest("label")?.querySelector(".field__hint")?.textContent).toBe(fiveFields);
+  await act(async () => form.requestSubmit());
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(form.querySelector('[role="alert"]')?.textContent).toBe(fiveFields);
+  for (const expression of ["@daily", "30 0 9 * * *", "0 9 * * MON-FRI"]) {
+    await editField(form, "Cron expression", expression);
+    expect(form.textContent).not.toContain(fiveFields);
+  }
+  await act(async () => form.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+    type: "trigger.update",
+    input: { source: { schedule: { expression: "0 9 * * MON-FRI" } } },
+  });
+});
+
+it("keeps a saved short schedule on rename and checks changes to its time or zone", async () => {
+  const { node, trigger } = await mount();
+  const schedule = { kind: "cron", expression: "9 * * *", timezone: "UTC" } as const;
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "saved-short-schedule",
+      triggerId: trigger.id,
+      type: "trigger.update",
+      input: {
+        expectedRevisionId: trigger.currentRevisionId,
+        source: { kind: "schedule", schedule },
+      },
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  const saved = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(node.textContent).toContain(
+    "This schedule is missing a part, so it runs once at the first matching time. Check it.",
+  );
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(
+    saved.trigger.nextFireAt,
+  );
+  const form = await openEditor(node, trigger.id);
+  const dispatch = vi.spyOn(client, "dispatch");
+  expect(form.textContent).not.toContain(fiveFields);
+  expect(form.textContent).not.toContain("This schedule is missing a part");
+  await editField(form, "Time zone", "Europe/Berlin");
+  await act(async () => form.requestSubmit());
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(form.querySelector('[role="alert"]')?.textContent).toBe(fiveFields);
+  await editField(form, "Time zone", schedule.timezone);
+  await editField(form, "Cron expression", "8 * * *");
+  expect(form.textContent).toContain(fiveFields);
+  await editField(form, "Cron expression", schedule.expression);
+  await editField(form, "Name", "At nine");
+  expect(form.textContent).not.toContain(fiveFields);
+  await act(async () => form.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  const renamed = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(renamed.trigger.name).toBe("At nine");
+  expect(renamed.trigger.nextFireAt).toBe(saved.trigger.nextFireAt);
+  expect(renamed.revision.source).toEqual({ kind: "schedule", schedule });
+  expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("input.source");
+});
+
+/** Saves in the editor; the new version redraws the form before the answer, which waits. */
+async function saveHeld() {
+  const { node, trigger } = await mount();
+  const form = await openEditor(node, trigger.id);
   const answer = Promise.withResolvers<void>();
   const dispatch = client.dispatch.bind(client);
   vi.spyOn(client, "dispatch").mockImplementation((async (command: never) => {
@@ -341,6 +426,58 @@ it("explains what Pause does to queued and running work before the click", async
   expect(notice?.textContent).toBe(
     "Pausing stops everything it's doing now. You can still run it once yourself.",
   );
+});
+
+it("queues another manual run after the first ends with its answer still missing", async () => {
+  const { node, trigger } = await mount();
+  const send = client.dispatch.bind(client);
+  const dispatch = vi.spyOn(client, "dispatch").mockImplementationOnce(async (command) => {
+    await send(command);
+    throw new Error("Lost answer");
+  });
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() =>
+    expect(node.querySelector(".automation-run__source")?.textContent).toBe("Manual run"),
+  );
+  expect(harness.done).not.toHaveBeenCalled();
+  await act(async () => {
+    await send({ type: "trigger.cancel", triggerId: trigger.id, idempotencyKey: "cancel" });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  await vi.waitFor(() => expect(button(node, "Run now").disabled).toBe(false));
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(harness.done).toHaveBeenCalledWith("Queued"));
+  expect(dispatch.mock.calls[1]).not.toEqual(dispatch.mock.calls[0]);
+  for (const [command] of dispatch.mock.calls) expect(command).not.toHaveProperty("payload");
+});
+
+it.each([
+  ["pending", "Already queued"],
+  ["running", "Already started"],
+  ["succeeded", "Already started"],
+  ["canceled", "Canceled"],
+] as const)("reports the earlier run when a retry finds it %s", async (status, message) => {
+  const { node, trigger } = await mount();
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const run = detail.occurrences[0]!;
+  const dispatch = vi.spyOn(client, "dispatch").mockRejectedValueOnce(new Error("Lost answer"));
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(button(node, "Run now").disabled).toBe(false));
+  dispatch.mockResolvedValueOnce({
+    type: "trigger.run",
+    occurrence: {
+      ...run,
+      status,
+      exitCode: status === "succeeded" ? 0 : null,
+      event: { ...run.event, source: { kind: "manual" } },
+      startedAt: status === "pending" || status === "canceled" ? null : run.createdAt,
+      completedAt: status === "pending" || status === "running" ? null : run.createdAt,
+    },
+  });
+  await act(async () => button(node, "Run now").click());
+  await vi.waitFor(() => expect(harness.done).toHaveBeenCalledWith(message));
+  expect(dispatch.mock.calls[1]).toEqual(dispatch.mock.calls[0]);
+  expect(harness.done).not.toHaveBeenCalledWith("Queued");
 });
 
 it("reports a queued run while the computer has yet to start it", async () => {
@@ -863,4 +1000,183 @@ it("shows an explicit recovery state with confirmation when secrets can no longe
   expect(dispatchSpy).toHaveBeenCalledWith(
     expect.objectContaining({ type: "trigger.secrets.set", triggerId: trigger.id, clearAll: true }),
   );
+});
+
+it("keeps typed script and warns when the automation changes while editing", async () => {
+  const { node, trigger } = await mount("cron");
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  const textarea = await vi.waitFor(() => {
+    const found = node.querySelector("textarea");
+    if (!found) throw new Error("The script field never opened");
+    return found;
+  });
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+    set!.call(textarea, "console.log('written by hand');");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  const before = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "rename-while-editing",
+      input: { expectedRevisionId: before.revision.id, name: "Renamed elsewhere" },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+
+  await vi.waitFor(() => expect(node.textContent).toContain("Renamed elsewhere"));
+  expect(node.querySelector("textarea")!.value).toBe("console.log('written by hand');");
+  expect(node.textContent).toContain(
+    "This automation was changed since you began. Copy your code, then open it again to save.",
+  );
+
+  // Archiving the automation still closes the editor even while dirty.
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "archive-while-editing",
+      status: "archived",
+      triggerId: trigger.id,
+      type: "trigger.status.set",
+    });
+  });
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  expect(node.textContent).toContain("You can’t edit the code of an archived automation.");
+});
+
+it("follows newer revisions while untouched and clears the held version after saving", async () => {
+  const { node, trigger } = await mount("cron");
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  await vi.waitFor(() => expect(node.querySelector("form")).not.toBeNull());
+
+  const first = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "rename-untouched",
+      input: { expectedRevisionId: first.revision.id, name: "Updated untouched" },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+  await vi.waitFor(() =>
+    expect(node.querySelector<HTMLInputElement>("input[maxlength]")!.value).toBe(
+      "Updated untouched",
+    ),
+  );
+  expect(node.textContent).not.toContain("This automation was changed since you began.");
+
+  // Saving while Settings keeps the editor open forgets the held version instead of warning.
+  const textarea = node.querySelector("textarea")!;
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+    set!.call(textarea, "console.log('saved');");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => openSettings(true));
+  await act(async () => node.querySelector("form")!.requestSubmit());
+  await vi.waitFor(async () => {
+    const saved = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    expect(saved.revision.script?.text).toBe("console.log('saved');");
+  });
+  await act(async () => undefined);
+  expect(node.textContent).not.toContain("This automation was changed since you began.");
+});
+
+it("keeps a moved next run when saving only a name change in the code editor", async () => {
+  const { node, trigger } = await mount("cron");
+  const movedAt = "2099-06-12T09:30:00.000Z";
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "move-next-run",
+      nextFireAt: movedAt,
+      triggerId: trigger.id,
+      type: "trigger.reschedule",
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  const nameField = await vi.waitFor(() => {
+    const found = node.querySelector<HTMLInputElement>("input[maxlength]");
+    if (!found) throw new Error("The editor never opened");
+    return found;
+  });
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    set!.call(nameField, "Renamed repeating automation");
+    nameField.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => node.querySelector("form")!.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  const saved = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(saved.trigger.name).toBe("Renamed repeating automation");
+  expect(saved.trigger.nextFireAt).toBe(movedAt);
+});
+
+it("keeps a reminder’s seconds when renamed and still saves schedule edits", async () => {
+  const { node, trigger } = await mount("at");
+  const exactAt = "2099-06-12T09:30:45.000Z";
+  const before = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "set-reminder-seconds",
+      input: {
+        expectedRevisionId: before.revision.id,
+        source: { kind: "schedule", schedule: { at: exactAt, kind: "at" } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  const nameField = await vi.waitFor(() => {
+    const found = node.querySelector<HTMLInputElement>("input[maxlength]");
+    if (!found) throw new Error("The editor never opened");
+    return found;
+  });
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    set!.call(nameField, "Renamed one-time reminder");
+    nameField.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => node.querySelector("form")!.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  const renamed = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(renamed.trigger.name).toBe("Renamed one-time reminder");
+  expect(renamed.revision.source).toMatchObject({
+    kind: "schedule",
+    schedule: { at: exactAt, kind: "at" },
+  });
+
+  // Changing the time field in the editor still sends the updated schedule.
+  await act(async () =>
+    node.querySelector<HTMLAnchorElement>(`a[href="/automations/${trigger.id}/edit"]`)!.click(),
+  );
+  const timeField = await vi.waitFor(() => {
+    const found = node.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+    if (!found) throw new Error("The time field never opened");
+    return found;
+  });
+  const newTime = "2099-06-13T10:15";
+  await act(async () => {
+    const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    set!.call(timeField, newTime);
+    timeField.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => node.querySelector("form")!.requestSubmit());
+  await vi.waitFor(() => expect(node.querySelector("form")).toBeNull());
+  const rescheduled = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  expect(rescheduled.revision.source).toMatchObject({
+    kind: "schedule",
+    schedule: { at: new Date(newTime).toISOString(), kind: "at" },
+  });
 });

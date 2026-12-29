@@ -445,3 +445,42 @@ it.each(["retired after its work ended", "retired with its work", "proven ended 
     tracker.close();
   },
 );
+it("keeps command names, detached programs, and news well-formed after cuts", async () => {
+  const { tracker, lists, reports, publish, running } = setup();
+  const splitName = "x".repeat(499) + "🚀";
+  publish({ ...running, label: splitName });
+  const commandLabel = lists().at(-1)?.items[0]?.label;
+  expect(commandLabel?.isWellFormed()).toBe(true);
+
+  await tracker.follow("scope", async () => [{ id: "detached:1", program: splitName }]);
+  const detachedLabel = lists()
+    .at(-1)
+    ?.items.find(({ id }) => id === "detached:1")?.label;
+  expect(detachedLabel?.isWellFormed()).toBe(true);
+
+  publish({ type: "ended", id: "one", outcome: "completed", wake: "\uDE80 done" });
+  expect(reports().at(-1)?.text.isWellFormed()).toBe(true);
+
+  publish({ ...running, id: "two", label: "build" });
+  publish({ type: "ended", id: "two", outcome: "completed", wake: "x".repeat(15_999) + "🚀" });
+  expect(reports().at(-1)?.text.isWellFormed()).toBe(true);
+  tracker.close();
+});
+
+it("keeps a newer command's pending wake through an earlier Stop and drops the older one", () => {
+  const { tracker, publish, running, binding, reports } = setup();
+  try {
+    publish({ type: "ended", id: "one", outcome: "completed", wake: "old done" });
+    publish({ ...running, id: "two", label: "build" });
+    publish({ type: "ended", id: "two", outcome: "completed", wake: "build done" });
+    expect(reports()).toMatchObject([{ text: "old done" }, { text: "build done" }]);
+    const [older, newer] = reports();
+
+    // The Stop was issued for list 1, before the newer command was listed.
+    expect(tracker.stop(binding.threadId, 1)).toBe(false);
+    vi.advanceTimersByTime(5_000);
+    expect(reports()).toEqual([older, newer, newer]);
+  } finally {
+    tracker.close();
+  }
+});

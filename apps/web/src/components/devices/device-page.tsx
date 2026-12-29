@@ -2,7 +2,7 @@ import { AccessEditor } from "../access/editor.js";
 import { DeviceRules } from "../access/device.js";
 import { DeviceExitSwitch } from "../settings/browser-exit.js";
 import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { MachineSummary, PhoneScreenDriverSummary } from "@opensteer/protocol";
 import {
@@ -210,6 +210,17 @@ function PendingDeviceDetail({
 }
 
 export { computerRemovalCopy as deviceRemovalCopy };
+
+/** Open from the start where something was changed. A Reset never folds it under the person. */
+function RulesFold({ open, children }: { readonly open: boolean; readonly children: ReactNode }) {
+  const [initially] = useState(open);
+  return (
+    <details className="agent-options" open={initially}>
+      <summary>Device rules for all agents</summary>
+      {children}
+    </details>
+  );
+}
 
 function DeviceDetail({
   machine,
@@ -617,7 +628,19 @@ function DeviceDetail({
         <AccessEditor client={hostClient}>
           {(editor) => {
             const target = editor.view.devices.find((d) => d.deviceId === machine.id);
-            return target ? <DeviceRules editor={editor} device={target} /> : null;
+            return target ? (
+              <>
+                <Link className="settings-link" to="/settings/external-agents">
+                  Agents{" "}
+                  {target.agents.length
+                    ? "· " + target.agents.map((agent) => agent.name).join(", ")
+                    : null}
+                </Link>
+                <RulesFold key={machine.id} open={!!target.changed || target.access === "none"}>
+                  <DeviceRules editor={editor} device={target} />
+                </RulesFold>
+              </>
+            ) : null;
           }}
         </AccessEditor>
         {screenSection}

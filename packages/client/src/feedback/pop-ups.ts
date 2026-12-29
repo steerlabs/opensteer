@@ -23,6 +23,8 @@ export interface PopUpAction {
 export interface PopUp<Icon extends string = string> {
   /** What happened. */
   readonly title: string;
+  /** An access notice keeps the whole grant in view, with its action below on a phone. */
+  readonly layout?: "agent-access";
   /** Why, or which one. */
   readonly detail?: string | null | undefined;
   readonly tone?: PopUpTone;

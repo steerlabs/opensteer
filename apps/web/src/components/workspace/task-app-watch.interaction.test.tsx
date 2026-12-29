@@ -104,8 +104,10 @@ const chatgpt = mockAgentWorkAgents.quiet;
 /** Watch from the agent's view, as the person does once it works somewhere. */
 async function watchFromAgentView(connectionId: string, label: string) {
   await act(async () => goTo!(agentView(connectionId)));
-  await vi.waitFor(() => expect(button(`Watch ${label}`, dock()!)).toBeDefined());
-  await act(async () => button(`Watch ${label}`, dock()!)!.click());
+  await vi.waitFor(() =>
+    expect(button(`Follow ${label} across tabs and apps`, dock()!)).toBeDefined(),
+  );
+  await act(async () => button(`Follow ${label} across tabs and apps`, dock()!)!.click());
 }
 /** ChatGPT, a connected agent, at work in Notes on the Home's Mac. */
 const agentAtNotes = {

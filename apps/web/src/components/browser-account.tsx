@@ -8,7 +8,7 @@ import {
 import { useCompanyGated, useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
-import { leaveToSignIn, signInStands } from "../account/sign-in-stands.js";
+import { checkSignInOnce, leaveToSignIn, signInStands } from "../account/sign-in-stands.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
 import {
   accountPortalAccountUrl,
@@ -224,10 +224,13 @@ async function endThisBrowsersSession(
  * another computer, the website does that at once, with nothing to press.
  */
 export function SignInAgain({
+  agent,
   leaving,
   opening,
   portalOrigin,
 }: {
+  /** A request can also be reviewed in the app, without signing this browser in. */
+  readonly agent?: (onSignIn: () => void, checking: boolean) => ReactNode;
   /** What shows while the website signs this browser in. */
   readonly leaving: ReactNode;
   /** What shows until it is known who does it. */
@@ -235,6 +238,7 @@ export function SignInAgain({
   readonly portalOrigin: string;
 }) {
   const [email] = useState(rememberedAccountEmail);
+  const [choice, setChoice] = useState<"initial" | "checking" | "providers">("initial");
   const [going, setGoing] = useState(false);
   const [stands] = useState(signInStands);
   const [standing, setStanding] = useState<Awaited<typeof stands>>();
@@ -251,34 +255,42 @@ export function SignInAgain({
   }, [portalOrigin, stands]);
   if (!standing) return opening;
   if (standing === "leaves") return leaving;
-  if (standing === "moved")
+  if (standing === "moved" && choice !== "providers")
     return (
       <SetupFrame
         account={false}
         art={<BrandMark large />}
         description="You’re still signed in. Continue to open it there."
-        footer={
-          <button
-            className="btn btn--primary"
-            onClick={() => {
-              setStanding("leaves");
-              leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
-            }}
-            type="button"
-          >
-            Continue
-          </button>
-        }
         title="Opensteer moved to another computer"
       >
+        <button
+          className="btn btn--primary setup-frame__here"
+          onClick={() => {
+            setStanding("leaves");
+            leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
+          }}
+          type="button"
+        >
+          Continue
+        </button>
         <p className="setup-frame__note">
-          <button className="link-btn" onClick={() => setStanding("unsure")} type="button">
+          <button className="link-btn" onClick={() => setChoice("providers")} type="button">
             Sign in another way
           </button>
         </p>
       </SetupFrame>
     );
+  if (agent && choice !== "providers")
+    return agent(() => {
+      // Opensteer may have moved while this page waited for the person.
+      setChoice("checking");
+      void checkSignInOnce().then((stands) => {
+        setStanding(stands ? "moved" : stands === false ? "ended" : "unsure");
+        setChoice(stands ? "initial" : "providers");
+      });
+    }, choice === "checking");
   const ended = standing === "ended" ? "Your sign-in in this browser ended. " : "";
+  const again = email || standing === "moved";
   return (
     <SetupFrame
       account={false}
@@ -293,20 +305,24 @@ export function SignInAgain({
             {ended}Use <span className="onboarding__address">{email}</span> to pick up where you
             left off.
           </>
-        ) : (
+        ) : again ? (
           `${ended}Sign in to pick up where you left off.`
+        ) : (
+          "Sign in to open this Opensteer."
         )
       }
-      title="Sign in again"
+      title={again ? "Sign in again" : "Sign in"}
     >
       <ProviderButtons
         disabled={going}
         onChoose={(provider) => {
           setGoing(true);
-          window.location.assign(accountPortalSignInUrl(portalOrigin, provider));
+          leaveToSignIn(accountPortalSignInUrl(portalOrigin, provider));
         }}
       />
-      <p className="setup-frame__note">Your agents kept running while you were away.</p>
+      {again ? (
+        <p className="setup-frame__note">Your agents kept running while you were away.</p>
+      ) : null}
     </SetupFrame>
   );
 }

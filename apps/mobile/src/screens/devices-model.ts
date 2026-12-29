@@ -2,6 +2,7 @@ import { accessCopy as words } from "@opensteer/client/access";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   computerGlyph,
+  deviceChoice,
   deviceStoppedLabel,
   deviceWords,
   devicesScreen,
@@ -108,7 +109,12 @@ export function deviceListSections(input: {
   const mainRow: DeviceListRow = {
     key: screen.main.machineId ?? "main",
     title: screen.main.title,
-    detail: input.live ? screen.main.detail : "",
+    detail: [
+      input.live ? screen.main.detail : "",
+      homeMachine && deviceChoice(homeMachine) === "none" ? words.preset.none : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
     symbol:
       screen.main.symbol === "laptop"
         ? homeMachine === null
@@ -126,9 +132,10 @@ export function deviceListSections(input: {
       device.temporary ? deviceWords("devices.temporary.badge") : null,
     ];
     const own = device.thisDevice && !deviceStoppedLabel(device.machine) ? input.hereStatus : null;
+    const blocked = deviceChoice(device.machine) === "none";
     const status = own
-      ? [own.text, own.tone === "green" ? device.choice : null]
-      : [input.live ? device.detail : null];
+      ? [own.text, own.tone === "green" || blocked ? device.choice : null]
+      : [input.live ? device.detail : blocked ? device.choice : null];
     return {
       key: device.machine.id,
       title: device.title,

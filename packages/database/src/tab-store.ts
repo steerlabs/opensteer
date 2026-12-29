@@ -5,6 +5,7 @@ import {
   hostedFavicon,
   browserPageSite,
 } from "@opensteer/protocol";
+import { operationPage } from "./agent-operation-view.js";
 import { BrowserHistoryStore } from "./browser-history-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
@@ -30,6 +31,7 @@ import {
   withTab,
   withTabAfter,
   withoutTabs,
+  type AgentConnectionId,
   type BrowserProfileId,
   type BrowserSessionId,
   type DeviceId,
@@ -211,12 +213,18 @@ export function tabMutationMeta(mutation: TabMutation | LocalTabSyncMutation): T
   return mutationMeta.get(mutation) ?? { replayed: mutation.replayed === true };
 }
 
+export interface AgentTabActivity {
+  readonly connectionId: AgentConnectionId;
+  readonly reason?: string | undefined;
+}
+
 /**
  * What a caller asked of the tabs, under the key its retries carry. `asked` is the request as it
  * was made, and nothing the Home looked up or the browser showed: those change between a request
  * and its retry, which would then read as another request.
  */
 interface TabRequest {
+  readonly agent?: AgentTabActivity | undefined;
   readonly key: string;
   readonly type: string;
   readonly asked: unknown;
@@ -672,18 +680,41 @@ export class TabStore {
     tx: TabTransaction,
     ownerId: UserId,
     request: TabRequest,
-    result: unknown,
+    result: { tabIds: TabId[] },
   ): Promise<void> {
+    // Tab tools use the tab receipt, not a direct operation. Keep a saved page's
+    // name beside the receipt, never in the result returned on replay.
+    const tabId = result.tabIds.length === 1 ? result.tabIds[0] : undefined;
+    const tab =
+      request.agent && tabId
+        ? await tx
+            .selectFrom("personalTabs")
+            .select(["id", "url", "title", "profileName"])
+            .where("id", "=", tabId)
+            .where("ownerId", "=", ownerId)
+            .where("kind", "=", "page")
+            .where("profileId", "is not", null)
+            .executeTakeFirst(databaseOperationOptions())
+        : undefined;
+    const resultSummary = request.agent
+      ? {
+          ...(tab ? { page: operationPage(tab), profileName: tab.profileName } : {}),
+          agentReason: request.agent.reason,
+        }
+      : undefined;
     await tx
       .insertInto("commands")
       .values({
         id: createId("command"),
         requestedBy: ownerId,
         actorPrincipalId: await principalIdForUser(tx, ownerId),
-        authoritySource: jsonValue({ kind: "personal" }),
+        authoritySource: jsonValue({
+          kind: "personal",
+          ...(request.agent ? { callerKey: `connection:${request.agent.connectionId}` } : {}),
+        }),
         idempotencyKey: request.key,
         type: request.type,
-        payload: jsonValue({ request: requestDigest(request), result }),
+        payload: jsonValue({ request: requestDigest(request), result, resultSummary }),
         status: "succeeded",
         environmentId: null,
         threadId: null,
@@ -755,11 +786,12 @@ export class TabStore {
     target: TabTarget,
     authorize?: TabAuthorization,
     membershipRevision?: number,
+    agent?: AgentTabActivity,
   ): Promise<TabMutation> {
     checkTabWrite(input);
     return this.#request(
       input.ownerId,
-      { key, type: "tab.open", asked: target },
+      { key, type: "tab.open", asked: target, agent },
       authorize,
       requestResultSchema,
       async (tx, state) => {
@@ -894,6 +926,7 @@ export class TabStore {
     key: string,
     authorize?: TabAuthorization,
     canClose?: (row: TabRecord) => boolean,
+    agent?: AgentTabActivity,
   ): Promise<TabMutation> {
     z.array(TabIdSchema)
       .min(1)
@@ -902,7 +935,7 @@ export class TabStore {
       .parse(tabIds);
     return this.#request(
       ownerId,
-      { key, type: "tab.close", asked: { tabIds } },
+      { key, type: "tab.close", asked: { tabIds }, agent },
       authorize,
       requestResultSchema,
       async (tx, { rows, layout }) => {

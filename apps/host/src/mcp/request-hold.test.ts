@@ -1,10 +1,17 @@
 import { delay } from "@opensteer/shared/delay";
-import { commandRequestAnswers, createId, requestHoldLimitMs, type Request } from "@opensteer/core";
+import {
+  commandRequestAnswers,
+  createId,
+  excludedBrowsers,
+  requestHoldLimitMs,
+  type Request,
+} from "@opensteer/core";
 import { RealtimeHub, runAuthorityScope } from "@opensteer/orchestration";
 import { commandContinuation } from "../agents/continuation-service.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunCaller } from "./agent-caller.js";
 import { RequestHold } from "./request-hold.js";
+import { agentRequest } from "./request-result.js";
 
 function fixture() {
   const request = {
@@ -82,6 +89,43 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("Request hold", () => {
+  it("shows the chosen browser only within the caller's current grant", async () => {
+    const f = fixture();
+    const profile = { id: createId("browserProfile"), name: "Travel" };
+    const grant = { scope: "everything", [excludedBrowsers]: new Set([profile.id]) } as const;
+    const request = {
+      ...f.snapshot.request,
+      kind: "browser.access",
+      status: "fulfilled",
+      response: { kind: "external", value: { profile } },
+      presentation: {
+        kind: "external",
+        title: "Browser profile",
+        subject: { kind: "browser-site", id: "browser-profile" },
+      },
+    } as Request;
+    expect.soft(agentRequest(request, "full", grant)).not.toHaveProperty("profile");
+    expect.soft(agentRequest(request, "full")).toMatchObject({ profile });
+    f.snapshot.request = request;
+    f.outcome.mockResolvedValue({ request, text: "The person chose Travel " + profile.id });
+    const result = await f.hold.wait({
+      ...f.input,
+      tool: "access_request",
+      caller: {
+        ...f.input.caller,
+        agentConnection: {
+          grant,
+          agentConnectionId: "mcn_example",
+          grantRevision: 1,
+          consentVersion: 2,
+          accessMode: "full-access",
+        },
+      } as RunCaller,
+    });
+    expect.soft(JSON.stringify(result)).not.toContain(profile.id);
+    expect.soft(JSON.stringify(result)).not.toContain(profile.name);
+    expect(result?.record).toMatchObject({ status: "fulfilled" });
+  });
   it("never parks a Run on a manually followed command, even through access_request", async () => {
     const f = fixture();
     f.snapshot.request = {

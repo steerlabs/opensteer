@@ -3109,6 +3109,8 @@ export class HttpHostClient {
         for (const profile of data.profiles) {
           const summary: BrowserProfileSummary = {
             ...(profile.colour === undefined ? {} : { colour: profile.colour }),
+            ...(profile.madeFor ? { madeFor: profile.madeFor } : {}),
+            ...(profile.keptFromAgents ? { keptFromAgents: true } : {}),
             id: profile.id,
             name: profile.name,
             homeRunnerId: profile.homeRunnerId,
@@ -5146,6 +5148,7 @@ export class HttpHostClient {
           ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
           personWaiting: entry.personWaiting,
           latestRunStatus: entry.latestRunStatus,
+          queuedForAgent: entry.queuedForAgent ?? null,
           ...(entry.retry === undefined ? {} : { retry: entry.retry }),
         },
         page.asOfSequence,
@@ -6807,6 +6810,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   return {
     snapshot: {
       chatTasksAvailable: available.has("chat-tasks-v1"),
+      signInConsentAvailable: available.has("sign-in-consent-v1"),
       taskPreviewAvailable: available.has("task-preview-v1"),
       taskIdAvailable: available.has("task-id-v1"),
       replyFoldersAvailable: available.has("reply-folders-v1"),
@@ -6971,6 +6975,7 @@ function runFacts(row: Parameters<typeof compactThread>[0]) {
     runQueued: row.runQueued,
     personWaiting: row.personWaiting,
     latestRunStatus: row.latestRunStatus,
+    queuedForAgent: row.queuedForAgent ?? null,
     // Older Homes omit `runStartHoldReason` once the hold ends.
     runStartHoldReason: row.runStartHoldReason ?? null,
     ...(row.failureCode === undefined ? {} : { failureCode: row.failureCode }),

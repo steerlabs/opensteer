@@ -94,7 +94,11 @@ import { LoadingRows } from "./loading-rows.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
 import { VoiceButton } from "./voice.js";
 import { voiceRowKey } from "./voice-cursor.js";
-import { isCommittedPrimaryPress, preopenHostedTab } from "./browser/preopen-hosted.js";
+import {
+  isCommittedPrimaryPress,
+  keepKeyboardOnPress,
+  preopenHostedTab,
+} from "./browser/preopen-hosted.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
@@ -1102,9 +1106,7 @@ export function Sidebar({
       onKeyDown={handleKeyDown}
       ref={sidebarRef}
     >
-      <div className="sidebar__header">
-        <h1 className="sidebar__title">Opensteer</h1>
-        <AgentsMenu client={hostClient} onNavigate={onCloseMobile} />
+      <AgentsMenu client={hostClient} onNavigate={onCloseMobile} compact={mobile}>
         <VoiceButton compact onToggle={onCloseMobile} />
         <button
           aria-expanded={searching}
@@ -1138,7 +1140,7 @@ export function Sidebar({
             <Icon name="panel" />
           </button>
         )}
-      </div>
+      </AgentsMenu>
 
       <SidebarSearch
         badges={presentations.badges}
@@ -2259,6 +2261,9 @@ const TabRow = memo(function TabRow({
         onBlur={() => highlight.set(null)}
         onClick={() => onOpen(place)}
         onFocus={() => highlight.set({ placeKey, threadId: null, threadIds: occupantIds })}
+        onMouseDown={(event) => {
+          if (active) keepKeyboardOnPress(event, place.key);
+        }}
         onPointerDown={(event) => {
           if (!active && !unavailable && !place.asleep && isCommittedPrimaryPress(event))
             preopenHostedTab(hostClient, place.key);

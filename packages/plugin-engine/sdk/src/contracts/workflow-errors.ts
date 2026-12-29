@@ -54,8 +54,13 @@ const heldName = "WorkHeld";
  * The host takes no new work for a while, so nothing of this step ran. It is no failure of the run:
  * the run waits outside the step, then does the step again (`AppWorkflows`).
  */
-export const workflowHeld = () =>
-  new WorkflowFailure({ reason: "unavailable", retryable: false, errorName: heldName });
+export const workflowHeld = (message?: string) =>
+  new WorkflowFailure({
+    reason: "unavailable",
+    retryable: false,
+    errorName: heldName,
+    ...(message === undefined ? {} : { message }),
+  });
 export const isWorkflowHeld = (error: unknown): error is WorkflowFailure =>
   Schema.is(WorkflowFailure)(error) &&
   error.reason === "unavailable" &&

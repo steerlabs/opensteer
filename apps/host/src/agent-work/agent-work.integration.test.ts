@@ -1,10 +1,13 @@
+import { agentWorkComputerKey, endAgentWorkComputers } from "../devices/device-service.js";
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
-  AgentConnectionIdSchema,
   AgentOperationIdSchema,
+  AgentConnectionIdSchema,
   BrowserSessionIdSchema,
   DeviceIdSchema,
   RequestIdSchema,
@@ -28,13 +31,19 @@ import { agentTools } from "@opensteer/agent-tools";
 import { connectedAgentsNow, operationRow } from "@opensteer/client/host";
 import {
   AgentConnectionStore,
+  admitCommand,
   NotificationStore,
+  TabStore,
   agentOperationRequestLifetimeMs,
   agentStoppedMessage,
   agentWorkBinding,
   listAgentOperations,
 } from "@opensteer/database";
-import { createStoreFixture, describeStore } from "@opensteer/database/test-support/store";
+import {
+  createStoreFixture,
+  describeStore,
+  publishTestPlugin,
+} from "@opensteer/database/test-support/store";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import { expect, vi } from "vitest";
 import pg from "pg";
@@ -60,12 +69,14 @@ import { AgentPersonTools } from "../mcp/handlers/agent-person.js";
 import { ScreenTools } from "../mcp/handlers/screens.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
+import { commandActivity } from "../commands/activity.js";
 import { createConnectionRpcHandlers } from "../mcp/connections/connection-routes.js";
 import {
   clients,
   commands,
   connection,
   errorText,
+  fixtureRunScope,
   serveMcp,
   lastService,
 } from "../mcp/connection-caller.test-support.js";
@@ -133,6 +144,7 @@ async function setUp(
   key: string,
   options: {
     readonly accessMode?: ThreadAccessMode;
+    readonly linkOrigin?: () => string;
     readonly holdMs?: number;
     readonly grant?: AgentGrant;
     readonly run?: Awaited<ReturnType<Fixture["startRunFixture"]>>;
@@ -213,6 +225,7 @@ async function setUp(
   };
   const home = { runnerId: createId("runner"), name: "Mac" };
   const url = await serveMcp(storeFixture, {
+    ...(options.linkOrigin ? { linkOrigin: options.linkOrigin } : {}),
     ...(options.commands ? { commands: options.commands } : {}),
     ...(options.screens
       ? {
@@ -252,7 +265,7 @@ async function setUp(
         ]),
       requireDevice: async () => DeviceIdSchema.parse(home.runnerId),
       issueTicket: options.browserConnect?.issueTicket ?? unexpectedTabOperation,
-      origin: new URL("https://home.example.test"),
+      browserConnectionOrigin: () => "https://home.example.test",
     }),
   });
   const agent = await connection(storeFixture.store, url, {
@@ -310,6 +323,381 @@ async function save(
 }
 
 describeStore("a connected agent's direct work", (it) => {
+  it("returns a link to the pending question without holding the first call", async ({
+    storeFixture,
+  }) => {
+    let address = "";
+    const s = await setUp(storeFixture, "question-link", {
+      accessMode: "approval-required",
+      holdMs: 25000,
+      linkOrigin: () => address,
+    });
+    address = s.url.href + "?private=discard";
+    const start = Date.now();
+    const result = await s.ok("browser_use", script);
+    expect(Date.now() - start).toBeLessThan(5000);
+    expect(result.status).toBe("pending");
+    expect(result.next).toContain(
+      `Tell the person Opensteer is waiting for their OK at ${s.url.origin}/?ask=${result.requestId}.`,
+    );
+    expect(result.next).not.toContain("private");
+    expect((await storeFixture.store.requests.get(result.requestId as RequestId))?.status).toBe(
+      "pending",
+    );
+  });
+  it("creates one browser even when the person retries a token", async ({ storeFixture }) => {
+    const { userId } = await storeFixture.startRunFixture("token-browser");
+    const homeRunnerId = await storeFixture.enrollBrowserRunner(userId, "Computer");
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const input = {
+      userId,
+      connectionId: createId("agentConnection"),
+      label: "Helper",
+      grant: { scope: "selected" as const, tasks: false, resources: [] },
+      accessMode: "approval-required" as const,
+      newBrowser: { homeRunnerId },
+      tokenHash: "a".repeat(64),
+    };
+    const first = await connections.createToken(input);
+    expect(first.connection.grant).toMatchObject({ resources: [{ kind: "browser-profile" }] });
+    expect(await connections.createToken(input)).toMatchObject({
+      created: false,
+      connection: first.connection,
+    });
+  });
+  it("only skips review in the empty browser made at consent for this connection", async ({
+    storeFixture,
+  }) => {
+    const { database, store } = storeFixture;
+    const s = await setUp(storeFixture, "own-browser", {
+      accessMode: "approval-required",
+      profiles: async () =>
+        (
+          await database
+            .selectFrom("browserProfiles")
+            .select(["id", "name", "homeRunnerId"])
+            .execute()
+        ).map((p) => ({
+          id: p.id,
+          name: p.name,
+          home: { runnerId: p.homeRunnerId!, name: "Computer" },
+        })),
+    });
+    const input = { userId: s.f.userId, accessMode: "approval-required" as const, grant: granted };
+    const homeRunnerId = await storeFixture.enrollBrowserRunner(s.f.userId, "Computer");
+    const owner = await connection(store, s.url, { ...input, newBrowser: { homeRunnerId } });
+    const own = await database
+      .selectFrom("browserProfiles")
+      .select(["id", "name"])
+      .where("madeForConnectionId", "=", owner.id)
+      .executeTakeFirstOrThrow();
+    expect(own.name).toBe("Test agent’s browser");
+    const opening = (profileId: BrowserProfileId) =>
+      admitCommand(database, {
+        ownerUserId: s.f.userId,
+        subject: { kind: "connection", agentConnectionId: owner.id },
+        command: {
+          type: "tab.open",
+          idempotencyKey: randomUUID(),
+          target: { kind: "page", profileId, url: "about:blank" },
+        },
+      });
+    expect(
+      await admitCommand(database, {
+        ownerUserId: s.f.userId,
+        subject: { kind: "connection", agentConnectionId: owner.id },
+        command: {
+          type: "connection.update",
+          connectionId: owner.id,
+          expectedRevision: 1,
+          grant: granted,
+          newBrowser: { homeRunnerId },
+          idempotencyKey: randomUUID(),
+        },
+      }),
+    ).toMatchObject({ answer: "not_found" });
+    expect(await opening(own.id)).toMatchObject({ answer: "now" });
+    expect(await opening(profile)).toMatchObject({ answer: "ask" });
+    await database
+      .updateTable("browserProfiles")
+      .set({ name: own.name })
+      .where("id", "=", profile)
+      .execute();
+    expect(await s.ok("browser_use", script, owner.client)).toMatchObject({
+      status: "pending",
+      next: expect.stringContaining("waiting for their OK in Opensteer."),
+    });
+    const args = { ...script, profileId: own.id };
+    expect(await s.ok("browser_use", args, owner.client)).toMatchObject({ status: "completed" });
+    for (const tool of [
+      "saved_login_request",
+      "card_request",
+      "file_upload",
+      "computer_use",
+      "plugin_call",
+      "opensteer_task_send",
+      "opensteer_command",
+    ]) {
+      const result = await s.agentWork.run({
+        ownerUserId: s.f.userId,
+        agentConnectionId: owner.id,
+        operationKey: `separate-${tool}`,
+        tool,
+        input: {},
+        target: {
+          grant: { kind: "browser-profile", profileId: own.id },
+          name: own.name,
+          device: null,
+        },
+        effect: "write",
+        calls: tool,
+        execute: async () => {
+          throw new Error("Requires its own review.");
+        },
+      });
+      expect(result.status, tool).toBe("pending");
+    }
+    expect(
+      await admitCommand(database, {
+        ownerUserId: s.f.userId,
+        subject: { kind: "connection", agentConnectionId: owner.id },
+        command: {
+          type: "browser.profile.rename",
+          idempotencyKey: randomUUID(),
+          profileId: own.id,
+          name: "Other",
+        },
+      }),
+    ).toMatchObject({ answer: "ask" });
+    const shared = {
+      ...input,
+      grant: {
+        scope: "selected" as const,
+        tasks: false,
+        resources: [{ kind: "browser-profile" as const, profileId: own.id }],
+      },
+    };
+    const otherAgent = await connection(store, s.url, shared);
+    const held = await s.agentWork.run({
+      ownerUserId: s.f.userId,
+      agentConnectionId: otherAgent.id,
+      operationKey: "connect-review",
+      tool: "browser_connect",
+      input: {},
+      target: {
+        grant: { kind: "browser-profile", profileId: own.id },
+        name: own.name,
+        device: null,
+      },
+      effect: "write",
+      calls: "Connect",
+      execute: async () => {
+        throw new Error("Needs review");
+      },
+    });
+    if (held.status !== "pending" || !held.requestId) throw new Error("Expected a question");
+    expect(await store.requests.get(held.requestId)).toMatchObject({
+      agentOperation: { browserConnection: true },
+      presentation: {
+        fields: [{ choices: [{ label: "Allow for 10 minutes" }, { value: "deny" }] }],
+      },
+    });
+
+    expect(await s.ok("browser_use", args, otherAgent.client)).toMatchObject({ status: "pending" });
+    putCompanyInForce(database, { limits: { access: "approval-required" } });
+    expect(await opening(own.id)).toMatchObject({ answer: "ask" });
+    expect(
+      await s.ok("browser_use", { ...args, operationKey: "company" }, owner.client),
+    ).toMatchObject({ status: "pending" });
+    putCompanyInForce(database, null);
+    await s.agentWork.stop({ ownerUserId: s.f.userId, connectionId: owner.id });
+    expect(
+      (await s.call("browser_use", { ...args, operationKey: "stopped" }, owner.client)).isError,
+    ).toBe(true);
+    await owner.revoke();
+    const again = await connection(store, s.url, shared);
+    expect(await s.ok("browser_use", args, again.client)).toMatchObject({ status: "pending" });
+  });
+  it("lists an agent’s tasks and its plugin’s tasks only while connected", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const { userId, threadId } = await createRunFixture("parent");
+    const childTask = await createRunFixture("child");
+    const store = new AgentConnectionStore(database);
+    const grant = { scope: "everything" } as const;
+    const parent = await store.create({
+      userId,
+      label: "Helper",
+      clientName: "Helper",
+      accessMode: "full-access",
+      resource: "https://example.test/mcp",
+      expiresAt: new Date(Date.now() + 60000),
+      grant,
+    });
+    await store.connect(parent.id, { accessHash: "programs" });
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: userId,
+      name: "Notes",
+      originConnectionId: parent.id,
+      publishKey: randomUUID(),
+      pages: { sha256: "a".repeat(64), sizeBytes: 12 },
+      pageSource: "pages",
+    });
+    await store.bindPlugin({
+      userId,
+      pluginId,
+      subject: { kind: "connection", agentConnectionId: parent.id },
+      connection: { grant, accessMode: "full-access" },
+      widening: "parent-delegation",
+    });
+    const child = await database
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("parentConnectionId", "=", parent.id)
+      .executeTakeFirstOrThrow();
+    const tasks = [
+      { id: threadId, title: "First", originConnectionId: parent.id },
+      { id: childTask.threadId, title: "Second", originConnectionId: child.id },
+    ];
+    for (const { id, title, originConnectionId } of tasks) {
+      await database
+        .updateTable("threads")
+        .set({ title, originConnectionId, backgroundWork: sql`'{"items":[{"id":"work"}]}'::jsonb` })
+        .where("id", "=", id)
+        .execute();
+    }
+    const read = createConnectionRpcHandlers({ store } as never)["connections.list"];
+    const list = async () => {
+      const result = await read({ includeRevoked: true }, {
+        session: { id: "session", user: { id: userId, disabledAt: null } },
+      } as never);
+      if (!result.ok) throw new Error("List unavailable");
+      return result.data.connections.find((row) => row.id === parent.id)?.tasks;
+    };
+    expect(await list()).toEqual(
+      tasks.map(({ id, title }) => ({ id, title })).sort((a, b) => a.id.localeCompare(b.id)),
+    );
+    await store.revoke(userId, parent.id);
+    expect(await list()).toEqual([]);
+  });
+
+  it("keeps concurrent pages and exact calls private to the owner of this connection", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "operation-pages");
+    const { database } = storeFixture;
+    const first = createId("tab");
+    const second = createId("tab");
+    const third = createId("tab");
+    for (const [id, title] of [
+      [third, "Third page"],
+      [first, "First\u202e page"],
+      [second, "Second page"],
+    ] as const)
+      await sql`insert into personal_tabs
+        (id, owner_id, kind, computer_id, title, url, profile_id, profile_name, opened_by)
+        values (${id}, ${s.f.userId}, 'page', ${s.f.runnerId}, ${title}, 'https://example.test/path?query', ${profile}, 'Work', '"person"'::jsonb)`.execute(
+        database,
+      );
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    s.runBrowserScript
+      .mockImplementationOnce(async ({ workingIn }) => {
+        workingIn!(second);
+        workingIn!(first);
+        entered.resolve();
+        await finish.promise;
+        return { content: [] };
+      })
+      .mockImplementationOnce(async ({ workingIn }) => {
+        workingIn!(second);
+        throw new OperationOutcomeUnknown("The tab closed.", "tab-closed");
+      });
+    const args = { ...script, operationKey: "first", reason: "Check the date" };
+    const pending = s.ok("browser_use", args);
+    await entered.promise;
+    try {
+      await s.call("browser_use", { ...script, operationKey: "second" });
+    } finally {
+      finish.resolve();
+    }
+    const result = await pending;
+    const operationId = AgentOperationIdSchema.parse(result.operationId);
+    for (const receipt of [
+      result,
+      await s.ok("browser_use", args),
+      await s.ok("browser_use", { ...args, operationId }),
+    ]) {
+      expect(receipt.summary).toEqual({ texts: 0, images: 0 });
+    }
+    const activity = createConnectionRpcHandlers({
+      store: new AgentConnectionStore(database),
+    } as never)["connections.activity"];
+    const owner = (id = s.f.userId) =>
+      ({ session: { user: { id, disabledAt: null } } }) as Parameters<typeof activity>[1];
+    const connectionId = s.agent.id;
+    const list = await activity({ connectionId }, owner());
+    if (!list.ok) throw new Error("Could not read history");
+    expect(list.data).not.toHaveProperty("calls");
+    expect(list.data.operations.find((row) => row.id === operationId)).toMatchObject({
+      page: { tabId: first, title: "First page", site: "example.test" },
+      agentReason: args.reason,
+      canReadCalls: true,
+    });
+    expect(list.data.operations.find((row) => row.id !== operationId)).toMatchObject({
+      page: { tabId: second, title: "Second page" },
+      state: "unknown",
+    });
+    const input = { connectionId, operationId };
+    expect(await activity(input, owner())).toMatchObject({
+      ok: true,
+      data: { calls: script.code, operations: [] },
+    });
+    await expect(
+      activity({ ...input, connectionId: createId("agentConnection") }, owner()),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(activity(input, owner(createId("user")))).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(activity(input, {} as never)).rejects.toMatchObject({ code: "unauthorized" });
+    const agent = await listAgentOperations(database, {
+      userId: s.f.userId,
+      connectionId,
+      limit: 50,
+    });
+    for (const row of agent.operations)
+      for (const field of ["page", "calls", "agentReason", "canReadCalls"])
+        expect(row).not.toHaveProperty(field);
+
+    const tabs = new TabStore(database);
+    await tabs.close(s.f.userId, [first], "close-page", undefined, undefined, {
+      connectionId,
+      reason: "Finished checking",
+    });
+    const naming = { name: async () => null };
+    const of = { userId: s.f.userId, connectionId };
+    expect((await commandActivity(database, naming, of)).entries).toMatchObject([
+      {
+        type: "tab.close",
+        page: { tabId: first, title: "First page", site: "example.test" },
+        agentReason: "Finished checking",
+      },
+    ]);
+    await tabs.close(s.f.userId, [second, third], "close-many", undefined, undefined, {
+      connectionId,
+      reason: "Finished reading",
+    });
+    const batch = (await commandActivity(database, naming, of)).entries.find(
+      (entry) => entry.agentReason === "Finished reading",
+    );
+    expect(batch?.type).toBe("tab.close");
+    expect(batch?.page).toBeUndefined();
+    expect(
+      (await commandActivity(database, naming, of, { reaches: async () => true })).entries,
+    ).toEqual([]);
+  });
+
   it("opens the agent's own work on its first direct call, in no task, and continues it across transports", async ({
     storeFixture,
   }) => {
@@ -452,7 +840,13 @@ describeStore("a connected agent's direct work", (it) => {
     const sessionId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
     const issueTicket = vi.fn<BrowserToolPorts["issueTicket"]>(async () => {
       const ticket = randomUUID();
-      return { ticket, path: `/cdp/${ticket}`, mode: "whole-context" };
+      return {
+        ticket,
+        expiresAt: Date.now() + 60_000,
+        connectionExpiresAt: Date.now() + 600_000,
+        path: `/cdp/${ticket}`,
+        mode: "whole-context",
+      };
     });
     const s = await setUp(storeFixture, "session-browser-connect-repeat", {
       browserConnect: {
@@ -496,6 +890,74 @@ describeStore("a connected agent's direct work", (it) => {
     expect(fresh.operationId).not.toBe(first.operationId);
     expect(fresh.endpoint).not.toBe(first.endpoint);
     expect(issueTicket).toHaveBeenCalledTimes(2);
+    expect(issueTicket.mock.calls[0]![0].authority.requiresOwnBrowser).toBeUndefined();
+
+    const owner = await connection(storeFixture.store, s.url, {
+      userId: s.f.userId,
+      accessMode: "approval-required",
+      grant: granted,
+    });
+    const pending = await s.ok("browser_connect", args, owner.client);
+    const answer = async (requestId: RequestId, minutes: number) => {
+      await s.agentWork.respond({
+        requestId,
+        expectedRevision: (await storeFixture.store.requests.revision(requestId))!,
+        resolvedBy: s.f.userId,
+        response: { kind: "form", answers: { decision: ["allow"] } },
+      });
+      const at = new Date(Date.now() - minutes * 60_000);
+      await storeFixture.database
+        .updateTable("agentOperations")
+        .set({ updatedAt: at })
+        .where("requestId", "=", requestId)
+        .executeTakeFirstOrThrow();
+      return at;
+    };
+    await answer(pending.requestId as RequestId, 11);
+    const resume = () =>
+      s.ok("browser_connect", { ...args, operationId: pending.operationId }, owner.client);
+    const renewed = await resume();
+    expect(renewed.status).toBe("pending");
+    expect(renewed.requestId).not.toBe(pending.requestId);
+    expect(issueTicket).toHaveBeenCalledTimes(2);
+    const yes = await answer(renewed.requestId as RequestId, 7);
+    expect((await resume()).status).toBe("completed");
+    expect(issueTicket.mock.calls.at(-1)![0].authority.expiresAt).toBe(yes.getTime() + 600_000);
+    await storeFixture.database
+      .updateTable("browserProfiles")
+      .set({ madeForConnectionId: owner.id })
+      .where("id", "=", profile)
+      .execute();
+    expect(await s.ok("browser_connect", args, owner.client)).toMatchObject({
+      status: "completed",
+    });
+    expect(issueTicket.mock.calls.at(-1)![0].authority.requiresOwnBrowser).toBe(true);
+  });
+
+  it("closes a pending script before giving a new browser", async ({ storeFixture }) => {
+    const s = await setUp(storeFixture, "edit-browser", { accessMode: "approval-required" });
+    const pending = await s.ok("browser_use", script);
+    expect(pending.status).toBe("pending");
+    const homeRunnerId = await storeFixture.enrollBrowserRunner(s.f.userId, "Computer");
+    const { connection } = await new AgentConnectionStore(storeFixture.database).update(
+      s.f.userId,
+      {
+        connectionId: s.agent.id,
+        expectedRevision: 1,
+        grant: granted,
+        newBrowser: { homeRunnerId },
+      },
+    );
+    expect(await storeFixture.store.requests.get(pending.requestId as RequestId)).toMatchObject({
+      status: "cancelled",
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("browserProfiles")
+        .select("id")
+        .where("madeForConnectionId", "=", connection.id)
+        .execute(),
+    ).toHaveLength(1);
   });
 
   it("shows its owner the agent at work while an approved call runs, and the person's Stop cuts it", async ({
@@ -503,9 +965,13 @@ describeStore("a connected agent's direct work", (it) => {
   }) => {
     const s = await setUp(storeFixture, "work-owner-stop", { accessMode: "approval-required" });
     const { database, store } = storeFixture;
-    const pending = await s.ok("browser_use", script);
+    const args = { ...script, reason: "Check the date" };
+    const pending = await s.ok("browser_use", args);
     expect(pending.status).toBe("pending");
     const requestId = pending.requestId as RequestId;
+    expect(
+      (await store.requests.get(requestId))?.agentOperation?.browserConnection,
+    ).toBeUndefined();
     // The agent asks for itself: in no task.
     expect(await store.requests.get(requestId)).toMatchObject({
       originatingConnectionId: s.agent.id,
@@ -526,7 +992,7 @@ describeStore("a connected agent's direct work", (it) => {
       response: { kind: "form", answers: { decision: ["allow"] } },
     });
     const held = s.holdNext();
-    const running = s.call("browser_use", { ...script, operationId: pending.operationId });
+    const running = s.call("browser_use", { ...args, operationId: pending.operationId });
     try {
       await held.started;
       expect(await work()).toEqual({ generation: 1, activeAt: expect.any(Date) });
@@ -557,14 +1023,14 @@ describeStore("a connected agent's direct work", (it) => {
       expect(live).toMatchObject({
         connectionId: s.agent.id,
         acting: true,
-        operations: [{ id: pending.operationId, tool: "browser_use" }],
+        operations: [{ id: pending.operationId, tool: "browser_use", agentReason: args.reason }],
       });
       expect(
         connectedAgentsNow({ agentLive: { [s.agent.id]: live! }, waitingRequests: [] }),
-      ).toMatchObject([{ connectionId: s.agent.id, state: "working" }]);
+      ).toMatchObject([{ connectionId: s.agent.id, state: "working", action: args.reason }]);
 
       expect(await s.agentWork.stop({ ownerUserId: s.f.userId, connectionId: s.agent.id })).toEqual(
-        { stopped: true },
+        { stopped: true, stoppedAt: expect.any(Date), connectionIds: [s.agent.id] },
       );
       const cut = await running;
       expect(cut).toMatchObject({
@@ -1088,15 +1554,15 @@ describeStore("a connected agent's direct work", (it) => {
         ],
       },
     });
+    const summary =
+      "Work · Mac\n“Test agent” wants to run a script in Work. It can use and copy every sign-in in this browser.";
     expect(request.presentation).toMatchObject({
       title: "Run a script in Work?",
       detailFormat: "plain",
-      detail: `Work · Mac\n“Test agent” wants to run a script in Work.\n\nWhat it will run:\n${code}`,
+      detail: `${summary}\n\nWhat it will run:\n${code}`,
       fields: [{ choices: [{ label: "Allow once" }, { label: "Don't allow" }] }],
     });
-    expect(request.agentOperation).toMatchObject({
-      summary: "Work · Mac\n“Test agent” wants to run a script in Work.",
-    });
+    expect(request.agentOperation).toMatchObject({ summary });
     // A repeat before the answer is still pending, and a different call cannot take its key.
     expect(await s.ok("browser_use", reviewedScript)).toMatchObject({
       status: "pending",
@@ -1552,7 +2018,7 @@ describeStore("a connected agent's direct work", (it) => {
         .select(["activeAt"])
         .where("connectionId", "=", s.agent.id)
         .executeTakeFirstOrThrow();
-    const release = s.agentWork.connectionOpened(binding, null)!;
+    const { release } = s.agentWork.connectionOpened(binding, null, "session")!;
     expect(s.agentWork.liveWork.current(s.f.userId)).toMatchObject([
       { acting: true, connections: 1 },
     ]);
@@ -1671,9 +2137,7 @@ describeStore("a connected agent's direct work", (it) => {
         })
       ).operations;
       expect(listed).toMatchObject({ id: receipt.id, outcome: "unknown", ending: "stopped" });
-      expect(operationRow(listed!).detail).toBe(
-        "You stopped this while it ran. Part of it may have happened. Check before trying again.",
-      );
+      expect(operationRow(listed!).detail).toBe("Stopped");
       // While it stays stopped, even a repeat is refused, with the store's words.
       expect(await s.call("browser_use", { ...script, operationKey: "stop-effect" })).toMatchObject(
         {
@@ -1758,7 +2222,7 @@ describeStore("a connected agent's direct work", (it) => {
         if (ending === "stopped") {
           expect(
             await elsewhere.stop({ ownerUserId: s.f.userId, connectionId: s.agent.id }),
-          ).toEqual({ stopped: true });
+          ).toMatchObject({ stopped: true });
         } else if (ending === "disconnected") {
           await commands(storeFixture, s.f.userId).revoke(s.agent.id);
         }
@@ -1879,9 +2343,7 @@ describeStore("a connected agent's direct work", (it) => {
           limit: 1,
         })
       ).operations;
-      expect(operationRow(listed!).detail).toBe(
-        "You disconnected this agent while this ran. Part of it may have happened. Check before trying again.",
-      );
+      expect(operationRow(listed!).detail).toBe("Disconnected");
       // Anything new from that connection is refused: its credential ended with the Disconnect.
       await expect(
         s.call("browser_use", { ...script, operationKey: "after" }),
@@ -2137,6 +2599,407 @@ describeStore("a connected agent's direct work", (it) => {
       await discovered.catch(() => undefined);
     }
   });
+
+  for (const [change, message] of [
+    ["ended", "This connected agent's access ended."],
+    ["expired", "This agent's access expired."],
+    ["disconnected", "The person disconnected this agent."],
+    ["answered before Disconnect", "The person disconnected this agent."],
+  ] as const)
+    it(`answers a waiting question with its receipt before cleanup (${change})`, async ({
+      storeFixture,
+    }) => {
+      const { database, store } = storeFixture;
+      const s = await setUp(storeFixture, "question-change", { person: true });
+      const question = { title: "Pick a day", questions: [{ question: "When?" }] };
+      const { operationId, requestId } = z
+        .object({ operationId: AgentOperationIdSchema, requestId: RequestIdSchema })
+        .parse(await s.ok("ask_person", question));
+      const again = () => s.call("ask_person", { ...question, operationId });
+      // The repeat is already waiting when the change commits. Its cleanup has yet to run.
+      const get = store.requests.get.bind(store.requests);
+      vi.spyOn(store.requests, "get").mockImplementationOnce(async (id) => {
+        if (change === "answered before Disconnect")
+          await s.agentWork.respond({
+            requestId,
+            expectedRevision: (await store.requests.revision(requestId))!,
+            resolvedBy: s.f.userId,
+            response: { kind: "form", answers: { question_1: ["Tuesday"] } },
+          });
+        if (change === "expired")
+          await database
+            .updateTable("agentConnections")
+            .set({ expiresAt: new Date(Date.now() - 1_000) })
+            .where("id", "=", s.agent.id)
+            .execute();
+        else {
+          await save(storeFixture, s, null);
+          if (change === "ended")
+            await database
+              .updateTable("agentConnections")
+              .set({ revokedCause: "token-reuse" })
+              .where("id", "=", s.agent.id)
+              .execute();
+        }
+        return get(id);
+      });
+      const result = await again();
+      expect(
+        await database
+          .selectFrom("agentOperations")
+          .select(["id", "state", "outcome", "terminalEvidenceAt", "handedOffAt"])
+          .where("connectionId", "=", s.agent.id)
+          .execute(),
+      ).toEqual([
+        {
+          id: operationId,
+          state: "refused",
+          outcome: "refused",
+          terminalEvidenceAt: expect.any(Date),
+          handedOffAt: null,
+        },
+      ]);
+      expect((await get(requestId))?.status).toBe(
+        change === "answered before Disconnect" ? "fulfilled" : "cancelled",
+      );
+      const receipt = {
+        error: { code: "access_changed", message, next: "Nothing was sent." },
+        operationId,
+        status: "refused",
+      };
+      expect(result.structuredContent).toEqual(receipt);
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(receipt) }]);
+      await expect(again()).rejects.toMatchObject({ code: 401 });
+    });
+
+  for (const reason of ["company hold", "standing read error"] as const)
+    it(`keeps a question open during a temporary ${reason}`, async ({ storeFixture }) => {
+      const { database, store } = storeFixture;
+      const s = await setUp(storeFixture, "temporary-hold", { person: true });
+      const question = { title: "Pick a day", questions: [{ question: "When?" }] };
+      const { operationId, requestId } = z
+        .object({ operationId: AgentOperationIdSchema, requestId: RequestIdSchema })
+        .parse(await s.ok("ask_person", question));
+      const again = () => s.call("ask_person", { ...question, operationId });
+      const service = lastService!;
+      const present = service.presentationContext.bind(service);
+      vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+        const context = await present(...args);
+        if (reason === "company hold")
+          putCompanyInForce(database, { name: "Acme", limits: { companyOnly: ["agents"] } });
+        else vi.spyOn(database, "executeQuery").mockRejectedValueOnce(new Error("Unavailable"));
+        return context;
+      });
+      try {
+        const result = await again();
+        expect(result.structuredContent).toMatchObject({ operationId, status: "unknown" });
+        expect(JSON.stringify(result)).not.toMatch(/Nothing was sent|Pick a day|When\?/u);
+      } finally {
+        putCompanyInForce(database, null);
+      }
+      await s.agentWork.respond({
+        requestId,
+        expectedRevision: (await store.requests.revision(requestId))!,
+        resolvedBy: s.f.userId,
+        response: { kind: "form", answers: { question_1: ["Tuesday"] } },
+      });
+      expect((await again()).structuredContent).toMatchObject({
+        operationId,
+        status: "completed",
+        answer: "Tuesday",
+      });
+    });
+
+  it("settles a plugin's question when its parent has been revoked", async ({ storeFixture }) => {
+    const { database, store } = storeFixture;
+    const grant = { scope: "everything" } as const;
+    const s = await setUp(storeFixture, "question-parent", { grant, person: true });
+    const { userId } = s.f;
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: userId,
+      name: "Notes",
+      originConnectionId: s.agent.id,
+      publishKey: randomUUID(),
+      pages: { sha256: "a".repeat(64), sizeBytes: 12 },
+      pageSource: "pages",
+    });
+    await new AgentConnectionStore(database).bindPlugin({
+      userId,
+      pluginId,
+      subject: { kind: "connection", agentConnectionId: s.agent.id },
+      connection: { grant, accessMode: "full-access" },
+      widening: "parent-delegation",
+    });
+    const child = await database
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("parentConnectionId", "=", s.agent.id)
+      .executeTakeFirstOrThrow();
+    const service = lastService!;
+    const childId = AgentConnectionIdSchema.parse(child.id);
+    const resolve = () => service.pluginCaller(userId, childId);
+    const caller = await resolve();
+    const question = { title: "Pick a day", questions: [{ question: "When?" }] };
+    const present = service.presentationContext.bind(service);
+    vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+      // Only the parent has ended. The child's own row still stands.
+      await database
+        .updateTable("agentConnections")
+        .set({ revokedAt: new Date(), revokedCause: "person" })
+        .where("id", "=", s.agent.id)
+        .execute();
+      return present(...args);
+    });
+    const result = await service.callInternalToolResult(caller, resolve, "ask_person", question, {
+      operationKey: "question",
+      hold: false,
+    });
+    const row = await database
+      .selectFrom("agentOperations")
+      .select(["id", "state", "requestId", "handedOffAt"])
+      .where("connectionId", "=", childId)
+      .executeTakeFirstOrThrow();
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { operationId: row.id, status: "refused" },
+    });
+    expect(row).toMatchObject({ state: "refused", handedOffAt: null });
+    expect((await store.requests.get(row.requestId!))?.status).toBe("cancelled");
+  });
+
+  it("uses the authenticated caller for a question answered through tool_call", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "question-proxy", { person: true });
+    const service = lastService!;
+    const caller = await service.options.callers.authenticate(s.agent.token);
+    const thread = await storeFixture.store.getThreadForOwner(s.f.threadId, s.f.userId);
+    // A Run registers the proxy. Supply the connection as the authenticated caller of the request.
+    const server = await service.createServer({
+      kind: "run",
+      key: `run:${s.f.runId}`,
+      userId: s.f.userId,
+      accessMode: "full-access",
+      thread: thread!,
+      claims: { ...fixtureRunScope(s.f), toolExposure: "deferred-proxy" },
+    });
+    const [outgoing, incoming] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "proxy", version: "1" });
+    const call: { ended?: Promise<"disconnected"> } = {};
+    const answer = service.callToolResult.bind(service);
+    vi.spyOn(service, "callToolResult").mockImplementationOnce(async (...args) => {
+      const result = await answer(...args);
+      await save(storeFixture, s, null);
+      call.ended = Promise.resolve("disconnected");
+      return result;
+    });
+    await server.connect(incoming);
+    const receive = incoming.onmessage!;
+    incoming.onmessage = (message, extra) =>
+      receive(message, {
+        ...extra,
+        authInfo: { token: s.agent.token, clientId: "test", scopes: [], extra: { caller, call } },
+      });
+    try {
+      await client.connect(outgoing);
+      const result = await client.callTool({
+        name: "tool_call",
+        arguments: {
+          name: "ask_person",
+          arguments: { title: "Pick a day", questions: [{ question: "When?" }] },
+        },
+      });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          operationId: expect.any(String),
+          status: "refused",
+          error: { message: "The person disconnected this agent.", next: "Nothing was sent." },
+        },
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("directs a pending question back to the same operation after narrowing", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "question-narrowed", {
+      person: true,
+      grant: {
+        ...granted,
+        resources: [...granted.resources, { kind: "browser-profile", profileId: other }],
+      },
+    });
+    const question = { title: "Pick a day", questions: [{ question: "When?" }] };
+    const { operationId } = await s.ok("ask_person", question);
+    const again = () => s.call("ask_person", { ...question, operationId });
+    const service = lastService!;
+    const present = service.presentationContext.bind(service);
+    // The wait has read pending. Saving the narrower grant closes its Request.
+    vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+      await save(storeFixture, s, { grant: granted });
+      return present(...args);
+    });
+    const result = await again();
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({
+      status: "pending",
+      operationId,
+      next: "The person changed this agent's access. Call again with this operationId; it now answers under the changed access.",
+    });
+    expect(await again()).toMatchObject({
+      isError: true,
+      structuredContent: { status: "refused", operationId },
+    });
+  });
+
+  it("waits for an approved handoff crossing expiry before answering the other call", async ({
+    storeFixture,
+  }) => {
+    const { database, store } = storeFixture;
+    const s = await setUp(storeFixture, "expiry-handoff", { accessMode: "approval-required" });
+    const operationKey = "across-expiry";
+    const { operationId, requestId } = z
+      .object({ operationId: AgentOperationIdSchema, requestId: RequestIdSchema })
+      .parse(await s.ok("browser_use", { ...script, operationKey }));
+    const service = lastService!;
+    const present = service.presentationContext.bind(service);
+    const pending = Promise.withResolvers<void>();
+    const checkAccess = Promise.withResolvers<void>();
+    vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+      pending.resolve();
+      await checkAccess.promise;
+      return present(...args);
+    });
+    let answered = false;
+    const waiting = s.call("browser_use", { ...script, operationId }).then((result) => {
+      answered = true;
+      return result;
+    });
+    const held = s.holdNext();
+    const resume = () =>
+      s.agentWork.run({
+        ownerUserId: s.f.userId,
+        agentConnectionId: s.agent.id,
+        operationKey,
+        tool: "browser_use",
+        input: script,
+        target: {
+          grant: { kind: "browser-profile", profileId: profile },
+          name: "Work",
+          device: null,
+        },
+        effect: "write",
+        calls: script.code,
+        execute: ({ signal }) => s.execute(signal),
+      });
+    let running: ReturnType<typeof resume> | undefined;
+    const blocked = async () => {
+      const { rows } = await sql<{ query: string }>`
+        select query from pg_stat_activity where datname = current_database()
+        and wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0`.execute(database);
+      return rows.map(({ query }) => query);
+    };
+    try {
+      await pending.promise;
+      await s.agentWork.respond({
+        requestId,
+        expectedRevision: (await store.requests.revision(requestId))!,
+        resolvedBy: s.f.userId,
+        response: { kind: "form", answers: { decision: ["allow"] } },
+      });
+      // Hold the last write of the handoff after it has locked the live connection and work.
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const lock = database.transaction().execute(async (tx) => {
+        await tx
+          .selectFrom("agentOperations")
+          .select("id")
+          .where("id", "=", operationId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
+        locked.resolve();
+        await release.promise;
+      });
+      try {
+        await Promise.race([locked.promise, lock]);
+        running = resume();
+        await vi.waitFor(
+          async () => expect((await blocked()).join(" ")).toMatch(/update "agent_operations"/iu),
+          { timeout: 5_000 },
+        );
+        const { expiresAt } = await database
+          .selectFrom("agentConnections")
+          .select("expiresAt")
+          .where("id", "=", s.agent.id)
+          .executeTakeFirstOrThrow();
+        vi.setSystemTime(expiresAt);
+        checkAccess.resolve();
+        // Let the receipt reach the same transaction fence before the handoff commits.
+        await vi.waitFor(async () => expect(answered || (await blocked()).length >= 2).toBe(true), {
+          timeout: 5_000,
+        });
+      } finally {
+        release.resolve();
+        await lock;
+      }
+      await held.started;
+      expect((await waiting).structuredContent).toMatchObject({ operationId, status: "unknown" });
+    } finally {
+      vi.useRealTimers();
+      checkAccess.resolve();
+      held.release();
+      await Promise.allSettled([waiting, running]);
+    }
+  });
+
+  for (const state of ["handed-off", "completed"] as const)
+    it(`keeps the outcome of an approval another call resumed before Disconnect (${state})`, async ({
+      storeFixture,
+    }) => {
+      const s = await setUp(storeFixture, "resumed-approval", { accessMode: "approval-required" });
+      const { operationId, requestId } = z
+        .object({ operationId: AgentOperationIdSchema, requestId: RequestIdSchema })
+        .parse(await s.ok("browser_use", script));
+      const again = () => s.call("browser_use", { ...script, operationId });
+      const service = lastService!;
+      const present = service.presentationContext.bind(service);
+      const held = s.holdNext();
+      let running: ReturnType<typeof again> | undefined;
+      // This call has read pending. Another call resumes the approval before the final access read.
+      vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+        await s.agentWork.respond({
+          requestId,
+          expectedRevision: (await storeFixture.store.requests.revision(requestId))!,
+          resolvedBy: s.f.userId,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        });
+        running = again();
+        await held.started;
+        if (state === "completed") {
+          held.release();
+          await running;
+        }
+        await save(storeFixture, s, null);
+        return present(...args);
+      });
+      try {
+        const result = await again();
+        expect(s.runBrowserScript).toHaveBeenCalledOnce();
+        expect(result.structuredContent).toMatchObject({
+          operationId,
+          status: state === "completed" ? "completed" : "unknown",
+        });
+        expect(JSON.stringify(result)).not.toContain(requestId);
+      } finally {
+        held.release();
+        await running;
+      }
+    });
 
   it("answers a question again while the agent has the access it asked under", async ({
     storeFixture,
@@ -3444,9 +4307,9 @@ describeStore("a connected agent's direct work", (it) => {
     );
     const stop = () => s.agentWork.stop({ ownerUserId: s.f.userId, connectionId: s.agent.id });
     const resume = () => s.agentWork.resume({ ownerUserId: s.f.userId, connectionId: s.agent.id });
-    expect(await stop()).toEqual({ stopped: true });
+    expect(await stop()).toMatchObject({ stopped: true });
     // A second Stop changes nothing.
-    expect(await stop()).toEqual({ stopped: false });
+    expect(await stop()).toMatchObject({ stopped: false });
     // Every tool it is offered: the Stop is read before anything of the call is, its input
     // included.
     const codes = Object.fromEntries(
@@ -3554,6 +4417,8 @@ describeStore("a connected agent's direct work", (it) => {
     await vi.waitFor(() => expect(entered.length).toBeGreaterThan(0), { timeout: 10_000 });
     expect(await s.agentWork.stop({ ownerUserId: s.f.userId, connectionId: s.agent.id })).toEqual({
       stopped: true,
+      stoppedAt: expect.any(Date),
+      connectionIds: [s.agent.id],
     });
     expect(
       await withTimeout(Promise.all(racing), 10_000, {
@@ -3580,6 +4445,79 @@ describeStore("a connected agent's direct work", (it) => {
       else expect(row.state, row.operationKey).not.toBe("handed-off");
   });
 
+  it("sweeps tasks and resumes while a device has not answered the old close", async ({
+    storeFixture,
+  }) => {
+    const device = Promise.withResolvers<void>();
+    const closing = Promise.withResolvers<void>();
+    const closeForAgent = vi.fn(() => {
+      closing.resolve();
+      return device.promise;
+    });
+    const s = await setUp(storeFixture, "device-close", {
+      closeBinding: (binding) =>
+        endAgentWorkComputers(binding, {
+          computerUse: { closeForAgent },
+          devices: { endAgentComputerWork: async () => {} },
+        }),
+    });
+    const owner = { ownerUserId: s.f.userId, connectionId: s.agent.id };
+    await s.direct("before-stop");
+    const sweep = vi.fn(async () => {});
+    const stop = s.agentWork.stop({ ...owner, sweep });
+    await closing.promise;
+    const resume = s.agentWork.resume(owner);
+    const next = s.holdNext();
+    try {
+      await withTimeout(resume, 5000, {
+        timeoutError: () => new Error("Resume waited for the device"),
+      });
+      expect(sweep).toHaveBeenCalledOnce();
+      const working = s.direct("after-resume");
+      await next.started;
+      device.resolve();
+      await stop;
+      expect(closeForAgent).toHaveBeenCalledExactlyOnceWith(
+        agentWorkComputerKey(agentWorkBinding(s.agent.id, 1)),
+        s.agent.id,
+      );
+      expect(s.agentWork.liveWork.current(s.f.userId)).toMatchObject([{ acting: true }]);
+      next.release();
+      expect(await working).toMatchObject({ status: "completed" });
+    } finally {
+      device.resolve();
+      next.release();
+      await Promise.all([stop, resume]);
+    }
+  });
+
+  it("cuts off what the agent does itself before it goes through its tasks", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "stop-at-once");
+    const held = s.holdNext();
+    const working = s.direct("clicking");
+    await held.started;
+    const tasks = Promise.withResolvers<void>();
+    const stop = s.agentWork.stop({
+      ownerUserId: s.f.userId,
+      connectionId: s.agent.id,
+      sweep: () => tasks.promise,
+    });
+    try {
+      // The tasks are still being gone through.
+      await expect(
+        withTimeout(working, 5000, {
+          timeoutError: () => new Error("Its own work went on while its tasks were ended"),
+        }),
+      ).rejects.toThrow("The person stopped this work.");
+    } finally {
+      tasks.resolve();
+      held.release();
+      await stop;
+    }
+  });
+
   it("refuses a late frame of a closed generation and never lets it land in the next", async ({
     storeFixture,
   }) => {
@@ -3590,23 +4528,23 @@ describeStore("a connected agent's direct work", (it) => {
     const tab = "tab_late" as TabId;
     await s.agentWork.stop({ ownerUserId: s.f.userId, connectionId: s.agent.id });
     // Closed: a raw connection of the generation the Stop ended is refused.
-    expect(s.agentWork.connectionOpened(first, null)).toBeUndefined();
+    expect(s.agentWork.connectionOpened(first, null, "session")).toBeUndefined();
     await s.agentWork.resume({ ownerUserId: s.f.userId, connectionId: s.agent.id });
     await s.direct("second");
     // The frames of the generation before still arrive: none counts in this one.
     s.agentWork.liveWork.note(first, tab);
-    expect(s.agentWork.connectionOpened(first, null)).toBeUndefined();
+    expect(s.agentWork.connectionOpened(first, null, "session")).toBeUndefined();
     expect(s.agentWork.liveWork.current(s.f.userId)).toMatchObject([
       { connectionId: s.agent.id, connections: 0, place: null },
     ]);
     // Its own generation's frames do.
     s.agentWork.liveWork.note(second, tab);
-    const release = s.agentWork.connectionOpened(second, null);
-    expect(release).toBeDefined();
+    const connection = s.agentWork.connectionOpened(second, null, "session");
+    expect(connection).toBeDefined();
     expect(s.agentWork.liveWork.current(s.f.userId)).toMatchObject([
       { connectionId: s.agent.id, connections: 1, place: { kind: "tab", tabId: tab } },
     ]);
-    release!();
+    connection!.release();
   });
 
   it("opens one next generation for twenty calls that arrive together on closed work", async ({

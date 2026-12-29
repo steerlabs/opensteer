@@ -9,6 +9,7 @@ import type { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
+import { storableJson } from "./storable-json.js";
 
 type Fence = z.infer<typeof TaskRuntimeFenceSchema>;
 /** The skills the hosting Runner last found in Agent home. */
@@ -52,7 +53,7 @@ export async function reportAgentHomeSkills(
         : [];
     const result = await sql`insert into agent_home_skill_inventory
       (computer_id,environment_id,boot_id,connection_generation,connection_id,connection_lease_id,binding_generation,scan_sequence,scanned_at,scan_status,metadata)
-      values(${authenticated.runnerId},${report.environmentId},${report.bootId},${report.connectionGeneration},${report.connectionId},${report.connectionLeaseId},${report.bindingGeneration},${report.scanSequence},${report.scannedAt},${report.result.status},${JSON.stringify(skills)}::jsonb)
+      values(${authenticated.runnerId},${report.environmentId},${report.bootId},${report.connectionGeneration},${report.connectionId},${report.connectionLeaseId},${report.bindingGeneration},${report.scanSequence},${report.scannedAt},${report.result.status},${JSON.stringify(storableJson(skills))}::jsonb)
       on conflict(computer_id) do update set environment_id=excluded.environment_id,boot_id=excluded.boot_id,
         connection_generation=excluded.connection_generation,connection_id=excluded.connection_id,connection_lease_id=excluded.connection_lease_id,
         binding_generation=excluded.binding_generation,scan_sequence=excluded.scan_sequence,scan_status=excluded.scan_status,

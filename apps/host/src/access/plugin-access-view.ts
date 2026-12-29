@@ -134,6 +134,7 @@ export async function pluginAccessView(
     database,
     owner,
     agents.map((agent) => agent.grant),
+    agents.map((agent) => agent.id),
   );
   return plugins.map((plugin) => {
     const pluginId = plugin.id;

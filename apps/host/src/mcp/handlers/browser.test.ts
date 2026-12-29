@@ -22,16 +22,12 @@ import {
   type DirectOperation,
   type DirectOperationContext,
 } from "../../agent-work/agent-work-service.js";
+import { HomeAddressBook } from "../../browser/home-addresses.js";
 import { browserNotOpened } from "../../browser/browser-not-opened.js";
 import { BrowserCdpConnectionEnded } from "../../browser/browser-service.js";
 import type { BrowserBindingTabActor } from "../../tabs/ports.js";
 import type { ConnectionCaller } from "../agent-caller.js";
-import {
-  BrowserScriptConfinement,
-  BrowserToolHandlers,
-  browserConnectIntervalMs,
-  type BrowserToolPorts,
-} from "./browser.js";
+import { BrowserScriptConfinement, BrowserToolHandlers, type BrowserToolPorts } from "./browser.js";
 
 const owner = createId("user") as UserId;
 const runner = createId("runner") as RunnerId;
@@ -73,6 +69,7 @@ function context(signal = new AbortController().signal): DirectOperationContext 
     ownerUserId: owner,
     signal,
     deadline: Date.now() + 60_000,
+    workingIn: vi.fn(),
     recheck: async () => {},
   } as unknown as DirectOperationContext;
 }
@@ -122,10 +119,12 @@ function fixture(overrides: Partial<BrowserToolPorts> = {}) {
     requireDevice: async () => device,
     issueTicket: vi.fn(async () => ({
       ticket: "t".repeat(43),
+      expiresAt: Date.now() + 60_000,
+      connectionExpiresAt: Date.now() + 600_000,
       path: `/v1/browser/connect/${"t".repeat(43)}`,
       mode: "whole-context" as const,
     })),
-    origin: new URL("https://home.example.test"),
+    browserConnectionOrigin: () => "https://home.example.test",
     ...overrides,
   };
   return { ports, operations, handlers: new BrowserToolHandlers(ports) };
@@ -148,8 +147,9 @@ async function refusal(promise: Promise<unknown>) {
 describe("browser_use and browser_connect targets", () => {
   it("act in the one granted profile, named with its device, with the exact script reviewed", async () => {
     const { handlers, operations, ports } = fixture();
+    const code = "// note\u2066\u200B\r\n\tprint('👩\u200D💻')";
     const result = await handlers.browser_use(
-      call(connection(selected(mine)), { code: "print(1)", reason: "Look" }) as never,
+      call(connection(selected(mine)), { code, reason: "Look" }) as never,
     );
     expect(operations[0]).toMatchObject({
       tool: "browser_use",
@@ -159,12 +159,12 @@ describe("browser_use and browser_connect targets", () => {
         device: { id: device, name: "Studio Mac" },
       },
       effect: "write",
-      calls: "print(1)",
+      calls: code,
       reason: "Look",
     });
     expect(ports.scripts.runBrowserScript).toHaveBeenCalledWith(
       expect.objectContaining({
-        code: "print(1)",
+        code,
         authority: { agentBindingId: work, ownerId: owner },
       }),
     );
@@ -223,6 +223,32 @@ describe("browser_use and browser_connect targets", () => {
     expect(operations).toEqual([]);
   });
 
+  it.each(["browser_use", "browser_connect"] as const)(
+    "%s distinguishes an unavailable profile from an empty grant when no target is named",
+    async (tool) => {
+      const { handlers, operations } = fixture();
+      const answer = (grant: AgentGrant) => {
+        const caller = connection(grant);
+        return refusal(
+          tool === "browser_use"
+            ? handlers.browser_use(call(caller, { code: "1" }))
+            : handlers.browser_connect(call(caller, {})),
+        );
+      };
+      expect(await answer(selected())).toEqual({
+        code: "forbidden",
+        message: "No browser profile is shared with this connected agent.",
+        next: "The person can share one in Connected agents.",
+      });
+      expect(await answer(selected(createId("browserProfile")))).toEqual({
+        code: "forbidden",
+        message: "The browser profile shared with you isn’t available right now.",
+        next: "Check again later, or ask the person to look in Opensteer.",
+      });
+      expect(operations).toEqual([]);
+    },
+  );
+
   it("never work in a Guest tab, and ask which profile when several are shared", async () => {
     const { handlers, operations } = fixture();
     expect(
@@ -244,7 +270,7 @@ describe("browser_use and browser_connect targets", () => {
           call(connection({ scope: "everything" }), { profileId: signIn }) as never,
         ),
       ),
-    ).toMatchObject({ code: "forbidden" });
+    ).toMatchObject({ code: "not_found" });
     expect(operations).toEqual([]);
   });
 
@@ -322,7 +348,7 @@ describe("browser_connect", () => {
     const before = Date.now();
     const result = await handlers.browser_connect(call(connection(selected(mine)), {}) as never);
     expect(operations[0]?.calls).toBe(
-      'Control of the agent\'s own pages in the browser profile "Shopping" on Studio Mac for up to 10 minutes, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop the agent, or when you disconnect it.',
+      'Control of the agent\'s own pages in the browser profile "Shopping" on Studio Mac for up to 10 minutes, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends sooner if you stop the agent, disconnect it or change its access.',
     );
     expect(ports.tabs.open).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -339,7 +365,10 @@ describe("browser_connect", () => {
       seedTabId: myTab,
       mode: "whole-context",
     });
-    expect(issued.authority.expiresAt).toBeGreaterThanOrEqual(before + browserConnectIntervalMs);
+    expect(Date.parse(result.expiresAt!)).toBeGreaterThanOrEqual(before + 60_000);
+    expect(Date.parse(result.expiresAt!)).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(Date.parse(result.connectionExpiresAt!)).toBeGreaterThanOrEqual(before + 600_000);
+    expect(result.duration).toContain("approval lasts up to 10 minutes");
     expect(result).toMatchObject({
       status: "completed",
       endpoint: `wss://home.example.test/v1/browser/connect/${"t".repeat(43)}`,
@@ -352,6 +381,28 @@ describe("browser_connect", () => {
       mode: "whole-context",
     });
   });
+
+  it.each([
+    [true, "chromium.connectOverCDP(endpoint)"],
+    [false, "chromium.connectOverCDP(endpoint, { noDefaults: true })"],
+  ] as const)(
+    "gives session connection instructions for runtime defaults %s",
+    async (supported, connect) => {
+      const { handlers } = fixture({
+        issueTicket: async () => ({
+          ticket: "test",
+          expiresAt: Date.now() + 60_000,
+          connectionExpiresAt: Date.now() + 600_000,
+          path: "/test",
+          mode: "session",
+          ...(supported ? { standardCdpDefaults: true } : {}),
+        }),
+      });
+      expect(
+        await handlers.browser_connect(call(connection(selected(mine)), {}) as never),
+      ).toMatchObject({ connect });
+    },
+  );
 
   it("reaches a tab that is not on the first page of the list", async () => {
     const { handlers, ports } = fixture();
@@ -388,9 +439,8 @@ describe("browser_connect", () => {
   });
 
   it("opens nothing and makes no ticket while the Home has no address to give", async () => {
-    const { ports, handlers } = fixture();
-    Object.defineProperty(ports, "origin", {
-      get: () => {
+    const { ports, handlers } = fixture({
+      browserConnectionOrigin: () => {
         throw new OpensteerError({ code: "conflict", message: "The address is not ready yet." });
       },
     });
@@ -401,8 +451,30 @@ describe("browser_connect", () => {
     expect(ports.issueTicket).not.toHaveBeenCalled();
   });
 
+  it("returns the remote browser address for a call through a Mac Home's remote route", async () => {
+    const book = new HomeAddressBook({
+      canonicalOrigin: new URL("http://127.0.0.1:4310"),
+      listenPort: 4310,
+      personalRemoteAccess: true,
+      readRoute: async () => null,
+    });
+    const requestOrigin = "https://mac.connect.test";
+    book.publish(requestOrigin);
+    const { handlers } = fixture({
+      browserConnectionOrigin: (origin) => book.browserConnectionOrigin(origin),
+    });
+    const caller = { ...connection(selected(mine)), requestOrigin };
+    expect(await handlers.browser_connect(call(caller, {}))).toMatchObject({
+      endpoint: `wss://mac.connect.test/v1/browser/connect/${"t".repeat(43)}`,
+    });
+    const local = { ...caller, requestOrigin: "http://127.0.0.1:4310" };
+    expect(await handlers.browser_connect(call(local, {}))).toMatchObject({
+      endpoint: `ws://127.0.0.1:4310/v1/browser/connect/${"t".repeat(43)}`,
+    });
+  });
+
   it("uses ws:// only for a Home served over plain http, and refuses plainly where the browser cannot confine a raw client", async () => {
-    const local = fixture({ origin: new URL("http://127.0.0.1:4310") });
+    const local = fixture({ browserConnectionOrigin: () => "http://127.0.0.1:4310" });
     expect(
       await local.handlers.browser_connect(call(connection(selected(mine)), {}) as never),
     ).toMatchObject({ endpoint: expect.stringMatching(/^ws:\/\/127\.0\.0\.1:4310\/v1\//u) });

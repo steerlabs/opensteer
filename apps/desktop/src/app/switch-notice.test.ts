@@ -58,6 +58,20 @@ describe("the one notification about a switch", () => {
     expect(show).toHaveBeenCalledTimes(2);
   });
 
+  it("says once how to switch again after the other computer signs out", () => {
+    const { says, show } = notice();
+    const gone = {
+      ...stayed,
+      stayed: { reason: "write-failed", at: stayed.stayed.at, targetGone: true },
+    } as const;
+    says.observe(home, mockMainComputerStatus("moving"), "MacBook Pro");
+    says.observe(home, gone, "MacBook Pro");
+    says.observe(home, gone, "MacBook Pro");
+    expect(show).toHaveBeenCalledExactlyOnceWith(
+      "Couldn’t switch. The other computer was signed out or removed. Everything is still on MacBook Pro. Sign in there and switch again.",
+    );
+  });
+
   it("forgets the previous reading when the Home disappears or changes", () => {
     const { says, show } = notice();
     says.observe(home, mockMainComputerStatus("moving"), "Mac");

@@ -1269,6 +1269,7 @@ class ElectronBrowserContext implements BrowserContext {
   }
 
   readonly #borrowed = new Set<ElectronBrowserPage>();
+  readonly #followed = new Map<ElectronBrowserPage, () => void>();
 
   async createPage(options?: {
     readonly surfaceId?: BrowserSurfaceId;
@@ -1332,6 +1333,7 @@ class ElectronBrowserContext implements BrowserContext {
     local.onRelease = () => {
       this.#borrowed.delete(page);
       page.offClose(release);
+      this.#unfollow(page);
       this.#pages.delete(page);
       for (const [targetId, held] of this.#pagesByTargetId) {
         if (held !== page) continue;
@@ -1574,6 +1576,7 @@ class ElectronBrowserContext implements BrowserContext {
     page.onClose(() => {
       removeTab?.();
       removePresented?.();
+      this.#unfollow(page);
       this.#pages.delete(page);
       for (const [id, entry] of this.#pagesByTargetId) {
         if (entry === page) {
@@ -1688,6 +1691,7 @@ class ElectronBrowserContext implements BrowserContext {
     if (born && targetId && typeof targetInfo.openerId === "string")
       this.#events.emit("popup", targetId, targetInfo.openerId);
     this.#events.emit("target", "Target.targetCreated", { targetInfo });
+    if (targetId) this.#tellWhereItGoes(page, targetId);
     this.#events.emit("page", page);
     // S5: if a popup inherited connection control from its opener at creation, but no connected
     // agent retained it when announced (for example after Disconnect), release the inherited flag.
@@ -1698,6 +1702,36 @@ class ElectronBrowserContext implements BrowserContext {
     ) {
       page.setConnectionControlled(false);
     }
+  }
+
+  #unfollow(page: ElectronBrowserPage): void {
+    const tell = this.#followed.get(page);
+    if (!tell) return;
+    this.#followed.delete(page);
+    page.offMetadataChanged(tell);
+  }
+
+  /** As every browser does (`Target.targetInfoChanged`): a client's list of tabs follows it. */
+  #tellWhereItGoes(page: ElectronBrowserPage, targetId: string): void {
+    if (this.#followed.has(page)) return;
+    let telling = false;
+    const tell = () => {
+      if (telling) return;
+      telling = true;
+      queueMicrotask(() => {
+        telling = false;
+        if (page.isClosed()) return;
+        void page
+          .targetInfo()
+          .then((targetInfo) => {
+            if (this.#pagesByTargetId.get(targetId) === page)
+              this.#events.emit("target", "Target.targetInfoChanged", { targetInfo });
+          })
+          .catch(() => undefined);
+      });
+    };
+    this.#followed.set(page, tell);
+    page.onMetadataChanged(tell);
   }
 
   #securePreferences(wake = false): WebPreferences {
@@ -3701,8 +3735,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return this.#cdpPromise;
   }
 
-  agentCdp(): Promise<CdpSession> {
-    return this.#hub.open("agent");
+  agentCdp(role: "agent" | "standard" = "agent"): Promise<CdpSession> {
+    return this.#hub.open(role);
   }
 
   #humanClose: Promise<boolean> | null = null;
@@ -3984,7 +4018,8 @@ interface ProfileInventory {
 }
 
 /**
- * Shares one `webContents.debugger` among logical channels. Each channel must
+ * Standard clients each use a separate Chromium session on the page. The other
+ * channels share the main session of `webContents.debugger`. Each channel must
  * behave as a fresh CDP session, which the agent CDP router relies on to know
  * every frame's main world: Chromium reports every live execution context to
  * a session that enables Runtime. Only the first enable of a shared session
@@ -4030,6 +4065,12 @@ class ElectronDebuggerHub {
     ((accept: boolean, promptText?: string) => Promise<boolean>) | undefined;
   readonly #hasOpenDialog: (() => boolean) | undefined;
   readonly #debugger: Debugger;
+  readonly #detachedSessions = new Set<string>();
+  /** The turn in which Chromium told of an end here; settles with the next one (`#letGo`). */
+  #telling: Promise<void> | null = null;
+  /** The idle debugger is let go of once that turn is over; a channel that opens waits for it. */
+  #leaving: Promise<void> | null = null;
+  readonly #closing = Promise.withResolvers<void>();
   readonly #destroyed: Promise<void>;
   readonly #domainOwners = new Map<string, Set<ElectronCdpChannel>>();
   /**
@@ -4133,6 +4174,16 @@ class ElectronDebuggerHub {
       webContents.once("destroyed", () => resolve());
     });
     this.#debugger.on("message", (_event, method, parameters, sessionId) => {
+      const childId = method.startsWith("Target.") ? asRecord(parameters).sessionId : undefined;
+      if (method === "Target.detachedFromTarget" && typeof childId === "string") {
+        this.#toldOfAnEnd();
+        this.#recordDetach(childId);
+        if (!sessionId)
+          for (const channel of this.#channels)
+            if (channel.standard && channel.targetSessionId === childId) channel.targetEnded();
+      } else if (method === "Target.attachedToTarget" && typeof childId === "string") {
+        this.#detachedSessions.delete(childId);
+      }
       if (sessionId) {
         // A cast's private session runs only its cast: its frames are for that cast's owners alone.
         if (
@@ -4152,15 +4203,20 @@ class ElectronDebuggerHub {
           inspectProfile(method, asRecord(parameters));
           return;
         }
-        if (!this.#agentWorlds.observe(method, asRecord(parameters))) {
-          if (method === "Debugger.paused")
+        const event = asRecord(parameters);
+        for (const channel of this.#channels) {
+          if (channel.targetSessionId !== sessionId) continue;
+          const told =
+            channel.standard || this.#agentWorlds.observe(method, event)
+              ? event
+              : this.#agentWorlds.withoutStack(method, event);
+          if (told) channel.emit(method, told);
+          else if (method === "Debugger.paused")
             void this.#debugger
               .sendCommand("Debugger.resume", {}, sessionId)
               .catch(() => undefined);
           return;
         }
-        for (const channel of this.#channels)
-          if (channel.targetSessionId === sessionId) channel.emit(method, asRecord(parameters));
         return;
       }
       const record = asRecord(parameters);
@@ -4183,6 +4239,7 @@ class ElectronDebuggerHub {
       this.#events.emit("detach", reason);
     });
     webContents.on("render-process-gone", (_event, details) => {
+      this.#toldOfAnEnd();
       this.#crashed = true;
       this.#deviceMetricsOwners.clear();
       this.#focusEmulationOwners.clear();
@@ -4206,6 +4263,10 @@ class ElectronDebuggerHub {
       // The latest frame was the last document's: no one is handed it now.
       this.#forgetLatestFrames();
       this.#crashed = false;
+      for (const channel of this.#channels) {
+        channel.recovery?.resolve();
+        channel.recovery = undefined;
+      }
       this.#inputReady = null;
       this.#updateThrottling(true);
       // Only re-inventory execution contexts if a channel actively subscribes to Runtime.
@@ -4292,18 +4353,19 @@ class ElectronDebuggerHub {
     return channel;
   }
 
-  async open(role: ChannelRole): Promise<ElectronCdpChannel> {
+  async open(role: ChannelRole | "standard"): Promise<ElectronCdpChannel> {
     // A channel never joins the session its predecessors gave up: a command
     // they abandoned can still take effect there, and Chromium reports the
     // contexts only to a fresh Runtime.enable.
-    while (this.#teardown) await this.#teardown;
+    while (this.#teardown || this.#leaving) await (this.#teardown ?? this.#leaving);
     if (this.#closed || this.#webContents.isDestroyed())
       throw new Error("Electron CDP target is closed.");
-    const channel = new ElectronCdpChannel(this, role);
+    const channel = new ElectronCdpChannel(this, role, this.#agentWorlds);
     // Counted before any command runs, so a release cannot detach under it.
     this.#channels.add(channel);
-    if (role === "agent") {
-      for (const context of this.#contexts.entries()) channel.observeContext(context.description);
+    if (channel.role === "agent") {
+      if (!channel.standard)
+        for (const context of this.#contexts.entries()) channel.observeContext(context.description);
       // Agent channels attach the debugger on demand, WITHOUT calling Runtime.enable.
       // Passive platform channels never attach the debugger until a CDP command is sent.
       try {
@@ -4352,7 +4414,7 @@ class ElectronDebuggerHub {
     try {
       void this.#send(channel, method, parameters, cleanup).then(
         (result) => {
-          if (channel.role === "agent" && method !== "Profiler.stop") {
+          if (channel.role === "agent" && !channel.standard && method !== "Profiler.stop") {
             try {
               this.#agentWorlds.observeResult(method, parameters ?? {}, result);
             } catch (error) {
@@ -4404,19 +4466,22 @@ class ElectronDebuggerHub {
     if (channel.role === "platform") this.#agentWorlds.observePlatformCommand(method, parameters);
     if (
       channel.role === "agent" &&
+      !channel.standard &&
       !method.startsWith("Debugger.") &&
       method !== "Runtime.runScript" &&
       method !== "Page.removeScriptToEvaluateOnNewDocument"
     )
       this.#agentWorlds.assertCommand(method, parameters);
-    const send = (method: string, parameters?: Record<string, unknown>) =>
-      channel.role === "agent" && method === "Profiler.stop"
-        ? this.#stopAgentProfile(channel, parameters)
-        : channel.role === "agent" && method === "Profiler.start"
-          ? this.#startAgentProfile(channel, parameters)
-          : this.#command(method, parameters);
+    const send = (method: string, parameters?: Record<string, unknown>) => {
+      if (channel.standard) return this.#sendInTarget(channel, method, parameters);
+      if (channel.role === "agent" && method === "Profiler.stop")
+        return this.#stopAgentProfile(channel, parameters);
+      if (channel.role === "agent" && method === "Profiler.start")
+        return this.#startAgentProfile(channel, parameters);
+      return this.#command(method, parameters);
+    };
     if (channel.role === "agent" && method.startsWith("Target."))
-      return this.#agentTargets(channel, method, parameters);
+      return this.#sendInTarget(channel, method, parameters);
     if (this.#closed || !this.#channels.has(channel))
       return Promise.reject(new Error("CDP channel is closed."));
     if (
@@ -4449,8 +4514,8 @@ class ElectronDebuggerHub {
         this.#deviceScaleFactor = parameters.deviceScaleFactor || null;
     }
     if (method === "Emulation.clearDeviceMetricsOverride") {
-      this.#deviceScaleFactor = null;
       this.#deviceMetricsOwners.delete(channel);
+      if (this.#deviceMetricsOwners.size === 0) this.#deviceScaleFactor = null;
     }
     if (method === "Emulation.setFocusEmulationEnabled") {
       if (parameters?.enabled === true) this.#focusEmulationOwners.add(channel);
@@ -4540,6 +4605,8 @@ class ElectronDebuggerHub {
       const release = this.retainRendering(channel);
       return send(method, parameters).finally(release);
     }
+    // Chromium manages subscriptions and interception on the channel's own session.
+    if (channel.standard) return send(method, parameters);
     if (method === "Page.startScreencast") {
       return this.#castCommand(channel, (castGeneration) =>
         this.#startCast(channel, parameters, send, castGeneration),
@@ -4780,13 +4847,56 @@ class ElectronDebuggerHub {
     }
   }
 
-  async #agentTargets(
+  #releaseTargets(channel: ElectronCdpChannel): Promise<void> | undefined {
+    // The last channel releases all target sessions with the debugger.
+    const sessionId = channel.targetSessionId;
+    channel.targetSessionId = undefined;
+    if (!sessionId) return undefined;
+    return this.#letGo(() => {
+      if (this.#channels.size > 0 && this.#isAttached())
+        void this.#command("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+    });
+  }
+
+  #toldOfAnEnd(): void {
+    this.#telling ??= new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      this.#telling = null;
+    });
+  }
+
+  /**
+   * Chromium tells of the end of a page while it is still taking it down, and all that follows from
+   * that here runs before it goes on: what is let go of then waits until it is through, and for its
+   * debugger session to be there still. At any other time it goes at once, and a close never waits.
+   */
+  #letGo(action: () => void): Promise<void> | undefined {
+    if (!this.#telling || this.#closed) {
+      action();
+      return undefined;
+    }
+    const session = this.#session;
+    return Promise.race([this.#telling, this.#closing.promise]).then(() => {
+      if (!this.#closed && this.#session === session) action();
+    });
+  }
+
+  async #sendInTarget(
     channel: ElectronCdpChannel,
     method: string,
     parameters?: Record<string, unknown>,
   ): Promise<unknown> {
+    // A fresh channel can restore the page before the renderer is ready for its inventory.
+    if (channel.standard && this.#crashed) {
+      if (!channel.targetSessionId && (method === "Page.reload" || method === "Page.navigate"))
+        return this.#dispatch(method, parameters, undefined, channel);
+      if (method === "Runtime.enable") {
+        await (channel.recovery ??= Promise.withResolvers<void>()).promise;
+        this.#assertOpen(channel);
+      }
+    }
     channel.targetConnection ??= (async () => {
       const info = asRecord(await this.#command("Target.getTargetInfo"));
+      this.#assertOpen(channel);
       const targetId = asRecord(info.targetInfo).targetId;
       if (typeof targetId !== "string") throw new Error("Browser page target is unavailable");
       const attached = asRecord(
@@ -4794,22 +4904,33 @@ class ElectronDebuggerHub {
       );
       if (typeof attached.sessionId !== "string")
         throw new Error("Page debugger did not return a session");
+      if (this.#detachedSessions.has(attached.sessionId)) {
+        if (channel.standard) channel.targetEnded();
+        throw new Error("Page debugger session ended while attaching.");
+      }
       channel.targetSessionId = attached.sessionId;
       if (!this.#channels.has(channel)) {
-        void this.#command("Target.detachFromTarget", { sessionId: attached.sessionId }).catch(
-          () => undefined,
-        );
-        throw new Error("Page channel closed while attaching its child targets");
+        void this.#releaseTargets(channel);
+        throw new Error("Page channel closed while attaching");
       }
       return attached.sessionId;
-    })();
-    return this.#command(method, parameters, await channel.targetConnection);
+    })().catch((error: unknown) => {
+      channel.targetConnection = undefined;
+      throw error;
+    });
+    const sessionId = await channel.targetConnection;
+    if (channel.targetSessionId !== sessionId || !this.#channels.has(channel)) {
+      if (method === "Target.detachFromTarget") return {};
+      throw new Error("Page debugger session ended.");
+    }
+    return channel.standard
+      ? this.#dispatch(method, parameters, sessionId, channel)
+      : this.#command(method, parameters, sessionId);
   }
 
   /**
-   * Nothing an agent sent or prepared is left for the document that is coming: Chromium keeps both
-   * in the page's one debugger session until that document is there. The person's own tab needs no
-   * debugger; what theirs has on starts again (an opt-in passkey provider's bridge does not).
+   * Ending the debugger releases every session and what it prepared for the next document.
+   * The person's tab starts its own subscriptions again.
    */
   endAgentWork(): void {
     if (!this.#isAttached()) return;
@@ -4830,6 +4951,7 @@ class ElectronDebuggerHub {
     this.#deviceMetricsOwners.clear();
     this.#focusEmulationOwners.clear();
     this.#castsEnded("detached");
+    for (const channel of this.#channels) if (channel.standard) channel.targetEnded();
     this.#debuggerSessionEnded();
     this.#interrupt(error);
     this.#forgetContexts();
@@ -4840,10 +4962,7 @@ class ElectronDebuggerHub {
     channel.markReleased();
     if (this.#profileInventory?.channel === channel)
       void this.#closeProfileInventory(this.#profileInventory);
-    if (channel.targetSessionId)
-      void this.#command("Target.detachFromTarget", { sessionId: channel.targetSessionId }).catch(
-        () => undefined,
-      );
+    const released = this.#releaseTargets(channel);
     this.#renderingOwners.delete(channel);
     const clearedMetrics =
       this.#deviceMetricsOwners.delete(channel) && this.#deviceMetricsOwners.size === 0;
@@ -4867,7 +4986,7 @@ class ElectronDebuggerHub {
       this.#handed.delete(channel);
       // If another active demand will keep the debugger attached, explicitly
       // clear abandoned emulation; otherwise idle detach resets it natively.
-      if (current() && this.#isAttached() && this.#hasActiveDemand()) {
+      if (!channel.standard && current() && this.#isAttached() && this.#hasActiveDemand()) {
         if (clearedMetrics)
           await this.#command("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
         if (clearedFocus)
@@ -4901,6 +5020,7 @@ class ElectronDebuggerHub {
       }
       channel.enabledDomains.clear();
     }, false);
+    await released;
     channel.clearListeners();
     this.#updateThrottling();
   }
@@ -4913,6 +5033,7 @@ class ElectronDebuggerHub {
   async #close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#closing.resolve();
     const channels = [...this.#channels];
     this.#channels.clear();
     for (const channel of channels) {
@@ -4963,7 +5084,9 @@ class ElectronDebuggerHub {
           this.#destroyed,
           this.#forcedDisposal.promise,
         ]);
-      if (!this.#closed && this.#channels.size === 0) this.#detachDebugger();
+      await this.#letGo(() => {
+        if (!this.#closed && this.#channels.size === 0) this.#detachDebugger();
+      });
       this.#forgetContexts();
     })().finally(() => {
       if (this.#teardown === teardown) this.#teardown = null;
@@ -5006,10 +5129,23 @@ class ElectronDebuggerHub {
   }
 
   #maybeDetachIdle(): void {
-    if (this.#closed || this.#teardown || this.#hasActiveDemand()) return;
+    if (this.#closed || this.#teardown || this.#leaving || this.#hasActiveDemand()) return;
     if (!this.#isAttached()) return;
-    this.#detachDebugger();
-    this.#forgetContexts();
+    const left = this.#letGo(() => {
+      if (this.#teardown || this.#hasActiveDemand()) return;
+      this.#detachDebugger();
+      this.#forgetContexts();
+    });
+    if (left)
+      this.#leaving = left
+        .then(() => {
+          this.#leaving = null;
+          this.#maybeDetachIdle();
+        })
+        .catch(() => {
+          // Chromium refused, and the next client asks anew.
+          this.#leaving = null;
+        });
   }
 
   #enableRuntime(): Promise<void> {
@@ -5622,9 +5758,12 @@ class ElectronDebuggerHub {
   /** An event of the page's own session, to the channels that hear it. */
   #pageEvent(method: string, record: Record<string, unknown>): void {
     this.#contexts.observe(method, record);
-    const pageEvent = this.#agentWorlds.observe(method, record);
+    const pageEvent = this.#agentWorlds.observe(method, record)
+      ? record
+      : this.#agentWorlds.withoutStack(method, record);
     if (method.startsWith("Runtime.executionContext"))
-      for (const channel of this.#channels) channel.observeContextEvent(method, record);
+      for (const channel of this.#channels)
+        if (!channel.standard) channel.observeContextEvent(method, record);
     if (method === "Page.screencastFrame") {
       this.#laneFrame(undefined, record);
       return;
@@ -5636,7 +5775,7 @@ class ElectronDebuggerHub {
           void this.#command("Debugger.resume").catch(() => undefined);
         continue;
       }
-      channel.emit(method, record);
+      channel.emit(method, channel.role === "agent" && pageEvent ? pageEvent : record);
     }
   }
 
@@ -5772,8 +5911,7 @@ class ElectronDebuggerHub {
     if (!this.#session.ownSessions.has(sessionId)) return;
     this.#session.letGo(sessionId);
     if (this.#webContents.isDestroyed() || !this.#debugger.isAttached()) return;
-    await this.#debugger
-      .sendCommand("Target.detachFromTarget", { sessionId })
+    await this.#sendToDebugger("Target.detachFromTarget", { sessionId })
       .then(() => undefined)
       .catch(() => undefined);
   }
@@ -5843,10 +5981,33 @@ class ElectronDebuggerHub {
     });
   }
 
+  #recordDetach(id: string): void {
+    this.#detachedSessions.add(id);
+    if (this.#detachedSessions.size > maxDetachedSessions) {
+      const oldest = this.#detachedSessions.values().next().value;
+      if (oldest !== undefined) this.#detachedSessions.delete(oldest);
+    }
+  }
+
+  #sendToDebugger(
+    method: string,
+    parameters?: Record<string, unknown>,
+    sessionId?: string,
+  ): Promise<unknown> {
+    if (method === "Target.detachFromTarget" && typeof parameters?.sessionId === "string") {
+      if (this.#detachedSessions.has(parameters.sessionId)) return Promise.resolve({});
+      this.#recordDetach(parameters.sessionId);
+    }
+    return sessionId
+      ? this.#debugger.sendCommand(method, parameters, sessionId)
+      : this.#debugger.sendCommand(method, parameters);
+  }
+
   #dispatch(
     method: string,
     parameters?: Record<string, unknown>,
     sessionId?: string,
+    owner?: ElectronCdpChannel,
   ): Promise<unknown> {
     if (this.#webContents.isDestroyed())
       return Promise.reject(new Error("Electron CDP target is closed."));
@@ -5868,7 +6029,13 @@ class ElectronDebuggerHub {
     if (answered) this.#outstandingInput.add(answered.promise);
     this.#inFlightCommands += 1;
     this.#pending.add(command.reject);
+    const cancel = (error: Error) => {
+      command.reject(error);
+      if (!input) settle();
+    };
+    owner?.pending.add(cancel);
     const settle = () => {
+      if (owner && !owner.pending.delete(cancel)) return;
       this.#pending.delete(command.reject);
       this.#inFlightCommands = Math.max(0, this.#inFlightCommands - 1);
       if (answered) {
@@ -5878,11 +6045,7 @@ class ElectronDebuggerHub {
       this.#maybeDetachIdle();
     };
     try {
-      void (
-        sessionId
-          ? this.#debugger.sendCommand(method, parameters, sessionId)
-          : this.#debugger.sendCommand(method, parameters)
-      ).then(
+      void this.#sendToDebugger(method, parameters, sessionId).then(
         (result) => {
           settle();
           command.resolve(result);
@@ -6023,17 +6186,26 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
   readonly enabledDomains = new Set<string>();
   runtimeEpoch = 0;
   readonly role: ChannelRole;
+  readonly standard: boolean;
+  readonly pending = new Set<(error: Error) => void>();
   targetSessionId: string | undefined;
   targetConnection: Promise<string> | undefined;
+  recovery: PromiseWithResolvers<void> | undefined;
   readonly #released = Promise.withResolvers<never>();
-  readonly #worlds = new CdpProductIsolation();
+  readonly #worlds: CdpProductIsolation;
   readonly #events = new EventEmitter();
   readonly #hub: ElectronDebuggerHub;
   #closed = false;
 
-  constructor(hub: ElectronDebuggerHub, role: ChannelRole) {
+  constructor(
+    hub: ElectronDebuggerHub,
+    role: ChannelRole | "standard",
+    platform?: CdpProductIsolation,
+  ) {
     this.#hub = hub;
-    this.role = role;
+    this.standard = role === "standard";
+    this.role = role === "standard" ? "agent" : role;
+    this.#worlds = new CdpProductIsolation(this.standard ? platform : undefined);
     void this.#released.promise.catch(() => undefined);
   }
 
@@ -6042,7 +6214,14 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
   }
 
   markReleased(): void {
-    this.#released.reject(new Error("CDP channel is closed."));
+    const error = new Error("CDP channel is closed.");
+    this.#released.reject(error);
+    this.recovery?.reject(error);
+    for (const cancel of this.pending) cancel(error);
+  }
+
+  crashed(): boolean {
+    return this.#hub.isCrashed();
   }
 
   close(): Promise<void> {
@@ -6066,6 +6245,12 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
 
   send<Result = unknown>(method: string, parameters?: Record<string, unknown>): Promise<Result> {
     if (this.#closed) return Promise.reject(new Error("CDP channel is closed."));
+    // The page's own commands mean the profile the page is in.
+    const ofPage = cookieCommandsOfPage[method];
+    if (ofPage) {
+      const { browserContextId: _profile, ...rest } = parameters ?? {};
+      return this.send(ofPage, rest);
+    }
     if (this.role === "agent") {
       this.#worlds.assertCommand(method, parameters);
       if (
@@ -6082,9 +6267,21 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
     });
   }
 
-  onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void {
+  targetEnded(): void {
+    this.targetSessionId = undefined;
+    this.#events.emit("detached");
+  }
+
+  onEvent(
+    listener: (method: string, parameters: CdpParameters) => void,
+    detached?: () => void,
+  ): () => void {
     this.#events.on("event", listener);
-    return () => this.#events.off("event", listener);
+    if (detached) this.#events.once("detached", detached);
+    return () => {
+      this.#events.off("event", listener);
+      if (detached) this.#events.off("detached", detached);
+    };
   }
 
   on(event: string, listener: (parameters: unknown) => void): void {
@@ -6107,7 +6304,9 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
     if (this.role === "agent" && !this.#worlds.observe(method, parameters)) {
       if (method === "Debugger.paused")
         void this.#hub.send(this, "Debugger.resume").catch(() => undefined);
-      return;
+      const bare = this.#worlds.withoutStack(method, parameters);
+      if (!bare) return;
+      parameters = bare;
     }
     this.#events.emit("event", method, parameters);
     this.#events.emit(method, parameters);
@@ -6117,6 +6316,12 @@ class ElectronCdpChannel implements CdpSession, CdpChannel {
     this.#events.removeAllListeners();
   }
 }
+
+const cookieCommandsOfPage: Readonly<Record<string, string>> = {
+  "Storage.getCookies": "Network.getAllCookies",
+  "Storage.setCookies": "Network.setCookies",
+  "Storage.clearCookies": "Network.clearBrowserCookies",
+};
 
 class ElectronBrowserCdpBackend implements BrowserCdpBackend {
   readonly protectProductWorlds = true;
@@ -6137,11 +6342,12 @@ class ElectronBrowserCdpBackend implements BrowserCdpBackend {
     return this.#context.setHomeAddresses(home, leave);
   }
 
-  async attach(targetId: string): Promise<CdpChannel> {
+  async attach(targetId: string, standard = false, signal?: AbortSignal): Promise<CdpChannel> {
     this.#assertOpen();
-    const page = await this.#context.pageByTargetId(targetId);
+    const page = await raceAbort(this.#context.pageByTargetId(targetId), signal);
+    signal?.throwIfAborted();
     if (!page) throw new Error("CDP target is not an attachable page in this Profile Host.");
-    return page.agentCdp();
+    return page.agentCdp(standard ? "standard" : "agent");
   }
 
   setConnectionControlled(targetId: string, controlled: boolean): void {
@@ -6486,6 +6692,9 @@ function asRecord(value: unknown): Record<string, unknown> {
  * runtime's own platform channel is never the one refused.
  */
 const maxCastsPerPage = 3;
+
+/** Recent target sessions remembered by each page for pending detach commands. */
+const maxDetachedSessions = 1024;
 
 /** One of a page's screencasts: the settings it was asked for, its owners, and its current run. */
 interface Screencast {

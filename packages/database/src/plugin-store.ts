@@ -1687,11 +1687,19 @@ export class PluginStore {
       await tx.updateTable("plugins").set({ deleting: true }).where("id", "=", pluginId).execute();
       // Its own connection has ended by what it now is: its Disconnect starts once this commits.
       pluginBindingChanged(tx, owner);
-      await tx
-        .updateTable("pluginServers")
-        .set({ desiredState: "stopped" })
+      const servers = await tx
+        .selectFrom("pluginServers")
+        .select("installationId")
         .where("pluginId", "=", pluginId)
+        .orderBy("installationId")
+        .forNoKeyUpdate()
         .execute();
+      if (servers.length)
+        await tx
+          .updateTable("pluginServers")
+          .set({ desiredState: "stopped" })
+          .where("pluginId", "=", pluginId)
+          .execute();
       const hosted = await tx
         .selectFrom("pluginHostedDeployments")
         .select("deploymentId")

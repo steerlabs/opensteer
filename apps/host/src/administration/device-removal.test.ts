@@ -2,6 +2,7 @@ import { createId, type AuthSessionId } from "@opensteer/core";
 import { RealtimeHub } from "@opensteer/orchestration";
 import type { HostToClientMessage } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
+import { SealedHome } from "../main-computer/sealed-home.js";
 import { finishDeviceRemoval, signOutDeviceSession } from "./device-removal.js";
 
 const deviceSignedOutWith = vi.hoisted(() => vi.fn());
@@ -17,9 +18,11 @@ vi.mock("@opensteer/database/personal-mutation", () => ({
 
 function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId("runner")]) {
   const ownerId = createId("user");
+  const deviceId = createId("device");
   const threadId = createId("thread");
   const endedSessionId = createId("authSession");
   const hub = new RealtimeHub();
+  const closeRemovedLogin = vi.fn();
   const login = (sessionId: AuthSessionId) => {
     const messages: HostToClientMessage[] = [];
     hub.registerConnection({
@@ -36,7 +39,7 @@ function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId(
         send: async (message: HostToClientMessage) => {
           messages.push(message);
         },
-        close: () => undefined,
+        close: sessionId === endedSessionId ? closeRemovedLogin : () => undefined,
       },
     } as never);
     return messages;
@@ -70,7 +73,7 @@ function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId(
     store: { database: {} },
   };
   const removed = {
-    removedDeviceIds: [],
+    removedDeviceIds: [deviceId],
     detachedDeviceBindings: [],
     endedSessionIds: [endedSessionId],
     deletedBrowserProfiles: [{ id: createId("browserProfile"), ownerId }],
@@ -82,6 +85,7 @@ function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId(
     requestEvents: [],
   };
   return {
+    deviceId,
     finish: (afterResponse?: (effect: () => void) => void) =>
       finishDeviceRemoval(dependencies as never, removed as never, afterResponse),
     profilesRemoved,
@@ -89,10 +93,74 @@ function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId(
     revoke,
     notice: { type: "host.browser-usage-changed", threadIds: [threadId] },
     triggersNotice: { type: "host.triggers-changed" },
+    closeRemovedLogin,
     removedLogin,
     survivingLogin,
   };
 }
+
+it("reports only devices removed by the request that stopped a switch", async () => {
+  const device = removal();
+  const removed = vi.fn();
+  const home = new SealedHome({ read: async () => undefined, stopMove: async () => removed });
+  home.fence(true);
+  const command = {
+    type: "machine.revoke",
+    machineId: device.deviceId,
+    idempotencyKey: "remove",
+  } as const;
+  await expect(
+    home.run(command, async () => {
+      throw new Error("refused");
+    }),
+  ).rejects.toThrow("refused");
+  await home.run(
+    { type: "connection.revoke", connectionId: createId("agentConnection"), idempotencyKey: "end" },
+    async () => {},
+  );
+  await removal().finish();
+  expect(removed).not.toHaveBeenCalled();
+  await home.run(command, () => device.finish());
+  expect(removed).toHaveBeenCalledExactlyOnceWith([device.deviceId]);
+});
+
+it.each(["immediate", "after response", "cleanup failure"])(
+  "closes the removed login before reporting a switch notice (%s)",
+  async (path) => {
+    const device = removal(path === "cleanup failure" ? "refreshDeviceDrivers" : undefined);
+    const notice = vi.fn();
+    const home = new SealedHome({ read: async () => undefined, stopMove: async () => notice });
+    home.fence(true);
+    const effects: (() => void)[] = [];
+    const finish = home.removingDevice(() =>
+      device.finish(path === "after response" ? (effect) => effects.push(effect) : undefined),
+    );
+    if (path === "cleanup failure") await expect(finish).rejects.toThrow("Driver refresh failed");
+    else await finish;
+    if (path === "after response") {
+      expect(notice).not.toHaveBeenCalled();
+      expect(device.closeRemovedLogin).not.toHaveBeenCalled();
+      for (const effect of effects) effect();
+      await Promise.resolve();
+    }
+    expect(device.closeRemovedLogin).toHaveBeenCalledOnce();
+    expect(device.closeRemovedLogin).toHaveBeenCalledBefore(notice);
+    expect(notice).toHaveBeenCalledExactlyOnceWith([device.deviceId]);
+  },
+);
+
+it("finishes signing out even when the switch notice fails", async () => {
+  const device = removal();
+  const notice = vi.fn(() => {
+    throw new Error("Could not save the notice");
+  });
+  const home = new SealedHome({ read: async () => undefined, stopMove: async () => notice });
+  home.fence(true);
+  await home.removingDevice(() => device.finish());
+  expect(notice).toHaveBeenCalledExactlyOnceWith([device.deviceId]);
+  expect(device.revoke).toHaveBeenCalledOnce();
+  expect(device.survivingLogin).toEqual([device.notice, device.triggersNotice]);
+});
 
 it("refreshes surviving logins' open browser usage after the removed logins' sockets close", async () => {
   bumped.length = 0;

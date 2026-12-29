@@ -86,9 +86,10 @@ it("shows verified and isolated self-declared origins in Tasks, search and Done 
   expect(line(verifiedTask)?.textContent).toBe("started by ChatGPT");
 });
 
-it("does not read the connection catalog for ordinary Tasks", async () => {
+it("reads the connection catalog once for the sidebar on ordinary Tasks", async () => {
   const readCatalog = vi.fn();
-  await mount("/", {
+  // Open an existing task directly, without the New task card.
+  await mount((source) => `/tasks/${source.getSnapshot().threads[0]!.id}`, {
     mock: mockConnectedAgents("seeded"),
     hostClient: (host) => {
       const original = host.rpc["connections.list"];
@@ -103,5 +104,5 @@ it("does not read the connection catalog for ordinary Tasks", async () => {
   });
   expect(document.querySelector(".side-section--tasks [data-thread-id]")).not.toBeNull();
   expect(document.querySelector(".side-task__origin")).toBeNull();
-  expect(readCatalog).not.toHaveBeenCalled();
+  expect(readCatalog).toHaveBeenCalledTimes(1);
 });

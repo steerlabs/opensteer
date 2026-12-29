@@ -1,4 +1,10 @@
-import { agentWords, type ConnectedAgentRosterLine, type HostClient } from "@opensteer/client/host";
+import { agentUseLine, agentUseWords } from "@opensteer/client/access";
+import {
+  grantDevices,
+  agentWords,
+  type ConnectedAgentRosterLine,
+  type HostClient,
+} from "@opensteer/client/host";
 import { useConnectedAgentRoster } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, type ReactNode } from "react";
@@ -9,7 +15,6 @@ import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { useSheetChrome } from "../ui/sheet-chrome-context.js";
 import { SheetScroll } from "../ui/sheet-scroll.js";
-import { enterTopLevel } from "../top-level.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   AgentRow,
@@ -24,9 +29,12 @@ import { useAttachedHost } from "./deployment-gate.js";
 import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 import { useWorkspaceSheetRows, WorkspaceRows } from "../voice/workspace-items.js";
 
-export type AgentsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
+export type AgentsScreenProps = StaticScreenProps<{
+  readonly deploymentId: string;
+  readonly connect?: "choose" | "chatgpt" | "claude";
+}>;
 
-const title = "Connected agents";
+const title = agentUseWords.agents;
 
 /**
  * Every agent the person connected, from the drawer: one calm list in the roster's order, each
@@ -40,11 +48,12 @@ export function AgentsScreen(props: AgentsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const hostClient = useAttachedHost(deploymentId);
   if (hostClient === null) return <DeploymentSheetGate deploymentId={deploymentId} title={title} />;
-  return <AgentsList deploymentId={deploymentId} hostClient={hostClient} />;
+  return <AgentsList {...props.route.params} hostClient={hostClient} />;
 }
 
 function AgentsList(props: {
   readonly deploymentId: string;
+  readonly connect?: "choose" | "chatgpt" | "claude";
   readonly hostClient: HostClient;
 }): ReactNode {
   const { deploymentId, hostClient } = props;
@@ -58,18 +67,24 @@ function AgentsList(props: {
     },
     [navigation],
   );
+  const roster = useConnectedAgentRoster(hostClient);
   const flow = useConnectAgentFlow({
     host: hostClient,
+    initial: props.connect,
     onReview: (requestId) =>
       leaveTo(StackActions.push("AgentAuthorization", { deploymentId, requestId })),
+    onAI: () => leaveTo(StackActions.push("SettingsAI", { deploymentId })),
     onAccount: () => leaveTo(StackActions.push("SettingsAccount", { deploymentId })),
   });
-  const roster = useConnectedAgentRoster(hostClient);
-  // Every agent opens as its one view, working or not; what it asks stands at its foot. Chosen
-  // from the sidebar, it is a root as a task chosen there is, and the sheet goes with it.
+  const snapshot = hostClient.getSnapshot();
+  const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
   const open = (line: ConnectedAgentRosterLine) => {
-    const target = { deploymentId, connectionId: line.connectionId };
-    if (!enterTopLevel(navigation, { name: "AgentView", params: target })) navigation.goBack();
+    leaveTo(
+      StackActions.push(line.state === "asking" ? "AgentView" : "ConnectedAgent", {
+        deploymentId,
+        connectionId: line.connectionId,
+      }),
+    );
   };
   const now = new Date();
   const signIns = (flow.signIns ?? []).map((signIn) => ({
@@ -79,7 +94,11 @@ function AgentsList(props: {
   }));
   const agents = (roster ?? []).map((line) => ({
     id: line.connectionId,
-    row: rosterAgentRow(line, { now, opens: "work" }),
+    row: rosterAgentRow(line, {
+      now,
+      opens: line.state === "asking" ? "work" : "page",
+      access: agentUseLine(line.connection.grant, names, flow.access.view ?? null),
+    }),
     onPress: () => open(line),
   }));
   const active = [...signIns, ...agents.filter(({ row }) => row.active)];
@@ -171,7 +190,7 @@ function AgentsList(props: {
             </AppText>
           )}
           <Pressable
-            accessibilityHint="Opens Connected agents in Settings"
+            accessibilityHint={`Opens ${title} in Settings`}
             accessibilityLabel="Manage agents"
             accessibilityRole="button"
             onPress={() => leaveTo(StackActions.push("SettingsExternalAgents", { deploymentId }))}

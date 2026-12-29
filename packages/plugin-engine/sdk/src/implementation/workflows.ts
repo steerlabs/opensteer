@@ -687,6 +687,24 @@ export const makeWorkflowRuns = (
       );
       return yield* view(yield* read(row.id));
     });
+  const endIdle: WorkflowHost["endIdle"] = (run) =>
+    safe(
+      Effect.gen(function* () {
+        const row = yield* read(run);
+        if (terminal(row)) return;
+        if (backend === undefined) return yield* unavailable();
+        // One that never began has no step yet.
+        if (row.status === "queued") {
+          yield* terminate({ app: row.app, run });
+          return;
+        }
+        yield* backend.terminate(run, { idle: true });
+        // What became of it is the backend's to say: ended now, or still at its step.
+        yield* reconcile(row);
+      }).pipe(Effect.asVoid),
+      "engine",
+      true,
+    );
   /** `actor` limits the page to one actor's runs; null to runs started without one. */
   const list = (input: typeof ListWorkflowRuns.Type, actor?: string | null) =>
     Effect.gen(function* () {
@@ -844,6 +862,7 @@ export const makeWorkflowRuns = (
       invoke,
       execute,
       finish,
+      endIdle,
       reconcile: safe(
         Effect.gen(function* () {
           if (backend === undefined) return false;

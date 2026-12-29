@@ -435,7 +435,7 @@ export function WorkspaceScreen({
       );
     else if (destination.kind === "tab")
       cursor.show({ kind: "place", destination }, () =>
-        nav.showPlace(destination, { byAgent: true }),
+        nav.showPlace(destination, { unasked: true }),
       );
     else openReference(destination);
     return true;

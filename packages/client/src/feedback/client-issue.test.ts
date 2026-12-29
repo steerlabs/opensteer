@@ -99,6 +99,23 @@ describe("safe client issues", () => {
       `Not answered. ${detail}`,
     );
   });
+
+  it("explains a stopped-computer refusal in plain words instead of the Host text", () => {
+    const error = new HostClientRequestError({
+      code: "conflict",
+      message: "Agent work is stopped on the computer hosting this Home.",
+      reason: "computer-stopped",
+      status: 409,
+    });
+    const issue = clientIssue(error, { operation: "action", label: "start this workflow" });
+    expect(issue).toMatchObject({ code: "rejected", reason: "computer-stopped" });
+    expect(presentClientIssue({ ...issue!, done: "started" }).title).toBe(
+      "Not started. Agents are stopped. Resume them to continue.",
+    );
+    expect(presentClientIssue(issue!).title).toBe(
+      "Not changed. Agents are stopped. Resume them to continue.",
+    );
+  });
   it.each([
     [
       "chrome-update-required",

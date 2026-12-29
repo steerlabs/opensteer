@@ -1,9 +1,8 @@
+import { seedHistoricalAgent } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { createId, type RequestId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
-import { AgentConnectionStore } from "./agent-connection-store.js";
-import { withAgentAccessNotices } from "./migration-replay.test-support.js";
 import { createDatabase } from "./connection.js";
 import { migrateToLatest, migrationProvider } from "./migrations.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -71,16 +70,14 @@ async function copy() {
 async function seed(database: Kysely<DatabaseSchema>) {
   const owner = await seedPersonalFixture(database, "/fixture/chrome-tabs");
   const { userId, environmentId } = owner;
-  const { connection } = await withAgentAccessNotices(database, () =>
-    new AgentConnectionStore(database).createToken({
-      connectionId: `mcn_${randomUUID()}`,
-      tokenHash: randomUUID(),
-      userId,
-      label: "Laptop agent",
-      grant: { scope: "everything" },
-      accessMode: "full-access",
-    }),
-  );
+  const connection = await seedHistoricalAgent(database, {
+    connectionId: `mcn_${randomUUID()}`,
+    tokenHash: randomUUID(),
+    userId,
+    label: "Laptop agent",
+    grant: { scope: "everything" },
+    accessMode: "full-access",
+  });
   const connectionId = connection.id;
   const external = createId("harnessInstance");
   const native = createId("harnessInstance");

@@ -293,11 +293,11 @@ export async function runScheduleNow(
 }
 
 /**
- * Has the engine look for due work, as it does when the person stops agents' work and resumes it.
+ * Has the engine look for due work, as it does when agents' work resumes.
  * SQL a test runs beside the engine tells it nothing, as the engine's own writes do.
  */
 export async function lookForDueWork(service: Pick<PluginService, "agentWork">) {
-  for (const stopped of [true, false]) await service.agentWork({ stopped }, asOwner);
+  await service.agentWork({ stopped: false }, asOwner);
 }
 
 /** The person's choice for a whole plugin, saved and told to its API as `access.set` does. */

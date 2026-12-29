@@ -1,4 +1,4 @@
-import { createId, refused } from "@opensteer/core";
+import { createId, refused, excludedBrowsers } from "@opensteer/core";
 import { agentWorkBinding, type TabRecord } from "@opensteer/database";
 import { expect, it, vi } from "vitest";
 import { BrowserScriptService } from "./browser-script-service.js";
@@ -79,7 +79,7 @@ it("does not tell the owner about a page whose bind returns after abort", async 
   }
 });
 
-it("keeps Guest and ungranted profiles out of a selected binding's script", async () => {
+it.each(["selected", "everything"])("filters profiles in %s scripts", async (scope) => {
   const ownerId = createId("user");
   const threadId = createId("thread");
   const runId = createId("run");
@@ -115,13 +115,20 @@ it("keeps Guest and ungranted profiles out of a selected binding's script", asyn
           grantRevision: 1,
           consentVersion: 2,
           accessMode: "full-access",
-          grant: {
-            scope: "selected",
-            tasks: true,
-            resources: [
-              { kind: "browser-profile", profileId: grantedProfileId, access: "read-write" },
-            ],
-          },
+          grant:
+            scope === "everything"
+              ? { scope, [excludedBrowsers]: new Set([ungrantedProfileId]) }
+              : {
+                  scope: "selected",
+                  tasks: true,
+                  resources: [
+                    {
+                      kind: "browser-profile",
+                      profileId: grantedProfileId,
+                      access: "read-write",
+                    },
+                  ],
+                },
         },
       })),
     },
@@ -174,16 +181,21 @@ it("keeps Guest and ungranted profiles out of a selected binding's script", asyn
       isError: true,
       structuredContent: { error: { code: "forbidden", message: "Guest tabs are unavailable." } },
     });
-    for (const code of [
-      'await newPage("about:blank");',
-      `await newPage("about:blank", { profileId: ${JSON.stringify(ungrantedProfileId)} });`,
-    ])
-      expect(await run(code)).toMatchObject({
-        isError: true,
-        structuredContent: {
-          error: { code: "forbidden", message: "No granted browser profile matches this request." },
-        },
-      });
+    for (const id of [ungrantedProfileId, createId("browserProfile")])
+      expect
+        .soft(await run(`await newPage("about:blank", { profileId: ${JSON.stringify(id)} });`))
+        .toMatchObject({
+          isError: true,
+          structuredContent: {
+            error: { code: "not_found", message: "Browser profile not found." },
+          },
+        });
+    expect.soft(await run('await newPage("about:blank");')).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "forbidden", message: "No granted browser profile matches this request." },
+      },
+    });
     expect(services.tabs.open).not.toHaveBeenCalled();
     expect(services.browser.attachCdpForAgent).not.toHaveBeenCalled();
   } finally {

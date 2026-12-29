@@ -197,7 +197,8 @@ const maxNamedTasks = 20;
  * The person's tasks that a search finds: those whose name holds every word, each at its newest
  * message, then messages that say the words.
  */
-// Limit before extracting text. In particular a common word needn't rank a million messages.
+// Limit before extracting text. In particular a common word needn't rank a million messages: the
+// newest 10,000 are searched for their newest hits, and older ones only fill up what is missing.
 export function searchTaskMessages(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
@@ -234,23 +235,52 @@ export function searchTaskMessages(
       .limit(maxNamedTasks)
       .select(["threads.id as threadId", "threads.title", "newest.messageId", "newest.excerpt"])
       .execute();
-    const said = await tx
+    const window = await tx
       .selectFrom("messages")
-      .innerJoin("threads", "threads.id", "messages.threadId")
-      .where("threads.createdBy", "=", ownerId)
-      .where("threads.removedAt", "is", null)
-      .where(sidebarTaskSql())
-      .where(sql<boolean>`messages.published and messages.kind <> 'continuation'`)
-      .where(keptMessageSql())
-      .where(messageMatches(database, query))
-      .select([
-        "threads.title",
-        "messages.threadId",
-        "messages.id as messageId",
-        messageExcerpt(database, query).as("excerpt"),
-      ])
-      .limit(40)
-      .execute();
+      .select("createdAt")
+      .orderBy("createdAt", "desc")
+      .offset(9_999)
+      .limit(1)
+      .executeTakeFirst();
+    const saying = (side: ">=" | "<", limit: number) =>
+      tx
+        // The hits keep the table's name, for the words the excerpt is made of.
+        .selectFrom(
+          tx
+            .selectFrom("messages")
+            .innerJoin("threads", "threads.id", "messages.threadId")
+            .where("threads.createdBy", "=", ownerId)
+            .where("threads.removedAt", "is", null)
+            .where(sidebarTaskSql())
+            .where(sql<boolean>`messages.published and messages.kind <> 'continuation'`)
+            .where(keptMessageSql())
+            .where(messageMatches(database, query))
+            .where("messages.createdAt", side, window?.createdAt ?? new Date(0))
+            // By the bare column PostgreSQL would read message after message back from the newest;
+            // this way it sorts what the word's index finds. Older ones come as they lie.
+            .$if(side === ">=", (hits) =>
+              hits.orderBy(sql`messages.created_at + interval '0'`, "desc"),
+            )
+            .limit(limit)
+            .select([
+              "threads.title",
+              "messages.threadId",
+              "messages.id as messageId",
+              "messages.content",
+              "messages.createdAt",
+            ])
+            .as("messages"),
+        )
+        .select([
+          "messages.title",
+          "messages.threadId",
+          "messages.messageId",
+          messageExcerpt(database, query).as("excerpt"),
+        ])
+        .orderBy("messages.createdAt", "desc")
+        .execute();
+    const said = await saying(">=", 40);
+    if (said.length < 40) said.push(...(await saying("<", 40 - said.length)));
     const shown = new Set(named.map(({ messageId }) => messageId));
     return [
       ...named.map((hit) => ({ ...hit, byTitle: true as const })),

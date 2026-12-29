@@ -480,7 +480,7 @@ final class OverlayModelTests: XCTestCase {
   func testTheChipIsAPlainlyNamedButton() {
     let chip = view(.agent(.still))
     XCTAssertEqual(chip.accessibilityRole(), .button)
-    XCTAssertEqual(chip.accessibilityLabel(), "Stop the agent working in Safari")
+    XCTAssertEqual(chip.accessibilityLabel(), "Stop using this Mac")
     var pressed = 0
     chip.onPress = {
       pressed += 1

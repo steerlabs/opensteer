@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { MemoryRouter } from "react-router";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ const machine = (overrides: Partial<MachineSummary>): MachineSummary => ({
 });
 
 beforeEach(async () => {
-  client = new MockHostClient({ latencyMs: 0 });
+  client = new MockHostClient({ latencyMs: 0, accessAsks: "seeded" });
   await client.load();
   home = client.getSnapshot().machines.find(({ kind }) => kind === "home")!;
 });
@@ -59,7 +60,13 @@ async function mount(input: {
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root!.render(<AddDeviceCards />));
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <AddDeviceCards />
+      </MemoryRouter>,
+    ),
+  );
   await act(async () => undefined);
   return container;
 }
@@ -90,22 +97,43 @@ function button(label: string): HTMLButtonElement {
   return found;
 }
 
+it("offers Connect first on a fresh Home, independently of device sign-in", async () => {
+  client.dispose();
+  client = new MockHostClient({ latencyMs: 0, connections: [] });
+  await client.load();
+  await mount({
+    machines: [machine({ device: { form: "laptop", platform: "macos" } })],
+    sessions: [],
+  });
+  const title = "Connect an agent";
+  await vi.waitFor(() =>
+    expect(cardTitles()).toEqual([title, "Add your phone", "Add another computer"]),
+  );
+  expect(button(title).textContent).toContain("ChatGPT, Claude or any other agent.");
+  await act(async () => button(title).click());
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Connect"),
+  );
+});
 it("offers none while the company takes no other device", async () => {
+  client.dispose();
+  client = new MockHostClient({ latencyMs: 0, connections: [] });
+  await client.load();
   client.mockCompany("limited");
   await mount({ machines: [home], sessions: [computerSession] });
   expect(cardTitles()).toEqual([]);
 });
 
-it("offers a phone alone while the company takes no other computer", async () => {
+it("keeps Connect beside the phone when only other computers are refused", async () => {
   const refused = { computers: "Not allowed by Acme." };
   client.mockCompany("limited", { limits: { says: [], refused } });
   await mount({ machines: [home], sessions: [computerSession] });
-  expect(cardTitles()).toEqual(["Add your phone"]);
+  expect(cardTitles()).toEqual(["Connect an agent", "Add your phone"]);
 });
 
-it("offers a phone and another computer while the account has neither, each opening Add a device at its kind", async () => {
+it("opens the phone step directly and offers a choice for another computer", async () => {
   await mount({ machines: [home], sessions: [computerSession] });
-  expect(cardTitles()).toEqual(["Add your phone", "Add another computer"]);
+  expect(cardTitles()).toEqual(["Connect an agent", "Add your phone", "Add another computer"]);
   expect(button("Add your phone").textContent).toContain("Start and watch tasks from anywhere.");
   expect(button("Add another computer").textContent).toContain("Sign in there with this account.");
 
@@ -118,13 +146,17 @@ it("offers a phone and another computer while the account has neither, each open
   expect(document.querySelector(".dialog")).toBeNull();
 
   await act(async () => button("Add another computer").click());
+  expect(document.querySelector(".dialog__title")?.textContent).toBe("Add a device");
+  expect(document.querySelector(".add-device__steps")).toBeNull();
+  expect(button("Phone")).toBeDefined();
+  await act(async () => button("Mac").click());
   expect(
     [...document.querySelectorAll(".add-device__steps li")].map((step) => step.textContent),
   ).toContain("Sign in with the same Opensteer account.");
 });
 
-it("offers neither once a phone and another computer are among the devices", async () => {
-  const container = await mount({
+it("keeps Connect when an agent, phone and another computer are already there", async () => {
+  await mount({
     machines: [
       home,
       machine({ id: "rnr_phone" as never, kind: "phone" }),
@@ -132,12 +164,12 @@ it("offers neither once a phone and another computer are among the devices", asy
     ],
     sessions: [computerSession],
   });
-  expect(container.textContent).toBe("");
+  expect(cardTitles()).toEqual(["Connect an agent"]);
 });
 
-it("waits for the account's page to send a person to", async () => {
-  const container = await mount({ machines: [home], sessions: [], portalOrigin: null });
-  expect(container.textContent).toBe("");
+it("offers Connect independently of the account's device page", async () => {
+  await mount({ machines: [home], sessions: [], portalOrigin: null });
+  expect(cardTitles()).toEqual(["Connect an agent"]);
 });
 
 it("decides from the devices: a phone by Device or signed-in app, a computer by Devices' own list", () => {

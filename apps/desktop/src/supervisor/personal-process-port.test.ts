@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   chmod,
   copyFile,
@@ -257,6 +258,76 @@ describe("NodePersonalProcessPort", () => {
     await waitForProcessesToExit([identities.root, identities.descendant], 2_000);
     expect(processExists(identities.root)).toBe(false);
     expect(processExists(identities.descendant)).toBe(false);
+  });
+});
+
+describe("One-shot shutdown", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function abortCommand(failedWrite: "graceful" | "force" | null) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const port = new NodePersonalProcessPort({ supervisorExecutable });
+    const pipeError = Object.assign(new Error("Control pipe closed"), { code: "EPIPE" });
+    const child = Object.assign(new EventEmitter(), {
+      stdout: null,
+      stderr: null,
+      terminate: vi.fn<PersonalChildProcess["terminate"]>(async (mode) => {
+        if (mode === failedWrite) throw pipeError;
+      }),
+    });
+    vi.spyOn(port, "spawn").mockReturnValue(child);
+    const abort = new AbortController();
+    const reason = new Error("Desktop is quitting");
+    const finished = vi.fn();
+    const outcome = port
+      .run(nodeSpec(""), {
+        forceTerminationMs: 2_000,
+        gracefulTerminationMs: 50,
+        signal: abort.signal,
+        timeoutMs: 30_000,
+      })
+      .catch((error: unknown) => error)
+      .finally(finished);
+    abort.abort(reason);
+    return { child, finished, outcome, pipeError, reason };
+  }
+
+  it.each(["graceful", "force"] as const)(
+    "accepts an exit reported just after the %s write fails",
+    async (mode) => {
+      const { child, finished, outcome, reason } = abortCommand(mode);
+      await vi.advanceTimersByTimeAsync(mode === "force" ? 51 : 1);
+      expect(child.terminate).toHaveBeenLastCalledWith(mode);
+      expect(finished).not.toHaveBeenCalled();
+      child.emit("exit", 0, null);
+      expect(await outcome).toBe(reason);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["graceful", "force"] as const)(
+    "reports the failed %s write if no exit follows",
+    async (mode) => {
+      const { finished, outcome, pipeError, reason } = abortCommand(mode);
+      // The graceful request has 50ms. A failed force write gets at most 250ms more.
+      await vi.advanceTimersByTimeAsync(mode === "force" ? 300 : 50);
+      expect(finished).toHaveBeenCalledOnce();
+      const failure = await outcome;
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure).toMatchObject({ errors: [reason, pipeError] });
+    },
+  );
+
+  it("requires an exit even when the child reports an error during shutdown", async () => {
+    const { child, finished, outcome } = abortCommand(null);
+    await vi.advanceTimersByTimeAsync(1);
+    child.emit("error", new Error("Child error"));
+    await vi.advanceTimersByTimeAsync(2_049);
+    expect(child.terminate.mock.calls).toEqual([["graceful"], ["force"]]);
+    expect(finished).toHaveBeenCalledOnce();
+    expect(await outcome).toBeInstanceOf(AggregateError);
   });
 });
 

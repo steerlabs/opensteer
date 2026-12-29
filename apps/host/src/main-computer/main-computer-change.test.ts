@@ -1289,6 +1289,56 @@ describe("MainComputerChange", () => {
     expect(renewals()).toBe(asked + 1);
   });
 
+  it("records the paused switch's destination signing out once removal commits", async () => {
+    const { change, state } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const removed = await change.stopForNarrowing();
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.stayed).toBeNull();
+    removed?.([mac.deviceId]);
+    await change.idle();
+    expect(mainComputerStatus(state.row)?.stayed).toMatchObject({
+      reason: "write-failed",
+      targetGone: true,
+    });
+  });
+
+  it("keeps a narrowing or another device leaving quiet", async () => {
+    const { change, state } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const removed = await change.stopForNarrowing();
+    removed?.(["dev_elsewhere" as DeviceId]);
+    await change.idle();
+    expect(state.row!.stayed).toBeNull();
+  });
+
+  it("keeps a switch the person already stopped quiet", async () => {
+    const { change, state } = await harness();
+    await change.start(mac);
+    await change.idle();
+    await change.cancel();
+    const removed = await change.stopForNarrowing();
+    removed?.([mac.deviceId]);
+    await change.idle();
+    expect(state.row!.stayed).toBeNull();
+  });
+
+  it("keeps a late sign-out separate from the next switch, even after Stop", async () => {
+    const { change, state } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const removed = await change.stopForNarrowing();
+    await change.start(mac);
+    await change.idle();
+    await change.cancel();
+    await change.idle();
+    removed?.([mac.deviceId]);
+    await change.idle();
+    expect(state.row!.stayed).toBeNull();
+  });
+
   it("asks at once after a stopped move whether the Cloud Computer waits again", async () => {
     const cloud = await harness();
     await cloud.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });

@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { sql } from "kysely";
 import { createId } from "@opensteer/core";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { describeStore } from "./store.integration.test-support.js";
@@ -89,7 +90,24 @@ describeStore("waiting input edits", (it) => {
       idempotencyKey: "save-1",
       content: [{ type: "text", text: "Edited" }],
     };
+    // A person can send the original through a linked account and edit it here.
+    await f.database
+      .updateTable("threadInputs")
+      .set({
+        authoritySource: sql`jsonb_build_object('kind','connection','connectionId',${createId("agentConnection")}::text)`,
+      })
+      .where("messageId", "=", sent.message.id)
+      .execute();
     const saved = await f.store.editThreadInput(edit);
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("authoritySource")
+        .where("idempotencyKey", "=", edit.idempotencyKey)
+        .executeTakeFirst(),
+    ).toMatchObject({
+      authoritySource: { kind: "user-session", userId: task.userId },
+    });
     expect(saved.edit.revision).toBe(1);
     const afterEdit = await f.store.getThreadInputQueue(identity);
     expect(BigInt(afterEdit.revision)).toBeGreaterThan(BigInt(renewed.revision));

@@ -186,6 +186,7 @@ async function workspace() {
 it("writes into an entry in place, so Settings opened over it stays open", async () => {
   const nav: { current: WorkspaceNavigation | null } = { current: null };
   const beneath: { current: Location | null } = { current: null };
+  const shown: { current: Location | null } = { current: null };
   const address: { current: Location | null } = { current: null };
   const navigate: { current: ReturnType<typeof useNavigate> | null } = { current: null };
   const Workspace = () => {
@@ -195,7 +196,8 @@ it("writes into an entry in place, so Settings opened over it stays open", async
   };
   // As the app's root draws them: the workspace at its background, Settings over it.
   const Layers = () => {
-    const { background, layer } = useSettingsAddresses();
+    const { background, layer, settings } = useSettingsAddresses();
+    shown.current = settings;
     address.current = useLocation();
     navigate.current = useNavigate();
     return createElement(
@@ -227,6 +229,19 @@ it("writes into an entry in place, so Settings opened over it stays open", async
   await act(async () => navigate.current!(-1));
   expect(address.current!.pathname).toBe("/");
   expect(beneath.current!.state).toBeNull();
+
+  // A browser going to another tab moves the workspace beneath Settings; the person's choice closes it.
+  const tab = (tabId: string) => ({ kind: "tab", tabId: TabIdSchema.parse(tabId) }) as const;
+  await act(async () => navigate.current!("/settings/general"));
+  const settings = shown.current;
+  await act(async () => nav.current!.showPlace(tab("tab_1"), { follows: true, unasked: true }));
+  expect(address.current!.pathname).toBe("/settings/general");
+  expect(shown.current).toBe(settings);
+  expect(nav.current!.cameUnasked("tab_1")).toBe(true);
+  expect(new URLSearchParams(beneath.current!.search).get("tab")).toBe("tab_1");
+  await act(async () => nav.current!.showPlace(tab("tab_2"), { byPerson: true }));
+  expect(address.current!.pathname).toBe("/");
+  expect(new URLSearchParams(beneath.current!.search).get("tab")).toBe("tab_2");
 });
 
 it("updates conversationHref on place changes while staying stable across task/query changes, and keeps placeSearch in sync with non-place params", async () => {

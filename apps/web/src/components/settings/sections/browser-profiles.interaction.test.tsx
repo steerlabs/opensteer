@@ -34,7 +34,7 @@ afterEach(() => {
 
 describe("Settings → Browser profiles", () => {
   it("sits with the other browser sign-ins", async () => {
-    expect(settingsGroups[1].sections).toEqual(["ai", "sign-ins", "messaging"]);
+    expect(settingsGroups[2].sections).toEqual(["ai", "sign-ins", "plugins", "messaging"]);
     const { page } = await mount();
     expect(rows(page)).toEqual(["Shopping", "Work"]);
   });
@@ -864,6 +864,49 @@ describe("Settings → Browser profiles", () => {
     // Removing the destination closes its form. No other profile inherits it.
     await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_cloud"));
     expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
+  });
+
+  it("shows which browsers are kept from agents", async () => {
+    const { page } = await mount({
+      profiles: [
+        { id: createId("browserProfile"), homeRunnerId: null, name: "Work", keptFromAgents: true },
+        { id: createId("browserProfile"), homeRunnerId: null, name: "Other" },
+      ],
+    });
+    expect(page.textContent?.split("Kept from agents until you give it to one.")).toHaveLength(2);
+  });
+
+  it("names the agent that can use copied sign-ins without approval before Copy", async () => {
+    const profileId = createId("browserProfile");
+    const connectionId = createId("agentConnection");
+    const { page, hostClient } = await mount({
+      profiles: [
+        { id: profileId, homeRunnerId: null, name: "Work", madeFor: connectionId },
+        { id: createId("browserProfile"), homeRunnerId: null, name: "Other" },
+      ],
+    });
+    vi.spyOn(hostClient, "getAccess").mockResolvedValue({
+      devices: [],
+      plugins: [],
+      reach: {
+        devices: [],
+        browsers: [
+          {
+            profileId,
+            tasks: true,
+            agents: [{ name: "Helper", connectionId, everything: false }],
+            withoutAsking: [connectionId],
+          },
+        ],
+      },
+    });
+    await click(button(page, "Manage Work"));
+    await click(menuItem("Copy sign-ins here…"));
+    await vi.waitFor(() =>
+      expect(page.textContent).toContain(
+        "“Helper” can use these sign-ins without Opensteer asking.",
+      ),
+    );
   });
 
   it("lists connected Chromes in From, copies into the target profile, maps refusals and limited access plainly, and hides Copy sign-ins here… when unsupported", async () => {

@@ -101,6 +101,70 @@ const escaped = (character: string) => {
     : `\\u${code.toString(16).toUpperCase().padStart(4, "0")}`;
 };
 
+const unseenInScript = new RegExp(`^(?:${unseen.source}|[\\p{Cs}\\p{Zs}\\u2800])$`, "u");
+
+// Read a standard emoji as one character. On engines without Unicode sets, recognize
+// common professions, families, the rainbow flag, keycaps and emoji-style symbols.
+const scriptCharacters =
+  "unicodeSets" in RegExp.prototype
+    ? new RegExp("\\p{RGI_Emoji}|.", "gsv")
+    : new RegExp(
+        [
+          /[👨👩🧑]\p{Emoji_Modifier}?\u200D(?:[🌾🍳🎓🎤🎨🏫🏭💻💼🔧🔬🚀🚒]|[⚕⚖✈]\uFE0F)/u,
+          /(?:👨\u200D[👨👩]|👩\u200D👩|[👨👩])\u200D(?:👧(?:\u200D[👧👦])?|👦(?:\u200D👦)?)/u,
+          /🏳\uFE0F\u200D🌈|[#*0-9]\uFE0F\u20E3|(?!\p{Emoji_Presentation}|[#*0-9])\p{Emoji}\uFE0F/u,
+          /./su,
+        ]
+          .map((part) => part.source)
+          .join("|"),
+        "gsu",
+      );
+
+// In a word both neighbors must belong to the same joining script.
+const joiningPairs = [
+  "Arabic",
+  "Syriac",
+  "Adlam",
+  "Nko",
+  "Mongolian",
+  "Devanagari",
+  "Bengali",
+  "Gurmukhi",
+  "Gujarati",
+  "Oriya",
+  "Tamil",
+  "Telugu",
+  "Kannada",
+  "Malayalam",
+  "Sinhala",
+  "Myanmar",
+  "Khmer",
+].map((script) => new RegExp(`^\\p{scx=${script}}{2}$`, "u"));
+
+/** Only for display. Keep the script's layout and the joiners that form words and emoji. */
+export function scriptReviewText(value: string): string {
+  const chars = value.match(scriptCharacters) ?? [];
+  return chars
+    .map((ch, i) => {
+      if (ch === "\n" || ch === "\t" || (ch === "\r" && chars[i + 1] === "\n")) return ch;
+      if (ch === "\r" || ch === "\u2028" || ch === "\u2029") return escaped(ch) + "\n";
+      if (ch === " " || ch === "\u00A0" || ch === "\u202F") return ch;
+      if (!unseenInScript.test(ch)) return ch;
+      if (ch === "\u200C" || ch === "\u200D") {
+        const left = chars[i - 1] ?? "";
+        const right = chars[i + 1] ?? "";
+        const join = left + ch + right;
+        if (
+          joiningPairs.some((pair) => pair.test(left + right)) &&
+          cleanOutsideName(join, join.length) === join
+        )
+          return ch;
+      }
+      return escaped(ch);
+    })
+    .join("");
+}
+
 /**
  * A proposed value as typed data, whole and never cut: a string in quotes with every unseen
  * character escaped (so text can never pose as the escape for one), and `null`, `true`, `[]`,

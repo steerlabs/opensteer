@@ -44,7 +44,8 @@ export async function recordAgentAccess(
 ) {
   if (connection.plugin) return;
   const { userId, grant } = connection;
-  const held = change?.after ?? (await connectionGrantsAsHeld(tx, userId, [grant]))[0]!;
+  const held =
+    change?.after ?? (await connectionGrantsAsHeld(tx, userId, [grant], [connection.id]))[0]!;
   const places = agentAccessPlaces(held, change?.before);
   if (!places) return;
   const profiles = places.profiles.length
@@ -57,7 +58,7 @@ export async function recordAgentAccess(
           "home.runnerId",
           "browserProfiles.homeRunnerId",
         )
-        .select(["browserProfiles.name", "home.deviceId"])
+        .select(["browserProfiles.name", "browserProfiles.madeForConnectionId", "home.deviceId"])
         .where("browserProfiles.ownerId", "=", userId)
         .where("browserProfiles.id", "in", places.profiles)
         .where("browserProfiles.purpose", "=", "person")
@@ -75,18 +76,26 @@ export async function recordAgentAccess(
         .orderBy("id")
         .execute()
     : [];
-  const names = agentAccessNames(grant, profiles, devices);
+  const names = agentAccessNames(grant, profiles, devices, connection.id);
   if (change && !names.length && !places.tasks && grant.scope !== "everything") return;
+  const main =
+    places.tasks && grant.scope === "selected"
+      ? (
+          await tx
+            .selectFrom("devices")
+            .select("name")
+            .where("kind", "=", "home")
+            .where("removedAt", "is", null)
+            .executeTakeFirst()
+        )?.name
+      : null;
   const id = createId("notification");
-  await deleteAgentAccessNotices(tx, (eb) =>
-    eb("occurredAt", "<=", new Date(now.getTime() - personalNoticeLifetimeMs)),
-  );
   await tx
     .insertInto("agentAccessNotices")
     .values({
       id,
       agentConnectionId: connection.id,
-      body: agentAccessSentence(connection, names),
+      body: agentAccessSentence(connection, names, main),
       occurredAt: now,
     })
     .execute();
@@ -97,6 +106,14 @@ export async function recordAgentAccess(
     });
   mutation.bumpResource("machine");
   mutation.react({ type: "agentAccess", ownerUserId: userId, noticeId: id });
+}
+
+/** Goes before `recordAgentAccess`, and before a browser is made for the connection: notices are
+ * locked before browsers and their computers. */
+export async function expireAgentAccessNotices(tx: Transaction<DatabaseSchema>, now: Date) {
+  await deleteAgentAccessNotices(tx, (eb) =>
+    eb("occurredAt", "<=", new Date(now.getTime() - personalNoticeLifetimeMs)),
+  );
 }
 
 /** Expiry, Disconnect and restore can each clear several notices at once. */

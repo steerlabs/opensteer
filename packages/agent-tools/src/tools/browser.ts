@@ -131,7 +131,7 @@ export const browser_connect = defineAgentTool({
   name: "browser_connect",
   title: "Connect to a browser profile",
   description:
-    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
+    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile). Use the returned connect line once within a minute, before expiresAt. The connection lasts as long as your access. Supervised approvals and exclusive connections last at most 10 minutes.",
   input: z.strictObject({ ...browserPlace, ...directInput }),
   output: z
     .object({
@@ -142,6 +142,8 @@ export const browser_connect = defineAgentTool({
       connect: z.string().max(200),
       tabId: TabIdSchema,
       expiresAt: z.iso.datetime({ offset: true }),
+      connectionExpiresAt: z.iso.datetime({ offset: true }),
+      duration: z.string(),
     })
     .partial()
     .extend(directOutput),

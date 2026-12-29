@@ -11,6 +11,7 @@ import {
 import type { HostClient, MessageEntry, RunEntry, ThreadSummary } from "../host/client.js";
 import { clientIssue, presentClientIssue, type FailureWords } from "../feedback/index.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
+import { unrefTimer } from "../connections/operation-error.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 export const TaskHistoryContext = createContext<{
@@ -98,6 +99,39 @@ function openOnce(key: string, start: () => ReturnType<HostClient["dispatch"]>) 
   for (const update of listeners) update();
   return request;
 }
+
+/** Whether somebody else is signed in than at `scope`. Unknown while no Home is reached. */
+const signedInElse = (client: HostClient, scope: string | null) => {
+  const now = client.connection.getSnapshot().scope;
+  return now !== null && clientScopeKey(now) !== scope;
+};
+
+/** Resolves after a pause, once the Home is reached again or it is clear that it won't be. */
+function homeAnswers(client: HostClient, scope: string | null, pauseMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let stop: (() => void) | undefined;
+    const settled = () => {
+      const { network, phase } = client.connection.getSnapshot();
+      if (
+        phase !== "blocked" &&
+        (phase !== "ready" || network === "offline") &&
+        !signedInElse(client, scope)
+      )
+        return false;
+      stop?.();
+      resolve();
+      return true;
+    };
+    unrefTimer(
+      setTimeout(() => {
+        if (!settled()) stop = client.connection.subscribe(() => void settled());
+      }, pauseMs),
+    );
+  });
+}
+
+/** The pauses before an edit whose answer was lost is asked for again, with the same key. */
+const askAgainMs = [100, 500, 2_000];
 
 export function useTaskHistory(
   client: HostClient,
@@ -187,13 +221,29 @@ export function useTaskHistory(
         if (pendingEdit.current === visit || current.current.visit !== visit) return;
         pendingEdit.current = visit;
         try {
-          const result = await client.dispatch({
-            type: "thread.rewind",
+          const command = {
+            type: "thread.rewind" as const,
             threadId,
             messageId,
             expectedRevision: revision,
             idempotencyKey: mutationIdempotencyKey("rewind"),
-          });
+          };
+          // The Home may have cut the chat and only its answer was lost. It gives the words
+          // again to the same key, also when the person looks at another task by now.
+          const ask = async (attempt = 0): Promise<Awaited<ReturnType<HostClient["dispatch"]>>> => {
+            try {
+              return await client.dispatch(command);
+            } catch (error) {
+              const issue = clientIssue(error, { operation: "action", label: "edit this message" });
+              const pauseMs = askAgainMs[attempt];
+              if (issue?.code !== "unconfirmed" || pauseMs === undefined) throw error;
+              await homeAnswers(client, scope, pauseMs);
+              if (signedInElse(client, scope)) throw error;
+              return ask(attempt + 1);
+            }
+          };
+          const result = await ask();
+          if (signedInElse(client, scope)) return;
           if (result.type !== "thread.rewind") throw new Error("Unexpected response to edit.");
           const text = result.content
             .filter((part) => part.type === "text")
@@ -204,7 +254,7 @@ export function useTaskHistory(
             failed({ title: "Couldn’t save the message to your draft.", detail: null });
         } catch (error) {
           const failure = refused(error, "edit this message");
-          if (failure) failed(failure);
+          if (failure && !signedInElse(client, scope)) failed(failure);
         } finally {
           if (pendingEdit.current === visit) pendingEdit.current = null;
         }

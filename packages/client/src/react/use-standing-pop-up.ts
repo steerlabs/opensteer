@@ -16,6 +16,7 @@ export function useStandingPopUpIn<Icon extends string>(
   const said = popUp
     ? JSON.stringify([
         popUp.title,
+        popUp.layout,
         popUp.detail,
         popUp.tone,
         popUp.icon,

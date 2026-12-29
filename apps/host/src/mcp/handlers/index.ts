@@ -24,7 +24,7 @@ export function agentToolHandlers(options: {
   readonly devices: DeviceToolHandlers;
   readonly triggers: TriggerToolHandlers;
   readonly tabs: TabToolHandlers;
-  readonly discoverSources?: Parameters<typeof discoverHandler>[1];
+  readonly discoverSources?: Pick<Parameters<typeof discoverHandler>[1], "tabs">;
   /** The browser for connected agents; absent on a Home without direct work. */
   readonly browser?: BrowserToolHandlers;
   readonly plugins?: PluginToolHandlers;
@@ -97,7 +97,10 @@ export function agentToolHandlers(options: {
     tab_open: async (c) => {
       const outcome = await door().opensteer_command({
         ...c,
-        input: { command: { type: "tab.open", target: tabOpenTarget(c.input) } },
+        input: {
+          command: { type: "tab.open", target: tabOpenTarget(c.input) },
+          reason: c.input.reason,
+        },
       });
       return tabOpenResult(outcome, guestPageHint(c.input));
     },
@@ -207,7 +210,10 @@ export function agentToolHandlers(options: {
     computer_apps: async (c) => await d.computer_apps(c),
   };
   if (options.discoverSources) {
-    const discover = discoverHandler(handlers, options.discoverSources);
+    const discover = discoverHandler(handlers, {
+      ...options.discoverSources,
+      canStartTask: (caller) => options.administration.canStartTask(caller),
+    });
     handlers.discover = (call) => {
       if (call.caller.kind !== "connection") throw refused("not_found", "Unknown Opensteer tool");
       return discover({ ...call, caller: call.caller });

@@ -26,6 +26,9 @@ import {
   gainsControl,
   controlWords,
   toolLimitWords,
+  allBrowsersAccessWarning,
+  browserProfileAccessWarning,
+  computerBrowsersAccessWarning,
   type AccessChange,
   type AccessTarget,
 } from "@opensteer/protocol";
@@ -40,6 +43,7 @@ interface Connection {
 /** As much as a card's first sentence holds. */
 const limit = 1_000;
 
+const tasks = "your tasks, including files and commands on the main computer";
 const none = { scope: "selected", tasks: false, resources: [] } as const satisfies AgentGrant;
 
 const line = (text: string) => `${capital(text)}.`;
@@ -49,6 +53,8 @@ interface Item {
   /** Which entry of a grant it is from: one plugin's are together under its name. */
   readonly of?: string;
   readonly what: string;
+  /** Stays with this browser or computer, also when other things follow. */
+  readonly warning?: string;
   /** Of a plugin with accounts, which: an account, or the tools that need none. */
   readonly who?: string;
   /** What it can do there, where that needs saying. */
@@ -63,7 +69,8 @@ const itemWords = ({ can, what, who }: Item) =>
  */
 function block(lead: string, items: readonly Item[]): string[] {
   const sentence = `${lead} ${itemWords(items[0]!)}.`;
-  if (items.length === 1 && sentence.length <= limit) return [sentence];
+  if (items.length === 1 && sentence.length <= limit)
+    return items[0]!.warning ? [sentence, items[0]!.warning] : [sentence];
   const lines = [lead];
   items.forEach((item, index) => {
     const beside = (other: Item | undefined) =>
@@ -76,7 +83,7 @@ function block(lead: string, items: readonly Item[]): string[] {
     lines.push(
       before || after
         ? `– ${capital(itemWords({ ...item, what: item.who!.replace(/^account (?=“)/u, ""), who: "" }))}`
-        : `• ${capital(itemWords(item))}`,
+        : `• ${capital(itemWords(item))}${item.warning ? `. ${item.warning}` : ""}`,
     );
   });
   return lines;
@@ -196,8 +203,9 @@ async function grantWords(
   const kept: Item[] = [];
   card.say(grant.at("scope"));
   if (grant.value.scope === "everything") {
-    const what = `${card.later("everything", "things")} you allow`;
-    (held.scope === "everything" ? kept : more).push({ what });
+    const what = `${card.later("everything", "things")} you allow, except browsers made for other agents`;
+    if (held.scope === "everything") kept.push({ what });
+    else more.push({ what, warning: allBrowsersAccessWarning });
     return { more, kept };
   }
   const { after } = change;
@@ -206,7 +214,7 @@ async function grantWords(
   card.say(sent.at("tasks"));
   card.say(sent.at("resources"));
   if (sent.value.tasks)
-    (held.scope === "everything" || held.tasks ? kept : more).push({ what: "your tasks" });
+    (held.scope === "everything" || held.tasks ? kept : more).push({ what: tasks });
   for (const id of each(sent.at("files"))) {
     const had =
       agentGrantAllows(stored, { kind: "shell", deviceId: id.value }, "read") ||
@@ -220,11 +228,28 @@ async function grantWords(
     const { value } = entry;
     // What is saved is its own already, also where it holds less of it now: on a device that is
     // gone, or because its agent has less.
-    const isWider = !agentGrantHolds(held, value) && !agentGrantHolds(stored, value);
+    const isWider =
+      !agentGrantHolds(held, value) &&
+      ((value.kind === "browser-profile" && stored.scope === "everything") ||
+        !agentGrantHolds(stored, value));
     if (isWider) wider.push(value);
     const had = isWider && hasTools(value) ? grantedResource(held, value) : undefined;
     const items = await card.entry(entry, (words) => entryWords(entry, words, had));
-    for (const { more: isMore, ...item } of items) (isWider && isMore ? more : kept).push(item);
+    // A whole computer includes profiles added later, even when only its guest browser exists.
+    const warning =
+      value.kind === "browser-profile"
+        ? browserProfileAccessWarning
+        : value.kind === "device" &&
+            after.grant.scope === "selected" &&
+            after.grant.resources.some(
+              (r) => r.kind === "guest-browser" && r.deviceId === value.deviceId,
+            )
+          ? computerBrowsersAccessWarning
+          : null;
+    for (const { more: isMore, ...item } of items) {
+      if (isWider && isMore) more.push(warning ? { ...item, warning } : item);
+      else kept.push(item);
+    }
   }
   // An entry that held a thing back is gone: what it had less of comes with the rest.
   const named = new Set(sent.value.resources.map(agentGrantResourceKey));
@@ -258,7 +283,7 @@ async function thing(entry: Sent<AgentGrantResource>, words: EntryWords): Promis
       return profile ? `the browser profile ${profile}` : "a browser profile (shown below)";
     }
     case "device":
-      return `${words.card.later("everything", "things")} on ${await words.device((entry as Sent<typeof value>).at("deviceId"))}`;
+      return `${words.card.later("everything", "things")} on ${await words.device((entry as Sent<typeof value>).at("deviceId"))}, except browsers made for other agents`;
     case "device-apps":
       return `${words.card.later("every app", "apps")} you allow on ${await words.device((entry as Sent<typeof value>).at("deviceId"))}`;
     case "guest-browser":
@@ -411,7 +436,7 @@ async function lostWords(
   const gone = [
     ...new Map(beyond.resources.map((entry) => [agentGrantResourceKey(entry), entry])).values(),
   ];
-  const items: Item[] = beyond.tasks ? [{ what: "your tasks" }] : [];
+  const items: Item[] = beyond.tasks ? [{ what: tasks }] : [];
   for (const id of beyond.files)
     items.push({ what: `files and commands on ${await words.device(new Sent(id))}` });
   for (const entry of gone) {

@@ -35,10 +35,9 @@ const headState = () => view()?.querySelector(".conv-header__state")?.textConten
 const days = () => [...(log()?.querySelectorAll<HTMLElement>(".agent-view__day") ?? [])];
 const dayLabels = () =>
   days().map((day) => day.querySelector(".agent-view__day-label")?.textContent);
-const stepsOf = (parent: ParentNode | null | undefined) =>
-  [...(parent?.querySelectorAll(".work-step .trace-line__label") ?? [])].map(
-    (label) => label.textContent,
-  );
+const lines = (parent: ParentNode | null | undefined) => [
+  ...(parent?.querySelectorAll<HTMLButtonElement>(".work-trace__place button") ?? []),
+];
 const button = (name: string | RegExp, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find((entry) =>
     [entry.getAttribute("aria-label") ?? "", entry.textContent?.trim() ?? ""].some((said) =>
@@ -57,6 +56,8 @@ function withWork(options: Parameters<MockHostClient["mockAgentWork"]>[0] = {}) 
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const emptyActivity = "It hasn’t used any of your browsers, devices or plugins yet.";
 
 describe("a connected agent's view", () => {
   it("opens a quiet agent's view from the popover, its history under each day's label", async () => {
@@ -89,13 +90,22 @@ describe("a connected agent's view", () => {
         return source;
       },
     });
-    await click(element(".sidebar__header [data-agents-button]"));
+    await click(element(".agents-button--row"));
     const row = () =>
       [...document.querySelectorAll<HTMLElement>(".popover--agents .agents-menu__row")].find(
         (entry) => entry.dataset.connectionId === chatgpt,
       );
+    // It rests, behind those at work.
+    const more = () => button(/more agents$/u);
+    await vi.waitFor(() => expect(more()).toBeDefined());
+    await click(more()!);
     await vi.waitFor(() => expect(row()?.dataset.state).toBe("quiet"));
     await click(row()!);
+    await vi.waitFor(() =>
+      expect(document.querySelector(".agent-history a")?.textContent).toContain("What it did"),
+    );
+    expect(element(".agent-history a").closest("details")).toBeNull();
+    await click(element(".agent-history a"));
     expect(history.at(-1)?.path).toBe(agentView(chatgpt));
     // Oldest day first, the newest at the bottom.
     await vi.waitFor(() => expect(dayLabels()).toEqual(["Yesterday", "Today"]));
@@ -107,12 +117,11 @@ describe("a connected agent's view", () => {
       [...yesterday!.querySelectorAll(".work-trace__place .trace-line__label")].map(
         (place) => place.textContent,
       ),
-    ).toEqual(["Travel · Studio Mac", "Work · Studio Mac", "Travel · Studio Mac"]);
-    expect(stepsOf(today)).toEqual(["Opened a tab in Shopping"]);
-    // The command sits among the day's work, with how it ended.
-    const command = today!.querySelector<HTMLElement>(".agent-view__command")!;
-    expect(command.textContent).toContain("Renamed a task: “Groceries”");
-    expect(command.querySelector(".chip")?.textContent).toBeTruthy();
+    ).toEqual(["Travel", "Work", "Travel"]);
+    expect(lines(today).map((row) => row.querySelector(".trace-line__label")?.textContent)).toEqual(
+      ["Shopping", "Renamed a task: “Groceries”"],
+    );
+    expect(today!.textContent).not.toContain("Done");
     // Nothing of it is open: the foot offers Stop, no Watch or Resume, and nothing to write in.
     expect(dock()!.querySelector(".agent-dock__dot--quiet")).not.toBeNull();
     expect(dock()!.querySelector(".agent-dock__stop")).not.toBeNull();
@@ -123,24 +132,63 @@ describe("a connected agent's view", () => {
     expect(earlier()).toBeNull();
   });
 
+  it("opens at the newest, also when its history is there before the agent itself", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
+    try {
+      let arrive = () => {};
+      const arrived = new Promise<void>((resolve) => (arrive = resolve));
+      const activity = vi.fn();
+      await mount(agentView(chatgpt), {
+        mock: seededAgents,
+        hostClient: (source) => {
+          source.mockAgentWork({ livePanel: "history" });
+          const list = source.rpc["connections.list"];
+          Object.defineProperty(source.rpc, "connections.list", {
+            configurable: true,
+            value: async (...args: Parameters<typeof list>) => {
+              await arrived;
+              return list(...args);
+            },
+          });
+          const read = source.rpc["connections.activity"];
+          Object.defineProperty(source.rpc, "connections.activity", {
+            configurable: true,
+            value: (...args: Parameters<typeof read>) => read(...args).finally(activity),
+          });
+          return source;
+        },
+      });
+      await vi.waitFor(() => expect(activity).toHaveBeenCalled());
+      expect(log()).toBeNull();
+      await act(async () => arrive());
+      await vi.waitFor(() => expect(dayLabels()).toEqual(["Yesterday", "Today"]));
+      expect(view()!.querySelector(".transcript-scroll")!.scrollTop).toBe(900);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it("stops once on a double press, then allows Resume and another Stop", async ({
     onTestFinished,
   }) => {
     await mount(agentView(chatgpt), { mock: seededAgents });
-    await vi.waitFor(() => expect(bar()?.textContent).toMatch(/ChatGPT.? is idle/u));
+    await vi.waitFor(() =>
+      expect(bar()?.querySelector(".agent-dock__status")?.textContent).toBe(""),
+    );
     // Idle, it can already be stopped: Stop refuses its every call until Resume.
-    expect(button("Watch ChatGPT")).toBeUndefined();
+    expect(button("Follow ChatGPT across tabs and apps")).toBeUndefined();
     expect(button("Stop ChatGPT", dock()!)).toBeDefined();
     await act(async () => client.mockAgentWork({ livePanel: "three" }));
     // The step under way, live, at the bottom of today.
     await vi.waitFor(() =>
-      expect(log()?.querySelector(".work-step--active .trace-line__label")?.textContent).toBe(
-        "Running a script on Shopping",
+      expect(log()?.querySelector(".work-trace__place .trace-line__label--live")?.textContent).toBe(
+        "Shopping",
       ),
     );
+    expect(bar()?.querySelector(".agent-dock__status")?.textContent).toBe("Working in Shopping");
     expect(dock()!.querySelectorAll(".agent-dock")).toHaveLength(1);
     expect(dock()!.querySelector(".agent-dock__dot--working")).not.toBeNull();
-    expect(button("Watch ChatGPT", dock()!)?.textContent).toBe("Watch");
+    expect(button("Follow ChatGPT across tabs and apps", dock()!)?.textContent).toBe("Watch");
     const dispatch = vi.spyOn(client, "dispatch");
     const stop = button("Stop ChatGPT", dock()!)!;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -150,15 +198,18 @@ describe("a connected agent's view", () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.stop", connectionId: chatgpt }),
     );
-    // Stopped: it says so, in its head and its dock, with Resume in Stop's place and no Watch.
+    // Stopped: it says so, in its dock only, with Resume in Stop's place and no Watch.
     await vi.waitFor(() => expect(button("Resume ChatGPT", dock()!)).toBeDefined());
-    expect(button("Resume ChatGPT", dock()!)!.textContent).toBe("Resume");
+    expect(button("Resume ChatGPT", dock()!)!.textContent).toBe("Resume ChatGPT");
     expect(button("Stop ChatGPT")).toBeUndefined();
-    expect(button("Watch ChatGPT")).toBeUndefined();
-    expect(bar()!.textContent).toContain("Stopped by you");
-    expect(headState()).toBe("Stopped");
+    expect(button("Follow ChatGPT across tabs and apps")).toBeUndefined();
+    expect(bar()!.textContent).toContain("You stopped");
+    expect(bar()!.querySelector(".agent-dock__status")?.textContent).toContain(
+      "until you resume it.",
+    );
+    expect(headState()).toBeNull();
     // What it did stays in its view.
-    expect(stepsOf(log())).toContain("Opened a tab in Shopping");
+    expect(log()?.textContent).toContain("Shopping");
     const resume = button("Resume ChatGPT", dock()!)!;
     await act(async () => resume.click());
     expect(dispatch.mock.calls.filter(([action]) => action.type === "agent.stop")).toHaveLength(1);
@@ -177,18 +228,26 @@ describe("a connected agent's view", () => {
     await vi.waitFor(() => expect(button("Resume ChatGPT")).toBeUndefined());
     expect(button("Stop ChatGPT", dock()!)).toBeDefined();
     expect(button("Stop ChatGPT", dock()!)).not.toBe(resume);
-    expect(bar()!.textContent).not.toContain("Stopped by you");
+    expect(bar()!.textContent).not.toContain("You stopped");
     expect(headState()).toBeNull();
+  });
+
+  it("leaves access out after disconnect", async () => {
+    await mount(agentView(mockAgentWorkAgents.ended), {
+      mock: seededAgents,
+      hostClient: withWork(),
+    });
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("was disconnected"));
+    expect(view()?.querySelector(".conv-header__access")).toBeNull();
   });
 
   it("resumes an agent the person stopped earlier", async () => {
     await mount(agentView(errand), { mock: seededAgents, hostClient: withWork() });
-    await vi.waitFor(() => expect(bar()?.textContent).toContain("Stopped by you"));
-    expect(headState()).toBe("Stopped");
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("You stopped"));
+    expect(headState()).toBeNull();
+    expect(view()?.querySelector(".conv-header__access")?.textContent).toBe("May use nothing yet");
     // What it did before it was stopped stays, refused step and all.
-    expect(log()!.querySelector(".work-step--refused .work-step__why")?.textContent).toBe(
-      "You didn’t allow it",
-    );
+    expect(log()!.textContent).toContain("You didn’t allow it");
     const resume = button(/^Resume /u, dock()!)!;
     expect(resume.getAttribute("title")).toBeTruthy();
     const dispatch = vi.spyOn(client, "dispatch");
@@ -199,7 +258,7 @@ describe("a connected agent's view", () => {
     await vi.waitFor(() => expect(button(/^Resume /u, dock()!)).toBeUndefined());
     // Resumed, it can be stopped again at once.
     expect(button(/^Stop /u, dock()!)).toBeDefined();
-    expect(bar()!.textContent).not.toContain("Stopped by you");
+    expect(bar()!.textContent).not.toContain("You stopped");
   });
 
   it("offers no Resume while the company refuses the agent, and says why", async () => {
@@ -226,8 +285,13 @@ describe("a connected agent's view", () => {
       hostClient: withWork({ livePanel: "long-panel" }),
     });
     const name = "“⁨Grok research assistant for the entire household⁩”";
-    await vi.waitFor(() => expect(button(`Watch ${name}`, dock()!)).toBeDefined());
+    await vi.waitFor(() =>
+      expect(button(`Follow ${name} across tabs and apps`, dock()!)).toBeDefined(),
+    );
     expect(button(`Stop ${name}`, dock()!)).toBeDefined();
+    expect(view()?.querySelector(".conv-header__access")?.textContent).toBe(
+      "May use the browser “Shopping”",
+    );
   });
 
   it("answers what it asks inline at its foot, with Stop, and Watch where its work holds a page", async () => {
@@ -242,7 +306,7 @@ describe("a connected agent's view", () => {
     // Its question is on the page; the header does not say so again.
     expect(headState()).toBeNull();
     expect(dock()!.querySelector(".agent-dock__dot--asking")).not.toBeNull();
-    expect(button("Watch Claude", dock()!)).toBeDefined();
+    expect(button("Follow Claude across tabs and apps", dock()!)).toBeDefined();
     expect(button("Stop Claude", dock()!)).toBeDefined();
     expect(card()!.textContent).toContain("Run a script in Travel?");
     const waiting = client
@@ -272,17 +336,41 @@ describe("a connected agent's view", () => {
     expect(head.querySelector(".conv-header__mark .agent-mark")).not.toBeNull();
     expect(head.querySelector(".conv-header__name")?.textContent).toBe("Claude");
     expect(head.querySelector(".conv-header__menu")).toBeNull();
-    await act(async () => button("Access", head)!.click());
+    const access = () => button(/^Files and commands · everything on this Mac/u, head);
+    await vi.waitFor(() => expect(access()).toBeDefined());
+    await act(async () => access()!.click());
     expect(history.at(-1)?.path).toBe(`/settings/external-agents/${encodeURIComponent(claude)}`);
+  });
+
+  it("loads the exact script only on opening the named page", async () => {
+    await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
+    await vi.waitFor(() => expect(log()?.textContent).toContain("Write the pickup notes"));
+    const reads = vi.fn(client.rpc["connections.activity"]);
+    Object.defineProperty(client.rpc, "connections.activity", { configurable: true, value: reads });
+    const page = lines(log()).find((row) => row.textContent.includes("Pickup notes"))!;
+    expect(page.textContent).toContain("Check the pickup time");
+    expect(log()!.textContent).not.toContain("print(");
+    expect(log()!.textContent?.match(/Lost contact/g)).toHaveLength(1);
+    await click(page);
+    await vi.waitFor(() =>
+      expect(log()?.querySelector("pre")?.textContent).toBe("print(await page.title())"),
+    );
+    expect(reads.mock.calls.filter(([input]) => input.operationId)).toHaveLength(1);
+    expect(log()?.querySelectorAll(".work-step")).toHaveLength(2);
+    await click(page);
+    expect(log()?.querySelector("pre")).toBeNull();
   });
 
   it("shows how an operation ended as soon as the Home says so", async () => {
     await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
-    const live = () => log()?.querySelectorAll(".work-step--active").length ?? 0;
+    const live = () =>
+      log()?.querySelectorAll(".work-trace__place .trace-line__label--live").length ?? 0;
     await vi.waitFor(() => expect(live()).toBe(1));
-    expect(log()!.querySelector(".work-step--active .trace-line__label")?.textContent).toBe(
-      "Running a script on Travel",
+    // This live operation targets a different profile from the tab it holds.
+    expect(log()!.querySelector(".work-trace__place .trace-line__label--live")?.textContent).toBe(
+      "Travel",
     );
+    expect(log()?.querySelector(".work-trace__now")?.textContent).toBe("Now");
     // Another agent's work is never in this one's view.
     expect(log()!.textContent).not.toContain("Shopping");
     const running = client
@@ -290,29 +378,51 @@ describe("a connected agent's view", () => {
       .operations.find(({ outcome, state }) => outcome === null && state === "handed-off")!;
     await act(async () => client.settleAgentOperation(running.id, "failed"));
     await vi.waitFor(() => expect(live()).toBe(0));
-    const steps = [...log()!.querySelectorAll(".work-step")];
-    expect(steps.at(-1)?.classList.contains("work-step--failed")).toBe(true);
-    expect(steps.at(-1)?.querySelector(".trace-line__label")?.textContent).toBe(
-      "Couldn’t run a script on Travel",
-    );
+    expect(lines(log()).at(-1)?.textContent).toContain("Failed");
+    expect(log()?.querySelector(".work-trace__now")).toBeNull();
   });
 
-  it("says it is idle once the Home says it works no more, keeping Stop, and Watch while its work is open", async () => {
+  it("keeps the held page, Stop and Watch between calls", async () => {
     await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
-    // At work, the dock says the step under way and how long it has run.
-    await vi.waitFor(() => expect(bar()?.textContent).toContain("Running a script on Travel"));
+    await vi.waitFor(() => expect(bar()?.querySelector(".agent-dock__dot--working")).toBeTruthy());
+    await click(bar()!.querySelector<HTMLButtonElement>(".agent-dock__toggle")!);
+    expect(bar()?.querySelector(".agent-dock__toggle")?.textContent).toBe("1 tab");
+    await vi.waitFor(() =>
+      expect(bar()?.querySelector(".agent-dock__status")?.textContent).toBe(
+        "Check the opening times Travel",
+      ),
+    );
+    expect(bar()?.querySelector(".agent-dock__place")?.textContent?.trim()).toBe("Travel");
+    const current = client.getSnapshot().agentLive![claude]!.operations[0]!;
+    const older = client.agentActivity({ connectionId: claude }).operations[1]!;
+    await act(async () =>
+      client.mockAgentLive(claude, {
+        operations: [{ ...current, id: older.id, since: older.createdAt }, current],
+      }),
+    );
+    expect(bar()?.querySelector(".agent-dock__more")?.textContent).toBe("+ 1 more");
+    expect(bar()?.querySelector(".agent-dock__status")?.textContent).toBe(
+      "Check the opening times Travel",
+    );
     expect(bar()!.querySelector(".agent-dock__time")?.textContent).toMatch(/^\d+:\d\d$/u);
     await act(async () => client.mockAgentLive(claude, { acting: false, operations: [] }));
-    expect(bar()!.textContent).toMatch(/Claude.? is idle/u);
+    expect(bar()!.querySelector(".agent-dock__dot--quiet")).toBeTruthy();
+    expect(bar()?.querySelector(".agent-dock__status")?.textContent).toBe("");
+    expect(bar()?.querySelector(".agent-dock__toggle")?.textContent).toBe("1 tab");
     // Between calls its work is still open in its page: Stop and Watch stay.
     expect(button("Stop Claude", dock()!)).toBeDefined();
-    expect(button("Watch Claude", dock()!)).toBeDefined();
+    expect(button("Follow Claude across tabs and apps", dock()!)).toBeDefined();
     // Its work released while quiet: nowhere to watch, and Stop still stands.
     await act(async () => client.mockAgentLive(claude, { place: null }));
-    expect(button("Watch Claude")).toBeUndefined();
+    expect(button("Follow Claude across tabs and apps")).toBeUndefined();
     expect(button("Stop Claude", dock()!)).toBeDefined();
     await act(async () => client.mockAgentLive(claude, { acting: true }));
     expect(bar()!.textContent).not.toMatch(/Claude.? is idle/u);
+  });
+
+  it("explains an empty activity history for a connected agent", async () => {
+    await mount(agentView(chatgpt), { mock: seededAgents });
+    await vi.waitFor(() => expect(log()?.textContent).toBe(emptyActivity));
   });
 
   it("says its activity could not be read, never an empty view, and reads it again when the agent moves", async () => {
@@ -338,7 +448,7 @@ describe("a connected agent's view", () => {
     await vi.waitFor(() =>
       expect(unavailable()?.textContent).toContain("Couldn't load this agent’s activity."),
     );
-    expect(log()!.textContent).not.toContain("Nothing yet.");
+    expect(log()!.textContent).not.toContain(emptyActivity);
     // How it stands now is still said: its dock reads the Home's live record, not its history.
     expect(button("Stop Claude", dock()!)).toBeDefined();
     fail = false;
@@ -349,7 +459,8 @@ describe("a connected agent's view", () => {
     await act(async () => client.settleAgentOperation(running.id, "failed"));
     await vi.waitFor(() => expect(unavailable()).toBeNull());
     expect(reads.mock.calls.length).toBeGreaterThan(before);
-    expect(stepsOf(log())).toContain("Couldn’t run a script on Travel");
+    expect(lines(log()).at(-1)?.textContent).toContain("Failed");
+    expect(log()?.querySelector(".work-trace__now")).toBeNull();
   });
 
   it("pages from the oldest day's heading once per click, keeping the current days on failure", async () => {
@@ -405,15 +516,15 @@ describe("a connected agent's view", () => {
     expect(calls.at(-1)).toEqual({ before: "page-2" });
     await vi.waitFor(() => expect(dayLabels()).toEqual(["Yesterday", "Today"]));
     expect(log()!.querySelector('[role="alert"]')).toBeNull();
-    expect(stepsOf(days()[1])).toEqual(["Opened a tab in Shopping"]);
-    expect(stepsOf(days()[0])).toHaveLength(4);
+    expect(lines(days()[1])[0]?.textContent).toContain("Shopping");
+    expect(lines(days()[0])).toHaveLength(3);
     // All of it read: no more to show.
     expect(earlier()).toBeNull();
     expect(document.activeElement).toBe(days()[0]!.querySelector("h2"));
     expect(calls).toHaveLength(3);
   });
 
-  it("counts repeated actions and opens the ordered details without hiding live work or a final failure", async () => {
+  it("groups repeated actions and opens the ordered details without hiding live work or a final failure", async () => {
     const time = (second: number) => new Date(2026, 11, 5, 10, 0, second).toISOString();
     const error = "That element moved since it was observed.";
     const lastError = "The Mac is locked.";
@@ -421,6 +532,7 @@ describe("a connected agent's view", () => {
       mock: seededAgents,
       hostClient: (source) => {
         source.mockAgentWork();
+        source.mockAgentLive(claude, { place: null });
         const sample = source.agentActivity({ connectionId: claude }).operations[0]!;
         const outcomes = [
           "completed",
@@ -465,30 +577,24 @@ describe("a connected agent's view", () => {
         return source;
       },
     });
-    const summary = () => log()!.querySelector<HTMLButtonElement>(".work-trace__summary button")!;
-    await vi.waitFor(() => expect(summary()).not.toBeNull());
+    const summary = () => lines(log())[0]!;
+    await vi.waitFor(() => expect(summary()).toBeDefined());
+    expect(lines(log())).toHaveLength(1);
     expect(summary().getAttribute("aria-expanded")).toBe("false");
-    expect(summary().textContent).toContain("4 actions completed");
-    expect(summary().textContent).toContain("3 failed");
-    expect(log()!.querySelector("time")?.dateTime).toBe(time(0));
+    expect(summary().textContent).toContain("Failed");
+    expect(summary().querySelector(".trace-line__label--live")).not.toBeNull();
     expect(log()!.textContent).not.toContain(error);
-    expect(log()!.textContent).toContain(lastError);
-    for (const state of ["asking", "active", "unknown", "refused", "failed"])
-      expect(log()!.querySelectorAll(`.work-step--${state}`)).toHaveLength(1);
+    expect(summary().textContent).toContain("Now");
     await click(summary());
     expect(summary().getAttribute("aria-expanded")).toBe("true");
-    expect(stepsOf(log()).slice(0, 5)).toEqual([
-      "2 actions completed",
-      "2 actions failed",
-      "Action completed",
-      "Action failed",
-      "Action completed",
-    ]);
+    expect(log()!.querySelectorAll(".work-step")).toHaveLength(12);
+    expect(log()!.querySelector("time")?.dateTime).toBe(time(0));
+    for (const state of ["asking", "active", "unknown", "refused", "failed"])
+      expect(log()!.querySelector(`.work-step--${state}`)).not.toBeNull();
     expect(log()!.querySelector(".work-step__why bdi")?.textContent).toBe(error);
-    expect(log()!.querySelector(".work-step--failed .trace-line__failed")).toBeNull();
+    expect(log()!.textContent).toContain(lastError);
     await click(summary());
     expect(log()!.textContent).not.toContain(error);
-    expect(log()!.textContent).toContain(lastError);
   });
 
   it("shows a Mac app by its name and the Mac it is on", async () => {
@@ -548,5 +654,39 @@ describe("a connected agent's view", () => {
       );
     await vi.waitFor(() => expect(places()).toContain("Safari · Managed’s Virtual Machine"));
     expect(log()!.textContent).not.toContain("com.apple.Safari");
+  });
+
+  it("lists by name what the agent is at: a tab to close, a task it started to stop", async () => {
+    await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
+    const title = "Compare the ferry prices";
+    let task = "";
+    await act(async () => {
+      task = client.mockStartedTask(claude, title, "running");
+    });
+    const held = () => [...(dock()?.querySelectorAll<HTMLElement>(".agent-holdings li") ?? [])];
+    const toggle = () => bar()!.querySelector<HTMLButtonElement>(".agent-dock__toggle")!;
+    expect(held()).toHaveLength(0);
+    expect(toggle().textContent).toBe("1 tab, 1 task");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    await click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    await click(toggle());
+    expect(held()).toHaveLength(0);
+    await click(toggle());
+    await vi.waitFor(() =>
+      expect(held().some((row) => row.textContent.includes(title))).toBe(true),
+    );
+    const tabs = held().filter((row) => row.textContent.endsWith("Close"));
+    expect(tabs.length).toBeGreaterThan(0);
+    const closeTabs = vi.spyOn(client, "closeTabs");
+    await click(button(/^Close /u, tabs[0])!);
+    await vi.waitFor(() => expect(closeTabs).toHaveBeenCalledTimes(1));
+    // Stopping the task leaves the agent at work.
+    const stopTask = vi.spyOn(client, "stopTask");
+    await click(button(/^Stop .*ferry prices/u, dock()!)!);
+    expect(stopTask).toHaveBeenCalledWith(task);
+    expect(button("Stop Claude", bar()!)).toBeDefined();
+    await click(button(title, dock()!)!);
+    expect(history.at(-1)?.path).toContain(task);
   });
 });

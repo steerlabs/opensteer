@@ -457,6 +457,7 @@ export class CommandTools {
         : this.#door(caller, taskOrigin(caller), input.reason, this.#registry, input.onPending);
     const outcome = await dispatchCommand(caller, command, {
       ...door,
+      agentReason: input.reason,
       observeEffect: observeCommandEffect,
       signal,
       refuseDirect: (type, holder) => directSendRefusal(type, holder),

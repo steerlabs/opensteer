@@ -10,27 +10,42 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  accessCeiling,
   allowsAllApps,
   deviceDefinition,
   deviceRules,
   hasFeature,
   ruledDevice,
+  readConnectionReach,
   thingDecision,
   reachesAccessTarget,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
-import { AccessViewSchema, type AccessView, type AccessTarget } from "@opensteer/protocol";
+import {
+  AccessViewSchema,
+  type AccessTarget,
+  type AccessView,
+  type AgentConnection,
+} from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import type { PluginUpdater } from "../plugins/plugin-updater.js";
 import { pluginAccessView } from "./plugin-access-view.js";
+
+const agentView = (a: AgentConnection) => ({
+  connectionId: AgentConnectionIdSchema.parse(a.id),
+  name: a.label,
+  everything: a.grant?.scope === "everything",
+});
 
 export async function accessView(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   grant: AgentGrant | null = null,
   catalog?: Pick<PluginUpdater, "standing">,
+  /** Also who can reach what: for the person's own session, never for an agent's or a task's read. */
+  { reach: withReach = false }: { readonly reach?: boolean } = {},
 ): Promise<AccessView> {
   return database
     .transaction()
@@ -51,10 +66,9 @@ export async function accessView(
         .where(sql<boolean>`device_id = any(${devices.map(({ id }) => id)}::text[])`)
         .orderBy("thing")
         .execute();
-      const agents =
-        grant?.scope === "selected"
-          ? []
-          : (await new AgentConnectionStore(tx).list(owner)).slice(0, 200);
+      const connections =
+        grant?.scope === "selected" ? [] : await new AgentConnectionStore(tx).list(owner);
+      const agents = connections.slice(0, 200);
       // A Mac always has apps to control. Another computer has them once its Runner says so.
       const drivers = await tx
         .selectFrom("deviceDrivers")
@@ -67,13 +81,7 @@ export async function accessView(
       const computerUse = new Set(drivers.map((row) => row.deviceId));
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
-        agents
-          .filter((a) => a.grant && reachesAccessTarget(a.grant, target, rows))
-          .map((a) => ({
-            connectionId: AgentConnectionIdSchema.parse(a.id),
-            name: a.label,
-            everything: a.grant?.scope === "everything",
-          }));
+        agents.filter((a) => a.grant && reachesAccessTarget(a.grant, target, rows)).map(agentView);
       const result: AccessView["devices"] = [];
       for (const d of devices) {
         const { id: deviceId, name, platform } = d;
@@ -160,8 +168,37 @@ export async function accessView(
           agents: also(device),
         });
       }
+      const reach = withReach && grant === null ? await readConnectionReach(tx, owner) : null;
+      const ceiling = accessCeiling(database);
+      const byId = new Map(connections.map((a) => [a.id as string, agentView(a)]));
+      const named = (ids: readonly string[]) =>
+        ids.flatMap((id) => byId.get(id) ?? []).slice(0, 200);
       return AccessViewSchema.parse({
         devices: result,
+        ...(reach
+          ? {
+              reach: {
+                browserOnUpdate: true,
+                separateAgentBrowsers: true,
+                ...(!ceiling || ceiling === "full-access"
+                  ? { localBrowserConsent: true as const }
+                  : {}),
+                browsers: reach.browsers.map(
+                  ({ profileId, connectionIds, tasks, withoutAsking }) => ({
+                    profileId,
+                    withoutAsking: withoutAsking.slice(0, 200),
+                    tasks,
+                    agents: named(connectionIds),
+                  }),
+                ),
+                devices: reach.devices.map(({ deviceId, connectionIds, tasks }) => ({
+                  deviceId,
+                  tasks,
+                  agents: named(connectionIds),
+                })),
+              },
+            }
+          : {}),
         plugins: await pluginAccessView(tx, owner, grant, catalog),
       });
     });

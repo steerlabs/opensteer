@@ -34,6 +34,7 @@ import {
   releaseConnectionCleanupClaim,
   renewConnectionCleanupClaim,
   settleLineageRequests,
+  standardCdpSilentMs,
 } from "./connection-disconnect.js";
 import {
   bindDeviceSession,
@@ -157,7 +158,7 @@ import {
   type RunRecoveryOutcome,
 } from "./execution-recovery.js";
 import * as executionStore from "./execution-store.js";
-import { threadsExecutingOnRunner } from "./execution-authority.js";
+import { threadsExecutingOnRunner, agentTasks } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
 import { wholeCompanyOf, type Company } from "./company.js";
 import * as harnessStore from "./harness-store.js";
@@ -725,13 +726,9 @@ export class OpensteerStore {
   }): Promise<{ readonly current: boolean; readonly hasUnconfirmedStop: boolean }> {
     return runnerStore.touchRunnerConnectionForAttach(this.#database, input);
   }
-  async createBrowserProfile(input: {
-    readonly administration?: AdministrationCommandIdentity | undefined;
-    readonly homeRunnerId?: RunnerId | null;
-    readonly idempotencyKey: string;
-    readonly name: string;
-    readonly ownerId: UserId;
-  }): Promise<BrowserProfileRecord> {
+  async createBrowserProfile(
+    input: Parameters<typeof browserSessionStore.createBrowserProfile>[1],
+  ): Promise<BrowserProfileRecord> {
     return browserSessionStore.createBrowserProfile(this.#database, input);
   }
   ensureEngineSignInProfile(
@@ -1119,6 +1116,8 @@ export class OpensteerStore {
       readonly connectionId?: string;
       readonly stopper?: ConnectionAttemptStopper;
       readonly onCleanup?: (cleanup: ConnectionCleanup) => Promise<void>;
+      /** Since when computers can reach this Home: one that has just started heard none yet. */
+      readonly listeningSince?: number;
     } = {},
   ): Promise<{
     readonly failures: readonly unknown[];
@@ -1312,6 +1311,19 @@ export class OpensteerStore {
               break;
             case "plugin-connection":
               // Its own cleanup claim proves when every effect in the child has settled.
+              break;
+            case "standard-cdp":
+              // It ends with its last command, and nothing else here waits for that. Its computer
+              // ends it by time; one that says nothing for longer than that holds up nobody.
+              workStops.push(
+                stop().then(() =>
+                  Date.now() -
+                    Math.max(cleanup.requestedAt.getTime(), options.listeningSince ?? 0) >=
+                  standardCdpSilentMs
+                    ? step(() => recordConnectionStop(this.#database, cleanup, attempt, "silent"))
+                    : undefined,
+                ),
+              );
               break;
             default:
               await stop();
@@ -2154,6 +2166,10 @@ export class OpensteerStore {
     },
   ): Promise<import("./execution-authority.js").RunLineage> {
     return executionStore.assertActiveGrant(this.#database, input, this.#executionNow);
+  }
+  async activeAgentTasks(ownerId: UserId, connectionIds: readonly string[]) {
+    const rows = await agentTasks(this.#database, ownerId, connectionIds).execute();
+    return [...new Set(rows.map(({ id }) => id))];
   }
   /** The tasks with a Run executing on this Runner now. */
   async threadsExecutingOnRunner(runnerId: RunnerId) {

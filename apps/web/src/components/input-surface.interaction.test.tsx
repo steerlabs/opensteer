@@ -1233,6 +1233,19 @@ describe("answering a question", () => {
     expect(sent()).toEqual([{ kind: "form", answers: { q: ["Overnight, but start with 2023"] } }]);
   });
 
+  it("shows the whole sign-in review even when the same words from an agent fold", () => {
+    const decision = field("decision", { choices: choices("Allow", "Not now") });
+    const asked = question([decision], "person.question");
+    if (asked.presentation.kind !== "form") throw new Error("Expected a form.");
+    const detail = Array.from({ length: 10 }, (_, i) => `Sign-ins on computer ${i + 1}`).join("\n");
+    const presentation = { ...asked.presentation, detail };
+    const node = mount([{ ...asked, presentation: { ...presentation, detailFormat: "plain" } }]);
+    expect(node.querySelector(".request-detail__text")?.textContent).toBe(detail);
+    expect(node.querySelector(".request-detail .message-fold")).toBeNull();
+    draw([{ ...asked, presentation }]);
+    expect(node.querySelector(".request-detail .message-fold")).not.toBeNull();
+  });
+
   it("shows an untrusted title as literal text in a Request", () => {
     const asked = question([field("q")], "person.question");
     if (asked.presentation.kind !== "form") throw new Error("Expected a form.");
@@ -1247,16 +1260,24 @@ describe("answering a question", () => {
   it("shows every character of a managed browser script in the shared Request panel", () => {
     const asked = question([field("decision")], "person.question");
     if (asked.presentation.kind !== "form") throw new Error("Expected a form.");
-    const calls = "print(`\n# Heading\n**bold** _emphasis_ <tag>\n`)";
+    const calls = "print(`\n# Heading\n**bold** _emphasis_ <tag>\n`)\n\t// note\u2028print(2)";
     const detail = formatRequestOperationDetail({
       summary: "Run a script in Work?",
       titleLine: "",
       calls,
       reason: "",
     });
-    const node = mount([
-      { ...asked, presentation: { ...asked.presentation, detail, detailFormat: "plain" } },
-    ]);
+    const review = {
+      ...asked,
+      callId: "script:browser_use:review",
+      presentation: { ...asked.presentation, detail, detailFormat: "plain" as const },
+    };
+    const node = mount([review]);
+    expect(node.querySelector(".request-detail__text")?.textContent).toBe(
+      detail.replace("\u2028", "\\u2028\n"),
+    );
+    expect(review.presentation.detail).toBe(detail);
+    draw([{ ...review, callId: "question" }]);
     expect(node.querySelector(".request-detail__text")?.textContent).toBe(detail);
   });
 
@@ -1474,7 +1495,7 @@ describe("a command an agent proposed", () => {
         fields: [
           {
             id: "decision",
-            prompt: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+            prompt: "Allow does exactly what is shown, once. Not now tells the agent no.",
             choices: [{ label: "Not now", value: "decline" }],
             custom: true,
             multiSelect: false,

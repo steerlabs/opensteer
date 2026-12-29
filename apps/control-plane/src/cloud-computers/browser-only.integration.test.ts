@@ -360,6 +360,39 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     expect(await built()).toEqual([id]);
   });
 
+  it("finishes the whole desired page and passes on the first error in time", async () => {
+    await f.buy();
+    await f.buy();
+    const { computers } = await cloud.desired();
+    expect(computers).toHaveLength(2);
+    const held = computers[0]!.id;
+    const first = new Error("second row");
+    const last = new Error("first row");
+    const attempts: string[] = [];
+    const open = vi.spyOn(f.cipher, "open").mockImplementation((context) => {
+      attempts.push(context);
+      throw context === `boot:${held}` ? last : first;
+    });
+    let listing: Promise<unknown> | undefined;
+    let atReturn: string[] = [];
+    try {
+      await f.other.transaction().execute(async (tx) => {
+        // Keep the first row waiting while the second finishes its transaction.
+        await sql`select from cloud_computers where id = ${held} for no key update`.execute(tx);
+        listing = cloud.desired().catch((error: unknown) => {
+          atReturn = [...attempts];
+          return error;
+        });
+        await vi.waitFor(() => expect(attempts).toEqual([`boot:${computers[1]!.id}`]));
+      });
+      expect(await listing).toBe(first);
+      expect(atReturn).toEqual([`boot:${computers[1]!.id}`, `boot:${held}`]);
+    } finally {
+      await listing;
+      open.mockRestore();
+    }
+  });
+
   it("stands in the way of no Cloud Computer, and stays the browser of whoever had it first", async () => {
     const person = await resident();
     const [browser] = await browsersOf(person);

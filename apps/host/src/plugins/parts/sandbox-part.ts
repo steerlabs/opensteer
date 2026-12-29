@@ -4,6 +4,8 @@ import { confirmedCommandFailure } from "../../commands/command-effect.js";
 import {
   isHomeRefusal,
   pluginAccountsChanged,
+  pluginComputerStoppedMessage,
+  pluginComputerStoppedReason,
   PluginServiceError,
   pluginServerUnreachable,
   type PluginCaller,
@@ -127,6 +129,14 @@ export function hostError(error: unknown): never {
           code: "conflict",
           reason: "plugin-version-changed",
           message: error.message,
+        }),
+      );
+    if (error.tag === pluginComputerStoppedReason)
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          reason: "computer-stopped",
+          message: pluginComputerStoppedMessage,
         }),
       );
     const code =

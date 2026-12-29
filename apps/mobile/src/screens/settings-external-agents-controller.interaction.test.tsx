@@ -31,6 +31,12 @@ const state = vi.hoisted(() => ({
   sheet: null as ConnectAgentSheetProps | null,
 }));
 
+vi.mock("expo-file-system", () => ({
+  File: class {
+    exists = false;
+  },
+  Paths: { cache: "cache" },
+}));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: state.navigate }),
@@ -143,12 +149,12 @@ describe("Connected agents on the phone", () => {
     expect(section("connected")?.title).toBe("Connected");
     // The person's own list: names drawn plainly, never in quotation marks.
     expect(lines("connected")).toEqual([
-      ["Grok", "Asks before changes · 1 device"],
-      ["Claude", "Doesn’t ask before changes · Everything I’ve allowed"],
-      ["Trip planner", "Auto · Tasks"],
-      ["AgentPay", "Asks before changes · Nothing yet"],
-      ["Claude Code", "Auto · Tasks"],
-      ["ChatGPT", "Asks before changes · Nothing yet"],
+      ["Grok", "Shopping"],
+      ["Claude", "Files and commands · everything on this Mac"],
+      ["Trip planner", "Files and commands · everything on this Mac"],
+      ["AgentPay", "May use nothing yet"],
+      ["Claude Code", "Files and commands · everything on this Mac"],
+      ["ChatGPT", "May use nothing yet"],
     ]);
     expect(lines("disconnected")).toEqual([
       ["Shop helper", "Check its last action"],
@@ -226,7 +232,7 @@ describe("Connected agents on the phone", () => {
     await open(new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats") }));
     await vi.waitFor(() => expect(section("disconnected")).toBeDefined());
     expect(lines("connected")).toEqual([
-      ["Claude", "Doesn’t ask before changes · Everything I’ve allowed"],
+      ["Claude", "Files and commands · everything on this Mac"],
       ["Slack", "Direct messages to “Workshop” on Slack · Tasks · Supervised"],
       ["Slack · #team", "“#team” on Slack, through “Workshop” · Tasks · Supervised"],
       ["iMessage", "Paused · its replies are held until it’s back"],
@@ -829,7 +835,9 @@ it("lists grants and creates a token with the same selected access form", async 
   await open(client);
   await vi.waitFor(() =>
     expect(lines("connected")).toEqual(
-      expect.arrayContaining([["Codex", expect.stringContaining("Everything I’ve allowed")]]),
+      expect.arrayContaining([
+        ["Codex", expect.stringContaining("Files and commands · everything on this Mac")],
+      ]),
     ),
   );
   await act(async () => connectRow().onPress());
@@ -849,6 +857,7 @@ it("lists grants and creates a token with the same selected access form", async 
   await act(async () => device.onPress());
   const profile = get(`device:${home}/new`);
   if (profile?.kind !== "toggle") throw new Error("no profile switch");
+  expect(profile.detail).toContain("Starts signed out.");
   await act(async () => profile.onChange(true));
   const create = async () => {
     const button = get("create");
@@ -857,26 +866,18 @@ it("lists grants and creates a token with the same selected access form", async 
   };
   dispatch.mockRejectedValueOnce(new Error("Profile unavailable"));
   await create();
-  expect(dispatch.mock.calls.map(([cmd]) => cmd.type)).toEqual(["browser.profile.create"]);
-  const id = "bpr_00000000-0000-4000-8000-0000000000aa";
-  dispatch
-    .mockResolvedValueOnce({ type: "browser.profile.create", profile: { id } } as never)
-    .mockRejectedValueOnce(new Error("Try again"));
-  await create();
   await create();
   await vi.waitFor(() => expect(state.sheet?.made).toBeTruthy());
   const commands = dispatch.mock.calls.map(([command]) => command);
   expect(commands.map(({ type }) => type)).toEqual([
-    "browser.profile.create",
-    "browser.profile.create",
     "connection.token.create",
     "connection.token.create",
   ]);
-  expect(commands[1]).toMatchObject({ input: { name: "CI script", homeRunnerId: home } });
-  expect(commands[3]).toEqual(commands[2]);
-  expect(commands[3]).toMatchObject({
+  expect(commands[1]).toEqual(commands[0]);
+  expect(commands[1]).toMatchObject({
     label: "CI script",
-    grant: { scope: "selected", resources: [{ kind: "browser-profile", profileId: id }] },
+    newBrowser: { homeRunnerId: home },
+    grant: { scope: "selected", resources: [] },
     accessMode: "approval-required",
   });
 });

@@ -20,11 +20,29 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Keyboard,
+  type KeyboardEvent,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  material,
+  radius,
+  space,
+  stackedFontScale,
+  touchTarget,
+} from "../theme.js";
 import { useAppForeground } from "./foreground.js";
+import { deriveOverlayKeyboardInset } from "./menu-placement.js";
 import { descend, exit, move } from "./motion.js";
 import { AppText } from "./primitives.js";
 import { Symbol, type SymbolName } from "./symbol.js";
@@ -113,7 +131,54 @@ const PopUpCard = memo(function PopUpCard(props: {
   useEffect(() => {
     void AccessibilityInfo.announceForAccessibility(words);
   }, [words]);
+  const access = card.layout === "agent-access";
   const mark = toneSymbols[tone];
+  const symbol = <Symbol name={icon ?? mark.name} size={18} tint={mark.tint} />;
+  const sentence = (
+    <AppText numberOfLines={access ? 0 : 3} role="secondaryMedium">
+      {title}
+    </AppText>
+  );
+  const heading = card.onOpen ? (
+    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={card.onOpen}>
+      {sentence}
+    </Pressable>
+  ) : (
+    sentence
+  );
+  const button = action ? (
+    <Pressable
+      accessibilityLabel={action.label}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: action.busy === true }}
+      disabled={action.busy === true}
+      onPress={() => store.act(key)}
+      style={({ pressed }) => [
+        styles.action,
+        access && styles.accessAction,
+        pressed && styles.pressed,
+      ]}
+    >
+      <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        numberOfLines={1}
+        role="secondaryMedium"
+        tone="ember"
+      >
+        {action.label}
+      </AppText>
+    </Pressable>
+  ) : null;
+  const close = (
+    <Pressable
+      accessibilityLabel={feedbackActions.close}
+      accessibilityRole="button"
+      onPress={() => store.close(key)}
+      style={({ pressed }) => [styles.close, pressed && styles.pressed]}
+    >
+      <Symbol name="xmark" size={12} tint={color.muted} />
+    </Pressable>
+  );
   return (
     <Animated.View
       entering={descend}
@@ -125,55 +190,91 @@ const PopUpCard = memo(function PopUpCard(props: {
       style={styles.card}
       testID={`pop-up-${tone}`}
     >
-      <Symbol name={icon ?? mark.name} size={18} tint={mark.tint} />
-      <View style={styles.words}>
-        {card.onOpen ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={card.onOpen}>
-            <AppText numberOfLines={3} role="secondaryMedium">
-              {title}
-            </AppText>
-          </Pressable>
-        ) : (
-          <AppText numberOfLines={3} role="secondaryMedium">
-            {title}
-          </AppText>
-        )}
-        {detail ? (
-          <AppText numberOfLines={2} role="caption" tone="muted">
-            {detail}
-          </AppText>
-        ) : null}
-      </View>
-      {action ? (
-        <Pressable
-          accessibilityLabel={action.label}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: action.busy === true }}
-          disabled={action.busy === true}
-          onPress={() => store.act(key)}
-          style={({ pressed }) => [styles.action, pressed && styles.pressed]}
-        >
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="secondaryMedium"
-            tone="ember"
-          >
-            {action.label}
-          </AppText>
-        </Pressable>
-      ) : null}
-      <Pressable
-        accessibilityLabel={feedbackActions.close}
-        accessibilityRole="button"
-        onPress={() => store.close(key)}
-        style={({ pressed }) => [styles.close, pressed && styles.pressed]}
-      >
-        <Symbol name="xmark" size={12} tint={color.muted} />
-      </Pressable>
+      {access ? (
+        <AgentAccessNotice mark={symbol} close={close} action={button}>
+          {heading}
+        </AgentAccessNotice>
+      ) : (
+        <>
+          {symbol}
+          <View style={styles.words}>
+            {heading}
+            {detail ? (
+              <AppText numberOfLines={2} role="caption" tone="muted">
+                {detail}
+              </AppText>
+            ) : null}
+          </View>
+          {button}
+          {close}
+        </>
+      )}
     </Animated.View>
   );
 });
+
+/** Keep the controls in reach even when the sentence is taller than the phone. */
+function AgentAccessNotice({
+  mark,
+  close,
+  action,
+  children,
+}: {
+  readonly mark: ReactNode;
+  readonly close: ReactNode;
+  readonly action: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { height, fontScale } = useWindowDimensions();
+  const { top, bottom } = useSafeAreaInsets();
+  const [keyboard, setKeyboard] = useState(() => Keyboard.metrics());
+  useEffect(() => {
+    const moved = ({ endCoordinates }: KeyboardEvent) => setKeyboard(endCoordinates);
+    const subscriptions = [
+      Keyboard.addListener("keyboardDidShow", moved),
+      Keyboard.addListener("keyboardWillChangeFrame", moved),
+      Keyboard.addListener("keyboardDidHide", () => setKeyboard(undefined)),
+    ];
+    return () => {
+      for (const subscription of subscriptions) subscription.remove();
+    };
+  }, []);
+  const covered = deriveOverlayKeyboardInset({
+    keyboardHeight: keyboard?.height ?? 0,
+    keyboardScreenY: keyboard?.screenY,
+    overlayHeight: height,
+    overlayY: 0,
+    windowHeight: height,
+  });
+  const maxHeight = height - top - Math.max(bottom, covered) - 2 * space[6];
+  const stacked = fontScale >= stackedFontScale;
+  const words = (
+    <ScrollView bounces={false} keyboardShouldPersistTaps="handled" style={styles.accessText}>
+      {children}
+    </ScrollView>
+  );
+  if (stacked)
+    return (
+      <View style={[styles.accessStack, { maxHeight }]}>
+        <View style={styles.accessHeader}>
+          {mark}
+          {close}
+        </View>
+        {words}
+        {action}
+      </View>
+    );
+  return (
+    <>
+      <View style={styles.accessMark}>{mark}</View>
+      <View style={[styles.accessWords, { maxHeight }]}>
+        {words}
+        {action}
+      </View>
+      <View style={styles.accessClose}>{close}</View>
+    </>
+  );
+}
 
 /** The pop-ups of the app this view is in; outside it, as in a test of one view, they go nowhere. */
 export function usePopUps(): PopUps {
@@ -207,6 +308,13 @@ const noPopUps: PopUps = {
 };
 
 const styles = StyleSheet.create({
+  accessAction: { alignSelf: "flex-start", marginStart: -space[8] },
+  accessClose: { alignSelf: "flex-start" },
+  accessHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
+  accessMark: { alignSelf: "flex-start", paddingTop: space[12] },
+  accessStack: { flex: 1, paddingBottom: space[4] },
+  accessText: { flexGrow: 0, flexShrink: 1 },
+  accessWords: { flex: 1, paddingTop: space[10], paddingBottom: space[4] },
   action: {
     flexShrink: 0,
     justifyContent: "center",

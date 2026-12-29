@@ -1567,6 +1567,7 @@ export const taskComputerRemovedSentence =
 
 export function threadInputDelivery(input: {
   readonly cancelReason: string | null;
+  readonly disconnectedAgent?: string | null | undefined;
   readonly policy: ThreadInputPolicy;
   readonly state: "cancelled" | "delivered" | "unknown";
 }): { status: "failed" | "unconfirmed"; reason: string } | null {
@@ -1586,8 +1587,11 @@ export function threadInputDelivery(input: {
  */
 function cancellationReason(input: {
   readonly cancelReason: string | null;
+  readonly disconnectedAgent?: string | null | undefined;
   readonly policy: ThreadInputPolicy;
 }): string {
+  if (input.cancelReason === "authority-revoked" && input.disconnectedAgent)
+    return `Not sent. ${input.disconnectedAgent} is no longer connected.`;
   if (input.cancelReason === "stopped") return "Not sent: you stopped the reply.";
   if (input.cancelReason === "run-ended-before-start")
     return "The run ended before Opensteer could confirm delivery.";

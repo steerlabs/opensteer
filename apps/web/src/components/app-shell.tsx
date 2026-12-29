@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -88,6 +89,7 @@ import {
   type TaskDoneQuestion,
 } from "@opensteer/client/host";
 import { agentsHomeOf } from "./agents-home.js";
+import { AgentDisconnectDialog } from "./agent-disconnect-dialog.js";
 import { Dialog } from "./dialog.js";
 import {
   useHostedLaunch,
@@ -819,11 +821,26 @@ export function AppShell({
   // the conversation on screen, a pop-up in the window they are in, and the
   // system's own notification when that window is not in front.
   const openTold = useRef<(target: NotificationView) => void>(() => undefined);
+  const [disconnectNotice, setDisconnectNotice] = useState<ComponentProps<
+    typeof AgentDisconnectDialog
+  > | null>(null);
   useAgentAccessNoticeIn(
     popUps,
     hostClient,
     (connectionId) => void navigateTo(agentSettingsPath(connectionId)),
     reportFailure,
+    (agent, confirm, cancel) =>
+      setDisconnectNotice({
+        agent,
+        onClose: () => {
+          setDisconnectNotice(null);
+          cancel();
+        },
+        onConfirm: () => {
+          setDisconnectNotice(null);
+          confirm();
+        },
+      }),
   );
   const tellTaskNews = useTaskNewsIn(
     popUps,
@@ -1354,6 +1371,7 @@ export function AppShell({
                   />
                 ) : null}
                 {settings}
+                {disconnectNotice ? <AgentDisconnectDialog {...disconnectNotice} /> : null}
                 {shortcutsOpen ? (
                   <ShortcutsHelp
                     desktop={desktopWindowChrome}

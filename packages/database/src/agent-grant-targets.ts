@@ -1,5 +1,6 @@
 import {
   agentGrantAccess,
+  excludedBrowsers,
   noBrowserSessionId,
   type ContentPart,
   type UserId,
@@ -33,12 +34,13 @@ export async function grantedContent(
   grant: AgentGrant,
   parts: readonly ContentPart[],
 ): Promise<(part: ContentPart) => ContentPart> {
-  if (grant.scope === "everything") return (part) => part;
+  if (grant.scope === "everything" && !grant[excludedBrowsers]) return (part) => part;
   const included = parts.flatMap((part) => (part.type === "browser-page" ? [part] : []));
   const sessions = new Set(included.map(({ sessionId }) => sessionId));
   // A page in no session is named by its tab.
   const alone = included.filter(({ sessionId }) => sessionId === noBrowserSessionId);
   const [book, pages, tabs] = await Promise.all([
+    grant.scope === "selected" &&
     parts.some(({ type }) => type === "computer-app" || type === "phone")
       ? readDeviceRulebook(database, owner)
       : undefined,
@@ -60,11 +62,13 @@ export async function grantedContent(
     if (part.type === "browser-page") {
       const profileId =
         part.sessionId === noBrowserSessionId ? tabs.get(part.tabId) : profiles.get(part.sessionId);
+      if (profileId === null && grant.scope === "everything") return part;
       return profileId && agentGrantAccess(grant, { kind: "browser-profile", profileId })
         ? part
         : hidden;
     }
-    if (part.type !== "computer-app" && part.type !== "phone") return part;
+    if (grant.scope === "everything" || (part.type !== "computer-app" && part.type !== "phone"))
+      return part;
     const subject =
       part.type === "phone"
         ? book?.thing(part.machineId, "screen")

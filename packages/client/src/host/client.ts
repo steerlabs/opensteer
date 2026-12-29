@@ -309,6 +309,8 @@ export interface ThreadSummary {
    * without `chat-tasks-v1`.
    */
   personWaiting?: boolean | undefined;
+  /** A message waits for this agent. Null clears a previous hold. */
+  queuedForAgent?: string | null | undefined;
   /** Newest non-maintenance Run after rewind. Older Homes omit it. */
   latestRunStatus?: Run["status"] | null | undefined;
   /** Why a queued Run is being held back from starting on its device. */
@@ -831,6 +833,8 @@ export interface BrowserProfileDeletionSummary {
 }
 
 export interface BrowserProfileSummary {
+  madeFor?: string | undefined;
+  keptFromAgents?: boolean | undefined;
   colour?: number | undefined;
   /** The computer it lives on; null for an old profile not opened yet, or from an older Host. */
   homeRunnerId: string | null;
@@ -1154,6 +1158,8 @@ export interface HostSnapshot {
   threadLookups: Record<string, ThreadLookupState>;
   /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
   chatTasksAvailable?: boolean;
+  /** The Home serves `sign-in-consent-v1`: an approval says that `browserProfileAccessWarning` stood there. */
+  signInConsentAvailable?: boolean;
   /** The Home serves `task-preview-v1`: a task's own `localhost` page can be shown here. */
   taskPreviewAvailable?: boolean;
   /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */

@@ -21,7 +21,7 @@ export interface FiringInterruptLoopOptions {
 }
 
 /**
- * Keeps sending `trigger.interrupt` for running firings whose automation was paused or archived
+ * Keeps sending `trigger.interrupt` for running firings stopped by a pause, archive or agent Stop
  * (from any pause path or across Host restarts) until terminal evidence arrives (AA10).
  */
 export class FiringInterruptLoop {
@@ -31,6 +31,7 @@ export class FiringInterruptLoop {
   readonly #pending = new Map<TriggerOccurrenceId, PendingInterrupt>();
   #closed = false;
   #waking: Promise<void> | undefined;
+  #again = false;
 
   constructor(options: FiringInterruptLoopOptions) {
     this.#onWarn = options.onWarn;
@@ -60,10 +61,14 @@ export class FiringInterruptLoop {
     void this.#attempt(entry, false);
   }
 
-  /** Reconciles any running firings whose automation is paused/archived (any pause path or restart). */
+  /** A Stop committed during the read may not be in its snapshot. */
   wake(): Promise<void> {
     if (this.#closed) return Promise.resolve();
-    this.#waking ??= this.#store
+    if (this.#waking) {
+      this.#again = true;
+      return this.#waking;
+    }
+    this.#waking = this.#store
       .listPausedRunningFirings()
       .then((firings) => {
         if (this.#closed) return;
@@ -72,6 +77,9 @@ export class FiringInterruptLoop {
       .catch(() => undefined)
       .finally(() => {
         this.#waking = undefined;
+        if (!this.#again) return;
+        this.#again = false;
+        return this.wake();
       });
     return this.#waking;
   }

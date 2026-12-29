@@ -3,6 +3,7 @@ import { agentAskAnswers } from "@opensteer/client/host";
 import { requestDecision } from "@opensteer/client/host";
 import {
   browserAccessChoices,
+  browserAccessChoiceWords,
   browserAccessGrantable,
   browserAccessHomeChoice,
   profileRoomRefusal,
@@ -29,7 +30,7 @@ import { act, failureWords, requestAnswer } from "./use-action.js";
  * agent-authored content, and the owner can always choose another profile.
  */
 
-/** No selection resolves the request as declined; a selection grants full control. */
+/** Record the profile chosen for this task, or decline the request. */
 export async function resolveBrowserAccess(
   hostClient: Pick<HostClient, "dispatch">,
   input: {
@@ -179,6 +180,9 @@ export function BrowserAccessBody({
                 <span className="action-row__label browser-profile-name" title={profile.name}>
                   {profile.name}
                 </span>
+                {selected ? (
+                  <span className="action-row__desc">{browserAccessChoiceWords.existing}</span>
+                ) : null}
               </span>
             </label>
           );
@@ -193,7 +197,12 @@ export function BrowserAccessBody({
             onChange={() => onSelect({ kind: "new" })}
             type="radio"
           />
-          <span className="action-row__label">New profile</span>
+          <span className="action-row__text">
+            <span className="action-row__label">New profile</span>
+            {selection?.kind === "new" ? (
+              <span className="action-row__desc">{browserAccessChoiceWords.new}</span>
+            ) : null}
+          </span>
         </label>
       </div>
       {selection?.kind === "new" ? (
@@ -255,10 +264,6 @@ export function BrowserAccessBody({
           ) : null}
         </div>
       ) : null}
-      <ActionNote>
-        Your agent can use every browser profile you have, with full control of its signed-in
-        accounts, cookies, and tabs.
-      </ActionNote>
       <div {...bind} className="action-buttons">
         <button className="btn" disabled={pending} onClick={onDecline} type="button">
           {agentAskAnswers.notNow}
@@ -272,8 +277,8 @@ export function BrowserAccessBody({
           {pending
             ? "Continuing…"
             : selection?.kind === "new"
-              ? "Create profile"
-              : agentAskAnswers.allow}
+              ? browserAccessChoiceWords.create
+              : browserAccessChoiceWords.use}
         </button>
       </div>
     </>

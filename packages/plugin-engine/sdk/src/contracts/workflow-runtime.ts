@@ -34,7 +34,11 @@ export type WorkflowBackendState = typeof WorkflowBackendState.Type;
 export interface WorkflowRuntime {
   readonly start: (run: WorkflowRunId) => Effect.Effect<void, WorkflowFailure>;
   readonly status: (run: WorkflowRunId) => Effect.Effect<WorkflowBackendState, WorkflowFailure>;
-  readonly terminate: (run: WorkflowRunId) => Effect.Effect<void, WorkflowFailure>;
+  /** `idle` ends the run only while it has no step at work, and otherwise leaves it as it is. */
+  readonly terminate: (
+    run: WorkflowRunId,
+    options?: { readonly idle?: boolean },
+  ) => Effect.Effect<void, WorkflowFailure>;
 }
 /** Source metadata is private to the host; no credential values enter engine parameters. */
 const WorkflowSeedFields = Schema.Struct({
@@ -87,6 +91,8 @@ export interface WorkflowHost {
           readonly detail?: WorkflowRunFailure;
         },
   ) => Effect.Effect<void, WorkflowFailure>;
+  /** Ends an open run that has no step at work. One that has goes on, up to its next step. */
+  readonly endIdle: (run: WorkflowRunId) => Effect.Effect<void, WorkflowFailure>;
   /** Bring open runs up to date with the backend. Succeeds with whether it found any open. */
   readonly reconcile: Effect.Effect<boolean, WorkflowFailure>;
 }

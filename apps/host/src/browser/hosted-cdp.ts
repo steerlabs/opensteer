@@ -20,9 +20,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import {
+  ChildCdpCommandInterrupted,
   contextScopedCdpMethods,
   OwnDocumentGates,
   SessionCdpRouter,
+  SessionCdpRouterError,
   type CdpCommand,
   type CdpEvent,
   type CdpParameters,
@@ -41,7 +43,11 @@ import {
 import { HostedHintSchema, hostedIdentity } from "@opensteer/protocol";
 import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
-import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
+import {
+  standardCdpClientClosed,
+  RawCdpRequestSchema,
+  type StandardCdpTransport,
+} from "./standard-cdp-transport.js";
 
 /** Ends one caller's wait when that caller stops. The work goes on for whoever else waits for it. */
 async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -73,6 +79,8 @@ type Options = {
   seed?: TabId;
   script?: TabId;
   standard?: boolean;
+  /** Whoever holds this keeps a connected agent's cookies to its person's consent. */
+  signInConsent?: boolean;
   isolated?: boolean;
   abandonedContexts?: Set<string>;
   /** Where the person acts as themselves: an agent's connection is given none of it. */
@@ -83,7 +91,7 @@ type Options = {
    * The browser ended an open connection. Pages and channels bound through it are gone: whoever
    * holds one binds again, and that asks for a new address.
    */
-  lost?: (outcome?: OperationOutcomeUnknown) => void;
+  lost?: (outcome: OperationOutcomeUnknown | undefined, source: "home" | "browser") => void;
 };
 
 export interface ApplySitesCookiesResult {
@@ -174,6 +182,8 @@ export class HostedCdp {
     /** It waits for its page, and the commands to others go on meanwhile. */
     held: () => void;
   }>();
+  // A child command can still be waiting after the enclosing CDP message was acknowledged.
+  #submittedWrites = 0;
   #queued = Promise.resolve();
 
   readonly #options: Options;
@@ -208,10 +218,16 @@ export class HostedCdp {
   #inventory: z.infer<typeof inventory>["tabs"] = [];
   /** Targets Chrome has said are gone, until the browser's own list has been seen without them. */
   readonly #destroyed = new Set<string>();
+  /** When Chrome reuses a target id, the next inventory must still account for its former tab. */
+  readonly #reusedTargetTabs = new Set<string>();
   /** The tab of each target that has left the list without a word of why, until Chrome says it. */
   readonly #left = new Map<string, string>();
   #stopObserving: (() => void) | undefined;
   #refreshing: Promise<void> = Promise.resolve();
+  #inventoryDirty = false;
+  #popupLooks = 0;
+  #nextPopupLook = 0;
+  readonly #closingTargets = new Set<string>();
   #context: string | undefined;
   #eventBudget = { maxBytes: 1024 * 1024 - 4096, maxEntries: 16384, maxDepth: 32 };
   #closed = false;
@@ -246,7 +262,7 @@ export class HostedCdp {
     }
     return interrupted;
   }
-  #disconnect(socket: WebSocket) {
+  #disconnect(socket: WebSocket, source: "home" | "browser" = "home") {
     if (socket !== this.#socket) return;
     this.#socket = undefined;
     this.#stopObserving?.();
@@ -258,7 +274,12 @@ export class HostedCdp {
     this.#staged.clear();
     this.#events.clear();
     this.#inventory = [];
+    this.#inventoryDirty = false;
+    this.#popupLooks = 0;
+    this.#nextPopupLook = 0;
+    this.#closingTargets.clear();
     this.#destroyed.clear();
+    this.#reusedTargetTabs.clear();
     this.#left.clear();
     this.#owners.clear();
     this.#standard = undefined;
@@ -268,13 +289,48 @@ export class HostedCdp {
     this.#gates.clear();
     void router?.close().catch(() => {});
     socket.terminate();
-    if (router && !this.#closed) this.#options.lost?.(interrupted);
+    if (router && !this.#closed) {
+      this.#options.lost?.(
+        interrupted ??
+          (this.#submittedWrites
+            ? new OperationOutcomeUnknown(connectionBrokeDuringCommand)
+            : undefined),
+        source,
+      );
+    }
   }
-  close() {
+  #finishing: Promise<void> | undefined;
+  get settled() {
+    return this.#finishing?.then(() => this.#refreshing) ?? this.#refreshing;
+  }
+  close(orderly = true) {
+    if (this.#closed) return;
     this.#closed = true;
+    this.#stopObserving?.();
+    this.#stopObserving = undefined;
     this.#ending.abort();
     const socket = this.#socket;
     if (!socket) return;
+    if (!orderly) return this.#disconnect(socket);
+    // Only the catalog needs this last snapshot. No agent command or event follows it.
+    if (
+      !this.#context &&
+      this.#router &&
+      (this.#inventoryDirty || this.#destroyed.size) &&
+      socket.readyState === WebSocket.OPEN
+    ) {
+      this.#finishing = withTimeout(
+        this.#refreshing.then(async () => {
+          if (this.#socket === socket && (this.#inventoryDirty || this.#destroyed.size))
+            await this.#refresh();
+        }),
+        1000,
+        { timeoutError: lost },
+      )
+        .catch(() => {})
+        .finally(() => this.#disconnect(socket));
+      return;
+    }
     // The browser also disposes the context on transport loss.
     if (this.#context && socket.readyState === WebSocket.OPEN) {
       const timer = setTimeout(() => this.#disconnect(socket), 1000);
@@ -319,7 +375,7 @@ export class HostedCdp {
     this.#pending.set(id, pending);
     try {
       socket.send(frame, (error) => {
-        if (error) this.#disconnect(socket);
+        if (error) this.#disconnect(socket, "browser");
       });
       return await pending.promise;
     } finally {
@@ -346,13 +402,17 @@ export class HostedCdp {
     const socket = this.#socket;
     const next = this.#refreshing.then(async () => {
       if (!socket || socket !== this.#socket) throw lost();
+      // A notice received after the question belongs to the next snapshot.
+      this.#inventoryDirty = false;
       const all = inventory.parse(await this.#wire("Opensteer.tabs", { icons: true }));
       const tabs = all.tabs.filter((t) => t.contextId === "");
       if (socket !== this.#socket) throw lost();
       const previous = this.#inventory;
+      const surviving = previous.filter((tab) => !this.#destroyed.has(tab.targetId));
       for (const { targetId, id, popup } of previous)
         if (!popup && !tabs.some((t) => t.targetId === targetId)) this.#left.set(targetId, id);
-      const closed: string[] = [];
+      const closed = [...this.#reusedTargetTabs].filter((id) => !tabs.some((tab) => tab.id === id));
+      this.#reusedTargetTabs.clear();
       for (const targetId of this.#destroyed) {
         if (tabs.some((t) => t.targetId === targetId)) continue;
         const id = this.#left.get(targetId);
@@ -379,9 +439,11 @@ export class HostedCdp {
       for (const p of previous)
         if (!tabs.some((t) => t.targetId === p.targetId))
           this.#router?.releaseTarget(this.#id, p.targetId);
-      this.#claim(previous);
+      if (!this.#closed) this.#claim(surviving);
     });
-    this.#refreshing = next.catch(() => {});
+    this.#refreshing = next.catch(() => {
+      if (socket === this.#socket) this.#inventoryDirty = true;
+    });
     return next;
   }
   #claim(previous = this.#inventory) {
@@ -429,7 +491,9 @@ export class HostedCdp {
     if (catalog && closing !== undefined) {
       const tab = this.#inventory.find((row) => row.targetId === closing);
       if (tab && (await catalog.tabs.isPinned(catalog.ownerId, catalog.id(tab.id))))
-        throw pinnedTabRefusal("close");
+        throw this.#standard
+          ? new SessionCdpRouterError("forbidden", pinnedTabRefusal("close").message)
+          : pinnedTabRefusal("close");
     }
     await this.#options.authorize();
     if (this.#closed || this.#socket !== socket) throw lost();
@@ -439,44 +503,59 @@ export class HostedCdp {
     if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
     if (this.#context && (method === "Target.createTarget" || contextScopedCdpMethods.has(method)))
       params = { ...params, browserContextId: this.#context };
-    const reply = this.#wire(
-      method,
-      params,
-      sessionId,
-      !!command && !readsBrowserCommand(method, params),
-      attachedTarget,
-    );
-    command?.written();
-    const value = await reply;
-    // A page reply stands even if the socket closed in the same turn. A channel
-    // belongs to its socket, and opening a Home tab still needs the catalog.
-    if (method === "Target.attachToTarget" && this.#socket !== socket) throw lost();
-    // An agent's script may end with its close. The Home has to hear of it while the connection
-    // stands, or the tab stays in the person's list. A page that asks before it closes stays open.
-    if (closing !== undefined) await this.#leaves(closing);
-    if (method === "Target.createTarget" && !this.#context) {
-      const target = asTarget.safeParse(value);
-      if (!target.success || this.#socket !== socket) throw unconfirmed();
-      if (this.#options.openedBy) this.#owners.set(target.data.targetId, this.#options.openedBy);
-      await this.#confirmTabChange();
+    const closingId = typeof closing === "string" ? closing : undefined;
+    if (closingId) this.#closingTargets.add(closingId);
+    try {
+      const reply = this.#wire(
+        method,
+        params,
+        sessionId,
+        !!command && !readsBrowserCommand(method, params),
+        attachedTarget,
+      );
+      command?.written();
+      const value = await reply;
+      // A page reply stands even if the socket closed in the same turn. A channel
+      // belongs to its socket, and opening a Home tab still needs the catalog.
+      if (method === "Target.attachToTarget" && this.#socket !== socket) throw lost();
+      // An agent's script may end with its close. The Home has to hear of it while the connection
+      // stands, or the tab stays in the person's list. A page that asks before it closes stays open.
+      if (closing !== undefined) await this.#leaves(closing);
+      if (method === "Target.createTarget" && !this.#context) {
+        const target = asTarget.safeParse(value);
+        if (!target.success || this.#socket !== socket) throw unconfirmed();
+        if (this.#options.openedBy) this.#owners.set(target.data.targetId, this.#options.openedBy);
+        await this.#confirmTabChange();
+      }
+      return value;
+    } finally {
+      if (closingId) this.#closingTargets.delete(closingId);
     }
-    return value;
   }
-  /** Chrome can say that a target is gone while the browser's list still has its tab, and nothing
-   * more may come of it. So the list is looked at until it has lost the tab. */
+  /** A close can be confirmed only after the stable tab has left the guest list. */
   async #lookGone(targetId: string) {
     this.#destroyed.add(targetId);
+    // The router retires this target on the event itself. Only an outstanding command
+    // needs to distinguish a closed tab from a change of renderer before the next request.
+    if (
+      !this.#closingTargets.has(targetId) &&
+      ![...this.#pending.values()].some((call) => call.target === targetId)
+    )
+      return;
     // Give the tab list a chance to confirm a close, without stranding a
     // command when the list never answers or the target is still listed.
     this.#frameLeft(targetId, true);
     await this.#refresh();
-    for (const until = Date.now() + 1_500; this.#destroyed.has(targetId) && Date.now() < until;) {
+    for (
+      const until = performance.now() + 1_500;
+      this.#destroyed.has(targetId) && performance.now() < until;
+    ) {
       await delay(50, undefined, { ref: false });
       if (this.#destroyed.has(targetId)) await this.#refresh();
     }
   }
   async #leaves(targetId: unknown) {
-    for (const until = Date.now() + 1_500; Date.now() < until; await delay(25)) {
+    for (const until = performance.now() + 1_500; performance.now() < until; await delay(25)) {
       const listed = this.#inventory.some((tab) => tab.targetId === targetId);
       if (!this.#socket || (!listed && !this.#left.has(targetId as string))) break;
     }
@@ -578,6 +657,7 @@ export class HostedCdp {
           else pending?.resolve(msg.result);
           return;
         }
+        if (this.#closed) return;
         if (
           this.#context &&
           msg.params?.targetInfo?.browserContextId !== this.#context &&
@@ -585,7 +665,7 @@ export class HostedCdp {
         )
           return;
         if (!msg.sessionId && msg.method === "Opensteer.tabIconsChanged") {
-          if (!options.isolated) void this.#refresh().catch(() => this.#disconnect(socket));
+          if (!options.isolated) this.#inventoryDirty = true;
           return;
         }
         if (!msg.sessionId && msg.method.startsWith("Target.target")) {
@@ -611,8 +691,40 @@ export class HostedCdp {
             }
             if (destroyed) parents.delete(id);
           } else if (!options.isolated && (created || changed || destroyed)) {
-            const look = destroyed ? this.#lookGone(id) : this.#refresh();
-            void look.catch(() => this.#disconnect(socket));
+            this.#inventoryDirty = true;
+            if (created && this.#destroyed.delete(id)) {
+              const old =
+                this.#left.get(id) ??
+                this.#inventory.find((t) => !t.popup && t.targetId === id)?.id;
+              if (old) this.#reusedTargetTabs.add(old);
+              this.#left.delete(id);
+              this.#inventory = this.#inventory.filter((tab) => tab.targetId !== id);
+              this.#endPending((call) => call.target === id, "detach");
+            }
+            if (destroyed) {
+              this.#owners.delete(id);
+              if (this.#inventory.some((tab) => tab.targetId === id) || this.#left.has(id))
+                void this.#lookGone(id).catch(() => this.#disconnect(socket));
+            } else if (
+              created &&
+              info?.type === "page" &&
+              this.#router?.watchesNewPages(this.#id)
+            ) {
+              // The registry confirms the opener. Queue a look even if the previous
+              // snapshot is in flight, but bound the work until the next command.
+              if (this.#router.listOwnedTargets(this.#id).includes(info.openerId)) {
+                if (this.#popupLooks < 8) {
+                  this.#popupLooks++;
+                  void this.#refresh().catch(() => this.#disconnect(socket));
+                }
+              } else if (
+                !(options.seed ?? options.script) &&
+                performance.now() >= this.#nextPopupLook
+              ) {
+                this.#nextPopupLook = performance.now() + 6 * 60_000;
+                void this.#refresh().catch(() => this.#disconnect(socket));
+              }
+            }
           }
         }
         this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});
@@ -625,7 +737,7 @@ export class HostedCdp {
       let open = socket.readyState === WebSocket.OPEN;
       const end = (code: unknown) => {
         unopened ||= !open || (!heard && code === didNotWake);
-        this.#disconnect(socket);
+        this.#disconnect(socket, "browser");
         reject(browserNotOpened(false));
       };
       socket.once("error", end);
@@ -663,26 +775,13 @@ export class HostedCdp {
         await this.#send("Target.createTarget", { url: "about:blank" }),
       ).targetId;
     }
-    await this.#wire("Target.setDiscoverTargets", { discover: true });
-    if (!options.isolated) {
-      this.#stopObserving = options.catalog?.observeTargets(async () => {
-        await options.authorize();
-        if (this.#socket !== socket) throw lost();
-        await withTimeout(this.#refresh(), 5_000, { timeoutError: lost });
-      });
-      await this.#refresh();
-    }
     const listen = (key: string, listener: Listener) => {
       this.#events.set(key, listener);
       return () => {
         this.#events.delete(key);
       };
     };
-    const root = options.seed ?? options.script;
-    const target =
-      isolatedTarget ??
-      (root ? await this.#target(root) : (this.#inventory[0]?.targetId ?? this.#id));
-    const router = (this.#router = new SessionCdpRouter(
+    const router = new SessionCdpRouter(
       {
         dedicatedContext: !!this.#context,
         assertScope: (method, params) => {
@@ -700,6 +799,16 @@ export class HostedCdp {
           const { sessionId } = asSession.parse(
             await this.#send("Target.attachToTarget", { targetId, flatten: true }),
           );
+          // The page and each child channel listen on the same physical session.
+          const listeners = new Set<Listener>();
+          this.#events.set(sessionId, (method, params) => {
+            if (
+              method === "Page.frameDetached" ||
+              (method === "Page.frameNavigated" && asChild.safeParse(params.frame).success)
+            )
+              this.#frameLeft(targetId);
+            for (const listener of listeners) listener(method, params);
+          });
           const line = this.#gates.line(targetId);
           return {
             send: (method, params) => {
@@ -722,16 +831,10 @@ export class HostedCdp {
               if (this.#socket === socket && !this.#destroyed.has(targetId))
                 this.#endPending((call) => call.sessionId === sessionId, "detach");
             },
-            onEvent: (listener) =>
-              listen(sessionId, (method, params) => {
-                // When the client enabled Page, the channel identifies the page directly.
-                if (
-                  method === "Page.frameDetached" ||
-                  (method === "Page.frameNavigated" && asChild.safeParse(params.frame).success)
-                )
-                  this.#frameLeft(targetId);
-                listener(method, params);
-              }),
+            onEvent: (listener) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
             close: async () => {
               this.#events.delete(sessionId);
               if (this.#socket === socket)
@@ -745,7 +848,25 @@ export class HostedCdp {
         isNormalizedAbsolutePath: (value) => value === "/" || this.#staged.has(value),
         containsFile: (_, value) => this.#staged.has(value),
       },
-    ));
+    );
+    // Discovery reports existing tabs before its reply. Listen for their addresses first.
+    await this.#wire("Target.setDiscoverTargets", { discover: true });
+    if (!options.isolated) {
+      // A window supplies its own catalog hints. Don't leave an idle standard client
+      // registered as a reader that every change of document can wake.
+      if (!options.standard && !options.script && !options.lost)
+        this.#stopObserving = options.catalog?.observeTargets(async () => {
+          await options.authorize();
+          if (this.#socket !== socket) throw lost();
+          await withTimeout(this.#refresh(), 5_000, { timeoutError: lost });
+        });
+      await this.#refresh();
+    }
+    const root = options.seed ?? options.script;
+    const target =
+      isolatedTarget ??
+      (root ? await this.#target(root) : (this.#inventory[0]?.targetId ?? this.#id));
+    this.#router = router;
     router.registerSession(
       this.#id,
       target,
@@ -761,6 +882,7 @@ export class HostedCdp {
       this.#standard = router.openStandardClient(this.#id, {
         wholeContext: false,
         connection: !!options.connection,
+        signInConsent: options.signInConsent === true,
         ...(root ? { lineage: { attachmentId: this.#id, seedTargetId: target } } : {}),
         adoptTarget: async (id) => this.#inventory.some((t) => t.targetId === id),
       });
@@ -863,12 +985,25 @@ export class HostedCdp {
     signal?.throwIfAborted();
     const { method, parameters } = command;
     const { catalog, script, seed } = this.#options;
+    this.#popupLooks = 0;
+    this.#nextPopupLook = 0;
+    if (!this.#context) {
+      await untilStopped(this.#refreshing, signal);
+      signal?.throwIfAborted();
+      if (
+        this.#inventoryDirty ||
+        this.#destroyed.size ||
+        (method === "Opensteer.resumeTab" && catalog)
+      )
+        await untilStopped(this.#refresh(), signal);
+      signal?.throwIfAborted();
+      if (router !== this.#router) throw lost();
+    }
     if (method === "Opensteer.fillCard" || method === "Opensteer.fillLogin")
       return { status: "unavailable", reason: "no-passwords-in-this-browser" };
     if (method === "Opensteer.resumeTab" && catalog) {
       const id = TabIdSchema.parse(parameters?.surfaceId);
       if ((script ?? seed) && id !== (script ?? seed)) throw lost();
-      await this.#refresh();
       const targetId = await this.#target(
         id,
         typeof parameters?.documentId === "string" ? parameters.documentId : undefined,
@@ -886,11 +1021,18 @@ export class HostedCdp {
       };
     }
     if (files.has(method)) {
-      if (command.sessionId) throw new Error("Send browser file methods without a session id.");
+      if (command.sessionId)
+        throw new SessionCdpRouterError(
+          "bad_command",
+          "Send browser file methods without a session id.",
+        );
       if (method === "Opensteer.downloads") return this.#downloads(router);
       if (method === "Opensteer.readDownload") {
         if (!(await this.#downloads(router)).files.some((file) => file.id === parameters?.id))
-          throw new Error("Download unavailable in this browser attachment.");
+          throw new SessionCdpRouterError(
+            "not_found",
+            "Download unavailable in this browser attachment.",
+          );
         signal?.throwIfAborted();
         await this.#options.authorize();
         if (this.#closed || router !== this.#router) throw lost();
@@ -908,23 +1050,34 @@ export class HostedCdp {
       const t = this.#inventory.find((t) => t.targetId === targetId);
       if (t && !t.popup && catalog) this.#options.activity?.(catalog.id(t.id));
     };
+    const write = !readsBrowserCommand(method, parameters);
     let submitted = false;
     const onWrite = () => {
+      if (!submitted && write) this.#submittedWrites++;
       submitted = true;
       written();
     };
-    return this.#command.run({ signal, written: onWrite, held: written }, () => {
-      if (this.#standard) return this.#standard.send(command, activity, () => submitted);
-      return router.send(
-        this.#id,
-        {
-          ...command,
-          ...(script ? { scriptAttachmentId: this.#scriptId } : {}),
-          ...(this.#options.connection ? { connection: true } : {}),
-        },
-        activity,
-      );
-    });
+    return this.#command
+      .run({ signal, written: onWrite, held: written }, () => {
+        if (this.#standard) return this.#standard.send(command, activity, () => submitted);
+        return router.send(
+          this.#id,
+          {
+            ...command,
+            ...(script ? { scriptAttachmentId: this.#scriptId } : {}),
+            ...(this.#options.connection ? { connection: true } : {}),
+            ...(this.#options.signInConsent ? { signInConsent: true } : {}),
+          },
+          activity,
+        );
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ChildCdpCommandInterrupted && submitted && write) throw unconfirmed();
+        throw error;
+      })
+      .finally(() => {
+        if (submitted && write) this.#submittedWrites--;
+      });
   }
   async create(url: string) {
     const { targetId } = asTarget.parse(
@@ -941,6 +1094,7 @@ export class HostedCdp {
   /** Whether the browser itself still has this tab, by the list it gives now. */
   async has(id: TabId) {
     await this.open();
+    if (this.#inventoryDirty || this.#destroyed.size) await this.#refresh();
     return this.#has(id);
   }
   /** Closes the tab. One the browser no longer has is closed, whatever the Home still lists. */
@@ -966,7 +1120,7 @@ export class HostedCdp {
     const deadline = new AbortController();
     const timer = setTimeout(() => {
       deadline.abort();
-      this.close();
+      this.close(false);
     }, timeoutMs);
     timer.unref();
     const onAbort = new Promise<never>((_, reject) => {
@@ -992,7 +1146,7 @@ export class HostedCdp {
       throw error;
     } finally {
       clearTimeout(timer);
-      this.close();
+      this.close(false);
     }
   }
 
@@ -1038,7 +1192,7 @@ export class HostedCdp {
       return await run(storage);
     } finally {
       await storage.close();
-      this.close();
+      this.close(false);
     }
   }
 
@@ -1314,14 +1468,20 @@ export function hostedStandard(
   const cdp = new HostedCdp({
     ...options,
     standard: true,
+    lost: (outcome, source) => {
+      finish(false);
+      options.lost?.(outcome, source);
+    },
     onEvent: ({ method, parameters, sessionId }) =>
       deliver({ method, params: parameters, sessionId }),
   });
-  const close = () => {
-    cdp.close();
-    ending.resolve();
+  const finish = (orderly: boolean) => {
+    cdp.close(orderly);
+    ending.resolve(cdp.settled);
   };
-  life.addEventListener("abort", close, { once: true });
+  const stop = () => finish(life.reason === standardCdpClientClosed);
+  if (life.aborted) stop();
+  else life.addEventListener("abort", stop, { once: true });
   return {
     mode: "session",
     signal: life,
@@ -1329,7 +1489,7 @@ export function hostedStandard(
     onFrame: (listener) => {
       receive = listener;
     },
-    close,
+    close: () => finish(true),
     send: async (frame) => {
       const { id, sessionId, method, params } = RawCdpRequestSchema.parse(
         JSON.parse(frame.toString()),
@@ -1358,7 +1518,13 @@ export function hostedStandard(
                         ? tabClosedDuringWrite
                         : browserCommandUnconfirmed,
                   }
-                : { code: -32000, message: "Browser command refused or interrupted." },
+                : {
+                    code: -32000,
+                    message:
+                      error instanceof SessionCdpRouterError
+                        ? error.message
+                        : "Browser command refused or interrupted.",
+                  },
           }),
       );
     },

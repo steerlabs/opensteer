@@ -23,6 +23,15 @@ export function isQuestionRequest(request: Pick<Request, "kind" | "presentation"
   );
 }
 
+/** Only the Home sets detailFormat. Show what a decision covers whole and literally. */
+export function hasReviewDetail(request: Pick<Request, "kind" | "presentation">): boolean {
+  return (
+    request.kind === "person.question" &&
+    request.presentation.kind === "form" &&
+    request.presentation.detailFormat === "plain"
+  );
+}
+
 /**
  * One question's answer while it is being given: options chosen, or words typed
  * instead, and the finished uploads attached to it where the question takes files.

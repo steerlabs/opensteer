@@ -249,14 +249,16 @@ export class AttachmentService {
   /** One line for this Home's log on the files of withdrawn messages: numbers, no names or ids. */
   async describeWithdrawnFiles(): Promise<string> {
     const count = await this.#store.countWithdrawn();
+    if (count.files === null || count.sizeBytes === null)
+      return `Files of withdrawn messages: not known, the count gave up after ${count.totalMs} ms. This version removes none.`;
     const megabytes = (count.sizeBytes / 1_000_000).toFixed(1);
     const found = `Files of withdrawn messages: ${count.files} (${megabytes} MB)`;
     if (!count.firstDue) return `${found}. This version removes none.`;
     const search =
       count.named === null
-        ? `gave up after ${count.searchMs} ms: whether anything else names them is not known`
-        : `took ${count.searchMs} ms: something else names ${count.named} of them`;
-    return `${found} would be removed after 30 days, the first at ${count.firstDue.toISOString()}. The search for the first ${count.searched} ${search}. This version removes none.`;
+        ? `The count gave up after ${count.totalMs} ms: whether anything else names them is not known.`
+        : `The search for the first ${count.searched} took ${count.searchMs} ms: something else names ${count.named} of them.`;
+    return `${found} would be removed after 30 days, the first at ${count.firstDue.toISOString()}. ${search} This version removes none.`;
   }
   async contentForUser(
     attachmentId: string,

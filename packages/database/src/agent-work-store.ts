@@ -22,11 +22,18 @@ import {
   type ThreadAccessMode,
   type UserId,
   consentAllowsDirectWork,
+  signInCopyConsentVersion,
 } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { agentOperationView } from "./agent-operation-view.js";
+export { signInChangeTool, signInCopyTool } from "./agent-operation-view.js";
 import type { RequestStore } from "./request-store.js";
+import { lockConnectionFamily, settleLineageRequests } from "./connection-disconnect.js";
+import { connectionEnded } from "./connection-liveness.js";
+import { cancelAgentInputs } from "./thread-inbox.js";
+import { refreshAgentQueues } from "./thread-store.js";
+import { connectionAutomationsChanged } from "./trigger-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { cancelPending } from "./request-cancellation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -444,6 +451,7 @@ export function closeAgentWork(
       ];
       for (const { connectionId } of refusedOperations) changed.add(connectionId);
     }
+    if (input.reason === "stopped") await connectionAutomationsChanged(tx, settling, "stop");
     const open = await tx
       .selectFrom("requests")
       .select(["id", "originatingConnectionId"])
@@ -471,64 +479,82 @@ export function closeAgentWork(
  * (`AgentStopped`). In the same transaction its work closes, its operations that never left are
  * refused, and every pending Request it opened, a proposed command's too, is cancelled; the Home
  * then aborts what is in flight and lets go of what its binding holds. Stopping a stopped (or
- * disconnected) agent changes nothing. Tasks it started are not stopped: they are the person's.
+ * disconnected) agent changes nothing. A plugin it published works through a connection made for
+ * the agent, which is the agent's work too: it stops in the same moment, so Resume finds it by
+ * that. Tasks the agent started are ended by the caller.
  */
-export function stopAgent(
+export async function stopAgent(
   database: Kysely<DatabaseSchema>,
   input: { readonly userId: UserId; readonly connectionId: AgentConnectionId },
-): Promise<{ readonly stopped: boolean } & AgentWorkClosing> {
-  return commitPersonalMutation(database, async (tx) => {
-    const stopped = await tx
+): Promise<
+  {
+    readonly stopped: boolean;
+    readonly stoppedAt: Date | null;
+    /**
+     * The agent's connection and every one made for it, ended ones too. Also when it was stopped
+     * already: what the caller ends with it may not have ended then.
+     */
+    readonly connectionIds: readonly AgentConnectionId[];
+  } & AgentWorkClosing
+> {
+  const stop = await commitPersonalMutation(database, async (tx) => {
+    const { held, connectionIds } = await lockOwnedFamily(tx, input);
+    if (held.revokedAt || held.stoppedAt)
+      return {
+        stopped: false,
+        stoppedAt: held.revokedAt ? null : held.stoppedAt,
+        connectionIds,
+        closed: [],
+        changed: [],
+      };
+    const stoppedAt = new Date();
+    await tx
       .updateTable("agentConnections")
-      .set({ stoppedAt: new Date() })
-      .where("id", "=", input.connectionId)
-      .where("userId", "=", input.userId)
+      .set({ stoppedAt })
+      .where("id", "in", connectionIds)
       .where("stoppedAt", "is", null)
       .where("revokedAt", "is", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!stopped) {
-      await requireOwnConnection(tx, input.userId, input.connectionId);
-      return { stopped: false, closed: [], changed: [] };
-    }
+      .execute();
     const closing = await closeAgentWork(tx, {
-      connectionIds: [input.connectionId],
+      connectionIds,
       reason: "stopped",
     });
-    return { stopped: true, ...closing };
+    return { stopped: true, stoppedAt, connectionIds, ...closing };
   });
+  if (stop.stoppedAt) await cancelAgentInputs(database, stop.connectionIds, stop.stoppedAt);
+  return stop;
 }
 
-/**
- * The person lifts their Stop: the agent's next call opens its next generation of work. Resuming
- * an agent that is not stopped changes nothing.
- */
-export function resumeAgent(
+/** Resume releases the agent, its automations and messages the person wrote.
+ * An independent Stop on a plugin or task still holds. */
+export async function resumeAgent(
   database: Kysely<DatabaseSchema>,
   input: { readonly userId: UserId; readonly connectionId: AgentConnectionId },
 ): Promise<{ readonly resumed: boolean }> {
-  return commitPersonalMutation(database, async (tx) => {
-    const resumed = await tx
+  const resumed = await commitPersonalMutation(database, async (tx) => {
+    const { held, connectionIds } = await lockOwnedFamily(tx, input);
+    if (!held.stoppedAt) return null;
+    await tx
       .updateTable("agentConnections")
       .set({ stoppedAt: null })
-      .where("id", "=", input.connectionId)
-      .where("userId", "=", input.userId)
-      .where("stoppedAt", "is not", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!resumed) await requireOwnConnection(tx, input.userId, input.connectionId);
-    return { resumed: resumed !== undefined };
+      .where("id", "in", connectionIds)
+      .where("stoppedAt", "=", held.stoppedAt)
+      .execute();
+    await connectionAutomationsChanged(tx, [input.connectionId], "resume");
+    return connectionIds;
   });
+  if (resumed) await refreshAgentQueues(database, resumed);
+  return { resumed: resumed !== null };
 }
 
-async function requireOwnConnection(tx: Tx, userId: UserId, connectionId: AgentConnectionId) {
-  const own = await tx
-    .selectFrom("agentConnections")
-    .select("id")
-    .where("id", "=", connectionId)
-    .where("userId", "=", userId)
-    .executeTakeFirst();
-  if (!own) throw new OpensteerError({ code: "not_found", message: "Agent not found" });
+async function lockOwnedFamily(tx: Tx, input: { userId: UserId; connectionId: AgentConnectionId }) {
+  const family = await lockConnectionFamily(tx, input.connectionId);
+  if (family[0]?.userId !== input.userId)
+    throw new OpensteerError({ code: "not_found", message: "Agent not found" });
+  return {
+    held: family[0],
+    connectionIds: family.map(({ id }) => AgentConnectionIdSchema.parse(id)),
+  };
 }
 
 /** How long a person's open answer keeps quiet work open. */
@@ -553,8 +579,12 @@ async function closeDirectRequests(
   pending: readonly PendingDirectRequest[],
   now: Date,
   expired: boolean,
+  beforeCancel?: () => Promise<void>,
 ) {
-  if (!pending.length) return [];
+  if (!pending.length) {
+    await beforeCancel?.();
+    return [];
+  }
   await tx
     .selectFrom("agentOperations")
     .select("id")
@@ -588,6 +618,7 @@ async function closeDirectRequests(
     .where("state", "=", "pending")
     .returningAll()
     .execute();
+  await beforeCancel?.();
   await cancelPending(tx, {
     reason: "authority-revoked",
     resolvedAt: now,
@@ -602,6 +633,8 @@ export async function closeObsoleteAgentOperationRequests(
   tx: Tx,
   connectionIds: readonly string[],
   now: Date,
+  // Browser placement locks follow operations and precede the Requests themselves.
+  beforeCancel?: () => Promise<void>,
 ): Promise<readonly AgentOperationRow[]> {
   if (!connectionIds.length) return [];
   return closeDirectRequests(
@@ -613,6 +646,7 @@ export async function closeObsoleteAgentOperationRequests(
       .execute(),
     now,
     false,
+    beforeCancel,
   );
 }
 
@@ -880,6 +914,37 @@ export async function decideAgentOperation(
   return row ?? (await readAgentOperation(database, reviewed.id));
 }
 
+/** An agent's question whether it may copy sign-ins. */
+export const signInQuestionTool = "browser_sign_ins";
+
+/**
+ * The question that stands for this agent: the one open for it now, whichever browser it names,
+ * or the person's no for this browser session (`browserSession`, as an argument digest).
+ */
+export function findSignInQuestion(
+  database: Kysely<DatabaseSchema>,
+  connectionId: AgentConnectionId,
+  browserSession: string,
+): Promise<AgentOperationRow | undefined> {
+  return database
+    .selectFrom("agentOperations")
+    .selectAll()
+    .where("connectionId", "=", connectionId)
+    .where("tool", "=", signInQuestionTool)
+    .where((eb) =>
+      eb.or([
+        eb("state", "=", "pending"),
+        eb.and([
+          eb("argumentDigest", "=", browserSession),
+          eb(sql`decision->>'reason'`, "=", "person"),
+        ]),
+      ]),
+    )
+    .orderBy(sql`state = 'pending'`, "desc")
+    .limit(1)
+    .executeTakeFirst();
+}
+
 export async function readAgentOperation(
   database: Kysely<DatabaseSchema>,
   id: AgentOperationId,
@@ -920,7 +985,10 @@ export type OperationReviewTarget = Omit<AgentOperationTarget, "grant"> & {
 
 /** The same allow-once form for a task and for a connected agent acting directly. */
 export function operationReviewForm(
-  operation: Pick<AgentOperationRow, "agentReason" | "calls"> & { target: OperationReviewTarget },
+  operation: Pick<AgentOperationRow, "agentReason" | "calls"> & {
+    target: OperationReviewTarget;
+    tool?: string;
+  },
   { title, summary }: { title: string; summary: string },
 ) {
   const reason = operation.agentReason
@@ -954,9 +1022,12 @@ export function operationReviewForm(
     fields: [
       {
         id: operationDecisionFieldId,
-        prompt: "Allow this once?",
+        prompt: operation.tool === "browser_connect" ? "Allow for 10 minutes?" : "Allow this once?",
         choices: [
-          { label: "Allow once", value: operationAllow },
+          {
+            label: operation.tool === "browser_connect" ? "Allow for 10 minutes" : "Allow once",
+            value: operationAllow,
+          },
           { label: "Don't allow", value: operationDeny },
         ],
         custom: false,
@@ -1043,6 +1114,7 @@ export async function askForAgentOperation(
             agentReason: operation.agentReason,
             target,
             decisionFieldId: operationDecisionFieldId,
+            ...(operation.tool === "browser_connect" ? { browserConnection: true } : {}),
           }),
         })
         .where("id", "=", created.request.id)
@@ -1075,10 +1147,19 @@ export async function respondToAgentOperation(
   return commitPersonalMutation(database, async (tx) => {
     const linked = await tx
       .selectFrom("agentOperations")
-      .select(["id", "connectionId", "grantRevision"])
+      .select(["id", "connectionId", "grantRevision", "tool"])
       .where("requestId", "=", input.requestId)
       .executeTakeFirst();
     if (!linked) throw new OpensteerError({ code: "not_found", message: "Request not found" });
+    const asksToCopy = linked.tool === signInQuestionTool;
+    // A yes to it is kept on the connection: held for that write from the start.
+    if (asksToCopy)
+      await tx
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", linked.connectionId)
+        .forNoKeyUpdate()
+        .execute();
     const connection = await lockLiveConnection(tx, input.resolvedBy, linked.connectionId);
     if (connection.grantRevision !== linked.grantRevision) throw refused(lineageEndedMessage);
     const operation = await tx
@@ -1147,7 +1228,7 @@ export async function respondToAgentOperation(
       if (choice !== operationAllow && choice !== operationDeny)
         throw new OpensteerError({
           code: "bad_request",
-          message: "Choose Allow once or Don't allow.",
+          message: "Choose whether to allow this.",
         });
       allowedResponse = choice === operationAllow;
     }
@@ -1171,11 +1252,22 @@ export async function respondToAgentOperation(
       .execute();
     await requestSettlementActor(tx, input.resolvedBy, input.settlementSessionId);
     await refreshRequestState(tx, requestFromRow(row).id);
+    if (allowed && asksToCopy)
+      await tx
+        .updateTable("agentConnections")
+        .set({ consentVersion: signInCopyConsentVersion })
+        .where("id", "=", linked.connectionId)
+        .where("consentVersion", "<", signInCopyConsentVersion)
+        .execute();
     const decided = await reviewedOperationUpdate(tx, operation, "pending")
       .set(
         allowed
           ? {
-              state: "approved",
+              // The answer is all this one asks for: nothing runs after it.
+              ...(asksToCopy
+                ? { outcome: "completed", completedAt: now, terminalEvidenceAt: now }
+                : {}),
+              state: asksToCopy ? "completed" : "approved",
               decision: jsonValue({ by: "person", requestId: input.requestId }),
               updatedAt: now,
             }
@@ -1303,6 +1395,52 @@ export async function reopenAgentOperation(
   );
 }
 
+/**
+ * A wait read an open question before its connection appeared to end. Take the same locks
+ * as handoff, in order. Only a permanent end and a committed refusal rule out a later send.
+ * A temporary hold leaves the question open, and another call may have settled it already.
+ */
+export function settleAgentOperationOnAccessEnd(
+  database: Kysely<DatabaseSchema>,
+  { userId, connectionId }: Pick<AgentOperationRow, "userId" | "connectionId">,
+  id: AgentOperationId,
+  ending: "disconnected" | "expired" | "ended",
+): Promise<AgentOperationOutcome | null> {
+  return commitPersonalMutation(database, async (tx) => {
+    const connection = await tx
+      .selectFrom("agentConnections")
+      .select(connectionEnded().as("ended"))
+      .where("userId", "=", userId)
+      .where("id", "=", connectionId)
+      .forShare()
+      .executeTakeFirst();
+    if (!connection) return null;
+    await tx
+      .selectFrom("agentWork")
+      .select("connectionId")
+      .where("connectionId", "=", connectionId)
+      .forShare()
+      .executeTakeFirst();
+    const row = await tx
+      .selectFrom("agentOperations")
+      .select(["grantRevision", "outcome", "handedOffAt", "requestId"])
+      .where("userId", "=", userId)
+      .where("connectionId", "=", connectionId)
+      .where("id", "=", id)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!row || row.outcome || !connection.ended) return row?.outcome ?? null;
+    if (row.handedOffAt !== null) return "unknown";
+    const settled = await refuseUnsentAgentOperation(tx, id, row.grantRevision, {
+      ...closeWords.revoked,
+      ending: ending === "ended" ? null : ending,
+    });
+    if (!settled) return "unknown";
+    if (row.requestId) await settleLineageRequests(tx, [row.requestId]);
+    return "refused";
+  });
+}
+
 /** Refuses an operation that never left the Home; false when it had moved on already. */
 export async function refuseUnsentAgentOperation(
   database: Kysely<DatabaseSchema>,
@@ -1350,6 +1488,7 @@ export async function refuseUnsentHandedOffAgentOperation(
   message: string,
   reason: "authority" | "changed" | "stopped",
   ending: AgentOperationEnding | null = null,
+  summary?: { readonly reason: "work-stopped" },
 ): Promise<boolean> {
   const now = new Date();
   const row = await database
@@ -1358,6 +1497,7 @@ export async function refuseUnsentHandedOffAgentOperation(
       state: "refused",
       outcome: "refused",
       ending,
+      resultSummary: summary ? jsonValue(summary) : null,
       terminalEvidenceAt: now,
       completedAt: now,
       updatedAt: now,
@@ -1507,6 +1647,7 @@ export async function listAgentOperations(
     readonly userId: UserId;
     readonly connectionId: AgentConnectionId;
     readonly limit: number;
+    readonly forOwner?: boolean;
     readonly before?: { readonly createdAt: Date; readonly id: string };
   },
 ) {
@@ -1529,7 +1670,7 @@ export async function listAgentOperations(
   const page = rows.slice(0, input.limit);
   const last = page.at(-1);
   return {
-    operations: page.map(agentOperationView),
+    operations: page.map((row) => agentOperationView(row, input.forOwner === true)),
     nextBefore:
       rows.length > input.limit && last ? `${last.createdAt.toISOString()}|${last.id}` : null,
   };
@@ -1554,7 +1695,7 @@ export async function latestAgentOperations(
       order by created_at desc, id desc limit 1
     ) latest
   `.execute(database);
-  return new Map(rows.map((row) => [row.connectionId, agentOperationView(row)]));
+  return new Map(rows.map((row) => [row.connectionId, agentOperationView(row, "roster")]));
 }
 
 /** A `nextBefore` cursor from a listing, or undefined for the first page. */

@@ -3,6 +3,9 @@ import type { AgentCommandActivity } from "@opensteer/core";
 import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
 import {
   agentOperationCursor,
+  agentTasks,
+  agentStops,
+  findAgentOperation,
   latestAgentOperations,
   listAgentOperations,
 } from "@opensteer/database";
@@ -480,6 +483,7 @@ export function createConnectionRpcHandlers(
       userId,
       connectionId,
       limit: 50,
+      forOwner: true,
       ...cursor,
     });
     if (!commandActivityOf) return { ...operations, commands: [] };
@@ -494,36 +498,63 @@ export function createConnectionRpcHandlers(
     return { ...operations, commands: [...commands] };
   };
   return {
-    "connections.activity": async (input, context) =>
-      rpcSuccess(
-        await page(
-          requireOwner(context).user.id,
-          AgentConnectionIdSchema.parse(input.connectionId),
-          input.before,
-        ),
-      ),
+    "connections.activity": async (input, context) => {
+      const userId = requireOwner(context).user.id;
+      const connectionId = AgentConnectionIdSchema.parse(input.connectionId);
+      if (!input.operationId) return rpcSuccess(await page(userId, connectionId, input.before));
+      const row = await findAgentOperation(oauth.store.database, {
+        userId,
+        agentConnectionId: connectionId,
+        identity: { id: input.operationId },
+      });
+      if (!row)
+        throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
+      return rpcSuccess({ calls: row.calls, operations: [], commands: [], nextBefore: null });
+    },
     "connections.list": async (input, context) => {
       const userId = requireOwner(context).user.id;
       const listed = await oauth.store.list(userId, { includeRevoked: true });
-      const latest = await latestAgentOperations(oauth.store.database, {
-        userId,
-        connectionIds: listed.map(({ id }) => id),
-      });
+      const connected = (row: (typeof listed)[number]) =>
+        row.state === "active" || row.state === "paused";
+      const connectionIds = listed.map(({ id }) => id);
+      const activeIds = listed.filter(connected).map(({ id }) => id);
+      const stoppedIds = listed
+        .filter((row) => connected(row) && row.stoppedAt)
+        .map((row) => row.id);
+      const [latest, tasks, stops] = await Promise.all([
+        latestAgentOperations(oauth.store.database, { userId, connectionIds }),
+        activeIds.length ? agentTasks(oauth.store.database, userId, activeIds).execute() : [],
+        stoppedIds.length ? agentStops(oauth.store.database, userId, stoppedIds).execute() : [],
+      ]);
+      const stopped = new Map(
+        stops.map(({ id, tasks, automations }) => [id, { tasks, automations }]),
+      );
       const connections = listed.map((connection) => ({
         ...withConnectionIdentity(connection),
         latestOperation: latest.get(connection.id) ?? null,
+        stoppedWork: stopped.get(connection.id),
+        tasks: tasks
+          .filter((task) => task.connectionId === connection.id)
+          .map(({ id, title }) => ({ id, title })),
       }));
+      if (!connections.length) {
+        const removed = await oauth.store.database
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("userId", "=", userId)
+          .where("removedAt", "is not", null)
+          .where("connectedAt", "is not", null)
+          .executeTakeFirst();
+        if (removed)
+          return rpcSuccess({ connections: [], endedConnections: [], previouslyConnected: true });
+      }
       return rpcSuccess(
         input.includeRevoked
           ? { connections, endedConnections: [] }
           : {
               // A paused chat is still connected: it waits, and comes back with what it holds.
-              connections: connections.filter(
-                (connection) => connection.state === "active" || connection.state === "paused",
-              ),
-              endedConnections: connections.filter(
-                (connection) => connection.state !== "active" && connection.state !== "paused",
-              ),
+              connections: connections.filter(connected),
+              endedConnections: connections.filter((connection) => !connected(connection)),
             },
       );
     },
@@ -594,8 +625,10 @@ export function connectionCommandEffects(options: {
     cause: "revoked" | "expired" | "narrowed",
   ) => Promise<void>;
 }): Required<ConnectionCommandEffects> & { readonly driveCleanups: () => Promise<void> } {
+  const listeningSince = Date.now();
   const drive = async (connectionId?: string) => {
     const { failures } = await options.store.driveConnectionCleanups({
+      listeningSince,
       ...(connectionId ? { connectionId } : {}),
       ...(options.stopper ? { stopper: options.stopper } : {}),
       onCleanup: async ({ connectionId, reason, minimumGrantRevision }) => {
@@ -653,10 +686,32 @@ export async function connectionCommand(
       await effects.stopLineage?.(session.user.id, command.connectionId, "disconnect");
       return { type: "connection.revoke" as const };
     case "connection.update": {
+      if (
+        command.newBrowser &&
+        (!owner.sessionId || owner.compared !== undefined || !command.grant)
+      )
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Only you can make a browser for an agent.",
+        });
       const { connection, narrowed } = await oauth.store.update(session.user.id, {
+        ...(command.newBrowser
+          ? {
+              newBrowser: oauth.browserForEdit(
+                session.user.id,
+                command.connectionId,
+                command.newBrowser.homeRunnerId,
+              ),
+            }
+          : {}),
         connectionId: command.connectionId,
         expectedRevision: command.expectedRevision,
         compared: owner.compared,
+        // The person's own screen says it; a proposal's words are its agent's.
+        sawSignInWarning:
+          command.sawSignInWarning === true &&
+          owner.sessionId !== null &&
+          owner.compared === undefined,
         ...(command.label !== undefined ? { label: command.label } : {}),
         ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
         ...(command.grant !== undefined ? { grant: command.grant } : {}),
@@ -689,7 +744,11 @@ export async function connectionCommand(
         ...(await oauth.expect(session.user.id, command.agent)),
       };
     case "connection.token.create":
-      return oauth.createToken(session.user.id, command);
+      // What the person read is theirs to say, never an agent's.
+      return oauth.createToken(
+        session.user.id,
+        owner.sessionId === null ? { ...command, sawSignInWarning: undefined } : command,
+      );
   }
 }
 function requireOwner(context: HostApiServerContext) {

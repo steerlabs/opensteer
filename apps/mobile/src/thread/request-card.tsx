@@ -1,4 +1,9 @@
-import type { HostClient, HostSnapshot, SurfaceModel } from "@opensteer/client/host";
+import {
+  requestDetailText,
+  type HostClient,
+  type HostSnapshot,
+  type SurfaceModel,
+} from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import {
   requestAgentProposedLabel,
@@ -109,6 +114,7 @@ export function RequestCard(props: RequestCardProps): ReactNode {
   const { session } = responder;
   const answers = requestCardAnswers(request, surface.denied !== null);
   const title = requestTitle(request);
+  const detail = requestDetailText(request);
   const { context, question } = requestCardHeading(request, title);
   const proposed = presentation.agentProposed === true;
   const asked = useRequestAsker(props.hostClient, request);
@@ -227,14 +233,12 @@ export function RequestCard(props: RequestCardProps): ReactNode {
               />
             </View>
           )}
-          {presentation.detail === undefined ||
-          presentation.detail === "" ||
-          request.payload.kind === "browser.password-sign-in" ? null : (
+          {!detail || request.payload.kind === "browser.password-sign-in" ? null : (
             <AppText
               role={request.kind === "harness.approval" ? "caption" : "secondary"}
               style={request.kind === "harness.approval" ? styles.mono : styles.detail}
             >
-              {presentation.detail}
+              {detail}
             </AppText>
           )}
         </View>

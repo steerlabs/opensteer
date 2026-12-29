@@ -24,6 +24,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { MachineSummary } from "@opensteer/protocol";
+import type { DeviceRemovalNotice } from "../administration/device-removal.js";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import type { CopyPause } from "./spare-network.js";
 import type { MoveCopies, MoveCopyOffer } from "./move-copies.js";
@@ -365,8 +366,8 @@ export class MainComputerChange {
    * is recorded then: a move that is over is neither begun nor ended any more.
    */
   readonly #atAccount = new MutationQueue();
-  /** The press that started the last move: sent again after a Stop, it starts no other. */
-  #startedBy: string | undefined;
+  /** Each move has its own start, even when the caller supplied no idempotency key. */
+  #startedBy: { readonly press: string | undefined } | undefined;
   /** For tests: how many failed attempts the next `idle()` lets through before it returns. */
   #failedAttempts = 0;
 
@@ -409,7 +410,7 @@ export class MainComputerChange {
             "Opensteer needs to reach your Opensteer account before it can move. Try again once it does.",
             true,
           );
-        if (press !== undefined && press === this.#startedBy)
+        if (press !== undefined && press === this.#startedBy?.press)
           throw refused("This move has ended. Start it again if you still want it.");
         if (ahead && ahead.step !== "cancelling" && isDeepStrictEqual(ahead.target, target)) {
           // From here on it is an ordinary move, most of whose files are there already.
@@ -427,7 +428,7 @@ export class MainComputerChange {
           if (ahead) return { copy: await this.#stopping(ahead) };
           await this.#beginMove(to);
         }
-        this.#startedBy = press;
+        this.#startedBy = { press };
         return { status: mainComputerStatus(await this.#ports.state.read())! };
       });
       if (next.status) return next.status;
@@ -520,13 +521,32 @@ export class MainComputerChange {
    * Opensteer is now. If the Account cannot say, the change is refused retryably; the move stays
    * cancelling, and the driver keeps asking. The move is the person's to start again.
    */
-  async stopForNarrowing(): Promise<void> {
-    await this.#untilStopped(
-      await this.#exclusive(async () => {
-        const current = await this.#read();
-        return current && this.#stopping(current);
-      }),
-    );
+  async stopForNarrowing(): Promise<DeviceRemovalNotice | undefined> {
+    const { change, start } = await this.#exclusive(async () => {
+      const current = await this.#read();
+      if (current) await this.#stopping(current);
+      return { change: current, start: this.#startedBy };
+    });
+    await this.#untilStopped(change);
+    if (!change?.pausedSince || change.step === "cancelling" || change.target.kind !== "device")
+      return;
+
+    // The device leaves only after the Account confirms the stop. The sign-out never waits
+    // for its notice, and a later switch owns its own outcome even if it has already ended.
+    const { deviceId } = change.target;
+    return (removed) => {
+      if (!removed.some((id) => id === deviceId)) return;
+      void this.#exclusive(async () => {
+        if (this.#startedBy !== start || this.#closed) return;
+        const row = await this.#ports.state.read();
+        if (!row || row.change || row.stayed || row.supersededEpoch !== null) return;
+        await this.#ports.state.writeChange(null, {
+          reason: "write-failed",
+          targetGone: true,
+          at: new Date(this.#now()).toISOString(),
+        });
+      }).catch((error: unknown) => this.#ports.onError?.(error));
+    };
   }
 
   /** In the caller's turn. */

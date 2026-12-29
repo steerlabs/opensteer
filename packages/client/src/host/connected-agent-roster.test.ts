@@ -10,7 +10,7 @@ import {
 } from "./connected-agent-roster.js";
 import { namedAgent } from "./agent-work.js";
 import type { ConnectedAgentNow } from "./connected-agents-now.js";
-import { plainSentence } from "./sentence-parts.js";
+import { phoneSentence, plainSentence } from "./sentence-parts.js";
 
 const now = new Date("2026-12-09T12:00:00.000Z");
 const { connections } = mockConnectedAgents("seeded", now);
@@ -180,6 +180,29 @@ describe("the roster", () => {
       ...patch,
     }) as AgentOperationView;
 
+  it("keeps Resume available while work is ending and uses the Home's report alone", () => {
+    const stoppedAt = now.toISOString();
+    const line = (patch: Partial<AgentConnectionListing>) =>
+      connectedAgentRoster({
+        connections: [connection(patch)],
+        now: [],
+        clock: new Date("2030-01-01T00:00:00.000Z"),
+      })[0];
+    expect(line({ stoppedAt, stopPending: true })).toMatchObject({
+      state: "stopped",
+      headline: "Stopping…",
+      headlineParts: ["Stopping…"],
+    });
+    const onPhone = phoneSentence(line({ stoppedAt, stopPending: true })!.headlineParts, {
+      quoteNames: false,
+    });
+    expect(onPhone).toBe("Stopping…");
+    expect(onPhone).not.toContain("Stopped by you");
+    expect(line({ stoppedAt, stopPending: false })?.headline).toBe("Stopped by you");
+    expect(line({ stoppedAt })?.headline).toBe("Stopped by you");
+    expect(line({ stoppedAt: null, stopPending: true })?.state).toBe("quiet");
+  });
+
   it("keeps every agent in its place, the newest added first, and says what each does", () => {
     const added = (minute: number) => `2026-12-01T10:0${minute}:00.000Z`;
     const asking = connection({ label: "Asker", clientName: "Asker", createdAt: added(3) });
@@ -208,6 +231,8 @@ describe("the roster", () => {
       clientName: "Errand",
       createdAt: added(2),
       stoppedAt: "2026-12-09T11:40:00.000Z",
+      // It asked what it may use after its last step: that is no work.
+      lastUsedAt: "2026-12-09T11:39:00.000Z",
       latestOperation: settled({}, "2026-12-09T11:30:00.000Z"),
     });
     const chat = { ...connection({ label: "Slack", clientName: "Slack" }), bridge: {} } as never;

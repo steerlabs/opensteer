@@ -8,6 +8,7 @@ import {
 } from "@opensteer/core";
 import { sql } from "kysely";
 import { expect } from "vitest";
+import { pauseAfterLock } from "./lock-race.test-support.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import {
   admitAgentOperation,
@@ -20,6 +21,7 @@ import {
   openAgentWork,
   reserveAgentDeviceHold,
   resumeAgent,
+  respondToAgentOperation,
   settleAgentDeviceHold,
   settleAgentOperation,
   settleOrphanedAgentDeviceHolds,
@@ -36,11 +38,9 @@ import { cancelPending } from "./request-cancellation.js";
 import {
   admitExecution,
   AgentStopped,
-  assertPersonMayContinue,
   assertSendEligible,
   connectionTaskReadScope,
   liveAgentConnection,
-  liveDelegatingConnection,
   readConnectionRowStanding,
 } from "./resource-access.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -161,11 +161,19 @@ describeStore("a connected agent's work, and the person's Stop", (it) => {
 
     expect(await stopAgent(database, owner)).toEqual({
       stopped: true,
+      stoppedAt: expect.any(Date),
+      connectionIds: [connectionId],
       closed: [{ connectionId, generation: 1, bindingId: first.bindingId }],
       changed: [connectionId],
     });
     // A second Stop changes nothing.
-    expect(await stopAgent(database, owner)).toEqual({ stopped: false, closed: [], changed: [] });
+    expect(await stopAgent(database, owner)).toEqual({
+      stopped: false,
+      stoppedAt: expect.any(Date),
+      connectionIds: [connectionId],
+      closed: [],
+      changed: [],
+    });
     expect(
       await database
         .selectFrom("agentOperations")
@@ -196,6 +204,83 @@ describeStore("a connected agent's work, and the person's Stop", (it) => {
       state: "admitted",
       generation: 2,
     });
+  });
+
+  it("refuses a pending approval while stopped and does not bring it back on Resume", async ({
+    storeFixture,
+  }) => {
+    const { f, database, store, connect, admit, askFor, operationState } =
+      await setup(storeFixture);
+    const owner = { userId: f.userId, connectionId: await connect() };
+    const work = await openAgentWork(database, owner);
+    const waiting = await askFor(work, (await admit(work, "approval")).operation);
+    const requestId = waiting.requestId!;
+    const expectedRevision = (await store.requests.revision(requestId))!;
+    const approve = () =>
+      respondToAgentOperation(database, {
+        requestId,
+        expectedRevision,
+        resolvedBy: f.userId,
+        response: { kind: "form", answers: { decision: ["allow"] } },
+      });
+    await stopAgent(database, owner);
+    await expect(approve()).rejects.toBeInstanceOf(AgentStopped);
+    await resumeAgent(database, owner);
+    await expect(approve()).rejects.toMatchObject({ code: "conflict" });
+    expect(await operationState(waiting.id)).toMatchObject({
+      state: "refused",
+      decision: { reason: "stopped" },
+    });
+  });
+
+  it("leaves waiting inputs to Disconnect when it wins after the Stop commit", async ({
+    storeFixture,
+  }) => {
+    const { f, database, store, connections, connect } = await setup(storeFixture);
+    const connectionId = await connect();
+    const owner = { userId: f.userId, connectionId };
+    await store.enqueueThreadInput({
+      threadId: f.threadId,
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      policy: "queue",
+      content: [{ type: "text", text: "First" }],
+      idempotencyKey: randomUUID(),
+    });
+    const input = await store.enqueueThreadInput({
+      threadId: f.threadId,
+      requestedBy: f.userId,
+      source: { kind: "connection", connectionId },
+      policy: "queue",
+      content: [{ type: "text", text: "Next" }],
+      idempotencyKey: randomUUID(),
+    });
+    const barrier = pauseAfterLock(
+      database,
+      (node) => node.includes("thread_inputs") && node.includes("authority_source"),
+    );
+    const stop = stopAgent(barrier.database, owner);
+    try {
+      await Promise.race([
+        barrier.reached,
+        stop.then(() => {
+          throw new Error("Missed the queue read");
+        }),
+      ]);
+      await connections.revoke(f.userId, connectionId);
+    } finally {
+      barrier.release();
+      await stop;
+    }
+    await store.driveConnectionCleanups({ stopper: { stop: async () => undefined } });
+    expect(
+      await database
+        .selectFrom("threadInputs")
+        .select("cancelReason")
+        .where("messageId", "=", input.message.id)
+        .executeTakeFirst(),
+    ).toEqual({ cancelReason: "authority-revoked" });
+    expect(await stopAgent(database, owner)).toMatchObject({ stopped: false, stoppedAt: null });
   });
 
   it("answers Stop and Resume only to the connection's owner", async ({ storeFixture }) => {
@@ -235,6 +320,8 @@ describeStore("a connected agent's work, and the person's Stop", (it) => {
     const latest = await read();
     // One row per agent that has one: the newest. An agent with none is absent.
     expect([...latest.keys()]).toEqual([busy]);
+    expect(latest.get(busy)).not.toHaveProperty("canReadCalls");
+    expect(latest.get(busy)).not.toHaveProperty("agentReason");
     expect(latest.get(busy)).toMatchObject({ id: newest.id, tool: "browser_use" });
     expect((await read(createId("user"))).size).toBe(0);
     expect((await read(f.userId, [])).size).toBe(0);
@@ -524,10 +611,8 @@ describeStore("a connected agent's work, and the person's Stop", (it) => {
   });
 });
 
-describeStore("a stopped agent's standing, as each reader chose to read it", (it) => {
-  it("refuses the agent acting itself, while its tasks' work and the person read it as standing", async ({
-    storeFixture,
-  }) => {
+describeStore("a stopped agent's standing", (it) => {
+  it("refuses every direct call until Resume", async ({ storeFixture }) => {
     const { f, database, connect } = await setup(storeFixture);
     const connectionId = await connect();
     const owner = { userId: f.userId, connectionId };
@@ -550,20 +635,6 @@ describeStore("a stopped agent's standing, as each reader chose to read it", (it
         accessMode: "full-access",
       }),
     ).rejects.toBeInstanceOf(AgentStopped);
-    // Its tasks' Runs and the person's own reads: Stop does not reach them.
-    const standing = await readConnectionRowStanding(database, f.userId, connectionId, false, {
-      acting: false,
-    });
-    expect(standing.row).toMatchObject({ id: connectionId, stoppedAt: expect.any(Date) });
-    await expect(liveDelegatingConnection(database, f.userId, connectionId)).resolves.toMatchObject(
-      { agentConnectionId: connectionId },
-    );
-    await expect(
-      assertSendEligible(database, f.userId, null, connectionId, { acting: false }),
-    ).resolves.toMatchObject({ agentConnectionId: connectionId });
-    await expect(
-      assertPersonMayContinue(database, f.userId, connectionId),
-    ).resolves.toBeUndefined();
     // Resumed, the agent stands again for itself.
     await resumeAgent(database, owner);
     await expect(

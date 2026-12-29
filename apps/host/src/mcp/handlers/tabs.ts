@@ -141,7 +141,12 @@ export class TabToolHandlers {
    * A tab command from the agents' command door, after its admission: as the subject the door
    * admitted (a connected agent's open work acts as itself), as `tab_list` reads it.
    */
-  async command(caller: AgentCaller, subject: AuthoritySubject, command: AgentTabCommand) {
+  async command(
+    caller: AgentCaller,
+    subject: AuthoritySubject,
+    command: AgentTabCommand,
+    reason?: string,
+  ) {
     let subjectActor = tabActor(caller);
     const work = subject.kind === "binding" ? parseAgentWorkBinding(subject.bindingId) : null;
     if (subject.kind === "binding" && work)
@@ -150,17 +155,29 @@ export class TabToolHandlers {
         authority: { agentBindingId: subject.bindingId, ownerId: caller.userId },
         owner: { kind: "agent", connectionId: work.connectionId },
       };
+    if (caller.kind === "connection")
+      subjectActor.agentActivity = { connectionId: caller.connectionId, reason };
     const result = await this.#tabs.executeCommand(subjectActor, command);
+    if (caller.kind === "connection")
+      this.#work?.liveWork.changed(caller.userId, caller.connectionId);
     return result.type === "tab.open"
       ? { ...result, tab: tabForCaller(await this.#visible(caller), result.tab) }
       : result;
   }
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
     const result = await this.#tabs.close(
-      tabActor(caller),
+      caller.kind === "connection"
+        ? {
+            kind: "connection",
+            caller,
+            agentActivity: { connectionId: caller.connectionId, reason: input.reason },
+          }
+        : tabActor(caller),
       input.tabIds ?? [input.tabId!],
       operationId(caller, operationKey, "tab_close"),
     );
+    if (caller.kind === "connection")
+      this.#work?.liveWork.changed(caller.userId, caller.connectionId);
     const { closed, failed } = result;
     return {
       ...result,

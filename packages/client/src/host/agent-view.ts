@@ -1,30 +1,117 @@
+import type { AgentConnectionListing } from "@opensteer/protocol";
+import { givenResources } from "@opensteer/core";
 import type {
   AgentCommandActivity,
   AgentLive,
   AgentLivePlace,
   AgentOperationView,
 } from "@opensteer/core";
+import { agentDoing } from "./connected-agents-now.js";
 import { agentActing } from "./agent-live.js";
 import {
   agentRequestQuestion,
-  commandActivityRow,
   connectedAgentNamePart,
   namedAgent,
   agentNamePart,
-  type OperationRow,
   type NamedAgent,
 } from "./agent-work.js";
+import { agentWords } from "./connected-agents-copy.js";
 import { workSentence, workWords } from "./agent-work-copy.js";
 import { workTrace, type WorkTraceStep, type WorkTraceStretch } from "./agent-work-trace.js";
 import type { WaitingRequestView } from "./client.js";
 import { earlierPage, type EarlierPage } from "./conversation-presentation.js";
 import {
+  broaderGrant,
+  grantSummaryParts,
+  type GrantNames,
   connectedAgentConnected,
   type ConnectedAgentPhase,
   type HeldConnection,
 } from "./connected-agent-view.js";
-import { liveActionParts } from "./connected-agents-now.js";
-import { plainSentence, type SentencePart } from "./sentence-parts.js";
+import type { AgentHolding } from "./shared-list.js";
+import { formatTimeAgo } from "./thread-list-model.js";
+import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
+
+/** Count each kind granted, leaving out exceptions to wider grants. */
+export function agentAccessLine(
+  grant: HeldConnection["grant"],
+  names: GrantNames,
+): readonly SentencePart[] {
+  if (grant.scope === "everything") return ["May use everything you allow"];
+  const resources = givenResources(grant);
+  const profiles = new Set<string>(
+    resources.flatMap((r) => (r.kind === "browser-profile" ? [r.profileId] : [])),
+  );
+  const devices = new Set([
+    ...resources.flatMap((r) =>
+      r.kind === "device" || (r.kind === "device-thing" && !r.thing.startsWith("app:"))
+        ? [r.deviceId]
+        : [],
+    ),
+    ...(grant.files ?? []),
+  ]);
+  const held = (names.devices ?? []).filter((d) => devices.has(d.id));
+  const browsers = names.profiles.filter((p) => profiles.has(p.id));
+  const guests = resources.filter(
+    (r) =>
+      r.kind === "guest-browser" &&
+      !resources.some((d) => d.kind === "device" && d.deviceId === r.deviceId),
+  );
+  const count = browsers.length + guests.length;
+  const parts: SentencePart[][] = [];
+  if (count > 1) parts.push([`${count} browsers`]);
+  else if (browsers[0]) parts.push(["the browser “", named(browsers[0].name), "”"]);
+  else if (guests.length) parts.push(["the guest browser"]);
+  const other = resources.filter(
+    (r) =>
+      r.kind === "device-apps" ||
+      (r.kind === "device" && !held.some((d) => d.id === r.deviceId)) ||
+      (((r.kind === "device-thing" && r.thing.startsWith("app:")) || r.kind === "plugin") &&
+        !broaderGrant(resources, r)),
+  );
+  for (const kind of ["computer", "phone"] as const) {
+    const group = held.filter((d) => d.kind === kind);
+    if (group.length)
+      parts.push([
+        group.length === 1
+          ? other.length
+            ? `1 ${kind}`
+            : named(group[0]!.name)
+          : `${group.length} ${kind}s`,
+      ]);
+  }
+  for (const word of grantSummaryParts({ ...grant, resources: other, tasks: false }, names))
+    parts.push([word]);
+  if (grant.tasks && !parts.length) return ["May start tasks"];
+  if (grant.tasks) parts.push(["start tasks"]);
+  return parts.length
+    ? [
+        "May use ",
+        ...parts.flatMap((p, i) => (i ? [i === parts.length - 1 ? " and " : ", ", ...p] : p)),
+      ]
+    : ["May use nothing yet"];
+}
+
+export function holdingCount(holdings: readonly AgentHolding[]) {
+  return (["tab", "task"] as const)
+    .flatMap((kind) => {
+      const n = holdings.filter((h) => h.kind === kind).length;
+      return n ? [`${n} ${kind}${n === 1 ? "" : "s"}`] : [];
+    })
+    .join(", ");
+}
+
+export function agentDockTime(status: Pick<AgentStatusLine, "tone" | "at">, now: Date) {
+  const { at } = status;
+  if (!at) return null;
+  const time = formatTimeAgo(at, now, status.tone === "quiet" ? "on " : "");
+  return time && status.tone === "quiet"
+    ? workWords("work.worked", { time: time.replace(/^(\d+)m ago$/u, "$1 min ago") })
+    : time;
+}
+
+export const holdingControl = (holding: AgentHolding) =>
+  holding.kind === "tab" ? "Close" : "Stop";
 
 /**
  * A connected agent's one view: everything it did through this Opensteer, oldest first, one day
@@ -33,16 +120,15 @@ import { plainSentence, type SentencePart } from "./sentence-parts.js";
  * so nothing here divides its work; it is one history, read from `connections.activity`.
  */
 
-/** One entry of a day: a stretch of steps in one place, or a command sent through the door. */
-export type AgentHistoryItem =
-  | { readonly kind: "stretch"; readonly key: string; readonly stretch: WorkTraceStretch }
-  | { readonly kind: "command"; readonly key: string; readonly row: OperationRow };
-
 export interface AgentHistoryDay {
   readonly day: string;
   /** When its first entry happened: what `agentHistoryDayLabel` names. */
   readonly when: Date;
-  readonly items: readonly AgentHistoryItem[];
+  readonly items: readonly WorkTraceStretch[];
+}
+
+function workEnded(step: WorkTraceStep) {
+  return step.state === "done" || step.state === "failed" || step.state === "unknown";
 }
 
 export interface AgentHistory {
@@ -57,8 +143,9 @@ export interface AgentHistory {
   readonly moreFailed: boolean;
   /** Read, and it has never done anything here. */
   readonly empty: boolean;
-  /** Its newest step, or null before its first. */
+  /** Its most recent work, excluding calls refused before they ran. */
   readonly latest: WorkTraceStep | null;
+  readonly current?: WorkTraceStretch | undefined;
 }
 
 /** The pages of `connections.activity` read so far, newest first, as the Home lists them. */
@@ -89,6 +176,9 @@ export function agentHistory(input: {
   /** Maps each operation to how the person is shown it (a Mac app by its approved name). */
   readonly shown?: (operations: readonly AgentOperationView[]) => readonly AgentOperationView[];
   readonly sharedDeviceName?: string | null;
+  readonly liveId?: string | undefined;
+  /** The tasks it started that work now. */
+  readonly tasks?: readonly { readonly id: string }[] | undefined;
 }): AgentHistory {
   const { page } = input;
   const read = page?.operations ?? [];
@@ -97,40 +187,35 @@ export function agentHistory(input: {
     (left, right) =>
       Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id),
   );
+  const working = new Set(
+    input.tasks?.flatMap(({ id }) => {
+      const last = events.findLast((event) => !("tool" in event) && event.task?.id === id);
+      return last ? [last.id] : [];
+    }),
+  );
 
-  // A command or day boundary ends a stretch, even if the next operation uses the same app.
-  // Build each day's items in order so a summary never swallows an intervening command.
   const days: AgentHistoryDay[] = [];
-  const pending: AgentOperationView[] = [];
-  let items: AgentHistoryItem[] = [];
-  let current: WorkTraceStep | null = null;
   let latest: WorkTraceStep | null = null;
-  function flush() {
-    if (!pending.length) return;
-    const trace = workTrace(pending, { sharedDeviceName: input.sharedDeviceName ?? null });
-    pending.length = 0;
-    if (trace.current?.state === "active" || trace.current?.state === "asking")
-      current = trace.current;
-    latest = current ?? trace.current;
-    for (const stretch of trace.stretches)
-      items.push({ kind: "stretch", key: stretch.key, stretch });
-  }
-  for (const event of events) {
-    const when = new Date(event.createdAt);
+  let current: WorkTraceStretch | undefined;
+  for (let i = 0; i < events.length;) {
+    const when = new Date(events[i]!.createdAt);
     const day = when.toDateString();
-    if (days.at(-1)?.day !== day) {
-      flush();
-      current = null;
-      items = [];
-      days.push({ day, when, items });
-    }
-    if ("tool" in event) pending.push(event);
-    else {
-      flush();
-      items.push({ kind: "command", key: event.id, row: commandActivityRow(event) });
+    const start = i++;
+    while (i < events.length && new Date(events[i]!.createdAt).toDateString() === day) i++;
+    const trace = workTrace(events.slice(start, i), {
+      sharedDeviceName: input.sharedDeviceName ?? null,
+      liveId: input.liveId,
+      working,
+    });
+    days.push({ day, when, items: trace.stretches });
+    for (const row of trace.stretches) {
+      for (const step of row.steps) {
+        if (step.id === input.liveId && step.state === "active") current = row;
+        if (workEnded(step) && (!latest || Date.parse(step.at) >= Date.parse(latest.at)))
+          latest = step;
+      }
     }
   }
-  flush();
 
   const more = page?.nextBefore
     ? earlierPage(
@@ -147,14 +232,8 @@ export function agentHistory(input: {
     moreFailed: input.failed && !!page,
     empty: page !== undefined && page !== null && !known && !more,
     latest,
+    current,
   };
-}
-
-/** When the agent last did anything this view knows of: for a quiet time beside its status. */
-export function agentHistoryLastAt(history: AgentHistory): string | null {
-  const item = history.days.at(-1)?.items.at(-1);
-  if (!item) return null;
-  return item.kind === "command" ? item.row.at : item.stretch.lastAt;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -169,13 +248,14 @@ export function agentHistoryLastAt(history: AgentHistory): string | null {
  */
 export type AgentDockState = "working" | "asking" | "quiet" | "stopped" | "ended";
 
-/** The dock line's tone: a quiet agent whose latest step failed says so. */
-export type AgentStatusTone = "working" | "asking" | "failed" | "quiet" | "ended";
+export type AgentStatusTone = "working" | "asking" | "quiet" | "ended";
 
 export interface AgentStatusLine {
   readonly tone: AgentStatusTone;
   readonly text: string;
   readonly parts: readonly SentencePart[];
+  readonly place?: readonly SentencePart[];
+  readonly more?: string;
   /** Whether `parts` name its place plainly (a step's headline) rather than in a sentence. */
   readonly plainNames: boolean;
   /** While it works or asks, when that began: for a running clock (`workClock`). */
@@ -214,20 +294,33 @@ export interface AgentDock {
   readonly noComposer: string;
 }
 
+/** Stop leaves its tabs as they are: said only of an agent that can have some. */
+function mayHaveTabs(grant: HeldConnection["grant"]): boolean {
+  return (
+    grant.scope === "everything" ||
+    givenResources(grant).some(
+      ({ kind }) => kind === "browser-profile" || kind === "guest-browser" || kind === "device",
+    )
+  );
+}
+
 export function agentDock(input: {
-  readonly connection: HeldConnection;
+  readonly connection: HeldConnection & Pick<AgentConnectionListing, "tasks" | "stoppedWork">;
   readonly phase: ConnectedAgentPhase;
   readonly live: AgentLive | null;
   /** Its pending asks, oldest first. */
   readonly asks: readonly WaitingRequestView[];
   /** Its newest step as its history reads it (`AgentHistory.latest`). */
   readonly latest: WorkTraceStep | null;
+  readonly pageTitle?: string | undefined;
+  readonly current?: WorkTraceStretch | undefined;
 }): AgentDock {
   const { connection, live } = input;
   const agent = namedAgent(connection, connection.verificationWithdrawnAt);
   const agentName = agentNamePart(agent);
   // A control names the agent as the Agents list does: plain once verified, else quoted.
   const controlName = connectedAgentNamePart(agent);
+  const tabsStay = mayHaveTabs(connection.grant) ? [" ", workWords("work.tabsStay")] : [];
   const ask = input.asks[0] ?? null;
   const state: AgentDockState = !connectedAgentConnected(input.phase)
     ? "ended"
@@ -251,8 +344,7 @@ export function agentDock(input: {
     since: times.since ?? null,
     at: times.at ?? null,
   });
-  const latest = input.latest;
-  const settled = latest && latest.state !== "active" && latest.state !== "asking" ? latest : null;
+  const lastAt = input.latest && workEnded(input.latest) ? input.latest.at : undefined;
   let status: AgentStatusLine;
   switch (state) {
     case "ended":
@@ -261,14 +353,42 @@ export function agentDock(input: {
         workSentence(input.phase === "expired" ? "work.ended.expired" : "work.ended.revoked", {
           agent: agentName,
         }),
-        { at: settled?.at },
+        { at: lastAt },
       );
       break;
-    case "stopped":
-      status = line("ended", [workWords("work.stopped")], {
-        at: connection.stoppedAt ?? undefined,
-      });
+    case "stopped": {
+      if (connection.stopPending) {
+        status = line("ended", [
+          agentWords("agents.row.stopping"),
+          "\n",
+          agentWords("agent.status.stoppingDetail"),
+        ]);
+        break;
+      }
+      const count = connection.stoppedWork?.tasks ?? 0;
+      const stopped = workSentence(
+        count > 1 ? "work.youStoppedMany" : count ? "work.youStoppedOne" : "work.youStopped",
+        { agent: controlName },
+        { count },
+      );
+      status = line(
+        "ended",
+        [
+          ...stopped,
+          " ",
+          workWords(
+            connection.stoppedWork?.automations
+              ? "work.automationsStayStopped"
+              : "work.staysStopped",
+          ),
+          ...tabsStay,
+        ],
+        {
+          at: connection.stoppedAt ?? undefined,
+        },
+      );
       break;
+    }
     case "asking":
       status = line("asking", [agentRequestQuestion(ask!.request)], {
         since: ask!.request.createdAt,
@@ -276,33 +396,36 @@ export function agentDock(input: {
       break;
     case "working": {
       const newest = live?.operations.at(-1);
-      status = newest
-        ? line("working", liveActionParts(newest), { since: newest.since }, true)
-        : line("working", workSentence("work.working", { agent: agentName }), {
-            since: live?.lastActivityAt,
-          });
+      const { parts, ...details } = agentDoing(live, input.pageTitle, input.current?.reason);
+      status = {
+        ...line("working", parts, { since: newest?.since ?? live?.lastActivityAt }, true),
+        ...details,
+      };
       break;
     }
     case "quiet":
-      status = settled
-        ? line(
-            settled.state === "failed" ? "failed" : "quiet",
-            settled.headlineParts,
-            { at: settled.at },
-            true,
-          )
-        : line("quiet", workSentence("work.idle", { agent: agentName }));
+      status = line("quiet", [], { at: lastAt });
       break;
   }
   if (connection.refused && state !== "ended")
-    status = line("ended", [connection.refused], { at: settled?.at });
+    status = line("ended", [connection.refused], { at: lastAt });
   const control = (kind: AgentControl["kind"]): AgentControl => {
     const labelParts = workSentence(kind === "stop" ? "work.stop" : "work.resume", {
       agent: controlName,
     });
-    const detailParts = workSentence(kind === "stop" ? "work.stopDetail" : "work.resumeDetail", {
-      agent: controlName,
-    });
+    const count = connection.tasks?.length ?? 0;
+    const does = workSentence(
+      kind === "resume"
+        ? "work.resumeDetail"
+        : count > 1
+          ? "work.stopMany"
+          : count
+            ? "work.stopOne"
+            : "work.stopDetail",
+      { agent: controlName },
+      { count },
+    );
+    const detailParts = kind === "stop" ? [...does, ...tabsStay] : does;
     return {
       kind,
       word: workWords(kind === "stop" ? "dock.stop" : "dock.resume"),

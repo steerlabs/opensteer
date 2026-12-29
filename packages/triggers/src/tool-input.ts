@@ -1,4 +1,5 @@
 import { OpensteerError } from "@opensteer/core";
+import { cronLimitReason } from "./bounds.js";
 import { TriggerSourceSchema, type TriggerSource, type TriggerSourceInput } from "./models.js";
 
 const scheduleOnlyFields = ["at", "cron", "payload", "timezone"] as const;
@@ -18,6 +19,8 @@ export function triggerSourceFromInput(input: TriggerSourceInput): TriggerSource
     if (input.timezone === undefined) {
       throw badRequest('source kind "schedule" with cron requires timezone as an IANA name');
     }
+    const reason = cronLimitReason(input.cron.trim());
+    if (reason) throw badRequest(reason);
     return TriggerSourceSchema.parse({
       kind: "schedule",
       schedule: {

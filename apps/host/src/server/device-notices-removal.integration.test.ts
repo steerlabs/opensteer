@@ -86,7 +86,7 @@ it("tells both owner sessions and keeps the notice out of a full access agent’
     ).execute();
     expect(notice).toMatchObject({
       agentConnectionId: agent.id,
-      body: "“Data app agent” can now use everything you allow",
+      body: "“Data app agent” can now use everything you allow, except browsers made for other agents",
     });
     await host.runtime.notifications.drain();
     for (const session of [first, second]) {
@@ -182,6 +182,16 @@ it("answers a direct change with exactly its own notice and leaves an approved p
   expect(update).toMatchObject({ ok: true, data: { accessNoticeId: second.id } });
   const agent = await connectAgent(host, { scope: "selected", tasks: true, resources: [] });
   try {
+    const forbidden = await agent.call("opensteer_command", {
+      command: {
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: true, resources: [] },
+        newBrowser: { homeRunnerId: null },
+      },
+    });
+    expect(forbidden.isError).toBe(true);
     const proposal = await agent.call("opensteer_command", {
       command: {
         type: "connection.update",
@@ -201,7 +211,11 @@ it("answers a direct change with exactly its own notice and leaves an approved p
     expect(approved.ok).toBe(true);
     const added = await agentAccessNotices(host.store.database, host.ownerId, new Date())
       .where("agentConnectionId", "=", agent.id)
-      .where("body", "=", "“Data app agent” can now use everything you allow")
+      .where(
+        "body",
+        "=",
+        "“Data app agent” can now use everything you allow, except browsers made for other agents",
+      )
       .executeTakeFirstOrThrow();
     expect(JSON.stringify(approved)).not.toContain(added.id);
     const outcome = await agent.call("opensteer_request_read", { requestId });
@@ -259,7 +273,7 @@ it("records one notice for a new agent and each grant of a new place, even on th
   expect(notices.map((row) => row.body)).toEqual([
     "“Helper” can now use “Laptop”",
     "“Helper” can now use “Laptop”",
-    "“Helper” can now use your tasks",
+    expect.stringContaining("“Helper” can now run tasks with files and commands on "),
     "“Helper” connected",
   ]);
   expect(new Set(notices.map((row) => row.id)).size).toBe(4);

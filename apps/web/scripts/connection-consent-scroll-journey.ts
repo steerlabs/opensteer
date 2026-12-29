@@ -25,8 +25,8 @@ const artifactDirectory = path.resolve(
     path.join(tmpdir(), "opensteer-connection-consent-e2e"),
 );
 // The mock Host's waiting consent (`mockConsentRequestId`), on the scene with every choice shown.
-const consentPath =
-  "/mcp-authorization?request=mockconsentrequest0000000000000000000000000&mock-agents=pair";
+const requestId = "mockconsentrequest0000000000000000000000000";
+const consentPath = `/mcp-authorization?request=${requestId}&mock-agents=pair`;
 const windows = [
   { name: "a short desktop window", width: 1280, height: 520 },
   { name: "a phone held sideways", width: 740, height: 360 },
@@ -58,6 +58,39 @@ const measure = (page: Page) =>
     };
   });
 
+async function checkColumns(page: Page, name: string, picture?: string) {
+  await check(`${name} · the browser and device labels and switches line up`, async () => {
+    const browser = page.locator('.device-tree > [data-rule="new"]');
+    await browser.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    if (picture) {
+      await browser.evaluate((row) => row.scrollIntoView({ block: "start" }));
+      await page.screenshot({ path: path.join(artifactDirectory, picture) });
+    }
+    const observed = await browser.evaluate((row) => {
+      const devices = row.parentElement!.querySelectorAll(
+        ".device-tree__device > .device-tree__row:has(.switch)",
+      );
+      const [own, ...others] = [row, ...devices].map((item) => ({
+        title: item.querySelector(".card__row-title")!.getBoundingClientRect().left,
+        detail: item.querySelector(".card__row-detail")!.getBoundingClientRect().left,
+        toggle: item.querySelector(".switch")!.getBoundingClientRect().right,
+      }));
+      return { browser: own!, devices: others };
+    });
+    const own = observed.browser;
+    expectThat(observed, observed.devices.length > 0, "no device switches to compare");
+    for (const device of observed.devices) {
+      expectThat(
+        observed,
+        own.title === device.title && own.detail === device.detail && own.toggle === device.toggle,
+        "the browser row and a device row use different columns",
+      );
+    }
+    return observed;
+  });
+}
+
 try {
   for (const size of windows) {
     const context = await web.browser.newContext({
@@ -71,6 +104,27 @@ try {
     await page.goto(`${web.origin}${consentPath}`);
     await page.locator(".form-actions .btn--primary").waitFor();
     await page.evaluate(() => document.fonts.ready);
+
+    await check(`${size.name} · the computer picker fits the browser row`, async () => {
+      const browser = page.locator('.device-tree > [data-rule="new"]');
+      const observed = await browser.evaluate((row) => {
+        const menu = row.querySelector("select")!.getBoundingClientRect();
+        const text = row.querySelector(".card__row-body")!.getBoundingClientRect();
+        const mark = row.querySelector(".device-tree__mark")!.getBoundingClientRect();
+        const control = row.querySelector(".settings-switch-target")!.getBoundingClientRect();
+        return {
+          menu: menu.toJSON(),
+          below: menu.top >= text.bottom && menu.left === mark.left && menu.right === control.right,
+          beside: menu.left >= text.right && menu.right <= control.left,
+        };
+      });
+      expectThat(
+        observed,
+        size.width === 390 ? observed.below : observed.beside,
+        "the picker should span the row below the text on a phone and sit beside it otherwise",
+      );
+      return observed;
+    });
 
     await check(`${size.name} · the page fits the window and owns its scroll`, async () => {
       const observed = await measure(page);
@@ -144,6 +198,13 @@ try {
       );
       return observed;
     });
+    await checkColumns(page, size.name, size.width === 390 ? "phone.png" : undefined);
+    if (size.width === 390) {
+      await page.goto(
+        `${web.origin}/settings/external-agents/waiting/${requestId}?mock-agents=pair`,
+      );
+      await checkColumns(page, "Settings on a phone", "settings-phone.png");
+    }
     await context.close();
   }
 

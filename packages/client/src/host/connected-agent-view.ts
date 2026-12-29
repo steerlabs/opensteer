@@ -66,7 +66,7 @@ export interface ConnectedAgentIdentity {
   /** The consented redirect's host, or null when the Home proves none. */
   readonly origin: string | null;
   readonly local: boolean;
-  /** A provider logo, only for a platform the Home verified; never guessed from a domain. */
+  /** A service mark chosen only from the Home’s recorded sign-in destinations. */
   readonly providerId: string | null;
   readonly initial: string;
   /** Who it is, in the Home's words where the Home said. */
@@ -167,15 +167,22 @@ export interface GrantNames {
 }
 
 export function connectedAgentIdentity(
-  source: Pick<AgentConnection, "label" | "clientName"> &
-    Partial<
-      Pick<AgentConnection, "client" | "identity" | "identityAtConsent" | "verificationWithdrawnAt">
+  source: Pick<AgentConnection, "label" | "clientName"> & { readonly expected?: boolean } & Partial<
+      Pick<
+        AgentConnection,
+        "client" | "credential" | "identity" | "identityAtConsent" | "verificationWithdrawnAt"
+      >
     >,
   redirectUri?: string,
   withdrawnAt?: string | null,
 ): ConnectedAgentIdentity {
   const redirect = redirectUri ?? source.client?.redirectOrigin ?? null;
-  const { who, name: label, initial, providerId } = namedAgent(source, withdrawnAt, redirectUri);
+  const {
+    who,
+    name: label,
+    initial,
+    providerId,
+  } = namedAgent(source, withdrawnAt, redirectUri, source.expected);
   return {
     label,
     clientName: source.clientName,
@@ -305,7 +312,7 @@ function rowLine(
       // An agent asks before it acts or not, as its page says; a chat's modes are its tasks' own.
       mode: connection.bridge
         ? modeLabel(connection.accessMode)
-        : accessCopy.mode[connection.accessMode][2],
+        : accessCopy.mode[connection.accessMode][1],
     });
     // A chat says where it listens first, beside what it can use like any connected agent.
     const where = connection.bridge ? chatFacts(connection, phase)?.whereParts : undefined;
@@ -457,8 +464,12 @@ export function connectedAgentStatus(
       // A stopped agent's page says so; Resume is in its agent view, beside its work.
       if (connection.stoppedAt)
         return {
-          label: agentWords("agent.status.stopped"),
-          detail: agentWords("agent.status.stoppedDetail"),
+          label: agentWords(
+            connection.stopPending ? "agents.row.stopping" : "agent.status.stopped",
+          ),
+          detail: agentWords(
+            connection.stopPending ? "agent.status.stoppingDetail" : "agent.status.stoppedDetail",
+          ),
           tone: "attention",
           steps: [],
         };
@@ -658,7 +669,7 @@ export interface AgentGrantDraft {
    * A new dedicated profile to create before approving. `homeRunnerId` null lets the Home
    * place it, while where profiles can live is not read yet.
    */
-  readonly newProfile: { readonly homeRunnerId: string | null } | null;
+  readonly newProfile: { readonly homeRunnerId: string | null; readonly onUpdate?: boolean } | null;
   /**
    * What a switch turned off while this draft is edited: the entries there were, which On brings
    * back as they were (`turnOff`). Never part of the grant, and gone with the page.
@@ -812,17 +823,14 @@ export function shownDraft(
 const sameToolNames = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((name) => b.includes(name)));
 
-/** The profiles a draft shares that already hold sign-ins: each earns the honest warning. */
+/** Named browser choices for the sign-in warning. */
 export function draftSharedProfiles(draft: AgentGrantDraft, names: GrantNames): readonly string[] {
   if (draft.scope !== "selected") return [];
-  return draft.resources.flatMap((resource) =>
-    resource.kind === "browser-profile"
-      ? [
-          names.profiles.find(({ id }) => id === resource.profileId)?.name ??
-            agentWords("agents.row.someProfile"),
-        ]
-      : [],
-  );
+  return draft.resources.flatMap((resource) => {
+    if (resource.kind !== "browser-profile") return [];
+    const profile = names.profiles.find(({ id }) => id === resource.profileId);
+    return profile ? [profile.name] : [];
+  });
 }
 
 export function sameGrant(left: AgentGrant, right: AgentGrant): boolean {

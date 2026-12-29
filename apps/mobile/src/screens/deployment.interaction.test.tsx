@@ -332,7 +332,7 @@ describe("Settings screen", () => {
       AI: { name: "SettingsAI", params: { deploymentId: "dep_1" } },
       Plugins: { name: "SettingsPlugins", params: { deploymentId: "dep_1" } },
       "Sign-ins": { name: "SettingsSignIns", params: { deploymentId: "dep_1" } },
-      "Connected agents": { name: "SettingsExternalAgents", params: { deploymentId: "dep_1" } },
+      Agents: { name: "SettingsExternalAgents", params: { deploymentId: "dep_1" } },
       Messaging: { name: "SettingsMessaging", params: { deploymentId: "dep_1" } },
       "Set up Opensteer": { name: "SettingsSetup", params: { deploymentId: "dep_1" } },
       General: { name: "SettingsGeneral", params: { deploymentId: "dep_1" } },
@@ -344,8 +344,8 @@ describe("Settings screen", () => {
       rowsOf("agents")
         .slice(0, 3)
         .map((row) => row.label),
-    ).toEqual(["Devices", "Plugins", "Connected agents"]);
-    expect(rowsOf("agents").find((row) => row.label === "Connected agents")).toMatchObject({
+    ).toEqual(["Devices", "Plugins", "Agents"]);
+    expect(rowsOf("agents").find((row) => row.label === "Agents")).toMatchObject({
       symbol: "agents",
     });
     for (const [label, destination] of Object.entries(destinations)) {

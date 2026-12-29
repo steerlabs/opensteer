@@ -30,6 +30,7 @@ import { jsonValue } from "./store-primitives.js";
 import {
   taskPageThreadsFromRows,
   threadLatestRunStatus,
+  threadQueuedForAgent,
   threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
@@ -106,6 +107,7 @@ export async function publishThreadSummaryValues(
     ])
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
+    .select((schema === "current" ? threadQueuedForAgent : sql<null>`null`).as("queuedForAgent"))
     // Older migrations publish summaries before 0256 adds the rewind boundary.
     .select((schema === "current" ? threadLatestRunStatus : sql<null>`null`).as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))

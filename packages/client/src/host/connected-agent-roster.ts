@@ -1,5 +1,6 @@
 import type { AgentConnection, AgentConnectionListing } from "@opensteer/protocol";
 import { agentPlaceParts, namedAgent, type NamedAgent } from "./agent-work.js";
+import { agentWords } from "./connected-agents-copy.js";
 import { workWords } from "./agent-work-copy.js";
 import { workTrace } from "./agent-work-trace.js";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./connected-agent-view.js";
 import type { ConnectedAgentUpdateResult, ConnectedAgentsClient } from "./connected-agents.js";
 import type { ConnectedAgentNow } from "./connected-agents-now.js";
-import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
+import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /* ------------------------------------------------------------------------- *
  * A name in the person's own list.
@@ -187,7 +188,7 @@ export interface ConnectedAgentRosterLine {
   readonly placeParts: readonly SentencePart[];
   /** When it last worked, as far as this app knows: for a quiet time beside it (`formatTimeAgo`). */
   readonly lastUsedAt: string | null;
-  readonly connection: AgentConnection;
+  readonly connection: HeldConnection<AgentConnectionListing>;
 }
 
 const latestOf = (...times: readonly (string | null | undefined)[]): string | null =>
@@ -238,12 +239,18 @@ export function connectedAgentRoster(input: {
       distinction: distinctions.get(connection.id) ?? null,
       connection,
     };
-    const stopped = connection.refused ?? (connection.stoppedAt ? workWords("work.stopped") : null);
+    const stopped =
+      connection.refused ??
+      (connection.stoppedAt
+        ? connection.stopPending
+          ? agentWords("agents.row.stopping")
+          : workWords("work.stopped")
+        : null);
     const live = stopped
       ? undefined
       : input.now.find((entry) => entry.connectionId === connection.id && entry.state !== "quiet");
     if (live) {
-      const place = live.places[0];
+      const place = live.places.at(-1);
       return {
         ...base,
         state: live.state === "asking" ? "asking" : "working",
@@ -251,7 +258,12 @@ export function connectedAgentRoster(input: {
         headlineParts: live.actionParts,
         detailParts: null,
         place: place?.name ?? null,
-        placeParts: place ? agentPlaceParts(place, input.sharedDeviceName) : [],
+        placeParts: place
+          ? agentPlaceParts(
+              place,
+              place.grant.kind === "browser-profile" ? place.device?.name : input.sharedDeviceName,
+            )
+          : [],
         lastUsedAt: latestOf(connection.lastUsedAt, live.lastActivityAt),
       };
     }
@@ -261,13 +273,12 @@ export function connectedAgentRoster(input: {
         })
       : null;
     const step = trace?.current ?? null;
-    const stretch = step
-      ? trace?.stretches.find((candidate) => candidate.steps.includes(step))
-      : undefined;
+    const stretch = trace?.stretches[0];
     const where = {
       place: stretch?.place.name ?? null,
       placeParts: stretch?.place.parts ?? [],
-      lastUsedAt: latestOf(connection.lastUsedAt, step?.at),
+      // Its latest step, as its own page says; it may have looked at what it can use since.
+      lastUsedAt: step?.at ?? connection.lastUsedAt,
     };
     if (stopped) {
       const headlineParts = [stopped];
@@ -294,4 +305,15 @@ export function connectedAgentRoster(input: {
       right.connection.createdAt.localeCompare(left.connection.createdAt) ||
       left.connectionId.localeCompare(right.connectionId),
   );
+}
+
+/** Name the current app and computer together, even when the reason already names the app. */
+export function agentStepParts(
+  line: Pick<ConnectedAgentRosterLine, "headline" | "headlineParts" | "place" | "placeParts">,
+) {
+  const repeatsPlace = line.place && line.headline?.endsWith(" in " + line.place);
+  return joinSentenceParts([
+    line.headlineParts,
+    repeatsPlace ? line.placeParts.slice(2) : line.placeParts,
+  ]);
 }

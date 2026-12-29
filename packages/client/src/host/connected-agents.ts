@@ -1,10 +1,14 @@
+import { signInWarningBeforeAgreement } from "../access/agent-sign-in-warning.js";
+import { accessAtConsent } from "../access/client.js";
 import { createClientRead, type ClientRead } from "../reads/client-read.js";
 import { createClientActionFamily, type ClientAction } from "../actions/client-action.js";
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
+  agentGrantMaxResources,
   BrowserProfileIdSchema,
   hostExposurePolicy,
   RunnerIdSchema,
+  type RunnerId,
   type AgentConnectionId,
   type AgentGrant,
   type IdentityConfig,
@@ -22,10 +26,14 @@ import {
   type PersonalRemoteAdministrationStatus,
 } from "@opensteer/protocol";
 import { accessModeOptions } from "./access-modes.js";
+import { isProfileRoomError } from "./browser-profile-settings.js";
 import { agentActivityRevision } from "./agent-live.js";
-import { connectAgent, type ConnectAgent } from "./agent-setup.js";
+import { agentServiceOrigins, connectAgent, type ConnectAgent } from "./agent-setup.js";
 import {
+  connectedAgentIdentity,
   connectionStateEnded,
+  draftFromGrant,
+  grantFromDraft,
   toggleDraftResource,
   type AgentGrantDraft,
 } from "./connected-agent-view.js";
@@ -36,6 +44,7 @@ import { formatRelativeTime } from "./thread-list-model.js";
 import { remoteRoute, remoteRouteStallsAt } from "./remote-access.js";
 
 export interface ConnectedAgentsSnapshot {
+  readonly previouslyConnected?: boolean;
   /** As the Home lists them, each with its newest step (`latestOperation`). */
   readonly connections: readonly AgentConnectionListing[] | null;
   readonly error: string | null;
@@ -57,6 +66,7 @@ export type ConnectedAgentAction = "revoke" | "update" | "remove" | "stop" | "re
 
 /** What an edit sends: the revision it was made against, and only what changed. */
 export interface ConnectedAgentUpdate {
+  readonly newBrowser?: { homeRunnerId: RunnerId | null };
   readonly expectedRevision: number;
   readonly label?: string;
   readonly accessMode?: ThreadAccessMode;
@@ -66,7 +76,7 @@ export type ConnectedAgentUpdateResult =
   | { readonly kind: "saved"; readonly connection: AgentConnection }
   | { readonly kind: "conflict" }
   | { readonly kind: "gone" }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed"; readonly noRoom?: true };
 
 const noRevokes: ReadonlySet<string> = new Set();
 const resources = new WeakMap<HostClient, ConnectedAgentsClient>();
@@ -91,14 +101,17 @@ type ConnectedAgentsHost = Pick<
   Pick<ChatScreenHost, "dispatch" | "rpc">;
 
 async function readConnectedAgents(client: Pick<ConnectedAgentsHost, "rpc">, signal?: AbortSignal) {
-  const { connections, endedConnections } = unwrapRpcResult(
+  const { connections, endedConnections, previouslyConnected } = unwrapRpcResult(
     await client.rpc["connections.list"]({}, signal ? { signal } : undefined),
   );
-  return endedConnections.length
-    ? [...connections, ...endedConnections].sort(
-        (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
-      )
-    : connections;
+  return {
+    previouslyConnected: previouslyConnected === true,
+    connections: endedConnections.length
+      ? [...connections, ...endedConnections].sort(
+          (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
+        )
+      : connections,
+  };
 }
 
 /** Each agent's live history revision (`agentActivityRevision`), for those the Home has told of. */
@@ -110,6 +123,15 @@ function activityRevisions(
     const revision = agentActivityRevision(live);
     if (revision !== null) revisions.set(id, revision);
   }
+  // The list shows task membership and titles. Streaming reorders the same rows.
+  revisions.set(
+    "tasks",
+    JSON.stringify(
+      (snapshot.activeTasks ?? [])
+        .map(({ thread }) => [thread.id, thread.originConnectionId, thread.title] as const)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    ),
+  );
   return revisions;
 }
 
@@ -135,6 +157,8 @@ export class ConnectedAgentsClient {
   #release: (() => void) | null = null;
   #starts = 0;
   #action: ClientAction<never, unknown> | null = null;
+  // A confirmed press stands until a list read begun after it succeeds, even if a refresh fails.
+  readonly #confirmed = new Map<string, { stoppedAt: string | null }>();
   #revoked = new Set<string>();
   constructor(client: ConnectedAgentsHost) {
     this.#state = {
@@ -150,9 +174,14 @@ export class ConnectedAgentsClient {
     this.read = createClientRead(client, {
       key: "connected-agents",
       label: "connected agents",
-      read: (signal) => {
+      read: async (signal) => {
         this.#readAt = activityRevisions(client.getSnapshot());
-        return readConnectedAgents(client, signal);
+        const confirmed = [...this.#confirmed];
+        const list = await readConnectedAgents(client, signal);
+        if (!signal.aborted)
+          for (const [id, press] of confirmed)
+            if (this.#confirmed.get(id) === press) this.#confirmed.delete(id);
+        return list;
       },
       // Read again when the Home says connections changed, and when an agent's history moved
       // past the revision the list was read at: each one's newest step comes with the list. A
@@ -181,7 +210,7 @@ export class ConnectedAgentsClient {
         });
       },
       reconcile: async (connectionId) => {
-        const connections = await readConnectedAgents(client);
+        const { connections } = await readConnectedAgents(client);
         const row = connections.find((candidate) => candidate.id === connectionId);
         // Only an ended state proves it: a paused chat, or a state this app does not know, is
         // not a Disconnect.
@@ -205,6 +234,8 @@ export class ConnectedAgentsClient {
           if (result.type !== "connection.update") return { kind: "failed" };
           return { kind: "saved", connection: result.connection };
         } catch (error) {
+          if (update.newBrowser && isProfileRoomError(error))
+            return { kind: "failed", noRoom: true };
           const code = classifyClientFailure(error).code;
           if (code === "conflict") return { kind: "conflict" };
           if (code === "not_found") return { kind: "gone" };
@@ -227,7 +258,8 @@ export class ConnectedAgentsClient {
     // Stop and Resume are level states on the connection: pressing either again changes nothing,
     // and the list says which holds, so a press whose answer was lost is confirmed by reading it.
     const stoppedNow = async (connectionId: string) =>
-      (await readConnectedAgents(client)).find(({ id }) => id === connectionId)?.stoppedAt ?? null;
+      (await readConnectedAgents(client)).connections.find(({ id }) => id === connectionId)
+        ?.stoppedAt ?? null;
     this.#stops = createClientActionFamily(client, {
       label: "stop this agent",
       done: "stopped",
@@ -264,7 +296,14 @@ export class ConnectedAgentsClient {
     const read = this.read.getSnapshot(),
       action = this.#action?.getSnapshot();
     const issue = action?.issue ?? read.issue;
-    const connections = read.status === "ready" ? read.data : null;
+    let connections = read.status === "ready" ? read.data.connections : null;
+    if (!connections) this.#confirmed.clear();
+    else if (this.#confirmed.size)
+      connections = connections.map((row) => {
+        const press = this.#confirmed.get(row.id);
+        if (!press || connectionStateEnded(row.state)) return row;
+        return { ...row, stoppedAt: press.stoppedAt, stopPending: press.stoppedAt !== null };
+      });
     // A revoke stays this client's own fact only until the Home lists its outcome.
     if (connections && this.#revoked.size) {
       for (const id of this.#revoked) {
@@ -274,6 +313,7 @@ export class ConnectedAgentsClient {
     }
     this.#publish({
       connections,
+      previouslyConnected: read.status === "ready" && read.data.previouslyConnected,
       issue,
       error: issue ? presentClientIssue(issue).title : null,
       readFailed: read.issue !== null,
@@ -343,7 +383,16 @@ export class ConnectedAgentsClient {
       // The saved connection, with the newest step the list last said for it.
       const connections = this.#state.connections?.map((row) =>
         row.id === connectionId
-          ? { ...result.connection, latestOperation: row.latestOperation }
+          ? {
+              ...result.connection,
+              latestOperation: row.latestOperation,
+              ...(result.connection.stoppedAt && result.connection.stopPending === undefined
+                ? {
+                    stopPending:
+                      row.stoppedAt === result.connection.stoppedAt ? row.stopPending : true,
+                  }
+                : {}),
+            }
           : row,
       );
       if (connections) this.#publish({ connections });
@@ -365,7 +414,7 @@ export class ConnectedAgentsClient {
   };
   /**
    * Stop: every call the agent makes is refused until Resume. Once the Home confirms, the list
-   * shows it stopped at once; the read that follows says exactly how it stands.
+   * offers Resume at once. The local mark never dates a completed Stop: only the Home can.
    */
   stop = (connectionId: AgentConnectionId): Promise<boolean> =>
     this.#setStopped(this.#stops.for(connectionId), "stop", connectionId, new Date().toISOString());
@@ -380,12 +429,11 @@ export class ConnectedAgentsClient {
   ): Promise<boolean> {
     const outcome = await this.#run(action, kind, connectionId, connectionId);
     if (outcome.kind !== "confirmed") return false;
-    const connections = this.#state.connections?.map((row) =>
-      row.id === connectionId && (row.stoppedAt === null) !== (stoppedAt === null)
-        ? { ...row, stoppedAt }
-        : row,
-    );
-    if (connections) this.#publish({ connections });
+    const row = this.#state.connections?.find(({ id }) => id === connectionId);
+    if (row && (row.stoppedAt === null) !== (stoppedAt === null)) {
+      this.#confirmed.set(connectionId, { stoppedAt });
+      this.#changed();
+    }
     this.read.invalidate();
     return true;
   }
@@ -648,29 +696,121 @@ export function attemptAgentName(attempt: Pick<AgentConnectionAttempt, "agent">)
   return attempt.agent === null ? null : (connectAgent(attempt.agent)?.name ?? null);
 }
 
+type ConsentClient = Pick<HostClient, "dispatch" | "getSnapshot" | "getAccess">;
+type BrowserChoice = {
+  readonly label: string;
+  readonly grant: AgentGrant;
+  readonly newBrowser?: AgentGrantDraft["newProfile"];
+};
+type ConsentGrant = {
+  grant: AgentGrant;
+  newBrowser?: { homeRunnerId: RunnerId | null };
+  sawSignInWarning?: true;
+};
+
+// Both token replay and an already answered sign-in require the exact same profile ID.
+const lastConsentBrowser = new WeakMap<
+  ConsentClient,
+  { key: string; profileId: string; sessionId: string | undefined; keep: boolean }
+>();
+
+/** Only the final Allow or Create sends this. Earlier Homes need a named profile in the grant. */
+async function giveBrowser<Result>(
+  client: ConsentClient,
+  action: "connection.token.create" | "connection.authorize",
+  key: string,
+  { label, grant, newBrowser }: BrowserChoice,
+  send: (choice: ConsentGrant) => Promise<Result>,
+): Promise<Result> {
+  // The person saw the proposal, before an older Home turned a new browser into a named one.
+  const snapshot = client.getSnapshot();
+  const receipt =
+    snapshot.signInConsentAvailable &&
+    signInWarningBeforeAgreement(grant, action, snapshot.machines)
+      ? { sawSignInWarning: true as const }
+      : {};
+  if (!newBrowser || grant.scope !== "selected") return send({ grant, ...receipt });
+  if (grant.resources.length >= agentGrantMaxResources)
+    throw new Error("No room for another browser in this grant.");
+  const { reach } = await accessAtConsent(client);
+  // A company can require review even when this Home supports creation during consent.
+  if (reach?.localBrowserConsent || reach?.browserOnUpdate) {
+    return send({
+      grant,
+      newBrowser: {
+        homeRunnerId: newBrowser.homeRunnerId
+          ? RunnerIdSchema.parse(newBrowser.homeRunnerId)
+          : null,
+      },
+      ...receipt,
+    });
+  }
+
+  const earlier = lastConsentBrowser.get(client);
+  const { sessionId } = client.getSnapshot();
+  const browser =
+    earlier?.key === key && earlier.sessionId === sessionId
+      ? earlier
+      : {
+          key,
+          sessionId,
+          profileId: await createDedicatedProfile(client, { agent: label, ...newBrowser }),
+          keep: false,
+        };
+  lastConsentBrowser.set(client, browser);
+  try {
+    const chosen = grantFromDraft(draftFromGrant(grant), browser.profileId);
+    const result = await send({ grant: chosen, ...receipt });
+    browser.keep = true;
+    return result;
+  } catch (error) {
+    // The Home may have granted the browser before its reply was lost, even if a retry is refused.
+    if (classifyClientFailure(error).outcomeUnknown) browser.keep = true;
+    if (!browser.keep) {
+      try {
+        await client.dispatch({
+          type: "browser.profile.delete",
+          profileId: BrowserProfileIdSchema.parse(browser.profileId),
+          idempotencyKey: mutationIdempotencyKey("agent-profile-delete"),
+        });
+        if (lastConsentBrowser.get(client) === browser) lastConsentBrowser.delete(client);
+      } catch {
+        // Remember the browser for another try. The screen needs the original refusal.
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Creates an access token for an agent that can't sign in. Only the person can: the door shows
  * it to no agent. `idempotencyKey` is kept by the caller, so a retry returns the same token
  * rather than a second connection.
  */
 export async function createAccessToken(
-  client: Pick<HostClient, "dispatch">,
-  input: {
+  client: ConsentClient,
+  input: BrowserChoice & {
     readonly idempotencyKey: string;
-    readonly label: string;
     readonly accessMode: ThreadAccessMode;
-    readonly grant: AgentGrant;
   },
 ): Promise<{ readonly connection: AgentConnection; readonly token: string }> {
-  const result = await client.dispatch({
-    type: "connection.token.create",
-    idempotencyKey: input.idempotencyKey,
-    label: input.label.trim().slice(0, 120),
-    accessMode: input.accessMode,
-    grant: input.grant,
-  });
-  if (result.type !== "connection.token.create") throw new Error("Unexpected token result.");
-  return { connection: result.connection, token: result.token };
+  return giveBrowser(
+    client,
+    "connection.token.create",
+    input.idempotencyKey,
+    input,
+    async (choice) => {
+      const result = await client.dispatch({
+        type: "connection.token.create",
+        idempotencyKey: input.idempotencyKey,
+        label: input.label.trim().slice(0, 120),
+        accessMode: input.accessMode,
+        ...choice,
+      });
+      if (result.type !== "connection.token.create") throw new Error("Unexpected token result.");
+      return { connection: result.connection, token: result.token };
+    },
+  );
 }
 
 /** A fresh key for one token the person is creating; reused by every retry of it. */
@@ -716,20 +856,23 @@ export function connectionDetail(connection: AgentConnection, now = new Date()):
 export function arrivedConnection(
   connections: readonly AgentConnection[] | null,
   baseline: ReadonlySet<string> | null,
+  selected?: string | null,
 ): AgentConnection | null {
   if (connections === null || baseline === null) return null;
-  return connections.find((connection) => !baseline.has(connection.id)) ?? null;
-}
-
-/**
- * Where approving sends the credential: the one fact about an agent the Host
- * can vouch for, since its name is self-reported.
- */
-export function connectionDestination(redirectUri: string): string {
-  const host = new URL(redirectUri).hostname;
-  return ["localhost", "127.0.0.1", "[::1]"].includes(host)
-    ? "Access goes to an app on the device that started this sign-in."
-    : `Access goes to ${host}. Anyone who runs that service gets it.`;
+  // A different service can connect in another window during the handoff.
+  // This only decides which receipt to show. Consent still checks the applicant.
+  return (
+    connections.find((row) => {
+      if (baseline.has(row.id)) return false;
+      if (selected !== "chatgpt" && selected !== "claude" && selected !== "grok") return true;
+      const origin = selected === "grok" ? "https://grok.com" : agentServiceOrigins[selected];
+      if (row.client?.redirectOrigin === origin) return true;
+      const provider = connectedAgentIdentity(row).providerId;
+      return selected === "chatgpt"
+        ? provider === "openai"
+        : selected === "claude" && provider === "anthropic";
+    }) ?? null
+  );
 }
 
 /**
@@ -738,44 +881,51 @@ export function connectionDestination(redirectUri: string): string {
  * opened there rather than at whatever route this client reaches the Host by.
  */
 export async function answerAgentConnection(
-  client: Pick<HostClient, "dispatch">,
+  client: ConsentClient,
   consent: AgentConnectionConsent,
   decision:
     | { readonly kind: "deny" }
-    | {
+    | (BrowserChoice & {
         readonly kind: "approve";
-        readonly label: string;
         readonly accessMode: ThreadAccessMode;
-        readonly grant: AgentGrant;
-        /**
-         * The code shown where the sign-in started: the starting page reads it itself
-         * (`agentSignInStatus`), every other device has the person type it.
-         */
+        /** The code from the starting page, entered by the person on another device. */
         readonly confirmationCode?: string;
-      },
+      }),
 ): Promise<string> {
-  const result = await client.dispatch({
-    type: "connection.authorize",
+  const command = {
+    type: "connection.authorize" as const,
     requestId: consent.requestId,
     idempotencyKey: mutationIdempotencyKey("connection-consent"),
-    decision:
-      decision.kind === "deny"
-        ? { kind: "deny" }
-        : {
-            kind: "approve",
-            label: decision.label.trim(),
-            accessMode: decision.accessMode,
-            ...(consent.verificationSnapshot
-              ? { verificationSnapshot: consent.verificationSnapshot }
-              : {}),
-            grant: decision.grant,
-            ...(decision.confirmationCode !== undefined
-              ? { confirmationCode: decision.confirmationCode }
-              : {}),
-          },
-  });
+  };
+  const result =
+    decision.kind === "deny"
+      ? await client.dispatch({ ...command, decision: { kind: "deny" } })
+      : await giveBrowser(client, command.type, consent.requestId, decision, (choice) =>
+          client.dispatch({
+            ...command,
+            decision: {
+              kind: "approve",
+              label: decision.label.trim(),
+              accessMode: decision.accessMode,
+              ...(consent.verificationSnapshot
+                ? { verificationSnapshot: consent.verificationSnapshot }
+                : {}),
+              ...choice,
+              ...(decision.confirmationCode !== undefined
+                ? { confirmationCode: decision.confirmationCode }
+                : {}),
+            },
+          }),
+        );
   if (result.type !== "connection.authorize") throw new Error("Unexpected consent result.");
   return new URL(result.completionPath, consent.resource).href;
+}
+
+/** The Home has not answered the sign-in. Keep everything except the refused new browser. */
+export function consentBrowserRefusal(error: unknown, draft: AgentGrantDraft) {
+  if (draft.scope !== "selected" || !draft.newProfile) return null;
+  if (!isProfileRoomError(error)) return null;
+  return { runnerId: draft.newProfile.homeRunnerId, draft: { ...draft, newProfile: null } };
 }
 
 /**
@@ -791,23 +941,26 @@ export function connectionAccessLabel(mode: AgentConnection["accessMode"]): stri
   return accessModeOptions.find((option) => option.mode === mode)?.label ?? mode;
 }
 
-/**
- * Creates the dedicated profile a consent chose, through the same command Browser
- * profiles uses, and returns its id. The caller keeps the id so a retried approval
- * reuses it rather than creating a second profile.
- */
-/** What a profile made for an agent is called: the agent's own name. */
-export const dedicatedProfileName = (agent: string) => agent.trim().slice(0, 120);
+/** What a profile made for an agent is called: never its bare name, which is the agent. */
+export const dedicatedProfileName = (agent: string) => `${agent.trim().slice(0, 110)}’s browser`;
 
-/** Makes the profile a draft asks for, and gives it in the draft: only the grant is left to save. */
+export function browserOnUpdate(draft: AgentGrantDraft) {
+  const profile = draft.scope === "selected" && draft.newProfile;
+  if (!profile || !profile.onUpdate) return null;
+  return {
+    homeRunnerId: profile.homeRunnerId === null ? null : RunnerIdSchema.parse(profile.homeRunnerId),
+  };
+}
+
+/** Older Homes need the browser made separately, before editing the grant. */
 export async function makeDraftProfile(
   client: Pick<ChatScreenHost, "dispatch">,
   agent: string,
   draft: AgentGrantDraft,
 ): Promise<AgentGrantDraft> {
-  if (draft.scope !== "selected" || !draft.newProfile) return draft;
+  if (draft.scope !== "selected" || !draft.newProfile || draft.newProfile.onUpdate) return draft;
   const { homeRunnerId } = draft.newProfile;
-  const profileId = await createDedicatedProfile(client, { name: agent, homeRunnerId });
+  const profileId = await createDedicatedProfile(client, { agent, homeRunnerId });
   return toggleDraftResource(
     { ...draft, newProfile: null },
     { kind: "browser-profile", profileId: BrowserProfileIdSchema.parse(profileId) },
@@ -815,7 +968,20 @@ export async function makeDraftProfile(
   );
 }
 
-export async function createDedicatedProfile(
+/**
+ * Creates the dedicated profile a consent chose, through the same command Browser
+ * profiles uses, and returns its id. The caller keeps the id so a retried approval
+ * reuses it rather than creating a second profile.
+ */
+export function createDedicatedProfile(
+  client: Pick<ChatScreenHost, "dispatch">,
+  { agent, homeRunnerId }: { readonly agent: string; readonly homeRunnerId: string | null },
+): Promise<string> {
+  return createNamedProfile(client, { name: dedicatedProfileName(agent), homeRunnerId });
+}
+
+/** Creates a browser profile by the name it is given, and returns its id. */
+export async function createNamedProfile(
   client: Pick<ChatScreenHost, "dispatch">,
   input: {
     readonly name: string;
@@ -827,7 +993,7 @@ export async function createDedicatedProfile(
     type: "browser.profile.create",
     idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("agent-profile"),
     input: {
-      name: dedicatedProfileName(input.name),
+      name: input.name.trim().slice(0, 120),
       ...(input.homeRunnerId ? { homeRunnerId: RunnerIdSchema.parse(input.homeRunnerId) } : {}),
     },
   });

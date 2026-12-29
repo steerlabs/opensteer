@@ -17,6 +17,7 @@ import { publishThreadSummary } from "./thread-status.js";
 import { messageEditFromRow } from "./thread-row-mappers.js";
 import { describeTranscriptMessage } from "./transcript-store.js";
 import type { TranscriptItemTable } from "./personal-state-schema.js";
+import { outsideName } from "@opensteer/shared/outsideName";
 import { sql, type Insertable } from "kysely";
 import type { TranscriptMessageRefs } from "@opensteer/protocol/transcript";
 
@@ -69,6 +70,9 @@ export async function syncTranscriptMessage(
         "threadInputs.state as inputState",
         "threadInputs.runId as inputRunId",
         "threadInputs.cancelReason as inputCancelReason",
+        sql<string | null>`case when thread_inputs.cancel_reason = 'authority-revoked' then (
+          select label from agent_connections where id = thread_inputs.connection_id and revoked_at is not null
+        ) end`.as("disconnectedAgent"),
         "transcriptItems.id as priorId",
         "transcriptItems.visible as priorVisible",
         "transcriptItems.position as priorPosition",
@@ -126,6 +130,7 @@ export async function syncTranscriptMessage(
         ? { policy: input.policy, state: input.state, cancelReason: input.cancelReason }
         : {}),
       ...(edit ? { edit } : {}),
+      disconnectedAgent: row.disconnectedAgent && outsideName(row.disconnectedAgent, 120),
       edited: message.revision > 0,
       admittedSeed: Boolean(
         seed && nonTerminalRunStatuses.some((status) => status === seed.status),

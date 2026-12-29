@@ -13,14 +13,16 @@ export type AgentRowLineTone = "working" | "asking" | "stopped" | "failed" | "qu
 /**
  * One connected agent on one row, the same wherever agents are listed: who it is (its mark, in the
  * working ring tab rows wear while it works), its name with the quiet word that tells it from a
- * same-named one and where it works now, then, only when there is something to say, one line under
- * it. The caller draws the row's own control around it and what stands at its end.
+ * same-named one, then, only when there is something to say, one line under it: what it does or
+ * did, with where it works now beside the name unless the line says it; or where it works, when that
+ * is all there is. The caller draws the row's own control around it and what stands at its end.
  */
 export function AgentRowContent({
   distinction,
   end,
   identity,
   line,
+  markSize = 36,
   nameParts,
   placeParts,
   quoteName = false,
@@ -38,6 +40,7 @@ export function AgentRowContent({
     readonly tone: AgentRowLineTone;
     readonly quoteNames?: boolean;
   } | null;
+  readonly markSize?: 26 | 36;
   readonly nameParts: readonly SentencePart[];
   readonly placeParts: readonly SentencePart[];
   /**
@@ -47,10 +50,19 @@ export function AgentRowContent({
   readonly quoteName?: boolean;
   readonly working: boolean;
 }) {
+  const under =
+    line ??
+    (placeParts.length > 0
+      ? { parts: placeParts, tone: "quiet" as const, quoteNames: false }
+      : null);
+  const names = (parts: readonly SentencePart[]) =>
+    parts.flatMap((part) => (typeof part !== "string" && "name" in part ? [part.name] : []));
+  const [place] = names(placeParts);
+  const placed = place !== undefined && line !== null && !names(line.parts).includes(place);
   return (
     <>
       <span className="agent-row__mark">
-        <AgentMark identity={identity} size={36} />
+        <AgentMark identity={identity} size={markSize} />
         {working ? <WorkingRing /> : null}
       </span>
       <span className="agent-row__text">
@@ -59,17 +71,17 @@ export function AgentRowContent({
             <SentenceText parts={nameParts} quoteNames={quoteName} />
           </span>
           {distinction ? <span className="agent-row__distinction">{distinction}</span> : null}
-          {placeParts.length > 0 ? (
+          {placed ? (
             <span className="agent-row__place">
               <SentenceText parts={placeParts} quoteNames={false} />
             </span>
           ) : null}
         </span>
-        {line ? (
-          <span className={`agent-row__line agent-row__line--${line.tone}`}>
+        {under ? (
+          <span className={`agent-row__line agent-row__line--${under.tone}`}>
             <SentenceText
-              parts={line.parts}
-              {...(line.quoteNames === undefined ? {} : { quoteNames: line.quoteNames })}
+              parts={under.parts}
+              {...(under.quoteNames === undefined ? {} : { quoteNames: under.quoteNames })}
             />
           </span>
         ) : null}
@@ -79,7 +91,10 @@ export function AgentRowContent({
   );
 }
 
-/** At the row's end: a dot while it works (green) or asks (amber), else when it was last used. */
+/**
+ * At the row's end: a dot while it works (green) or asks (amber), else when it was last used, but
+ * for one the person stopped: that it is stopped is what there is to say.
+ */
 export function AgentRowState({
   time,
   tone,
@@ -90,5 +105,5 @@ export function AgentRowState({
 }) {
   if (tone === "working" || tone === "asking")
     return <span aria-hidden className={`agent-row__dot agent-row__dot--${tone}`} />;
-  return time ? <span className="agent-row__time">{time}</span> : null;
+  return time && tone !== "stopped" ? <span className="agent-row__time">{time}</span> : null;
 }

@@ -224,7 +224,7 @@ export const commandRequestWords = {
   approve: agentAskAnswers.allow,
   decline: agentAskAnswers.notNow,
   doneMyself: "I did it myself",
-  pending: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+  pending: "Allow does exactly what is shown, once. Not now tells the agent no.",
   personOnly:
     "It needs something only you type, so it is not allowed here. Do it yourself on its own screen, then say so here, or choose Not now.",
   noScreen:

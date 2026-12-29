@@ -16,6 +16,7 @@ interface IssueBrowserAttachTicketInput {
   readonly standardCdp?: RuntimeBrowserAttachTicketClaims["standardCdp"];
   readonly standardCdpAttempt?: RuntimeBrowserAttachTicketClaims["standardCdpAttempt"];
   readonly standardCdpLineage?: RuntimeBrowserAttachTicketClaims["standardCdpLineage"];
+  readonly signInConsent?: RuntimeBrowserAttachTicketClaims["signInConsent"];
   readonly standardCdpLease?: RuntimeBrowserAttachTicketClaims["standardCdpLease"];
   readonly creationOrigin: "agent" | "person";
   /** Whom the attachment acts for; only for a runtime that reads it. */
@@ -104,6 +105,7 @@ export class BrowserAttachTicketSigner {
       ...(input.standardCdp ? { standardCdp: input.standardCdp } : {}),
       ...(input.standardCdpAttempt ? { standardCdpAttempt: input.standardCdpAttempt } : {}),
       ...(input.standardCdpLineage ? { standardCdpLineage: input.standardCdpLineage } : {}),
+      ...(input.signInConsent ? { signInConsent: input.signInConsent } : {}),
       ...(input.standardCdpLease ? { standardCdpLease: input.standardCdpLease } : {}),
       creationOrigin: input.creationOrigin,
       ...(input.actor ? { actor: input.actor } : {}),

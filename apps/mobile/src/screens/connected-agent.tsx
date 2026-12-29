@@ -1,8 +1,10 @@
 import { useAgentEditor, type ChatRules } from "./agent-access-editor.js";
 import { useOpenAccess } from "./access-settings.js";
 import { whoLines } from "../thread/agent-who.js";
+import { confirmAgentDisconnect } from "../ui/confirm-agent-disconnect.js";
 import { failureWords } from "../ui/client-feedback.js";
 import {
+  agentStepParts,
   grantDevices,
   agentSentence,
   agentWords,
@@ -16,12 +18,15 @@ import {
   connectedAgentDistinctions,
   connectedAgentRosterName,
   agentNamePart,
+  agentDestinationClaim,
   showConnectedAgentStatus,
   connectedAgentActivity,
   connectionsRead,
   connectedAgentDetail,
   chatScreenHost,
   makeDraftProfile,
+  isProfileRoomError,
+  browserOnUpdate,
   mutationIdempotencyKey,
   chatDraftRefusal,
   draftFromGrant,
@@ -37,8 +42,10 @@ import {
   type SentencePart,
 } from "@opensteer/client/host";
 import {
+  useAgentStoppingDetail,
   useConnectedAgentHistory,
-  useConnectedAgents,
+  useAgentView,
+  useConnectedAgentRoster,
   useLiveTasks,
 } from "@opensteer/client/react";
 import { type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
@@ -47,6 +54,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert } from "react-native";
 import { readGateSections } from "./read-gate-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { ExternalAgentMark } from "./external-agent-mark.js";
 import { RenameAgentDialog } from "./rename-agent-dialog.js";
 import { HostSettingsPage } from "./host-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -58,7 +66,7 @@ type Props = StaticScreenProps<{
 }>;
 
 /** What became of the last change: saved, which its own row says, or what of it was not. */
-type AgentNote = "saved" | "profile-failed" | "profile-kept";
+type AgentNote = "saved" | { readonly message: string };
 
 export function ConnectedAgentScreen({ route }: Props): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
@@ -83,10 +91,14 @@ export function ConnectedAgentController(props: {
 }): ReactNode {
   const { host, connectionId, deploymentId } = props;
   const navigation = useNavigation();
-  const agents = useConnectedAgents(host);
+  const work = useAgentView(host, connectionId);
+  const { agents, dock } = work;
+  const roster = useConnectedAgentRoster(host);
+  const line = roster?.find((row) => row.connectionId === connectionId);
   // What this screen sends is what the chat parity script covers.
   const chatHost = chatScreenHost(host);
   const connection = agents.connections?.find((row) => row.id === connectionId) ?? null;
+  const stoppingDetail = useAgentStoppingDetail(connection);
   const direct = connection !== null && !connection.bridge;
   // A chat's activity stays here; a direct agent's reads in its agent view.
   const history = useConnectedAgentHistory(chatHost, connectionId);
@@ -129,7 +141,7 @@ export function ConnectedAgentController(props: {
   useEffect(() => {
     if (title !== null) navigation.setOptions({ title });
   }, [title, navigation]);
-  const editor = useAgentEditor(host, agent ?? undefined);
+  const editor = useAgentEditor(host, agent ? { id: connectionId, name: agent } : undefined);
   const openAccess = useOpenAccess(deploymentId);
   /** The person's last choice, which keeps a list they emptied open (`shownDraft`). */
   const [last, setLast] = useState<AgentGrantDraft | null>(null);
@@ -216,15 +228,18 @@ export function ConnectedAgentController(props: {
       const making = draft.scope === "selected" && draft.newProfile !== null;
       try {
         draft = await makeDraftProfile(chatHost, agent, draft);
-      } catch {
-        setNote("profile-failed");
+      } catch (error) {
+        if (draft.newProfile && isProfileRoomError(error))
+          editor.refuseBrowser(draft.newProfile.homeRunnerId);
+        else setNote({ message: agentWords("consent.error.newProfile") });
         return;
       }
-      setLast(draft);
+      const newBrowser = browserOnUpdate(draft);
+      if (!newBrowser) setLast(draft);
       show(draft);
       const grant = grantFromDraft(draft);
       const changes = {
-        ...(sameGrant(grant, detail.grant) ? {} : { grant }),
+        ...(newBrowser ? { newBrowser, grant } : sameGrant(grant, detail.grant) ? {} : { grant }),
         ...(mode === detail.accessMode ? {} : { accessMode: mode }),
       };
       if (Object.keys(changes).length === 0) return;
@@ -233,7 +248,12 @@ export function ConnectedAgentController(props: {
         ...changes,
       });
       if (result.kind === "saved") setNote("saved");
-      else if (making) setNote("profile-kept");
+      else if (result.kind === "failed" && result.noRoom && draft.newProfile)
+        editor.refuseBrowser(draft.newProfile.homeRunnerId);
+      else if (making)
+        setNote({
+          message: agentWords(newBrowser ? "consent.error.newProfile" : "agent.profileKept"),
+        });
     } finally {
       saving.current = false;
       setPreview(null);
@@ -264,20 +284,9 @@ export function ConnectedAgentController(props: {
     );
   };
   const disconnect = () =>
-    Alert.alert(
-      phoneSentence(agentSentence("agent.disconnect.title", { agent: agentPart })),
-      agentWords("agent.disconnect.body"),
-      [
-        { text: agentWords("common.cancel"), style: "cancel" },
-        {
-          text: agentWords("agent.disconnect.confirm"),
-          style: "destructive",
-          onPress: () => {
-            void agents.revoke?.(connection.id);
-          },
-        },
-      ],
-    );
+    confirmAgentDisconnect(agentPart, () => {
+      void agents.revoke?.(connection.id);
+    });
   // Leaves the page only once it is gone; otherwise the page says why it is not.
   const remove = () =>
     void agents.remove?.(connection.id).then((removed) => {
@@ -296,6 +305,16 @@ export function ConnectedAgentController(props: {
             conflict: agents.conflict === connection.id,
             editor: editor.sections({
               agent: agentPart,
+              ...(direct
+                ? {
+                    presentation: {
+                      appearance: "connected",
+                      connectionId,
+                      roster,
+                      stopped: dock?.state === "stopped",
+                    },
+                  }
+                : {}),
               chat,
               disabled: busy,
               open: openAccess,
@@ -308,7 +327,6 @@ export function ConnectedAgentController(props: {
             detail,
             ...(direct
               ? {
-                  // What it did reads in its one thread; Settings holds only how it connects.
                   directWork: agents.readFailed
                     ? []
                     : [
@@ -319,15 +337,56 @@ export function ConnectedAgentController(props: {
                             {
                               key: "open-thread",
                               kind: "button",
-                              label: agentWords("agent.activity.title"),
-                              detail: `Everything ${agent} did here, in one thread`,
                               opens: true,
+                              label: agentWords("agent.activity.title"),
+                              lead: (
+                                <ExternalAgentMark
+                                  providerId={detail.row.identity.providerId}
+                                  initial={line?.agent.initial ?? detail.row.identity.initial}
+                                  working={line?.state === "working"}
+                                />
+                              ),
+                              detail:
+                                line && (line.state === "working" || line.state === "asking")
+                                  ? phoneSentence(agentStepParts(line), { quoteNames: false })
+                                  : dock
+                                    ? dock.state === "stopped" && stoppingDetail
+                                      ? `${agentWords("agents.row.stopping")}\n${stoppingDetail}`
+                                      : phoneSentence(dock.status.parts, {
+                                          quoteNames: !dock.status.plainNames,
+                                        })
+                                    : "",
                               onPress: () =>
                                 navigation.navigate("AgentView", { deploymentId, connectionId }),
                             },
+                            ...(dock?.control?.kind !== "stop"
+                              ? []
+                              : [
+                                  {
+                                    key: dock.control.kind,
+                                    kind: "button" as const,
+                                    label: dock.control.word,
+                                    spoken: phoneSentence(dock.control.labelParts),
+                                    destructive: dock.control.kind === "stop",
+                                    disabled: busy || work.controlBusy,
+                                    onPress: () => void work.stop(),
+                                  },
+                                ]),
                           ],
                         },
                       ],
+                  ...(dock?.control?.kind === "resume"
+                    ? {
+                        resume: {
+                          key: "resume",
+                          kind: "button",
+                          label: dock.control.word,
+                          spoken: phoneSentence(dock.control.labelParts),
+                          disabled: busy || work.controlBusy,
+                          onPress: () => void work.resume(),
+                        },
+                      }
+                    : {}),
                 }
               : {}),
             error: agents.error,
@@ -396,6 +455,7 @@ export function connectedAgentSections(props: {
   readonly conflict: boolean;
   /** Why the last action didn't finish, if it didn't. */
   readonly error: string | null;
+  readonly resume?: NativeSettingsRow;
   readonly directWork?: readonly NativeSettingsSection[];
   readonly detail: ConnectedAgentDetail;
   readonly note: Exclude<AgentNote, "saved"> | null;
@@ -417,6 +477,7 @@ export function connectedAgentSections(props: {
   const agent = detail.row.identity.label;
   const agentName = agentNamePart({ name: agent, who: detail.row.identity.who });
   const who = whoLines(detail.row.identity.who, { consent: false });
+  const destination = agentDestinationClaim(detail.row.identity.who);
   // Still connected (active, paused, or a state this app doesn't know): it can be disconnected.
   const active = connectedAgentConnected(detail.row.phase);
   // A chat is a connected agent with two facts of its own: where it listens, who may speak.
@@ -439,41 +500,51 @@ export function connectedAgentSections(props: {
     // a chat.
     ...(chat
       ? []
-      : [
-          {
-            key: "who",
-            title: "",
-            rows: [
-              // The title is already its name: say only that it is verified, and never repeat it.
-              ...(who.heading === agent && !who.verified
-                ? []
-                : [
-                    {
-                      key: "who",
-                      kind: "text" as const,
-                      label: who.verified
-                        ? who.heading === agent
-                          ? workWords("who.verified")
-                          : phoneSentence(
-                              workSentence("who.verifiedAs", { name: { name: who.heading } }),
-                            )
-                        : who.heading,
-                      ...(detail.row.identity.who.origins.length ? {} : addressDetail(who.detail)),
-                    },
-                  ]),
-              ...detail.row.identity.who.origins.map((origin): NativeSettingsRow => ({
-                key: origin.role,
-                kind: "text",
-                // What the origin is (outside name quoted), then the origin under it, drawn as an address.
-                label:
-                  origin.name === null
-                    ? origin.roleLabel
-                    : phoneSentence([`${origin.roleLabel}: `, { name: origin.name }]),
-                ...addressDetail(origin.origin),
-              })),
-            ],
-          },
-        ]),
+      : destination
+        ? [
+            {
+              key: "who",
+              title: "",
+              rows: [{ key: "who", kind: "text" as const, label: phoneSentence(destination) }],
+            },
+          ]
+        : [
+            {
+              key: "who",
+              title: "",
+              rows: [
+                // The title is already its name: say only that it is verified, and never repeat it.
+                ...(who.heading === agent && !who.verified
+                  ? []
+                  : [
+                      {
+                        key: "who",
+                        kind: "text" as const,
+                        label: who.verified
+                          ? who.heading === agent
+                            ? workWords("who.verified")
+                            : phoneSentence(
+                                workSentence("who.verifiedAs", { name: { name: who.heading } }),
+                              )
+                          : who.heading,
+                        ...(detail.row.identity.who.origins.length
+                          ? {}
+                          : addressDetail(who.detail)),
+                      },
+                    ]),
+                ...detail.row.identity.who.origins.map((origin): NativeSettingsRow => ({
+                  key: origin.role,
+                  kind: "text",
+                  // What the origin is (outside name quoted), then the origin under it, drawn as an address.
+                  label:
+                    origin.name === null
+                      ? origin.roleLabel
+                      : phoneSentence([`${origin.roleLabel}: `, { name: origin.name }]),
+                  ...addressDetail(origin.origin),
+                })),
+              ],
+            },
+          ]),
     // Opensteer stopped vouching for it: said once, with the one way to act on it.
     ...(who.withdrawn !== null && active
       ? [
@@ -609,6 +680,8 @@ export function connectedAgentSections(props: {
           : detail.uncertain.detail,
       },
     });
+  // Keep Resume away from the spot a second press on Stop would hit.
+  if (props.resume) sections.push({ key: "resume", title: "", rows: [props.resume] });
   if (detail.editable) {
     sections.push(...props.editor);
     if (props.note !== null)
@@ -616,12 +689,7 @@ export function connectedAgentSections(props: {
         key: "note",
         title: "",
         rows: [],
-        footer: {
-          text: agentWords(
-            props.note === "profile-kept" ? "agent.profileKept" : "consent.error.newProfile",
-          ),
-          tone: "danger",
-        },
+        footer: { text: props.note.message, tone: "danger" },
       });
   }
   if (

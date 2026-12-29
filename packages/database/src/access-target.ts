@@ -206,7 +206,7 @@ export async function agentsReached(
     )
     .slice(0, 200);
   const browser = things.find((thing) => thing.kind === "browser");
-  const grants = await connectionGrantsAsHeld(db, owner, [
+  const entries: AgentGrant[] = [
     ...agents.map(({ grant }) => grant),
     // All that is on that computer, by name: a browser profile itself does not say where it is.
     {
@@ -214,7 +214,9 @@ export async function agentsReached(
       tasks: false,
       resources: browser ? [{ kind: "device", deviceId: browser.deviceId }] : [],
     },
-  ]);
+  ];
+  const roots = [...agents.map(({ id }) => id), null];
+  const grants = await connectionGrantsAsHeld(db, owner, entries, roots);
   const browsers = givenResources(grants.at(-1)!).filter(
     ({ kind }) => kind === "browser-profile" || kind === "guest-browser",
   );

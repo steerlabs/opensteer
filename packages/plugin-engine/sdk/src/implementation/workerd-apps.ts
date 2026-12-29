@@ -582,13 +582,17 @@ export const workerdApps = (options: {
     // the fetch fails with a transport error. Each workflow request asks for its connection to be
     // closed after the response. Bun can still send it on an idle pooled connection, which only a
     // request without that header would leave; none to this origin does.
-    const backend = (operation: "start" | "status" | "terminate", run: WorkflowRunId) =>
+    const backend = (
+      operation: "start" | "status" | "terminate",
+      run: WorkflowRunId,
+      idle = false,
+    ) =>
       Effect.flatMap(ensureStarted.pipe(Effect.mapError(engineFailure)), (runtime) =>
         repeatingAtConnect(
           Effect.gen(function* () {
             const request = yield* HttpClientRequest.post(new URL("/workflow", runtime.origin), {
               headers: { ...runtime.headers, connection: "close" },
-            }).pipe(HttpClientRequest.bodyJson({ operation, run }));
+            }).pipe(HttpClientRequest.bodyJson({ operation, run, idle }));
             return yield* runtime.hops.http("/workflow", http.execute(request), (response) =>
               Effect.gen(function* () {
                 if (response.status !== 200) return yield* engineFailure();

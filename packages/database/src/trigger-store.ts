@@ -16,10 +16,12 @@ import {
   commitPersonalMutation,
   wakeExecutionCommands,
   wakePausedTriggerInterrupts,
+  wakeWatches,
   wakeLimitRecovery,
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
 import { TransactionScopeChanged } from "./connection.js";
+import { storableText } from "./storable-json.js";
 import { jsonValue, lockCommandIdempotency } from "./store-primitives.js";
 import { createHash } from "node:crypto";
 import {
@@ -58,8 +60,12 @@ import {
   TriggerSourceSchema,
   TriggerSummarySchema,
   TriggerWatchActivationSchema,
+  cronExpressionForDisplay,
+  cronLimitReason,
+  cronSaveReason,
   firstTriggerFireAt,
   nextTriggerFireAfter,
+  shortCronFields,
   triggerOccurrenceErrorMessage,
   validateTriggerSchedule,
   type AutomationPausedBy,
@@ -97,7 +103,15 @@ import { isFinalScheduledOccurrence, recordAutomationFailure } from "./automatio
 import { runFromRow } from "./thread-row-mappers.js";
 import { createThreadInTransaction, readTask } from "./thread-store.js";
 import { companyOf } from "./company.js";
-import { agentsHeld, connectionEnded, connectionWaits } from "./connection-liveness.js";
+import {
+  agentsHeld,
+  connectionEnded,
+  liveConnection,
+  connectionWaits,
+  stoppedBy,
+  startedByAgent,
+  firingStopped as agentFiringStopped,
+} from "./connection-liveness.js";
 import { assertDelegationDepth } from "./thread-lineage.js";
 import type { Thread } from "@opensteer/core";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
@@ -267,6 +281,7 @@ export async function assertActiveTriggerExecutionBinding(
       "threads.status as threadStatus",
       "triggerOccurrences.admittedGrantRevision",
       "triggerOccurrences.admittedAccessMode",
+      agentFiringStopped.as("agentStopped"),
     ])
     .$if(Boolean(input.rejectHeldAnchor), (qb) =>
       qb.select("threads.unconfirmedStopRunId as threadUnconfirmedStopRunId"),
@@ -290,6 +305,10 @@ export async function assertActiveTriggerExecutionBinding(
     row.threadRemovedAt !== null
   )
     throw ended();
+  if (row.agentStopped) {
+    if (input.rejectHeldAnchor) throw new TriggerChatWaiting(null);
+    throw ended();
+  }
   // Its chat's standing, read once: one that waits holds the automation (`triggerChatIsWaiting`),
   // anything else that is not live ends it.
   const connection = row.originConnectionId
@@ -380,7 +399,6 @@ export async function createTriggerInTransaction(
   const name = outsideName(input.name, 160) || "Automation";
   const source = TriggerSourceSchema.parse(input.source);
   const script = AutomationScriptSchema.parse(input.script);
-  validateSource(source);
   // The caller's intent, so a replay of an own-task create matches its receipt.
   const requestFingerprint = fingerprint({
     anchorThreadId: input.anchorThreadId,
@@ -392,6 +410,11 @@ export async function createTriggerInTransaction(
   await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(["trigger-create", input.createdBy, input.idempotencyKey])}, 0))`.execute(
     transaction,
   );
+  // Reserve the task's creation key before taking the agent connection lock.
+  const taskKey = input.ownTask
+    ? `trigger-own-task:${fingerprint([input.createdBy, input.idempotencyKey])}`
+    : null;
+  if (taskKey) await lockCommandIdempotency(transaction, input.createdBy, taskKey);
   const admitted = await admitTriggerActor(transaction, input.createdBy, input, {
     threadId: input.anchorThreadId,
   });
@@ -434,8 +457,9 @@ export async function createTriggerInTransaction(
       wasDuplicate: true,
     };
   }
-  const ownTask = input.ownTask
-    ? await createOwnTask(transaction, { ...input, name }, source)
+  validateSource(source);
+  const ownTask = taskKey
+    ? await createOwnTask(transaction, { ...input, name }, source, taskKey)
     : null;
   const anchorThreadId = ownTask?.thread.id ?? input.anchorThreadId;
   if (source.kind === "watch") {
@@ -551,20 +575,31 @@ async function createOwnTask(
   transaction: Transaction<DatabaseSchema>,
   input: CreateTriggerInput,
   source: TriggerSource,
+  idempotencyKey: string,
 ) {
   const parent = await transaction
     .selectFrom("threads")
-    .select(["accessMode", "environmentId", "harnessInstanceId", "modelSelection"])
+    .select([
+      "accessMode",
+      "environmentId",
+      "harnessInstanceId",
+      "modelSelection",
+      "originConnectionId",
+    ])
     .where("id", "=", input.anchorThreadId)
     .executeTakeFirst();
   if (!parent) throw notFound("Task not found");
+  if (
+    parent.originConnectionId &&
+    !(await lineagePersonalContext(transaction, parent.originConnectionId))
+  )
+    throw noProgramWithoutPersonalContext();
   // Refuse before creating anything; the locked checks below decide.
   await assertOwnTaskParent(transaction, input, false);
   await assertDelegationDepth(transaction, input.anchorThreadId);
-  const idempotencyKey = `trigger-own-task:${fingerprint([input.createdBy, input.idempotencyKey])}`;
-  await lockCommandIdempotency(transaction, input.createdBy, idempotencyKey);
   if (source.kind === "watch") await lockWatchAnchorPlacement(transaction, input.anchorThreadId);
   const created = await createThreadInTransaction(transaction, {
+    automationStarter: input.actorConnectionId ?? null,
     accessMode: parent.accessMode,
     createdBy: input.createdBy,
     environmentId: parent.environmentId,
@@ -662,16 +697,26 @@ export class TriggerStore {
           .select(executableProgram.as("executable"))
           .where("id", "=", trigger.currentRevisionId)
           .executeTakeFirstOrThrow();
-        const currentSource = TriggerSourceSchema.parse(current.source);
+        const currentSource = current.source;
         const source =
-          input.source !== undefined ? TriggerSourceSchema.parse(input.source) : currentSource;
+          input.source !== undefined
+            ? TriggerSourceSchema.parse(input.source)
+            : storedSourceForChange(currentSource);
         if (source.kind !== trigger.kind) {
           throw new OpensteerError({
             code: "bad_request",
             message: "An automation cannot change between schedule, webhook, and watch sources",
           });
         }
-        validateSource(source);
+        const keepsShortSchedule =
+          source.kind === "schedule" &&
+          source.schedule.kind === "cron" &&
+          currentSource.kind === "schedule" &&
+          currentSource.schedule.kind === "cron" &&
+          source.schedule.expression === currentSource.schedule.expression &&
+          source.schedule.timezone === currentSource.schedule.timezone &&
+          shortCronFields(source.schedule.expression) !== null;
+        validateSource(source, keepsShortSchedule);
         const nextScript =
           input.script !== undefined
             ? AutomationScriptSchema.parse(input.script)
@@ -739,7 +784,7 @@ export class TriggerStore {
         // one-shot stays elapsed. A repair also skips missed ticks, keeping
         // a future next run (including a manual reschedule).
         const rearmed =
-          input.source !== undefined ||
+          (input.source !== undefined && !keepsShortSchedule) ||
           (!current.executable && trigger.nextFireAt !== null && trigger.nextFireAt <= now)
             ? {
                 nextFireAt:
@@ -961,7 +1006,7 @@ export class TriggerStore {
             if (!revision) {
               nextFireAt = null;
             } else {
-              const source = TriggerSourceSchema.parse(revision.source);
+              const source = storedSourceForChange(revision.source);
               if (source.kind !== "schedule")
                 throw new Error("Schedule Trigger revision is invalid");
               nextFireAt = resumedScheduleFireAt(source.schedule, now);
@@ -1173,7 +1218,7 @@ export class TriggerStore {
         .where("id", "=", trigger.currentRevisionId)
         .executeTakeFirstOrThrow();
       if (!revision.executable) throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
-      const source = TriggerSourceSchema.parse(revision.source);
+      const source = storedSourceForChange(revision.source);
       if (source.kind !== "schedule" || source.schedule.kind !== "cron") {
         throw conflict("Only active cron schedule automations can reschedule their next run");
       }
@@ -1206,6 +1251,7 @@ export class TriggerStore {
       .select([
         "threads.title as anchorThreadTitle",
         "threads.unconfirmedStopRunId as anchorUnconfirmedStopRunId",
+        stoppedAgent(this.#database).as("stoppedBy"),
       ])
       .where("triggers.createdBy", "=", input.ownerId)
       .$if(input.originConnectionId !== undefined, (q) =>
@@ -1311,7 +1357,7 @@ export class TriggerStore {
           trigger,
           !revision?.executable,
           anchorUnconfirmedStopRunId !== null,
-          companyHoldsPrograms(this.#database),
+          companyHoldsPrograms(this.#database) ?? restReason(row.stoppedBy),
         ),
         anchorThreadTitle,
         latestOccurrence: occurrence
@@ -1330,7 +1376,7 @@ export class TriggerStore {
               status: occurrence.status,
             }
           : null,
-        source: withoutSchedulePayload(TriggerSourceSchema.parse(revision?.source)),
+        source: withoutSchedulePayload(sourceForDisplay(revision?.source)),
         watch: watch
           ? {
               contactLostAt: watch.contactLostAt?.toISOString() ?? null,
@@ -1411,11 +1457,26 @@ export class TriggerStore {
         const candidates = await transaction
           .selectFrom("triggerWatchActivations")
           .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
-          .select(["triggerWatchActivations.anchorThreadId", "triggers.id as triggerId"])
+          .select([
+            "triggerWatchActivations.anchorThreadId",
+            "triggers.id as triggerId",
+            "triggers.originConnectionId",
+          ])
           .where("triggerWatchActivations.environmentId", "=", input.environmentId)
           .where("triggerWatchActivations.desired", "=", "active")
           .where("triggers.kind", "=", "watch")
           .execute();
+        // Stop must see even an activation admitted for the first time.
+        const origins = candidates.flatMap((row) => row.originConnectionId ?? []);
+        if (origins.length)
+          await transaction
+            .selectFrom("agentConnections")
+            .select("id")
+            .where("id", "in", origins)
+            .orderBy(sql`parent_connection_id is not null`)
+            .orderBy("id")
+            .forShare()
+            .execute();
         // Lock candidate anchor `threads` (186) before `triggers` (187) and
         // `trigger_watch_activations` (188) so the unconfirmed-stop hold cannot race activation.
         const candidateThreadIds = [
@@ -1431,6 +1492,7 @@ export class TriggerStore {
             .execute();
         }
         const lockedThreadIds = new Set(candidateThreadIds);
+        const lockedTriggers = new Set(candidates.map((row) => row.triggerId));
         if (input.earlierBootsContained === false) {
           const candidateTriggerIds = [
             ...new Set(candidates.map(({ triggerId }) => triggerId)),
@@ -1498,7 +1560,7 @@ export class TriggerStore {
           .forNoKeyUpdate("triggerWatchActivations")
           .execute();
         for (const row of rows) {
-          if (!lockedThreadIds.has(row.anchorThreadId)) {
+          if (!lockedThreadIds.has(row.anchorThreadId) || !lockedTriggers.has(row.triggerId)) {
             throw new TriggerOccurrenceSetChanged();
           }
         }
@@ -1517,7 +1579,6 @@ export class TriggerStore {
                   homeWorkHeld().as("homeHeld"),
                 ])
                 .executeTakeFirstOrThrow();
-        const companyWaits = companyHolds(transaction) !== null;
         for (const row of rows) {
           const trigger = await transaction
             .selectFrom("triggers")
@@ -1536,13 +1597,12 @@ export class TriggerStore {
             // and omit it from desired activations sent to the Runner while held.
             continue;
           }
-          // The same while the company makes it wait: it is back when that limit goes.
+          // The same while its connection or the company holds it.
           if (
             trigger.status === "active" &&
             trigger.currentRevisionId === row.revisionId &&
             row.executable &&
-            admission.kind === "waiting" &&
-            companyWaits
+            admission.kind === "waiting"
           )
             continue;
           if (
@@ -2155,6 +2215,7 @@ export class TriggerStore {
       .select([
         "threads.title as anchorThreadTitle",
         "threads.unconfirmedStopRunId as anchorUnconfirmedStopRunId",
+        stoppedAgent(this.#database).as("stoppedBy"),
         "authorThread.title as createdByThreadTitle",
       ])
       .where("triggers.id", "=", triggerId)
@@ -2252,7 +2313,7 @@ export class TriggerStore {
           .map((row) => [`${row.occurrenceId}:${row.id}`, row] as const),
       ).values(),
     ];
-    const parsed = revisionFromRow(revision);
+    const parsed = revisionFromRow({ ...revision, source: sourceForDisplay(revision.source) });
     return {
       activation: activation ? watchActivationFromRow(activation) : null,
       anchorThread: await readTask(this.#database, trigger.anchorThreadId, ownerId),
@@ -2270,7 +2331,7 @@ export class TriggerStore {
         trigger,
         parsed.script === null,
         anchorUnconfirmedStopRunId !== null,
-        companyHoldsPrograms(this.#database),
+        companyHoldsPrograms(this.#database) ?? restReason(row.stoppedBy),
       ),
     };
   }
@@ -2335,7 +2396,8 @@ export class TriggerStore {
         },
         rawBody,
       ).catch((error: unknown) => {
-        if (!(error instanceof TriggerChatWaiting && error.company)) throw error;
+        if (!(error instanceof TriggerChatWaiting)) throw error;
+        if (!error.company) throw notFound("Webhook not found");
         // Whoever sent it is asked to try again later, and hears nothing of the company.
         throw new OpensteerError({
           code: "resource_exhausted",
@@ -2708,15 +2770,9 @@ export class TriggerStore {
         });
         await seam?.afterAuthority?.();
         if (standing.kind === "waiting" || standing.kind === "held") return held;
-        if (standing.kind === "refused" || standing.kind === "lost") {
-          // Authority can be unavailable transiently — an offline Runner — or refused for a chat
-          // without personal context. Pausing keeps the Trigger recoverable by its owner;
-          // archiving would be a permanent answer.
+        const pause = async (pauseReason: string) => {
           await pauseTriggerInTransaction(transaction, trigger, {
-            pauseReason:
-              standing.kind === "refused"
-                ? noAutomationPauseReason
-                : triggerAuthorityLossPauseReason,
+            pauseReason,
             pausedBy: "system",
           });
           paused.push(trigger.id);
@@ -2746,12 +2802,16 @@ export class TriggerStore {
               runnerId: row.runnerId!,
             })),
           };
-        }
+        };
+        if (standing.kind === "refused") return pause(noAutomationPauseReason);
+        if (standing.kind === "lost") return pause(triggerAuthorityLossPauseReason);
         const revision = await transaction
           .selectFrom("triggerRevisions")
           .selectAll()
           .where("id", "=", trigger.currentRevisionId)
           .executeTakeFirstOrThrow();
+        const reason = scheduleLimitReason(revision.source);
+        if (reason) return pause(reason);
         const source = TriggerSourceSchema.parse(revision.source);
         if (source.kind !== "schedule") throw new Error("Schedule Trigger revision is invalid");
         const scheduledFor = trigger.nextFireAt;
@@ -2861,7 +2921,7 @@ export class TriggerStore {
   }
 
   /**
-   * An automation the scheduler paused for its lost standing acts no more: after the pass
+   * An automation the scheduler paused acts no more: after the pass
    * commits, what its lineage asked closes, its tasks locked first as every task is. One active
    * again by then (a resume meanwhile, or a claim rolled back) keeps its asks. This is tidying,
    * not the decision: the click refuses such an ask on its own (`automationLineageStands`), so a
@@ -2901,7 +2961,7 @@ export class TriggerStore {
         "triggerOccurrences.runnerId",
       ])
       .where("triggerOccurrences.status", "=", "running")
-      .where(sql<boolean>`not (${firingMayRun})`)
+      .where(sql<boolean>`(not (${firingMayRun}) or ${agentFiringStopped})`)
       .where("triggerOccurrences.runnerId", "is not", null)
       .where("triggerOccurrences.runnerBootId", "is not", null)
       .orderBy("triggerOccurrences.id", "asc")
@@ -2973,6 +3033,21 @@ export class TriggerStore {
     readonly connectionId: string | null;
   }> {
     return commitPersonalMutation(this.#database, async (transaction) => {
+      // Serialize handing off a new generation with Stop, before locking its occurrence.
+      await transaction
+        .selectFrom("agentConnections")
+        .select("id")
+        .where(
+          "id",
+          "in",
+          transaction
+            .selectFrom("triggerOccurrences")
+            .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
+            .select("triggers.originConnectionId")
+            .where("triggerOccurrences.commandId", "=", input.commandId),
+        )
+        .forShare()
+        .execute();
       const occurrence = await transaction
         .selectFrom("triggerOccurrences")
         .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
@@ -2994,6 +3069,7 @@ export class TriggerStore {
           .updateTable("triggerOccurrences")
           .set({
             ...witness,
+            error: null,
             terminalEvidenceAt: null,
             contactLostAt: null,
             executionGeneration,
@@ -3220,9 +3296,14 @@ export class TriggerStore {
                 contactLostAt: input.verifiedContainment ? null : now,
               }
             : {}),
-          error: firingOutcome(
-            input.output.error ? jsonValue({ message: input.output.error }) : null,
-          ),
+          error:
+            input.output.status === "unknown"
+              ? sql`coalesce(error, '{}'::jsonb) || ${jsonValue(input.output.error ? { message: storableText(input.output.error) } : {})}`
+              : firingOutcome(
+                  input.output.error
+                    ? jsonValue({ message: storableText(input.output.error) })
+                    : null,
+                ),
           exitCode: input.output.exitCode,
           runnerReportedAt: now,
           status: input.output.status,
@@ -3477,6 +3558,7 @@ export class TriggerStore {
           "triggers.status as triggerStatus",
           firingMayRun.as("firingMayRun"),
           firingStopped.as("stopped"),
+          agentFiringStopped.as("agentStopped"),
           "triggerOccurrences.runnerReportedAt",
           "threads.doneAt as threadDoneAt",
           "threads.removedAt as threadRemovedAt",
@@ -3498,7 +3580,8 @@ export class TriggerStore {
       // Enqueue also takes the routine lock. Read again after taking it so an
       // older report cannot restore a manual run beside its replacement.
       const uncertain = candidateRows.filter(
-        (row) => row.status === "unknown" && !row.runnerReportedAt && !row.stopped,
+        (row) =>
+          row.status === "unknown" && !row.runnerReportedAt && !row.stopped && !row.agentStopped,
       );
       const restoring = new Set<TriggerId>();
       if (uncertain.length) {
@@ -3568,7 +3651,7 @@ export class TriggerStore {
             });
             continue;
           }
-          if (!(await triggerBindingAuthorityHolds(transaction, row))) {
+          if (row.agentStopped || !(await triggerBindingAuthorityHolds(transaction, row))) {
             results.push({
               occurrenceId: firing.occurrenceId,
               reason: "Automation execution authority is no longer active",
@@ -3655,6 +3738,7 @@ export class TriggerStore {
           .set({
             admittedAccessMode: null,
             admittedGrantRevision: null,
+            error: null,
             contactLostAt: null,
             runnerBootId: null,
             runnerId: null,
@@ -3682,7 +3766,7 @@ export class TriggerStore {
           .set({
             completedAt: now,
             contactLostAt: sql`case when connection_id is not null then coalesce(contact_lost_at, ${now}) else contact_lost_at end`,
-            error: firingOutcome(unknownErrorPayload),
+            error: sql`coalesce(error, '{}'::jsonb) || ${firingOutcome(unknownErrorPayload)}`,
             status: "unknown",
             terminalEvidenceAt: sql`case when connection_id is not null then coalesce(terminal_evidence_at, ${now}) else terminal_evidence_at end`,
             updatedAt: now,
@@ -3856,7 +3940,7 @@ export class TriggerStore {
       .set({
         completedAt: now,
         contactLostAt: sql`case when connection_id is not null then coalesce(contact_lost_at, ${now}) else contact_lost_at end`,
-        error: firingOutcome(errorPayload),
+        error: sql`coalesce(error, '{}'::jsonb) || ${firingOutcome(errorPayload)}`,
         status: "unknown",
         terminalEvidenceAt: sql`case when connection_id is not null then coalesce(terminal_evidence_at, ${now}) else terminal_evidence_at end`,
         updatedAt: now,
@@ -3984,6 +4068,7 @@ async function oneTimeTriggerFinished(
     .select("source")
     .where("id", "=", trigger.currentRevisionId)
     .executeTakeFirstOrThrow();
+  if (revision.source.kind === "schedule" && revision.source.schedule.kind === "cron") return false;
   const source = TriggerSourceSchema.parse(revision.source);
   return (
     source.kind === "schedule" &&
@@ -4484,6 +4569,91 @@ export async function moveWatchActivation(
   await stopActiveWatchActivation(transaction, triggerId, now);
   await createWatchActivation(transaction, { ...active, environmentId, triggerId });
 }
+/** The connection rows are held through commit. Retire the attempts that crossed
+ * the handoff before Stop so even an immediate Resume cannot revive them. */
+export async function connectionAutomationsChanged(
+  tx: Transaction<DatabaseSchema>,
+  connectionIds: readonly string[],
+  change: "stop" | "resume",
+) {
+  if (change === "stop") {
+    const attempts = await tx
+      .selectFrom("triggerOccurrences")
+      .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
+      .select("triggerOccurrences.id")
+      .where("triggers.originConnectionId", "in", connectionIds)
+      .where("triggerOccurrences.status", "in", ["running", "unknown"])
+      .orderBy("triggerOccurrences.id")
+      .forNoKeyUpdate("triggerOccurrences")
+      .execute();
+    if (attempts.length) {
+      await tx
+        .updateTable("triggerOccurrences")
+        .set({
+          error: sql`${jsonValue({ agentStopped: true, message: "Stopped" })} || coalesce(error,'{}'::jsonb)`,
+          updatedAt: new Date(),
+        })
+        .where(
+          "id",
+          "in",
+          attempts.map((row) => row.id),
+        )
+        .execute();
+      await wakePausedTriggerInterrupts(tx);
+    }
+    await renewConnectionWatches(tx, connectionIds);
+  } else {
+    // An intentional pause is not downtime. Skip missed runs, including a plugin's,
+    // without moving schedules still held by a separate Stop.
+    const now = new Date();
+    const due = await tx
+      .selectFrom("triggers")
+      .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+      .innerJoin("agentConnections", "agentConnections.id", "triggers.originConnectionId")
+      .select(["triggers.id", "triggerRevisions.source"])
+      .where((eb) =>
+        eb.or([
+          eb("agentConnections.id", "in", connectionIds),
+          eb("agentConnections.parentConnectionId", "in", connectionIds),
+        ]),
+      )
+      .where("triggers.status", "=", "active")
+      .where("triggers.kind", "=", "schedule")
+      .where("triggers.nextFireAt", "<=", now)
+      .where("agentConnections.stoppedAt", "is", null)
+      .where(liveConnection(tx))
+      .orderBy("triggers.id")
+      .forNoKeyUpdate("triggers")
+      .execute();
+    for (const row of due) {
+      if (await pauseScheduleOverLimit(tx, row)) continue;
+      const source = TriggerSourceSchema.parse(row.source);
+      if (source.kind !== "schedule") throw new Error("Schedule Trigger revision is invalid");
+      await tx
+        .updateTable("triggers")
+        .set({ nextFireAt: resumedScheduleFireAt(source.schedule, now), updatedAt: now })
+        .where("id", "=", row.id)
+        .execute();
+    }
+    await wakeExecutionCommands(tx);
+  }
+  await wakeTriggerSchedules(tx);
+  // A plugin added while the parent was stopped carries no Stop of its own.
+  const watches = await tx
+    .selectFrom("triggerWatchActivations")
+    .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
+    .innerJoin("agentConnections", "agentConnections.id", "triggers.originConnectionId")
+    .innerJoin("agentConnections as starter", (join) =>
+      join.on(startedByAgent(sql.ref("starter.id"))),
+    )
+    .select("triggerWatchActivations.environmentId")
+    .distinct()
+    .where("starter.id", "in", connectionIds)
+    .where("triggerWatchActivations.desired", "=", "active")
+    .execute();
+  for (const watch of watches) await wakeWatches(tx, watch.environmentId);
+}
+
 /**
  * The watches these connections' automations run now end, and new ones stand in for them: what
  * ends the work of a connection ends an activation for good.
@@ -4634,7 +4804,7 @@ class TriggerAnchorStopHeld extends OpensteerError {
  * or not.
  */
 export function triggerChatIsWaiting(error: unknown): boolean {
-  return error instanceof TriggerChatWaiting;
+  return error instanceof TriggerChatWaiting || connectionIsWaiting(error);
 }
 
 /** The company's reason, shown on every automation and told to whoever runs one by hand. */
@@ -4729,13 +4899,56 @@ async function principalIdForUser(transaction: Transaction<DatabaseSchema>, user
     });
   return PrincipalIdSchema.parse(principal.id);
 }
-function validateSource(source: TriggerSource): void {
-  if (source.kind === "schedule") validateTriggerSchedule(source.schedule);
+function validateSource(source: TriggerSource, keepsShortSchedule = false): void {
+  if (source.kind !== "schedule") return;
+  const { schedule } = source;
+  if (!keepsShortSchedule && schedule.kind === "cron") {
+    const reason = cronSaveReason(schedule.expression);
+    if (reason) throw new OpensteerError({ code: "bad_request", message: reason });
+  }
+  validateTriggerSchedule(schedule);
 }
 /** A scheduled run that starts more than this after it was due ran late. */
 export const scheduleRanLateAfterMs = 5 * 60 * 1_000;
 /** A scheduled run due more than this long ago is skipped, not run. */
 export const scheduleSkippedAfterMs = 24 * 60 * 60 * 1_000;
+
+function scheduleLimitReason(source: TriggerSource): string | null {
+  return source.kind === "schedule" && source.schedule.kind === "cron"
+    ? cronLimitReason(source.schedule.expression)
+    : null;
+}
+
+function storedSourceForChange(source: TriggerSource): TriggerSource {
+  const reason = scheduleLimitReason(source);
+  if (reason) throw new OpensteerError({ code: "bad_request", message: reason });
+  return TriggerSourceSchema.parse(source);
+}
+
+function sourceForDisplay(source: TriggerSource | undefined): TriggerSource {
+  if (source?.kind === "schedule" && source.schedule.kind === "cron") {
+    const expression = cronExpressionForDisplay(source.schedule.expression);
+    return TriggerSourceSchema.parse({ ...source, schedule: { ...source.schedule, expression } });
+  }
+  return TriggerSourceSchema.parse(source);
+}
+
+/** A missed schedule is checked before a restored Home or a stopped agent resumes. */
+export async function pauseScheduleOverLimit(
+  transaction: Transaction<DatabaseSchema>,
+  row: { readonly id: TriggerId; readonly source: TriggerSource },
+): Promise<boolean> {
+  const pauseReason = scheduleLimitReason(row.source);
+  if (!pauseReason) return false;
+  const trigger = await transaction
+    .selectFrom("triggers")
+    .selectAll()
+    .where("id", "=", row.id)
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  await pauseTriggerInTransaction(transaction, trigger, { pauseReason, pausedBy: "system" });
+  return true;
+}
 
 export function resumedScheduleFireAt(
   schedule: Extract<
@@ -4762,12 +4975,20 @@ function withoutSchedulePayload(source: TriggerSource): TriggerSource {
     schedule,
   };
 }
+function stoppedAgent(database: Kysely<DatabaseSchema>) {
+  return sql<string | null>`(select ${stoppedBy} from agent_connections
+    where agent_connections.id = triggers.origin_connection_id and ${connectionWaits(database)})`;
+}
+
+function restReason(label: string | null) {
+  return label ? `Rests while ${outsideName(label, 120)} is stopped` : null;
+}
+
 function triggerFromRow(
   row: TriggerRow,
   needsProgramUpdate = false,
   anchorStopHeld = false,
-  /** Why the company lets no program run now (`companyHoldsPrograms`). */
-  companyReason: string | null = null,
+  waitingReason: string | null = null,
 ): Trigger {
   // Version gates execution while the stored status preserves the owner's intent.
   const blocked = needsProgramUpdate && row.status !== "archived";
@@ -4791,7 +5012,7 @@ function triggerFromRow(
     waitingReason: blocked
       ? null
       : row.status === "active"
-        ? (companyReason ?? (anchorStopHeld ? anchorStopHeldWaitingReason : null))
+        ? (waitingReason ?? (anchorStopHeld ? anchorStopHeldWaitingReason : null))
         : null,
     status: blocked ? "paused" : row.status,
     updatedAt: row.updatedAt.toISOString(),

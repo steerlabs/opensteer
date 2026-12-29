@@ -300,6 +300,7 @@ export interface WorkerdTransport {
   readonly backend: (
     operation: "start" | "status" | "terminate",
     run: WorkflowRunId,
+    idle?: boolean,
   ) => Effect.Effect<typeof WorkflowBackendState.Type, WorkflowFailure>;
 }
 
@@ -402,7 +403,8 @@ export const connectedWorkerdApps = (blobs: BlobStorage, transport: WorkerdTrans
       workflows: {
         start: (run: WorkflowRunId) => transport.backend("start", run).pipe(Effect.asVoid),
         status: (run: WorkflowRunId) => transport.backend("status", run),
-        terminate: (run: WorkflowRunId) => transport.backend("terminate", run).pipe(Effect.asVoid),
+        terminate: (run: WorkflowRunId, options?: { readonly idle?: boolean }) =>
+          transport.backend("terminate", run, options?.idle).pipe(Effect.asVoid),
       } satisfies WorkflowRuntime,
       /** Evaluated results kept in each app's supervisor, so they outlive this process. */
       declarations: evaluatedDeclarations(transport.evaluated),

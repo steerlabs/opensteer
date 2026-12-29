@@ -821,6 +821,46 @@ test("eight Homes reserve first-page space for an Insider until a newer Beta arr
   assert.equal(prepare().superseded, undefined);
 });
 
+test("the website or documentation alone builds no Home, and the next change to the app does", (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const commit = (file, words) => {
+    mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
+    writeFileSync(path.join(f.root, file), words);
+    f.git("add", ".");
+    f.git("commit", "-m", file);
+    f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  };
+  const home = (prepare) => {
+    const sha = f.git("rev-parse", "HEAD");
+    f.state.runs[0].head_sha = sha;
+    return preflight({ ...f.automatic(), sourceSha: sha, home: true, live: sha, prepare }, f.run);
+  };
+  commit("apps/marketing/help.html", "help");
+  assert.equal(home(true).superseded, undefined, "the app's own first change has no Home yet");
+  f.git("tag", "--no-sign", "home-v1.2.4", f.source.sha);
+  for (const file of ["apps/marketing/help.html", "docs/releases.md"]) {
+    commit(file, "new words");
+    for (const prepare of [true, false]) {
+      const plan = home(prepare);
+      assert.equal(plan.superseded, true, `${file}, prepare=${prepare}`);
+      assert.equal(plan.supersededBy, "home-v1.2.4");
+    }
+  }
+  commit("apps/marketing/package.json", "{}");
+  assert.equal(home(true).superseded, undefined, "a file of the container's build");
+  f.git("tag", "--no-sign", "home-v1.2.7", "HEAD");
+  commit("change", "app");
+  commit("apps/marketing/help.html", "newest words");
+  assert.equal(home(true).superseded, undefined, "the app's change waits below the website's");
+  f.git("tag", "--no-sign", "home-v1.2.9", "HEAD");
+  mkdirSync(path.join(f.root, "docs"), { recursive: true });
+  f.git("mv", "change", "docs/change");
+  f.git("commit", "-m", "move");
+  f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal(home(true).superseded, undefined, "a file that moved out of the app");
+});
+
 test("a Home cannot report updateFailure before the serving Account accepts it", (t) => {
   const f = fixture({ publishedInsider: false });
   t.after(f.close);
@@ -1493,7 +1533,7 @@ test("publication needs no certificate and verifies the resolved source", () => 
   }
 });
 
-test("ignored paths exclude only documentation and CI, preserving all desktop/APK source inputs", () => {
+test("ignored paths exclude only documentation, CI and the website, preserving all desktop/APK source inputs", () => {
   const ignored = unreleasedPaths;
   const sourceFiles = execFileSync(
     "git",
@@ -1503,7 +1543,11 @@ test("ignored paths exclude only documentation and CI, preserving all desktop/AP
     .split("\0")
     .filter(Boolean);
   const protectedFiles = [
-    ...sourceFiles.filter((file) => file !== "packages/deployment-authority/src/released-api.ts"),
+    ...sourceFiles.filter(
+      (file) =>
+        file !== "packages/deployment-authority/src/released-api.ts" &&
+        (!file.startsWith("apps/marketing/") || file === "apps/marketing/package.json"),
+    ),
     "THIRD_PARTY_NOTICES.md",
     "package.json",
     "pnpm-lock.yaml",
@@ -1520,6 +1564,9 @@ test("ignored paths exclude only documentation and CI, preserving all desktop/AP
   }
   for (const file of [
     "docs/releases.md",
+    "apps/marketing/privacy.html",
+    "apps/marketing/vercel.json",
+    "apps/marketing/src/support-address.test.ts",
     "packages/deployment-authority/src/released-api.ts",
     "README.md",
     "AGENTS.md",

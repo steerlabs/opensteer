@@ -88,6 +88,9 @@ export * from "./agent-access-notices.js";
 export * from "./agent-connection-tokens.js";
 export * from "./agent-work-store.js";
 export * from "./own-addresses.js";
+export { threadLatestRunStatus, threadQueuedForAgent } from "./personal-task-store.js";
+export { agentTasks, agentStops } from "./execution-authority.js";
+export { operationPage } from "./agent-operation-view.js";
 
 export * from "./thread-caller.js";
 

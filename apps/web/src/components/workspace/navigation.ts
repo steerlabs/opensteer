@@ -398,13 +398,21 @@ export function useSettingsAddresses(): {
     settings: null,
   });
   const before = held.current;
+  // Put back over what moved beneath it, Settings is where it was: nothing in it has moved.
+  const kept = useRef<{ readonly settings: Location; key: string | null } | null>(null);
   let next: { background: Location; settings: Location | null };
   let restore: Location | null = null;
-  if (opensSettings(location.pathname))
-    next = { background: before.background, settings: location };
-  else if (before.settings && type === "REPLACE") {
+  if (opensSettings(location.pathname)) {
+    const back = kept.current;
+    if (back?.key === null && sameEntry(back.settings, location)) back.key = location.key;
+    next = {
+      background: before.background,
+      settings: back?.key === location.key ? back.settings : location,
+    };
+  } else if (before.settings && type === "REPLACE") {
     next = { background: location, settings: before.settings };
     restore = before.settings;
+    kept.current = { settings: restore, key: null };
   } else
     next = {
       // Closing Settings onto the address beneath it leaves the workspace as it was.
@@ -547,15 +555,17 @@ export interface WorkspaceNavigation {
   /** Only for the commit of a person's choice. Never replayed from history. */
   readonly wasChosen: (tabId: string) => boolean;
   readonly shouldFocusReply: (path: string) => boolean;
-  /** An agent showed this tab, until something else is chosen: it leaves the keyboard alone. */
-  readonly shownByAgent: (tabId: string) => boolean;
+  /** Nobody chose this tab here, until something else is chosen: it leaves the keyboard alone. */
+  readonly cameUnasked: (tabId: string) => boolean;
   /** Tab row, viewfinder, chip: the place only (opens Work from Talk). */
   readonly showPlace: (
     destination: SurfaceDestination,
     options?: {
       readonly replace?: boolean;
       readonly byPerson?: boolean;
-      readonly byAgent?: boolean;
+      readonly unasked?: boolean;
+      /** A browser went there by itself: Settings, open over the workspace, stays open. */
+      readonly follows?: boolean;
     },
   ) => void;
   /** A mark on a tab: that place and that conversation, as one entry. */
@@ -575,7 +585,12 @@ export interface WorkspaceNavigation {
    * history entry, or, with none, the start page does, opened fresh. A choice
    * already made away from the ended place, not yet rendered, stands.
    */
-  readonly succeedPlace: (successor: SurfaceDestination | null, ended?: SurfaceDestination) => void;
+  readonly succeedPlace: (
+    successor: SurfaceDestination | null,
+    ended?: SurfaceDestination,
+    /** The person closed it here, so its successor is their choice. */
+    byPerson?: boolean,
+  ) => void;
   /** The monitor button: the last place chosen, or the launcher. */
   readonly showComputer: (available: (destination: SurfaceDestination) => boolean) => void;
   readonly hideComputer: () => void;
@@ -700,8 +715,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     // Leaving the task spends the intent, including on a later trip through history.
     if (reply.current !== location.pathname) reply.current = null;
   }, [location]);
-  const agentTab = useRef<TabId | null>(null);
-  const shownByAgent = useCallback((tabId: string) => agentTab.current === tabId, []);
+  const unaskedTab = useRef<TabId | null>(null);
+  const cameUnasked = useCallback((tabId: string) => unaskedTab.current === tabId, []);
   const choosePlace = useCallback(
     (
       selection: PlaceSelection,
@@ -710,7 +725,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
         readonly replace?: boolean;
         readonly state?: unknown;
         readonly byPerson?: boolean;
-        readonly byAgent?: boolean;
+        readonly unasked?: boolean;
       } = {},
     ) => {
       placeEpoch.current += 1;
@@ -722,8 +737,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       // Changing conversation leaves its message anchor behind; the place keeps everything.
       const params =
         path === current.pathname ? new URLSearchParams(current.search) : placeOnly(current.search);
-      agentTab.current =
-        options.byAgent && selection.kind === "place" ? selection.destination.tabId : null;
+      unaskedTab.current =
+        options.unasked && selection.kind === "place" ? selection.destination.tabId : null;
       choice.current =
         options.byPerson &&
         selection.kind === "place" &&
@@ -816,9 +831,10 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   const showPlace = useCallback<WorkspaceNavigation["showPlace"]>(
     (destination, options) =>
       choosePlace({ kind: "place", destination }, undefined, {
-        byAgent: options?.byAgent === true,
+        unasked: options?.unasked === true,
         byPerson: options?.byPerson === true,
-        replace: options?.replace === true,
+        // What replaces the entry beneath Settings leaves it open (useSettingsAddresses).
+        replace: options?.replace === true || (options?.follows === true && settingsOpen.current),
       }),
     [choosePlace],
   );
@@ -863,10 +879,14 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     [choosePlace],
   );
   const succeedPlace = useCallback(
-    (successor: SurfaceDestination | null, ended?: SurfaceDestination) => {
+    (successor: SurfaceDestination | null, ended?: SurfaceDestination, byPerson = false) => {
       if (ended && new URLSearchParams(latest.current.search).get("tab") !== ended.tabId) return;
       if (successor)
-        choosePlace({ kind: "place", destination: successor }, undefined, { replace: true });
+        choosePlace({ kind: "place", destination: successor }, undefined, {
+          byPerson,
+          replace: true,
+          unasked: !byPerson,
+        });
       else showLauncher({ replace: true });
     },
     [choosePlace, showLauncher],
@@ -936,7 +956,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       placeOpening: 0,
       wasChosen,
       shouldFocusReply,
-      shownByAgent,
+      cameUnasked,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,
@@ -958,7 +978,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       address,
       wasChosen,
       shouldFocusReply,
-      shownByAgent,
+      cameUnasked,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,
@@ -1021,7 +1041,7 @@ export function followLocalPopups(client: HostClient, nav: WorkspaceNavigation) 
   const follow = (opener: TabId, popup: TabId) => {
     const shown = placeSelection(new URLSearchParams(nav.address().search));
     if (shown.kind === "place" && shown.destination.tabId === opener)
-      nav.showPlace({ kind: "tab", tabId: popup });
+      nav.showPlace({ kind: "tab", tabId: popup }, { follows: true, unasked: true });
   };
   popupFollowers.set(client, follow);
   return () => {

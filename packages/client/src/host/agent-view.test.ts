@@ -9,13 +9,82 @@ import { mockAgentWorkAgents, mockAgentLiveEpoch } from "../mock/mock-agent-work
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import {
+  agentAccessLine,
+  agentDockTime,
   agentDock,
   agentHistory,
   agentHistoryDayLabel,
-  agentHistoryLastAt,
   type AgentActivityPage,
 } from "./agent-view.js";
+import { phoneSentence, plainSentence } from "./sentence-parts.js";
 import type { WaitingRequestView } from "./client.js";
+
+it("counts the browsers, computers and phones the grant names", () => {
+  const names = {
+    profiles: ["Personal", "Shop", "Work"].map((name) => ({ id: name, name })),
+    devices: ["Desk", "Laptop", "Phone", "Tablet"].map((name, i) => ({
+      id: name,
+      name,
+      kind: i < 2 ? ("computer" as const) : ("phone" as const),
+      selfRunnerId: null,
+    })),
+  };
+  const show = (resources: object[], tasks = false) =>
+    plainSentence(agentAccessLine({ scope: "selected", tasks, resources } as never, names), {
+      quoteNames: false,
+    });
+  expect(agentAccessLine({ scope: "everything" }, names)).toEqual(["May use everything you allow"]);
+  expect(show([])).toBe("May use nothing yet");
+  expect(show([], true)).toBe("May start tasks");
+  const browsers = names.profiles.map((p) => ({ kind: "browser-profile", profileId: p.id }));
+  const devices = names.devices.map((d) => ({ kind: "device", deviceId: d.id }));
+  expect(show([browsers[0]!])).toBe("May use the browser “Personal”");
+  const guest = { kind: "guest-browser", deviceId: "Desk" };
+  expect(show([guest])).toBe("May use the guest browser");
+  expect(show([guest, devices[0]!])).toBe("May use Desk");
+  expect(show([...browsers, guest])).toBe("May use 4 browsers");
+  expect(show([...browsers, { kind: "device-thing", deviceId: "Desk", tools: [] }])).toBe(
+    "May use 3 browsers",
+  );
+  expect(show([...browsers, browsers[0]!])).toBe("May use 3 browsers");
+  expect(show([...browsers, devices[0]!])).toBe("May use 3 browsers and Desk");
+  expect(show([...browsers, ...devices.slice(0, 3)], true)).toBe(
+    "May use 3 browsers, 2 computers, Phone and start tasks",
+  );
+  const plugins = ["one", "two"].map((pluginId) => ({
+    kind: "plugin",
+    target: { kind: "installed", pluginId },
+    access: "read",
+  }));
+  expect(show([...browsers, devices[0]!, ...plugins])).toBe(
+    "May use 3 browsers, 1 computer and 2 plugins",
+  );
+  const app = { kind: "device-thing", deviceId: "Laptop", thing: "app:notes", access: "read" };
+  expect(show([...browsers, app, ...plugins], true)).toBe(
+    "May use 3 browsers, 1 app, 2 plugins and start tasks",
+  );
+  expect(
+    show([
+      ...browsers,
+      { kind: "device-thing", deviceId: "Phone", thing: "screen", access: "read" },
+    ]),
+  ).toBe("May use 3 browsers and Phone");
+  expect(show([...devices, devices[0]!])).toBe("May use 2 computers and 2 phones");
+});
+
+it("says when a quiet agent last worked", () => {
+  const now = new Date();
+  const line = (minutes: number) =>
+    agentDockTime(
+      { tone: "quiet", at: new Date(now.getTime() - minutes * 60000).toISOString() },
+      now,
+    );
+  expect(line(0)).toBe("Worked just now");
+  expect(line(35)).toBe("Worked 35 min ago");
+  expect(
+    agentDockTime({ tone: "quiet", at: "2026-12-19T12:00:00Z" }, new Date("2026-12-27T12:00:00Z")),
+  ).toBe("Worked on Dec 19");
+});
 
 const studio = { id: "rnr_00000000-0000-4000-8000-0000000000c1", name: "Studio Mac" };
 const personal = {
@@ -93,17 +162,28 @@ describe("an agent's history", () => {
       "Today",
     ]);
     const today = history.days[1]!;
-    expect(
-      today.items.map((item) => (item.kind === "stretch" ? item.stretch.place.name : "command")),
-    ).toEqual(["Personal", "Work"]);
-    const opening = today.items[0]!;
-    expect(
-      opening.kind === "stretch" &&
-        opening.stretch.steps.flatMap(({ operationIds }) => operationIds),
-    ).toEqual([first.id, second.id]);
+    expect(today.items.map((item) => item.place.name)).toEqual(["Personal", "Work"]);
+    expect(today.items[0]!.steps.map(({ id }) => id)).toEqual([first.id, second.id]);
     expect(history).toMatchObject({ loading: false, failed: false, empty: false, more: null });
-    expect(history.latest?.operationIds).toEqual([third.id]);
-    expect(agentHistoryLastAt(history)).toBe(third.completedAt);
+    expect(history.latest?.id).toBe(third.id);
+    expect(history.latest?.at).toBe(third.completedAt);
+  });
+
+  it("never dates work by a refusal, even on the same page", () => {
+    const worked = operation(personal, at(0, 1));
+    const refused = operation(personal, at(0, 10), {
+      state: "refused",
+      outcome: "refused",
+      handedOffAt: null,
+    });
+    for (const previous of [[], [worked]]) {
+      const history = agentHistory({
+        page: page([...previous, refused]),
+        loadingMore: false,
+        failed: false,
+      });
+      expect(history.latest?.at ?? null).toBe(previous[0]?.completedAt ?? null);
+    }
   });
 
   it("keeps the latest finish when overlapping calls fold or appear on different rows", () => {
@@ -116,13 +196,16 @@ describe("an agent's history", () => {
       failed: false,
     });
     const item = history.days[0]!.items[0]!;
-    if (item.kind !== "stretch") throw new Error("Expected a stretch of work");
-    expect(item.stretch.time).toBe("10:00–10:10");
-    expect(item.stretch.steps.map(({ count, at }) => [count, at])).toEqual([
-      [2, first.completedAt],
-      [1, other.completedAt],
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    expect(item.time).toBe(
+      `${clock.format(new Date(at(0, 0)))}–${clock.format(new Date(at(0, 10)))}`,
+    );
+    expect(item.steps.map(({ at }) => at)).toEqual([
+      first.completedAt,
+      repeated.completedAt,
+      other.completedAt,
     ]);
-    expect(agentHistoryLastAt(history)).toBe(first.completedAt);
+    expect(history.latest?.at).toBe(first.completedAt);
   });
 
   it("dates an older day plainly, and orders pages read out of order by when each step began", () => {
@@ -152,14 +235,37 @@ describe("an agent's history", () => {
       loadingMore: false,
       failed: false,
     });
-    expect(history.days.map(({ items }) => items.map(({ kind }) => kind))).toEqual([
-      ["command"],
-      ["stretch", "command", "stretch"],
+    expect(history.days.map(({ items }) => items.map(({ place }) => place.name))).toEqual([
+      [alone.sentence],
+      ["Personal", renamed.sentence, "Work"],
     ]);
+    expect(history.latest?.at).toBe(after.completedAt);
+  });
+
+  it("says Now at the last word to a task of its own that works, and at no other", () => {
+    const about = (when: string, id: string) => ({
+      ...command(when, `Claude started a task: “${id}”`),
+      task: { id, title: id },
+    });
+    const history = agentHistory({
+      page: page([], [
+        about(at(0, 3), "Trip"),
+        about(at(0, 2), "Notes"),
+        about(at(1, 0), "Trip"),
+      ] as never),
+      loadingMore: false,
+      failed: false,
+      tasks: [{ id: "Trip" }],
+    });
     expect(
-      history.days[1]!.items.flatMap((item) => (item.kind === "command" ? [item.row.action] : [])),
-    ).toEqual([renamed.sentence]);
-    expect(agentHistoryLastAt(history)).toBe(after.completedAt);
+      history.days.map(({ items }) => items.map(({ place, now: works }) => [place.name, works])),
+    ).toEqual([
+      [["Trip", null]],
+      [
+        ["Notes", null],
+        ["Trip", "Now"],
+      ],
+    ]);
   });
 
   it("keeps a command between identical actions in the same place", () => {
@@ -172,7 +278,7 @@ describe("an agent's history", () => {
       failed: false,
     });
     expect(history.days[0]!.items.map(({ key }) => key)).toEqual([before.id, between.id, after.id]);
-    expect(history.latest?.operationIds).toEqual([after.id]);
+    expect(history.latest?.id).toBe(after.id);
   });
 
   it("says loading, empty, a failed read, and earlier work still to read, each apart", () => {
@@ -222,7 +328,7 @@ describe("an agent's history", () => {
         operations.map((row) => ({ ...row, target: { ...row.target, name: "Renamed" } })),
     });
     const [stretch] = history.days[0]!.items;
-    expect(stretch?.kind === "stretch" && stretch.stretch.place.name).toBe("Renamed");
+    expect(stretch?.place.name).toBe("Renamed");
   });
 });
 
@@ -265,14 +371,14 @@ describe("an agent's dock", () => {
     });
     expect(dock.state).toBe("working");
     expect(dock.status).toMatchObject({ tone: "working", since: at(0, 30), plainNames: true });
-    expect(dock.status.text).toContain("Personal");
+    expect(dock.status.text).toBe("Working in Personal");
     expect(dock.control).toMatchObject({ kind: "stop", word: "Stop", label: "Stop Claude" });
-    expect(dock.control?.detail).toContain("until you resume it");
+    expect(dock.control?.detail).toBe("Stops Claude. Its tabs stay open.");
     expect(dock.watch).toEqual(working.place);
     expect(dock.noComposer).toContain("works from its own app");
   });
 
-  it("says it works when it runs nothing the Home can name, with nowhere to watch", () => {
+  it("says only Working when the Home cannot name a place, with nowhere to watch", () => {
     const dock = agentDock({
       connection: claude,
       phase: "active",
@@ -281,7 +387,7 @@ describe("an agent's dock", () => {
       latest: null,
     });
     expect(dock).toMatchObject({ state: "working", watch: null, control: { kind: "stop" } });
-    expect(dock.status.text).toBe("“Claude” is working");
+    expect(dock.status.text).toBe("Working");
   });
 
   it("offers Stop while the agent asks, with its question as the line, and Watch its place", () => {
@@ -295,6 +401,71 @@ describe("an agent's dock", () => {
     expect(dock.status.text).toBe(asks[0]!.request.presentation.title);
   });
 
+  it("names only the tasks and automations covered by this Stop", () => {
+    const dock = (count: number, stopped: boolean, grant = claude.grant) =>
+      agentDock({
+        connection: {
+          ...claude,
+          grant,
+          tasks: Array.from({ length: count }, (_, i) => ({
+            id: String(i) as never,
+            title: "Read",
+          })),
+          ...(stopped
+            ? { stoppedAt: at(0, 40), stoppedWork: { tasks: count, automations: count > 1 } }
+            : {}),
+        },
+        phase: "active",
+        live: null,
+        asks: [],
+        latest: null,
+      });
+    expect(dock(1, false).control?.detail).toBe(
+      "Stops Claude and its work in one task. Its tabs stay open.",
+    );
+    expect(dock(2, false).control?.detail).toBe(
+      "Stops Claude and its work in 2 tasks. Its tabs stay open.",
+    );
+    expect(dock(1, true).status.text).toBe(
+      "You stopped Claude and its work in one task. It stays stopped until you resume it. Its tabs stay open.",
+    );
+    expect(dock(2, true).status.text).toBe(
+      "You stopped Claude and its work in 2 tasks. It and its automations stay stopped until you resume it. Its tabs stay open.",
+    );
+    // One that has no browser has no tabs to speak of.
+    const tasksOnly = { scope: "selected", resources: [], tasks: true } as typeof claude.grant;
+    expect(dock(1, false, tasksOnly).control?.detail).toBe(
+      "Stops Claude and its work in one task.",
+    );
+    expect(dock(1, true, tasksOnly).status.text).toBe(
+      "You stopped Claude and its work in one task. It stays stopped until you resume it.",
+    );
+  });
+
+  it("offers Resume while earlier work is ending, even with an old live notice", () => {
+    const dock = agentDock({
+      connection: { ...claude, stoppedAt: at(0, 40), stopPending: true },
+      phase: "active",
+      live: live(),
+      asks: [],
+      latest: null,
+    });
+    expect(dock).toMatchObject({
+      state: "stopped",
+      status: {
+        tone: "ended",
+        text: "Stopping…\nIt can’t start anything new. What it already began is still ending.",
+      },
+      control: { kind: "resume", word: "Resume", label: "Resume Claude" },
+      watch: null,
+    });
+    const onPhone = phoneSentence(dock.status.parts, { quoteNames: !dock.status.plainNames });
+    expect(onPhone).toBe(
+      "Stopping…\nIt can’t start anything new. What it already began is still ending.",
+    );
+    expect(onPhone).not.toContain("Stopped by you");
+  });
+
   it("offers Resume only while stopped, and Stop outranks what it was doing", () => {
     const stoppedAt = at(0, 40);
     const dock = agentDock({
@@ -306,14 +477,20 @@ describe("an agent's dock", () => {
     });
     expect(dock).toMatchObject({
       state: "stopped",
-      status: { tone: "ended", text: "Stopped by you", at: stoppedAt },
+      status: {
+        tone: "ended",
+        text: "You stopped Claude. It stays stopped until you resume it. Its tabs stay open.",
+        at: stoppedAt,
+      },
       control: { kind: "resume", word: "Resume", label: "Resume Claude" },
       watch: null,
     });
-    expect(dock.control?.detail).toBe("Lets Claude work again from its next call.");
+    expect(dock.control?.detail).toBe(
+      "Lets Claude and its automations work again. A task it started goes on when somebody writes in it.",
+    );
   });
 
-  it("offers Stop while quiet, saying its last step, and Watch while its work holds a place", () => {
+  it("offers Stop while quiet, keeping its last time, and Watch while its work holds a place", () => {
     const failed = operation(personal, at(0, 5), {
       state: "failed",
       outcome: "failed",
@@ -329,7 +506,7 @@ describe("an agent's dock", () => {
     });
     // Stop is a standing refusal, not the end of a stretch of work: a quiet agent can be stopped.
     expect(dock).toMatchObject({ state: "quiet", control: { kind: "stop" }, watch: resting.place });
-    expect(dock.status).toMatchObject({ tone: "failed", at: history.latest!.at });
+    expect(dock.status).toMatchObject({ tone: "quiet", at: history.latest!.at });
     const idle = agentDock({
       connection: claude,
       phase: "active",
@@ -339,7 +516,7 @@ describe("an agent's dock", () => {
     });
     // Its work closed (released while quiet): still Stop, and nowhere to watch.
     expect(idle).toMatchObject({ state: "quiet", control: { kind: "stop" }, watch: null });
-    expect(idle.status).toMatchObject({ tone: "quiet", text: "“Claude” is idle" });
+    expect(idle.status).toMatchObject({ tone: "quiet", text: "" });
   });
 
   it("says why a disconnected or expired agent no longer works, with no control", () => {

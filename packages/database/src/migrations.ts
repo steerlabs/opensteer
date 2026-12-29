@@ -281,6 +281,7 @@ import { applyWithdrawnFiles, withdrawnFilesMigrationName } from "./withdrawn-fi
 export { withdrawnFilesMigrationName };
 import { applyKeptServices, keptServicesMigrationName } from "./kept-services-migration.js";
 export { keptServicesMigrationName } from "./kept-services-migration.js";
+export const agentBrowserMigrationName = "0276_agent_browser";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -2080,6 +2081,18 @@ export function migrationProvider(options?: {
               [withdrawnFilesMigrationName]: { up: applyWithdrawnFiles },
               [wordSearchMigration]: { up: installMessageSearchWords },
               [keptServicesMigrationName]: { up: applyKeptServices },
+              [agentBrowserMigrationName]: {
+                up: async (database) => {
+                  await sql`
+                    alter table browser_profiles
+                      add column made_for_connection_id text references agent_connections(id) on delete set null,
+                      add column kept_from_agents boolean not null default false,
+                      add constraint browser_profiles_kept_from_agents_check
+                        check (not (kept_from_agents and made_for_connection_id is not null));
+                    alter table agent_connections add column hosted_consent_profile_id text;
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   AgentGrantSchema,
   hiddenTargetMessage,
@@ -14,7 +14,10 @@ import {
   pluginNotListed,
 } from "../apps/host/src/plugins/target-blocked.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
+import {
+  callAndWait,
+  connectAgent,
+} from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { integrationGateway } from "../apps/host/src/runtime/computer-apps.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
@@ -271,7 +274,7 @@ type Access = "read" | "read-write";
     ] as const)(
       "lists the only account it was given where %s asks first, and %s asks for it, then runs",
       async (asking, tool) => {
-        const { answer, asked, call, discover, path, ran, work } = await agentWith([
+        const { agent, answer, asked, discover, path, ran, work } = await agentWith([
           ["work", "read-write"],
         ]);
         await asksFirst[asking]();
@@ -291,8 +294,18 @@ type Access = "read" | "read-write";
         for (const { blocked } of tools) expect(blocked).toEqual(pluginAsksFirst);
 
         // One that takes an account by name gets it, and the other names none.
-        const called = call(tool, tool === "list" ? {} : named(work));
+        const args = {
+          calls: { path: `${path}.${tool}`, input: tool === "list" ? {} : named(work) },
+        };
+        const pending = (await agent.call("plugin_call", args)).structuredContent;
         const request = await asked();
+        expect(pending).toMatchObject({
+          status: "pending",
+          phase: "access",
+          requestId: request.id,
+          operationId: expect.any(String),
+          next: expect.stringContaining(`/?ask=${request.id}`),
+        });
         expect(request.command).toMatchObject({
           type: "access.set",
           command: {
@@ -307,7 +320,11 @@ type Access = "read" | "read-write";
         expect(ran()).toEqual([]);
         expect(looked()).toEqual([]);
         await answer(request.id, "allow");
-        expect(await called).toMatchObject(answers(work));
+        const result = await agent.call("plugin_call", {
+          ...args,
+          operationId: pending!.operationId,
+        });
+        expect(result).toMatchObject(answers(work));
       },
     );
 
@@ -397,6 +414,159 @@ type Access = "read" | "read-write";
         expect(await requests()).toBe(0);
       },
     );
+
+    it("waits for the other account before running either call in a batch", async () => {
+      const { agent, answer, asked, path, personal, ran, requests, work } = await agentWith(both);
+      await mailboxes.rule(personal, "ask");
+      const result = await agent.call("plugin_call", {
+        calls: [work, personal].map((id) => ({ path: `${path}.named.read`, input: named(id) })),
+      });
+      expect(result.structuredContent).toMatchObject({ status: "pending", phase: "access" });
+      const request = await asked();
+      expect(request.command).toMatchObject({
+        command: { change: { source: { kind: "account", accountId: personal } } },
+      });
+      expect(await requests()).toBe(1);
+      expect(ran()).toEqual([]);
+      await answer(request.id, "deny");
+      expect(ran()).toEqual([]);
+    });
+
+    it("asks when the person changes Allow to Ask just before the listing", async () => {
+      const { agent, answer, asked, path, ran, work } = await agentWith([["work", "read-write"]]);
+      const plugins = mailboxes.host.runtime.plugins!;
+      const { list } = plugins;
+      const listing = vi.spyOn(plugins, "list").mockImplementationOnce(async (...input) => {
+        await mailboxes.ruleAll("ask");
+        return list(...input);
+      });
+      try {
+        const result = await agent.call("plugin_execute", {
+          namespace: path,
+          code: `return await tools.mailboxes.named.read(${JSON.stringify(named(work))});`,
+        });
+        expect(result.structuredContent).toMatchObject({ status: "pending", phase: "access" });
+        const request = await asked();
+        expect(request.command).toMatchObject({
+          command: { change: { source: { kind: "account", accountId: work } } },
+        });
+        await answer(request.id, "deny");
+        expect(ran()).toEqual([]);
+      } finally {
+        listing.mockRestore();
+      }
+    });
+
+    // Hold the result of the first or second read until the person's answer has committed.
+    // A program lists the plugin. A direct call resolves its tools. Both read settings.
+    async function answerDuringLookup(
+      tool: "plugin_execute" | "plugin_call",
+      after: 1 | 2,
+      respond: () => Promise<void>,
+      resume: () => Promise<Reply>,
+    ) {
+      let reads = 0;
+      const hold = async <T>(reading: Promise<T>) => {
+        const result = await reading;
+        if (++reads === after) await respond();
+        return result;
+      };
+      const plugins = mailboxes.host.runtime.plugins!;
+      const { list, resolveTools } = plugins;
+      const listing =
+        tool === "plugin_execute"
+          ? vi.spyOn(plugins, "list").mockImplementationOnce((...args) => hold(list(...args)))
+          : vi
+              .spyOn(plugins, "resolveTools")
+              .mockImplementationOnce((...args) => hold(resolveTools(...args)));
+      const store = mailboxes.host.runtime.pluginAgentSettings;
+      const read = store.settings.bind(store);
+      const settings = vi.spyOn(store, "settings").mockImplementation((...args) =>
+        // The handler reads all settings. The engine reads by plugin.
+        args.length === 1 ? hold(read(...args)) : read(...args),
+      );
+      try {
+        const result = await resume();
+        expect(reads).toBeGreaterThanOrEqual(2);
+        return result;
+      } finally {
+        settings.mockRestore();
+        listing.mockRestore();
+      }
+    }
+
+    for (const tool of ["plugin_execute", "plugin_call"] as const) {
+      for (const grant of ["one account", "the whole plugin"] as const) {
+        it.each([
+          [1, "allow"],
+          [1, "deny"],
+          [1, "withdraw"],
+          [2, "allow"],
+          [2, "deny"],
+          [2, "withdraw"],
+        ] as const)(
+          `${tool} with ${grant} follows the person's answer after read %i (%s)`,
+          async (after, decision) => {
+            const whole = grant === "the whole plugin";
+            const { agent, answer, asked, path, personal, ran, requests, shared, work } =
+              await agentWith(whole ? null : [["work", "read-write"]]);
+            await mailboxes.ruleAll("ask");
+            const program = tool === "plugin_execute";
+            const args = program
+              ? {
+                  namespace: path,
+                  code: `return {
+                  used: await tools.mailboxes.list({}),
+                  read: await tools.mailboxes.named.read(${JSON.stringify(named(work))}),
+                };`,
+                }
+              : {
+                  calls: whole
+                    ? { path: `${path}.named.read`, input: named(work) }
+                    : { path: `${path}.list`, input: {} },
+                };
+            const pending = (await agent.call(tool, args)).structuredContent;
+            expect(pending).toMatchObject({ status: "pending", phase: "access" });
+            const request = await asked();
+            const source =
+              program && whole ? { kind: "plugin" } : { kind: "account", accountId: work };
+            expect(request.command).toMatchObject({
+              command: { change: { source, rule: "allow" } },
+            });
+            expect(ran()).toEqual([]);
+
+            const result = await answerDuringLookup(
+              tool,
+              after,
+              async () => {
+                await answer(request.id, decision === "deny" ? "deny" : "allow");
+                if (decision === "withdraw") {
+                  if (program && whole) await mailboxes.ruleAll("refuse");
+                  else await mailboxes.rule(work, "refuse");
+                }
+              },
+              () => agent.call(tool, { ...args, operationId: pending!.operationId }),
+            );
+            if (decision !== "allow") {
+              expect(result).toMatchObject({ isError: true });
+              if (decision === "deny")
+                expect(JSON.stringify(result)).toContain("The person declined.");
+              expect(ran()).toEqual([]);
+            } else if (program) {
+              expect(result.structuredContent).toMatchObject({ status: "completed" });
+              const { used, read } = programResult(result) as { used: string[]; read: string[] };
+              expect(used.toSorted()).toEqual(whole ? [personal, shared, work].toSorted() : [work]);
+              expect(read).toEqual([work]);
+              expect(ran()).toEqual([`read/${work}`]);
+            } else {
+              expect(result).toMatchObject(answers(work));
+              expect(ran()).toEqual(whole ? [`read/${work}`] : []);
+            }
+            expect(await requests()).toBe(0);
+          },
+        );
+      }
+    }
 
     it("asks for a whole plugin of several accounts before a program, unless it was given only some", async () => {
       const some = await agentWith(both);
@@ -979,8 +1149,8 @@ type Access = "read" | "read-write";
             grant: grantOf(accounts),
           }),
         call: (tool: string, input: object) =>
-          agent.call("plugin_call", { calls: { path: `${path}.${tool}`, input } }),
-        execute: (code: string) => agent.call("plugin_execute", { namespace: path, code }),
+          callAndWait(agent, "plugin_call", { calls: { path: `${path}.${tool}`, input } }),
+        execute: (code: string) => callAndWait(agent, "plugin_execute", { namespace: path, code }),
         /** Every run of a tool that names its account, as `tool/account`. */
         ran: () =>
           registry.requests.slice(before).flatMap((request) => request.split("/ran/").slice(1)),

@@ -1,7 +1,11 @@
+import * as Clipboard from "expo-clipboard";
+import { agentUseWords as words } from "@opensteer/client/access";
 import {
   accessTokenSetup,
   agentSentence,
   agentWords,
+  chatgptSetup,
+  connectAddress,
   connectAgent,
   connectBlocked,
   connectTiles,
@@ -14,8 +18,18 @@ import {
   type SentencePart,
   type SetupCard,
 } from "@opensteer/client/host";
-import { useState, type ReactNode } from "react";
-import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, View } from "react-native";
+import { useAddressSetup, type AddressSetup } from "@opensteer/client/react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  AppState,
+  Linking,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { color, material, radius, space } from "../theme.js";
 import { AppText, CodeBlock, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
@@ -29,7 +43,7 @@ const tabs: readonly ConnectSheetTab[] = ["agent", "prompt", "url", "token"];
 
 /**
  * Connect an agent, on the phone: the same tabs, tiles, setup cards and token as the web's
- * dialog, from the same client data. Its first action tells the Home this agent's sign-in is
+ * dialog, from the same client data. Starting a connection tells the Home this agent's sign-in is
  * expected (`onExpect`); that sign-in then opens its consent screen (the page does that). What
  * else changes while it is open: a sign-in nobody chose, to review; an app that reached
  * Opensteer without signing in, with a token to offer; and the new connection.
@@ -53,7 +67,8 @@ export function ConnectAgentSheet(props: {
   readonly arrived: { readonly name: SentencePart; readonly onReview: () => void } | null;
   /** An app reached Opensteer and didn't sign in; its name when Opensteer knows it. */
   readonly quiet: { readonly name: string | null } | null;
-  /** Runs inside the first action's press, before the link opens or anything is copied. */
+  readonly onAI: () => void;
+  /** Runs when the person starts connecting, before leaving for the agent. */
   readonly onExpect: (agentId: string | null) => void;
   readonly onUseToken: (name: string | null) => void;
   /**
@@ -71,6 +86,21 @@ export function ConnectAgentSheet(props: {
   readonly onSignIn: (() => void) | null;
 }): ReactNode {
   const { reach } = props;
+  const [advanced, showAdvanced] = useState(false);
+  const showTabs = advanced || props.tab !== "agent";
+  const paste = useAddressSetup(
+    props.open && props.tab === "agent" ? props.picked : null,
+    props.address,
+    Clipboard.setStringAsync,
+  );
+  const { returned } = paste;
+  useEffect(() => {
+    if (!props.open) return;
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") returned();
+    });
+    return () => listener.remove();
+  }, [props.open, returned]);
   return (
     <Sheet onClose={props.onClose} open={props.open} title={agentWords("agents.connect.title")}>
       {!props.open ? null : (
@@ -92,24 +122,6 @@ export function ConnectAgentSheet(props: {
             <SignIn onSignIn={props.onSignIn} />
           ) : (
             <>
-              <View accessibilityRole="tablist" style={styles.tabs}>
-                {tabs.map((id) => (
-                  <Pressable
-                    accessibilityLabel={
-                      id === "token" ? agentWords("agents.connect.tab.tokenLabel") : undefined
-                    }
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: props.tab === id }}
-                    key={id}
-                    onPress={() => props.onTab(id)}
-                    style={[styles.tab, props.tab === id && styles.tabChosen]}
-                  >
-                    <AppText role="secondaryMedium" tone={props.tab === id ? "default" : "muted"}>
-                      {agentWords(`agents.connect.tab.${id}`)}
-                    </AppText>
-                  </Pressable>
-                ))}
-              </View>
               {reach.kind === "connecting" ? (
                 <View accessibilityLiveRegion="polite" style={styles.status}>
                   <ActivityIndicator color={color.muted} size="small" />
@@ -134,40 +146,137 @@ export function ConnectAgentSheet(props: {
                   )}
                 </View>
               ) : null}
-              {props.tab === "agent" ? (
-                <AgentTab
-                  address={props.address}
-                  onExpect={props.onExpect}
-                  onPick={props.onPick}
-                  onSignIn={props.onSignIn}
-                  onUseToken={() => props.onUseToken(null)}
-                  picked={props.picked}
-                  reach={reach}
-                />
-              ) : props.tab === "prompt" ? (
-                <Panel lead={agentWords("agents.connect.prompt.lead")}>
-                  {props.address ? (
+              {!showTabs && !props.picked ? (
+                <View style={styles.stack}>
+                  {(["claude", "chatgpt"] as const).map((id) => {
+                    const agent = connectAgent(id)!;
+                    const address = connectAddress(agent, reach);
+                    const action = address ? setupCard(id, address).action : null;
+                    if (!action) return null;
+                    return (
+                      <Pressable
+                        key={id}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          action.kind === "link" ? "Open Claude’s site" : agent.name
+                        }
+                        onPress={() => {
+                          if (action.kind !== "link") return props.onPick(id);
+                          props.onExpect(id);
+                          void Linking.openURL(action.href).catch(() => undefined);
+                        }}
+                        style={({ pressed }) => [styles.provider, pressed && styles.tilePressed]}
+                      >
+                        <ExternalAgentMark agentId={id} providerId={null} size={32} />
+                        <AppText role="bodyMedium" style={styles.grow}>
+                          {agent.name}
+                        </AppText>
+                        <Symbol
+                          name={action.kind === "link" ? "arrow.up.right" : "chevron.right"}
+                          size={16}
+                          tint={color.muted}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                  {props.address && !(reach.kind === "ready" && reach.reach === "internet") ? (
                     <CodeBlock
-                      label={agentWords("agents.connect.copyPrompt")}
-                      onCopy={() => props.onExpect(null)}
-                      text={setupPrompt(props.address)}
-                    />
-                  ) : (
-                    <Placeholder />
-                  )}
-                </Panel>
-              ) : (
-                <Panel lead={agentWords("agents.connect.url.lead")}>
-                  {props.address ? (
-                    <CodeBlock
-                      label={agentWords("agents.connect.address")}
-                      onCopy={() => props.onExpect(null)}
+                      label={words.otherAgent}
                       text={props.address}
+                      onCopy={() => props.onExpect(null)}
                     />
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={words.another}
+                    style={styles.provider}
+                    onPress={() => showAdvanced(true)}
+                  >
+                    <View style={styles.grow}>
+                      <AppText role="bodyMedium">{words.another}</AppText>
+                      <AppText role="secondary" tone="soft">
+                        {words.anotherDetail}
+                      </AppText>
+                    </View>
+                    <Symbol name="chevron.right" size={16} tint={color.muted} />
+                  </Pressable>
+                </View>
+              ) : (
+                <>
+                  {showTabs ? (
+                    <>
+                      <BackRow
+                        label={agentWords("agents.connect.back")}
+                        onPress={() => {
+                          props.onPick(null);
+                          props.onTab("agent");
+                          showAdvanced(false);
+                        }}
+                      />
+                      <View accessibilityRole="tablist" style={styles.tabs}>
+                        {tabs.map((id) => (
+                          <Pressable
+                            accessibilityLabel={
+                              id === "token"
+                                ? agentWords("agents.connect.tab.tokenLabel")
+                                : undefined
+                            }
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: props.tab === id }}
+                            key={id}
+                            onPress={() => props.onTab(id)}
+                            style={[styles.tab, props.tab === id && styles.tabChosen]}
+                          >
+                            <AppText
+                              role="secondaryMedium"
+                              tone={props.tab === id ? "default" : "muted"}
+                            >
+                              {agentWords(`agents.connect.tab.${id}`)}
+                            </AppText>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </>
+                  ) : null}
+                  {props.tab === "agent" ? (
+                    <AgentTab
+                      paste={paste}
+                      pending={!!props.arrived || !!props.quiet}
+                      address={props.address}
+                      onAI={props.onAI}
+                      onExpect={props.onExpect}
+                      onPick={props.onPick}
+                      onSignIn={props.onSignIn}
+                      onUseToken={() => props.onUseToken(null)}
+                      picked={props.picked}
+                      reach={reach}
+                    />
+                  ) : props.tab === "prompt" ? (
+                    <Panel lead={agentWords("agents.connect.prompt.lead")}>
+                      {props.address ? (
+                        <CodeBlock
+                          label={agentWords("agents.connect.copyPrompt")}
+                          onCopy={() => props.onExpect(null)}
+                          text={setupPrompt(props.address)}
+                        />
+                      ) : (
+                        <Placeholder />
+                      )}
+                    </Panel>
                   ) : (
-                    <Placeholder />
+                    <Panel lead={agentWords("agents.connect.url.lead")}>
+                      {props.address ? (
+                        <CodeBlock
+                          label={agentWords("agents.connect.address")}
+                          onCopy={() => props.onExpect(null)}
+                          text={props.address}
+                        />
+                      ) : (
+                        <Placeholder />
+                      )}
+                    </Panel>
                   )}
-                </Panel>
+                </>
               )}
               <Status
                 arrived={props.arrived}
@@ -178,7 +287,7 @@ export function ConnectAgentSheet(props: {
                     : null
                 }
                 quiet={props.quiet}
-                waiting={props.waiting}
+                waiting={props.waiting && !paste.retry && !paste.showOpen && !paste.copying}
               />
             </>
           )}
@@ -189,6 +298,9 @@ export function ConnectAgentSheet(props: {
 }
 
 function AgentTab(props: {
+  readonly paste: AddressSetup;
+  readonly pending: boolean;
+  readonly onAI: () => void;
   readonly address: string | null;
   readonly picked: ConnectPicked;
   readonly reach: ExternalAgentsReach;
@@ -234,6 +346,10 @@ function AgentTab(props: {
   const blocked = connectBlocked(agent, reach);
   const card = props.address ? setupCard(picked, props.address) : null;
   const expect = () => props.onExpect(card?.expectsSignIn ? agent.id : null);
+  const chatgpt = picked === "chatgpt";
+  const { paste } = props;
+  const status = paste.status(agent.name);
+  const open = card?.action.kind === "address" ? card.action.open : null;
   return (
     <View style={styles.stack}>
       <BackRow
@@ -267,13 +383,53 @@ function AgentTab(props: {
         <Placeholder />
       ) : (
         <>
-          <Step number={1}>
-            <SetupAction card={card} name={agent.name} onExpect={expect} />
-          </Step>
-          <Step number={2}>
-            <AppText role="body">{card.step}</AppText>
-          </Step>
-          {card.note ? <Note card={card} onUseToken={props.onUseToken} /> : null}
+          {chatgpt && <AppText role="body">{chatgptSetup.plans}</AppText>}
+          {card.action.kind === "address" ? (
+            <View style={styles.stack}>
+              <AppText role="caption" tone="muted">
+                {agentWords("agents.connect.address")}
+              </AppText>
+              <AppText role="secondary" selectable>
+                {card.action.value}
+              </AppText>
+            </View>
+          ) : (
+            <Step number={1}>
+              <SetupAction action={card.action} name={agent.name} onExpect={expect} />
+            </Step>
+          )}
+          {card.action.kind === "address" && !props.pending && (
+            <View accessibilityLiveRegion="polite" style={styles.stack}>
+              {status ? <AppText role="bodyMedium">{status}</AppText> : null}
+              {paste.showOpen && open ? (
+                <PrimaryButton
+                  label={open.label}
+                  onPress={() => {
+                    paste.open(expect);
+                    void Linking.openURL(open.href).catch(paste.returned);
+                  }}
+                />
+              ) : !paste.away ? (
+                <PrimaryButton
+                  label={paste.label}
+                  disabled={paste.copying}
+                  onPress={() => {
+                    if (card.action.kind === "address") void paste.copy(card.action, expect);
+                  }}
+                />
+              ) : null}
+            </View>
+          )}
+          {chatgpt && <AppText role="body">{chatgptSetup.afterCopy}</AppText>}
+          {card.steps.map((step, index) => (
+            <Step key={step} number={index + (card.action.kind === "address" ? 1 : 2)}>
+              <AppText role="body">{step}</AppText>
+            </Step>
+          ))}
+          {chatgpt && <AppText role="body">{chatgptSetup.warning}</AppText>}
+          {card.note ? (
+            <Note card={card} onAI={chatgpt ? props.onAI : null} onUseToken={props.onUseToken} />
+          ) : null}
         </>
       )}
     </View>
@@ -281,11 +437,11 @@ function AgentTab(props: {
 }
 
 function SetupAction(props: {
-  readonly card: SetupCard;
+  readonly action: Exclude<SetupCard["action"], { kind: "address" }>;
   readonly name: string;
   readonly onExpect: () => void;
 }): ReactNode {
-  const { action } = props.card;
+  const { action } = props;
   if (action.kind === "link")
     return (
       <View style={styles.start}>
@@ -307,28 +463,6 @@ function SetupAction(props: {
         text={action.value}
       />
     );
-  if (action.kind === "address")
-    return (
-      <View style={styles.stack}>
-        <CodeBlock
-          label={agentWords("agents.connect.address")}
-          onCopy={props.onExpect}
-          text={action.value}
-        />
-        {action.open ? (
-          <View style={styles.start}>
-            <SecondaryButton
-              compact
-              label={action.open.label}
-              onPress={() => {
-                props.onExpect();
-                void Linking.openURL(action.open!.href).catch(() => undefined);
-              }}
-            />
-          </View>
-        ) : null}
-      </View>
-    );
   // An app's own link is copied, never opened from here: it belongs to the computer's app.
   return (
     <View style={styles.stack}>
@@ -345,7 +479,11 @@ function SetupAction(props: {
 }
 
 /** A rarer case, folded away until asked for. */
-function Note(props: { readonly card: SetupCard; readonly onUseToken: () => void }): ReactNode {
+function Note(props: {
+  readonly card: SetupCard;
+  readonly onAI: (() => void) | null;
+  readonly onUseToken: () => void;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const note = props.card.note!;
   return (
@@ -364,6 +502,15 @@ function Note(props: { readonly card: SetupCard; readonly onUseToken: () => void
       </Pressable>
       {open ? (
         <View style={styles.stack}>
+          {props.onAI && (
+            <AppText role="secondary" tone="soft">
+              {chatgptSetup.otherPlans}
+              <Text accessibilityRole="link" onPress={props.onAI} style={{ color: color.ember }}>
+                Codex
+              </Text>
+              {chatgptSetup.account}
+            </AppText>
+          )}
           <AppText role="secondary" tone="soft">
             {note.body}
           </AppText>
@@ -589,6 +736,15 @@ function Placeholder(): ReactNode {
 }
 
 const styles = StyleSheet.create({
+  provider: {
+    ...material.plate,
+    flexDirection: "row",
+    gap: space[10],
+    alignItems: "center",
+    paddingHorizontal: space[14],
+    paddingVertical: space[10],
+    borderRadius: radius.md,
+  },
   body: { gap: space[20], paddingHorizontal: space[20], paddingTop: space[12] },
   cardHead: { alignItems: "center", flexDirection: "row", gap: space[12] },
   center: { textAlign: "center" },

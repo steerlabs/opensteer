@@ -26,6 +26,7 @@ import {
   commonProfileDevice,
   profileHomeChoice,
   profileRoomRefusal,
+  noComputerCanBrowse,
   approvedAppItemKey,
   everyProfile,
   conversationComputerId,
@@ -927,7 +928,7 @@ export const StartPage = memo(function StartPage({
             <>
               {!browsing ? (
                 <p className="start-page__quiet">
-                  No computer can browse right now.{" "}
+                  {noComputerCanBrowse}{" "}
                   <button
                     className="start-page__link"
                     onClick={() => void navigate(devicesRoute)}
@@ -1080,7 +1081,7 @@ function unavailableWords(
   const away = profileAwayWords(selected);
   if (away) return away;
   if (!snapshot.browserAvailable || snapshot.browserPlacements.length === 0)
-    return "No computer can browse right now.";
+    return noComputerCanBrowse;
   return `${selected.presentation.name}’s computer isn’t available right now.`;
 }
 

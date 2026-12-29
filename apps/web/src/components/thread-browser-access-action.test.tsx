@@ -61,7 +61,7 @@ describe("browserAccessInitialSelection", () => {
 });
 
 describe("BrowserAccessBody", () => {
-  it("keeps the grant unavailable until the owner chooses for a user-choice suggestion", () => {
+  it("waits for a profile choice when the agent suggests none", () => {
     const markup = render(
       choices,
       browserAccessInitialSelection({ kind: "user_choice" }, profiles),
@@ -69,14 +69,25 @@ describe("BrowserAccessBody", () => {
 
     expect(markup).not.toContain('checked=""');
     expect(markup).not.toContain(">Name<");
-    expect(markup).toContain('disabled="" type="button">Allow');
+    expect(markup).toContain('disabled="" type="button">Use for this task');
   });
 
-  it("uses any profile as is and creates a new one without a grant", () => {
+  it("explains only the selected browser choice", () => {
     const existing = render(choices, { kind: "existing", profileId: personalId });
-    expect(existing).toContain(">Allow<");
-    expect(existing).toContain("Your agent can use every browser profile you have");
-    expect(render(choices, { kind: "new" })).toContain(">Create profile<");
+    expect(existing).toContain(">Use for this task<");
+    expect(existing).not.toContain("every browser profile");
+    expect(existing).toContain(
+      "Your agent keeps its current access. It can use and copy every sign-in in this browser.",
+    );
+    const warning = "It can use and copy every sign-in in this browser.";
+    const fresh = render(choices, { kind: "new" });
+    expect(fresh).toContain(">Create profile<");
+    expect(fresh).toContain(
+      "This profile starts signed out and stays in your list until you remove it.",
+    );
+    expect(fresh).not.toContain("every browser profile");
+    expect(fresh).not.toContain(warning);
+    expect(render(choices, null)).not.toContain(warning);
   });
 
   it("suggests only names the owner has not used, and marks the one chosen", () => {

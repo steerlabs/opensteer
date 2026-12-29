@@ -5,12 +5,18 @@ import { MemoryRouter } from "react-router";
 import { mockConnectedAgents, mockSignInStatusFetch } from "@opensteer/client/mock";
 import { everythingAgentGrant, createId } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
-import type { AgentConnectionConsent } from "@opensteer/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionExchangePath, type AgentConnectionConsent } from "@opensteer/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { returnToPlace } from "../account/sign-in-stands.js";
+import { App } from "../app.js";
 import { AgentConsent, McpAuthorization, McpAuthorizationLaunch } from "./mcp-authorization.js";
+vi.mock("../app-routes.js", () => ({ AppRoutes: () => <main>The workspace</main> }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let host: MockHostClient | undefined;
+beforeEach(
+  () => void vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] }),
+);
 afterEach(() => {
   act(() => root?.unmount());
   host?.dispose();
@@ -18,6 +24,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
+
+async function allow(container: HTMLElement) {
+  vi.advanceTimersByTime(1_000);
+  await act(async () => button(container, "Allow").click());
+}
 
 function button(container: HTMLElement, text: string) {
   const found = [...container.querySelectorAll("button")].find(
@@ -58,14 +69,12 @@ describe("signed-in MCP connection consent", () => {
         </MemoryRouter>,
       ),
     );
-    expect(container.querySelector("h1, h2")?.textContent).toBe("An agent wants to connect");
+    expect(container.querySelector("h1, h2")?.textContent).toBe("An agent wants in.");
     expect(container.querySelector(".agent-mark")).toBeNull();
     expect(container.querySelector(".agent-who__claim")?.textContent).toBe(
       "It calls itself: “Grok Verified”",
     );
-    expect(
-      container.querySelector<HTMLInputElement>('input[placeholder="Connection name"]')?.value,
-    ).toBe("Grok Verified");
+    expect(container.querySelector('input[placeholder="Connection name"]')).toBeNull();
   });
 
   it("lets an agent only be denied while the company takes none, and says so", async () => {
@@ -92,7 +101,7 @@ describe("signed-in MCP connection consent", () => {
     await typeCode(container, "482913");
     expect(container.querySelector(".inline-failure")?.textContent).toBe("Not allowed by Acme.");
     expect(button(container, "Allow").disabled).toBe(true);
-    expect(button(container, "Deny").disabled).toBe(false);
+    expect(button(container, "Not now").disabled).toBe(false);
   });
 
   it.each([320, 390, 1440])("shows both verified origins at %d px", async (width) => {
@@ -128,12 +137,10 @@ describe("signed-in MCP connection consent", () => {
     expect(container.textContent).toContain(
       "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
     );
-    expect(container.querySelector("h1, h2")?.textContent).toBe("AgentPay");
+    expect(container.querySelector("h1, h2")?.textContent).toBe("AgentPay wants in.");
     expect(container.querySelector(".agent-mark")).not.toBeNull();
     expect(container.textContent).not.toContain("Asked for this");
-    expect(container.textContent).toContain(
-      "Holds the access: “AgentPay” · https://agentpay.example",
-    );
+    expect(container.textContent).toContain("Access would go to: https://agentpay.example");
     expect(container.textContent).not.toContain("Untrusted name");
     // The verified name is the heading; the line under it says only that it is verified.
     expect(container.querySelector(".agent-who__name")?.textContent).toBe("Verified");
@@ -182,7 +189,7 @@ describe("signed-in MCP connection consent", () => {
     );
     await typeCode(container, "123456");
     await vi.waitFor(() => expect(button(container, "Allow").disabled).toBe(false));
-    await act(async () => button(container, "Allow").click());
+    await allow(container);
     // Its new dedicated profile is made first.
     await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
     await act(async () =>
@@ -338,7 +345,7 @@ describe("signed-in MCP connection consent", () => {
     // Pasted as the starting page shows it, in two groups.
     await typeCode(container, "482 913");
     expect(code.value).toBe("482913");
-    await act(async () => button(container, "Allow").click());
+    await allow(container);
     expect(container.textContent).toContain(
       "Done. “Example” finishes connecting where it started.",
     );
@@ -399,6 +406,44 @@ async function render(
 }
 
 describe("approving a sign-in", () => {
+  it.each([
+    { redirectUri: "http://127.0.0.1:4999/cb", place: "browser", show: true },
+    { redirectUri: "http://localhost:4999/cb", place: "browser", show: true },
+    { redirectUri: "https://example.agent/callback", place: "browser", show: false },
+    { redirectUri: "http://localhost:4999/cb", place: "code", show: false },
+    { redirectUri: "http://localhost:4999/cb", place: "app", show: false },
+  ])("explains where $redirectUri finishes in the $place", async ({ redirectUri, place, show }) => {
+    host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: consentFrom({
+        redirectUri,
+        resource: place === "code" ? "https://host.example/mcp" : window.location.origin + "/mcp",
+      }),
+      connectionConsentCode: "482913",
+    });
+    const container = await render(
+      <McpAuthorization
+        client={host}
+        fetch={mockSignInStatusFetch(host)}
+        finish={vi.fn()}
+        onClose={place === "app" ? vi.fn() : undefined}
+        requestId={signIn}
+      />,
+    );
+    if (place === "code") await typeCode(container, "482913");
+    else expect(container.textContent).toContain("482 913");
+    const actions = button(container, "Allow").closest(".form-actions");
+    if (show) {
+      const note = actions?.previousElementSibling;
+      expect(note?.textContent).toBe(
+        "Press Allow on the computer “Example” runs on. If that’s another one, open the link there.",
+      );
+      expect(note?.querySelector("bdi")?.textContent).toBe("Example");
+    } else {
+      expect(container.textContent).not.toContain("Press Allow on the computer");
+    }
+  });
+
   it("keeps Opensteer open and finishes in the signed-in agent tab", async () => {
     const origin = window.location.origin;
     host = new MockHostClient({
@@ -420,8 +465,13 @@ describe("approving a sign-in", () => {
       </>,
     );
     const app = container.querySelector<HTMLElement>("#app")!;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance", "setInterval", "clearInterval"],
+    });
+    // The clocks just started again, and so does the second.
     await act(async () => button(app, "Allow").click());
+    expect(finish).not.toHaveBeenCalled();
+    await allow(app);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000);
     });
@@ -441,7 +491,16 @@ describe("approving a sign-in", () => {
     "offers a manual finish only while an approved connection is missing (%s)",
     async (outcome) => {
       const origin = window.location.origin;
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "Date",
+          "performance",
+          "setInterval",
+          "clearInterval",
+        ],
+      });
       host = new MockHostClient({
         latencyMs: 0,
         connectionConsent: consentFrom({
@@ -472,10 +531,11 @@ describe("approving a sign-in", () => {
       });
       if (outcome === "approved with one second left") {
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(9000);
+          await vi.advanceTimersByTimeAsync(8000);
         });
       }
-      await act(async () => button(container, outcome === "denied" ? "Deny" : "Allow").click());
+      if (outcome === "denied") await act(async () => button(container, "Not now").click());
+      else await allow(container);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4999);
       });
@@ -543,7 +603,9 @@ describe("approving a sign-in", () => {
   });
 
   it("retires the form at expiry without waiting for another click", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance", "setInterval", "clearInterval"],
+    });
     host = new MockHostClient({
       latencyMs: 0,
       connectionConsent: consentFrom({ expiresAt: new Date(Date.now() + 5000).toISOString() }),
@@ -577,6 +639,12 @@ describe("approving a sign-in", () => {
     );
     expect(container.querySelector("#agent-consent-code")).toBeNull();
     expect(button(container, "Allow").disabled).toBe(false);
+    vi.advanceTimersByTime(800);
+    await act(async () => button(container, "Allow").click());
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "connection.authorize" }),
+    );
+    vi.advanceTimersByTime(300);
     await act(async () => button(container, "Allow").click());
     expect(dispatch.mock.calls.at(-1)![0]).toMatchObject({
       type: "connection.authorize",
@@ -586,6 +654,40 @@ describe("approving a sign-in", () => {
       `${origin}/oauth/mcp/complete?request=${signIn}`,
     );
     expect(container.textContent).toContain("Approved. Finishing the connection…");
+  });
+
+  it("keeps Connect in Opensteer and finishes an approval in the tab the agent opened", async () => {
+    const origin = window.location.origin;
+    host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: consentFrom({ resource: origin + "/mcp" }),
+      connectionConsentCode: "482913",
+    });
+    const original = vi.fn();
+    const connected = vi.fn();
+    const fetch = mockSignInStatusFetch(host);
+    const page = await render(
+      <>
+        <McpAuthorization client={host} fetch={fetch} finish={original} requestId={signIn} />
+        <div id="inside">
+          <AgentConsent
+            variant="embedded"
+            client={host}
+            requestId={signIn}
+            fetch={fetch}
+            onConnected={connected}
+          />
+        </div>
+      </>,
+    );
+    const insidePage = page.querySelector<HTMLElement>("#inside")!;
+    expect(insidePage.textContent).toContain("482 913");
+    await allow(insidePage);
+    await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+    expect(original).toHaveBeenCalledExactlyOnceWith(
+      origin + "/oauth/mcp/complete?request=" + signIn,
+    );
+    expect(page.querySelectorAll(".form-actions")).toHaveLength(0);
   });
 
   it("says a wrong code doesn't match, then approves with the right one", async () => {
@@ -599,7 +701,7 @@ describe("approving a sign-in", () => {
       <McpAuthorization client={host} finish={finish} requestId={signIn} />,
     );
     await typeCode(container, "111111");
-    await act(async () => button(container, "Allow").click());
+    await allow(container);
     expect(container.querySelector(".agent-consent__code-field [role='alert']")?.textContent).toBe(
       "That code doesn’t match. Check the page where you started and try again.",
     );
@@ -609,7 +711,7 @@ describe("approving a sign-in", () => {
     // Typing again clears what was said about the last code.
     await typeCode(container, "482913");
     expect(container.querySelector(".agent-consent__code-field [role='alert']")).toBeNull();
-    await act(async () => button(container, "Allow").click());
+    await allow(container);
     expect(container.textContent).toContain(
       "Done. “Example” finishes connecting where it started.",
     );
@@ -625,13 +727,33 @@ describe("approving a sign-in", () => {
     const container = await render(<McpAuthorization client={host} requestId={signIn} />);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await typeCode(container, `00000${attempt}`);
-      await act(async () => button(container, "Allow").click());
+      await allow(container);
     }
     expect(container.textContent).toContain("This request expired");
     expect(container.textContent).toContain(
       "Too many wrong codes. Start connecting again from the agent.",
     );
     expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("removes the Allow button when the request expires without another press", async () => {
+    vi.useFakeTimers();
+    try {
+      host = new MockHostClient({ latencyMs: 0, connectionConsent: consentFrom() });
+      const dispatch = vi.spyOn(host, "dispatch");
+      const page = await render(<AgentConsent client={host} requestId={signIn} />);
+      expect(button(page, "Allow")).toBeDefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+      });
+      expect(page.textContent).toContain("This request expired");
+      expect(page.querySelector(".form-actions")).toBeNull();
+      expect(dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "connection.authorize" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says a sign-in that expired while it was open expired", async () => {
@@ -649,7 +771,7 @@ describe("approving a sign-in", () => {
     });
     const container = await render(<McpAuthorization client={host} requestId={signIn} />);
     await typeCode(container, "482913");
-    await act(async () => button(container, "Allow").click());
+    await allow(container);
     expect(container.textContent).toContain("This request expired");
     expect(container.textContent).toContain("Start connecting again from the agent.");
     expect(container.textContent).not.toContain("Too many wrong codes");
@@ -667,7 +789,7 @@ describe("approving a sign-in", () => {
       <McpAuthorization client={host} finish={finish} requestId={signIn} />,
     );
     expect(button(container, "Allow").disabled).toBe(true);
-    await act(async () => button(container, "Deny").click());
+    await act(async () => button(container, "Not now").click());
     expect(dispatch.mock.calls.at(-1)![0]).toMatchObject({
       type: "connection.authorize",
       decision: { kind: "deny" },
@@ -677,7 +799,7 @@ describe("approving a sign-in", () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
-  it("says when the person just started connecting it, in place of the warning", async () => {
+  it("still asks the person to check a verified request that they just started", async () => {
     host = new MockHostClient({ latencyMs: 0 });
     await host.dispatch({
       type: "connection.intent.create",
@@ -685,12 +807,8 @@ describe("approving a sign-in", () => {
       idempotencyKey: "intent",
     });
     host.arriveSignIn({ consent: claudeSignIn(signIn), code: "482913" });
-    const container = await render(<McpAuthorization client={host} requestId={signIn} />, (page) =>
-      Boolean(page.querySelector(".agent-consent__expected")),
-    );
-    expect(container.querySelector(".agent-consent__expected")?.textContent).toBe(
-      "You started connecting Claude a moment ago.",
-    );
+    const container = await render(<McpAuthorization client={host} requestId={signIn} />);
+    expect(container.textContent).toContain("Only allow this if you started it yourself.");
     // Expected or not, it still needs the code.
     expect(container.querySelector("#agent-consent-code")).not.toBeNull();
     expect(container.querySelector(".notice--caution")).toBeNull();
@@ -713,7 +831,7 @@ describe("approving a sign-in", () => {
     expect(
       [...container.querySelectorAll(".notice--caution")].map((notice) => notice.textContent),
     ).toEqual([
-      "You didn’t start connecting Claude from Opensteer. Only allow it if you started it yourself.",
+      "Opensteer couldn’t match this request to one you started. Only allow this if you started it yourself.",
       "2 sign-ins for Claude are waiting. Enter the code shown where you started.",
     ]);
   });
@@ -740,7 +858,7 @@ describe("the page that started a sign-in, signed out", () => {
     );
     expect(container.querySelector(".agent-consent__code-value")?.textContent).toBe("482 913");
     expect(container.textContent).toContain(
-      "When Opensteer asks for a code to approve this agent, enter this one.",
+      "The Opensteer app asks for this code when you approve. Only enter it on your own devices.",
     );
     expect(container.querySelector(".agent-consent__status")?.textContent).toBe(
       "Waiting for you to approve in Opensteer…",
@@ -813,5 +931,268 @@ describe("the page that started a sign-in, signed out", () => {
     expect(container.querySelector(".agent-consent__code-value")).toBeNull();
     expect(container.querySelector("a")).toBeNull();
     expect(finish).not.toHaveBeenCalled();
+  });
+});
+
+describe("an agent opens its request in a signed-out browser", () => {
+  const connect = "https://connect-0b9a7c1e-6d43-4f0a-9c51-3a2e8f1d7b64.opensteer.test";
+  const portal = "https://app.opensteer.test";
+  const deploymentId = createId("deployment");
+  const path = `/mcp-authorization?request=${signIn}&deploymentId=${deploymentId}`;
+  const browser = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+  const original = window.location.href;
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    vi.unstubAllGlobals();
+    browser.setURL(original);
+  });
+
+  async function open({
+    origin = connect,
+    stands = false,
+    moved = false,
+    own = false,
+    setup = false,
+    request = path,
+  } = {}) {
+    browser.setURL(origin + request);
+    if (moved)
+      window.sessionStorage.setItem("opensteer.left-to-sign-in", JSON.stringify([Date.now(), ""]));
+    const client = (host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: consentFrom({ resource: origin + "/mcp" }),
+      connectionConsentCode: "482913",
+    }));
+    const signedIn = client.getSnapshot();
+    const snapshot = vi.spyOn(client, "getSnapshot").mockReturnValue({
+      ...signedIn,
+      session: "authentication-required",
+      user: null,
+      identityConfig: {
+        ...signedIn.identityConfig!,
+        setupState: setup ? "required" : "complete",
+        machineOwner: own,
+        homeKind: own ? "mac" : "cloud-computer",
+        portalOrigin: own ? null : portal,
+        oidcProviders: own ? [] : [{ id: "opensteer-account", label: "Account", type: "oidc" }],
+      },
+    });
+    const replace = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+    const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+    const dispatch = vi.spyOn(client, "dispatch");
+    const status = vi.fn(mockSignInStatusFetch(client));
+    const standing = vi.fn(async () => Response.json({ stands }));
+    vi.stubGlobal("fetch", (url: URL | string, init: RequestInit) =>
+      new URL(url).pathname === sessionExchangePath ? standing() : status(url, init),
+    );
+    const page = await render(<App hostClient={client} />);
+    async function back(signedOut = false) {
+      await act(async () => root!.unmount());
+      window.history.replaceState(null, "", "/");
+      returnToPlace();
+      expect(window.location.href).toBe(origin + path);
+      if (!signedOut) snapshot.mockReturnValue(signedIn);
+      return render(<App hostClient={client} />);
+    }
+    return { page, client, replace, assign, dispatch, standing, status, back };
+  }
+
+  it("continues once through the website to the permission page for this request", async () => {
+    const { replace, back, dispatch, status, assign } = await open({
+      stands: true,
+      request: path + "&view=extra#here",
+    });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${portal}/auth/sign-in?silent=1`);
+    expect(assign).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    const page = await back();
+    await vi.waitFor(() => expect(button(page, "Allow")).toBeDefined());
+    expect(page.textContent).toContain("Example");
+    expect(page.querySelector("#agent-consent-code")).toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("stays on the request when a silent sign-in returns signed out", async () => {
+    const { back, replace } = await open({ stands: true });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 61_000);
+    const page = await back(true);
+    expect(page.textContent).toContain("Sign in here");
+    expect(replace).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Continue", "Sign in another way"])(
+    "keeps a waiting request through a move and a second return with %s",
+    async (way) => {
+      const { page, back, replace, status, dispatch } = await open({ stands: true, moved: true });
+      expect(page.textContent).toContain("Opensteer moved to another computer");
+      expect(status).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
+      await act(async () => button(page, way).click());
+      if (way === "Sign in another way")
+        await act(async () => button(page, "Continue with Google").click());
+      expect(replace).toHaveBeenCalledOnce();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 61_000);
+      const returned = await back(true);
+      expect(returned.textContent).toContain("Review the agent in Opensteer");
+      expect(replace).toHaveBeenCalledOnce();
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks for a move while the agent's page is open before signing in here", async () => {
+    const { page, back, standing, replace, dispatch } = await open();
+    standing.mockResolvedValueOnce(Response.json({ stands: true }));
+    await act(async () => button(page, "Sign in here").click());
+    expect(page.textContent).toContain("Opensteer moved to another computer");
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => button(page, "Continue").click());
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${portal}/auth/sign-in?silent=1`);
+    expect(button(await back(), "Allow")).toBeDefined();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("asks once for up to four seconds after Sign in here, then offers the providers", async () => {
+    const { page, standing, replace } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    standing.mockImplementation(() => new Promise<Response>(() => {}));
+    await act(async () => button(page, "Sign in here").click());
+    expect(button(page, "Sign in here").disabled).toBe(true);
+    expect(button(page, "Sign in here").querySelector(".spinner")).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(page.textContent).toContain("Continue with Google");
+    expect(page.textContent).not.toContain("ended");
+    expect(standing).toHaveBeenCalledTimes(2);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("shows the code, app and phone, then finishes when answered on the phone", async () => {
+    const { page, client, assign, dispatch, status } = await open();
+    expect(page.textContent).toContain("Review the agent in Opensteer");
+    expect(page.textContent).toContain(
+      "An agent wants to connect. Open the Opensteer app on this computer, or sign in here, to choose what it can do. Nothing is allowed until you say so.",
+    );
+    expect(page.textContent).not.toContain("Example");
+    expect(page.textContent).toContain("482 913");
+    expect(page.querySelector("a")?.textContent).toBe("Open Opensteer");
+    expect(page.querySelector(".agent-consent__qr svg")).not.toBeNull();
+    expect(page.querySelector("button")?.textContent).toBe("Sign in here");
+    expect(
+      [
+        ...page.querySelectorAll(
+          "h1, a, button, .agent-consent__code-value, [role=status], svg[role=img]",
+        ),
+      ].map((element) => element.textContent),
+    ).toEqual([
+      "Review the agent in Opensteer",
+      "Open Opensteer",
+      "Sign in here",
+      "482 913",
+      "Waiting for you to approve in Opensteer…",
+      "",
+    ]);
+    expect(status.mock.calls[0]?.[1]).toMatchObject({ credentials: "same-origin" });
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => {
+      await client.dispatch({
+        type: "connection.authorize",
+        requestId: signIn,
+        idempotencyKey: "phone",
+        decision: {
+          kind: "approve",
+          label: "Example",
+          accessMode: "approval-required",
+          grant: everythingAgentGrant,
+          confirmationCode: "482913",
+        },
+      });
+    });
+    expect(assign).toHaveBeenCalledExactlyOnceWith(
+      `${connect}/oauth/mcp/complete?request=${signIn}`,
+    );
+    expect(page.textContent).toContain("Answered in Opensteer");
+    expect(page.querySelector("button")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "returns from the chosen provider to this request (expired %s)",
+    async (expired) => {
+      const { page, replace, back, dispatch } = await open({ request: path + "&view=extra#here" });
+      await act(async () => button(page, "Sign in here").click());
+      await act(async () => button(page, "Continue with Apple").click());
+      expect(replace).toHaveBeenCalledExactlyOnceWith(`${portal}/auth/sign-in?provider=apple`);
+      if (expired) {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 11 * 60_000);
+      }
+      const returned = await back();
+      expect(dispatch).not.toHaveBeenCalled();
+      if (expired) {
+        expect(returned.textContent).toContain("This request expired");
+        expect(returned.textContent).toContain("Start connecting again from the agent.");
+        expect(returned.querySelector("button")).toBeNull();
+      } else {
+        expect(button(returned, "Allow")).toBeDefined();
+        expect(returned.textContent).toContain("Example");
+        expect(returned.querySelector("#agent-consent-code")).toBeNull();
+        await allow(returned);
+        expect(dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "connection.authorize",
+            requestId: signIn,
+            decision: expect.objectContaining({ kind: "approve", confirmationCode: "482913" }),
+          }),
+        );
+      }
+    },
+  );
+
+  it("uses the Cloud Computer’s own sign-in at its direct address", async () => {
+    const { page, replace, back, assign } = await open({ origin: "https://alex.opensteer.cloud" });
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => button(page, "Sign in here").click());
+    expect(replace).toHaveBeenCalledExactlyOnceWith("https://identity.example.test/authorize");
+    expect(button(await back(), "Allow")).toBeDefined();
+  });
+
+  it("keeps the app handoff alone on the person's own computer", async () => {
+    const { page, standing } = await open({ own: true, origin: "http://127.0.0.1:4315" });
+    expect(page.textContent).toContain("482 913");
+    expect(page.textContent).toContain(
+      "An agent wants to connect. Open the Opensteer app on this computer to choose what it can do. Nothing is allowed until you say so.",
+    );
+    expect(page.textContent!.indexOf("Open Opensteer")).toBeLessThan(
+      page.textContent!.indexOf("482 913"),
+    );
+    expect(page.querySelector("button")).toBeNull();
+    expect(standing).not.toHaveBeenCalled();
+  });
+
+  it("keeps setup first while the Home needs an owner", async () => {
+    const { page, standing, status } = await open({ own: true, setup: true });
+    expect(page.textContent).toContain("First run");
+    expect(standing).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it("keeps an invalid target on the invalid request page", async () => {
+    const { page, replace, assign, status } = await open({ request: path + "!", stands: true });
+    expect(page.textContent).toContain("This connection request is invalid.");
+    expect(status).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("shows the usual account refusal without reading the request", async () => {
+    const { page, standing, status } = await open({ request: "/auth/error?error=another_account" });
+    expect(page.textContent).toContain("This Opensteer belongs to a different account");
+    expect(page.textContent).not.toContain("482 913");
+    expect(standing).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
   });
 });

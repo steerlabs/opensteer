@@ -1,4 +1,4 @@
-import type { AgentGrant, TaskPurpose } from "@opensteer/core";
+import { givenResources, type AgentGrant, type TaskPurpose } from "@opensteer/core";
 import { connectionDirectTools } from "./connection-tools.js";
 import { toolsFor } from "./tools-for.js";
 import type { RunToolCapabilities } from "./registry.js";
@@ -90,8 +90,18 @@ export function connectionInstructionsFor(
     names.has("plugin_call") && "plugin_call for a plugin",
   ].filter(Boolean);
   const hasDirectWork = [...names].some((name) => connectionDirectTools.has(name));
+  const emptyGrant =
+    grant.scope === "selected" &&
+    !grant.tasks &&
+    !grant.files?.length &&
+    !givenResources(grant).length;
   return [
     "Opensteer gives you what the person shared from their own devices, and nothing else.",
+    ...(emptyGrant
+      ? [
+          "Nothing was shared with you when this session began. The person decides what to share, in Opensteer under Settings → Agents. After that, reconnect to see the new tools.",
+        ]
+      : []),
     ...(names.has("discover")
       ? ["discover lists what is shared, with the IDs the tools below take."]
       : []),
@@ -99,7 +109,7 @@ export function connectionInstructionsFor(
     ...(hasDirectWork
       ? [
           "The person can watch what you do and stop it at any time.",
-          "If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.",
+          "When a call is waiting for the person, tell them Opensteer is waiting for their OK and share the question link if provided. If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.",
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),

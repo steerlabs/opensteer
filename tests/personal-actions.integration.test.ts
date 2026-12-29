@@ -27,11 +27,11 @@ import {
 } from "../apps/host/src/threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../apps/host/src/threads/rooted-file-reader.js";
 import { writeStamp } from "../apps/host/src/ui/ui-builds.test-support.js";
+import { pressAnswer } from "./press-answer.test-support.js";
 import {
   commandHome,
   type CommandHomeOptions,
 } from "../apps/host/src/commands/command-home.test-support.js";
-import { pressAnswer } from "./press-answer.test-support.js";
 
 type WebHome = { readonly origin: URL; readonly ownerHeaders: { readonly cookie?: string } };
 

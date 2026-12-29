@@ -1,20 +1,19 @@
-import { accessCopy } from "@opensteer/client/access";
-import { useUnreadableResources } from "@opensteer/client/react";
+import { DeviceList } from "../access/device-list.js";
+import { useConnectedAgentRoster, useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   besideSwitch,
+  mainComputerStayedLine,
   deviceWords,
   devicesScreen,
   hostsDeployment,
   mainComputerPaused,
-  type DeviceScreenRow,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
-import { removeHostSession, unwrapRpcResult } from "@opensteer/client/host";
+import { agentBrowserOptions, removeHostSession, unwrapRpcResult } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
-import { DeviceRowContents } from "./device-row-contents.js";
 import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
@@ -35,7 +34,6 @@ import {
 } from "./main-computer-card.js";
 import { useHomeKind } from "./home-facts.js";
 import { KeptServices } from "./kept-services.js";
-import { deviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { unsentSignOutLines } from "@opensteer/client/host";
 import {
@@ -87,13 +85,15 @@ export function DevicesSection() {
     home,
     deploymentName: homeName,
   });
-  // Paused stands in place of the main computer's summary, but the device remains reachable.
-  const mainRow = view.computers.find((row) => row.main);
-  const computers = paused ? view.computers : view.computers.filter((row) => !row.main);
-  const others = [
-    ...besideSwitch(snapshot.mainComputer, computers, (row) => row.machine.name),
-    ...view.phones,
-  ];
+  const roster = useConnectedAgentRoster(hostClient);
+  const browser = agentBrowserOptions(snapshot);
+  const machines = paused
+    ? snapshot.machines
+    : besideSwitch(snapshot.mainComputer, snapshot.machines, (m) => m.name);
+  const stayed =
+    !paused && view.main.machineId && !snapshot.mainComputer?.waitingCloudComputer
+      ? mainComputerStayedLine(snapshot.mainComputer, view.main.name)
+      : null;
   // The Home's name can come before its devices. Its row opens nothing until they are read, and a
   // press begun on it then would be lost when they come.
   const waiting = view.main.machineId === null && !snapshot.loadedResources.includes("machine");
@@ -143,11 +143,10 @@ export function DevicesSection() {
               onClick={() => setAdding(true)}
             >
               <Icon name="plus" />
-              {deviceWords("devices.add")}
+              Add
             </AddButton>
           </span>
         }
-        lead={accessCopy.devicesNote}
         title={view.title}
       />
       {/* With devices held they stay, with their controls, under the error. */}
@@ -160,36 +159,41 @@ export function DevicesSection() {
         <>
           {paused ? <MainComputerPausedStatus paused={paused} /> : null}
           {waiting ? <LoadingRows label="Loading devices" rows={1} /> : null}
-          {!paused && !waiting ? (
-            <section className="settings-group">
-              <ul className="card devices-list">
-                <li className="devices-list__item">
-                  <MainComputerCard row={mainRow} main={view.main} />
+          {!waiting && (
+            <DeviceList
+              client={hostClient}
+              browser={browser}
+              roster={roster}
+              machines={machines}
+              cloud={home.kind === "cloud"}
+            />
+          )}
+          {stayed ? (
+            <p className="settings-footnote" role="status">
+              {stayed}
+            </p>
+          ) : null}
+          {!paused && !waiting && (
+            <ul className="devices-list devices-extra">
+              {!view.main.machineId && (
+                <li>
+                  <MainComputerCard row={undefined} main={view.main} />
                 </li>
-                <MainComputerSwitchRow />
-              </ul>
-            </section>
-          ) : null}
-          {others.length ? (
-            <section className="settings-group">
-              <h2 className="settings-group__title">{accessCopy.others}</h2>
-              <ul className="card devices-list">
-                {others.map((row) => (
-                  <DeviceListRow key={row.machine.id} row={row} />
-                ))}
-              </ul>
-            </section>
-          ) : null}
+              )}
+              <MainComputerSwitchRow />
+            </ul>
+          )}
+          <Link className="settings-link connected-agent__back" to="/settings/sign-ins/browsers">
+            Manage browsers
+          </Link>
         </>
       )}
       <KeptServices />
       {sessions.data === null && !sessions.error ? (
         <LoadingRows label="Loading devices" rows={1} />
       ) : view.alsoSignedIn.length > 0 ? (
-        <section aria-labelledby="devices-also-title" className="settings-group">
-          <h2 className="settings-group__title" id="devices-also-title">
-            {deviceWords("devices.section.alsoSignedIn")}
-          </h2>
+        <details className="agent-options">
+          <summary>{deviceWords("devices.section.alsoSignedIn")}</summary>
           <p className="settings-group__caption">{view.alsoSignedInCaption}</p>
           <ul className="card devices-list">
             {view.alsoSignedIn.map((row) => {
@@ -232,24 +236,10 @@ export function DevicesSection() {
               );
             })}
           </ul>
-        </section>
+        </details>
       ) : null}
       <SettingsError message={(failedSignOut === null ? error : null) ?? sessions.error} />
       {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
     </>
-  );
-}
-
-function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
-  return (
-    <li className="devices-list__item">
-      <Link
-        className={`card__row devices-row devices-row--machine${row.tone === "offline" ? " devices-row--away" : ""}${row.thisDevice ? " devices-row--here" : ""}`}
-        data-device-id={row.machine.id}
-        to={deviceRoute(row.machine.id)}
-      >
-        <DeviceRowContents row={row} />
-      </Link>
-    </li>
   );
 }

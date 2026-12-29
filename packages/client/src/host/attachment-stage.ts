@@ -33,8 +33,18 @@ export interface StageAttachmentInput {
   readonly deploymentId: string;
 }
 
+/** A finished upload nothing holds that the Host lets go of, or soon will. */
+function hasEnded(attachment: Attachment): boolean {
+  return (
+    attachment.state === "deleting" ||
+    (attachment.state === "ready" &&
+      (attachment.requestId ?? null) === null &&
+      isAttachmentReservationStale(attachmentReservationExpiry(attachment)))
+  );
+}
+
 /** Reserve, upload, and reconcile one replayable source. A lost upload answer
- * keeps its reservation; only a confirmed missing reservation gets a new key. */
+ * keeps its reservation; only a missing or ended reservation gets a new key. */
 export async function stageAttachment(
   client: HostClient,
   input: StageAttachmentInput,
@@ -47,11 +57,12 @@ export async function stageAttachment(
     try {
       const known = await client.getAttachment(attachmentId);
       input.signal.throwIfAborted();
-      assertReservation(known, input, attachmentId);
-      if (known.state === "ready") {
-        if (!isAttachmentReservationStale(attachmentReservationExpiry(known))) return known;
+      if (hasEnded(known)) {
         attachmentId = null;
         reservationKey = `attachment:replace:${input.attachmentId}`;
+      } else {
+        assertReservation(known, input, attachmentId);
+        if (known.state === "ready") return known;
       }
     } catch (error) {
       if (!(error instanceof HostClientRequestError && error.status === 404)) throw error;
@@ -62,13 +73,19 @@ export async function stageAttachment(
     }
   }
   if (attachmentId === null) {
-    const reserved = await client.createAttachment({
-      idempotencyKey: reservationKey,
-      mediaType: input.mediaType,
-      name: input.name,
-      sizeBytes: input.sizeBytes,
-    });
-    input.signal.throwIfAborted();
+    const reserve = async (idempotencyKey: string) => {
+      const answer = await client.createAttachment({
+        idempotencyKey,
+        mediaType: input.mediaType,
+        name: input.name,
+        sizeBytes: input.sizeBytes,
+      });
+      input.signal.throwIfAborted();
+      return answer;
+    };
+    let reserved = await reserve(reservationKey);
+    // A source asked for again after a restart uses its first key, whose upload may have ended.
+    if (hasEnded(reserved)) reserved = await reserve(`attachment:replace:${reserved.id}`);
     assertReservation(reserved, input, reserved.id);
     attachmentId = reserved.id;
     input.onReserved(attachmentId);

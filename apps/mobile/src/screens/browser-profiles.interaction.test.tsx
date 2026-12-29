@@ -294,6 +294,20 @@ function host(empty = false) {
   const client = {
     browserPreferences,
     dispatch,
+    watchPersonalResource: () => () => {},
+    subscribeConnectionsChanged: () => () => {},
+    subscribePluginsChanged: () => () => {},
+    getAccess: async () => ({
+      reach: {
+        browsers: [
+          {
+            profileId: "bpr_work",
+            withoutAsking: ["one"],
+            agents: [{ connectionId: "one", name: "Helper" }],
+          },
+        ],
+      },
+    }),
     rpc: { "browser.sources.get": async () => ({ ok: true, data: { sources: [] } }) },
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -560,6 +574,7 @@ describe("mobile browser profiles", () => {
     await press("Work");
     await press("Copy sign-ins to Work");
     expect(text()).toContain("Replaces matching sign-ins in Work.");
+    expect(text()).toContain("“Helper” can use these sign-ins without Opensteer asking.");
     expect(button("Copy").disabled).toBe(true);
     expect(document.querySelector('[aria-label="Choose Work"]')).toBeNull();
     await press("Choose Personal");

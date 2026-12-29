@@ -41,6 +41,21 @@ function registry() {
 }
 
 describe("what a connected agent is doing now", () => {
+  it("shows only the owner the newest running reason, including on reconnect", () => {
+    const { live, told, last } = registry();
+    live.operationStarted(work, owner, { ...run(1), agentReason: "Read\nthe page" });
+    live.operationStarted(work, owner, { ...run(2), agentReason: "x".repeat(200) });
+    expect(live.current("usr_other" as UserId)).toEqual([]);
+    expect(live.current(owner)).toEqual([last()]);
+    expect(last()?.operations[0]).not.toHaveProperty("agentReason");
+    expect(last()?.operations[1]?.agentReason).toBe("x".repeat(159) + "…");
+    live.operationEnded(agent, operation(2));
+    expect(last()?.operations[0]?.agentReason).toBe("Read the page");
+    live.operationEnded(agent, operation(1));
+    expect(live.current(owner)[0]?.operations).toEqual([]);
+    expect(told.every((event) => event.ownerUserId === owner)).toBe(true);
+  });
+
   it("is acting exactly while an operation runs, and for the window after it ends", () => {
     const { live, told, last } = registry();
     live.operationStarted(work, owner, run(1));
@@ -98,15 +113,21 @@ describe("what a connected agent is doing now", () => {
     expect(last()).toMatchObject({ acting: false, operations: [] });
   });
 
-  it("holds an attached raw browser connection as work on its own browser, however long, until released once", () => {
+  it("keeps quiet connections open and shows activity again on the next command", () => {
     const { live, last } = registry();
     const helium = browserGrantKey(profile.grant);
     live.operationStarted(work, owner, run(1, "browser_connect"));
     live.operationEnded(agent, operation(1));
     vi.advanceTimersByTime(1_000);
-    const release = live.connectionOpened(binding, helium)!;
+    const { release, activity } = live.connectionOpened(binding, helium)!;
     expect(live.holdsConnection(agent)).toBe(true);
-    vi.advanceTimersByTime(10 * 60_000);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(last()).toMatchObject({ acting: false, connections: 1, operations: [] });
+    expect(live.holdsConnection(agent)).toBe(true);
+    activity();
+    vi.advanceTimersByTime(agentActingWindowMs - 1);
+    activity();
+    vi.advanceTimersByTime(1);
     // It is the work the `browser_connect` that issued its ticket did, on that browser.
     expect(last()).toMatchObject({
       acting: true,
@@ -126,9 +147,9 @@ describe("what a connected agent is doing now", () => {
       acting: true,
       connections: 0,
       operations: [],
-      lastActivityAt: "2026-11-29T19:10:01.000Z",
+      lastActivityAt: "2026-11-29T20:00:16.000Z",
     });
-    expect(live.lastActivity(agent)).toBe(Date.parse("2026-11-29T19:10:01.000Z"));
+    expect(live.lastActivity(agent)).toBe(Date.parse("2026-11-29T20:00:16.000Z"));
     // Released once: a second release changes nothing.
     expect(release()).toBeNull();
     vi.advanceTimersByTime(agentActingWindowMs);
@@ -136,6 +157,29 @@ describe("what a connected agent is doing now", () => {
     // A Run's binding is no agent's work, and an earlier generation is not its open work.
     expect(live.connectionOpened("run:run_1", helium)).toBeUndefined();
     expect(live.connectionOpened(agentWorkBinding(agent, 0), helium)).toBeUndefined();
+  });
+
+  it("shows only the browser that received a recent command", () => {
+    const { live, last } = registry();
+    live.operationStarted(work, owner, run(1, "browser_connect"));
+    live.operationEnded(agent, operation(1));
+    const first = live.connectionOpened(binding, browserGrantKey(profile.grant))!;
+    vi.advanceTimersByTime(agentActingWindowMs);
+    const other = {
+      ...profile,
+      name: "Second",
+      grant: { kind: "browser-profile", profileId: "bpr_2" },
+    } as const;
+    live.operationStarted(work, owner, { ...run(2, "browser_connect"), target: other });
+    live.operationEnded(agent, operation(2));
+    const second = live.connectionOpened(binding, browserGrantKey(other.grant))!;
+    expect(last()?.operations.map((op) => op.id)).toEqual([operation(2)]);
+    vi.advanceTimersByTime(agentActingWindowMs);
+    first.activity();
+    expect(last()?.operations.map((op) => op.id)).toEqual([operation(1)]);
+    vi.advanceTimersByTime(agentActingWindowMs);
+    second.release();
+    expect(last()).toMatchObject({ acting: false, connections: 1, operations: [] });
   });
 
   it("keeps a held connection's own browser when other work runs and ends on another target", () => {
@@ -163,7 +207,7 @@ describe("what a connected agent is doing now", () => {
     const { live, last } = registry();
     live.operationStarted(work, owner, run(1));
     live.operationEnded(agent, operation(1));
-    const release = live.connectionOpened(binding, null)!;
+    const { release } = live.connectionOpened(binding, null)!;
     expect(last()).toMatchObject({ acting: true, connections: 1, operations: [] });
     live.close(work);
     // A relay that ends after its work closed releases nothing.

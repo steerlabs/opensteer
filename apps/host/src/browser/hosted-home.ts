@@ -22,7 +22,7 @@ import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/brows
 import type { BrowserPlacement } from "@opensteer/protocol";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { browserNotOpened } from "./browser-not-opened.js";
-import type { HostedCatalog } from "./hosted-catalog.js";
+import { takeInOrderedBrowser, type HostedCatalog } from "./hosted-catalog.js";
 
 /** The name a cloud profile gets from what somebody typed. */
 export const profileName = (asked: string) => outsideName(asked, 120) || "Browser profile";
@@ -69,6 +69,7 @@ const placementAnswer = z.object({
 });
 const madeAnswer = z.union([
   z.object({
+    made: z.boolean().optional(),
     browser: z.object({ browserId: hostedBrowserIdSchema, erased: z.boolean().optional() }),
   }),
   z.object({ noRoom: z.literal(true), limit: z.number().int().positive() }),
@@ -416,7 +417,7 @@ export class HostedHome {
    * Has the Account make a further browser, once for each key, and takes it in like every other: with
    * the next list. So one whose answer is lost is not lost. It appears when the Account names it.
    */
-  async make(key: string, name: string): Promise<HostedBrowser> {
+  async make(key: string, name: string, replacementKey?: (erased: string) => string) {
     const unconfirmed = () =>
       new OpensteerError({
         code: "runner_offline",
@@ -426,13 +427,31 @@ export class HostedHome {
     const refused = (message: string) => new OpensteerError({ code: "conflict", message });
     if (this.room === undefined)
       throw raisedBeforeEffect(refused("This cloud browser has one profile."));
-    const answer = madeAnswer.safeParse(
-      await this.#account.call("make", { key, name }).catch(() => {
-        void this.refresh?.();
-        throw unconfirmed();
-      }),
-    ).data;
-    if (!answer) throw unavailable();
+    const known = new Set(this.#browsers.keys());
+    const order = async (key: string) => {
+      const answer = madeAnswer.safeParse(
+        await this.#account.call("make", { key, name }).catch(() => {
+          void this.refresh?.();
+          throw unconfirmed();
+        }),
+      ).data;
+      if (!answer) throw unavailable();
+      return answer;
+    };
+    let answer = await order(key);
+    // The Account remembers erased orders even when the Home lost their first answer.
+    const erased = new Set<string>();
+    while (replacementKey && "browser" in answer && answer.browser.erased) {
+      const id = answer.browser.browserId;
+      if (erased.size >= 8 || erased.has(id))
+        throw confirmedCommandFailure(
+          refused(
+            "Too many deleted profiles. Opensteer couldn’t make a new browser for this agent.",
+          ),
+        );
+      erased.add(id);
+      answer = await order(replacementKey(id));
+    }
     if ("noRoom" in answer) {
       void this.refresh?.();
       throw confirmedCommandFailure(
@@ -444,10 +463,16 @@ export class HostedHome {
       );
     }
     if (answer.browser.erased) throw confirmedCommandFailure(refused("This profile was deleted."));
-    await this.refresh?.();
+    // Consent orders stay private until recordHostedConsent commits the dedication.
+    if (key.startsWith("consent_")) await this.refresh?.();
+    else if (this.refresh)
+      await takeInOrderedBrowser(this.#main.catalog, answer.browser.browserId, this.refresh);
     const made = this.#browsers.get(answer.browser.browserId);
     if (!made) throw unconfirmed();
-    return made;
+    return {
+      catalog: made.catalog,
+      made: answer.made === true && !known.has(answer.browser.browserId),
+    };
   }
   /** Tells the Account the person's name for a browser. */
   async name(browserId: string, name: string) {

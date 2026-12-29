@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { frontTabCases } from "@opensteer/client/test-support";
-import { expect, it, vi } from "vitest";
-import { createId, TabSchema } from "@opensteer/core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createId, TabSchema, ThreadIdSchema } from "@opensteer/core";
 import { workspaceBrowsers, hostedTabId, type HostedFrameHost } from "@opensteer/client/host";
 import {
   client,
   click,
   goTo,
+  history,
   root,
   resize,
   typeInto,
@@ -29,7 +30,8 @@ const wire = vi.hoisted(() => ({
   load: vi.fn(),
   clear: vi.fn(),
 }));
-vi.mock("./hosted-frame-host.js", () => ({
+vi.mock(import("./hosted-frame-host.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   webFrameHost: (): HostedFrameHost => ({
     parent: "https://app.example",
     keys: [],
@@ -82,6 +84,19 @@ vi.mock("./hosted-frame-host.js", () => ({
     post: wire.post,
   }),
 }));
+
+const pageRow = (id: string) => ({
+  id,
+  url: "https://example.org/" + id,
+  title: id,
+  icon: "",
+  canGoBack: false,
+  canGoForward: false,
+  popup: false,
+  openerId: null,
+  crashed: false,
+  unresponsive: false,
+});
 
 async function hostedWorkspace(
   initial?: (typeof frontTabCases)[number]["initial"],
@@ -459,6 +474,100 @@ it("opens Find from the page's own shortcut, also outside the desktop app", asyn
   await typeInto(element<HTMLInputElement>("[aria-label='Find in page']"), "word");
   expect(wire.post).toHaveBeenCalledWith({ t: "find", text: "word", forward: true });
   expect(page.querySelector("[aria-label='Find in page']")).not.toBeNull();
+});
+
+it("leaves the keyboard where it is on a press on the tab of the cloud page in front only", async () => {
+  const { tabId } = await hostedWorkspace();
+  const local = pageTab();
+  const takes = (tab: string, list: "side-tab" | "tab-strip") =>
+    element(`[data-place-key="${tab}"] .${list}__main`).dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, cancelable: true }),
+    );
+  expect(takes(tabId, "side-tab")).toBe(false);
+  expect(takes(local.key, "side-tab")).toBe(true);
+  await click(element(`[data-place-key="${local.key}"] .side-tab__main`));
+  expect(takes(tabId, "side-tab")).toBe(true);
+  expect(takes(local.key, "side-tab")).toBe(true);
+  await click(element(`[data-place-key="${tabId}"] .side-tab__main`));
+  localStorage.setItem("opensteer.sidebar-collapsed", "false");
+  await act(async () => receive({ t: "key", key: "\\", code: "", mods: ["cmd"], repeat: false }));
+  await until("The strip never came", () => element(".tab-strip"));
+  expect(takes(tabId, "tab-strip")).toBe(false);
+  expect(takes(local.key, "tab-strip")).toBe(true);
+});
+
+it("acts on the app's own chords while the page has the keyboard", async () => {
+  const { tabId } = await hostedWorkspace();
+  const press = async (key: string, ...more: "alt"[]) => {
+    await act(async () =>
+      receive({ t: "key", key, code: "", mods: ["cmd", ...more], repeat: false }),
+    );
+    await settle();
+  };
+  await press("ArrowDown", "alt");
+  expect(history.at(-1)!.path).toMatch(/^\/tasks\//u);
+  // With Caps Lock on, the letter comes in upper case.
+  await press("N");
+  expect(history.at(-1)!.path).toBe("/");
+  const collapsed = localStorage.getItem("opensteer.sidebar-collapsed");
+  await press("\\");
+  expect(localStorage.getItem("opensteer.sidebar-collapsed")).not.toBe(collapsed);
+  await press("\\");
+  await press(",");
+  expect(history.at(-1)!.path).toBe("/settings/general");
+  await act(async () => goTo!("/" + tabSearch({ key: tabId })));
+  await settle();
+  await press(".");
+  expect(new URLSearchParams(history.at(-1)!.search).get("tab")).toBeNull();
+});
+
+it("acts on the app's own chords while a chosen page is on its way", async () => {
+  const { browser } = await hostedWorkspace();
+  const first = browser.getSnapshot().tabs[0]!;
+  await act(async () =>
+    receive({ t: "tabs", active: "one", tabs: [first, { ...first, id: "two" }] }),
+  );
+  await click(element(`[data-place-key="${browser.id("two")}"] .side-tab__main`));
+  const cover = element<HTMLElement>(".browser-input-cover");
+  await act(async () => cover.focus());
+  const down = (init: KeyboardEventInit) =>
+    act(async () => {
+      cover.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+      );
+    });
+  await down({ key: "?", shiftKey: true });
+  expect(document.querySelector('[aria-labelledby="shortcuts-title"]')).toBeNull();
+  await down({ key: ",", metaKey: true });
+  await settle();
+  expect(history.at(-1)!.path).toBe("/settings/general");
+});
+
+it("opens nothing else for Find while the page beside a task is on its way", async () => {
+  const { open, tabId } = await hostedWorkspace();
+  const task = client.getSnapshot().threads[0]!.id;
+  await act(async () => goTo!(`/tasks/${task}${tabSearch({ key: tabId })}`));
+  await settle();
+  // Nothing is known yet of what the new connection can do.
+  open.mockReturnValueOnce(new Promise(() => undefined));
+  await act(async () => receive({ t: "open", reason: "session" }));
+  const cover = await until("The cover never came", () =>
+    element<HTMLElement>(".browser-input-cover"),
+  );
+  await act(async () => cover.focus());
+  const press = (key: string) =>
+    act(async () => {
+      cover.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, metaKey: true }),
+      );
+    });
+  await press("f");
+  await settle();
+  expect(document.querySelector(".thread-find")).toBeNull();
+  expect(document.activeElement).toBe(cover);
+  await press(",");
+  await settle();
+  expect(history.at(-1)!.path).toBe("/settings/general");
 });
 
 it("says that the browser is opening while another one is awaited, though its tabs are known", async () => {
@@ -912,6 +1021,10 @@ it("refuses typing on the waiting cover and hands the next keys to the restored 
   await act(async () => {
     cover.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   });
+  // A press on the cover is the cover's alone.
+  expect(
+    cover.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })),
+  ).toBe(false);
   expect(document.activeElement).toBe(cover);
   const press = async (key: string) => {
     const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
@@ -1100,6 +1213,187 @@ it.each(["choice", "field", "passive"])(
     );
   },
 );
+
+describe("a tab the browser brings forward", () => {
+  type Holder = "page" | "field" | "dialog" | "nothing";
+  const cases: { what: string; hands: boolean; by?: string; holder?: Holder; pressed?: boolean }[] =
+    [
+      { what: "a link pressed in the page", hands: true },
+      { what: "nothing pressed here just now", hands: false, pressed: false },
+      { what: "an agent in the page's tab", by: "agent", hands: false },
+      { what: "a notification", by: "notification", hands: false },
+      { what: "a caret in the message box", hands: false, holder: "field" },
+      { what: "an open dialog", hands: false, holder: "dialog" },
+      { what: "a keyboard that nothing has", hands: false, holder: "nothing" },
+    ];
+  it.each(cases)(
+    "hands over the keyboard only for the person's own act: $what",
+    async ({ by, hands, holder = "page", pressed = true }) => {
+      const { browser, tabId } = await hostedWorkspace({
+        t: "tabs",
+        active: "one",
+        tabs: [pageRow("one")],
+      });
+      if (by === "agent") {
+        const taskId = ThreadIdSchema.parse(client.getSnapshot().threads[0]!.id);
+        const tab = client.getSnapshot().tabs.get(tabId)!;
+        await act(async () => client.upsertLocalTab({ ...tab, usedBy: [{ taskId }] }));
+        expect(client.getSnapshot().tabs.get(tabId)?.usedBy).toHaveLength(1);
+      }
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: pressed },
+      });
+      onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+      const dialog = document.createElement("div");
+      dialog.innerHTML = '<div aria-modal="true" role="dialog"><button>Close</button></div>';
+      const frame = document.createElement("iframe");
+      await act(async () => {
+        (document.activeElement as HTMLElement).blur();
+        element(".browser-stage [data-live-page]").append(frame);
+        if (holder === "page") frame.focus();
+        if (holder === "field") element<HTMLElement>("[data-composer-input]").focus();
+        if (holder === "dialog") {
+          document.body.append(dialog);
+          dialog.querySelector("button")!.focus();
+        }
+      });
+      onTestFinished(() => dialog.remove());
+      const had = document.activeElement;
+      wire.post.mockClear();
+      const opened = { ...pageRow("two"), openerId: by === "notification" ? null : "one" };
+      await act(async () => {
+        receive({
+          t: "tabs",
+          active: by === "notification" ? "one" : "two",
+          tabs: [pageRow("one"), opened],
+        });
+        if (by === "notification")
+          receive({ t: "front-tab", from: "one", id: "two", why: "notification" });
+      });
+      if (by === "notification")
+        await act(async () =>
+          receive({ t: "tabs", active: "two", tabs: [pageRow("one"), opened] }),
+        );
+      // The keyboard comes after a pause of half a second.
+      await settle(700);
+      expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(
+        browser.id("two"),
+      );
+      expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(hands ? 1 : 0);
+      if (holder !== "page") expect(document.activeElement).toBe(had);
+    },
+  );
+});
+
+it.each(["https://example.org/two", "about:blank"])(
+  "keeps Settings and a question in it open while the browser changes behind them to %s",
+  async (url) => {
+    const { browser } = await hostedWorkspace();
+    const frame = document.createElement("iframe");
+    await act(async () => {
+      element(".browser-stage [data-live-page]").append(frame);
+      frame.focus();
+    });
+    // Opened while the page has the keyboard.
+    await act(async () => goTo!("/settings/sign-ins/browsers"));
+    await click(
+      await until("The profiles never came", () => element('[aria-label="Manage Work"]')),
+    );
+    await click(element(".picker__row--danger"));
+    const erase = await until("The question never came", () =>
+      element<HTMLButtonElement>(".settings-item__confirm .btn--danger"),
+    );
+    await act(async () => erase.focus());
+    wire.post.mockClear();
+    const first = browser.getSnapshot().tabs[0]!;
+    await act(async () =>
+      receive({
+        t: "tabs",
+        active: "two",
+        tabs: [first, { ...first, id: "two", openerId: "one", url }],
+      }),
+    );
+    await settle(1_000);
+    expect(history.at(-1)!.path).toBe("/settings/sign-ins/browsers");
+    expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(browser.id("two"));
+    expect(erase.isConnected).toBe(true);
+    expect(document.activeElement).toBe(erase);
+    expect(
+      wire.post.mock.calls.filter(([m]) => m.t === "focus" || (m.t === "visibility" && m.focused)),
+    ).toEqual([]);
+  },
+);
+
+it.each(["the message box", "the page"])(
+  "leaves the keyboard with the person when a blank tab comes unasked: %s",
+  async (holder) => {
+    const { browser } = await hostedWorkspace();
+    const frame = document.createElement("iframe");
+    await act(async () => {
+      element(".browser-stage [data-live-page]").append(frame);
+      if (holder === "the page") frame.focus();
+      else element<HTMLElement>("[data-composer-input]").focus();
+    });
+    const had = document.activeElement;
+    const first = browser.getSnapshot().tabs[0]!;
+    const blank = { ...first, id: "two", openerId: "one", url: "about:blank" };
+    await act(async () => receive({ t: "tabs", active: "two", tabs: [first, blank] }));
+    await settle(100);
+    expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(browser.id("two"));
+    expect(document.activeElement).toBe(holder === "the page" ? document.body : had);
+  },
+);
+
+it.each(["the person", "an agent"])(
+  "gives the next page the keyboard only for a tab that the person closed: %s",
+  async (who) => {
+    const { browser, tabId } = await hostedWorkspace();
+    const first = browser.getSnapshot().tabs[0]!;
+    const next = { ...first, id: "two" };
+    await act(async () => receive({ t: "tabs", active: "one", tabs: [first, next] }));
+    const frame = document.createElement("iframe");
+    await act(async () => {
+      element(".browser-stage [data-live-page]").append(frame);
+      frame.focus();
+    });
+    wire.post.mockClear();
+    let answer = {};
+    if (who === "the person") {
+      await click(element(`[data-place-key="${tabId}"] .side-tab__close`));
+      const [close] = wire.post.mock.calls.find(([m]) => m.t === "close-tab")!;
+      answer = { requestId: close.requestId, tabId: "one" };
+    }
+    await act(async () => receive({ t: "tabs", active: "two", tabs: [next], ...answer }));
+    await until("The next page never came", () =>
+      expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(
+        browser.id("two"),
+      ),
+    );
+    await settle(100);
+    expect(document.activeElement).not.toBe(frame);
+    expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(
+      who === "the person" ? 1 : 0,
+    );
+  },
+);
+
+it("leaves the keyboard of a blank page to its address field", async () => {
+  const { browser, tabId } = await hostedWorkspace({
+    t: "tabs",
+    active: "one",
+    tabs: [{ ...pageRow("one"), url: "about:blank" }],
+  });
+  // The browser still has the blank page in front when the person returns to it.
+  await act(async () => goTo!("/" + tabSearch(pageTab())));
+  await settle();
+  await act(async () => (document.activeElement as HTMLElement).blur());
+  wire.post.mockClear();
+  await click(element(`[data-place-key="${tabId}"] .side-tab__main`));
+  expect(browser.frame.visible).toBe(true);
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toEqual([]);
+  expect(document.activeElement).toBe(element('[aria-label="Search or enter address"]'));
+});
 
 it("shows the known address in the toolbar at once while the browser is still opening", async () => {
   const { page, open, browser } = await hostedWorkspace();

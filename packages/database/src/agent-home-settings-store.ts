@@ -19,6 +19,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { accountLine, knownAccounts, type KnownAccount } from "./account-line.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
+import { storableJson } from "./storable-json.js";
 
 type Fence = RunnerConnectionFence & { readonly environmentId: EnvironmentId };
 
@@ -85,7 +86,7 @@ export async function reportAgentHomeSettings(
     const { result } = report;
     const settings =
       result.status === "valid" ? result.settings : result.status === "missing" ? {} : null;
-    const error = result.status === "invalid" ? JSON.stringify(result.error) : null;
+    const error = result.status === "invalid" ? JSON.stringify(storableJson(result.error)) : null;
     const written = await sql<{
       fileStatus: AgentHomeSettingsFileView["status"];
       fileError: unknown;

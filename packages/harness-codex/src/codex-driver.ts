@@ -841,9 +841,9 @@ const codexOwnMcpServerNames: ReadonlySet<string> = new Set([
 
 const codexSubscriptionSetupMethod = {
   connectionSlot: "primary",
-  detail: "Use a ChatGPT subscription through Codex's official device sign-in.",
+  detail: "Enter a code to sign in with your ChatGPT subscription.",
   kind: "device-code",
-  label: "ChatGPT device code",
+  label: "ChatGPT with a code",
   methodId: "codex-subscription",
 } as const;
 
@@ -1131,7 +1131,7 @@ async function authenticateCodexHarness(
         cancel,
         challenge: {
           authorizationUrl: pendingLoopback.authorizationUrl,
-          inputPrompt: "Paste the complete redirect address from your browser if prompted",
+          inputPrompt: "If asked, paste the full address from your browser after signing in.",
           kind: "browser-code" as const,
         },
         result,
@@ -5443,7 +5443,7 @@ async function inspectCodexHarness(
             status: "authentication-required",
           },
         ],
-        detail: "Sign in to Codex on this Runner before using the Codex engine",
+        detail: "Sign in to Codex to use it on this computer.",
         setupMethods: codexSetupMethods(context.providerState),
         status: "authentication-required",
       };

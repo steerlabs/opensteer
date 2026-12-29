@@ -1,5 +1,8 @@
 import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import {
+  agentLiveOf,
+  agentStepParts,
+  agentWatchPlace,
   workspaceBrowsers,
   hostedIdentity,
   actingOccupants,
@@ -27,6 +30,7 @@ import { hostedPlaces, placeOf } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
   useClientConnection,
+  useConnectedAgentRoster,
   useHostedLaunch,
   useHostedPage,
   useHostSelector,
@@ -37,6 +41,7 @@ import {
   useTabRead,
   useTabSource,
 } from "@opensteer/client/react";
+import { SentenceText } from "../../ui/address-text.js";
 import { HostedBrowserView } from "../browser/hosted-browser.js";
 import { preconnectWebMediaViewer } from "../../media/media-viewer-registry.js";
 import { usePageVisible } from "../../ui-utils.js";
@@ -209,6 +214,22 @@ function usePresentedBrowsers(client: HostClient, active: HostedBrowser | null) 
   const next = active && !kept.includes(active) ? [...kept, active] : kept;
   if (!sameBrowsers(shown, next)) setShown(next);
   return next;
+}
+
+/** An app call need not have a window we can show. Keep the step visible until it does. */
+function WatchStep({ client, connectionId }: { client: HostClient; connectionId: string }) {
+  const computer = useHostSelector(client, (snapshot) => {
+    const place = agentWatchPlace(agentLiveOf(snapshot, connectionId));
+    return place?.kind === "computer" && place.target.grant.kind === "device-thing";
+  });
+  const line = useConnectedAgentRoster(client)?.find(
+    (agent) => agent.connectionId === connectionId,
+  );
+  return computer && line && (line.state === "working" || line.state === "asking") ? (
+    <SentenceText parts={agentStepParts(line)} quoteNames={false} />
+  ) : (
+    "Waiting for the agent’s page…"
+  );
 }
 
 function SelectedPlace({
@@ -633,12 +654,14 @@ function SelectedPlace({
             {leading}
             {trailing}
           </div>
-          <div className="browser-stage">
-            <div className="place-state" role="status">
-              {watchPlaceWait === "waiting"
-                ? "Waiting for the agent’s page…"
-                : "The agent’s work ended before anything was available to watch."}
-            </div>
+          <div className="place-state" role="status">
+            <p className="place-state__title">
+              {watchPlaceWait === "waiting" && owner?.kind === "agent" ? (
+                <WatchStep client={hostClient} connectionId={owner.connectionId} />
+              ) : (
+                "The agent’s work ended before anything was available to watch."
+              )}
+            </p>
           </div>
         </section>,
       );

@@ -16,7 +16,7 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import { ComputerWakes } from "../../identity/computer-wakes.js";
-import { connectAgent } from "../../runtime/connected-agent.test-support.js";
+import { callAndWait, connectAgent } from "../../runtime/connected-agent.test-support.js";
 import { createHostRuntime } from "../../runtime/runtime.js";
 import { localToolGone } from "../target-blocked.js";
 import { ServerMcp } from "./server-mcp.js";
@@ -148,7 +148,7 @@ it("keeps a direct call across a server restart only while the same tool is offe
     .object({ items: z.array(z.object({ id: z.string() })) })
     .parse((await agent.call("discover", { query: "Notes" })).structuredContent);
   const save = (caller = agent) =>
-    caller.call("plugin_call", {
+    callAndWait(caller, "plugin_call", {
       calls: { path: `${items[0]!.id}.save`, input: {} },
       operationKey: randomUUID(),
     });

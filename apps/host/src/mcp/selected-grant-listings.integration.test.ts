@@ -557,7 +557,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     const store = new Proxy(storeFixture.store, {
       get(target, property) {
         if (property === "listActiveShellSessions")
-          return async () => [{ sessionId: "shell-session-secret", cwd: "/Users/secret" }];
+          return async () => [{ id: "shell-session-secret", cwd: "/Users/secret" }];
         const value = Reflect.get(target, property, target) as unknown;
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -756,7 +756,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         issueTicket: async () => {
           throw new Error("A refused call must not open a connection.");
         },
-        origin: new URL("https://personal.mcp.test"),
+        browserConnectionOrigin: () => "https://personal.mcp.test",
       }),
       agentPerson: new AgentPersonTools({
         tabs,
@@ -878,6 +878,42 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         ],
       ),
     ).toEqual([]);
+
+    await storeFixture.database
+      .updateTable("browserProfiles")
+      .set({ madeForConnectionId: agent.id })
+      .where("id", "=", hiddenProfile)
+      .execute();
+    for (const scope of [
+      { scope: "everything" },
+      { scope: "selected", tasks: true, resources: [{ kind: "device", deviceId: tabComputerId }] },
+    ] as const) {
+      const other = await connection(storeFixture.store, url, {
+        userId: f.userId,
+        grant: scope,
+        accessMode: "full-access",
+      });
+      const invoke = (name: string, args: Record<string, unknown> = {}) =>
+        other.client.callTool({ name, arguments: args });
+      const listed = await invoke("discover");
+      expect.soft(listed.isError).not.toBe(true);
+      expect.soft(JSON.stringify(listed.structuredContent)).toContain(profile);
+      expect.soft(names(listed, [hiddenProfile, "Hidden profile", hiddenTab])).toEqual([]);
+      for (const name of ["browser_connect", "browser_use", "discover"]) {
+        const args = (profileId: string) =>
+          name === "discover"
+            ? { id: profileId }
+            : name === "browser_use"
+              ? { profileId, code: "print(await pages())" }
+              : { profileId };
+        const missing = await invoke(name, args(createId("browserProfile")));
+        const excluded = await invoke(name, args(hiddenProfile));
+        expect.soft(excluded.structuredContent, name).toEqual(missing.structuredContent);
+        expect
+          .soft(excluded.structuredContent, name)
+          .toMatchObject({ error: { code: "not_found" } });
+      }
+    }
   });
 
   it("opensteer_plugin_list: only the local servers the grant names", async ({ storeFixture }) => {

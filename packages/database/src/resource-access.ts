@@ -13,6 +13,7 @@ import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { z } from "zod";
 import {
   operationReview,
+  type BrowserProfileId,
   AgentGrantResourceSchema,
   AgentGrantSchema,
   RunIdSchema,
@@ -22,6 +23,7 @@ import {
   TriggerWatchActivationIdSchema,
   agentEndedForPersonMessage,
   agentGrantAccess,
+  excludedBrowsers,
   agentGrantAllowsTasks,
   deviceFeatures,
   allTools,
@@ -33,6 +35,7 @@ import {
   agentGrantHolds,
   grantedResource,
   givenResources,
+  everythingAgentGrant,
   givesNothing,
   agentGrantNarrowed,
   agentGrantResourceKey,
@@ -58,6 +61,7 @@ import {
   type AgentGrantTarget,
   type AgentOperationTarget,
   type DeviceId,
+  type DeviceThing,
   type ResourceAccessLevel,
   type RunnerId,
   type RunId,
@@ -79,14 +83,20 @@ import {
   type CommandScope,
   type EffectClass,
 } from "@opensteer/protocol/command-table";
-import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
+import {
+  deviceAccess,
+  isDevicePolicyCapability,
+  sharesMayReachBrowserProfiles,
+} from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import {
   activePluginBinding,
   agentsHeld,
   connectionState,
+  liveConnection,
   liveMcpParent,
+  firingStopped,
 } from "./connection-liveness.js";
 import { executePrepared, withDatabaseTransaction } from "./connection.js";
 import { companyHold } from "./company-connection-store.js";
@@ -156,6 +166,21 @@ export function effectiveConnectionGrant(
 const iosFeatures = deviceFeatures.filter((thing) => hasFeature("ios", thing));
 const androidFeatures = deviceFeatures.filter((thing) => hasFeature("android", thing));
 
+// A crash before consent commits leaves an ordinary, empty, signed-out browser.
+const cloudOrders = new Map<Set<string>, UserId>();
+
+export function beginCloudOrder(scope: DisposableStack, owner: UserId) {
+  const profiles = new Set<string>();
+  cloudOrders.set(profiles, owner);
+  const close = () => cloudOrders.delete(profiles);
+  scope.defer(close);
+  scope.adopt(setTimeout(close, 120_000).unref(), clearTimeout);
+}
+
+export function noteCloudProfile(owner: UserId, id: string) {
+  for (const [profiles, user] of cloudOrders) if (user === owner) profiles.add(id);
+}
+
 /**
  * What a grant's covering resources (`agentGrantCoveringKinds`) cover now, as one SQL value over
  * a stored grant (a jsonb expression) and its owner: `devices`, the ids its covering resources
@@ -167,6 +192,7 @@ const androidFeatures = deviceFeatures.filter((thing) => hasFeature("android", t
  * profile); every local server it runs. On a phone, its screen and the features of its platform.
  * `homes` are those of `devices` that are the Home's own computer; `serverParts` the plugin servers
  * it reaches: every one on a computer it covers, and each plugin it names, where it names it.
+ * A browser made for a connection is left out of other roots' implicit access.
  * Device rules still decide what can be used. A removed device covers nothing.
  *
  * The only definition of coverage the Home reads: a connection's standing
@@ -176,10 +202,17 @@ const androidFeatures = deviceFeatures.filter((thing) => hasFeature("android", t
 export function grantCoverage(
   grant: RawBuilder<unknown>,
   ownerUserId: RawBuilder<unknown>,
+  rootId: RawBuilder<unknown>,
 ): RawBuilder<unknown> {
+  const pending = [...cloudOrders.keys()].flatMap((profiles) => [...profiles]);
   return sql`(with named as (
       select entry from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
         then ${grant}->'resources' else '[]'::jsonb end) resource(entry)
+    ), dedicated as (
+      select p.id from browser_profiles p
+      where p.owner_id = ${ownerUserId} and p.purpose = 'person' and ${rootId}::text is not null
+        and (p.kept_from_agents or p.made_for_connection_id <> ${rootId} or
+          (p.made_for_connection_id is null and p.id = any(${pending}::text[])))
     ), covering as (
       select distinct entry->>'kind' as kind, entry->>'deviceId' as device_id
       from named where entry->>'kind' in ('device', 'device-apps', 'guest-browser')
@@ -225,6 +258,7 @@ export function grantCoverage(
         and (version.server->>'kind' in ('app','launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
     )
     select jsonb_build_object(
+      'excludedBrowsers', coalesce((select jsonb_agg(id) from dedicated), '[]'::jsonb),
       'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'pluginId', id, 'installationId', installation_id, 'transportId', transport_id, 'deviceId', device_id))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
@@ -249,6 +283,7 @@ export function grantCoverage(
 }
 
 const GrantCoverageSchema = z.object({
+  excludedBrowsers: z.array(z.string()).default([]),
   devices: z.array(z.string()),
   homes: z.array(z.string()),
   resources: z.array(z.unknown()),
@@ -345,8 +380,12 @@ export function agentOperationGrantTarget(
  * database and keys, so only `everything` holds it.
  */
 export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
-  if (grant.scope === "everything") return grant;
   const covered = GrantCoverageSchema.safeParse(coverage);
+  const excluded = new Set(covered.success ? covered.data.excludedBrowsers : []);
+  if (grant.scope === "everything") {
+    if (!covered.success) throw covered.error;
+    return excluded.size ? { ...grant, [excludedBrowsers]: excluded } : grant;
+  }
   const live = new Set(covered.success ? covered.data.devices : []);
   const homes = new Set(covered.success ? covered.data.homes : []);
   const byKey = new Map<string, AgentGrantResource>();
@@ -359,6 +398,8 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
   for (const value of covered.success ? covered.data.resources : []) {
     const resource = AgentGrantResourceSchema.safeParse(value);
     if (!resource.success) continue;
+    // Only what the computer supplies implicitly. An explicit entry above still counts.
+    if (resource.data.kind === "browser-profile" && excluded.has(resource.data.profileId)) continue;
     const key = agentGrantResourceKey(resource.data);
     if (!byKey.has(key)) byKey.set(key, resource.data);
   }
@@ -438,8 +479,18 @@ export function intersectGranted(
 }
 
 export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): HeldGrant {
-  if (parent.scope === "everything") return ceiling;
-  if (ceiling.scope === "everything") return parent;
+  if (ceiling.scope === "everything") {
+    if (parent.scope === "selected" || !ceiling[excludedBrowsers]) return parent;
+    if (!parent[excludedBrowsers]) return ceiling;
+    return {
+      scope: "everything",
+      [excludedBrowsers]: new Set([...ceiling[excludedBrowsers], ...parent[excludedBrowsers]]),
+    };
+  }
+  if (parent.scope === "everything")
+    return parent[excludedBrowsers]
+      ? { ...ceiling, resources: ceiling.resources.filter((row) => agentGrantHolds(parent, row)) }
+      : ceiling;
   const resources = new Map<string, AgentGrantResource>();
   const candidates = [...ceiling.resources, ...parent.resources];
   // A global plugin on one side and a device on the other meet on that device.
@@ -505,15 +556,198 @@ export async function connectionGrantsAsHeld(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   grants: readonly AgentGrant[],
+  // A new connection has no browser of its own. Only the person's inventory passes null.
+  roots: readonly (string | null)[] = grants.map(() => ""),
 ): Promise<readonly AgentGrant[]> {
-  if (grants.every((grant) => grant.scope === "everything")) return grants;
+  if (!grants.length) return grants;
+  if (roots.length !== grants.length) throw new Error("Expected one root per grant.");
   const owner = sql`${ownerUserId}::text`;
   const { rows } = await sql<{ coverage: unknown }>`
-    select ${grantCoverage(sql`grants.value`, owner)} as coverage
-    from jsonb_array_elements(${JSON.stringify(grants)}::jsonb) with ordinality grants(value, at)
+    select ${grantCoverage(sql`grants.value`, owner, sql`grants.root`)} as coverage
+    from unnest(${grants.map((grant) => JSON.stringify(grant))}::jsonb[], ${roots}::text[])
+      with ordinality grants(value, root, at)
     order by grants.at
   `.execute(database);
   return grants.map((grant, index) => grantAsHeld(grant, rows[index]?.coverage));
+}
+
+interface Reached {
+  readonly connectionIds: readonly string[];
+  /** The person's own tasks may use it. */
+  readonly tasks: boolean;
+}
+/** Each browser and device of the person's, with the connections that can reach it now. */
+export interface ConnectionReach {
+  readonly browsers: readonly (Reached & {
+    readonly profileId: string;
+    readonly withoutAsking: readonly string[];
+  })[];
+  readonly devices: readonly (Reached & { readonly deviceId: DeviceId })[];
+}
+
+/** As many as a list of access answers for (`AccessReachViewSchema`), the oldest first. */
+const connectionReachLimits = { browsers: 1_000, devices: 200 };
+
+/**
+ * Who can reach what, for the lists that show the person their browsers and devices: every grant
+ * as the Home holds it (`effectiveConnectionGrant`, `grantAsHeld`) and the device's own switches
+ * (`deviceSwitchAdmits`), so that no list works it out for itself. A connection that waits, or that
+ * the person stopped, reaches nothing until it goes on. One made for another is not named: it holds
+ * no more than its parent, which is. Apps can ask first. An Ask rule for files, however,
+ * leaves the computer’s file access off until the person approves it.
+ *
+ * Two ways are easy to miss. A computer's files include local browser data where the person
+ * allows commands or shares a folder that can contain it. A task has the files and commands of
+ * the computer it is on, the Home's own or another that takes tasks, so whoever may start one there
+ * reaches that computer, its "Files and commands" switched off or not.
+ */
+export async function readConnectionReach(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+): Promise<ConnectionReach> {
+  const rows = await database
+    .selectFrom("agentConnections")
+    .select(["id", "grant", "bridgeSenders", "principalKind", "accessMode"])
+    .where("userId", "=", ownerUserId)
+    .where("stoppedAt", "is", null)
+    .where("parentConnectionId", "is", null)
+    .where(liveConnection(database))
+    .orderBy("createdAt", "desc")
+    .execute();
+  const devices = await database
+    .selectFrom("devices")
+    .leftJoin("deviceDrivers", (join) =>
+      join
+        .onRef("deviceDrivers.deviceId", "=", "devices.id")
+        .on("deviceDrivers.role", "=", "self")
+        .on("deviceDrivers.detachedAt", "is", null),
+    )
+    .select([
+      "devices.id",
+      "devices.kind",
+      "devices.platform",
+      "devices.accessPolicy",
+      "deviceDrivers.runnerId",
+    ])
+    .where("devices.removedAt", "is", null)
+    .where((eb) =>
+      eb.or([eb("devices.ownerUserId", "=", ownerUserId), eb("devices.kind", "=", "home")]),
+    )
+    .orderBy("devices.createdAt")
+    .execute();
+  const rules = await database
+    .selectFrom("deviceRules")
+    .select(["deviceId", "thing", "rule"])
+    .where(sql<boolean>`device_id = any(${devices.map(({ id }) => id)}::text[])`)
+    .execute();
+  const profiles = await database
+    .selectFrom("browserProfiles")
+    .select(["id", "homeRunnerId", "hostedBrowserId", "madeForConnectionId", "keptFromAgents"])
+    .where("ownerId", "=", ownerUserId)
+    .where("archivedAt", "is", null)
+    .where("purpose", "=", "person")
+    .orderBy("createdAt")
+    .limit(connectionReachLimits.browsers)
+    .execute();
+  const grants = await connectionGrantsAsHeld(
+    database,
+    ownerUserId,
+    rows.map(({ grant, bridgeSenders }) =>
+      effectiveConnectionGrant(AgentGrantSchema.parse(grant), bridgeSenders),
+    ),
+    rows.map(({ id }) => id),
+  );
+  type Device = (typeof devices)[number];
+  /** The computer tasks run on is always in use: no switch of its own turns it off. */
+  const admits = (device: Device, capability: string) =>
+    device.kind === "home" || deviceSwitchAdmits(device.accessPolicy, capability);
+  // A share can reach the computer without including any of its browser data.
+  const profileFiles = new Set(
+    devices.filter(
+      ({ accessPolicy: policy }) => policy.commands || sharesMayReachBrowserProfiles(policy.shares),
+    ),
+  );
+  const reachesFiles = (grant: AgentGrant, device: Device, target: "device" | "browser") =>
+    device.kind === "home"
+      ? agentGrantAllowsTasks(grant)
+      : agentGrantAccess(grant, { kind: "shell", deviceId: device.id }) !== null &&
+        ((admits(device, "files") && (target === "device" || profileFiles.has(device))) ||
+          (agentGrantAllowsTasks(grant) && admits(device, "agents")));
+  /** One app, or one thing of a phone's: by its own rule there, as `reachesTarget` reads it. */
+  const thing = (device: Device, name: DeviceThing) =>
+    thingDecision(
+      ruledDevice(device.accessPolicy),
+      device.platform,
+      deviceDefinition(name, device.platform),
+      rules.find((row) => row.deviceId === device.id && row.thing === name)?.rule ?? null,
+    ) !== "refuse";
+  const reachesDevice = (grant: AgentGrant, device: Device): boolean => {
+    if (reachesFiles(grant, device, "device")) return true;
+    if (grant.scope === "everything") return admits(device, "use");
+    return (
+      givenResources(grant).some((held) => {
+        if (!("deviceId" in held) || held.deviceId !== device.id) return false;
+        switch (held.kind) {
+          case "device":
+            return admits(device, "use");
+          case "device-apps":
+            return admits(device, "apps");
+          case "guest-browser":
+            return admits(device, "browser");
+          case "device-thing":
+            return thing(device, held.thing);
+        }
+      }) ||
+      // A plugin where it runs now, never one that is gone.
+      (admits(device, "use") &&
+        coveredPluginServers(grant).some((server) => server.deviceId === device.id))
+    );
+  };
+  const computers = new Map(devices.map((device) => [device.runnerId, device]));
+  const directBrowser = (grant: AgentGrant, profile: (typeof profiles)[number]): boolean => {
+    const device = profile.homeRunnerId === null ? undefined : computers.get(profile.homeRunnerId);
+    return (
+      (!device || admits(device, "browser")) &&
+      agentGrantAccess(grant, { kind: "browser-profile", profileId: profile.id }) !== null
+    );
+  };
+  const reachesBrowser = (grant: AgentGrant, profile: (typeof profiles)[number]) => {
+    const device = profile.homeRunnerId === null ? undefined : computers.get(profile.homeRunnerId);
+    return (
+      // A first import can be waiting for its hosted ID even after a restart.
+      (!!device &&
+        !profile.keptFromAgents &&
+        profile.hostedBrowserId === null &&
+        reachesFiles(grant, device, "browser")) ||
+      directBrowser(grant, profile)
+    );
+  };
+  const ceiling = accessCeiling(database);
+  const unrestricted = !ceiling || ceiling === "full-access";
+  const who = (reaches: (grant: AgentGrant) => boolean) =>
+    rows.flatMap(({ id }, index) => (reaches(grants[index]!) ? [id] : []));
+  return {
+    browsers: profiles.map((profile) => ({
+      profileId: profile.id,
+      connectionIds: who((grant) => reachesBrowser(grant, profile)),
+      // A task's access to files does not entitle a direct browser call to skip review.
+      withoutAsking: unrestricted
+        ? rows.flatMap((row, index) =>
+            row.principalKind === "mcp" &&
+            (row.accessMode === "full-access" || profile.madeForConnectionId === row.id) &&
+            directBrowser(grants[index]!, profile)
+              ? [row.id]
+              : [],
+          )
+        : [],
+      tasks: reachesBrowser(everythingAgentGrant, profile),
+    })),
+    devices: devices.slice(0, connectionReachLimits.devices).map((device) => ({
+      deviceId: device.id as DeviceId,
+      connectionIds: who((grant) => reachesDevice(grant, device)),
+      tasks: reachesDevice(everythingAgentGrant, device),
+    })),
+  };
 }
 
 /** Whether work in this lineage may use the person's personal context (memory, tabs, apps). */
@@ -638,12 +872,7 @@ interface ConnectionTarget {
 }
 
 interface ConnectionTargetCheck extends ConnectionTarget {
-  /**
-   * Whose read this is, chosen by every caller: the connection acting itself (its own call, its
-   * open work) is refused while the person has it stopped (`AgentStopped`). Work it delegated
-   * (its tasks' Runs and automations) goes on, as Stop does not reach the person's tasks, and so
-   * does the Home or the person reading where the connection stands.
-   */
+  /** Direct calls are refused while stopped. Delegated work waits. */
   readonly acting: boolean;
 }
 
@@ -726,15 +955,20 @@ async function readConnectionStanding(
       "agentConnections.bridgeSenders",
       "agentConnections.bridgeAccountId",
       "agentConnections.principalKind",
-      // Whether the person stopped it: every reader decides what that means for it (`acting`).
-      "agentConnections.stoppedAt",
+      // Whether the person stopped it: every reader decides what that means for it (`acting`). One
+      // made for a stopped agent since is stopped with it. Delegated work decides separately.
+      sql<Date | null>`coalesce(agent_connections.stopped_at, parent.stopped_at)`.as("stoppedAt"),
       "parent.grant as parentGrant",
       "parent.accessMode as parentMode",
       "parent.consentVersion as parentConsentVersion",
       connectionState(database, now, liveMcpParent(now)).as("connectionState"),
       // What its covering resources cover now, in this same statement (`grantAsHeld`).
-      grantCoverage(sql`agent_connections."grant"`, sql`${ownerUserId}::text`).as("coverage"),
-      sql`case when parent.id is not null then ${grantCoverage(sql`parent."grant"`, sql`${ownerUserId}::text`)} end`.as(
+      grantCoverage(
+        sql`agent_connections."grant"`,
+        sql`${ownerUserId}::text`,
+        sql`coalesce(agent_connections.parent_connection_id,agent_connections.id)`,
+      ).as("coverage"),
+      sql`case when parent.id is not null then ${grantCoverage(sql`parent."grant"`, sql`${ownerUserId}::text`, sql`parent.id`)} end`.as(
         "parentCoverage",
       ),
     ])
@@ -866,14 +1100,14 @@ export async function readConnectionRowStanding(
     browserProfileId,
     computer,
   });
-  if (!read || read.state !== "live")
+  if (acting && read?.connection.stoppedAt && read.state !== "ended") throw new AgentStopped();
+  if (!read || read.state !== "live" || read.connection.stoppedAt)
     return {
       row: undefined,
-      waiting: read?.state === "waiting",
+      waiting: read !== undefined && read.state !== "ended",
       // A chat is a connection with a sender rule; what it says when it has ended is a chat's.
       chat: read !== undefined && read.connection.bridgeSenders !== null,
     };
-  if (acting && read.connection.stoppedAt) throw new AgentStopped();
   // The effective grant, from this one place (G1, K6): nothing past it reads the stored one. A
   // chat anyone may speak in is narrowed here (its row cannot store more: agent_connections_bridge).
   const grant = effectiveConnectionGrant(read.connection.grant, read.connection.bridgeSenders);
@@ -996,10 +1230,9 @@ export async function delegatingConnectionStanding(
     computer,
   });
   if (!read || read.state !== "live") return read?.state ?? "ended";
-  return agentGrantAllowsTasks(read.connection.grant) &&
-    (computer === undefined || read.holdsComputer === true)
-    ? "live"
-    : "ended";
+  if (!agentGrantAllowsTasks(read.connection.grant) || (computer && !read.holdsComputer))
+    return "ended";
+  return read.connection.stoppedAt ? "waiting" : "live";
 }
 
 /**
@@ -1116,8 +1349,7 @@ export async function connectionChangeSince(
 }
 
 /**
- * The connection delegated work may still run for: live, and still granted Tasks. Its work is the
- * person's tasks', which Stop does not reach.
+ * The connection delegated work may still run for: live, and still granted Tasks.
  */
 export async function liveDelegatingConnection(
   database: Kysely<DatabaseSchema>,
@@ -1168,25 +1400,22 @@ export function sendEligible(
 }
 
 /**
- * The person's own message to a task a connection made. They may type in any task of theirs while
- * its connection is live; one that waits (a paused chat) holds the message until it is back; one
- * that has ended takes no new work, and says so at once in its kind's words (a chat's, or a
- * connected agent's), as a resume or a change of its automation is refused. One read, and only
- * for a task a connection made: the person's own tasks read nothing here.
+ * A stopped agent's task keeps messages but takes no instruction to run, including
+ * answers. A task whose connection has ended accepts neither.
  */
 export async function assertPersonMayContinue(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   taskOriginConnectionId: string | null,
+  action: "write" | "activate" = "write",
 ): Promise<void> {
   if (taskOriginConnectionId === null) return;
-  // The person's message goes on into a task whose agent they stopped: Stop is not the task's.
   const standing = await readConnectionRowStanding(
     database,
     ownerUserId,
     taskOriginConnectionId,
     false,
-    { acting: false },
+    { acting: action === "activate" },
   );
   if (standing.row || standing.waiting) return;
   throw forbidden(standing.chat ? chatEndedMessage : agentEndedForPersonMessage);
@@ -1206,12 +1435,8 @@ export async function assertRequestOriginMayContinue(
     readonly threadOriginConnectionId: string | null;
   },
 ): Promise<void> {
-  await assertPersonMayContinue(database, ownerUserId, origin.connectionId);
-  if (
-    origin.threadOriginConnectionId !== null &&
-    origin.threadOriginConnectionId !== origin.connectionId
-  )
-    await assertPersonMayContinue(database, ownerUserId, origin.threadOriginConnectionId);
+  for (const id of new Set([origin.connectionId, origin.threadOriginConnectionId]))
+    await assertPersonMayContinue(database, ownerUserId, id, "activate");
 }
 
 /** The send rule against the connection as it stands now; refuses as an unknown task would. */
@@ -1428,6 +1653,7 @@ async function bindingFacts(
           sql<boolean>`(
             trigger_occurrences.status in ('pending', 'running')
             and trigger_occurrences.terminal_evidence_at is null
+            and not ${firingStopped}
             and (triggers.status = 'active' or trigger_occurrences.status = 'running')
             and ${firingMayRun}
             and threads.status <> 'archived'
@@ -2676,6 +2902,33 @@ async function forgetsPluginLimits(
   return rows[0]!.ask;
 }
 
+/** Only direct work in the empty browser created with this connection has its own consent.
+ * Call after admission, never as proof that the caller has access to the target. */
+export async function ownsConsentBrowser(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority,
+  profileId: string,
+) {
+  const { subject, agentConnection, ceiling } = execution;
+  if (
+    !agentConnection ||
+    (ceiling && ceiling !== "full-access") ||
+    !(subject.kind === "connection"
+      ? !subject.delegated && !subject.threadId
+      : subject.kind === "binding" && isAgentWorkBinding(subject.bindingId))
+  )
+    return false;
+  return !!(await database
+    .selectFrom("browserProfiles")
+    .select("id")
+    .where("id", "=", profileId as BrowserProfileId)
+    .where("ownerId", "=", execution.ownerUserId)
+    .where("madeForConnectionId", "=", agentConnection.agentConnectionId)
+    .where("archivedAt", "is", null)
+    .where("purpose", "=", "person")
+    .executeTakeFirst());
+}
+
 export async function admitCommand(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -2695,6 +2948,9 @@ export async function admitCommand(
   if (!row) return { answer: "not_found", face: undefined, execution: null };
   const face = commandFaceFor(row, input);
   if (input.subject.kind === "person") return { answer: "now", face, execution: null };
+  // Making a dedicated browser is the person's own consent, never a proposal.
+  if (input.command.type === "connection.update" && input.command.newBrowser)
+    return { answer: "not_found", face, execution: null };
   // A Run's row is read once: it names the connection to hold, and admission reads the rest of
   // it. Only a connection is held, in one transaction with the rest, so a Disconnect meanwhile is
   // seen; work with no connection in its lineage has nothing to hold and needs no transaction,
@@ -2891,7 +3147,21 @@ export async function admitCommand(
   // A face only stored state can tell, read by the Home from that state where it can (the kind of
   // the Request an answer is for), never taken from the caller.
   const known = face ?? (input.stored ? undefined : reach.face);
-  if (known !== undefined || !input.awaitingStore) return decide(known);
+  if (known !== undefined || !input.awaitingStore) {
+    const answer = decide(known);
+    const command = input.command;
+    if (
+      answer.answer === "ask" &&
+      answer.reason === "mode" &&
+      command.type === "tab.open" &&
+      command.target.kind === "page" &&
+      "profileId" in command.target &&
+      command.target.profileId &&
+      (await ownsConsentBrowser(database, execution, command.target.profileId))
+    )
+      return { answer: "now", face: known, execution };
+    return answer;
+  }
   // Before the store has looked: the most this command could be. The store's report decides.
   const best = row.faces
     .map((_, index) => decide(index))
@@ -3581,7 +3851,7 @@ async function commandReach(
       : { ownLineage: left.ownLineage !== false && right.ownLineage !== false }),
   });
   const granted = (target: ExecutionGrantTarget | null) =>
-    !selected || (target !== null && authorizeTarget(execution, target) !== null);
+    target === null ? !selected : authorizeTarget(execution, target) !== null;
   const profile = async (profileId: string): Promise<boolean> => {
     if (!granted({ kind: "browser-profile", profileId })) return false;
     const idempotencyKey =
@@ -3653,7 +3923,7 @@ async function commandReach(
     )
       return outOfReach;
     if (
-      selected &&
+      connection &&
       tabs.some(
         (tab) =>
           !granted(
@@ -3826,6 +4096,8 @@ async function commandReach(
       // empty group). A member with no tab row hides the group from a selected grant only, as
       // before. Decided in one statement whatever the group is: a hidden group does the same work
       // as a missing one and answers the same (A6, rule 5).
+      const excluded =
+        connection?.grant.scope === "everything" ? connection.grant[excludedBrowsers] : undefined;
       const grantedProfiles = selected
         ? (connection?.grant.scope === "selected" ? connection.grant.resources : [])
             .flatMap((entry) => (entry.kind === "browser-profile" ? [entry.profileId] : []))
@@ -3853,6 +4125,7 @@ async function commandReach(
                   and profile.purpose = 'person'
                   and profile.archived_at is null
               where (tab.profile_id is not null and profile.id is null)
+                or tab.profile_id = any(${[...(excluded ?? [])]}::text[])
                 or (${Boolean(connection)} and tab.kind = 'page' and tab.profile_id is null
                     and tab.opened_by = '"person"'::jsonb)
                 or (${selected}
@@ -3885,9 +4158,11 @@ async function commandReach(
       )
         return outOfReach;
       if (
-        selected &&
-        (session.profileId === null ||
-          !granted({ kind: "browser-profile", profileId: session.profileId }))
+        !granted(
+          session.profileId === null
+            ? null
+            : { kind: "browser-profile", profileId: session.profileId },
+        )
       )
         return outOfReach;
       if (connection) {
@@ -3927,7 +4202,21 @@ async function commandReach(
         const target = await task(resource.task);
         if (connection && command.type === "browser.session.start") {
           const opens = execution.mode === "auto" && (ownTask !== null || ownAgent !== null);
-          return { ...target, ownWork: target.ownWork && opens };
+          if (!target.reach || !target.ownWork || opens || execution.mode === "full-access")
+            return target;
+          const madeForAgent =
+            resource.id !== null &&
+            (!execution.ceiling || execution.ceiling === "full-access") &&
+            !!(await database
+              .selectFrom("browserProfiles")
+              .select("id")
+              .where("id", "=", resource.id as BrowserProfileId)
+              .where("ownerId", "=", owner)
+              .where("madeForConnectionId", "=", connection.agentConnectionId)
+              .where("archivedAt", "is", null)
+              .where("purpose", "=", "person")
+              .executeTakeFirst());
+          return { ...target, ownWork: madeForAgent };
         }
         return target;
       }

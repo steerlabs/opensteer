@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import type { Locator } from "playwright-core";
 import type { MockHostClient } from "@opensteer/client/mock";
 import { openMockWeb, journeyChecks, finishJourney, pressAnswer } from "./mock-web-journey.js";
 
@@ -31,6 +32,22 @@ try {
         const button = (name: string) => page.getByRole("button", { name, exact: true });
         const radio = (name: string) => page.getByRole("radio", { name, exact: true });
         const root = page.locator(".settings-content__inner");
+        const unfolded = async (choice: Locator) => {
+          const fold = page
+            .locator("details.agent-options:not([open]) > summary")
+            .filter({ hasText: /^Device rules for all agents|apps, files, plugins/iu })
+            .first();
+          await choice.or(fold).first().waitFor();
+          if (!(await choice.isVisible())) await fold.click();
+          await choice.waitFor();
+        };
+        const deviceLink = async (name: string) => {
+          const link = root.getByText(name, { exact: true }).first();
+          const more = root.getByRole("button", { name: /^More devices/ });
+          await link.or(more).first().waitFor();
+          if (!(await link.isVisible())) await more.click();
+          await link.click();
+        };
         const open = async (suffix: string) => {
           await page.goto(web.origin + "/" + suffix, { timeout: 18000 });
         };
@@ -151,23 +168,23 @@ try {
           await page.getByText(/^Every computer is limited to read-only tools/).waitFor();
           await shot("limited-computer");
           await open("settings/devices?mock-access");
-          await root.getByText("Full access", { exact: true }).first().waitFor();
+          await root.getByText("Mac mini", { exact: true }).first().waitFor();
           await shot("devices");
-          await root.getByText("Mac mini", { exact: true }).first().click();
-          await radio("Full access").waitFor();
+          await deviceLink("Mac mini");
+          await unfolded(radio("Full access"));
           assert.equal(await radio("No access").count(), 0);
           await shot("main");
           await open("settings/devices?mock-access");
-          await root.getByText("Alex's iPhone", { exact: true }).click();
-          await radio("No access").waitFor();
+          await deviceLink("Alex's iPhone");
+          await unfolded(radio("No access"));
           // What the phone has of its own is chosen in place.
           await page.getByRole("combobox", { name: "Photos", exact: true }).waitFor();
           await shot("phone");
           await radio("No access").click();
           await shot("no-access");
           await open("settings/devices?mock-access");
-          await root.getByText("Alex's MacBook Pro", { exact: true }).click();
-          await radio("Ask first").waitFor();
+          await deviceLink("Alex's MacBook Pro");
+          await unfolded(radio("Ask first"));
           await shot("device");
           await radio("Ask first").click();
           await text("What’s set below still applies.").waitFor();
@@ -268,17 +285,23 @@ try {
           await button("Limit").waitFor();
           await shot("limit");
           await button("Limit").click();
-          await root.locator(".rule-row", { hasText: "Gmail" }).waitFor();
           await saved();
-          await root.locator(".rule-row", { hasText: "Gmail" }).click();
+          const gmail = root.locator(".rule-row", { hasText: "Gmail" });
+          const morePlugins = root.locator(".rule-row", { hasText: /^\d+ plugins/u });
+          await unfolded(gmail.or(morePlugins).first());
+          if (!(await gmail.isVisible())) await morePlugins.click();
+          await gmail.waitFor();
+          await gmail.click();
           await text("Choose which accounts it can use.").waitFor();
           await shot("agent-plugin-accounts");
           await page.getByRole("checkbox", { name: /alex@work/ }).check();
           await saved();
           await shot("agent-plugin");
-          // The same name is also in the menu of where a new profile is kept.
-          await root.locator(".rule-row", { hasText: "Alex's MacBook Pro" }).click();
-          await page.getByRole("switch", { name: "Computer Use" }).check();
+          const macSwitch = root.getByRole("switch", { name: "Alex's MacBook Pro", exact: true });
+          const moreDevices = root.getByRole("button", { name: /^More devices/ });
+          await macSwitch.or(moreDevices).first().waitFor();
+          if (!(await macSwitch.isVisible())) await moreDevices.click();
+          await macSwitch.check();
           await saved();
           await shot("agent-device");
           await radio("Ask me").click();
@@ -287,6 +310,7 @@ try {
           await button("Connect an agent").waitFor();
           await shot("agents");
           await button("Connect an agent").click();
+          await page.getByRole("button", { name: "Another agent" }).click();
           await page.getByRole("tab").first().waitFor();
           await shot("connect");
           await page.getByRole("tab").last().click();
@@ -295,7 +319,7 @@ try {
           await open(
             "mcp-authorization?request=mockconsentrequest0000000000000000000000000&mock-agents=pair&mock-access",
           );
-          await text("Selected access").waitFor();
+          await unfolded(text("Selected access"));
           await shot("consent");
           if (colorScheme === "light")
             assert.equal(
@@ -358,7 +382,13 @@ try {
           await text(
             "Files and commands are always on here, because your tasks run here.",
           ).waitFor();
-          assert.equal(await text("No access").count(), 0);
+          const presets = page.locator("fieldset.access-presets");
+          await presets.getByRole("radio", { name: "Full access", exact: true }).waitFor();
+          assert.equal(
+            await presets.getByRole("radio", { name: "No access", exact: true }).count(),
+            0,
+          );
+          assert.equal(await page.getByRole("tab", { name: /^Files and commands/ }).count(), 0);
           await shot("first-mac");
           await button("Continue").click();
           await text("Allow Computer Use").waitFor();

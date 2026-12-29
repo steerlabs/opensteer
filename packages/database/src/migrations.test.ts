@@ -82,6 +82,7 @@ import {
   agentAccessNoticesMigrationName,
   withdrawnFilesMigrationName,
   keptServicesMigrationName,
+  agentBrowserMigrationName,
   messageExecutionMigrationName,
   uiSelectionMigrationName,
   aiSetupMigrationName,
@@ -331,6 +332,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     withdrawnFilesMigrationName,
     "0274_message_search_words",
     keptServicesMigrationName,
+    agentBrowserMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

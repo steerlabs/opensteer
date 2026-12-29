@@ -21,23 +21,82 @@ interface AccessHere {
 // Each window has its own client. Reloading it reads all the Home's outstanding notices again.
 const clients = new WeakMap<HostClient["rpc"], AccessHere>();
 
-export async function sendWithAccessNotice(
-  client: HostClient,
-  command: HostApiCommandInput,
-  send: () => Promise<HostApiCommandOutput>,
-): Promise<HostApiCommandOutput> {
-  if (!canGiveAgentAccess(command)) return send();
+// The snapshot can beat even the bounded wait for a matching command reply.
+// Remove that one notice locally as soon as the reply identifies it.
+const listeners = new WeakMap<HostClient["rpc"], Set<(id: string) => void>>();
+
+// Only live tabs on this origin for this person and Home hear the decision.
+// The channel carries an opaque correlation id and the exact notice id, never a grant or code.
+export function accessNoticeScope(snapshot: ReturnType<HostClient["getSnapshot"]>) {
+  const person = snapshot.user?.id;
+  return person && snapshot.deploymentId
+    ? "opensteer-access:" + JSON.stringify([snapshot.deploymentId, person])
+    : null;
+}
+
+function noticeChannel(scope: string | null) {
+  if (!scope || typeof window === "undefined" || typeof BroadcastChannel === "undefined")
+    return null;
+  try {
+    return new BroadcastChannel(scope);
+  } catch {
+    return null;
+  }
+}
+
+function remember(client: HostClient, here: AccessHere, id: string) {
+  here.ids.add(id);
+  for (const listener of listeners.get(client.rpc) ?? []) listener(id);
+}
+
+export function onLocalAccessNotice(client: HostClient, listener: (id: string) => void) {
+  const here = listeners.get(client.rpc) ?? new Set<(id: string) => void>();
+  listeners.set(client.rpc, here);
+  here.add(listener);
+  const scope = accessNoticeScope(client.getSnapshot());
+  const channel = noticeChannel(scope);
+  const waiting = new Map<string, PendingAccess>();
+  if (channel)
+    channel.onmessage = ({ data }) => {
+      if (
+        !data ||
+        typeof data.key !== "string" ||
+        accessNoticeScope(client.getSnapshot()) !== scope
+      )
+        return;
+      const local = accessHere(client);
+      if (data.type === "begin") {
+        const pending = begin(client, local);
+        waiting.set(data.key, pending);
+        void pending.wait().then(() => waiting.delete(data.key));
+      } else if (data.type === "end") {
+        if (typeof data.notice === "string") remember(client, local, data.notice);
+        waiting.get(data.key)?.finish();
+      }
+    };
+  return () => {
+    channel?.close();
+    for (const pending of waiting.values()) pending.finish();
+    here.delete(listener);
+  };
+}
+
+function accessHere(client: HostClient) {
   const here = clients.get(client.rpc) ?? {
     ids: new Set<string>(),
     pending: new Set<PendingAccess>(),
   };
   clients.set(client.rpc, here);
+  return here;
+}
+
+function begin(client: HostClient, here: AccessHere, connectionId?: string) {
   const reply = Promise.withResolvers<void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const earlier = new Set<string>(client.getSnapshot().agentAccessNotices?.map((row) => row.id));
   const pending: PendingAccess = {
     earlier,
-    connectionId: command.type === "connection.update" ? command.connectionId : undefined,
+    connectionId,
     wait() {
       // Start once, at the first possible match. Refreshing the list cannot extend this wait.
       timer ??= setTimeout(pending.finish, 2_000);
@@ -51,6 +110,35 @@ export async function sendWithAccessNotice(
     },
   };
   here.pending.add(pending);
+  return pending;
+}
+
+export async function sendWithAccessNotice(
+  client: HostClient,
+  command: HostApiCommandInput,
+  send: () => Promise<HostApiCommandOutput>,
+): Promise<HostApiCommandOutput> {
+  if (!canGiveAgentAccess(command)) return send();
+  const here = accessHere(client);
+  const pending = begin(
+    client,
+    here,
+    command.type === "connection.update" ? command.connectionId : undefined,
+  );
+  const channel =
+    command.type === "connection.authorize"
+      ? noticeChannel(accessNoticeScope(client.getSnapshot()))
+      : null;
+  const key = channel ? Math.random().toString(36) : "";
+  let notice: string | undefined;
+  const post = (type: "begin" | "end") => {
+    try {
+      channel?.postMessage({ type, key, notice });
+    } catch {
+      // Without a channel, other tabs keep their notice.
+    }
+  };
+  post("begin");
   try {
     const result = await send();
     if (
@@ -58,10 +146,14 @@ export async function sendWithAccessNotice(
       result.type === command.type &&
       "accessNoticeId" in result &&
       result.accessNoticeId
-    )
-      here.ids.add(result.accessNoticeId);
+    ) {
+      notice = result.accessNoticeId;
+      remember(client, here, notice);
+    }
     return result;
   } finally {
+    post("end");
+    channel?.close();
     pending.finish();
   }
 }

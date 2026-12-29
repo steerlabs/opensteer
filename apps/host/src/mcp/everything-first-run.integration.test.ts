@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentGrant, ThreadAccessMode } from "@opensteer/core";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { BrowserScriptService } from "../browser-use/browser-script-service.js";
 import { BrowserService } from "../browser/browser-service.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -200,14 +201,22 @@ integration("a connected agent's first use of a fresh Home", () => {
       const [made] = await profiles();
       expect(made).toMatchObject({ name: "Agent browser" });
 
-      // Its browser call now reaches the profile it made. Asked as its mode says, the person
-      // allows it while the call is held, and the same call runs there.
-      let settled = false;
-      const using = agent.call("browser_use", { code: "return 1" }).finally(() => {
-        settled = true;
-      });
-      await waitForCondition(async () => settled || (await waitingWork()).length > 0, 10_000);
-      for (const { id } of await waitingWork())
+      // The first call tells the agent where to send the person. Resuming that operation
+      // after approval runs the script exactly once, even if the agent asks again.
+      const run = vi.spyOn(BrowserScriptService.prototype, "runBrowserScript");
+      try {
+        const code = "return 1";
+        const pending = (await agent.call("browser_use", { code })).structuredContent;
+        const waiting = await waitingWork();
+        expect(waiting).toHaveLength(1);
+        const { id } = waiting[0]!;
+        expect(pending).toMatchObject({
+          status: "pending",
+          profileId: made!.id,
+          operationId: expect.any(String),
+          requestId: id,
+        });
+        expect(run).not.toHaveBeenCalled();
         await testRpcData(
           host.origin,
           "commands.dispatch",
@@ -220,11 +229,19 @@ integration("a connected agent's first use of a fresh Home", () => {
           },
           { headers: host.ownerHeaders },
         );
-      const used = (await using).structuredContent;
-      expect(used, JSON.stringify(used)).toMatchObject({
-        status: "completed",
-        profileId: made!.id,
-      });
+        const operationId = pending!.operationId;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const used = (await agent.call("browser_use", { code, operationId })).structuredContent;
+          expect(used, JSON.stringify(used)).toMatchObject({
+            status: "completed",
+            operationId,
+          });
+        }
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run).toHaveBeenCalledWith(expect.objectContaining({ contextKey: made!.id, code }));
+      } finally {
+        run.mockRestore();
+      }
     },
   );
 
@@ -380,7 +397,40 @@ integration("a connected agent's first use of a fresh Home", () => {
     ).toEqual([{ state: "failed" }]);
   });
 
-  it("keeps a selected connection's answers about what it was not given as they are", async () => {
+  it("bases an empty discovery on this connection alone on a Home with two agents", async () => {
+    const agent = await agentWith(
+      { scope: "selected", tasks: true, resources: [] },
+      "approval-required",
+    );
+    const before = (await agent.call("discover", {})).structuredContent;
+    const makeProfile = async (name: string) => {
+      const result = await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        { type: "browser.profile.create", idempotencyKey: randomUUID(), input: { name } },
+        { headers: host.ownerHeaders },
+      );
+      if (result.type !== "browser.profile.create") throw new Error("Expected a browser profile");
+      return result.profile.id;
+    };
+    await makeProfile("Personal");
+    const profileId = await makeProfile("Research");
+    const other = await agentWith(
+      { scope: "selected", tasks: false, resources: [{ kind: "browser-profile", profileId }] },
+      "approval-required",
+    );
+    expect((await other.call("discover", {})).structuredContent).toMatchObject({
+      items: [{ id: profileId, name: "Research" }],
+    });
+    expect((await agent.call("discover", {})).structuredContent).toEqual(before);
+    expect(before).toEqual({
+      items: [],
+      nextCursor: null,
+      next: "No browser, app or plugin is listed here. You can start tasks with opensteer_task_create.",
+    });
+  });
+
+  it("explains when a selected connection’s shared browser is unavailable", async () => {
     // A selected grant naming a browser profile that is not here: it holds the browser tools.
     const agent = await agentWith(
       {
@@ -393,14 +443,15 @@ integration("a connected agent's first use of a fresh Home", () => {
     const discovered = (await agent.call("discover", {})).structuredContent;
     expect(discovered).toMatchObject({ items: [] });
     expect((discovered as { next?: string }).next).toBe(
-      "Nothing shared with you is here yet. The person decides what to share.",
+      "Nothing shared with you can be used here right now. Check again later, or ask the person to look in Opensteer.",
     );
     expect(JSON.stringify(discovered)).not.toContain("browser.profile.create");
     for (const tool of ["browser_use", "browser_connect"] as const) {
       const answer = await agent.call(tool, tool === "browser_use" ? { code: "return 1" } : {});
       expect(errorOf(answer)).toMatchObject({
-        message: "No browser profile is shared with this connected agent.",
-        next: "The person can share one in Connected agents.",
+        code: "access_denied",
+        message: "The browser profile shared with you isn’t available right now.",
+        next: "Check again later, or ask the person to look in Opensteer.",
       });
     }
   });

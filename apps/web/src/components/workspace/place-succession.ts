@@ -15,6 +15,7 @@ import {
   useTabsSyncing,
 } from "@opensteer/client/react";
 import { followLocalPopups, placeAddress } from "./navigation.js";
+import { useTabClosedHere } from "./tab-closer.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -26,6 +27,7 @@ import { useWorkspace } from "./workspace-context.js";
  */
 export function usePlaceSuccession(hostClient: HostClient): void {
   const { nav, selection } = useWorkspace();
+  const closedHere = useTabClosedHere();
   const strip = useTabStrip(hostClient);
   const syncing = useTabsSyncing(hostClient);
   const known = useHostSelector(hostClient, selectPlacesKnown) && !syncing;
@@ -46,7 +48,7 @@ export function usePlaceSuccession(hostClient: HostClient): void {
   useBrowserPopupFollow(
     hostClient,
     tabId && pageSession ? { sessionId: pageSession, tabId } : null,
-    (popupId) => nav.showPlace({ kind: "tab", tabId: popupId }),
+    (popupId) => nav.showPlace({ kind: "tab", tabId: popupId }, { follows: true, unasked: true }),
   );
   // Before paint, so the gone tab's ended state never flashes in the middle.
   useLayoutEffect(() => {
@@ -64,8 +66,12 @@ export function usePlaceSuccession(hostClient: HostClient): void {
     shown.current = null;
     if (last?.address !== address || last.viewer !== viewer) return;
     const next = tabSuccessor(last.strip, strip, destination.tabId);
-    nav.succeedPlace(next ? { kind: "tab", tabId: next } : null, destination);
-  }, [destination, hostClient, known, nav, strip, viewer]);
+    nav.succeedPlace(
+      next ? { kind: "tab", tabId: next } : null,
+      destination,
+      closedHere(destination.tabId),
+    );
+  }, [closedHere, destination, hostClient, known, nav, strip, viewer]);
 }
 
 /** Whether a tab has ended, by a catalog known enough to prove it. */

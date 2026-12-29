@@ -17,3 +17,4 @@ export { mockAccessResults } from "./access.js";
 export * from "./front-tab.js";
 export * from "./memory-checkpoint-storage.js";
 export * from "./folded-work-fixture.js";
+export * from "./agent-consent-cases.js";

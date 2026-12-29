@@ -158,9 +158,25 @@ function ScheduleView(props: {
   const [pending, setPending] = useState<ScheduleAction | null>(null);
   const [answer, setAnswer] = useState<{
     readonly action: ScheduleAction;
+    readonly runKey: string | undefined;
     readonly outcome: ActionOutcome<unknown>;
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  const submit = useCallback(
+    (action: ScheduleAction, checkKey?: string) => {
+      const schedules = schedulesClient(hostClient);
+      const runKey =
+        action === "run" ? (checkKey ?? schedules.prepareRun(triggerId).key) : undefined;
+      setPending(action);
+      setAnswer(null);
+      void schedules
+        .act(triggerId, action, runKey)
+        .then((outcome) => setAnswer({ action, outcome, runKey }))
+        .finally(() => setPending(null));
+    },
+    [hostClient, triggerId],
+  );
 
   const name = detail?.item.name ?? "";
   useLayoutEffect(() => {
@@ -175,15 +191,8 @@ function ScheduleView(props: {
   }, [reload]);
 
   const act = useCallback(
-    (action: ScheduleAction) => {
-      setPending(action);
-      setAnswer(null);
-      void schedulesClient(hostClient)
-        .act(triggerId, action)
-        .then((outcome) => setAnswer({ action, outcome }))
-        .finally(() => setPending(null));
-    },
-    [hostClient, triggerId],
+    (action: ScheduleAction) => submit(action, answer?.runKey),
+    [answer, submit],
   );
   const line = useMemo(() => {
     if (answer === null || answer.outcome.kind === "confirmed") return null;
@@ -262,7 +271,7 @@ function ScheduleView(props: {
                 now={now}
                 onDismissLine={() => setAnswer(null)}
                 hostClient={hostClient}
-                onAct={act}
+                onAct={submit}
                 onOpenThread={openThread}
                 pending={pending}
               />
@@ -416,7 +425,7 @@ function ScheduleBody(props: {
           value={
             source.kind === "schedule"
               ? source.schedule.kind === "cron"
-                ? describeRepeating(source.schedule)
+                ? describeRepeating(source.schedule, "detail")
                 : formatFullMoment(source.schedule.at)
               : source.kind === "watch" && item.status !== "active"
                 ? inactiveWatchDescription(definition.activation)

@@ -43,6 +43,7 @@ import {
   lockAdministrationCommand,
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
+import { loseConnectionCdpAttempts } from "./connection-disconnect.js";
 import type { DeviceThingId } from "@opensteer/core";
 import {
   type AuthSessionId,
@@ -1479,6 +1480,7 @@ export async function revokeRunner(
           .where("state", "in", ["starting", "ready", "closing"])
           .returning("id")
           .execute(databaseOperationOptions());
+        await loseConnectionCdpAttempts(transaction, runnerId);
         const closedBrowserSessions = closed.map((session) => session.id);
         if (closedBrowserSessions.length > 0) {
           await transaction

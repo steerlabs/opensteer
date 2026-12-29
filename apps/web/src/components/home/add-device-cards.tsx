@@ -1,3 +1,4 @@
+import { ConnectAgentHere } from "../settings/sections/external-agents.js";
 import { hostsDeployment, isPhoneMachine, isServiceMachine } from "@opensteer/client/computers";
 import { companyRefuses, unwrapRpcResult } from "@opensteer/client/host";
 import type { AuthSessionSummary } from "@opensteer/core";
@@ -42,13 +43,15 @@ const cards: Readonly<Record<Kind, { icon: IconName; title: string; detail: stri
 };
 
 /**
- * Quiet cards under the composer, each opening Add a device at its kind. They need the
+ * Quiet cards under the composer, opening Add a device or its phone step. They need the
  * account's page to send a person to, and step aside while this computer's Opensteer is invited
  * to sign in: one prompt at a time.
  */
 export function AddDeviceCards() {
   const { hostClient, snapshot } = useShell();
   const held = useSignInInvitePending();
+  const [connecting, setConnecting] = useState(false);
+  const offerAgent = !held && !companyRefuses(snapshot.company, "agents");
   const refused = {
     mac: companyRefuses(snapshot.company, "computers"),
     phone: companyRefuses(snapshot.company, "phones"),
@@ -67,11 +70,20 @@ export function AddDeviceCards() {
     snapshot.machines.find(hostsDeployment)?.name ??
     snapshot.identityConfig?.deployment.name ??
     "Opensteer";
-  if (shown.length === 0 && adding === null) return null;
+  if (!connecting && !offerAgent && shown.length === 0 && adding === null) return null;
   return (
     <>
-      {shown.length > 0 ? (
+      {offerAgent || shown.length > 0 ? (
         <div className="add-device-cards">
+          {offerAgent ? (
+            <button className="add-device-card" onClick={() => setConnecting(true)} type="button">
+              <Icon name="agents" />
+              <span className="add-device-card__text">
+                <span className="add-device-card__title">Connect an agent</span>
+                <span className="add-device-card__detail">ChatGPT, Claude or any other agent.</span>
+              </span>
+            </button>
+          ) : null}
           {shown.map((kind) => (
             <button
               className="add-device-card"
@@ -89,8 +101,15 @@ export function AddDeviceCards() {
         </div>
       ) : null}
       {/* Kept while open even once its card goes: adding the phone is what ends the card. */}
+      {connecting ? (
+        <ConnectAgentHere client={hostClient} onClose={() => setConnecting(false)} />
+      ) : null}
       {adding ? (
-        <AddDeviceDialog homeName={homeName} initial={adding} onClose={() => setAdding(null)} />
+        <AddDeviceDialog
+          homeName={homeName}
+          initial={adding === "phone" ? "phone" : null}
+          onClose={() => setAdding(null)}
+        />
       ) : null}
     </>
   );

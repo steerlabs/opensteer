@@ -318,6 +318,7 @@
     "apps/host/src/agent-phone/update-release.ts",
     "apps/host/src/agent-work/agent-live-work.ts",
     "apps/host/src/agent-work/agent-work-service.ts",
+    "apps/host/src/agent-work/sign-in-question.ts",
     "apps/host/src/agent-work/task-script-review.ts",
     "apps/host/src/agents/agent-tools-plan.ts",
     "apps/host/src/agents/automatic-models.ts",

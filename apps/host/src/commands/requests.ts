@@ -35,6 +35,7 @@ import {
   readConnectionRowStanding,
   commandNotFoundMessage,
   AgentConnectionStore,
+  grantForStorage,
   comparedDigest,
   connectionCompared,
   connectionGrantsAsHeld,
@@ -250,6 +251,46 @@ export function proposedCommand(row: CommandRow, command: HostApiCommand): Recor
   return withoutProposalFields(command, ["idempotencyKey", ...localInputs(row)]);
 }
 
+const askForTasks = "Ask for Tasks to use files and commands on the main computer.";
+
+/** A proposal is the change the person can actually make. Never turn a request for
+ * main-computer files alone into a replacement grant that takes everything away. */
+async function proposalForStorage(
+  database: Kysely<DatabaseSchema>,
+  command: HostApiCommand,
+): Promise<HostApiCommand | null> {
+  switch (command.type) {
+    case "connection.update":
+    case "channel.chat.create": {
+      if (!command.grant) return command;
+      const grant = await grantForStorage(database, command.grant);
+      if (grant === command.grant) return command;
+      if (
+        command.type === "connection.update" &&
+        !command.newBrowser &&
+        command.label === undefined &&
+        command.accessMode === undefined &&
+        grant.scope === "selected" &&
+        !grant.tasks &&
+        !grant.files?.length &&
+        !grant.resources.length
+      )
+        return null;
+      return { ...command, grant };
+    }
+    case "plugins.connection.set":
+    case "plugins.publish": {
+      if (!command.connection) return command;
+      const grant = await grantForStorage(database, command.connection.grant);
+      return grant === command.connection.grant
+        ? command
+        : { ...command, connection: { ...command.connection, grant } };
+    }
+    default:
+      return command;
+  }
+}
+
 /**
  * The person's Requests for commands agents propose: what the person sees is the change itself,
  * in the Home's words, never the agent's; approving runs the command as the person, on the
@@ -388,7 +429,11 @@ export class CommandRequestService {
     const face = commandAskedFace(input.command.type, input.face);
     // A close of a group's members names the members the person will be shown, and closes only
     // those: one that joins later is untouched (D4).
-    const command = await this.#withShownMembers(input.command, input.ownerUserId);
+    const command = await proposalForStorage(
+      this.#database,
+      await this.#withShownMembers(input.command, input.ownerUserId),
+    );
+    if (!command) throw new OpensteerError({ code: "bad_request", message: askForTasks });
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const stored = proposedCommand(row, command);
     const callId = `command:${input.proposer.key}:${input.callKey}`.slice(0, 512);
@@ -685,6 +730,7 @@ export class CommandRequestService {
       this.#proposerStillAsks(transaction, actor.userId, stored, command);
     this.#enter(input.requestId);
     try {
+      let filesOnly = false;
       const begun = await this.#store.beginApproval({
         // Whoever asked must still be able to ask for this, as it asked, in the approval's own
         // transaction: a Disconnect, a narrowing or a paused automation since closes the ask, and
@@ -694,9 +740,14 @@ export class CommandRequestService {
         // as the person reviewed them, or were made by comparing with something else, the card is
         // written anew and nothing is approved.
         checkWords: async (transaction, part) => {
+          const saved = await proposalForStorage(transaction, command);
+          if (!saved) {
+            filesOnly = true;
+            return null;
+          }
           if (taskConnection) reviewed = await standingAt(transaction, taskConnection);
           const words = await this.#words(
-            command,
+            saved,
             askedFace,
             part.proposer as CommandProposer,
             actor.userId,
@@ -704,6 +755,7 @@ export class CommandRequestService {
             null,
           );
           if (
+            saved === command &&
             words.compared === part.compared &&
             canonicalJson(words.alsoCovers ?? null) === canonicalJson(part.alsoCovers ?? null) &&
             words.sentence === (part.sentence ?? part.summary) &&
@@ -714,6 +766,9 @@ export class CommandRequestService {
             return null;
           const rewritten: CommandRequestPart = {
             ...part,
+            ...(saved === command
+              ? {}
+              : { command: RequestJsonObjectSchema.parse(proposedCommand(row, saved)) }),
             summary: words.summary,
             sentence: words.sentence,
             gives: words.gives,
@@ -823,7 +878,11 @@ export class CommandRequestService {
         readmit,
       });
       let outcome: CommandRequestOutcome;
-      {
+      if (filesOnly) {
+        // The old card received a decision, but no edit can run. Settle the original
+        // request so both the waiting agent and the person learn why.
+        outcome = { status: "failed", code: "bad_request", message: askForTasks, result: null };
+      } else {
         // The one way a command acts (G4): its attempt in the proposer's Disconnect set, recorded
         // in one transaction with the proposer's last admission (`readmit`), the act, then what is
         // known of it.
@@ -995,7 +1054,8 @@ export class CommandRequestService {
     const command = JSON.parse(canonicalJson(sent)) as HostApiCommand;
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
-    const names = await this.name(governs, owner, database);
+    const names =
+      command.type === "browser.sign-in.copy" ? null : await this.name(governs, owner, database);
     const task =
       proposer.connectionId &&
       governs.kind === "task" &&
@@ -1022,6 +1082,8 @@ export class CommandRequestService {
       database,
     );
     let sentence = commandSentence(command, () => names);
+    if (command.type === "browser.sign-in.copy")
+      sentence = await signInCopySentence(command, owner, database, notes);
     if (command.type === "ui.activate") {
       const platform = command.platform === "web" ? "desktop and web" : "phones";
       sentence = command.buildId
@@ -1162,10 +1224,9 @@ export class CommandRequestService {
         );
         // "Now" is this version of it: of any other, the card shows which.
         card.say(sent.at("expectedRevision"), command.expectedRevision === now.grantRevision);
-        const [before, after] = await connectionGrantsAsHeld(database, owner, [
-          now.grant,
-          command.grant ?? now.grant,
-        ]);
+        const root = now.plugin?.parentConnectionId ?? now.id;
+        const grants = [now.grant, command.grant ?? now.grant];
+        const [before, after] = await connectionGrantsAsHeld(database, owner, grants, [root, root]);
         const accessMode = command.accessMode ?? now.accessMode;
         const { gives, lines } = await connectionWords(
           "connected agent",
@@ -1796,6 +1857,64 @@ export class CommandRequestService {
         return null;
     }
   }
+}
+
+/** Compare both ends with all the person's browsers, again when the person answers. */
+async function signInCopySentence(
+  command: Extract<HostApiCommand, { type: "browser.sign-in.copy" }>,
+  owner: UserId,
+  database: Kysely<DatabaseSchema>,
+  notes: CommandReviewNote[],
+) {
+  const profiles = await database
+    .selectFrom("browserProfiles as profile")
+    .leftJoin("deviceDrivers as driver", (join) =>
+      join
+        .onRef("driver.runnerId", "=", "profile.homeRunnerId")
+        .on("driver.role", "=", "self")
+        .on("driver.detachedAt", "is", null),
+    )
+    .leftJoin("devices", "devices.id", "driver.deviceId")
+    .select(["profile.id", "profile.name", "profile.createdAt", "devices.name as computer"])
+    .where("profile.ownerId", "=", owner)
+    .where("profile.purpose", "=", "person")
+    .where("profile.archivedAt", "is", null)
+    .execute();
+  const paired = await database
+    .selectFrom("browserSources as source")
+    .leftJoin("devices", "devices.id", "source.deviceId")
+    .select(["source.id", "source.name", "source.createdAt", "devices.name as computer"])
+    .where("source.ownerId", "=", owner)
+    .where("source.revokedAt", "is", null)
+    .execute();
+  const browsers = [...profiles, ...paired].map((browser) => ({
+    ...browser,
+    label: foldedName(quoted(browser.name)),
+    chrome: browser.id.startsWith("bsr_") ? " in Chrome" : "",
+  }));
+  const describe = (key: "from" | "to") => {
+    const own = browsers.find(({ id }) => id === command[key]);
+    if (!own) return command[key];
+    const same = browsers.filter((other) => other !== own && other.label === own.label);
+    const alike = same.some(
+      (other) =>
+        other.chrome === own.chrome &&
+        foldedName(other.computer ?? "") === foldedName(own.computer ?? ""),
+    );
+    const name = (limit?: number) => {
+      const on = same.length && own.computer ? ` on ${quoted(own.computer, limit)}` : "";
+      return quoted(own.name, limit ?? 120) + own.chrome + on;
+    };
+    // Keep the full profile name beside its id, with the app's "added" date for ties.
+    notes.push({
+      path: commandPath([key]),
+      name: name(),
+      ...(alike ? since("added", own.createdAt) : {}),
+    });
+    // Leave room for both browser names and both computers in the question.
+    return same.length ? name(44) : quoted(own.name);
+  };
+  return `Copy sign-ins from ${describe("from")} to ${describe("to")}`;
 }
 
 /** The person's plugins by name, with who wrote the version that is on. */

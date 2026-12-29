@@ -37,15 +37,66 @@
 
 /* The header's Agents door: one row per connected agent, Connect and Manage at its foot. */
 .popover.popover--agents {
-  width: min(340px, calc(100vw - 20px));
-  max-height: min(520px, 72dvh, calc(100dvh - 20px));
+  width: min(380px, calc(100vw - 20px));
+  max-height: min(640px, 80dvh, calc(100dvh - 20px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: var(--space-6);
 }
 
-/* Its button: the same icon button as its neighbours, with a dot while an agent works (green) or
-   asks something (amber). */
+/* The rows scroll, and Connect stays in reach under them. */
+.agents-menu {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.agents-menu__rows {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .agents-button {
   position: relative;
+}
+.agents-button--row {
+  flex: none;
+  display: flex;
+  gap: var(--space-10);
+  align-items: center;
+  align-self: stretch;
+  margin: 0 var(--space-6);
+  padding: var(--space-6) var(--space-8);
+  min-height: var(--control-height);
+  text-align: left;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.32;
+}
+.agents-button--row:hover {
+  background: var(--fill-quiet);
+  color: var(--text);
+}
+.agents-button--row > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.agents-button__label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agents-button--row .agents-button__dot {
+  left: 20px;
+  top: calc(50% - 10px);
 }
 
 .agents-button__dot {
@@ -159,6 +210,11 @@ button.agent-row:hover,
   white-space: nowrap;
 }
 
+.agent-row__line--quiet {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* The step under way reads as live, as a task's own current step does. */
 .agent-row__line--working {
   background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
@@ -226,44 +282,115 @@ button.agent-row:hover,
   position: relative;
 }
 
-/* A working agent's Stop takes the place of its dot while its row is hovered or focused. */
-.agents-menu__stop {
-  position: absolute;
-  top: 50%;
-  right: var(--space-6);
+.agents-menu__item,
+.agent-list-entry {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.agents-menu__item > .agent-row,
+.agent-list-entry > .agent-row {
+  flex: 1;
+  min-width: 0;
+}
+.agent-row__head:has(.agent-row__place) .agent-row__name {
+  flex: none;
+  max-width: 70%;
+}
+.agents-menu__item .agent-control,
+.agent-list-entry .agent-control {
+  margin-inline-end: var(--space-8);
+}
+.agents-button--row > svg:last-child {
+  margin-inline-start: auto;
+  color: var(--muted);
+  width: 13px;
+}
+.agents-button--row .agents-button__count {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.agents-menu__foot .agents-menu__manage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-inline-end: var(--space-6);
+}
+
+/* Browsers, devices and agents: one row, a size smaller than where agents stand alone. */
+.shared-list + .shared-list,
+.agents-menu__note + .shared-list {
+  margin-top: var(--space-6);
+}
+
+.shared-list__title {
+  margin: 0;
+  padding: var(--space-6) var(--space-8) var(--space-4);
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agents-menu .agent-row {
+  min-height: 42px;
+  padding-block: var(--space-4);
+}
+
+/* A place or a state, never the row's subject: it gives way first. */
+.shared-list__row .agent-row__time {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shared-list__row[data-away] :is(.shared-list__mark, .agent-row__name) {
+  opacity: 0.55;
+}
+
+.shared-list__mark {
+  position: relative;
   display: grid;
+  flex: none;
   place-items: center;
   width: 26px;
   height: 26px;
-  border: 0;
+  color: var(--text-soft);
+}
+
+.shared-list__mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.shared-list__live {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--surface-elevated);
   border-radius: var(--radius-full);
-  background: var(--fill-plate);
+  background: var(--green);
+  box-sizing: content-box;
+}
+
+.shared-list__more {
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
   color: var(--muted);
-  opacity: 0;
-  pointer-events: none;
-  translate: 0 -50%;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  font: inherit;
+  font-size: var(--text-sm);
 }
 
-.agents-menu__stop svg {
-  width: 11px;
-  height: 11px;
-}
-
-.agents-menu__stop:hover,
-.agents-menu__stop:focus-visible {
+.shared-list__more:is(:hover, :focus-visible) {
+  background: var(--fill-quiet);
   color: var(--text);
-}
-
-.agents-menu__item--stoppable:is(:hover, :focus-within) .agents-menu__stop {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.agents-menu__item--stoppable:is(:hover, :focus-within) .agent-row__end {
-  opacity: 0;
 }
 
 .agents-menu__review {

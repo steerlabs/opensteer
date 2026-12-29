@@ -1,7 +1,11 @@
 import { isRaisedBeforeEffect } from "@opensteer/core";
 import { expect, it } from "vitest";
 import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
-import { PluginServiceError } from "../engine-protocol.js";
+import {
+  pluginComputerStoppedMessage,
+  pluginComputerStoppedReason,
+  PluginServiceError,
+} from "../engine-protocol.js";
 import { hostError } from "./sandbox-part.js";
 
 it.each([
@@ -33,5 +37,26 @@ it.each([
   } catch (error) {
     expect(isConfirmedCommandFailure(error)).toBe(false);
     expect(isRaisedBeforeEffect(error)).toBe(false);
+  }
+});
+
+it("maps a stopped-computer engine refusal before effect with reason computer-stopped", () => {
+  expect.assertions(2);
+  try {
+    hostError(
+      new PluginServiceError(
+        "unavailable",
+        pluginComputerStoppedMessage,
+        pluginComputerStoppedReason,
+      ),
+    );
+  } catch (error) {
+    expect(isRaisedBeforeEffect(error)).toBe(true);
+    expect(error).toMatchObject({
+      code: "conflict",
+      reason: "computer-stopped",
+      message: pluginComputerStoppedMessage,
+      retryable: false,
+    });
   }
 });

@@ -390,7 +390,7 @@ export function useDraftAttachments(options: {
           const expiresAt = attachmentReservationExpiry(attachment);
           const ready = {
             attachmentId: attachment.id,
-            ...(expiresAt === null ? {} : { expiresAt }),
+            expiresAt,
             mediaType: attachment.mediaType,
             name: attachment.name,
             sizeBytes: attachment.sizeBytes,
@@ -431,9 +431,24 @@ export function useDraftAttachments(options: {
     let renewing = false;
     for (const item of latest.current) {
       if (item.status !== "ready" && item.status !== "error") renewing = true;
-      if (item.status !== "ready" || !isAttachmentReservationStale(item.expiresAt, now)) continue;
+      if (!expiryDue(item, client !== null && readyNow.current, now)) continue;
       renewing = true;
       const key = attachmentKey(item);
+      if (item.expiresAt === undefined) {
+        // The Host says until when it holds this file, or that it no longer does.
+        const asked: ComposerAttachment = {
+          ...item,
+          error: null,
+          retryable: true,
+          status: "staged",
+        };
+        latest.current = latest.current.map((candidate) =>
+          attachmentKey(candidate) === key ? asked : candidate,
+        );
+        update(key, asked);
+        upload(asked);
+        continue;
+      }
       if (item.localUri === null) {
         const expired: Partial<ComposerAttachment> = {
           error: "This file is no longer available. Remove it and attach it again.",
@@ -464,18 +479,12 @@ export function useDraftAttachments(options: {
       upload(renewed);
     }
     return renewing;
-  }, [update, upload]);
+  }, [client, update, upload]);
 
   const resume = useCallback(() => {
     if (!mounted.current || !client) return;
     const now = Date.now();
-    if (
-      latest.current.some(
-        (item) => item.status === "ready" && isAttachmentReservationStale(item.expiresAt, now),
-      )
-    ) {
-      renew();
-    }
+    if (latest.current.some((item) => expiryDue(item, readyNow.current, now))) renew();
     const revision = client.connection.getSnapshot().readyRevision;
     for (const item of latest.current) {
       const failedUnder = interrupted.current.get(attachmentKey(item));
@@ -657,6 +666,17 @@ export function useDraftAttachments(options: {
     settled: !adding && items.every((item) => draftAttachmentPart(item) !== null),
     waiting: !ready,
   };
+}
+
+/**
+ * Whether a finished upload may be gone by now. Drafts from before the phone kept its expiry have
+ * none (`null` is a file that never expires): only the Host can tell, once it can be asked.
+ */
+function expiryDue(item: DraftAttachment, reachable: boolean, now: number): boolean {
+  if (item.status !== "ready") return false;
+  return item.expiresAt === undefined
+    ? reachable
+    : isAttachmentReservationStale(item.expiresAt, now);
 }
 
 /** What a message carries for a file the Host holds, or null while it does not. */

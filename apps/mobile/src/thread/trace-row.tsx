@@ -37,6 +37,7 @@ export function TraceRow(props: {
   /** The step was stopped before it finished: a muted "stopped" beside the words, not a failure. */
   readonly stopped?: boolean;
   readonly duration?: string | null;
+  readonly now?: boolean;
   /** Work under way now: the words shimmer. */
   readonly live?: boolean;
   /** The words lift a step: the row is open, or it is what is happening now. */
@@ -118,7 +119,10 @@ export function TraceRow(props: {
         </AppText>
       ) : null}
       {props.duration == null ? null : (
-        <AppText role="caption" style={[trace.aside, trace.figures]}>
+        <AppText
+          role="caption"
+          style={[trace.aside, trace.figures, props.now && { color: color.green }]}
+        >
           {props.duration}
         </AppText>
       )}
@@ -166,13 +170,14 @@ function readOut(props: {
   readonly duration?: string | null;
   readonly failed?: string | null;
   readonly stopped?: boolean;
+  readonly now?: boolean;
   readonly live?: boolean;
 }): string {
   return [
     [props.label, props.detail ?? "", props.host ?? ""].filter((part) => part !== "").join(" "),
     props.failed ?? (props.stopped === true ? "stopped" : null),
     props.duration ?? null,
-    props.live === true ? "in progress" : null,
+    props.live && !props.now ? "in progress" : null,
   ]
     .filter((part): part is string => part !== null && part !== "")
     .join(", ");

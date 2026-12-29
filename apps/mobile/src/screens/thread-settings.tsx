@@ -1,5 +1,9 @@
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import { hostsDeployment } from "@opensteer/client/computers";
 import {
+  agentSignInLink,
+  companyRefuses,
+  connectedAgentIdentity,
   accountRefreshRequest,
   applyTaskExecution,
   hostMessageOutbox,
@@ -24,7 +28,7 @@ import {
   type ThreadPlacementOption,
   type ThreadSummary,
 } from "@opensteer/client/host";
-import { useHostSnapshot, useTaskExecution } from "@opensteer/client/react";
+import { useConnectedAgents, useHostSnapshot, useTaskExecution } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
 import type { ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -74,6 +78,7 @@ import {
   OlderModels,
   PickerChoice,
   ProviderHeader,
+  type ConnectChoice,
   RecoveryRow,
   UpdateRequired,
   useRowBudget,
@@ -443,6 +448,7 @@ interface CurrentSettingsProps {
 
 function ModelPickerList(
   props: CurrentSettingsProps & {
+    readonly connect?: ConnectChoice | undefined;
     readonly disabledReason: string | null;
     /** This Thread cannot change engines, so the picker offers only models. */
     readonly engineFixed?: boolean;
@@ -554,7 +560,7 @@ function ModelPickerList(
   );
   if (accountSignIn.step !== null) return accountSignIn.step;
   // No AI to pick is the computer's to say: until it has, a picker with none only waits.
-  if (!ready && picker.menu.ready.length === 0 && picker.menu.unavailable.length === 0)
+  if (!ready && picker.menu.engines.length === 0)
     return (
       <ConnectionSheetGate
         connection={props.hostClient.connection}
@@ -687,7 +693,7 @@ function ModelPickerList(
                   ? FAVORITES_BROWSER_ID
                   : (picker.menu.browsed?.driverKind ?? null)
               }
-              engines={[...picker.menu.ready, ...picker.menu.unavailable]}
+              engines={picker.menu.engines}
               favorites={picker.menu.favorites.length > 0}
               onEngine={(driverKind) => browsing.goToStep({ kind: "engines", driverKind })}
             />
@@ -711,6 +717,7 @@ function ModelPickerList(
           {recovery === null ? null : (
             <RecoveryRow
               busy={refreshingKey === "recovery"}
+              connect={props.connect}
               disabled={disabled}
               onPress={() => {
                 if (recovery.action?.kind === "sign-in") signInTo(recovery.placement);
@@ -910,6 +917,23 @@ function NewThreadPicker(
     [browsing.build, displayed, keptAccessMode, placements, preferences],
   );
 
+  const account = picker.recovery?.action?.kind === "sign-in" ? picker.recovery.placement : null;
+  const driver =
+    !props.manager &&
+    !companyRefuses(snapshot.company, "agents") &&
+    (account?.driverKind === "claude" ||
+      (account?.driverKind === "codex" && account.sourceId === "openai"))
+      ? account.driverKind
+      : null;
+  const { connections } = useConnectedAgents(driver ? props.hostClient : null);
+  const link =
+    driver && connections
+      ? agentSignInLink(
+          driver,
+          connections.map((row) => connectedAgentIdentity(row).providerId),
+        )
+      : null;
+
   const finishAttempt = useCallback(() => {
     if (props.pickerAttemptId === undefined) return;
     const current = client.getSnapshot().selection;
@@ -961,6 +985,25 @@ function NewThreadPicker(
   });
   return (
     <ModelPickerList
+      connect={
+        link
+          ? {
+              ...link,
+              computer:
+                snapshot.machines.find(hostsDeployment)?.name ??
+                snapshot.identityConfig?.deployment.name ??
+                "your computer",
+              onPress: () => {
+                accepted.current = null;
+                close();
+                navigation.navigate("Agents", {
+                  deploymentId: props.deploymentId,
+                  connect: link.agent,
+                });
+              },
+            }
+          : undefined
+      }
       onUpdateEngine={() => navigation.navigate("SettingsAI", { deploymentId: props.deploymentId })}
       accessMode={execution.accessMode}
       accessPlacement={displayed === null ? null : placementForSelection(placements, displayed)}

@@ -1758,8 +1758,8 @@ export const commandTable: CommandTable = {
   },
   "browser.sign-in.copy": {
     family: "browser",
-    scope: "task",
-    faces: two({ class: "widen-self", readWrite: true }, { class: "approve" }),
+    scope: "nameable",
+    faces: two({ class: "widen-self" }, { class: "approve" }),
     face: (c) => (c.from.startsWith("bsr_") ? 1 : 0),
     governsKinds: ["browser-profile", "chrome"],
     governs: (c) =>

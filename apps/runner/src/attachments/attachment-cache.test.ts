@@ -1,14 +1,25 @@
 import * as crypto from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  rmdir,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { createId } from "@opensteer/core";
+import { createId, impossibleOnWindows } from "@opensteer/core";
 import type { RunAttachmentPlan } from "@opensteer/protocol";
 import { createHostTransport, type HostTransport } from "@opensteer/runner-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AttachmentCache } from "./attachment-cache.js";
+import { AttachmentCache, attachmentFileName } from "./attachment-cache.js";
 
 vi.mock("node:crypto", { spy: true });
 
@@ -253,6 +264,64 @@ describe("Runner attachment delivery", () => {
     expect(await readdir(join(directory, attachment.id))).toEqual([]);
   });
 
+  it.each(["file", "link"])(
+    "delivers the required attachment when an earlier one has a %s in place of its folder",
+    async (kind) => {
+      const earlier = { ...attachment, id: createId("attachment") };
+      const request = vi.fn<HostTransport["request"]>(async () => response(bytes));
+      const cache = await fixture(request);
+      const folder = join(await cache.directory(attachment.threadId), earlier.id);
+      let original = folder;
+      if (kind === "link") {
+        const target = await mkdtemp(join(tmpdir(), "opensteer-attachment-target-"));
+        roots.push(target);
+        original = join(target, earlier.name);
+        await symlink(target, folder, "junction");
+      }
+      await writeFile(original, "keep me");
+
+      const plan = { complete: true, inventory: [earlier, attachment] };
+      const resolved = await cache.prepare(prepare(plan));
+      expect([...resolved.keys()]).toEqual([attachment.id]);
+      expect(await readFile(resolved.get(attachment.id)!.path)).toEqual(bytes);
+      await expect(cache.prepare(prepare(plan, [earlier.id]))).rejects.toThrow();
+      expect(request.mock.calls.map(([path]) => path)).toEqual([
+        `/v1/runner/attachments/${attachment.id}/content`,
+      ]);
+      expect(await readFile(original, "utf8")).toBe("keep me");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.geteuid?.() === 0)(
+    "skips an unreadable attachment folder only when the file is optional",
+    async () => {
+      const cache = await fixture(async () => response(bytes));
+      const folder = join(await cache.directory(attachment.threadId), attachment.id);
+      await mkdir(folder, { mode: 0o000 });
+      const plan = { complete: true, inventory: [attachment] };
+      try {
+        expect((await cache.prepare(prepare(plan, []))).size).toBe(0);
+        await expect(cache.prepare(prepare(plan))).rejects.toMatchObject({ code: "EACCES" });
+      } finally {
+        await chmod(folder, 0o700);
+      }
+    },
+  );
+
+  it("cleans up the staged file if an optional attachment folder disappears during download", async () => {
+    const earlier = { ...attachment, id: createId("attachment") };
+    const cache = await fixture(async (path) => {
+      if (path.includes(earlier.id)) await rmdir(join(cache.root, earlier.threadId, earlier.id));
+      return response(bytes);
+    });
+    const resolved = await cache.prepare(
+      prepare({ complete: true, inventory: [earlier, attachment] }),
+    );
+    expect([...resolved.keys()]).toEqual([attachment.id]);
+    expect(await readdir(join(cache.root, earlier.threadId))).toEqual([attachment.id]);
+    expect(await readdir(join(cache.root, ".staging"))).toEqual([]);
+  });
+
   it("skips a failed earlier file that is not required, but still refuses when required or cancelled", async () => {
     const earlier = { ...attachment, id: createId("attachment"), name: "earlier.txt" };
     const request = vi.fn<HostTransport["request"]>(async (path) =>
@@ -282,5 +351,45 @@ describe("Runner attachment delivery", () => {
         signal: cancelled.signal,
       }),
     ).rejects.toThrow("cancelled");
+  });
+
+  it("rewrites Windows-invalid attachment names on win32 and leaves POSIX names intact", () => {
+    const withPlatform = (platform: NodeJS.Platform, run: () => void) => {
+      const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { configurable: true, value: platform });
+      try {
+        run();
+      } finally {
+        if (descriptor) Object.defineProperty(process, "platform", descriptor);
+      }
+    };
+    const cases: readonly (readonly [string, string, string])[] = [
+      ["What now?.pdf", "What now_.pdf", ".pdf"],
+      ["Plan: autumn.txt", "Plan_ autumn.txt", ".txt"],
+      ['The "short" list.csv', "The _short_ list.csv", ".csv"],
+      ["a<b>c|d*e.png", "a_b_c_d_e.png", ".png"],
+      ["CON.txt", "_CON.txt", ".txt"],
+      ["report.", "report", ""],
+      ["notes. ", "notes", ""],
+    ];
+
+    withPlatform("win32", () => {
+      for (const [input, expected, ending] of cases) {
+        const result = attachmentFileName(input);
+        expect(result).not.toMatch(/[<>:"|?*]/u);
+        expect(result.endsWith(ending)).toBe(true);
+        expect(impossibleOnWindows([result])).toBeUndefined();
+        expect(result).toBe(expected);
+      }
+      expect(attachmentFileName("...")).toBe("attachment");
+    });
+
+    for (const platform of ["darwin", "linux"] as const) {
+      withPlatform(platform, () => {
+        for (const [input] of cases) {
+          expect(attachmentFileName(input)).toBe(input.trim());
+        }
+      });
+    }
   });
 });

@@ -1,3 +1,6 @@
+import { copyText } from "@opensteer/shared/clipboard";
+import { agentUseWords } from "@opensteer/client/access";
+import { Link, useNavigate } from "react-router";
 import { AgentRules } from "../../access/agent.js";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
@@ -11,13 +14,13 @@ import {
   arrivedConnection,
   arrivedSignIn,
   attemptAgentName,
+  chatgptSetup,
   connectAddress,
   connectAgent,
   connectBlocked,
   connectTiles,
   companyRefuses,
   createAccessToken,
-  createDedicatedProfile,
   expectAgentConnection,
   genericConnectAddress,
   grantFromDraft,
@@ -28,7 +31,6 @@ import {
   setupCard,
   setupPrompt,
   tokenConnectAddress,
-  tryItPrompt,
   type AgentGrantDraft,
   type ConnectAgent,
   type ConnectAgentId,
@@ -37,6 +39,8 @@ import {
   type SetupCard,
 } from "@opensteer/client/host";
 import {
+  useAddressSetup,
+  type AddressSetup,
   useConnectionAttempts,
   useHostSelector,
   type RemoteAccessController,
@@ -50,7 +54,7 @@ import { CopyBlock } from "../../copy-block.js";
 import { Dialog } from "../../dialog.js";
 import { ExternalLink } from "../../external-link.js";
 import { Icon } from "../../icon.js";
-import { AgentConsent } from "../../mcp-authorization.js";
+import { AgentConsent, sameApplicant } from "../../mcp-authorization.js";
 import { SentenceText } from "../../../ui/address-text.js";
 import { restoreFocus } from "../../restore-focus.js";
 import { SettingsError } from "../primitives.js";
@@ -72,6 +76,7 @@ export function ConnectAgentDialog({
   client,
   connections,
   initialAgent,
+  inWorkspace = false,
   onClose,
   reach,
   remoteAccess,
@@ -82,6 +87,8 @@ export function ConnectAgentDialog({
   readonly connections: readonly AgentConnection[] | null;
   /** A tile chosen before the dialog opened (the hero's, or `?connect=`). */
   readonly initialAgent: string | null;
+  /** Settings overlays the workspace without changing its background location. */
+  readonly inWorkspace?: boolean;
   readonly onClose: () => void;
   readonly reach: ExternalAgentsReach;
   readonly remoteAccess: RemoteAccessController;
@@ -90,6 +97,9 @@ export function ConnectAgentDialog({
   readonly signIns: readonly AgentConnectionPendingSignIn[] | null;
 }) {
   const tabsId = useId();
+  const [more, setMore] = useState(
+    initialAgent !== null && initialAgent !== "claude" && initialAgent !== "chatgpt",
+  );
   const [openedAt] = useState(() => new Date());
   const [tab, setTab] = useState<ConnectTab>("agent");
   const [picked, setPicked] = useState<Picked>(() => {
@@ -99,7 +109,7 @@ export function ConnectAgentDialog({
   });
   // Something was copied or opened: from then on the dialog watches for the agent.
   const [asked, setAsked] = useState(false);
-  const [review, setReview] = useState<string | null>(null);
+  const [review, setReview] = useState<AgentConnectionPendingSignIn | null>(null);
   const [consented, setConsented] = useState<string | null>(null);
   // The token being written: held by the dialog, so switching tabs neither loses nor reopens it.
   const [tokenForm, setTokenForm] = useState<TokenForm>(emptyTokenForm);
@@ -115,8 +125,6 @@ export function ConnectAgentDialog({
   const creatingRef = useRef(false);
   // One key per token the person is making: a retry, even after switching tabs, returns the same.
   const tokenKey = useRef<string | null>(null);
-  // The browser profile a token's grant made, kept so a retry doesn't make another.
-  const createdProfile = useRef<string | null>(null);
   // An answer arriving after the dialog closed has nowhere to go.
   const open = useRef(true);
   useEffect(() => {
@@ -132,14 +140,25 @@ export function ConnectAgentDialog({
   const waitingBefore = useRef<ReadonlySet<string> | null>(null);
   if (waitingBefore.current === null && signIns)
     waitingBefore.current = new Set(signIns.map(({ requestId }) => requestId));
-  const arrivedRow = arrivedConnection(connections, baseline.current);
+  const arrived = arrivedSignIn(signIns, waitingBefore.current);
+  // Keep seeing this request after it leaves the waiting list. An unrelated new
+  // connection must never close the consent that is being reviewed.
+  const request =
+    made || creating ? null : (review ?? (asked && (!more || arrived?.expected) ? arrived : null));
+  useEffect(() => {
+    if (request && !review) setReview(request);
+  }, [request, review]);
+  const consentFor = request?.requestId ?? null;
+  const arrivals =
+    request && connections
+      ? connections.filter((connection) => sameApplicant(connection, request))
+      : connections;
+  const arrivedRow =
+    request || asked
+      ? arrivedConnection(arrivals, baseline.current, request || tab !== "agent" ? null : picked)
+      : null;
   const connected =
     (consented !== null ? connections?.find(({ id }) => id === consented) : null) ?? arrivedRow;
-  const arrived = arrivedSignIn(signIns, waitingBefore.current);
-  // The sign-in the person just started here opens its consent at once; any other waits to be
-  // reviewed, and says so.
-  const consentFor =
-    review ?? (asked && arrived?.expected && !connected ? arrived.requestId : null);
   const watching = asked && !arrived && !connected && consentFor === null;
   const attempts = useConnectionAttempts(client, watching, openedAt);
   const quiet = watching
@@ -152,8 +171,40 @@ export function ConnectAgentDialog({
       })
     : null;
   const address = genericConnectAddress(reach);
+  const chosen = tab === "agent" && picked ? connectAgent(picked) : null;
+  const paste = useAddressSetup(
+    chosen?.id ?? null,
+    chosen ? connectAddress(chosen, reach) : null,
+    copyText,
+  );
+  const { returned } = paste;
+  useEffect(() => {
+    const visible = () => {
+      if (!document.hidden) returned();
+    };
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("focus", visible);
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("focus", visible);
+    };
+  }, [returned]);
+  const claude =
+    address && reach.kind === "ready" && reach.reach === "internet"
+      ? setupCard("claude", address)
+      : null;
   // A token made here lists a connection too: that is not an agent arriving.
   const done = connected !== null && made === null && tab !== "token" ? connected : null;
+  const navigate = useNavigate();
+  const destination = done?.id;
+  useEffect(() => {
+    if (!destination || !review) return;
+    // Dismiss the underlying Connect dialog before opening Settings over the workspace.
+    if (inWorkspace) onClose();
+    void navigate("/settings/external-agents/" + encodeURIComponent(destination), {
+      replace: !inWorkspace,
+    });
+  }, [destination, inWorkspace, navigate, onClose, review]);
   const expect = (card: SetupCard | null, id: string | null) => {
     setAsked(true);
     if (card?.expectsSignIn && id) void expectAgentConnection(client, id).catch(() => undefined);
@@ -161,12 +212,12 @@ export function ConnectAgentDialog({
   const changeToken = (next: TokenForm) => {
     // The token being made is the one asked for: nothing changes it until its answer settles.
     if (creatingRef.current || madeRef.current !== null) return;
-    if (next.draft !== tokenForm.draft) createdProfile.current = null;
     tokenKey.current = null;
     setTokenForm(next);
     setTokenError(null);
   };
   const switchToToken = (name: string | null) => {
+    setMore(true);
     if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
     setTab("token");
   };
@@ -182,19 +233,12 @@ export function ConnectAgentDialog({
     const idempotencyKey = (tokenKey.current ??= accessTokenIdempotencyKey());
     const newProfile = form.draft.scope === "selected" ? form.draft.newProfile : null;
     try {
-      if (newProfile && !createdProfile.current)
-        createdProfile.current = await createDedicatedProfile(client, {
-          name: form.name,
-          homeRunnerId: newProfile.homeRunnerId,
-        });
       const created = await createAccessToken(client, {
         idempotencyKey,
         label: form.name,
         accessMode: form.mode,
-        grant: grantFromDraft(
-          form.draft,
-          newProfile ? (createdProfile.current ?? undefined) : undefined,
-        ),
+        grant: grantFromDraft(form.draft),
+        newBrowser: newProfile,
       });
       // A late answer never replaces a token already shown, nor reaches a closed dialog.
       if (!open.current || madeRef.current !== null) return;
@@ -253,40 +297,110 @@ export function ConnectAgentDialog({
       <ReachPanel remoteAccess={remoteAccess} />
     ) : (
       <>
-        <div
-          aria-label={agentWords("agents.connect.tabs")}
-          className="segmented connect-tabs"
-          role="tablist"
-        >
-          {tabs.map((id) => (
+        {more && (
+          <>
             <button
-              aria-controls={`${tabsId}-${id}`}
-              aria-label={id === "token" ? agentWords("agents.connect.tab.tokenLabel") : undefined}
-              aria-selected={tab === id}
-              className="segmented__option"
-              id={`${tabsId}-${id}-tab`}
-              key={id}
-              onClick={() => setTab(id)}
-              role="tab"
               type="button"
+              className="settings-link connect-back"
+              onClick={() => {
+                setMore(false);
+                setPicked(null);
+                setTab("agent");
+              }}
             >
-              {agentWords(`agents.connect.tab.${id}`)}
+              <Icon name="chevron-left" /> Back
             </button>
-          ))}
-        </div>
+            <div
+              aria-label={agentWords("agents.connect.tabs")}
+              className="segmented connect-tabs"
+              role="tablist"
+            >
+              {tabs.map((id) => (
+                <button
+                  aria-controls={`${tabsId}-${id}`}
+                  aria-label={
+                    id === "token" ? agentWords("agents.connect.tab.tokenLabel") : undefined
+                  }
+                  aria-selected={tab === id}
+                  className="segmented__option"
+                  id={`${tabsId}-${id}-tab`}
+                  key={id}
+                  onClick={() => setTab(id)}
+                  role="tab"
+                  type="button"
+                >
+                  {agentWords(`agents.connect.tab.${id}`)}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         <div
-          aria-labelledby={`${tabsId}-${tab}-tab`}
+          aria-labelledby={more ? `${tabsId}-${tab}-tab` : undefined}
           className="connect-panel"
-          id={`${tabsId}-${tab}`}
-          role="tabpanel"
+          id={more ? `${tabsId}-${tab}` : undefined}
+          role={more ? "tabpanel" : undefined}
         >
           {reach.kind === "connecting" ? (
             <Reconnecting client={client} reach={reach} repairRunning={repairRunning} />
           ) : reach.kind === "off" ? (
             <ReachBanner remoteAccess={remoteAccess} />
           ) : null}
-          {tab === "agent" ? (
+          {!more && picked !== "chatgpt" ? (
+            <>
+              <div className="connect-providers">
+                {claude?.action.kind === "link" && (
+                  <>
+                    <ExternalLink
+                      aria-label="Open Claude’s site"
+                      className="btn"
+                      href={claude.action.href}
+                      onOpen={() => {
+                        setPicked("claude");
+                        expect(claude, "claude");
+                      }}
+                    >
+                      <AgentLogo id="claude" />
+                      Claude
+                      <Icon name="external-link" />
+                    </ExternalLink>
+                    <button className="btn" type="button" onClick={() => setPicked("chatgpt")}>
+                      <AgentLogo id="chatgpt" />
+                      ChatGPT
+                      <Icon name="chevron-right" />
+                    </button>
+                  </>
+                )}
+                <button
+                  className="btn"
+                  type="button"
+                  aria-label={agentUseWords.another}
+                  onClick={() => {
+                    setMore(true);
+                    setPicked(null);
+                  }}
+                >
+                  <Icon name="agents" />
+                  <span>
+                    {agentUseWords.another}
+                    <small>{agentUseWords.anotherDetail}</small>
+                  </span>
+                  <Icon name="chevron-right" />
+                </button>
+              </div>
+              {address && !claude && (
+                <CopyBlock
+                  className="connect-copy"
+                  label={reach.kind === "off" ? "Address on this computer" : "Address"}
+                  value={address}
+                  onCopy={() => expect(null, null)}
+                />
+              )}
+            </>
+          ) : tab === "agent" ? (
             <AgentTab
+              paste={paste}
+              pending={!!arrived || !!quiet}
               onExpect={expect}
               onPick={setPicked}
               onUseToken={() => switchToToken(null)}
@@ -330,11 +444,11 @@ export function ConnectAgentDialog({
               onReady={setTokenReady}
             />
           )}
-          {tab !== "token" ? (
+          {tab !== "token" && (more || arrived || quiet || (asked && picked)) ? (
             <ConnectStatus
               arrived={arrived}
-              asked={asked}
-              onReview={(requestId) => setReview(requestId)}
+              asked={asked && !paste.retry && !paste.showOpen && !paste.copying}
+              onReview={setReview}
               onUseToken={() => switchToToken(quiet ? attemptAgentName(quiet) : null)}
               product={
                 tab === "agent" && picked && picked !== "more"
@@ -350,29 +464,31 @@ export function ConnectAgentDialog({
   return (
     <Dialog
       footer={
-        <>
-          {choosing && tab === "token" ? <SettingsError message={tokenError} /> : null}
-          <button
-            className={done !== null || made !== null ? "btn btn--primary" : "btn"}
-            onClick={onClose}
-            type="button"
-          >
-            {done !== null || made !== null
-              ? agentWords("agents.connect.done")
-              : agentWords("common.close")}
-          </button>
-          {choosing && tab === "token" ? (
+        (choosing && !more) || (consentFor && !made && !done) ? undefined : (
+          <>
+            {choosing && tab === "token" ? <SettingsError message={tokenError} /> : null}
             <button
-              className="btn btn--primary"
-              aria-disabled={creating}
-              disabled={!tokenForm.name.trim() || !tokenAddress || !tokenReady}
-              onClick={() => void createToken()}
+              className={done !== null || made !== null ? "btn btn--primary" : "btn"}
+              onClick={onClose}
               type="button"
             >
-              {creating ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
+              {done !== null || made !== null
+                ? agentWords("agents.connect.done")
+                : agentWords("common.close")}
             </button>
-          ) : null}
-        </>
+            {choosing && tab === "token" ? (
+              <button
+                className="btn btn--primary"
+                aria-disabled={creating}
+                disabled={!tokenForm.name.trim() || !tokenAddress || !tokenReady}
+                onClick={() => void createToken()}
+                type="button"
+              >
+                {creating ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
+              </button>
+            ) : null}
+          </>
+        )
       }
       holdsSecret={made !== null || creating}
       onClose={onClose}
@@ -387,12 +503,16 @@ export function ConnectAgentDialog({
 /** Its tiles, the agents behind Other, or the one agent's setup card. */
 function AgentTab({
   onExpect,
+  paste,
+  pending,
   onPick,
   onUseToken,
   picked,
   reach,
   remoteAccess,
 }: {
+  readonly paste: AddressSetup;
+  readonly pending: boolean;
   readonly onExpect: (card: SetupCard, id: string) => void;
   readonly onPick: (picked: Picked) => void;
   readonly onUseToken: () => void;
@@ -459,6 +579,8 @@ function AgentTab({
         </div>
       ) : (
         <SetupSteps
+          paste={paste}
+          pending={pending}
           address={connectAddress(agent, reach)}
           agent={agent}
           onExpect={onExpect}
@@ -471,76 +593,114 @@ function AgentTab({
 
 function SetupSteps({
   address,
+  paste,
+  pending,
   agent,
   onExpect,
   onUseToken,
 }: {
   readonly address: string | null;
+  readonly paste: AddressSetup;
+  readonly pending: boolean;
   readonly agent: ConnectAgent;
   readonly onExpect: (card: SetupCard, id: string) => void;
   readonly onUseToken: () => void;
 }) {
   const { desktopBridge } = useShell();
-  const card = address ? setupCard(agent.id as ConnectAgentId, address) : null;
-  const expect = () => card && onExpect(card, agent.id);
-  const action = card?.action;
+  if (!address) return <Placeholder />;
+  const card = setupCard(agent.id as ConnectAgentId, address);
+  const expect = () => onExpect(card, agent.id);
+  const { action } = card;
+  const chatgpt = agent.id === "chatgpt";
+  const status = pending ? "" : paste.status(agent.name);
   return (
-    <ol className="connect-steps">
-      <li>
-        {!action ? (
-          <Placeholder />
-        ) : action.kind === "link" ? (
-          <ExternalLink className="btn btn--primary" href={action.href} onOpen={expect}>
-            {action.label}
-            <Icon name="external-link" />
-          </ExternalLink>
-        ) : action.kind === "command" ? (
-          <CopyBlock
-            className="connect-copy connect-copy--command"
-            label={agentWords("agents.connect.command")}
-            onCopy={expect}
-            value={action.value}
-          />
-        ) : action.kind === "address" ? (
-          <div className="connect-steps__stack">
-            <CopyBlock
-              className="connect-copy"
-              label={agentWords("agents.connect.address")}
-              onCopy={expect}
-              value={action.value}
-            />
-            {action.open ? (
-              <div>
-                <ExternalLink className="btn btn--small" href={action.open.href} onOpen={expect}>
-                  {action.open.label}
-                  <Icon name="external-link" />
-                </ExternalLink>
+    <div className="connect-setup__body">
+      {chatgpt && <p className="connect-lead">{chatgptSetup.plans}</p>}
+      {action.kind === "address" && (
+        <div className="computers-copy-block connect-copy">
+          <div>
+            <strong>{agentWords("agents.connect.address")}</strong>
+          </div>
+          <code>{action.value}</code>
+        </div>
+      )}
+      {action.kind === "address" && !pending && (
+        <div className="connect-steps__stack">
+          {status && <span role="status">{status}</span>}
+          {paste.showOpen && action.open ? (
+            <ExternalLink
+              className="btn btn--primary"
+              href={action.open.href}
+              onOpen={() => paste.open(expect)}
+            >
+              {action.open.label}
+              <Icon name="external-link" />
+            </ExternalLink>
+          ) : !paste.away ? (
+            <button
+              className="btn btn--primary"
+              disabled={paste.copying}
+              onClick={() => void paste.copy(action, expect)}
+              type="button"
+            >
+              {paste.label}
+            </button>
+          ) : null}
+        </div>
+      )}
+      {chatgpt && <p className="connect-lead">{chatgptSetup.afterCopy}</p>}
+      <ol className="connect-steps">
+        {action.kind !== "address" && (
+          <li>
+            {action.kind === "link" ? (
+              <ExternalLink className="btn btn--primary" href={action.href} onOpen={expect}>
+                {action.label}
+                <Icon name="external-link" />
+              </ExternalLink>
+            ) : action.kind === "command" ? (
+              <CopyBlock
+                className="connect-copy connect-copy--command"
+                label={agentWords("agents.connect.command")}
+                onCopy={expect}
+                value={action.value}
+              />
+            ) : desktopBridge ? (
+              // The desktop app opens only web pages: an app's own link is copied there.
+              <div className="connect-steps__stack">
+                <CopyBlock
+                  className="connect-copy"
+                  label={agentWords("agents.connect.installLink", { product: agent.name })}
+                  onCopy={expect}
+                  value={action.value}
+                />
+                <p className="settings-footnote">
+                  {agentWords("agents.connect.installHint", { product: agent.name })}
+                </p>
               </div>
-            ) : null}
-          </div>
-        ) : desktopBridge ? (
-          // The desktop app opens only web pages: an app's own link is copied there.
-          <div className="connect-steps__stack">
-            <CopyBlock
-              className="connect-copy"
-              label={agentWords("agents.connect.installLink", { product: agent.name })}
-              onCopy={expect}
-              value={action.value}
-            />
-            <p className="settings-footnote">
-              {agentWords("agents.connect.installHint", { product: agent.name })}
-            </p>
-          </div>
-        ) : (
-          <a className="btn btn--primary" href={action.value} onClick={expect}>
-            {action.label}
-          </a>
+            ) : (
+              <a className="btn btn--primary" href={action.value} onClick={expect}>
+                {action.label}
+              </a>
+            )}
+          </li>
         )}
-      </li>
-      <li>{card ? card.step : <Placeholder />}</li>
-      {card?.note ? (
+        {card.steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      {chatgpt && <p className="connect-lead">{chatgptSetup.warning}</p>}
+      {card.note ? (
         <details className="connect-note">
           <summary>{card.note.summary}</summary>
+          {chatgpt && (
+            <p>
+              {chatgptSetup.otherPlans}
+              <Link className="settings-link" to="/settings/ai">
+                Codex
+              </Link>
+              {chatgptSetup.account}
+            </p>
+          )}
           <p>{card.note.body}</p>
           {card.tokenFallback ? (
             <button className="btn btn--small" onClick={onUseToken} type="button">
@@ -549,7 +709,7 @@ function SetupSteps({
           ) : null}
         </details>
       ) : null}
-    </ol>
+    </div>
   );
 }
 
@@ -564,7 +724,7 @@ function ConnectStatus({
 }: {
   readonly arrived: AgentConnectionPendingSignIn | null;
   readonly asked: boolean;
-  readonly onReview: (requestId: string) => void;
+  readonly onReview: (request: AgentConnectionPendingSignIn) => void;
   readonly onUseToken: () => void;
   readonly product: string | null;
   readonly quiet: { readonly name: string | null } | null;
@@ -583,7 +743,7 @@ function ConnectStatus({
         </span>
         <button
           className="btn btn--small btn--primary"
-          onClick={() => onReview(arrived.requestId)}
+          onClick={() => onReview(arrived)}
           type="button"
         >
           {agentWords("agents.connect.review")}
@@ -635,12 +795,12 @@ function ConnectedDone({ connection }: { readonly connection: AgentConnection })
           />
         </span>
       </p>
-      <CopyPanel
-        label={agentWords("agents.connect.tryIt")}
-        onCopy={() => undefined}
-        value={tryItPrompt}
-        wrap
-      />
+      <Link
+        className="settings-link"
+        to={"/settings/external-agents/" + encodeURIComponent(connection.id)}
+      >
+        Open in Agents
+      </Link>
     </div>
   );
 }
@@ -1026,6 +1186,7 @@ function TokenTab({
         />
       </label>
       <AgentRules
+        connectingName={name.trim() ? { name: name.trim() } : undefined}
         onReady={onReady}
         client={client}
         browser={browser}

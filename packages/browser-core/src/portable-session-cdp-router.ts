@@ -19,12 +19,21 @@ import {
   noHomeAddresses,
   type ThisHomeAddresses,
 } from "@opensteer/shared/homeAddress";
-import { contextScopedCdpMethods } from "./cdp-context.js";
-export { contextScopedCdpMethods };
+import { contextScopedCdpMethods, pageCookieMethods, profileCookieMethods } from "./cdp-context.js";
+export { contextScopedCdpMethods, pageCookieMethods, profileCookieMethods };
+import { withoutCookieValues } from "./cookie-values.js";
+export { withoutCookieValues };
 import { CdpProductIsolation } from "./cdp-product-isolation.js";
 import { ConnectionExtensionIsolation, isExtensionUrl } from "./connection-extension-isolation.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { OwnPages, OwnRequests, clearsAllCookies, readsCookies } from "./own-pages.js";
+import {
+  OwnPages,
+  OwnRequests,
+  clearsAllCookies,
+  notAnswering,
+  pageUnavailable,
+  readsCookies,
+} from "./own-pages.js";
 export { OwnDocumentGates, ownDocumentPatterns, type OwnPageSession } from "./own-pages.js";
 import { answerTooLargeMessage, boundedJsonSize, type JsonSizeBudget } from "./bounded-json.js";
 import { utf8Size } from "./bytes.js";
@@ -47,6 +56,9 @@ export {
   connectionCdpRefusal,
   connectionMethodRefusal,
   connectionNestedAutoAttachRefusal,
+  connectionNestedCookiesRefusal,
+  nestsCookies,
+  usesCookies,
   nestsAutoAttach,
   clipboardPermissionRefusal,
   connectionClipboardRefusal,
@@ -80,6 +92,8 @@ export interface CdpCommand {
    * command's attachment; nested commands carry it on.
    */
   readonly connection?: true;
+  /** As in `StandardCdpAttachmentOptions`: it holds for all of the attachment from here on. */
+  readonly signInConsent?: true;
   /**
    * The Home's authority rule admitted this execution to persist or remove profile Chrome
    * extensions (`Extensions.loadUnpacked`, `Extensions.uninstall`). Never defaulted on.
@@ -102,9 +116,15 @@ export interface CdpChannel {
   /** Trusted runtime cleanup, including on an agent channel; never an agent command. */
   cancelDragging?(): Promise<unknown>;
   close(): Promise<void>;
+  /** The page has crashed and is not loaded again yet: nothing runs in it. */
+  crashed?(): boolean;
   /** For a transport whose `close` does not wait for the browser: settles once the browser ended it. */
   gone?(): Promise<void>;
-  onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void;
+  onEvent(
+    listener: (method: string, parameters: CdpParameters) => void,
+    /** The browser ended this session while the target may still be open. */
+    detached?: () => void,
+  ): () => void;
   send(method: string, parameters?: CdpParameters): Promise<unknown>;
 }
 
@@ -155,6 +175,8 @@ export interface StandardCdpAttachmentOptions {
    * made: it never uses the clipboard in the browser and never changes a browser permission.
    */
   readonly connection?: boolean;
+  /** The Home holds a connected agent's cookies, in commands and events, to its person's consent. */
+  readonly signInConsent?: boolean;
   readonly lineage?: { readonly attachmentId: string; readonly seedTargetId: string };
   readonly adoptTarget?: (targetId: string) => Promise<boolean>;
   readonly recoverUnadoptedTarget?: (targetId: string) => Promise<void>;
@@ -171,7 +193,8 @@ export interface StandardCdpAttachmentOptions {
 
 export interface StandardCdpAttachment {
   readonly signal: AbortSignal;
-  readonly settled: Promise<void>;
+  /** All it had open has ended; "unknown" where that took too long and it was ended by time. */
+  readonly settled: Promise<void | "unknown">;
   /** A transport that settles submitted calls itself can report their handoff,
    * including commands on the browser root that have no page channel. */
   send(
@@ -212,6 +235,14 @@ interface AttachedChannel {
   readonly channel: CdpChannel;
   /** Rejects once the router ends the session, answering every command still waiting on it. */
   readonly pending: Set<(reason: unknown) => void>;
+  /** Its own commands that the browser is still at. */
+  readonly work: Set<Promise<unknown>>;
+  /** Those of them that run a script in the page, and those that are input to it. */
+  readonly scripts: Set<Promise<unknown>>;
+  readonly inputs: Set<Promise<unknown>>;
+  readonly replies: SessionReplies;
+  autoAttach?: CdpParameters;
+  interceptsDrags?: boolean;
   readonly ended: AbortController;
   readonly physicalTargetId: string;
   /** Whether this channel operates under a connected agent's authority (state.connection || command.connection). */
@@ -223,19 +254,89 @@ interface AttachedChannel {
   agentRuntimeEnabled: boolean;
   /** The agent's Runtime.enable the page has yet to answer; a later enable or disable replaces it. */
   agentRuntimeEnabling?: CdpCommand;
+  frameTrees?: Set<Promise<unknown>>;
   internalRuntimeEnabled: boolean;
   /** Underlying `Runtime.enable` send reused across retries after a bounded wait times out (S9). */
   runtimeEnableSent?: Promise<unknown>;
   /** Underlying error when `Runtime.enable` rejected and ended the channel (Q1). */
   runtimeEnableFailure?: unknown;
   internalRuntimeEnable?: Promise<void>;
-  readonly rootAttached?: boolean;
+  readonly rootAttached?: "auto" | "manual";
   readonly rootAlias?: TargetRoot;
   readonly parentSessionId?: string;
+  readonly waitingAtStart?: boolean;
+  readonly isFrame?: boolean;
+  /** A frame's dialog can be reported on its top-level page, even after the tool leaves. */
+  readonly dialogPageId?: string;
   readonly childClaim?: TargetClaim;
   readonly extensionIsolation?: ConnectionExtensionIsolation;
   readonly ownRequests: OwnRequests;
+  readonly pdfStreams: Set<string>;
   readonly virtualSessionId: string;
+}
+
+/**
+ * How long a connection that has left waits for its last commands. What is still open then is
+ * ended, and what became of it is not known.
+ */
+const lastCommandsMs = 30_000;
+/** How long the browser has to carry that end out. */
+const endingMs = 3_000;
+/** How long a page that runs no script takes to say so, at most. */
+const idleMs = 1_000;
+/** How long a page has to answer before an agent works in it whose last input is unanswered. */
+const answersMs = 2_000;
+
+const scriptMethods = new Set([
+  "Runtime.evaluate",
+  "Runtime.callFunctionOn",
+  "Runtime.awaitPromise",
+  "Runtime.runScript",
+  "Debugger.evaluateOnCallFrame",
+]);
+
+/** A page, frame or worker carries its own replies and those of its children. */
+class SessionReplies {
+  readonly unanswered = new Set<(reason: unknown) => void>();
+  readonly children = new Set<ChildCdpChannel>();
+
+  onEnd?: (crash: SessionCdpRouterError | undefined, cutOff: boolean) => void;
+
+  /** Losing the route alone leaves a frame or worker free to finish what it was sent. */
+  end(reason?: SessionCdpRouterError | "cutOff"): void {
+    const crash = reason === "cutOff" ? undefined : reason;
+    rejectPending(this.unanswered, crash ?? sessionEnded());
+    this.onEnd?.(crash, reason === "cutOff");
+    for (const child of this.children) child.replies.end(reason);
+  }
+}
+
+/** Ends all by which one session can keep a page, or one it opens, waiting for it. */
+const lettingGo: readonly (readonly [method: string, parameters?: CdpParameters])[] = [
+  ["Fetch.disable"],
+  ["Debugger.disable"],
+  ["Runtime.runIfWaitingForDebugger"],
+  ["Input.setInterceptDrags", { enabled: false }],
+  ["Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: false }],
+  ["Page.setInterceptFileChooserDialog", { enabled: false }],
+];
+
+function letGo(attached: AttachedChannel): void {
+  for (const [method, defaults] of lettingGo) {
+    if (method === "Runtime.runIfWaitingForDebugger" && !attached.waitingAtStart) continue;
+    if (method === "Input.setInterceptDrags" && !attached.interceptsDrags) continue;
+    let parameters = defaults;
+    if (method === "Target.setAutoAttach" && attached.replies.children.size) {
+      // Keep the route for the replies, with no new waiting targets.
+      if (attached.autoAttach?.waitForDebuggerOnStart !== true) continue;
+      parameters = { ...attached.autoAttach, waitForDebuggerOnStart: false };
+    }
+    void attached.channel.send(method, parameters).catch(() => undefined);
+  }
+}
+
+function detachChild(parent: CdpChannel, sessionId: string) {
+  return parent.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
 }
 
 interface TargetClaim {
@@ -279,6 +380,7 @@ interface BrowserSessionState {
 
 interface TargetRoot {
   readonly aliasId?: string;
+  downloadEvents?: boolean;
   autoReady: Promise<void> | undefined;
   autoAttached: Map<string, Promise<{ sessionId: string } | undefined>> | undefined;
   discoverTargets: boolean;
@@ -298,11 +400,16 @@ function targetRoot(discoverTargets: boolean, aliasId?: string): TargetRoot {
   };
 }
 
+function connectionCommand(state: { readonly connection: boolean }, command: CdpCommand): boolean {
+  return state.connection || command.connection === true;
+}
+
 interface ConnectionState extends TargetRoot {
   readonly session: BrowserSessionState;
   /** Work under a connected agent's authority, settled when the connection was opened. */
   readonly connection: boolean;
   readonly standard?: StandardCdpAttachmentOptions;
+  readonly browserTarget?: CdpParameters;
   readonly lineagePages?: Set<string>;
   /**
    * Pages of this lineage the runtime put to sleep: their target ended, the tab did not. Each
@@ -316,13 +423,22 @@ interface ConnectionState extends TargetRoot {
     closing: boolean;
     active: Set<Promise<unknown>>;
   };
+  /** The Home says it checks the consent to cookies; until then a connection hears no value. */
+  signInConsent: boolean;
   readonly physicalWork: Set<Promise<unknown>>;
-  readonly settlement: { readonly promise: Promise<void>; readonly resolve: () => void };
+  readonly settlement: PromiseWithResolvers<void | "unknown">;
+  /** A frame or worker lost its route before answering a script or input. */
+  cutOff?: true;
   readonly closed: AbortController;
   readonly pending: Set<(reason: unknown) => void>;
   pendingBytes: number;
   pendingCount: number;
+  /** Still counts a print in flight after its channel ends, until the browser answers. */
+  printing: number;
+  openingChannels: number;
   readonly channels: Map<string, AttachedChannel>;
+  /** Page sessions that saw each recent download begin on this connection. */
+  downloads?: Map<string, WeakSet<AttachedChannel>>;
   readonly retiredTargets: Map<string, string>;
   /** Target IDs hidden from this connection (an extension's): never in `shownTargets` at once (S4, G1). */
   readonly hiddenTargets: Set<string>;
@@ -395,6 +511,13 @@ function readTargetFilter(value: unknown): ConnectionState["discoveryFilter"] {
   });
 }
 
+// A tab and its page share one attachment in this browser.
+function wantsPages(filter: ConnectionState["discoveryFilter"]): boolean {
+  return (
+    targetMatchesFilter({ type: "page" }, filter) || targetMatchesFilter({ type: "tab" }, filter)
+  );
+}
+
 function targetMatchesFilter(
   info: CdpParameters,
   filter: ConnectionState["discoveryFilter"],
@@ -408,9 +531,37 @@ function isWorkerShared(type: unknown): boolean {
   return type === "shared_worker" || type === "service_worker";
 }
 
+function resetsThrottling({ method, parameters = {} }: CdpCommand): boolean {
+  if (method === "Emulation.setCPUThrottlingRate")
+    return parameters.rate === 1 && Object.keys(parameters).length === 1;
+  const online = (p: CdpParameters) =>
+    p.offline === false &&
+    p.latency === 0 &&
+    p.downloadThroughput === -1 &&
+    p.uploadThroughput === -1;
+  if (method === "Network.overrideNetworkState" || method === "Network.emulateNetworkConditions")
+    return online(parameters) && Object.keys(parameters).length === 4;
+  if (method !== "Network.emulateNetworkConditionsByRule") return false;
+  const rules = parameters.matchedNetworkConditions;
+  return (
+    Object.keys(parameters).length === 1 &&
+    Array.isArray(rules) &&
+    rules.length === 1 &&
+    isPlainObject(rules[0]) &&
+    rules[0].urlPattern === "" &&
+    online(rules[0]) &&
+    Object.keys(rules[0]).length === 5
+  );
+}
+
 const requestUnavailable = "That request is not available here.";
 const maximumSessionFilesPerCommand = 64;
 const maximumCookiesPerCommand = 500;
+const maximumStandardChannels = 128;
+const maximumPdfStreams = 16;
+const maximumStreamPart = 4 * 1024 * 1024;
+const maximumReplayEvents = 128;
+const maximumRecentDownloads = 128;
 const maximumUnclaimedPages = 256;
 
 // Meta subset of Playwright 1.62.1 server/macEditingCommands.ts (without Cocoa colons).
@@ -455,7 +606,16 @@ export class SessionCdpRouter {
   readonly #addresses = new Map<string, string>();
   readonly #leaving = new Map<string, symbol>();
   /** Sessions an agent has let go of that wait for their last answers, and how each ends at once. */
-  readonly #ending = new Map<AttachedChannel, () => Promise<void>>();
+  readonly #ending = new Map<
+    AttachedChannel,
+    { readonly of: ConnectionState; readonly end: () => Promise<void> }
+  >();
+  /** After a connection ends by time, the person's page still waits for the physical close. */
+  readonly #confirming = new Map<PromiseWithResolvers<void>, string>();
+  /** Pages that never answered an agent's last input: it can still count when they go on. */
+  readonly #unanswering = new Set<string>();
+  /** Pages under a dialog. They answer nothing, but have got that far with all they were sent. */
+  readonly #dialogs = new Set<string>();
   readonly #limits: SessionCdpRouterLimits;
   readonly #browserRootLimits: SessionCdpRouterLimits;
   readonly #ownerByTargetId = new Map<string, TargetClaim>();
@@ -580,8 +740,14 @@ export class SessionCdpRouter {
     return {
       signal: state.closed.signal,
       settled: state.settlement.promise,
-      send: (command, beforeActivity, submitted) =>
-        this.#send(state, command, beforeActivity, submitted),
+      send: (command, beforeActivity, submitted) => {
+        const send = () => this.#send(state, command, beforeActivity, submitted);
+        const page =
+          command.method === "Page.getFrameTree" && command.sessionId
+            ? state.channels.get(command.sessionId)
+            : undefined;
+        return page?.connection ? trackPromise((page.frameTrees ??= new Set()), send) : send();
+      },
       onEvent: (listener) => this.#observe(state, listener),
       attachedTargetId: (id) => this.#attachedTargetId(state, id),
       close: () => this.#closeConnection(state),
@@ -594,24 +760,35 @@ export class SessionCdpRouter {
     script?: ConnectionState["script"],
     connection = standard?.connection === true,
   ): ConnectionState {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
     const state: ConnectionState = {
       session,
+      signInConsent: standard?.signInConsent === true,
       connection,
-      ...(standard ? { standard } : {}),
+      ...(standard
+        ? {
+            standard,
+            browserTarget: Object.freeze({
+              targetId: `browser_${session.sessionId}`,
+              type: "browser",
+              title: "",
+              url: "",
+              attached: true,
+              canAccessOpener: false,
+            }),
+          }
+        : {}),
       ...(standard?.lineage
         ? { lineagePages: new Set([standard.lineage.seedTargetId]), asleepLineage: new Set() }
         : {}),
       ...(script ? { script } : {}),
       physicalWork: new Set(),
-      settlement: { promise, resolve },
+      settlement: Promise.withResolvers(),
       closed: new AbortController(),
       pending: new Set(),
       pendingBytes: 0,
       pendingCount: 0,
+      printing: 0,
+      openingChannels: 0,
       channels: new Map(),
       retiredTargets: new Map(),
       hiddenTargets: new Set(),
@@ -674,12 +851,69 @@ export class SessionCdpRouter {
     if (this.#exclusive === state) {
       for (const targetId of state.session.exclusiveWorkers) this.#releaseTarget(targetId);
     }
-    const release = () => {
+    const release = (end?: void | "unknown") => {
       if (this.#exclusive === state) this.#exclusive = undefined;
-      state.settlement.resolve();
+      state.settlement.resolve(end ?? (state.cutOff ? "unknown" : undefined));
     };
-    if (state.physicalWork.size) void Promise.allSettled(state.physicalWork).then(release);
+    if (state.physicalWork.size) void this.#lastCommands(state).then(release);
     else release();
+  }
+
+  /** The one end of all a connection left open: by the browser's answers, or by time. */
+  async #lastCommands(state: ConnectionState): Promise<void | "unknown"> {
+    if (await inTime(Promise.allSettled(state.physicalWork), lastCommandsMs)) return;
+    await inTime(this.#endByTime(state), endingMs);
+    return "unknown";
+  }
+
+  async #endByTime(state: ConnectionState): Promise<void> {
+    const sessions = [...this.#ending].filter(([, { of }]) => of === state);
+    // A frame or worker still needs its parent to reach its own script.
+    await Promise.all(sessions.map(([attached]) => this.#stopScript(attached)));
+    const closing = sessions.map(([attached, { end }]) => {
+      // The browser can confirm the close directly or by removing the target.
+      const closed = Promise.withResolvers<void>();
+      this.#confirming.set(closed, attached.physicalTargetId);
+      this.#ending.delete(attached);
+      void end().then(closed.resolve, closed.reject);
+      attached.replies.end();
+      return closed.promise.finally(() => {
+        this.#confirming.delete(closed);
+      });
+    });
+    await Promise.all(closing);
+  }
+
+  async #stopScript(attached: AttachedChannel): Promise<void> {
+    // A page that answers runs no script of this session, and stopping one would stop the page's
+    // own next one; under a dialog it would stop what your answer sets off. Any other is stopped
+    // before its session goes: nobody could then.
+    const mayStop = () =>
+      attached.scripts.size > 0 &&
+      !this.#dialogs.has(attached.physicalTargetId) &&
+      !(attached.dialogPageId && this.#dialogs.has(attached.dialogPageId));
+    if (
+      mayStop() &&
+      !(await inTime(attached.channel.send("Runtime.getIsolateId"), idleMs)) &&
+      mayStop()
+    )
+      await inTime(attached.channel.send("Runtime.terminateExecution"), idleMs);
+  }
+
+  #dialogChanged(targetId: string, method: string): void {
+    if (method === "Page.javascriptDialogClosed") return void this.#dialogs.delete(targetId);
+    this.#dialogs.add(targetId);
+    this.#unanswering.delete(targetId);
+  }
+
+  /** An input nobody got an answer to can still count, and a second one beside it would be one too many. */
+  async #assertAnswering(targetId: string, channel: CdpChannel, signal: AbortSignal) {
+    if (!this.#unanswering.has(targetId)) return;
+    // Any answer is one: a page that has crashed says so, and then nothing it was sent counts.
+    const answer = channel.send("Page.getFrameTree").catch(() => undefined);
+    await withTimeout(answer, answersMs, { signal, timeoutError: () => new PageNotAnswering() });
+    signal.throwIfAborted();
+    this.#unanswering.delete(targetId);
   }
 
   #trackPhysicalWork<T>(state: ConnectionState, start: () => Promise<T>): Promise<T> {
@@ -703,8 +937,9 @@ export class SessionCdpRouter {
     const left = [...this.#sessions.values()].map(({ session }) =>
       this.#leaveToPerson(session, targetId),
     );
-    for (const [attached, end] of this.#ending)
+    for (const [attached, { end }] of this.#ending)
       if (attached.physicalTargetId === targetId) left.push(end());
+    for (const [closed, id] of this.#confirming) if (id === targetId) left.push(closed.promise);
     await Promise.all(left);
   }
 
@@ -713,13 +948,16 @@ export class SessionCdpRouter {
    * out may never arrive, stopped or answered with a file: a page under way answers nothing until
    * it is somewhere, so its answer says where it is, however long the way took.
    */
-  async #assertNotWithPerson(targetId: string, channel: CdpChannel): Promise<void> {
-    const gone = () => new SessionCdpRouterError("not_found", "The target is no longer available.");
+  async #assertNotWithPerson(targetId: string, channel: CdpChannel, signal: AbortSignal) {
+    const gone = () => new SessionCdpRouterError("not_found", pageUnavailable);
     if (this.#own.hides(this.#addresses.get(targetId))) throw gone();
     const leaving = this.#leaving.get(targetId);
     if (!leaving) return;
     const { frameTree } = asRecord(
-      await withTimeout(channel.send("Page.getFrameTree", {}), arrivesMs, { timeoutError: gone }),
+      await withTimeout(channel.send("Page.getFrameTree"), arrivesMs, {
+        signal,
+        timeoutError: gone,
+      }),
     );
     const { url } = asRecord(asRecord(frameTree).frame);
     if (typeof url !== "string" || this.#own.hides(url) || this.#leaving.get(targetId) !== leaving)
@@ -793,6 +1031,8 @@ export class SessionCdpRouter {
     await Promise.all(
       [...this.#sessions.keys()].map((sessionId) => this.unregisterSession(sessionId)),
     );
+    for (const attached of this.#ending.keys())
+      if (attached.channel instanceof ChildCdpChannel) attached.replies.end("cutOff");
   }
 
   listOwnedTargets(sessionId: string): readonly string[] {
@@ -861,6 +1101,7 @@ export class SessionCdpRouter {
     const state = this.#requireSession(sessionId);
     state.session.ledgerDialogEvents = true;
     return (targetId, method, parameters) => {
+      this.#dialogChanged(targetId, method);
       for (const connection of state.session.connections) {
         for (const attached of connection.channels.values()) {
           if (attached.physicalTargetId === targetId && attached.pageEnabled) {
@@ -1020,7 +1261,7 @@ export class SessionCdpRouter {
       command.parameters?.url,
       true,
       true,
-      !state.connection && command.connection !== true,
+      !connectionCommand(state, command),
     );
   }
 
@@ -1055,6 +1296,7 @@ export class SessionCdpRouter {
     this.#assertOpen();
     state.closed.signal.throwIfAborted();
     const bytes = validateCommand(command, this.#sessionLimits(state).maxCommandBytes);
+    if (command.signInConsent) state.signInConsent = true;
     if (state.script) {
       const operation = this.#dispatch(state, command, beforeActivity);
       state.script.active.add(operation);
@@ -1114,13 +1356,15 @@ export class SessionCdpRouter {
       const { sessionId: _aliasId, ...rootCommand } = command;
       command = rootCommand;
     }
-    this.#assertScope(
-      state,
-      command.parameters ?? {},
-      command.method === "Target.detachFromTarget",
-      command.method,
-    );
-    this.#assertAllowed(state, command);
+    this.#assertScope(state, command);
+    // Clients reset throttling before changing media features. The shared browser stays as it is.
+    if (state.standard && command.sessionId && resetsThrottling(command)) {
+      const page = state.channels.get(command.sessionId);
+      if (page && !page.parentSessionId)
+        return command.method === "Network.emulateNetworkConditionsByRule"
+          ? { ruleIds: [this.#ports.uuid()] }
+          : {};
+    }
     if (state.standard && command.parameters?.browserContextId !== undefined) {
       const { browserContextId, ...parameters } = command.parameters;
       if (browserContextId !== state.session.sessionId)
@@ -1130,6 +1374,31 @@ export class SessionCdpRouter {
         );
       command = { ...command, parameters };
     }
+    // The browser keeps its own download destination and audit settings.
+    if (state.standard) {
+      if (command.method === "Target.createBrowserContext")
+        throw new SessionCdpRouterError(
+          "forbidden",
+          "This browser already has its context. Open a page in it: browser.contexts()[0].newPage() in Playwright, browser.newPage() in Puppeteer.",
+        );
+      if (
+        !command.sessionId &&
+        command.method === "Browser.setDownloadBehavior" &&
+        command.parameters?.behavior === "allowAndName" &&
+        command.parameters.eventsEnabled === true
+      ) {
+        (alias ?? state).downloadEvents = true;
+        return {};
+      }
+      if (
+        command.sessionId &&
+        (command.method === "Audits.enable" || command.method === "Audits.disable")
+      ) {
+        const page = state.channels.get(command.sessionId);
+        if (page && (!page.parentSessionId || page.isFrame)) return {};
+      }
+    }
+    this.#assertAllowed(state, command);
     this.#backend.assertScope?.(command.method, command.parameters ?? {});
     // A command that needs a page names a page session (G6): neither a script nor a Run's relay on
     // the session's root has its root command run in whatever page a browser would pick (Electron's
@@ -1164,7 +1433,7 @@ export class SessionCdpRouter {
       throw new SessionCdpRouterError(
         "forbidden",
         state.connection
-          ? connectionMethodRefusal(command.method)
+          ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
           : `${command.method} would reach the shared browser engine or runtime control channel.`,
       );
     if (
@@ -1173,7 +1442,9 @@ export class SessionCdpRouter {
     )
       throw new SessionCdpRouterError(
         "forbidden",
-        "Open a browser CDP session from the connection root.",
+        state.standard
+          ? "Open a browser CDP session from the connection root."
+          : connectionMethodRefusal(command.method, command.sessionId !== undefined, false),
       );
 
     if (state.standard) {
@@ -1185,28 +1456,22 @@ export class SessionCdpRouter {
         throw new SessionCdpRouterError(
           "forbidden",
           state.connection
-            ? connectionMethodRefusal(command.method)
+            ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
             : "Saved login and card fills use browser_use on the personal hosting Mac. Open the approved tab there and call page.cdp.",
         );
       if (contextScopedCdpMethods.has(command.method)) {
-        if (!state.standard.wholeContext)
+        if (this.#outsideStandardLists(state, command))
           throw new SessionCdpRouterError(
             "forbidden",
             state.connection
-              ? connectionMethodRefusal(command.method)
+              ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
               : `${command.method} requires a whole browser context grant.`,
           );
         if (command.method === "Browser.setDownloadBehavior") {
-          if (
-            !command.sessionId &&
-            command.parameters?.behavior === "allowAndName" &&
-            command.parameters.eventsEnabled === true
-          )
-            return {};
           throw new SessionCdpRouterError(
             "forbidden",
             state.connection
-              ? connectionMethodRefusal(command.method)
+              ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
               : "Remote CDP cannot configure browser download destinations.",
           );
         }
@@ -1214,7 +1479,7 @@ export class SessionCdpRouter {
           throw new SessionCdpRouterError(
             "forbidden",
             state.connection
-              ? connectionMethodRefusal(command.method)
+              ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
               : "Remote CDP does not manage browser downloads.",
           );
         const result = await this.#sendKeepingOwn(command.method, command.parameters, (m, p) =>
@@ -1232,7 +1497,7 @@ export class SessionCdpRouter {
         throw new SessionCdpRouterError(
           "forbidden",
           state.connection
-            ? connectionMethodRefusal(command.method)
+            ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
             : `${command.method} cannot be scoped to this CDP attachment.`,
         );
     } else {
@@ -1240,14 +1505,14 @@ export class SessionCdpRouter {
         throw new SessionCdpRouterError(
           "forbidden",
           state.connection
-            ? connectionMethodRefusal(command.method)
+            ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
             : "Remote CDP cannot configure browser download destinations.",
         );
       if (command.method === "Browser.cancelDownload")
         throw new SessionCdpRouterError(
           "forbidden",
           state.connection
-            ? connectionMethodRefusal(command.method)
+            ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
             : "Remote CDP does not manage browser downloads.",
         );
     }
@@ -1294,14 +1559,17 @@ export class SessionCdpRouter {
   }
 
   #sendExtensionsCommand(state: ConnectionState, command: CdpCommand): Promise<unknown> {
-    if (state.connection || command.connection === true)
-      throw new SessionCdpRouterError("forbidden", connectionMethodRefusal(command.method));
+    if (connectionCommand(state, command))
+      throw new SessionCdpRouterError(
+        "forbidden",
+        connectionMethodRefusal(command.method, command.sessionId !== undefined),
+      );
     if (
       isExtensionMutationCommand(command.method, command.parameters) &&
       command.manageExtensions !== true
     )
       throw new SessionCdpRouterError("forbidden", extensionManagementRefusal);
-    if (command.parameters) this.#assertScope(state, command.parameters);
+    if (command.parameters) this.#assertScope(state, command);
     let parameters = command.parameters;
     let attachedTargetId: string | undefined;
     if (command.sessionId !== undefined) {
@@ -1342,7 +1610,7 @@ export class SessionCdpRouter {
     root: TargetRoot = state,
   ): Promise<unknown> {
     const parameters = command.parameters ?? {};
-    const connection = state.connection || command.connection === true;
+    const connection = connectionCommand(state, command);
     switch (command.method) {
       case "Target.attachToBrowserTarget": {
         this.#assertChannelCapacity(state);
@@ -1390,18 +1658,8 @@ export class SessionCdpRouter {
         if (state.standard || connection) return { browserContextIds: [] };
         return this.#backend.send(command.method, parameters);
       case "Target.getTargetInfo": {
-        if (state.standard && !command.sessionId && parameters.targetId === undefined) {
-          return {
-            targetInfo: {
-              targetId: `browser_${state.session.sessionId}`,
-              type: "browser",
-              title: "",
-              url: "",
-              attached: true,
-              canAccessOpener: false,
-            },
-          };
-        }
+        if (state.browserTarget && !command.sessionId && parameters.targetId === undefined)
+          return { targetInfo: state.browserTarget };
         const targetId = requiredTargetId(parameters);
         const claim = this.#assertOwnedTarget(state, targetId);
         return this.#readTargetInfo(state, targetId, claim, parameters, connection);
@@ -1476,11 +1734,6 @@ export class SessionCdpRouter {
             channel.rootAlias === (root.aliasId ? root : undefined),
         );
         if (existing) return { sessionId: existing.virtualSessionId };
-        if (state.standard && root.autoAttached) {
-          const attached = await this.#autoAttachTarget(state, targetId, undefined, root);
-          if (attached) return attached;
-          throw new SessionCdpRouterError("not_found", "The browser page is no longer attachable.");
-        }
         if (state.standard) {
           const claim = this.#assertOwnedTarget(state, targetId);
           const { targetInfo } = await this.#readTargetInfo(
@@ -1538,31 +1791,49 @@ export class SessionCdpRouter {
         if (!state.standard) break;
         if (
           typeof parameters.autoAttach !== "boolean" ||
-          (parameters.autoAttach && parameters.flatten !== true) ||
-          parameters.filter !== undefined
+          (parameters.autoAttach && parameters.flatten !== true)
         ) {
           throw new SessionCdpRouterError(
             "bad_command",
-            "Browser auto-attach supports flat page attachments without a filter.",
+            "Browser auto-attach supports flat page attachments.",
           );
         }
-        if (parameters.autoAttach) {
+        const filter = readTargetFilter(parameters.filter);
+        if (parameters.autoAttach && wantsPages(filter)) {
           root.autoAttached ??= new Map();
           if (!root.autoReady) {
             let ready = Promise.resolve();
+            let attached = false;
+            let silent: PageNotAnswering | undefined;
+            const asked: Promise<void>[] = [];
             for (const targetId of state.session.ownedTargetIds) {
-              ready =
-                this.#autoAttachTarget(state, targetId, ready, root)?.then(
-                  () => undefined,
-                  // A page that closed meanwhile, or that the person has to themselves, keeps the
-                  // agent from none of the others.
-                  (error: unknown) => {
-                    if (!(error instanceof SessionCdpRouterError) || error.code !== "not_found")
-                      throw error;
-                  },
-                ) ?? ready;
+              // One that may not answer is asked beside the others, which don't wait for it.
+              const beside = this.#unanswering.has(targetId);
+              const attaching = this.#autoAttachTarget(
+                state,
+                targetId,
+                beside ? Promise.resolve() : ready,
+                root,
+              )?.then(
+                (session) => {
+                  attached ||= session !== undefined;
+                },
+                // A page that closed meanwhile, that the person has to themselves, or that doesn't
+                // answer, keeps the agent from none of the others.
+                (error: unknown) => {
+                  if (error instanceof PageNotAnswering) silent = error;
+                  else if (!(error instanceof SessionCdpRouterError) || error.code !== "not_found")
+                    throw error;
+                },
+              );
+              if (!attaching) continue;
+              if (beside) asked.push(attaching);
+              else ready = attaching;
             }
-            root.autoReady = ready;
+            // Where no page is left because one doesn't answer, the client hears just that.
+            root.autoReady = Promise.all([ready, ...asked]).then(() => {
+              if (silent && !attached) throw silent;
+            });
           }
           const ready = root.autoReady;
           try {
@@ -1575,7 +1846,10 @@ export class SessionCdpRouter {
           root.autoAttached = undefined;
           root.autoReady = undefined;
           for (const attached of state.channels.values()) {
-            if (attached.rootAttached && attached.rootAlias === (root.aliasId ? root : undefined))
+            if (
+              attached.rootAttached === "auto" &&
+              attached.rootAlias === (root.aliasId ? root : undefined)
+            )
               void this.#endChannel(state, attached);
           }
         }
@@ -1586,12 +1860,19 @@ export class SessionCdpRouter {
         if (typeof discover !== "boolean") {
           throw new SessionCdpRouterError("bad_command", "Target discovery requires a boolean.");
         }
-        const filter = state.standard && discover ? readTargetFilter(parameters.filter) : undefined;
+        const requested =
+          state.standard && discover ? readTargetFilter(parameters.filter) : undefined;
+        // Apply the same page projection to the backend snapshot and later events.
+        const filter =
+          requested && wantsPages(requested) && !targetMatchesFilter({ type: "page" }, requested)
+            ? [{ type: "page" }, ...requested]
+            : requested;
         if (
           root.discoverTargets === discover &&
           JSON.stringify(root.discoveryFilter) === JSON.stringify(filter)
         )
           return {};
+        const previous = root.discoveryFilter;
         if (filter) root.discoveryFilter = filter;
         else delete root.discoveryFilter;
         root.discoverTargets = discover;
@@ -1601,8 +1882,15 @@ export class SessionCdpRouter {
         root.discoveryReplay = replay;
         if (!replay) return {};
         try {
+          const browser = state.browserTarget;
+          if (
+            browser &&
+            targetMatchesFilter(browser, filter) &&
+            !targetMatchesFilter(browser, previous)
+          )
+            this.#appendEvent(state, "Target.targetCreated", { targetInfo: browser }, root.aliasId);
           const { targetInfos } = await this.#ownedTargetInfos(state, {
-            filter: parameters.filter,
+            filter,
           });
           if (root.discoveryReplay !== replay) return {};
           for (const targetInfo of targetInfos) {
@@ -1685,8 +1973,7 @@ export class SessionCdpRouter {
       readString(asRecord(response.targetInfo), "targetId") === targetId
         ? this.#projectTargetInfo(state, asRecord(response.targetInfo), connection)
         : undefined;
-    if (!targetInfo)
-      throw new SessionCdpRouterError("not_found", "The target is no longer available.");
+    if (!targetInfo) throw new SessionCdpRouterError("not_found", pageUnavailable);
     return { ...response, targetInfo };
   }
 
@@ -1802,17 +2089,6 @@ export class SessionCdpRouter {
     if (!claim || !this.#canReach(state, targetId)) return;
     const existing = pending.get(targetId);
     if (existing) return existing;
-    const explicit = [...state.channels.values()].find(
-      (channel) =>
-        channel.rootAttached &&
-        channel.physicalTargetId === targetId &&
-        channel.rootAlias === (root.aliasId ? root : undefined),
-    );
-    if (explicit) {
-      const reply = Promise.resolve({ sessionId: explicit.virtualSessionId });
-      pending.set(targetId, reply);
-      return reply;
-    }
     const ready = initialAfter ?? root.autoReady;
     const current = () =>
       root.autoAttached === pending &&
@@ -1827,7 +2103,9 @@ export class SessionCdpRouter {
           if (!current()) return;
           const { targetInfo } = await this.#readTargetInfo(state, targetId, claim);
           if (!current() || targetInfo.type !== "page") return;
-          return await this.#attachTarget(state, targetId, targetInfo, current, root);
+          return await this.#trackPhysicalWork(state, () =>
+            this.#attachTarget(state, targetId, targetInfo, current, root),
+          );
         } catch (error) {
           if (!current()) return;
           pending.delete(targetId);
@@ -1839,14 +2117,28 @@ export class SessionCdpRouter {
     return attaching;
   }
 
+  /** Whether a new page can be needed before another command arrives, including on an alias. */
+  watchesNewPages(sessionId: string): boolean {
+    for (const state of this.#requireSession(sessionId).session.connections) {
+      if (!state.standard && !state.script) continue;
+      for (const root of this.#targetRoots(state))
+        if (root.autoAttached || (root.discoverTargets && wantsPages(root.discoveryFilter)))
+          return true;
+    }
+    return false;
+  }
+
   *#targetRoots(state: ConnectionState): IterableIterator<TargetRoot> {
     yield state;
     yield* state.aliases.values();
   }
 
   #assertChannelCapacity(state: ConnectionState): void {
-    if (state.channels.size + state.aliases.size >= standardCdpMaxPending)
-      throw new SessionCdpRouterError("too_large", "Too many attached CDP targets.");
+    if (state.openingChannels + state.channels.size + state.aliases.size >= maximumStandardChannels)
+      throw new SessionCdpRouterError(
+        "too_large",
+        `This connection already has ${maximumStandardChannels} CDP sessions. Detach one first.`,
+      );
   }
 
   #detachRootAlias(state: ConnectionState, aliasId: string): void {
@@ -1870,39 +2162,49 @@ export class SessionCdpRouter {
     root: TargetRoot = state,
     connection = state.connection,
   ): Promise<{ sessionId: string }> {
+    const claim = this.#assertOwnedTarget(state, targetId);
     const assertRoot = () => {
+      this.#assertCurrentClaim(state, targetId, claim);
       if (root.aliasId && !state.aliases.has(root.aliasId))
         throw new SessionCdpRouterError("not_found", "Browser CDP session detached.");
-    };
-    assertRoot();
-    const claim = this.#assertOwnedTarget(state, targetId);
-    const channel = await this.#backend.attach(
-      targetId,
-      Boolean(state.standard),
-      state.standard ? state.closed.signal : undefined,
-    );
-    try {
-      this.#assertCurrentClaim(state, targetId, claim);
       if (current && !current())
         throw new SessionCdpRouterError("not_found", "Browser auto-attach ended.");
-      await this.#assertNotWithPerson(targetId, channel);
-      this.#assertCurrentClaim(state, targetId, claim);
+    };
+    assertRoot();
+    if (state.standard) this.#assertChannelCapacity(state);
+    let channel: CdpChannel | undefined;
+    state.openingChannels++;
+    try {
+      channel = await this.#backend.attach(
+        targetId,
+        Boolean(state.standard),
+        state.standard ? state.closed.signal : undefined,
+      );
       assertRoot();
-      if (state.standard) this.#assertChannelCapacity(state);
+      await this.#assertNotWithPerson(targetId, channel, state.closed.signal);
+      await this.#assertAnswering(targetId, channel, state.closed.signal);
+      assertRoot();
     } catch (error) {
-      const closing = channel.close().catch(() => undefined);
-      if (root.aliasId) await closing;
+      const closing = channel?.close().catch(() => undefined);
+      if (root.aliasId || state.closed.signal.aborted) await closing;
+      if (state.closed.signal.aborted) await channel?.gone?.();
       throw error;
+    } finally {
+      state.openingChannels--;
     }
     const virtualSessionId = `cdp_${this.#ports.uuid()}`;
     const attached: AttachedChannel = {
       channel,
       pending: new Set(),
+      work: new Set(),
+      scripts: new Set(),
+      inputs: new Set(),
+      replies: new SessionReplies(),
       ended: new AbortController(),
       physicalTargetId: targetId,
       connection,
       announced: false,
-      rootAttached: rootInfo !== undefined,
+      ...(rootInfo ? { rootAttached: current ? "auto" : "manual" } : {}),
       ...(root.aliasId ? { rootAlias: root } : {}),
       ...(connection
         ? {
@@ -1913,15 +2215,20 @@ export class SessionCdpRouter {
           }
         : {}),
       ownRequests: new OwnRequests(),
+      pdfStreams: new Set(),
       removeListener: () => undefined,
       pageEnabled: false,
       agentRuntimeEnabled: false,
       internalRuntimeEnabled: false,
       virtualSessionId,
     };
-    attached.removeListener = channel.onEvent((method, parameters) => {
-      this.#handlePageEvent(state, attached, method, parameters);
-    });
+    attached.removeListener = channel.onEvent(
+      (method, parameters) => this.#handlePageEvent(state, attached, method, parameters),
+      () => {
+        attached.replies.end("cutOff");
+        void this.#endChannel(state, attached, true);
+      },
+    );
     state.channels.set(attached.virtualSessionId, attached);
     if (connection) this.#retainConnectionTarget(targetId);
     // N2 + S9: start Runtime inventory at attach WITHOUT blocking attach so dialog-blocked pages
@@ -1932,12 +2239,21 @@ export class SessionCdpRouter {
       // returned, refuse with the single missing-target sentence and no stray detach event.
       if (attached.extensionIsolation?.compromised || !state.channels.has(virtualSessionId)) {
         void this.#endChannel(state, attached);
-        throw new SessionCdpRouterError("not_found", "The target is no longer available.");
+        throw new SessionCdpRouterError("not_found", pageUnavailable);
       }
+    }
+    const latest = this.#addresses.get(targetId);
+    if (this.hides(latest, connection)) {
+      this.#setTargetVisibility(state, targetId, false);
+      void this.#endChannel(state, attached);
+      throw new SessionCdpRouterError("not_found", pageUnavailable);
     }
     attached.announced = true;
     state.standard?.onAttachTarget?.(targetId);
     if (rootInfo) {
+      // A popup can commit while its channel opens. A client waiting for its first
+      // URL cannot use a targetInfoChanged that preceded attachedToTarget.
+      const url = rootInfo.url === "" ? latest : undefined;
       this.#appendEvent(
         state,
         "Target.attachedToTarget",
@@ -1945,6 +2261,7 @@ export class SessionCdpRouter {
           sessionId: attached.virtualSessionId,
           targetInfo: {
             ...rootInfo,
+            ...(url ? { url } : {}),
             targetId,
             attached: true,
             browserContextId: readString(rootInfo, "browserContextId") ?? state.session.sessionId,
@@ -1963,12 +2280,19 @@ export class SessionCdpRouter {
     method: string,
     parameters: CdpParameters,
   ): void {
-    if (
-      state.session.ledgerDialogEvents &&
-      (method === "Page.javascriptDialogOpening" || method === "Page.javascriptDialogClosed")
-    )
+    if (method === "Page.javascriptDialogOpening" || method === "Page.javascriptDialogClosed") {
+      this.#dialogChanged(attached.physicalTargetId, method);
+      if (state.session.ledgerDialogEvents) return;
+    }
+    if (state.standard && method.startsWith("Browser.download")) return;
+    if (!state.channels.has(attached.virtualSessionId)) {
+      // Auto-attach can still announce a waiting child while earlier replies come in.
+      if (method === "Target.attachedToTarget") {
+        const sessionId = readString(parameters, "sessionId");
+        if (sessionId) void detachChild(attached.channel, sessionId);
+      }
       return;
-    if (!state.channels.has(attached.virtualSessionId)) return;
+    }
     if (method === "Target.attachedToTarget") {
       const info = asRecord(parameters.targetInfo);
       const targetId = readString(info, "targetId");
@@ -1983,13 +2307,13 @@ export class SessionCdpRouter {
       if (
         (owner && !this.#canReach(state, targetId)) ||
         (!owner && this.#workByTarget.has(targetId)) ||
-        (state.standard && state.channels.size + state.aliases.size >= standardCdpMaxPending) ||
+        (state.standard &&
+          state.openingChannels + state.channels.size + state.aliases.size >=
+            maximumStandardChannels) ||
         (isWorkerShared(info.type) && (this.#exclusive !== state || attached.connection)) ||
         this.hides(info.url, attached.connection)
       ) {
-        void attached.channel
-          .send("Target.detachFromTarget", { sessionId: physicalSessionId })
-          .catch(() => undefined);
+        void detachChild(attached.channel, physicalSessionId);
         // A frame in a process of its own, on a page the person has to themselves: its parent's
         // agent heard it leave and would wait for it to come back.
         if (info.type === "iframe" && this.#own.hides(info.url))
@@ -2006,20 +2330,32 @@ export class SessionCdpRouter {
         state.session.exclusiveWorkers.add(targetId);
       }
       const channel = new ChildCdpChannel(
-        attached.channel,
+        attached,
         physicalSessionId,
+        () => {
+          state.cutOff = true;
+        },
         this.#backend.protectProductWorlds === true,
       );
       const childSessionId = `cdp_${this.#ports.uuid()}`;
       const child: AttachedChannel = {
         channel,
         pending: new Set(),
+        work: new Set(),
+        scripts: new Set(),
+        inputs: new Set(),
+        replies: channel.replies,
         ended: new AbortController(),
         physicalTargetId: targetId,
         connection: attached.connection,
         announced: true,
         childClaim,
         parentSessionId: attached.virtualSessionId,
+        waitingAtStart: parameters.waitingForDebugger === true,
+        isFrame: info.type === "iframe",
+        ...(info.type === "iframe"
+          ? { dialogPageId: attached.dialogPageId ?? attached.physicalTargetId }
+          : {}),
         ...(attached.rootAlias ? { rootAlias: attached.rootAlias } : {}),
         ...(attached.connection
           ? {
@@ -2034,12 +2370,25 @@ export class SessionCdpRouter {
             }
           : {}),
         ownRequests: new OwnRequests(),
+        pdfStreams: new Set(),
         virtualSessionId: childSessionId,
         pageEnabled: false,
         agentRuntimeEnabled: false,
         internalRuntimeEnabled: false,
         removeListener: () => undefined,
       };
+      if (state.standard && !child.connection && child.isFrame) {
+        child.ownRequests.frame = {
+          id: targetId,
+          parent: () =>
+            state.channels.get(childSessionId) === child &&
+            state.channels.get(attached.virtualSessionId) === attached &&
+            this.#canReach(state, targetId) &&
+            this.#canReach(state, attached.physicalTargetId)
+              ? attached.ownRequests
+              : undefined,
+        };
+      }
       child.removeListener = channel.onEvent((method, params) =>
         this.#handlePageEvent(state, child, method, params),
       );
@@ -2065,7 +2414,7 @@ export class SessionCdpRouter {
           candidate.channel.id === parameters.sessionId,
       );
       if (!(child?.channel instanceof ChildCdpChannel)) return;
-      child.channel.detached = true;
+      child.replies.end();
       this.#appendEvent(
         state,
         method,
@@ -2111,7 +2460,72 @@ export class SessionCdpRouter {
       if (!attached.agentRuntimeEnabled && method.startsWith("Runtime.")) return;
       parameters = outcome.params;
     }
+    if (attached.connection && !state.signInConsent)
+      parameters = withoutCookieValues(method, parameters);
+    if (
+      state.standard &&
+      (method === "Page.downloadWillBegin" || method === "Page.downloadProgress")
+    )
+      return this.#tellDownload(state, attached, method, parameters);
     this.#appendEvent(state, method, parameters, attached.virtualSessionId);
+  }
+
+  #tellDownload(
+    state: ConnectionState,
+    page: AttachedChannel,
+    method: string,
+    params: CdpParameters,
+  ): void {
+    const { physicalTargetId: target, virtualSessionId: session } = page;
+    const guid = readString(params, "guid");
+    if (
+      !guid ||
+      !page.pageEnabled ||
+      !this.#canReach(state, target) ||
+      !this.#mayName(state, target) ||
+      this.hides(this.#addresses.get(target), true)
+    )
+      return;
+    const heard = state.downloads?.get(guid);
+    if (method === "Page.downloadProgress") {
+      if (!heard?.has(page)) return;
+      const { totalBytes, receivedBytes, state: status } = params;
+      this.#appendEvent(state, method, { guid, totalBytes, receivedBytes, state: status }, session);
+      return;
+    }
+    const { frameId, url, suggestedFilename } = params;
+    if (
+      frameId !== target ||
+      (page.parentSessionId && !page.isFrame) ||
+      typeof url !== "string" ||
+      !/^(?:https?:|blob:https?:|blob:null\/|data:)/u.test(url) ||
+      this.hides(url, true) ||
+      typeof suggestedFilename !== "string" ||
+      /[/\\]/u.test(suggestedFilename) ||
+      !/^[a-z0-9_-]+$/iu.test(guid)
+    )
+      return;
+    const start = { frameId, guid, url, suggestedFilename };
+    const sessions = heard ?? new WeakSet<AttachedChannel>();
+    if (sessions.has(page)) return;
+    sessions.add(page);
+    const downloads = (state.downloads ??= new Map());
+    downloads.set(guid, sessions);
+    if (downloads.size > maximumRecentDownloads) downloads.delete(downloads.keys().next().value!);
+    this.#appendEvent(state, method, start, session);
+    if (heard) return;
+    // Multiple page sessions see the same start. Each subscribed browser session gets one
+    // answer about its own copy, independent of the browser's file.
+    for (const root of this.#targetRoots(state)) {
+      if (!root.downloadEvents || !state.channels.has(session)) continue;
+      this.#appendEvent(state, "Browser.downloadWillBegin", start, root.aliasId);
+      this.#appendEvent(
+        state,
+        "Browser.downloadProgress",
+        { guid, totalBytes: 0, receivedBytes: 0, state: "canceled" },
+        root.aliasId,
+      );
+    }
   }
 
   #frameGone(state: ConnectionState, attached: AttachedChannel, frameId: string): void {
@@ -2172,7 +2586,7 @@ export class SessionCdpRouter {
 
   /** Refused before any effect: see `cdp-command-refusals.ts`. */
   #assertAllowed(state: ConnectionState, command: CdpCommand): void {
-    const connection = state.connection || command.connection === true;
+    const connection = connectionCommand(state, command);
     const refusal =
       cdpCommandRefusal(command.method, command.parameters, connection) ??
       // Where the Home said a command is a connection's, the runtime holds the standard lists
@@ -2184,7 +2598,7 @@ export class SessionCdpRouter {
       // later refusal, so that no other sentence (one a backend adds later included) answers a
       // command outside it. A listed command still meets those checks.
       (connection && state.standard && this.#outsideStandardLists(state, command)
-        ? connectionMethodRefusal(command.method)
+        ? connectionMethodRefusal(command.method, command.sessionId !== undefined)
         : undefined);
     if (refusal) throw new SessionCdpRouterError("forbidden", refusal);
     this.#assertNotOwn(command);
@@ -2196,18 +2610,29 @@ export class SessionCdpRouter {
     if (readsCookies.test(command.method)) return;
     const { method, parameters } = command;
     if (!this.#own.isNamedBy(parameters) && !this.#own.isChangedBy(method, parameters)) return;
-    throw new SessionCdpRouterError("not_found", "That page is not available here.", {
+    throw new SessionCdpRouterError("not_found", pageUnavailable, {
       unsent: true,
     });
   }
 
   /** Whether a standard client's command is outside its lists, as its admission below reads them. */
   #outsideStandardLists(state: ConnectionState, command: CdpCommand): boolean {
+    // A connected agent uses the cookies only where its Home says it checks the consent to it.
+    const cookies = state.connection ? state.signInConsent : state.standard?.wholeContext === true;
+    if (profileCookieMethods.has(command.method)) return !cookies;
     if (contextScopedCdpMethods.has(command.method)) return state.standard?.wholeContext !== true;
-    // Playwright reads storage state on a temporary page. Keep the request on its attached
-    // channel and require the same whole-context grant as the rest of the storage read.
-    if (command.method === "Network.setBypassServiceWorker")
-      return !command.sessionId || !state.standard?.wholeContext;
+    // Playwright's storage state sets the last one on a page of its own.
+    if (
+      pageCookieMethods.has(command.method) ||
+      command.method === "Network.setBypassServiceWorker"
+    )
+      return !command.sessionId || !cookies;
+    if (
+      command.method === "Page.printToPDF" ||
+      command.method === "IO.read" ||
+      command.method === "IO.close"
+    )
+      return !command.sessionId;
     return command.sessionId
       ? !standardCdpPageMethods.has(command.method)
       : !standardRootTargets.has(command.method) && command.method !== "Browser.getVersion";
@@ -2232,25 +2657,37 @@ export class SessionCdpRouter {
     }
     const parameters = command.parameters ?? {};
     this.#assertOwnedTarget(state, attached.physicalTargetId);
-    this.#assertScope(state, parameters, false, command.method);
+    this.#assertScope(state, command);
     this.#assertAllowed(state, command);
     if (command.method === "Page.navigate") {
       assertSafeNavigationUrl(
         parameters.url,
         false,
         Boolean(state.standard || state.script),
-        !attached.connection && command.connection !== true,
+        !connectionCommand(attached, command),
       );
     }
     if (
-      state.standard &&
-      ["Page.navigate", "Page.createIsolatedWorld", "DOM.getFrameOwner"].includes(command.method) &&
+      (state.standard || state.script) &&
+      [
+        "Page.navigate",
+        "Page.createIsolatedWorld",
+        "Page.setDocumentContent",
+        "DOM.getFrameOwner",
+      ].includes(command.method) &&
       typeof parameters.frameId === "string" &&
       this.#ownerByTargetId.has(parameters.frameId)
     )
       this.#assertOwnedTarget(state, parameters.frameId);
+    const remote = state.standard !== undefined && state.connection;
     if (command.method === "DOM.setFileInputFiles") {
-      assertSessionFiles(parameters.files, state.session.filesRoot, command.method, this.#ports);
+      assertSessionFiles(
+        parameters.files,
+        state.session.filesRoot,
+        command.method,
+        this.#ports,
+        remote,
+      );
     }
     if (command.method === "Input.dispatchDragEvent") {
       const data = parameters.data;
@@ -2260,6 +2697,7 @@ export class SessionCdpRouter {
           state.session.filesRoot,
           command.method,
           this.#ports,
+          remote,
         );
       }
     }
@@ -2394,6 +2832,33 @@ export class SessionCdpRouter {
     }
   }
 
+  /** A stream is the printing channel's alone, and one that comes after its end is closed for it. */
+  async #print(
+    state: ConnectionState,
+    attached: AttachedChannel,
+    forward: () => Promise<unknown>,
+  ): Promise<unknown> {
+    let count = state.printing;
+    for (const channel of state.channels.values()) count += channel.pdfStreams.size;
+    if (count >= maximumPdfStreams)
+      throw new SessionCdpRouterError("too_large", "Close a PDF stream before printing again.", {
+        unsent: true,
+      });
+    state.printing += 1;
+    try {
+      const answer = await forward();
+      const stream = readString(asRecord(answer), "stream");
+      if (stream && !stream.startsWith("blob:")) {
+        if (attached.ended.signal.aborted)
+          void attached.channel.send("IO.close", { handle: stream }).catch(() => undefined);
+        else attached.pdfStreams.add(stream);
+      }
+      return answer;
+    } finally {
+      state.printing -= 1;
+    }
+  }
+
   async #sendAttachedCommand(
     state: ConnectionState,
     command: CdpCommand,
@@ -2406,12 +2871,33 @@ export class SessionCdpRouter {
     if (namesOwnRequest())
       throw new SessionCdpRouterError("not_found", requestUnavailable, { unsent: true });
     attached.ownRequests.sent(command.method);
+    if (state.standard && (command.method === "IO.read" || command.method === "IO.close")) {
+      const handle = command.parameters?.handle;
+      if (typeof handle !== "string" || !attached.pdfStreams.has(handle))
+        throw new SessionCdpRouterError("forbidden", "That PDF stream is not available here.", {
+          unsent: true,
+        });
+      if (command.method === "IO.close") attached.pdfStreams.delete(handle);
+      else {
+        // What it reads at once has to fit in one message, in base64.
+        const { size } = command.parameters ?? {};
+        const part = typeof size === "number" && size > 0 ? size : maximumStreamPart;
+        command = {
+          ...command,
+          parameters: { ...command.parameters, size: Math.min(part, maximumStreamPart) },
+        };
+      }
+    }
     if (command.method === "Page.bringToFront") {
       return this.#activateTarget(state, attached.physicalTargetId);
     }
     if (command.method === "Page.enable") attached.pageEnabled = true;
     if (command.method === "Page.disable") attached.pageEnabled = false;
     const isolation = attached.extensionIsolation;
+    const trees =
+      command.method === "Runtime.enable" && attached.frameTrees?.size
+        ? Promise.allSettled(attached.frameTrees)
+        : undefined;
     if (isolation) {
       if (command.method === "Runtime.enable") {
         if (
@@ -2421,9 +2907,6 @@ export class SessionCdpRouter {
         ) {
           attached.agentRuntimeEnabling = command;
           await this.#ensureRuntimeInventory(state, attached);
-          // The command still goes to the page: the page's answer comes after those to the commands
-          // sent before it, as on any CDP session. Playwright listens for contexts only once it has
-          // the frame tree it asked for first; contexts told earlier are lost to it for good.
         } else {
           attached.agentRuntimeEnabled = true;
           attached.internalRuntimeEnabled = true;
@@ -2444,7 +2927,7 @@ export class SessionCdpRouter {
       : command.parameters;
     if (command.method === "Target.setAutoAttach")
       parameters = {
-        ...(attached.connection || command.connection
+        ...(connectionCommand(attached, command)
           ? connectionAutoAttachParameters(parameters)
           : parameters),
         flatten: false,
@@ -2521,7 +3004,10 @@ export class SessionCdpRouter {
     if (!agentObservationMethods.has(command.method)) beforeActivity?.(attached.physicalTargetId);
     const captureScreenshot = state.standard?.captureScreenshot;
     const answerDialog = state.standard?.answerDialog;
-    const send = () => {
+    const child = attached.channel instanceof ChildCdpChannel ? attached.channel : undefined;
+    const interrupted = child && Promise.withResolvers<never>();
+    let queued = command.dispatchInput !== undefined;
+    const send = (handedOff: () => void, open: () => boolean) => {
       if (captureScreenshot && command.method === "Page.captureScreenshot")
         return captureScreenshot(
           attached.physicalTargetId,
@@ -2531,26 +3017,73 @@ export class SessionCdpRouter {
       if (answerDialog && command.method === "Page.handleJavaScriptDialog")
         return answerDialog(attached.physicalTargetId, parameters ?? {});
       const forward = () => {
+        // Its sender has been told that it never went out: the next page doesn't get it either.
+        if (!open()) return Promise.reject(sessionEnded());
+        if (
+          attached.ended.signal.aborted ||
+          state.closed.signal.aborted ||
+          !state.channels.has(attached.virtualSessionId)
+        )
+          return Promise.reject(
+            new SessionCdpRouterError("not_found", "CDP session is not attached here.", {
+              unsent: true,
+            }),
+          );
+        queued = false;
+        if (command.method === "Target.setAutoAttach") attached.autoAttach = parameters ?? {};
         // Once handed off, this transport settles the call even on detach.
         // Neither a channel nor a connection close should override its answer.
-        if (attached.channel.endPending) release?.();
-        return this.#sendKeepingOwn(
-          command.method,
-          agentObjectGroups(parameters, attached.virtualSessionId),
-          (method, params) => attached.channel.send(method, params),
-        );
+        if (attached.channel.endPending) {
+          release?.();
+          handedOff();
+        }
+        if (command.method === "Input.setInterceptDrags")
+          attached.interceptsDrags = parameters?.enabled === true;
+        const sent = () =>
+          this.#sendKeepingOwn(
+            command.method,
+            agentObjectGroups(parameters, attached.virtualSessionId),
+            (method, params) =>
+              child
+                ? child.send(method, params, interrupted?.reject)
+                : attached.channel.send(method, params),
+          );
+        if (scriptMethods.has(command.method)) return trackPromise(attached.scripts, sent);
+        return command.method.startsWith("Input.") ? trackPromise(attached.inputs, sent) : sent();
       };
-      return command.dispatchInput ? command.dispatchInput(forward) : forward();
+      if (state.standard && command.method === "Page.printToPDF")
+        return this.#print(state, attached, forward);
+      if (!command.dispatchInput) return forward();
+      // The channel knows whether this input was still queued when the connection ended.
+      release?.();
+      return command.dispatchInput(forward);
     };
     const tracked = () =>
-      this.#trackPhysicalWork(state, () => this.#trackTargetWork(attached.physicalTargetId, send));
-    const answered = await (command.replyBudget || attached.channel.endPending
+      this.#trackPhysicalWork(state, () =>
+        this.#trackTargetWork(attached.physicalTargetId, () =>
+          trackPromise(attached.work, () =>
+            whileOpen(attached.replies.unanswered, send, undefined, () => queued),
+          ),
+        ),
+      );
+    const answersDirectly = () =>
+      !queued && Boolean(command.replyBudget || attached.channel.endPending);
+    const result = answersDirectly()
       ? tracked()
-      : whileOpen(attached.pending, tracked));
+      : whileOpen(attached.pending, tracked, answersDirectly, () => queued);
+    // Only the caller leaves. The command itself still counts until the browser answers it.
+    const answered = await (interrupted ? Promise.race([result, interrupted.promise]) : result);
     // What was still told on the way there counts no more either.
     attached.ownRequests.sent(command.method);
     // It may have gone on to one of the person's pages after the command set out.
     if (namesOwnRequest()) throw new SessionCdpRouterError("not_found", requestUnavailable);
+    if (trees) {
+      // Playwright subscribes to contexts on receipt of the frame tree. Let the transport send
+      // those earlier replies before replaying the live inventory, even if Runtime answered first.
+      await trees;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      attached.ended.signal.throwIfAborted();
+    }
     if (isolation && attached.agentRuntimeEnabling === command) {
       delete attached.agentRuntimeEnabling;
       attached.agentRuntimeEnabled = true;
@@ -2570,7 +3103,7 @@ export class SessionCdpRouter {
   async #activateTarget(state: ConnectionState, targetId: string): Promise<Record<string, never>> {
     const claim = this.#assertOwnedTarget(state, targetId);
     if (!(await state.session.resolveTarget(targetId))) {
-      throw new SessionCdpRouterError("not_found", "The browser surface does not exist.");
+      throw new SessionCdpRouterError("not_found", pageUnavailable);
     }
     this.#assertCurrentClaim(state, targetId, claim);
     return {};
@@ -2585,6 +3118,8 @@ export class SessionCdpRouter {
         : undefined;
       if (owner && targetId)
         for (const state of owner.session.connections) {
+          // Standard clients hear only the download their page session reported.
+          if (state.standard && method.startsWith("Browser.download")) continue;
           if (!state.lineagePages || this.#canReach(state, targetId))
             this.#appendEvent(state, method, parameters);
           if (this.#canReach(state, targetId))
@@ -2619,6 +3154,7 @@ export class SessionCdpRouter {
     if (method === "Target.targetDestroyed") {
       this.#addresses.delete(targetId);
       this.#leaving.delete(targetId);
+      for (const [closed, id] of this.#confirming) if (id === targetId) closed.resolve();
     } else if (typeof info.url === "string") {
       const before = this.#addresses.get(targetId);
       this.#addresses.set(targetId, info.url);
@@ -2646,6 +3182,20 @@ export class SessionCdpRouter {
         }
     } else this.#trackUnclaimedPage(method, targetId, parameters);
     if (method === "Target.targetDestroyed") this.#releaseTarget(targetId);
+    // A crash ends the outstanding commands. A session can have new ones after reload.
+    if (method === "Target.targetDestroyed" || method === "Target.targetCrashed") {
+      this.#unanswering.delete(targetId);
+      this.#dialogs.delete(targetId);
+      const attached = [...(owner?.session.connections ?? [])].flatMap(({ channels }) => [
+        ...channels.values(),
+      ]);
+      const crash =
+        method === "Target.targetCrashed"
+          ? new SessionCdpRouterError("conflict", "The page crashed before it answered.")
+          : undefined;
+      for (const { physicalTargetId, replies } of [...this.#ending.keys(), ...attached])
+        if (physicalTargetId === targetId) replies.end(crash);
+    }
   }
 
   #discover(
@@ -2669,7 +3219,7 @@ export class SessionCdpRouter {
       replay.bytes += serializedBytes({ method, parameters });
       if (
         replay.bytes > standardCdpBufferedMaxBytes ||
-        replay.events.length >= standardCdpMaxPending
+        replay.events.length >= maximumReplayEvents
       ) {
         state.standard?.onOverflow?.();
         this.#closeConnection(state);
@@ -2892,14 +3442,24 @@ export class SessionCdpRouter {
     state: ConnectionState,
     attached: AttachedChannel,
     forceDetachEvent = false,
-    // The physical session ends without waiting for the commands still in it.
     atOnce = false,
   ): Promise<void> | undefined {
     if (state.channels.get(attached.virtualSessionId) !== attached) return;
     state.channels.delete(attached.virtualSessionId);
+    // The page's own session may be shared, and would keep what this one never closed.
+    if (!atOnce)
+      for (const handle of attached.pdfStreams)
+        void attached.channel.send("IO.close", { handle }).catch(() => undefined);
+    attached.pdfStreams.clear();
+    if (attached.inputs.size && !this.#dialogs.has(attached.physicalTargetId))
+      this.#unanswering.add(attached.physicalTargetId);
+    // A crashed page has no running commands left, including in its child sessions.
+    atOnce ||= attached.channel.crashed?.() === true;
+    const nested = attached.channel instanceof ChildCdpChannel ? attached.channel : undefined;
     if (attached.connection) this.#releaseConnectionTarget(attached.physicalTargetId);
     if (attached.rootAttached || state.script || forceDetachEvent) {
-      (attached.rootAlias ?? state).autoAttached?.delete(attached.physicalTargetId);
+      if (attached.rootAttached === "auto")
+        (attached.rootAlias ?? state).autoAttached?.delete(attached.physicalTargetId);
       if (attached.announced) {
         this.#appendEvent(
           state,
@@ -2912,6 +3472,15 @@ export class SessionCdpRouter {
         );
       }
     }
+    // When the parent stays for a reply, detach idle children now and busy ones as
+    // they finish. No child waits for a detach reply from a parent that is leaving.
+    const idle: string[] = [];
+    let staying = false;
+    for (const child of attached.replies.children)
+      child.withParent = () => {
+        if (staying) void detachChild(attached.channel, child.id);
+        else idle.push(child.id);
+      };
     const descendants: Promise<void>[] = [];
     for (const child of state.channels.values()) {
       if (child.channel instanceof ChildCdpChannel && child.channel.parent === attached.channel) {
@@ -2919,29 +3488,50 @@ export class SessionCdpRouter {
         if (closing) descendants.push(closing);
       }
     }
-    attached.removeListener();
-    const ended = new SessionCdpRouterError(
-      "not_found",
-      "The CDP session ended before the page answered.",
-    );
+    // Only this session and the children that still need it can keep it open. An idle
+    // child also lets go of its holds while the rest of the page finishes.
+    const own =
+      !atOnce && (attached.rootAttached || nested || attached.replies.children.size)
+        ? [...attached.work]
+        : [];
+    if (!atOnce) for (const child of attached.replies.children) own.push(child.finished.promise);
+    if (own.length) {
+      staying = true;
+      for (const id of idle) void detachChild(attached.channel, id);
+    }
+    if (!atOnce && (own.length || nested?.withParent)) letGo(attached);
+    atOnce ||= attached.rootAttached !== undefined || nested !== undefined;
+    const ended = sessionEnded();
     attached.channel.endPending?.();
     rejectPending(attached.pending, ended);
     attached.ended.abort(ended);
     let closing: Promise<void> | undefined;
-    const close = () =>
-      (closing ??= attached.channel
+    const close = () => {
+      if (closing) return closing;
+      attached.removeListener();
+      closing = attached.channel
         .close()
-        .catch((error: unknown) => console.error("CDP channel cleanup failed", error)));
-    const end = () => close().then(() => attached.channel.gone?.());
+        .catch((error: unknown) => console.error("CDP channel cleanup failed", error));
+      return closing;
+    };
+    let confirmation: Promise<void> | undefined;
+    const confirm = async () => {
+      await close();
+      await attached.channel.gone?.();
+      for (const child of attached.replies.children) child.replies.end("cutOff");
+    };
+    const end = () => (confirmation ??= confirm());
     const work = this.#workByTarget.get(attached.physicalTargetId);
     const closure = this.#trackPhysicalWork(state, () =>
-      !atOnce && (state.standard || state.script) && (work?.size || descendants.length)
-        ? Promise.allSettled([...descendants, ...(work ?? [])]).then(close)
-        : atOnce
-          ? end()
-          : close(),
+      own.length
+        ? Promise.allSettled(own).then(end)
+        : !atOnce && (state.standard || state.script) && (work?.size || descendants.length)
+          ? Promise.allSettled([...descendants, ...(work ?? [])]).then(close)
+          : atOnce
+            ? end()
+            : close(),
     );
-    this.#ending.set(attached, end);
+    this.#ending.set(attached, { of: state, end });
     const forget = () => void this.#ending.delete(attached);
     void closure.then(forget, forget);
     const claim = attached.childClaim;
@@ -2986,7 +3576,11 @@ export class SessionCdpRouter {
           state.connection ||
           (sessionId !== undefined && state.channels.get(sessionId)?.connection === true);
         const rawInfo = asRecord(parameters.targetInfo);
-        const info = this.#projectTargetInfo(state, rawInfo, connection);
+        // Only the router's own browser description has no backing target claim.
+        const info =
+          rawInfo === state.browserTarget
+            ? rawInfo
+            : this.#projectTargetInfo(state, rawInfo, connection);
         if (!info) {
           // A state that is not a connection's hides only what a connection's channel on it was
           // shown in an event, as before.
@@ -3099,15 +3693,21 @@ export class SessionCdpRouter {
     );
   }
 
-  #assertScope(
-    state: ConnectionState,
-    parameters: CdpParameters,
-    allowAlias = false,
-    method?: string,
-  ): void {
+  #assertScope(state: ConnectionState, command: CdpCommand): void {
+    const { parameters = {}, method } = command;
+    const allowAlias = method === "Target.detachFromTarget";
     for (const key of ["targetId", "openerId"]) {
       const target = parameters[key];
-      if (typeof target === "string") this.#assertOwnedTarget(state, target);
+      if (typeof target === "string") {
+        if (
+          (state.standard && state.hiddenTargets.has(target)) ||
+          this.hides(this.#addresses.get(target), connectionCommand(state, command))
+        )
+          throw new SessionCdpRouterError("not_found", pageUnavailable, {
+            unsent: true,
+          });
+        this.#assertOwnedTarget(state, target);
+      }
     }
     // Page.screencastFrameAck names a numeric screencast frame sessionId, not a
     // CDP target attachment session.
@@ -3149,7 +3749,10 @@ export class SessionCdpRouter {
   #assertOwnedTarget(state: ConnectionState, targetId: string): TargetClaim {
     const claim = this.#ownerByTargetId.get(targetId);
     if (!claim || !this.#canReach(state, targetId))
-      throw new SessionCdpRouterError("forbidden", "CDP target is outside this Browser Session.");
+      throw new SessionCdpRouterError(
+        "forbidden",
+        state.standard ? pageUnavailable : "CDP target is outside this Browser Session.",
+      );
     return claim;
   }
 
@@ -3194,21 +3797,47 @@ function trackPromise<T>(work: Set<Promise<unknown>>, start: () => Promise<T>): 
 
 async function whileOpen<T>(
   pending: Set<(reason: unknown) => void>,
-  operation: (release: () => void) => Promise<T>,
+  operation: (release: () => void, open: () => boolean) => Promise<T>,
   submitted?: () => boolean,
+  queued?: () => boolean,
 ): Promise<T> {
   const ended = Promise.withResolvers<never>();
   const reject = (reason: unknown) => {
-    if (!submitted?.()) ended.reject(reason);
+    if (submitted?.()) return;
+    ended.reject(
+      queued?.() && reason instanceof SessionCdpRouterError
+        ? new SessionCdpRouterError(reason.code, reason.message, { unsent: true })
+        : reason,
+    );
   };
   pending.add(reject);
   const release = () => pending.delete(reject);
   try {
-    return await Promise.race([ended.promise, operation(release)]);
+    return await Promise.race([ended.promise, operation(release, () => pending.has(reject))]);
   } finally {
     release();
   }
 }
+
+/** The one refusal that keeps a client from this page only, and not from the others. */
+class PageNotAnswering extends SessionCdpRouterError {
+  constructor() {
+    const { code, message, unsent } = notAnswering();
+    super(code, message, { unsent });
+  }
+}
+
+/** Whether it has ended by then, whichever way. */
+function inTime(work: Promise<unknown>, ms: number): Promise<boolean> {
+  const ended = work.then(
+    () => true,
+    () => true,
+  );
+  return withTimeout(ended, ms, { timeoutError: sessionEnded }).catch(() => false);
+}
+
+const sessionEnded = () =>
+  new SessionCdpRouterError("not_found", "The CDP session ended before the page answered.");
 
 function rejectPending(pending: Set<(reason: unknown) => void>, error: Error): void {
   for (const reject of pending) reject(error);
@@ -3288,12 +3917,15 @@ function assertSessionFiles(
   filesRoot: string,
   method: string,
   ports: SessionCdpRouterPorts,
+  /** A client of its own, which has only its own files and no way to stage one. */
+  remote: boolean,
 ): void {
   if (!Array.isArray(value) || value.length > maximumSessionFilesPerCommand) {
     throw new SessionCdpRouterError("bad_command", `${method} files are invalid.`);
   }
   for (const file of value) {
     if (
+      remote ||
       typeof file !== "string" ||
       file.includes("\0") ||
       !ports.isNormalizedAbsolutePath(file) ||
@@ -3301,7 +3933,13 @@ function assertSessionFiles(
     ) {
       throw new SessionCdpRouterError(
         "forbidden",
-        `${method} accepts only files staged for this Browser Session. Use Browser Harness setInputFiles, or pass the paths stageFiles returns.`,
+        remote
+          ? `This browser can't read files on your computer. Send the file's contents instead: ${
+              method === "Input.dispatchDragEvent"
+                ? "dispatch a drop event in the page with a DataTransfer that holds them."
+                : "Playwright's setInputFiles does that, or set input.files in the page from a DataTransfer."
+            }`
+          : `${method} accepts only files staged for this Browser Session. Use Browser Harness setInputFiles, or pass the paths stageFiles returns.`,
       );
     }
   }
@@ -3395,27 +4033,52 @@ function readString(value: Readonly<Record<string, unknown>>, key: string): stri
   return typeof candidate === "string" && candidate.length <= 512 ? candidate : null;
 }
 
+/** A submitted child command has no answer after a crash or detach. */
+export class ChildCdpCommandInterrupted extends SessionCdpRouterError {
+  constructor(crash?: SessionCdpRouterError) {
+    super(
+      crash?.code ?? "not_found",
+      crash?.message ?? "The CDP session ended before the page answered.",
+    );
+  }
+}
+
 /** A nested page target has its own CDP namespace, never the browser's control session. */
 class ChildCdpChannel implements CdpChannel {
   readonly #pending = new Map<
     number,
-    { method: string; parameters: CdpParameters; reply: PromiseWithResolvers<unknown> }
+    {
+      method: string;
+      parameters: CdpParameters;
+      reply: PromiseWithResolvers<unknown>;
+      interrupt: ((error: Error) => void) | undefined;
+    }
   >();
   readonly #listeners = new Set<(method: string, parameters: CdpParameters) => void>();
-  readonly #remove: () => void;
   #next = 1;
   #closed = false;
   readonly #isolation: CdpProductIsolation | undefined;
   readonly parent: CdpChannel;
   readonly id: string;
-  /** Whether the browser already detached this session. */
-  detached = false;
-  constructor(parent: CdpChannel, id: string, protectProductWorlds = false) {
+  readonly replies = new SessionReplies();
+  /** Resolves when this session no longer needs its parent to carry replies. */
+  readonly finished = Promise.withResolvers<void>();
+  withParent?: () => void;
+  constructor(
+    owner: AttachedChannel,
+    id: string,
+    onCutOff: () => void,
+    protectProductWorlds = false,
+  ) {
+    const parent = owner.channel;
+    owner.replies.children.add(this);
     this.#isolation = protectProductWorlds ? new CdpProductIsolation() : undefined;
     this.parent = parent;
     this.id = id;
-    this.#remove = parent.onEvent((method, params) => {
-      if (method !== "Target.receivedMessageFromTarget" || params.sessionId !== id) return;
+    const remove = parent.onEvent((method, params) => {
+      if (params.sessionId !== id) return;
+      if (method === "Target.detachedFromTarget") return this.replies.end();
+      if (method !== "Target.receivedMessageFromTarget") return;
       let message: Record<string, unknown>;
       try {
         message = asRecord(JSON.parse(String(params.message)));
@@ -3438,17 +4101,48 @@ class ChildCdpChannel implements CdpChannel {
           }
         }
       } else if (typeof message.method === "string") {
-        if (this.#isolation && !this.#isolation.observe(message.method, asRecord(message.params)))
-          return;
-        for (const listener of this.#listeners) listener(message.method, asRecord(message.params));
+        let parameters = asRecord(message.params);
+        if (this.#isolation && !this.#isolation.observe(message.method, parameters)) {
+          if (message.method !== "Page.frameAttached") return;
+          const frame = this.#isolation.withoutStack(message.method, parameters);
+          if (!frame) return;
+          parameters = frame;
+        }
+        for (const listener of this.#listeners) listener(message.method, parameters);
       }
     });
+    this.replies.onEnd = (crash, cutOff) => {
+      // An answer leaves the map synchronously, even on a detach in the same turn.
+      for (const [id, pending] of this.#pending) {
+        // A crash ends the tool's commands. The child's own Runtime.enable still
+        // determines whether the router can use the session after recovery.
+        if (crash && !pending.interrupt) continue;
+        if (
+          cutOff &&
+          pending.interrupt &&
+          (scriptMethods.has(pending.method) || pending.method.startsWith("Input."))
+        )
+          onCutOff();
+        this.#pending.delete(id);
+        pending.reply.reject(new ChildCdpCommandInterrupted(crash));
+      }
+      if (crash || this.#closed) return;
+      this.#closed = true;
+      remove();
+      owner.replies.children.delete(this);
+      this.#listeners.clear();
+      this.finished.resolve();
+    };
   }
   onEvent(listener: (method: string, parameters: CdpParameters) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
-  async send(method: string, parameters?: CdpParameters): Promise<unknown> {
+  async send(
+    method: string,
+    parameters?: CdpParameters,
+    interrupt?: (error: Error) => void,
+  ): Promise<unknown> {
     if (this.#closed) throw new Error("Child CDP attachment closed");
     const id = this.#next++;
     const pending = Promise.withResolvers<unknown>();
@@ -3460,7 +4154,7 @@ class ChildCdpChannel implements CdpChannel {
       parameters?.executionContextName === undefined
     )
       parameters = { ...parameters, executionContextName: "" };
-    this.#pending.set(id, { method, parameters: parameters ?? {}, reply: pending });
+    this.#pending.set(id, { method, parameters: parameters ?? {}, reply: pending, interrupt });
     void this.parent
       .send("Target.sendMessageToTarget", {
         sessionId: this.id,
@@ -3471,18 +4165,14 @@ class ChildCdpChannel implements CdpChannel {
       });
     return pending.promise;
   }
+  endPending(): void {
+    for (const pending of this.#pending.values())
+      pending.interrupt?.(new ChildCdpCommandInterrupted());
+  }
   async close(): Promise<void> {
     if (this.#closed) return;
-    this.#closed = true;
-    this.#remove();
-    this.#listeners.clear();
-    for (const pending of this.#pending.values())
-      pending.reply.reject(new Error("Child CDP attachment closed"));
-    this.#pending.clear();
-    // The browser already detached this session.
-    if (this.detached) return;
-    await this.parent
-      .send("Target.detachFromTarget", { sessionId: this.id })
-      .catch(() => undefined);
+    this.replies.end("cutOff");
+    if (this.withParent) return this.withParent();
+    await detachChild(this.parent, this.id);
   }
 }

@@ -1,12 +1,21 @@
+import {
+  agentConsentWarning,
+  agentUseWords,
+  availableBrowsers,
+  availableDraft,
+} from "@opensteer/client/access";
+import { useAccessRead } from "./access/editor.js";
 import { AgentRules } from "./access/agent.js";
 import { AgentWhoLine } from "./settings/agent-who.js";
 import {
   AgentConnectionAuthorizationTargetSchema,
   agentConnectionConsentRefusals,
   agentConnectionDeepLink,
+  type AgentConnection,
   type AgentConnectionConsent,
 } from "@opensteer/protocol";
 import {
+  isLoopbackHostname,
   opensteerDesktopClient,
   opensteerMobileClient,
   type ThreadAccessMode,
@@ -18,35 +27,40 @@ import { SectionHeader, SettingsRow } from "./settings/primitives.js";
 import {
   agentClaim,
   agentConsentHeading,
-  workWords,
-  agentBrowserOptions,
   agentWords,
   agentSignInFacts,
   answerAgentConnection,
-  connectedAgentIdentity,
   connectionDestination,
+  consentBrowserRefusal,
+  draftChoosesSomething,
   consentVerificationChanged,
-  createDedicatedProfile,
   grantFromDraft,
   signInAgentPart,
+  signInIdentity,
   signInCodeInput,
   signInCodeRefusal,
   signInCodeShown,
   startingAgentDraft,
   unwrapRpcResult,
   type AgentGrantDraft,
+  type BrowserRefusal,
   type HostClient,
   type HostSnapshot,
-  type SentencePart,
   agentSentence,
   agentSignInStatus,
   agentConsentReadFailure,
-  consentFinePrintId,
   waitForAgentSignIn,
   isPresenceCancelled,
   companyRefuses,
 } from "@opensteer/client/host";
-import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
+import {
+  useAgentSignIns,
+  useAnswerPlace,
+  useConnectedAgents,
+  useHostSelector,
+} from "@opensteer/client/react";
+import { useWindowInForeground } from "../ui-utils.js";
+import { useAnswerEvents } from "./answer-place.js";
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { QrCode } from "./first-run/qr-code.js";
@@ -80,14 +94,24 @@ type Answered =
    */
   | {
       readonly kind: "elsewhere";
-      readonly completion?: string;
       readonly approved: boolean;
       readonly before: ReadonlySet<string> | null;
+      /** Same browser, in Opensteer itself. A route back if the starting tab was closed. */
+      readonly completion?: string;
     };
 
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectProfileHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
+const selectPlacements = (snapshot: HostSnapshot) => snapshot.browserPlacements;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+
+export function sameApplicant(connection: AgentConnection, consent: AgentConnectionConsent) {
+  return (
+    connection.clientName === consent.clientName &&
+    (!connection.client?.redirectOrigin ||
+      connection.client.redirectOrigin === new URL(consent.redirectUri).origin)
+  );
+}
 
 const assign = (url: string) => window.location.assign(url);
 
@@ -117,6 +141,8 @@ export function McpAuthorization({
     <main className="page settings settings-layout settings--alone">
       <div className="settings-content">
         <div className="settings-content__inner agent-consent">
+          {/* A desktop deep link borrows the Opensteer window. Only a standalone
+              sign-in tab can be handed back to the agent. */}
           <AgentConsent
             client={client}
             requestId={requestId}
@@ -159,17 +185,26 @@ export function AgentConsent({
   readonly variant?: "page" | "embedded";
 }) {
   const embedded = variant === "embedded";
+  const access = useAccessRead(client);
   const profiles = useHostSelector(client, selectProfiles);
+  const browserPlacements = useHostSelector(client, selectPlacements);
   const profileHomes = useHostSelector(client, selectProfileHomes);
   const machines = useHostSelector(client, selectMachines);
   const signIns = useAgentSignIns(client);
   const agents = useConnectedAgents(client);
   const refused = useHostSelector(client, ({ company }) => companyRefuses(company, "agents"));
-  const browser = agentBrowserOptions({
-    browserProfiles: profiles,
-    ...(profileHomes === undefined ? {} : { browserProfileHomes: profileHomes }),
-    machines,
-  });
+  const [browserRefusal, setBrowserRefusal] = useState<BrowserRefusal | null>(null);
+  const [browserRefused, setBrowserRefused] = useState(false);
+  const browser = availableBrowsers(
+    {
+      browserPlacements,
+      browserProfiles: profiles,
+      ...(profileHomes === undefined ? {} : { browserProfileHomes: profileHomes }),
+      machines,
+    },
+    access.data,
+    browserRefusal,
+  );
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -177,15 +212,13 @@ export function AgentConsent({
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
   const [answered, setAnswered] = useState<Answered | null>(null);
-  const [label, setLabel] = useState("");
+  const label = load.kind === "ready" ? agentClaim(load.consent.clientName, 120) : "";
   const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
   const [draft, setDraft] = useState<AgentGrantDraft | null>(null);
   const [code, setCode] = useState("");
   const [codeWrong, setCodeWrong] = useState(false);
   // A wrong code before means the Home ending the sign-in was for too many of them.
   const wrongCodes = useRef(0);
-  // A retried approval reuses the profile the first attempt created.
-  const createdProfile = useRef<string | null>(null);
   const revision = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -195,13 +228,13 @@ export function AgentConsent({
     setChanged(false);
     setBusy(null);
     setAnswered(null);
-    setLabel("");
+    setBrowserRefusal(null);
+    setBrowserRefused(false);
     setMode("approval-required");
     setDraft(null);
     setCode("");
     setCodeWrong(false);
     wrongCodes.current = 0;
-    createdProfile.current = null;
     if (!requestId) {
       setLoad({ kind: "missing" });
       return;
@@ -209,10 +242,15 @@ export function AgentConsent({
     void client.rpc["connections.authorization.get"]({ requestId }, { signal: controller.signal })
       .then(unwrapRpcResult)
       .then(async (result) => {
-        const ownCode = await startingPageCode(result, controller.signal, fetch);
+        const status = await startingPageStatus(result, controller.signal, fetch);
         if (controller.signal.aborted) return;
+        if (status?.status === "decided") {
+          setLoad({ kind: "answered" });
+          if (finish) finish(new URL(status.completionPath, window.location.origin).href);
+          return;
+        }
+        const ownCode = status?.status === "waiting" ? status.code : null;
         setLoad({ kind: "ready", consent: result, ownCode });
-        setLabel(agentClaim(result.clientName, 120));
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
@@ -228,7 +266,7 @@ export function AgentConsent({
       controller.abort();
       ++revision.current;
     };
-  }, [attempt, client, requestId, fetch]);
+  }, [attempt, client, requestId, fetch, finish]);
   useEffect(() => {
     if (load.kind !== "ready" || busy || answered) return;
     const remaining = Date.parse(load.consent.expiresAt) - Date.now();
@@ -282,8 +320,7 @@ export function AgentConsent({
   const arrived =
     before !== null && load.kind === "ready"
       ? (agents.connections?.find(
-          (connection) =>
-            !before.has(connection.id) && connection.clientName === load.consent.clientName,
+          (connection) => !before.has(connection.id) && sameApplicant(connection, load.consent),
         )?.id ?? null)
       : null;
   const connected = useRef(onConnected);
@@ -302,35 +339,33 @@ export function AgentConsent({
   }, [completion]);
 
   // The default waits for the Devices list, so a new profile lands where the Home keeps them.
-  const chosen = draft ?? startingAgentDraft(browser);
+  const chosen =
+    draft && access.data
+      ? availableDraft(draft, browser, access.data, machines)
+      : (draft ?? startingAgentDraft(browser));
+  const dropped = draft !== null && draft !== chosen;
 
   async function decide(approve: boolean) {
     if (load.kind !== "ready" || busy) return;
     const { consent, ownCode } = load;
-    if (approve && ownCode === null && code.length !== 6) return;
+    if (
+      approve &&
+      (access.status !== "ready" ||
+        access.issue ||
+        access.stale ||
+        (ownCode === null && code.length !== 6))
+    )
+      return;
     const current = revision.current;
     waiting.current?.abort();
     setBusy(approve ? "allow" : "deny");
+    setBrowserRefused(false);
     setError(null);
     setChanged(false);
     setCodeWrong(false);
     const stale = () => current !== revision.current;
     try {
       const newProfile = chosen.scope === "selected" ? chosen.newProfile : null;
-      if (approve && newProfile && !createdProfile.current) {
-        try {
-          createdProfile.current = await createDedicatedProfile(client, {
-            name: label,
-            homeRunnerId: newProfile.homeRunnerId,
-          });
-        } catch {
-          if (stale()) return;
-          setError(agentWords("consent.error.newProfile"));
-          setBusy(null);
-          return;
-        }
-        if (stale()) return;
-      }
       const listed = agents.connections;
       const completion = await answerAgentConnection(
         client,
@@ -340,10 +375,8 @@ export function AgentConsent({
               kind: "approve",
               label,
               accessMode: mode,
-              grant: grantFromDraft(
-                chosen,
-                newProfile ? (createdProfile.current ?? undefined) : undefined,
-              ),
+              grant: grantFromDraft(chosen),
+              newBrowser: newProfile,
               confirmationCode: ownCode ?? code,
             }
           : { kind: "deny" },
@@ -379,6 +412,14 @@ export function AgentConsent({
       }
       if (approve && consentVerificationChanged(reason)) {
         await reviewAgain(consent.requestId, ownCode, stale);
+        return;
+      }
+      const noRoom = approve && consentBrowserRefusal(reason, chosen);
+      if (noRoom) {
+        setDraft(noRoom.draft);
+        setBrowserRefusal({ runnerId: noRoom.runnerId, placements: browserPlacements });
+        setBrowserRefused(true);
+        setBusy(null);
         return;
       }
       const { code: failure, kind, said, reason: refusalReason } = classifyClientFailure(reason);
@@ -463,9 +504,25 @@ export function AgentConsent({
       ) : null}
       {load.kind === "ready" && !answered ? (
         <ConsentForm
+          key={load.consent.requestId}
           embedded={embedded}
           busy={busy}
           changed={changed}
+          dropped={dropped}
+          browserRefused={
+            browserRefused &&
+            chosen.scope === "selected" &&
+            !chosen.newProfile &&
+            (browser.homes === null
+              ? browserRefusal?.placements === browserPlacements
+              : !!browser.noRoom)
+          }
+          finishesLocally={
+            finish !== undefined &&
+            load.ownCode !== null &&
+            isLoopbackHostname(new URL(load.consent.redirectUri).hostname)
+          }
+          ownCode={load.ownCode}
           code={
             load.ownCode === null
               ? {
@@ -489,7 +546,6 @@ export function AgentConsent({
           mode={mode}
           onDecide={(approve) => void decide(approve)}
           onDraft={setDraft}
-          onLabel={setLabel}
           onMode={setMode}
         />
       ) : null}
@@ -532,15 +588,7 @@ function ConsentAnswered({
   readonly finishLink: string | undefined;
   readonly consent: AgentConnectionConsent;
 }) {
-  const identity = connectedAgentIdentity(
-    {
-      label: consent.clientName,
-      clientName: consent.clientName,
-      ...(consent.identity ? { identity: consent.identity } : {}),
-      ...(consent.identityAtConsent ? { identityAtConsent: consent.identityAtConsent } : {}),
-    },
-    consent.redirectUri,
-  );
+  const identity = signInIdentity(consent);
   const agent = signInAgentPart(identity);
   // Denied in the browser that started it: it is already on its way back, nothing to say.
   if (answered.kind === "finishing" && !answered.approved)
@@ -595,6 +643,10 @@ function ConsentForm({
   browser,
   busy,
   changed,
+  browserRefused,
+  dropped,
+  finishesLocally,
+  ownCode,
   client,
   code,
   consent,
@@ -605,7 +657,6 @@ function ConsentForm({
   mode,
   onDecide,
   onDraft,
-  onLabel,
   onMode,
   refused,
   embedded,
@@ -614,6 +665,10 @@ function ConsentForm({
   readonly busy: "allow" | "deny" | null;
   /** Its verification changed since the person last read it, and it was read again. */
   readonly changed: boolean;
+  readonly dropped: boolean;
+  readonly browserRefused: boolean;
+  readonly finishesLocally: boolean;
+  readonly ownCode: string | null;
   /** The code to type, on any device but the browser that started the sign-in. */
   readonly code: {
     readonly value: string;
@@ -624,124 +679,160 @@ function ConsentForm({
   readonly error: string | null;
   /** What the list of waiting sign-ins says about this one; null while it is not known. */
   readonly facts: ReturnType<typeof agentSignInFacts>;
-  readonly browser: ReturnType<typeof agentBrowserOptions>;
+  readonly browser: ReturnType<typeof availableBrowsers>;
   readonly client: HostClient;
   readonly draft: AgentGrantDraft;
   readonly label: string;
   readonly mode: ThreadAccessMode;
   readonly onDecide: (approve: boolean) => void;
   readonly onDraft: (draft: AgentGrantDraft) => void;
-  readonly onLabel: (label: string) => void;
   readonly onMode: (mode: ThreadAccessMode) => void;
   /** The company takes no agents from outside, as `error` says: it can only be denied. */
   readonly refused: boolean;
 }) {
-  // Who asked, in the Home's words where it said; never a provider guessed from a domain.
-  const identity = connectedAgentIdentity(
-    {
-      label: label,
-      clientName: consent.clientName,
-      ...(consent.identity ? { identity: consent.identity } : {}),
-      ...(consent.identityAtConsent ? { identityAtConsent: consent.identityAtConsent } : {}),
-    },
-    consent.redirectUri,
-  );
+  const identity = signInIdentity({ ...consent, expected: facts?.expected === true });
   const heading = agentConsentHeading(identity.who);
-  // The Home's verified name is a name; with none, Opensteer's own words for it.
-  const agent: SentencePart = heading.mark ? { name: heading.title } : workWords("who.thisAgent");
+  const warning = agentConsentWarning(identity.who.verified, !!facts?.expected);
   // Inside a sentence: its verified name, or the name it gave itself.
   const named = signInAgentPart(identity);
   const disabled = busy !== null;
   const [rulesReady, setRulesReady] = useState(false);
+  const [shown, setShown] = useState("");
+  // Review the step on screen, including any changes to the proposed access.
+  const review = useAnswerPlace(
+    useWindowInForeground(),
+    JSON.stringify([
+      consent,
+      facts,
+      changed,
+      ownCode !== null,
+      shown,
+      dropped,
+      draft,
+      mode,
+      rulesReady,
+    ]),
+  );
+  const bind = useAnswerEvents(review);
   return (
     <>
-      <div className="agent-consent__identity">
-        {heading.mark ? (
-          <AgentMark
-            identity={{ ...identity, initial: Array.from(heading.title)[0] ?? "A" }}
-            size={44}
-          />
-        ) : null}
-        <ConsentHeading embedded={embedded} title={heading.title} />
-      </div>
-      {/* Verified: its labelled origins say where access goes. Not: its claim, then where. */}
-      {identity.who.verified ? (
-        <AgentWhoLine nameShown={false} who={identity.who} />
-      ) : (
-        <>
-          {heading.claimParts ? (
-            <p className="agent-who__claim agent-consent__claim">
-              <SentenceText parts={heading.claimParts} />
-            </p>
-          ) : null}
-          <p className="agent-consent__where">
-            <Icon name={identity.local ? "laptop" : "globe"} />
-            <span>{connectionDestination(consent.redirectUri)}</span>
-          </p>
-        </>
-      )}
-      {/* The person just chose to connect this agent in Opensteer; otherwise the warning. */}
-      {facts?.expected ? (
-        <p className="agent-consent__expected" role="note">
-          <Icon name="check-circle" />
-          <span>
-            <SentenceText parts={agentSentence("consent.expected", { agent: named })} />
-          </span>
-        </p>
-      ) : (
-        <Notice tone="caution">
-          <p>
-            {facts ? (
-              <SentenceText parts={agentSentence("consent.unexpected", { agent: named })} />
-            ) : (
-              identity.who.warning
-            )}
-          </p>
-        </Notice>
-      )}
-      {code && facts && facts.sameAgent > 1 ? (
-        <Notice live tone="caution">
-          <span>
-            <SentenceText
-              parts={agentSentence(
-                "consent.sameAgentWaiting",
-                { agent: named },
-                { count: facts.sameAgent },
-              )}
+      <div className="agent-consent__details">
+        <div className="agent-consent__identity">
+          {heading.mark ? (
+            <AgentMark
+              identity={{ ...identity, initial: Array.from(heading.title)[0] ?? "A" }}
+              size={44}
             />
-          </span>
-        </Notice>
-      ) : null}
-      {code ? (
-        <div className="field agent-consent__code-field">
-          <label className="field__label" htmlFor="agent-consent-code">
-            {agentWords("consent.code.label")}
-          </label>
-          <span className="field__hint" id="agent-consent-code-prompt">
-            <SentenceText parts={agentSentence("consent.code.prompt", { agent: named })} />
-          </span>
-          <span className="visually-hidden" id="agent-consent-code-warning">
-            {agentWords("consent.code.warning")}
-          </span>
-          <input
-            aria-describedby="agent-consent-code-prompt agent-consent-code-warning"
-            aria-invalid={code.wrong}
-            autoComplete="one-time-code"
-            className="text-input agent-consent__code-input"
-            disabled={disabled}
-            id="agent-consent-code"
-            inputMode="numeric"
-            onChange={(event) => code.onChange(event.target.value)}
-            placeholder={agentWords("consent.code.placeholder")}
-            spellCheck={false}
-            type="text"
-            value={code.value}
+          ) : null}
+          <ConsentHeading
+            embedded={embedded}
+            title={heading.mark ? heading.title + " wants in." : agentUseWords.wantsIn}
           />
-          {code.wrong ? <InlineFailure>{agentWords("consent.code.mismatch")}</InlineFailure> : null}
         </div>
-      ) : null}
+        {/* Verified: its labelled origins say where access goes. Not: its claim, then where. */}
+        {identity.who.verified ? (
+          <AgentWhoLine
+            nameShown={false}
+            who={{
+              ...identity.who,
+              origins: identity.who.origins.map((origin) =>
+                origin.role === "verified"
+                  ? {
+                      ...origin,
+                      name: origin.name === heading.title ? null : origin.name,
+                      roleLabel: "Access would go to",
+                    }
+                  : origin,
+              ),
+            }}
+          />
+        ) : (
+          <>
+            {heading.claimParts ? (
+              <p className="agent-who__claim agent-consent__claim">
+                <SentenceText parts={heading.claimParts} />
+              </p>
+            ) : null}
+            <p className="agent-consent__where">
+              <Icon name={identity.local ? "laptop" : "globe"} />
+              <span>{connectionDestination(consent.redirectUri, false)}</span>
+            </p>
+          </>
+        )}
+        {warning ? (
+          <Notice tone="caution">
+            <p>{warning}</p>
+          </Notice>
+        ) : (
+          <p className="settings-footnote" role="note">
+            {agentUseWords.started}
+          </p>
+        )}
+        {ownCode && (
+          <div className="agent-consent__code">
+            <span className="field__label">Code</span>
+            <p className="agent-consent__code-value">{signInCodeShown(ownCode)}</p>
+            <p className="settings-footnote">{agentUseWords.compareCode}</p>
+          </div>
+        )}
+        {facts && facts.sameAgent > 1 ? (
+          <Notice live tone="caution">
+            <span>
+              {ownCode ? (
+                "Several requests have the same name. Compare the codes before allowing one."
+              ) : (
+                <SentenceText
+                  parts={agentSentence(
+                    "consent.sameAgentWaiting",
+                    { agent: named },
+                    { count: facts.sameAgent },
+                  )}
+                />
+              )}
+            </span>
+          </Notice>
+        ) : null}
+        {code ? (
+          <div className="field agent-consent__code-field">
+            <label className="field__label" htmlFor="agent-consent-code">
+              {agentWords("consent.code.label")}
+            </label>
+            <span className="field__hint" id="agent-consent-code-prompt">
+              <SentenceText parts={agentSentence("consent.code.prompt", { agent: named })} />
+            </span>
+            <span className="visually-hidden" id="agent-consent-code-warning">
+              {agentWords("consent.code.warning")}
+            </span>
+            <input
+              aria-describedby="agent-consent-code-prompt agent-consent-code-warning"
+              aria-invalid={code.wrong}
+              autoComplete="one-time-code"
+              className="text-input agent-consent__code-input"
+              disabled={disabled}
+              id="agent-consent-code"
+              inputMode="numeric"
+              onChange={(event) => code.onChange(event.target.value)}
+              placeholder={agentWords("consent.code.placeholder")}
+              spellCheck={false}
+              type="text"
+              value={code.value}
+            />
+            {code.wrong ? (
+              <InlineFailure>{agentWords("consent.code.mismatch")}</InlineFailure>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {dropped && (
+        <Notice live tone="caution">
+          {agentUseWords.dropped}
+        </Notice>
+      )}
       <AgentRules
+        appearance="consent"
+        connectingName={named}
         onReady={setRulesReady}
+        onReview={setShown}
         client={client}
         browser={browser}
         draft={draft}
@@ -750,19 +841,11 @@ function ConsentForm({
         onChange={onDraft}
         onMode={onMode}
       />
-      <label className="field">
-        <span className="field__label">{agentWords("consent.name.title")}</span>
-        <input
-          className="text-input"
-          disabled={disabled}
-          maxLength={120}
-          onChange={(event) => onLabel(event.target.value)}
-          placeholder={agentWords("consent.name.placeholder")}
-          value={label}
-        />
-      </label>
       <p className="settings-footnote">
-        <SentenceText parts={agentSentence(consentFinePrintId(draft.scope, mode), { agent })} />
+        {draft.scope === "everything" && (
+          <>{mode === "full-access" ? agentUseWords.settings : agentUseWords.askSettings} </>
+        )}
+        {agentUseWords.disconnect}
       </p>
       {changed ? (
         <Notice live tone="caution">
@@ -770,11 +853,27 @@ function ConsentForm({
         </Notice>
       ) : null}
       {error ? <InlineFailure>{error}</InlineFailure> : null}
+      {browserRefused && <Notice live>{agentUseWords.browserRefused}</Notice>}
+      {!draftChoosesSomething(draft) && (
+        <p className="settings-footnote">{agentUseWords.emptyConsent}</p>
+      )}
+      {finishesLocally && (
+        <p className="settings-footnote">
+          <SentenceText
+            parts={[
+              "Press Allow on the computer ",
+              named,
+              " runs on. If that’s another one, open the link there.",
+            ]}
+          />
+        </p>
+      )}
       <div className="form-actions">
         <button className="btn" disabled={disabled} onClick={() => onDecide(false)} type="button">
-          {busy === "deny" ? agentWords("consent.denying") : agentWords("consent.deny")}
+          {busy === "deny" ? agentWords("consent.denying") : "Not now"}
         </button>
         <button
+          {...bind}
           className="btn btn--primary"
           disabled={
             disabled ||
@@ -783,7 +882,9 @@ function ConsentForm({
             !label.trim() ||
             (code !== null && code.value.length !== 6)
           }
-          onClick={() => onDecide(true)}
+          onClick={() => {
+            if (review.ready()) onDecide(true);
+          }}
           type="button"
         >
           {busy === "allow" ? agentWords("consent.allowing") : agentWords("consent.allow")}
@@ -797,20 +898,19 @@ function ConsentForm({
  * The sign-in's code, when this page runs on the Home's origin in the browser that started it:
  * that browser's cookie is the only way to read it. Null anywhere else.
  */
-async function startingPageCode(
+async function startingPageStatus(
   consent: AgentConnectionConsent,
   signal: AbortSignal,
   fetch: typeof globalThis.fetch | undefined,
-): Promise<string | null> {
+) {
   const origin = new URL(consent.resource).origin;
   if (window.location.origin !== origin) return null;
-  const status = await agentSignInStatus({
+  return agentSignInStatus({
     origin,
     requestId: consent.requestId,
     signal,
     ...(fetch ? { fetch } : {}),
   }).catch(() => null);
-  return status?.status === "waiting" ? status.code : null;
 }
 
 /**
@@ -840,11 +940,17 @@ type Launch =
 export function McpAuthorizationLaunch({
   requestId,
   deploymentId,
+  onSignIn,
+  pending,
+  error,
   fetch: request,
   finish = assign,
 }: {
   readonly requestId: string | null;
   readonly deploymentId: string | null;
+  readonly onSignIn?: (() => void) | undefined;
+  readonly pending?: boolean;
+  readonly error?: string | null;
   /** How the page reads its sign-in's status; the browser's own by default. */
   readonly fetch?: typeof globalThis.fetch;
   /** Opens the completion once answered; `location.assign` by default. */
@@ -868,6 +974,7 @@ export function McpAuthorizationLaunch({
       ...(request ? { fetch: request } : {}),
     })
       .then((outcome) => {
+        if (controller.signal.aborted) return;
         if (outcome.kind === "decided") {
           setLaunch({ kind: "finishing" });
           finishing.current(outcome.completion);
@@ -906,8 +1013,25 @@ export function McpAuthorizationLaunch({
     <LaunchPage>
       <SectionHeader
         title={agentWords("consent.launch.title")}
-        lead={agentWords("consent.launch.lead", { device })}
+        lead={agentWords(onSignIn ? "consent.launch.signInLead" : "consent.launch.lead", {
+          device,
+        })}
       />
+      <div className="form-actions">
+        <a
+          className="btn btn--primary"
+          href={agentConnectionDeepLink(client.applicationId, target.data)}
+        >
+          {agentWords("consent.launch.open")}
+        </a>
+        {onSignIn ? (
+          <button className="btn" type="button" disabled={pending} onClick={onSignIn}>
+            {pending ? <span aria-hidden className="spinner spinner--tiny" /> : null}
+            {agentWords("consent.launch.signIn")}
+          </button>
+        ) : null}
+      </div>
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
       {launch.kind === "waiting" ? (
         <div className="card agent-consent__code">
           <span className="field__label">{agentWords("consent.code.label")}</span>
@@ -919,14 +1043,6 @@ export function McpAuthorizationLaunch({
         <span aria-hidden className="spinner spinner--tiny" />
         <span>{agentWords("consent.waiting")}</span>
       </p>
-      <div>
-        <a
-          className="btn btn--primary"
-          href={agentConnectionDeepLink(client.applicationId, target.data)}
-        >
-          {agentWords("consent.launch.open")}
-        </a>
-      </div>
       {device === "computer" ? (
         <div className="agent-consent__handoff">
           <span className="agent-consent__qr">
@@ -946,7 +1062,9 @@ function LaunchPage({ children }: { readonly children: ReactNode }) {
   return (
     <main className="page settings settings-layout settings--alone">
       <div className="settings-content">
-        <div className="settings-content__inner agent-consent">{children}</div>
+        <div className="settings-content__inner agent-consent agent-consent--launch">
+          {children}
+        </div>
       </div>
     </main>
   );

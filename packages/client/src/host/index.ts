@@ -143,6 +143,7 @@ export * from "./agent-work-trace.js";
 export * from "./connected-agents-now.js";
 export * from "./agent-view.js";
 export * from "./connected-agent-roster.js";
+export * from "./shared-list.js";
 export * from "./agent-work-copy.js";
 export * from "./task-starters.js";
 export * from "./home-suggestions.js";

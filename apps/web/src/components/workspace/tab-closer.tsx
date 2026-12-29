@@ -54,6 +54,8 @@ interface TabCloser {
   remember(tabId: TabId, sessionId: BrowserSessionId): void;
   close(tabIds: readonly TabId[]): void;
   closeByKey(tabId: TabId, held: boolean): void;
+  /** Whether the person closed this tab here, told once: what follows it is then their doing. */
+  closedHere(tabId: TabId): boolean;
   outcome(tabId: TabId): ClientAction<TabId, void> | null;
   subscribe(tabId: TabId, listener: () => void): () => void;
 }
@@ -77,6 +79,11 @@ export function useTabCloser(): (place: Pick<PlaceItem, "key">) => void {
 export function useTabKeyCloser(): (place: Pick<PlaceItem, "key">, held?: boolean) => void {
   const closer = useCloser();
   return useCallback((place, held = false) => closer.closeByKey(place.key, held), [closer]);
+}
+
+/** Whether the person closed a tab in this window, not an agent or another device. */
+export function useTabClosedHere(): (tabId: TabId) => boolean {
+  return useCloser().closedHere;
 }
 
 /** The selected native page supplies its revision-fenced command to every close gesture. */
@@ -180,6 +187,7 @@ function createTabCloser(
   const guards = new Map<TabId, CloseGuard>();
   const background = new Map<TabId, { sessionId: BrowserSessionId; dispose(): void }>();
   const confirming = new Set<TabId>();
+  const here = new Set<TabId>();
   /** The pinned tab the next ⌘W closes, until its hint goes. */
   let asked: { tabId: TabId; until: number; unsay: () => void } | null = null;
   const confirm = async (
@@ -220,6 +228,7 @@ function createTabCloser(
   };
   const closer: TabCloser & { dispose(): void } = {
     guards,
+    closedHere: (tabId) => here.delete(tabId),
     closeByKey(tabId, held) {
       const now = Date.now();
       if (hostClient.getSnapshot().tabs.strip.pinned.includes(tabId)) {
@@ -250,18 +259,25 @@ function createTabCloser(
       background.set(id, { sessionId, dispose });
     },
     close(tabIds) {
+      // What followed an earlier close has happened by now.
+      for (const id of here) if (!hostClient.getSnapshot().tabs.get(id)) here.delete(id);
       const ids = [...new Set(tabIds)].filter((id) => {
         if (confirming.has(id)) return false;
         const guard = guards.get(id);
         const opening = localOpening(hostClient, id);
         if (!guard && !opening?.ready && !background.has(id)) return true;
         confirming.add(id);
+        here.add(id);
         void confirm(id, guard, opening)
           .catch(() => undefined)
-          .finally(() => confirming.delete(id));
+          .finally(() => {
+            confirming.delete(id);
+            if (hostClient.getSnapshot().tabs.get(id)) here.delete(id);
+          });
         return false;
       });
       if (!ids.length) return;
+      for (const id of ids) here.add(id);
       let batch: ReturnType<HostClient["closeTabs"]> | undefined;
       const rows = ids.map((tabId) => {
         const action = createClientAction<TabId, void>(hostClient, {
@@ -302,7 +318,9 @@ function createTabCloser(
         // Held only while it has something to say: closed or dismissed lets it go.
         const settle = () => {
           const state = action.getSnapshot();
-          if (latest.get(tabId) !== action || state.running) return;
+          if (state.running) return;
+          if (state.outcome?.kind !== "confirmed") here.delete(tabId);
+          if (latest.get(tabId) !== action) return;
           if (state.outcome?.kind !== "confirmed" && state.issue !== null) return;
           release(action);
           publish();
@@ -322,6 +340,7 @@ function createTabCloser(
       background.clear();
       latest.clear();
       listeners.clear();
+      here.clear();
     },
   };
   return closer;

@@ -3,6 +3,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { storableJson } from "./storable-json.js";
 import { runAccount } from "./run-attempts.js";
 import { executionDate } from "./personal-transaction.js";
 import { finishAiSetup, requirePersonalOwner } from "./personal-settings-store.js";
@@ -1032,6 +1033,7 @@ export async function recordHarnessCatalogs(
             ? { ...catalog, detail: companyAccountSays.unreachable(name) }
             : accountAnswer({ ...harness, name }, catalog);
       }
+      catalog = storableJson(catalog);
       const refusedAt = harness?.authRefusedAt;
       if (refusedAt && proofAt !== undefined && refusedAt.getTime() < proofAt) {
         await transaction

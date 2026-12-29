@@ -1,7 +1,12 @@
+import { agentUseWords } from "@opensteer/client/access";
+import { AgentDisconnectDialog } from "../../agent-disconnect-dialog.js";
+import { AgentControl } from "../../agent-control.js";
 import { AgentRules } from "../../access/agent.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import {
+  agentStepParts,
+  agentDestinationClaim,
   grantDevices,
   agentBrowserOptions,
   agentWords,
@@ -11,6 +16,7 @@ import {
   connectedAgentConnected,
   connectedAgentDistinctions,
   connectedAgentLabelMaxLength,
+  connectedAgentRoster,
   connectedAgentRosterName,
   renameConnectedAgent,
   namedAgent,
@@ -19,18 +25,26 @@ import {
   connectedAgentDetail,
   chatScreenHost,
   makeDraftProfile,
+  isProfileRoomError,
+  browserOnUpdate,
   chatDraftRefusal,
   draftFromGrant,
   grantFromDraft,
   sameGrant,
   shownDraft,
   type AgentGrantDraft,
+  type BrowserRefusal,
   type ConnectedAgentStatus,
   type ConnectionModeDescription,
   type HostClient,
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
-import { useConnectedAgents, useLiveTasks } from "@opensteer/client/react";
+import {
+  useAgentStoppingDetail,
+  useConnectedAgentRoster,
+  useConnectedAgents,
+  useLiveTasks,
+} from "@opensteer/client/react";
 import { AgentGrantSchema, type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
 import { useShell } from "../../app-shell.js";
 import { Dialog } from "../../dialog.js";
@@ -73,11 +87,13 @@ export function ConnectedAgentPage({
   const workspace = useOptionalWorkspace();
   const navigate = useNavigate();
   const agents = useConnectedAgents(client);
+  const roster = useConnectedAgentRoster(client);
   // What this page sends is what the chat parity script covers.
   const chatHost = chatScreenHost(client);
   const liveTasks = useLiveTasks(client);
   const { snapshot } = shell;
   const connection = agents.connections?.find((row) => row.id === connectionId) ?? null;
+  const stoppingDetail = useAgentStoppingDetail(connection);
   // A chat's tasks as the Home's live task updates say they are now; its list is read again
   // when one of them moved past it, so a Stop names the Run that is at work.
   const chatTasks = chatTasksNow(connection?.bridge?.tasks ?? [], liveTasks);
@@ -89,6 +105,7 @@ export function ConnectedAgentPage({
   /** The person's last choice, which keeps a list they emptied open (`shownDraft`). */
   const [last, setLast] = useState<AgentGrantDraft | null>(null);
   const [confirming, setConfirming] = useState<"disconnect" | "narrow" | null>(null);
+  const [browserRefusal, setBrowserRefusal] = useState<BrowserRefusal | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   /** One change at a time, also for a second press before the first one shows. */
   const saving = useRef(false);
@@ -96,7 +113,7 @@ export function ConnectedAgentPage({
   const back = (
     <Link className="settings-link connected-agent__back" to="..">
       <Icon name="chevron-left" />
-      {agentWords("agent.back")}
+      Agents
     </Link>
   );
   if (!connection) {
@@ -135,6 +152,7 @@ export function ConnectedAgentPage({
   const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
   const detail = connectedAgentDetail(connection, names, { revoked: agents.revoked });
   const who = detail.row.identity.who;
+  const destination = agentDestinationClaim(who);
   // A withdrawn verification offers Disconnect once, in its own notice.
   const withdrawn = detail.row.phase === "active" && who.withdrawnSince !== null;
   const agent = detail.row.identity.label;
@@ -143,12 +161,19 @@ export function ConnectedAgentPage({
   // What a chat's grant may hold, as the Home says; the editor offers only that.
   const chatShape = connection.bridge?.grantShape as ChatGrantShape | undefined;
   const connected = connectedAgentConnected(detail.row.phase);
+  const line =
+    connected && !chat
+      ? (roster?.find((item) => item.connectionId === connectionId) ??
+        connectedAgentRoster({ connections: [connection], now: [] })[0])
+      : undefined;
+  const active = line?.state === "working" || line?.state === "asking";
+  const stopped = line?.state === "stopped" && !line.connection.refused;
   const held = shownDraft(last, detail.grant, chatShape);
   const shown =
     preview?.revision === detail.revision ? preview : { draft: held, mode: detail.accessMode };
   const pending = agents.pending === connection.id ? agents.pendingAction : null;
   const busy = pending !== null || preview !== null;
-  const browser = agentBrowserOptions(snapshot);
+  const browser = agentBrowserOptions(snapshot, browserRefusal);
   const save = async (next: Partial<Omit<Preview, "revision">>) => {
     if (!agents.update || busy || saving.current) return;
     const mode = next.mode ?? detail.accessMode;
@@ -165,19 +190,28 @@ export function ConnectedAgentPage({
     const show = (shown: AgentGrantDraft) =>
       setPreview({ revision: detail.revision, draft: shown, mode });
     show(draft);
+    function noRoom() {
+      if (draft.newProfile)
+        setBrowserRefusal({
+          runnerId: draft.newProfile.homeRunnerId,
+          placements: snapshot.browserPlacements,
+        });
+    }
     try {
       const making = draft.scope === "selected" && draft.newProfile !== null;
       try {
         draft = await makeDraftProfile(chatHost, agent, draft);
-      } catch {
-        setSaveError(agentWords("consent.error.newProfile"));
+      } catch (error) {
+        if (isProfileRoomError(error)) noRoom();
+        else setSaveError(agentWords("consent.error.newProfile"));
         return;
       }
-      setLast(draft);
+      const newBrowser = browserOnUpdate(draft);
+      if (!newBrowser) setLast(draft);
       show(draft);
       const grant = grantFromDraft(draft);
       const changes = {
-        ...(sameGrant(grant, detail.grant) ? {} : { grant }),
+        ...(newBrowser ? { newBrowser, grant } : sameGrant(grant, detail.grant) ? {} : { grant }),
         ...(mode === detail.accessMode ? {} : { accessMode: mode }),
       };
       if (!Object.keys(changes).length) return;
@@ -185,7 +219,9 @@ export function ConnectedAgentPage({
         expectedRevision: detail.revision,
         ...changes,
       });
-      if (making && result.kind !== "saved") setSaveError(agentWords("agent.profileKept"));
+      if (result.kind === "failed" && result.noRoom) noRoom();
+      else if (making && !newBrowser && result.kind !== "saved")
+        setSaveError(agentWords("agent.profileKept"));
     } finally {
       saving.current = false;
       setPreview(null);
@@ -196,6 +232,29 @@ export function ConnectedAgentPage({
     if (held.scope === "everything" && draft.scope === "selected") setConfirming("narrow");
     else void save({ draft });
   };
+  const activity = (children: ReactNode) => (
+    <Link
+      className="settings-link"
+      onClick={(event) => {
+        if (!workspace) return;
+        event.preventDefault();
+        workspace.nav.openConversation(agentViewPath(connection.id));
+      }}
+      to={agentViewPath(connection.id)}
+    >
+      {children}
+    </Link>
+  );
+  const historyRow = !chat && (
+    <div className="rule-heading agent-history">
+      {activity(
+        <>
+          {agentUseWords.activity}
+          <Icon name="chevron-right" />
+        </>,
+      )}
+    </div>
+  );
   return (
     <>
       {back}
@@ -215,7 +274,45 @@ export function ConnectedAgentPage({
             onRename={connected && !connection.bridge && agents.update ? agents.update : null}
           />
         </div>
-        {chat ? null : <AgentWhoLine nameShown={agent !== who.heading} who={who} />}
+        {line && (active || stopped) && (
+          <div
+            className={
+              active
+                ? "rule-heading agent-current agent-current--working"
+                : "rule-heading agent-current"
+            }
+          >
+            <span aria-live="polite">
+              {active ? (
+                activity(
+                  <>
+                    <SentenceText parts={agentStepParts(line)} quoteNames={false} />
+                    <Icon name="chevron-right" />
+                  </>,
+                )
+              ) : stoppingDetail ? (
+                <>
+                  {agentWords("agents.row.stopping")}
+                  <span className="connected-agent__status-detail card__row-detail">
+                    {stoppingDetail}
+                  </span>
+                </>
+              ) : (
+                agentWords("agent.status.stoppedUntilResume")
+              )}
+            </span>
+            <AgentControl client={client} line={line} />
+          </div>
+        )}
+        {chat ? null : destination ? (
+          <p className="agent-who">
+            <span>
+              <SentenceText parts={destination} />
+            </span>
+          </p>
+        ) : (
+          <AgentWhoLine nameShown={agent !== who.heading} who={who} />
+        )}
         <AgentWithdrawnNotice
           onDisconnect={withdrawn && !busy ? () => setConfirming("disconnect") : null}
           who={who}
@@ -248,37 +345,27 @@ export function ConnectedAgentPage({
             onRunEnded={() => void agents.refresh?.()}
           />
         ) : null}
-        {chat ? null : (
-          <SettingsGroup heading={null} headingId="connected-agent-view">
-            <SettingsRow
-              title="Activity"
-              detail={`Everything ${agent} did here, what it asks, and Stop or Resume.`}
-              action={
-                <Link
-                  className="btn btn--small"
-                  onClick={(event) => {
-                    // Its view opens in the workspace beneath Settings, keeping its place.
-                    if (!workspace) return;
-                    event.preventDefault();
-                    workspace.nav.openConversation(agentViewPath(connection.id));
-                  }}
-                  to={agentViewPath(connection.id)}
-                >
-                  Open
-                </Link>
-              }
-            />
-          </SettingsGroup>
+        {!chat && detail.editable && (
+          <div className="rule-heading agent-may-use">
+            <h2 className="settings-group__title">May use{stopped ? " when resumed" : ""}</h2>
+            <span className="settings-footnote" role="status">
+              {preview ? "Saving…" : null}
+            </span>
+          </div>
         )}
         <SettingsError message={saveError ?? agents.error} />
         {detail.editable ? (
           <AgentRules
             client={client}
+            appearance="connected"
+            activity={historyRow}
             draft={shown.draft}
-            madeFor={agent}
+            madeFor={{ id: connection.id, name: agent }}
+            connectionId={connectionId}
             mode={shown.mode}
             disabled={busy}
             browser={browser}
+            browserRefusal={browserRefusal}
             {...(chatShape
               ? {
                   chat: {
@@ -291,21 +378,31 @@ export function ConnectedAgentPage({
             onChange={changeAccess}
             onMode={(mode) => void save({ mode })}
           />
-        ) : null}
-        <SettingsGroup heading={agentWords("agent.about.title")} headingId="connected-agent-about">
-          {detail.about.map((row) => (
-            <SettingsRow
-              key={row.label}
-              title={row.label}
-              action={
-                <span className="card__row-value">
-                  <SentenceText parts={row.valueParts} />
-                </span>
-              }
-            />
-          ))}
-        </SettingsGroup>
+        ) : (
+          historyRow
+        )}
+        <details className="agent-activity">
+          <summary>
+            {chat ? agentWords("agent.about.title") : agentUseWords.connectionDetails}
+          </summary>
+          <SettingsGroup heading={null} headingId="connected-agent-about">
+            {detail.about.map((row) => (
+              <SettingsRow
+                key={row.label}
+                title={row.label}
+                action={
+                  <span className="card__row-value">
+                    <SentenceText parts={row.valueParts} />
+                  </span>
+                }
+              />
+            ))}
+          </SettingsGroup>
+        </details>
         <div className="connected-agent__end">
+          {!chat && line && !stopped && !active && (
+            <AgentControl client={client} line={line} quiet />
+          )}
           {connected && withdrawn ? null : connected ? (
             // Its own key: "Remove from list" takes its place, and not the keyboard that was on it.
             <button
@@ -346,40 +443,17 @@ export function ConnectedAgentPage({
           ) : null}
         </div>
         {confirming === "disconnect" ? (
-          <Dialog
-            title={
-              <SentenceText
-                parts={agentSentence("agent.disconnect.title", { agent: { name: agent } })}
-              />
-            }
+          <AgentDisconnectDialog
+            agent={{ name: agent }}
             onClose={() => setConfirming(null)}
-            footer={
-              <>
-                <button
-                  className="btn btn--ghost"
-                  onClick={() => setConfirming(null)}
-                  type="button"
-                >
-                  {agentWords("common.cancel")}
-                </button>
-                <button
-                  className="btn btn--danger"
-                  onClick={() => {
-                    setConfirming(null);
-                    // Disconnected, there is nothing left to press: what it says now goes on.
-                    void agents
-                      .revoke?.(connection.id)
-                      .then(() => restoreFocus(null, () => status.current));
-                  }}
-                  type="button"
-                >
-                  {agentWords("agent.disconnect.confirm")}
-                </button>
-              </>
-            }
-          >
-            <p>{agentWords("agent.disconnect.body")}</p>
-          </Dialog>
+            onConfirm={() => {
+              setConfirming(null);
+              // Disconnected, there is nothing left to press: what it says now goes on.
+              void agents
+                .revoke?.(connection.id)
+                .then(() => restoreFocus(null, () => status.current));
+            }}
+          />
         ) : null}
         {confirming === "narrow" ? (
           <Dialog

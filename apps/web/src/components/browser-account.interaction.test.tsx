@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MockHostClient } from "@opensteer/client/mock";
 import { rpcFailure } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { returnToPlace } from "../account/sign-in-stands.js";
 import { BrowserAccount, SignInAgain } from "./browser-account.js";
 import { composerDraftKey, composerDrafts } from "./composer-drafts.js";
 import { useSignOutRequest } from "./places/place-account.js";
@@ -177,6 +178,11 @@ describe("a sign-in in this browser that ended", () => {
     const replace = await ended(Promise.resolve(Response.json({ stands: true })));
     await vi.waitFor(() => expect(text()).toContain("Opensteer moved to another computer"));
     expect(text()).not.toContain("ended");
+    const choices = document.querySelectorAll(".setup-frame__column button");
+    expect([...choices].map((choice) => choice.textContent)).toEqual([
+      "Continue",
+      "Sign in another way",
+    ]);
     expect(replace).not.toHaveBeenCalled();
     await act(async () => button("Continue").click());
     expect(replace).toHaveBeenCalledExactlyOnceWith(`${portalOrigin}/auth/sign-in?silent=1`);
@@ -194,6 +200,7 @@ describe("a sign-in in this browser that ended", () => {
   });
 
   it("is asked for where it ran out or somebody ended it", async () => {
+    window.localStorage.setItem("opensteer.account-email", "alex@example.test");
     let answer!: (response: Response) => void;
     const replace = await ended(new Promise((resolve) => (answer = resolve)));
     // Nothing is said of signing in before it is known.
@@ -201,5 +208,15 @@ describe("a sign-in in this browser that ended", () => {
     await act(async () => answer(Response.json({ stands: false })));
     await vi.waitFor(() => expect(text()).toContain("Sign in again"));
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("returns from a chosen provider to the page this tab left", async () => {
+    const replace = await ended(Promise.resolve(Response.json({ stands: false })));
+    window.history.replaceState(null, "", "/settings/devices?tab=mine#phone");
+    await act(async () => button("Continue with Google").click());
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${portalOrigin}/auth/sign-in?provider=google`);
+    window.history.replaceState(null, "", "/");
+    returnToPlace();
+    expect(window.location.href).toBe(`${connectAddress}settings/devices?tab=mine#phone`);
   });
 });

@@ -1178,6 +1178,17 @@ export async function createHostRuntime(
         deployment.canonicalOrigin,
         ...(await deploymentPredecessorPublicOrigins(database)),
       ],
+      refreshHostedProfiles: async () => browser.hosted?.refresh?.(),
+      hostedProfileErased: (id) => browser.hosted?.ofBrowser(id)?.missing === "erased",
+      makeHostedProfile: async (ownerId, runnerId, name, idempotencyKey) => {
+        if (!config.managedHome) return null;
+        const homes = await store.listEligibleBrowserRunners(ownerId);
+        const home = homes.find((candidate) =>
+          runnerId ? candidate.id === runnerId : candidate.kind === "main",
+        );
+        if (home && home.kind !== "main") return null;
+        return browser.orderConsentBrowser(home?.id, idempotencyKey, name);
+      },
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
       // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
       onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),
@@ -1960,9 +1971,7 @@ export async function createHostRuntime(
     // away. The seal waits for the ones already admitted, an agent's and a viewer's included.
     const sealedHome = new SealedHome({
       read: () => readMainComputer(database),
-      stopMove: async () => {
-        await mainComputerChange?.stopForNarrowing();
-      },
+      stopMove: async () => mainComputerChange?.stopForNarrowing(),
     });
     await sealedHome.load();
     const browser = new BrowserService({
@@ -2009,6 +2018,7 @@ export async function createHostRuntime(
         }),
       deploymentId: deployment.id,
       onMissingActor: (sessionId, bindingId) => logMissingBrowserActor(sessionId, bindingId),
+      onAttemptEvidence: () => connectionMaintenance?.wake(),
       // A closed tab or ended browser session has no remaining Watch place.
       onHoldsDropped: (ownerId, tabIds) => {
         for (const tabId of tabIds) agentWorkLate?.liveWork.forgetTab(ownerId, tabId);
@@ -2910,6 +2920,7 @@ export async function createHostRuntime(
           connectionMaintenance?.wake();
           break;
         case "agentGrantChanged":
+          browser.forgetCookieConsents();
           pluginListings?.wake();
           break;
         case "pluginPageChanged":
@@ -3128,6 +3139,7 @@ export async function createHostRuntime(
       },
       (spec) => sources.packageSource(spec),
     );
+    let pluginPublisher: PluginPublisher | undefined;
     const servers = new ServerPart({
       store: pluginServerStore,
       sources,
@@ -3144,6 +3156,12 @@ export async function createHostRuntime(
       // The iMessage channel goes to the version its Mac is on.
       tookOver: () => channelService?.syncRuntimes(),
       outdated: () => pluginUpdates?.check(),
+      reconciled: () =>
+        void (async () => {
+          if (restorePending()) return;
+          const owner = await personalDeploymentOwner(database);
+          if (owner) await pluginPublisher?.finishRemovals(owner);
+        })().catch((error: unknown) => app.log.warn({ err: error }, "Plugin follow-up failed")),
       restorePending,
     });
     serverPart = servers;
@@ -3369,15 +3387,17 @@ export async function createHostRuntime(
       home.earlier = earlier;
       home.room = placement.room;
       home.keep(main, true);
-      let coloursChanged = false;
+      let profilesChanged = false;
       for (const { catalog, colour, missing } of browsers) {
         const one = home.keep(catalog);
         if (one.colour !== colour) {
           one.colour = colour;
-          coloursChanged = true;
+          profilesChanged = true;
         }
         // What was erased stays so, also when the Account no longer speaks of it.
-        if (missing !== "unlisted" || one.missing !== "erased") one.missing = missing;
+        const wasErased = one.missing === "erased";
+        if (missing !== "unlisted" || !wasErased) one.missing = missing;
+        if (wasErased !== (one.missing === "erased")) profilesChanged = true;
       }
       for (const browserId of empty) home.drop(browserId);
       browser.hosted = home;
@@ -3385,8 +3405,8 @@ export async function createHostRuntime(
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
         announceResources("browser-home", "browser-placement", "browser-availability", "tab");
-      if (coloursChanged) announceResources("browser-profile");
-      return changed || coloursChanged;
+      if (profilesChanged) announceResources("browser-profile");
+      return changed || profilesChanged;
     };
     /**
      * Tells the Account what the person did here since it last answered: the names they gave and the
@@ -5211,6 +5231,9 @@ export async function createHostRuntime(
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
     });
+    const watchStop = (userId: UserId, id: string, stoppedAt: Date) =>
+      connectionStore.watchStop(userId, id, stoppedAt).catch(reportMutationFailure);
+    await threadService.recoverAgentStops(database, watchStop);
     const movedWork = new FollowingWork({
       store,
       connectedBoot: (environmentId) =>
@@ -5527,6 +5550,7 @@ export async function createHostRuntime(
       changed: pluginsChanged,
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
+    pluginPublisher = publisher;
     const pluginChanges = new KeyedMutationQueue();
     const pluginSteps = {
       catalog: pluginCatalog,
@@ -5786,6 +5810,7 @@ export async function createHostRuntime(
         ),
     });
     const agentTools = (agentToolsLate = new OpensteerMcpService({
+      linkOrigin: () => homeAddresses.questionOrigin(),
       savedLogins,
       pluginExecutions,
       requestHold,
@@ -5824,9 +5849,7 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          get origin() {
-            return new URL(homeAddresses.connectionOrigin());
-          },
+          browserConnectionOrigin: (origin) => homeAddresses.browserConnectionOrigin(origin),
         }),
         agentPerson: new AgentPersonTools({
           agentWork,
@@ -6174,6 +6197,10 @@ export async function createHostRuntime(
           ownerCommandRun = run;
         },
         connections,
+        onAgentStop: async (userId, id, stoppedAt) => {
+          await watchStop(userId, id, stoppedAt);
+          connectionMaintenance?.wake();
+        },
         connectionEffects: { stopLineage },
         agentOperations: agentWork,
         stopTaskPluginServers: (taskId, mode) => servers.stopTaskServers(taskId, mode),
@@ -6386,6 +6413,9 @@ export async function createHostRuntime(
         }
         await agentsMayChange();
         await connectionEffects.driveCleanups();
+        await connectionStore.publishFinishedStops((userId) =>
+          realtime.publishConnectionsChanged(userId),
+        );
         return connectionStore.nextMaintenance(new Date(Date.now() + 30_000));
       },
     });

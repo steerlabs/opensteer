@@ -777,9 +777,7 @@ integration("session-scoped browser agent backends", () => {
     cdp.send(JSON.stringify({ id: 1, method: "Tracing.start", params: {} }));
     expect(await refused).toMatchObject({
       error: {
-        message: expect.stringMatching(
-          /^Tracing\.start is not available to a connected agent\. Its CDP acts on its own pages through /u,
-        ),
+        message: expect.stringMatching(/^Tracing\.start is not available in this browser\./u),
       },
     });
     expect(

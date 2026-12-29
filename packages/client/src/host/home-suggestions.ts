@@ -28,7 +28,7 @@ export const homeSetupStarter: TaskStarter & {
 } = {
   id: "home-setup",
   title: "Set up Opensteer",
-  detail: "Connect tools, set preferences, and tailor Opensteer",
+  detail: "Drafts a message for you to send",
   text: "Set up Opensteer. Load opensteer:home-setup and follow it.",
   featured: true,
   home: true,

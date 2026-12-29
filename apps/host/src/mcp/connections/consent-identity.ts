@@ -94,8 +94,8 @@ export function describeIdentity(identity: AgentConnectionIdentityAtConsent): Id
         selfAsserted: true,
         heading: identity.clientName,
         detail: identity.isLoopback
-          ? "an app on this computer"
-          : (identity.redirectOrigin ?? "an app on this computer"),
+          ? "an app on a computer"
+          : (identity.redirectOrigin ?? "an app on a computer"),
         origins:
           identity.isLoopback || !identity.redirectOrigin
             ? []

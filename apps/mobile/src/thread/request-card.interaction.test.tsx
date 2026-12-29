@@ -75,6 +75,7 @@ vi.mock("../navigation-ref.js", () => ({
   navigationRef: { isReady: () => true, navigate: native.navigate },
   pushSubagent: native.pushSubagent,
 }));
+vi.mock("../ui/pop-up.js", () => ({ usePopUps: () => ({ show: vi.fn() }) }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   StatusDot: () => null,

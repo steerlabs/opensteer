@@ -1,6 +1,7 @@
-import { createId, TabIdSchema } from "@opensteer/core";
+import { createId, everythingAgentGrant, TabIdSchema } from "@opensteer/core";
+import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openRealtime } from "./machine-access-protocol.test-support.js";
 import { startPrivateMachineHost, waitForCondition } from "./private-machine-host.test-support.js";
 
@@ -33,6 +34,19 @@ integration("presence told again as a socket attaches", () => {
     (messages as Frame[]).filter(
       (message) => message.type === "host.place-activity" && message.activity?.tabId === tabId,
     );
+
+  it("tells the browsers that an agent's grant changed", async () => {
+    const forget = vi.spyOn(host.runtime.browser, "forgetCookieConsents");
+    await new AgentConnectionStore(host.store.database).create({
+      userId: host.ownerId,
+      label: "Agent",
+      clientName: "Agent",
+      accessMode: "full-access",
+      resource: "http://127.0.0.1/mcp",
+      grant: everythingAgentGrant,
+    });
+    await waitForCondition(async () => forget.mock.calls.length > 0);
+  });
 
   it("re-tells unexpired presence with its own sequence and expiry, and not once it ended", async () => {
     const owner = await openRealtime(host, host.ownerHeaders, ["browser-profile"]);

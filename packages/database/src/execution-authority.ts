@@ -1,4 +1,5 @@
 import {
+  nonTerminalRunStatuses,
   OpensteerError,
   threadAccessModeAtMost,
   type AssignmentId,
@@ -10,6 +11,8 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { hasBackgroundWork } from "./background-work-store.js";
+import { startedByAgent } from "./connection-liveness.js";
 import { executePrepared } from "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -19,7 +22,7 @@ import {
   liveDelegatingConnection,
   threadExecutionAdmitted,
 } from "./resource-access.js";
-import { cancelledAssignmentLineage } from "./work-predicates.js";
+import { cancelledAssignmentLineage, outstandingDelegation } from "./work-predicates.js";
 type Database = Kysely<DatabaseSchema>;
 export interface ActiveExecutionBindingInput {
   readonly lostExecution?: boolean;
@@ -132,6 +135,77 @@ export async function threadsExecutingOnRunner(
     .orderBy("runs.threadId")
     .execute();
 }
+/** The tasks at work for each starter, including work through a plugin. */
+export function agentTasks(database: Database, ownerId: UserId, connectionIds: readonly string[]) {
+  return database
+    .selectFrom("threads")
+    .innerJoin("agentConnections", (join) =>
+      join.on((eb) =>
+        eb.or([
+          eb("agentConnections.id", "=", eb.ref("threads.originConnectionId")),
+          eb.and([
+            eb("threads.originConnectionId", "is", null),
+            eb.exists(
+              eb
+                .selectFrom("runs")
+                .select("runs.id")
+                .whereRef("runs.threadId", "=", "threads.id")
+                .whereRef("runs.connectionId", "=", "agentConnections.id")
+                .where("runs.status", "in", nonTerminalRunStatuses),
+            ),
+          ]),
+        ]),
+      ),
+    )
+    .innerJoin("agentConnections as starter", (join) =>
+      join.on(startedByAgent(sql.ref("starter.id"))),
+    )
+    .select(["threads.id", "threads.title", "starter.id as connectionId"])
+    .where("threads.createdBy", "=", ownerId)
+    .where("starter.userId", "=", ownerId)
+    .where("threads.removedAt", "is", null)
+    .where((eb) =>
+      connectionIds.length ? eb("starter.id", "in", connectionIds) : sql<boolean>`false`,
+    )
+    .where((eb) =>
+      eb.or([
+        hasBackgroundWork("threads"),
+        sql<boolean>`not threads.input_queue_paused and exists (
+          select 1 from delegations where parent_thread_id = threads.id and ${outstandingDelegation()})`,
+        sql<boolean>`threads.limit_recovery->>'autoResume' = 'true'`,
+        eb.exists(
+          eb
+            .selectFrom("runs")
+            .select("runs.id")
+            .whereRef("runs.threadId", "=", "threads.id")
+            .where("runs.status", "in", nonTerminalRunStatuses),
+        ),
+      ]),
+    )
+    .orderBy("threads.id");
+}
+
+/** The task Stop ledger survives reloads and counts each task once, even if cleanup retried. */
+export function agentStops(database: Database, ownerId: UserId, connectionIds: readonly string[]) {
+  return database
+    .selectFrom("agentConnections as starter")
+    .where("starter.userId", "=", ownerId)
+    .where("starter.id", "in", connectionIds)
+    .where("starter.stoppedAt", "is not", null)
+    .select([
+      "starter.id",
+      sql<number>`(select count(distinct thread_id)::int from commands
+        where requested_by = starter.user_id and type = 'thread.stop'
+          and authority_source->>'stoppedByConnection' = starter.id
+          and (authority_source->>'agentStoppedAt')::timestamptz = starter.stopped_at)`.as("tasks"),
+      sql<boolean>`exists (select 1 from triggers join agent_connections
+        on agent_connections.id = triggers.origin_connection_id
+        where triggers.status = 'active' and ${startedByAgent(sql.ref("starter.id"))})`.as(
+        "automations",
+      ),
+    ]);
+}
+
 export async function assignmentWasCancelled(
   database: Database,
   assignmentId: AssignmentId | null,
