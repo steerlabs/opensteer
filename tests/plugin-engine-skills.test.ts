@@ -1,7 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
-import ts from "typescript-5";
 import { expect, test } from "vitest";
 import { agentTools } from "../packages/agent-tools/src/tools/index.js";
 import { pluginEngineIntro } from "../packages/plugin-engine/app-templates/src/implementation/pluginEngine-intro.gen.ts";
@@ -114,63 +114,57 @@ test("relative links and heading anchors across skill files resolve", () => {
 });
 
 test("TypeScript examples in active skills typecheck against the apps SDK", () => {
-  const appsRoot = resolve("packages/plugin-engine/apps");
-  const virtualSources = new Map<string, { source: string; origin: string }>();
-
-  for (const { path, text } of files) {
-    if (path.includes("/upgrades/")) continue;
-    for (const block of extractTsBlocks(path, text)) {
-      const virtualPath = resolve(appsRoot, block.fileName).split("\\").join("/");
-      virtualSources.set(virtualPath, { source: block.source, origin: `${path}:${block.line}` });
+  // Where the examples import what a file of the SDK can, and no other test looks.
+  const cache = resolve("packages/plugin-engine/apps/node_modules/.cache");
+  mkdirSync(cache, { recursive: true });
+  const directory = mkdtempSync(join(cache, "skill-examples-"));
+  try {
+    const origins = new Map<string, string>();
+    for (const { path, text } of files) {
+      if (path.includes("/upgrades/")) continue;
+      for (const block of extractTsBlocks(path, text)) {
+        writeFileSync(join(directory, block.fileName), block.source);
+        origins.set(block.fileName, `${path}:${block.line}`);
+      }
     }
+    expect(origins.size).toBeGreaterThan(0);
+
+    const compilerOptions = {
+      target: "es2022",
+      module: "esnext",
+      moduleResolution: "bundler",
+      jsx: "react-jsx",
+      strict: true,
+      exactOptionalPropertyTypes: true,
+      noUncheckedIndexedAccess: true,
+      skipLibCheck: true,
+      allowImportingTsExtensions: true,
+      noEmit: true,
+      types: [],
+    };
+    writeFileSync(
+      join(directory, "tsconfig.json"),
+      JSON.stringify({ compilerOptions, files: [...origins.keys()] }),
+    );
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [resolve("node_modules/typescript/bin/tsc"), "--pretty", "false", "-p", directory],
+      { cwd: directory, encoding: "utf8" },
+    );
+    // One entry for each error. Those inside the SDK are its own type check's to report.
+    const errors = stdout
+      .split(/\n(?=\S)/u)
+      .filter(Boolean)
+      .flatMap((error) => {
+        const [, file, rest] = /^(.+?)(\(\d+,\d+\): [\s\S]*)$/u.exec(error) ?? [];
+        if (!file) return [error];
+        const origin = origins.get(file);
+        return origin ? [origin + rest] : [];
+      });
+    // The compiler ends with 0, or with 1 or 2 when it found errors.
+    const ran = status !== null && status <= 2;
+    expect({ ran, stderr, errors }).toEqual({ ran: true, stderr: "", errors: [] });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
-
-  expect(virtualSources.size).toBeGreaterThan(0);
-
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    jsx: ts.JsxEmit.ReactJSX,
-    strict: true,
-    exactOptionalPropertyTypes: true,
-    noUncheckedIndexedAccess: true,
-    skipLibCheck: true,
-    allowImportingTsExtensions: true,
-    noEmit: true,
-    types: [],
-  };
-
-  const baseHost = ts.createCompilerHost(options, true);
-  const host: ts.CompilerHost = {
-    ...baseHost,
-    fileExists: (fileName) =>
-      virtualSources.has(fileName.split("\\").join("/")) || baseHost.fileExists(fileName),
-    readFile: (fileName) =>
-      virtualSources.get(fileName.split("\\").join("/"))?.source ?? baseHost.readFile(fileName),
-    getSourceFile: (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
-      const entry = virtualSources.get(fileName.split("\\").join("/"));
-      if (entry) return ts.createSourceFile(fileName, entry.source, languageVersion, true);
-      return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
-    },
-  };
-
-  const program = ts.createProgram([...virtualSources.keys()], options, host);
-  const diagnostics = [...virtualSources.keys()].flatMap((fileName) => {
-    const sourceFile = program.getSourceFile(fileName);
-    if (!sourceFile) return [];
-    return [
-      ...program.getSyntacticDiagnostics(sourceFile),
-      ...program.getSemanticDiagnostics(sourceFile),
-    ];
-  });
-
-  const formatted = diagnostics.map((diag) => {
-    const file = diag.file!;
-    const meta = virtualSources.get(file.fileName.split("\\").join("/"))!;
-    const { line, character } = file.getLineAndCharacterOfPosition(diag.start ?? 0);
-    return `${meta.origin} (+${line + 1}:${character + 1}): ${ts.flattenDiagnosticMessageText(diag.messageText, "\n")}`;
-  });
-
-  expect(formatted).toEqual([]);
 });
