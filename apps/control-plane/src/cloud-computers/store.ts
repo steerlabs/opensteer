@@ -1965,7 +1965,8 @@ export class CloudComputerStore {
         .where("id", "=", id)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (check.operation === "orphan") return !row || row.tombstonedAt !== null;
+      // Only a record can say that a computer is gone.
+      if (check.operation === "orphan") return !!row && row.tombstonedAt !== null;
       if (check.operation === "finish-provider-write") {
         if (!row || row.tombstonedAt) return false;
         await tx
