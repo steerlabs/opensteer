@@ -18,6 +18,7 @@ import { fileIcon, type FileOpenInput } from "@opensteer/client/references";
 import type { ThreadId } from "@opensteer/core";
 import type { FileSource } from "@opensteer/protocol";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
+import { observePageVisibility, pageVisible } from "../../page-visibility.js";
 import { handleModalKeyDown } from "../dialog.js";
 import { saveFile } from "../file-actions.js";
 import { openImageRead, useImageActions, type ImageActions } from "../image-actions.js";
@@ -164,6 +165,18 @@ export function FileViewer({
             </header>
             <div className="file-viewer__body">
               {download.error ? <InlineFailure>{download.error}</InlineFailure> : null}
+              {input.source.kind === "path" &&
+              state?.status === "ok" &&
+              state.preview.kind === "text" ? (
+                <FileRefresh
+                  key={JSON.stringify([threadId, input.source, attempt, state.resource.revision])}
+                  pending={download.pending}
+                  refresh={() => {
+                    close.current?.focus();
+                    retry();
+                  }}
+                />
+              ) : null}
               <FileBody
                 download={download}
                 client={client}
@@ -180,6 +193,33 @@ export function FileViewer({
         </div>
       </WindowLayer>
     </NativeBrowserOverlay>
+  );
+}
+
+/** Opening a path can wake its computer. Only ask again at the reader's request. */
+function FileRefresh({
+  pending,
+  refresh,
+}: {
+  readonly pending: boolean;
+  readonly refresh: () => void;
+}) {
+  const [returned, setReturned] = useState(false);
+  useEffect(() => {
+    let hidden = false;
+    return observePageVisibility(() => {
+      if (!pageVisible()) hidden = true;
+      else if (hidden) setReturned(true);
+    });
+  }, []);
+  if (!returned) return null;
+  return (
+    <p className="file-viewer__banner" role="status">
+      This file may have changed.
+      <button className="btn btn--small" disabled={pending} onClick={refresh} type="button">
+        Refresh
+      </button>
+    </p>
   );
 }
 
