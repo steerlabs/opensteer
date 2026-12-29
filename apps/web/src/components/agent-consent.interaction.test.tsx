@@ -383,6 +383,55 @@ describe("agent consent", () => {
     expect(container.textContent).not.toContain("In its own browser");
   });
 
+  it.each(["click", "pointer", "Space", "click after sleep"])(
+    "answers an early Allow by %s and only accepts the next press after review",
+    async (press) => {
+      host = consentHost();
+      const dispatch = vi.spyOn(host, "dispatch");
+      const { container } = await mount(host);
+      const button = buttonNamed(container, "Allow");
+      await vi.waitFor(() => expect(button.disabled).toBe(false));
+      const line = "Check the details, then press Allow again.";
+      const feedback = container.querySelector('.form-actions [role="status"]');
+      expect(feedback?.textContent ?? "").toBe("");
+      if (press === "click after sleep") {
+        act(() => {
+          vi.advanceTimersByTime(1_000);
+          vi.advanceTimersToNextTimer();
+        });
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
+      }
+      await act(async () => {
+        if (press === "pointer") {
+          const options = { bubbles: true, pointerId: 3 };
+          button.dispatchEvent(new PointerEvent("pointerdown", options));
+          button.dispatchEvent(new PointerEvent("pointerup", options));
+          button.dispatchEvent(new PointerEvent("click", { ...options, detail: 1 }));
+        } else if (press === "Space") {
+          button.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+          button.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        } else button.click();
+      });
+      expect(authorizeCalls(dispatch)).toHaveLength(0);
+      expect(feedback?.textContent).toBe(line);
+      if (press === "click after sleep") {
+        act(() => {
+          vi.advanceTimersByTime(999);
+        });
+        expect(feedback?.textContent).toBe(line);
+      }
+      act(() => {
+        vi.advanceTimersByTime(press === "click after sleep" ? 1 : 1_000);
+      });
+      expect(feedback?.textContent).toBe("");
+      expect(feedback?.getAttribute("data-hint")).toBe(line);
+      expect(authorizeCalls(dispatch)).toHaveLength(0);
+      await act(async () => button.click());
+      await vi.waitFor(() => expect(authorizeCalls(dispatch)).toHaveLength(1));
+      expect(authorizeCalls(dispatch)[0]).toMatchObject({ decision: { kind: "approve" } });
+    },
+  );
+
   it("restarts the Allow delay for a changed detail with the same grant", async () => {
     const original = access.agentConsentFacts;
     let changed = false;

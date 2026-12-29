@@ -43,6 +43,7 @@ import type { ThreadAccessMode } from "@opensteer/core";
 import { agentConnectionConsentRefusals, type AgentConnectionConsent } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AccessibilityInfo } from "react-native";
 import { AgentAuthorizationForm } from "./agent-authorization-form.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { useScreenShowing } from "../thread/screen-showing.js";
@@ -203,9 +204,18 @@ function AgentAuthorization(props: {
   // The system draws this form and tells no positions: time on screen and what it says still count.
   const { ref } = review;
   useLayoutEffect(() => ref(systemForm), [ref]);
+  const [allowAgain, setAllowAgain] = useState(false);
+  useEffect(() => {
+    if (review.armed || disabled) setAllowAgain(false);
+  }, [review.armed, disabled]);
   const decide = async (approve: boolean) => {
     if (load.kind !== "ready" || busy !== null || (approve && !label.trim())) return;
-    if (approve && (code.length !== 6 || !valid || !review.ready())) return;
+    if (approve && (code.length !== 6 || !valid)) return;
+    if (approve && !review.ready()) {
+      setAllowAgain(true);
+      AccessibilityInfo.announceForAccessibility(agentWords("consent.allowAgain"));
+      return;
+    }
     const { consent } = load;
     setBusy(approve ? "allow" : "deny");
     setError(null);
@@ -352,6 +362,7 @@ function AgentAuthorization(props: {
         editing={sections.some((section) => section.key === "scope")}
         warning={warning}
         selectionInvalid={!valid}
+        allowAgain={allowAgain}
         busy={busy}
         code={{
           value: code,

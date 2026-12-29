@@ -6,7 +6,7 @@ import {
   Text,
   TextButton,
 } from "@expo/ui/jetpack-compose";
-import { fillMaxWidth, padding, semantics } from "@expo/ui/jetpack-compose/modifiers";
+import { alpha, fillMaxWidth, padding, semantics } from "@expo/ui/jetpack-compose/modifiers";
 import type { ReactNode } from "react";
 import { color } from "../theme.js";
 import {
@@ -155,6 +155,13 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         </Text>
       )}
       <ErrorText detail={props.error} />
+      <Text
+        color={color.muted}
+        modifiers={[padding(16, 4, 16, 0), alpha(props.allowAgain ? 1 : 0)]}
+        style={{ typography: "bodySmall" }}
+      >
+        {agentWords("consent.allowAgain")}
+      </Text>
       <PrimaryButton
         disabled={
           busy ||

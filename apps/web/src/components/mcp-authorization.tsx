@@ -713,7 +713,12 @@ function ConsentForm({
       rulesReady,
     ]),
   );
-  const bind = useAnswerEvents(review);
+  const [allowAgain, setAllowAgain] = useState(false);
+  useEffect(() => {
+    if (allowAgain && (review.armed || disabled)) setAllowAgain(false);
+  }, [allowAgain, review.armed, disabled]);
+  const { onClickCapture, onKeyUpCapture, ...bind } = useAnswerEvents(review);
+  const reminder = agentWords("consent.allowAgain");
   return (
     <>
       <div className="agent-consent__details">
@@ -868,27 +873,41 @@ function ConsentForm({
           />
         </p>
       )}
-      <div className="form-actions">
-        <button className="btn" disabled={disabled} onClick={() => onDecide(false)} type="button">
-          {busy === "deny" ? agentWords("consent.denying") : "Not now"}
-        </button>
-        <button
-          {...bind}
-          className="btn btn--primary"
-          disabled={
-            disabled ||
-            refused ||
-            !rulesReady ||
-            !label.trim() ||
-            (code !== null && code.value.length !== 6)
-          }
-          onClick={() => {
-            if (review.ready()) onDecide(true);
-          }}
-          type="button"
-        >
-          {busy === "allow" ? agentWords("consent.allowing") : agentWords("consent.allow")}
-        </button>
+      <div className="form-actions agent-consent__actions">
+        <p className="settings-footnote agent-consent__retry" data-hint={reminder} role="status">
+          {allowAgain ? reminder : null}
+        </p>
+        <div className="agent-consent__buttons">
+          <button className="btn" disabled={disabled} onClick={() => onDecide(false)} type="button">
+            {busy === "deny" ? agentWords("consent.denying") : "Not now"}
+          </button>
+          <button
+            {...bind}
+            className="btn btn--primary"
+            disabled={
+              disabled ||
+              refused ||
+              !rulesReady ||
+              !label.trim() ||
+              (code !== null && code.value.length !== 6)
+            }
+            onClickCapture={(event) => {
+              onClickCapture(event);
+              if (event.isPropagationStopped()) setAllowAgain(true);
+            }}
+            onKeyUpCapture={(event) => {
+              onKeyUpCapture(event);
+              if (event.isPropagationStopped()) setAllowAgain(true);
+            }}
+            onClick={() => {
+              if (review.ready()) onDecide(true);
+              else setAllowAgain(true);
+            }}
+            type="button"
+          >
+            {busy === "allow" ? agentWords("consent.allowing") : agentWords("consent.allow")}
+          </button>
+        </div>
       </div>
     </>
   );

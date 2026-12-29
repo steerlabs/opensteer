@@ -37,10 +37,11 @@ vi.mock("@expo/ui/jetpack-compose", async () => {
     ),
   };
 });
-vi.mock(
-  "@expo/ui/jetpack-compose/modifiers",
-  async () => (await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
-);
+const alpha = vi.hoisted(() => vi.fn((value: number) => ({ kind: "alpha", value })));
+vi.mock("@expo/ui/jetpack-compose/modifiers", async () => ({
+  ...(await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
+  alpha,
+}));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("./native-settings-page.android.js", () => ({
@@ -88,6 +89,7 @@ function ready(code: string): Extract<AgentAuthorizationFormProps, { kind: "read
     onLabel: vi.fn(),
     finePrint: "Fine print.",
     busy: null,
+    allowAgain: false,
     error: null,
     notice: null,
     onAllow: vi.fn(),
@@ -135,6 +137,25 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
     expect(allow().disabled).toBe(true);
     await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
     expect(allow().disabled).toBe(false);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("keeps room beside Allow while the reminder is transparent", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const props = ready("482913");
+  try {
+    await act(async () => root.render(<AgentAuthorizationForm {...props} />));
+    const reminder = [...element.querySelectorAll("span")].find(
+      (text) => text.textContent === "Check the details, then press Allow again.",
+    );
+    expect(reminder).toBeDefined();
+    expect(alpha).toHaveBeenLastCalledWith(0);
+    await act(async () => root.render(<AgentAuthorizationForm {...props} allowAgain />));
+    expect(element.contains(reminder!)).toBe(true);
+    expect(alpha).toHaveBeenLastCalledWith(1);
   } finally {
     act(() => root.unmount());
   }

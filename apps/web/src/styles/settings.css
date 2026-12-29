@@ -2480,6 +2480,22 @@ a.connected-agents__row:focus-visible {
   margin-top: var(--space-4);
 }
 
+.form-actions.agent-consent__actions {
+  flex-wrap: wrap;
+}
+.agent-consent__buttons {
+  display: flex;
+  gap: inherit;
+}
+.agent-consent__retry {
+  text-align: end;
+}
+/* Moving Allow restarts its review. Reserve the same lines while the live region is empty. */
+.agent-consent__retry:empty::before {
+  content: attr(data-hint);
+  visibility: hidden;
+}
+
 .agent-consent__details {
   display: contents;
 }
