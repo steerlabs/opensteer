@@ -6,6 +6,7 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "trailingSlash": false,
+  "redirects": [{ "source": "/help", "destination": "/support", "permanent": false }],
   "headers": [
     {
       "source": "/(.*)",
