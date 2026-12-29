@@ -98,6 +98,7 @@ export function Frame({
   blank = false,
   browser,
   follow,
+  focusDestination,
   shown,
   tabId,
   wasChosen,
@@ -107,6 +108,8 @@ export function Frame({
   browser: HostedBrowser;
   /** Called as the page opens a tab after something the person did in it: that tab's page is next. */
   follow?: RefObject<((tabId: string) => void) | null>;
+  /** The strip's destination, even while a closed row is missing. Excludes tabs in use by agents. */
+  focusDestination?: string | null;
   shown: boolean;
   tabId: string | undefined;
   wasChosen?: (tabId: string) => boolean;
@@ -115,6 +118,7 @@ export function Frame({
   // Admission has its own input cover. Only a new choice can arm a retained page again.
   const offerKeyboard = useRef(true);
   const lastTab = useRef(tabId);
+  const links = useRef<{ opener: string; child: string; closed: boolean }[]>([]);
   const keeper = useRef<HTMLDivElement>(null);
   const hold = useRef<LetterHold | null>(null);
   const report = useRef<() => void>(undefined);
@@ -275,7 +279,15 @@ export function Frame({
     observer.observe(container, { childList: true });
     const guest = browser.guest(tabId);
     const chosen = shown && !!tabId && wasChosen?.(tabId);
-    const moved = !!lastTab.current && !!tabId && lastTab.current !== tabId;
+    const opener = lastTab.current;
+    const moved = opener && tabId && opener !== tabId;
+    if (moved && hold.current?.tabId === tabId) {
+      const child = browser.getSnapshot().tabs.find((row) => row.id === guest);
+      if (child && child.openerId === browser.guest(opener)) {
+        if (links.current.at(-1)?.child !== opener) links.current = [];
+        links.current.push({ opener, child: tabId, closed: false });
+      }
+    }
     lastTab.current = tabId;
     report.current = update;
     if (!shown || !tabId || (moved && hold.current?.tabId !== tabId)) hold.current?.end();
@@ -316,6 +328,17 @@ export function Frame({
     // Its word can come before this document knows, so look again until both agree.
     let agree: number | undefined;
     const stopFocus = browser.onEvent((message) => {
+      // Capture the keyboard before the missing row hides the frame and releases it.
+      if (message.t === "tabs") {
+        const link = links.current.at(-1);
+        if (link && link.child === tabId && browser.lacks(tabId)) {
+          link.closed =
+            !message.requestId &&
+            browser.frame.visible &&
+            document.hasFocus() &&
+            (!!ownFrame(container) || document.activeElement === keeper.current);
+        }
+      }
       if (message.t !== "focus") return;
       window.clearTimeout(agree);
       const look = (left: number) => {
@@ -334,6 +357,36 @@ export function Frame({
       stopVisibility();
     };
   }, [blank, browser, shown, tabId, wasChosen]);
+  // The strip chooses a successor one render after the child disappears. Retrace
+  // nested links only while that choice keeps taking us back to the exact opener.
+  useLayoutEffect(() => {
+    const link = links.current.at(-1);
+    if (!link) return;
+    if (!link.closed) {
+      if (!shown || tabId !== link.child || focusDestination !== tabId) links.current = [];
+      return;
+    }
+    if (focusDestination === link.child) return;
+    if (
+      !shown ||
+      tabId !== link.opener ||
+      focusDestination !== tabId ||
+      !follow?.current ||
+      blank ||
+      wasChosen?.(tabId) ||
+      !browser.frame.visible ||
+      !unclaimed()
+    ) {
+      links.current = [];
+      return;
+    }
+    // A different tab may still be in front until select-tab takes effect.
+    if (active !== browser.guest(tabId)) return;
+    links.current.pop();
+    follow.current(tabId);
+    // If the opener becomes busy during the pause, end only this return hold.
+    return hold.current?.end;
+  }, [active, blank, browser, focusDestination, follow, shown, tabId, wasChosen]);
   // Keep the iframe rendering through admission. Only the shell can decide
   // where page input belongs after this frame names its first active tab.
   useLayoutEffect(() => {

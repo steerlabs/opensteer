@@ -1402,6 +1402,190 @@ it.each(["the person", "an agent"])(
   },
 );
 
+async function followLink({ neighbor = false, pressed = true, quick = false } = {}) {
+  const first = pageRow("one");
+  const tabs = neighbor ? [first, pageRow("other")] : [first];
+  const { browser, tabId } = await hostedWorkspace({ t: "tabs", active: "one", tabs });
+  const child = { ...pageRow("two"), openerId: "one" };
+  const frame = document.createElement("iframe");
+  Object.defineProperty(navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: pressed },
+  });
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const pause = (ms = 500) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  wire.post.mockClear();
+  await act(async () => {
+    element(".browser-stage [data-live-page]").append(frame);
+    frame.focus();
+    receive({ t: "tabs", active: "two", tabs: [...tabs, child] });
+  });
+  expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(browser.id("two"));
+  if (!quick) {
+    await pause();
+    if (pressed) expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
+    // Stand in for the frame taking the keyboard after the pause.
+    await act(async () => frame.focus());
+  }
+  wire.post.mockClear();
+  return { browser, tabId, frame, tabs, first, child, pause };
+}
+
+it("returns through nested links when each child closes itself", async () => {
+  const { browser, first, child, frame, pause } = await followLink();
+  const third = { ...pageRow("three"), openerId: "two" };
+  await act(async () => receive({ t: "tabs", active: "three", tabs: [first, child, third] }));
+  await pause();
+  expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
+  for (const tabs of [[first, child], [first]]) {
+    await act(async () => frame.focus());
+    wire.post.mockClear();
+    const active = tabs.at(-1)!.id;
+    await act(async () => receive({ t: "tabs", active, tabs }));
+    expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(browser.id(active));
+    await pause(499);
+    expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+    await pause(1);
+    expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(1);
+  }
+});
+
+it("forgets the link when the person switches away and chooses its child again", async () => {
+  const { browser, first, child, frame, pause } = await followLink();
+  for (const active of ["one", "two"]) {
+    await act(async () =>
+      element<HTMLElement>(`[data-place-key="${browser.id(active)}"] .side-tab__main`).click(),
+    );
+    await act(async () => receive({ t: "tabs", active, tabs: [first, child] }));
+    expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
+    await act(async () => frame.focus());
+    wire.post.mockClear();
+  }
+  await act(async () => receive({ t: "tabs", active: "one", tabs: [first] }));
+  await pause();
+  expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+});
+
+it("lets a new link replace the return pause without reviving the old timer", async () => {
+  const { first, frame, pause } = await followLink();
+  await act(async () => receive({ t: "tabs", active: "one", tabs: [first] }));
+  await pause(250);
+  const next = { ...pageRow("three"), openerId: "one" };
+  await act(async () => {
+    frame.focus();
+    receive({ t: "tabs", active: "three", tabs: [first, next] });
+  });
+  await pause(250);
+  expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+  await pause(250);
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(1);
+});
+
+it("leaves the keyboard in the composer when chosen during the return pause", async () => {
+  const { first, pause } = await followLink();
+  await act(async () => receive({ t: "tabs", active: "one", tabs: [first] }));
+  await pause(250);
+  const field = element<HTMLElement>("[data-composer-input]");
+  await act(async () => field.focus());
+  await pause(250);
+  expect(document.activeElement).toBe(field);
+  expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+});
+
+it("gives a manual close of a followed tab immediate focus only once", async () => {
+  const { browser, first, pause } = await followLink();
+  await act(async () =>
+    element<HTMLElement>(`[data-place-key="${browser.id("two")}"] .side-tab__close`).click(),
+  );
+  const [close] = wire.post.mock.calls.find(([m]) => m.t === "close-tab")!;
+  await act(async () =>
+    receive({ t: "tabs", active: "one", tabs: [first], requestId: close.requestId, tabId: "two" }),
+  );
+  expect(wire.post).toHaveBeenCalledWith({ t: "focus" });
+  await pause();
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(1);
+});
+
+it.each([
+  "page",
+  "typing",
+  "agent",
+  "field",
+  "switch",
+  "neighbor",
+  "quick",
+  "opener busy",
+  "busy during pause",
+  "unasked",
+  "blank",
+])("returns the keyboard to the opener after a link's tab closes itself: %s", async (mode) => {
+  const { browser, tabId, first, tabs, pause } = await followLink({
+    neighbor: mode === "neighbor",
+    pressed: mode !== "unasked",
+    quick: mode === "quick",
+  });
+  if (mode === "agent" || mode === "opener busy") {
+    const taskId = ThreadIdSchema.parse(client.getSnapshot().threads[0]!.id);
+    const tab = client.getSnapshot().tabs.get(mode === "agent" ? browser.id("two") : tabId)!;
+    await act(async () => client.upsertLocalTab({ ...tab, usedBy: [{ taskId }] }));
+  }
+  const field = element<HTMLElement>("[data-composer-input]");
+  if (mode === "field") await act(async () => field.focus());
+  wire.post.mockClear();
+  const remaining =
+    mode === "switch"
+      ? [first, pageRow("other")]
+      : mode === "blank"
+        ? [{ ...first, url: "about:blank" }]
+        : tabs;
+  await act(async () =>
+    receive({ t: "tabs", active: mode === "switch" ? "other" : "one", tabs: remaining }),
+  );
+  expect(element("[data-browser-tab]").getAttribute("data-browser-tab")).toBe(
+    mode === "neighbor" ? browser.id("other") : tabId,
+  );
+  expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+  const focused = { t: "visibility", visible: true, focused: true };
+  if (mode === "busy during pause") {
+    expect(wire.post).toHaveBeenCalledWith(focused);
+    const taskId = ThreadIdSchema.parse(client.getSnapshot().threads[0]!.id);
+    const tab = client.getSnapshot().tabs.get(tabId)!;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      client.upsertLocalTab({ ...tab, usedBy: [{ taskId }] });
+    });
+  } else if (mode === "page" || mode === "typing" || mode === "quick")
+    expect(wire.post).toHaveBeenCalledWith(focused);
+  else expect(wire.post).not.toHaveBeenCalledWith(focused);
+  if (mode === "switch") {
+    expect(wire.post).toHaveBeenCalledWith({ t: "select-tab", tabId: "one" });
+    await pause();
+    expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+    await act(async () => receive({ t: "tabs", active: "one", tabs: remaining }));
+    expect(wire.post).toHaveBeenCalledWith(focused);
+    expect(wire.post).not.toHaveBeenCalledWith({ t: "focus" });
+  }
+  if (mode === "typing") {
+    const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
+    await act(async () => {
+      document.activeElement!.dispatchEvent(key);
+    });
+    expect(key.defaultPrevented).toBe(true);
+  }
+  await pause();
+  if (mode === "field") expect(document.activeElement).toBe(field);
+  expect(wire.post.mock.calls.filter(([m]) => m.t === "focus")).toHaveLength(
+    mode === "page" || mode === "quick" || mode === "switch" ? 1 : 0,
+  );
+});
+
 it("leaves the keyboard of a blank page to its address field", async () => {
   const { browser, tabId } = await hostedWorkspace({
     t: "tabs",
