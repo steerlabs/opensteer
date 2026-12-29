@@ -7,6 +7,7 @@ import {
   taskGroupWords,
   taskList,
   taskOutOfGroup,
+  taskPlaceable,
   type HostClient,
   type TaskGroupRows,
   type TaskList,
@@ -457,14 +458,18 @@ function GroupSheet({
   const group = "id" in panel ? list.groups.find(({ id }) => id === panel.id) : undefined;
   const threadId = "threadId" in panel ? panel.threadId : undefined;
   const task = threadId
-    ? list.open.find((row) => row.threadId === threadId && !row.done)
+    ? list.open.find((row) => row.threadId === threadId && taskPlaceable(row))
     : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // As the sheet opened: the list moves the task at once, and the sheet, sliding away or waiting
   // for the Home, would otherwise change its title and its rows under the person's finger.
   const [offer] = useState(() => taskGroupOffer(task?.groupId ?? null));
-  if (("id" in panel && !group) || (threadId && !task)) return null;
+  const missing = ("id" in panel && !group) || (threadId !== undefined && !task);
+  useEffect(() => {
+    if (missing) show(null);
+  }, [missing, show]);
+  if (missing) return null;
   const put = async (groupId: string | null) => {
     if (!task) return close();
     setBusy(true);

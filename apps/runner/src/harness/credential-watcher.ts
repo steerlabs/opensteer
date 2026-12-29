@@ -9,7 +9,7 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { harnessCatalog, type HarnessKind } from "@opensteer/core";
 
 export type AmbientWatchEventKind = "credential" | "install";
@@ -139,6 +139,10 @@ function resolveWatchTargets(
     targets.push({ directory, driverKind, fileName, kind });
   };
 
+  const pathDirs = (environment.PATH ?? environment.Path ?? "")
+    .split(delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && isAbsolute(entry) && directoryIdentity(entry) !== null);
   for (const entry of harnessCatalog) {
     const paths = "credentialPaths" in entry ? entry.credentialPaths : undefined;
     if (paths) {
@@ -150,9 +154,9 @@ function resolveWatchTargets(
         addTarget(entry.kind, fullPath, "credential", isDirHint);
       }
     }
+    const command = catalogCommand(entry);
     const installDirs = "installDirectories" in entry ? entry.installDirectories : undefined;
     if (installDirs) {
-      const command = catalogCommand(entry);
       for (const relativeDir of installDirs) {
         const fullDir = isAbsolute(relativeDir) ? relativeDir : join(homeDirectory, relativeDir);
         if (command) {
@@ -161,6 +165,13 @@ function resolveWatchTargets(
           }
         } else {
           addTarget(entry.kind, fullDir, "install", true);
+        }
+      }
+    }
+    if (command) {
+      for (const dir of pathDirs) {
+        for (const fileName of installFileNames(command)) {
+          addTarget(entry.kind, join(dir, fileName), "install", false);
         }
       }
     }

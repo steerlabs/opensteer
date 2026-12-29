@@ -365,10 +365,14 @@ it("keeps a quiet program and the result it still owes through an update", async
   vi.advanceTimersByTime(runBackgroundMaxMs + 1);
   expect(tracker.holdsComputer()).toBe(false);
   expect(tracker.canRestart()).toBe(false);
+  // It runs on, so nothing of its end is owed.
+  expect(tracker.owesEnds()).toBe(false);
   publish({ type: "ended", id: "one", outcome: "completed", wake: "done" });
   await Promise.resolve();
   expect(tracker.canRestart()).toBe(false);
+  expect(tracker.owesEnds()).toBe(true);
   tracker.acknowledge(reports()[0]!.reportId);
   expect(tracker.canRestart()).toBe(true);
+  expect(tracker.owesEnds()).toBe(false);
   tracker.close();
 });

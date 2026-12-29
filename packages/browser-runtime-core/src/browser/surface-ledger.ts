@@ -158,8 +158,10 @@ export interface TabRecord {
   geometryRevision: number;
   order: number;
   openerId: BrowserSurfaceId | null;
-  /** Sequence number of the latest agent command sent to this page. */
+  /** Sequence number of the latest agent command sent to this page, an attach included. */
   agentSequence: number;
+  /** Sequence number of the latest one that was no attach: what the person did after it is news to the agent. */
+  agentHeardSequence: number;
   /**
    * The agent's latest complete device-metrics request, until it clears it or
    * the person fits the page. A later request replaces it whole.
@@ -1461,12 +1463,14 @@ export class SurfaceLedger {
       record.inputTimelineFloor = timeline.shift()!.at;
   }
 
-  recordAgentCommand(targetId: string): void {
+  /** An attach counts as the agent's like any command, but leaves what the person did still to hear. */
+  recordAgentCommand(targetId: string, attach = false): void {
     const record = this.recordForTarget(targetId);
     if (record) {
       this.touch(record.id);
       this.#recordInput(record, { at: Date.now(), consumerToken: null, native: false });
       record.agentSequence = ++this.sequence;
+      if (!attach) record.agentHeardSequence = record.agentSequence;
       for (const listener of this.agentCommandListeners) listener(record.id);
     }
   }
@@ -1476,7 +1480,7 @@ export class SurfaceLedger {
     if (!record?.userActivity) return undefined;
     return {
       ...record.userActivity,
-      sinceLastAgentCommand: record.userActivitySequence > record.agentSequence,
+      sinceLastAgentCommand: record.userActivitySequence > record.agentHeardSequence,
     };
   }
 
@@ -1486,7 +1490,7 @@ export class SurfaceLedger {
     if (!record?.pageResize) return undefined;
     return {
       ...record.pageResize,
-      sinceLastAgentCommand: record.pageResizeSequence > record.agentSequence,
+      sinceLastAgentCommand: record.pageResizeSequence > record.agentHeardSequence,
     };
   }
 
@@ -2048,6 +2052,7 @@ export class SurfaceLedger {
             openerId: opener ? (this.pageIds.get(opener) ?? null) : null,
             agentMetrics: null,
             agentSequence: 0,
+            agentHeardSequence: 0,
             announced: false,
             favicon: null,
             id,

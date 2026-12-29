@@ -2372,7 +2372,7 @@ export class TriggerStore {
       if (activeOccurrence) throw conflict("This automation already has a firing in progress.");
       const key = paused ? pausedKey : sourceKey;
       const enqueued = await enqueueOccurrence(transaction, trigger, key, {
-        payload: input.payload ?? null,
+        payload: input.payload,
         source: { kind: "manual" },
       });
       return enqueued.occurrence;
@@ -3985,6 +3985,10 @@ async function oneTimeTriggerFinished(
     (trigger.status === "active" || Date.parse(source.schedule.at) <= now.getTime())
   );
 }
+function schedulePayload(raw: unknown): unknown {
+  const source = TriggerSourceSchema.parse(raw);
+  return source.kind === "schedule" ? (source.schedule.payload ?? null) : null;
+}
 async function enqueueOccurrence(
   transaction: Transaction<DatabaseSchema>,
   trigger: TriggerRow,
@@ -4003,7 +4007,7 @@ async function enqueueOccurrence(
   await requireTriggerLaunchAuthority(transaction, trigger, admissionChecks);
   const revision = await transaction
     .selectFrom("triggerRevisions")
-    .select(["id", executableProgram.as("executable"), acceptsManualRun.as("manual")])
+    .select(["id", "source", executableProgram.as("executable"), acceptsManualRun.as("manual")])
     .where("id", "=", trigger.currentRevisionId)
     .executeTakeFirstOrThrow();
   if (!revision.executable) throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
@@ -4043,9 +4047,15 @@ async function enqueueOccurrence(
   const occurrenceId = createId("triggerOccurrence");
   const commandId = createId("command");
   const now = new Date();
+  const payload =
+    input.payload !== undefined
+      ? input.payload
+      : input.source.kind === "manual"
+        ? schedulePayload(revision.source)
+        : null;
   const event = TriggerScriptEventSchema.parse({
     id: occurrenceId,
-    payload: input.payload,
+    payload,
     receivedAt: now.toISOString(),
     source: input.source,
     trigger: {

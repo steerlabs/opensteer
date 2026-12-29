@@ -2449,7 +2449,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     );
   }
 
-  async holdIdleForUpdate() {
+  async holdIdleForUpdate(allowBackground?: Parameters<typeof holdDesktopRunnerIdle>[1]) {
     if (this.#runnerShutdownUnconfirmed || this.#computerUseDrain) return null;
     const vacant = () =>
       !this.#desiredRunning && this.#children.size === 0 && !this.#computerUseDrain;
@@ -2460,7 +2460,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const control = await readFile(receipt.file, "utf8")
       .then((raw) => DesktopRunnerReadySchema.parse(JSON.parse(raw)))
       .catch(() => null);
-    const hold = control && (await holdDesktopRunnerIdle(control));
+    const hold = control && (await holdDesktopRunnerIdle(control, allowBackground));
     return (
       hold && {
         release: hold.release,

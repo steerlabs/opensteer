@@ -877,6 +877,26 @@ integration("Cloud browser lifetime", () => {
     version: 1,
   });
   const paths = () => writes().map((call) => call.path);
+  it("reports growing only while an opening has a machine on its way", async () => {
+    const { open } = await prepare();
+    const growing = { waiting: "opening", reason: "growing" };
+    controller.mockImplementationOnce(acceptExit).mockResolvedValueOnce(growing);
+    expect(await open()).toEqual({ waiting: "growing" });
+    expect(await open()).toHaveProperty("url");
+    controller.mockResolvedValueOnce(growing);
+    expect(await open()).toEqual({ waiting: "growing" });
+    expect(paths()).toEqual(["/exit", "/first", "/first", "/open"]);
+    for (const [reply, waiting] of [
+      [{ waiting: "opening" }, "opening"],
+      [{ waiting: "opening", reason: "host" }, "opening"],
+      [{ waiting: "opening", reason: "full" }, "full"],
+      [{ waiting: "opening", reason: "kept" }, "full"],
+      [{ waiting: "no exit: offline", reason: "growing" }, "exit not configured"],
+    ] as const) {
+      controller.mockResolvedValueOnce(reply);
+      expect(await open()).toEqual({ waiting });
+    }
+  });
   it("writes the exit once across three waiting first opens and a successful fourth", async () => {
     const { open, browserId } = await prepare();
     controller.mockImplementationOnce(acceptExit);

@@ -1,4 +1,4 @@
-import type { HostedFrameHost } from "@opensteer/client/host";
+import type { HostClient, HostedBrowser, HostedFrameHost } from "@opensteer/client/host";
 import { randomUUID } from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { shareAsync } from "expo-sharing";
@@ -11,6 +11,7 @@ interface Transfer {
   size: number;
   next: number;
   bytes: number;
+  tab: string;
   ready: boolean;
   sharing?: boolean;
   shareFailed?: boolean;
@@ -18,12 +19,27 @@ interface Transfer {
 }
 const interrupted = "The download was interrupted.";
 const resuming = "Resuming download… Keeping this page open helps it finish faster.";
+const room = "Finish another download first.";
 const limit = 512 * 1024 * 1024;
 const cacheFolder = "hosted-downloads";
 const sharing = new Set<string>();
+let held: {
+  client: HostClient;
+  store: HostedDownloads;
+  browser?: HostedBrowser;
+  stop?: () => void;
+} | null = null;
+
+function dropHeld() {
+  const current = held;
+  held = null;
+  current?.stop?.();
+  current?.store.clear();
+}
 
 /** Drop leftovers from a killed process. A live system sheet releases its own copy on return. */
 export function clearHostedDownloadCache() {
+  dropHeld();
   try {
     const root = new Directory(Paths.cache, cacheFolder);
     if (!root.exists) return;
@@ -53,15 +69,26 @@ function filename(name: string) {
   );
 }
 
-/** One visible page. Keep only a file reference and byte counts between writes. */
+/** Downloads held for one signed-in client. Keep only a file reference and byte counts between writes. */
 export class HostedDownloads {
   private files = new Map<string, Transfer>();
-  private changed: () => void;
+  private listeners = new Set<() => void>();
   private oversized: string | undefined;
+  private errorTab: string | undefined;
   error: string | null = null;
   stopped: string | null = null;
-  constructor(changed: () => void) {
-    this.changed = changed;
+  constructor(changed?: () => void) {
+    if (changed) this.listeners.add(changed);
+  }
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+  errorFor(tab: string | null) {
+    return this.errorTab === undefined || this.errorTab === tab ? this.error : null;
+  }
+  private changed() {
+    for (const listener of this.listeners) listener();
   }
   get ready() {
     for (const [id, file] of this.files)
@@ -78,6 +105,7 @@ export class HostedDownloads {
     clearTimeout(file.timer);
     this.files.delete(id);
     if (!file.sharing) remove(file.dir);
+    if (this.error === room && this.files.size < 3) this.error = this.stopped = null;
   }
   dismiss(id?: string) {
     if (id) this.discard(id);
@@ -103,43 +131,55 @@ export class HostedDownloads {
     } finally {
       sharing.delete(file.dir.name);
     }
-    if (this.files.get(id) === file) this.files.delete(id);
+    if (this.files.get(id) === file) this.discard(id);
     remove(file.dir);
-  }
-  clear() {
-    for (const id of this.files.keys()) this.discard(id);
-    this.error = null;
-    this.stopped = null;
-    this.oversized = undefined;
     this.changed();
   }
-  interrupt(pending?: string) {
-    if (pending && pending !== this.stopped && !this.files.has(pending))
-      this.fail(pending, resuming);
-    for (const [id, file] of this.files) if (!file.ready) this.fail(id, resuming);
+  clear(tab?: string | null) {
+    if (tab === null) return;
+    let dropped = false;
+    for (const [id, file] of Array.from(this.files))
+      if (tab === undefined || (!file.ready && file.tab === tab)) {
+        this.discard(id);
+        dropped = true;
+      }
+    if (tab === undefined || this.errorTab === tab) {
+      dropped ||= this.error !== null || this.stopped !== null || this.oversized !== undefined;
+      this.error = this.stopped = null;
+      this.oversized = this.errorTab = undefined;
+    }
+    if (dropped) this.changed();
   }
-  completed(id: string, size: number) {
+  interrupt(pending?: string, tab?: string | null) {
+    if (tab === null) return;
+    if (pending && pending !== this.stopped && !this.files.has(pending))
+      this.fail(pending, resuming, tab);
+    for (const [id, file] of Array.from(this.files))
+      if (!file.ready && (tab === undefined || file.tab === tab)) this.fail(id, resuming, file.tab);
+  }
+  completed(id: string, size: number, tab?: string) {
     if (size <= limit || this.oversized === id) return;
     this.oversized = id;
-    this.fail(id, "This file is too large for this phone. It stays in the cloud browser.");
+    this.fail(id, "This file is too large for this phone. It stays in the cloud browser.", tab);
   }
-  failed(id: string, missing = false) {
+  failed(id: string, missing = false, tab?: string) {
     const file = this.files.get(id);
     if (missing && !file?.ready) {
-      this.fail(id, "This file is no longer available in the cloud browser.");
+      this.fail(id, "This file is no longer available in the cloud browser.", tab);
       return;
     }
     if ((file && !file.ready) || (this.stopped === id && this.error === resuming))
-      this.fail(id, "The cloud browser couldn’t deliver this file.");
+      this.fail(id, "The cloud browser couldn’t deliver this file.", tab);
   }
-  private fail(id: string, message: string) {
+  private fail(id: string, message: string, tab = this.files.get(id)?.tab) {
     this.discard(id);
     this.stopped = id;
     this.error = message;
+    this.errorTab = tab;
     this.changed();
     return false;
   }
-  write(piece: Piece): boolean {
+  write(piece: Piece, tab = piece.tabId): boolean {
     const { id, i, name, data, size, last } = piece;
     let entry = this.files.get(id);
     if (entry?.ready) return entry.name === name && entry.size === size;
@@ -150,18 +190,18 @@ export class HostedDownloads {
       entry = undefined;
     }
     if (size > limit) {
-      this.completed(id, size);
+      this.completed(id, size, tab);
       return false;
     }
     if (!entry) {
-      if (this.files.size >= 3) return this.fail(id, "Finish another download first.");
+      if (this.files.size >= 3) return this.fail(id, room, tab);
       let dir: Directory | undefined;
       try {
         dir = new Directory(Paths.cache, cacheFolder, randomUUID());
         dir.create({ intermediates: true });
         const file = new File(dir, filename(name));
         file.create();
-        entry = { dir, file, name, size, bytes: 0, next: 0, ready: false };
+        entry = { dir, file, name, size, bytes: 0, next: 0, tab, ready: false };
         this.files.set(id, entry);
         if (this.stopped === id) {
           this.stopped = null;
@@ -170,7 +210,7 @@ export class HostedDownloads {
         }
       } catch {
         if (dir) remove(dir);
-        return this.fail(id, "Couldn’t create this file. Check your phone’s storage.");
+        return this.fail(id, "Couldn’t create this file. Check your phone’s storage.", tab);
       }
     }
     if (
@@ -200,4 +240,19 @@ export class HostedDownloads {
     } else entry.timer = setTimeout(() => this.fail(id, resuming), 30000);
     return true;
   }
+}
+
+export function hostedDownloadsFor(browser: HostedBrowser): HostedDownloads {
+  if (held?.client !== browser.client) {
+    dropHeld();
+    held = { client: browser.client, store: new HostedDownloads() };
+  }
+  if (held.browser !== browser && browser.getSnapshot().phase !== "signedOut") {
+    held.stop?.();
+    held.browser = browser;
+    held.stop = browser.subscribe(() => {
+      if (browser.getSnapshot().phase === "signedOut") dropHeld();
+    });
+  }
+  return held.store;
 }

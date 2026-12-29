@@ -626,12 +626,12 @@ export class ReconnectingHostConnection {
     );
   }
 
-  idleForUpdate(): boolean {
+  idleForUpdate(allowBackground: "none" | "quiet" | "any" = "none"): boolean {
     const serving = this.#work;
     const localIdle = () =>
       this.#moduleWork === 0 &&
       !this.#updateModules.some((module) => module.busy?.()) &&
-      (this.#agents?.runtime.idleForUpdate() ?? true);
+      (this.#agents?.runtime.idleForUpdate(allowBackground) ?? true);
     const socket = this.#socket;
     if (socket?.readyState !== WebSocket.OPEN && socket?.readyState !== WebSocket.CONNECTING) {
       // Disconnected, as when its Home refuses this version: the Home hands it no work, and the

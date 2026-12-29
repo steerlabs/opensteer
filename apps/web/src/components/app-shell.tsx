@@ -154,7 +154,7 @@ import {
   type AddHarnessAccount,
 } from "./account-sign-in-dialog.js";
 import { usePopUps, useStandingPopUp } from "./pop-up.js";
-import { presentFailure, type ReportFailure, popUpError } from "./use-action.js";
+import { act, presentFailure, type ReportFailure, popUpError } from "./use-action.js";
 import { PluginConnectWindow, type PluginConnectInput } from "./plugins/plugin-connect.js";
 import { openAppLink } from "./apps/app-links.js";
 import { browserHere, useBrowserHereFor } from "./computers/here.js";
@@ -162,6 +162,17 @@ import { thisComputerRunnerId } from "./this-computer.js";
 import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { StandingAsks } from "./task-news.js";
+
+const taskDoneWords = {
+  done: {
+    label: "mark this task Done",
+    done: "marked Done",
+    happened: "this task was marked Done",
+  },
+  // A chat's Done.
+  end: { label: "turn this off", done: "turned off", happened: "this was turned off" },
+  reopen: { label: "reopen this task", done: "reopened", happened: "this task was reopened" },
+} as const;
 
 export interface HarnessSignInOptions {
   /** One of the account's MCP servers, signed in to instead of the account. */
@@ -630,16 +641,18 @@ export function AppShell({
       const action = { kind: "task-done", threadId, done } as const;
       const perform = () => performTaskDone(threadId, done);
       const review = reviewHostAction(hostClient, action, perform);
-      if (!review) return;
       const thread = done ? heldThread(hostClient.getSnapshot(), threadId) : null;
-      const confirm = () =>
-        void review
-          .confirm()
-          .catch(
-            reportFailure(
-              thread?.chat ? "turn this off" : done ? "mark this task Done" : "reopen this task",
-            ),
-          );
+      const words = !done
+        ? taskDoneWords.reopen
+        : thread?.chat
+          ? taskDoneWords.end
+          : taskDoneWords.done;
+      if (!review) {
+        // Out of reach there is nothing to review; let the shared action gate explain it wasn't sent.
+        void act(hostClient, words, () => Promise.resolve()).catch(reportFailure(words.label));
+        return;
+      }
+      const confirm = () => void review.confirm().catch(reportFailure(words.label));
       if (!thread) return confirm();
       void checkTaskDone(hostClient, threadId, review, (question, accept) => {
         if (!question) return confirm();

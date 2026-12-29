@@ -418,22 +418,39 @@ function tabGroupNames(layout: TabLayout): ReadonlyMap<string, string> {
   return names;
 }
 
-/** A completion is drawn only from URLs the person explicitly typed, never untyped visits. */
+/** Suggesting and accepting an address use the same ranking among explicitly typed URLs. */
+function completionEntry(
+  text: string,
+  history: readonly BrowserHistoryPage[],
+  match: "prefix" | "exact",
+): BrowserHistoryPage | undefined {
+  const normalized = lowerCaseHost(text);
+  const matches = history.filter((entry) => {
+    if (entry.typedCount <= 0) return false;
+    const address = displayAddress(entry.url);
+    return match === "exact"
+      ? address === normalized
+      : address.length > text.length && address.startsWith(normalized);
+  });
+  matches.sort((a, b) => b.typedCount - a.typedCount || b.lastVisitAt.localeCompare(a.lastVisitAt));
+  return matches[0];
+}
+
+/** Keep the suggested text and the page it came from together when history changes. */
+export function inlineCompletion(
+  query: string,
+  history: readonly BrowserHistoryPage[],
+): { text: string; entry: BrowserHistoryPage } | null {
+  if (!query || query.trim() !== query || /\s/u.test(query)) return null;
+  const entry = completionEntry(query, history, "prefix");
+  return entry ? { text: query + displayAddress(entry.url).slice(query.length), entry } : null;
+}
+
 export function inlineAutocomplete(
   query: string,
   history: readonly BrowserHistoryPage[],
 ): string | null {
-  if (!query || query.trim() !== query || /\s/u.test(query)) return null;
-  const lower = query.toLocaleLowerCase();
-  const matches = history.filter(
-    (entry) =>
-      entry.typedCount > 0 &&
-      displayAddress(entry.url).toLocaleLowerCase().startsWith(lower) &&
-      displayAddress(entry.url).length > query.length,
-  );
-  matches.sort((a, b) => b.typedCount - a.typedCount || b.lastVisitAt.localeCompare(a.lastVisitAt));
-  const match = matches[0];
-  return match ? query + displayAddress(match.url).slice(query.length) : null;
+  return inlineCompletion(query, history)?.text ?? null;
 }
 
 /** A page as typing finds it: how its site and title begin, then every word in it. Folded once. */
@@ -520,15 +537,11 @@ export function startPageResults(
   // Accept a historical URL for active autocomplete completions or when the typed text matches the
   // historical display address (host case-insensitively, path/query/hash case-sensitively, without
   // overriding an explicit scheme or `www.` host prefix).
-  const completedEntry = includeWeb
-    ? history.find(
-        (entry) =>
-          entry.typedCount > 0 &&
-          (hasCompletion
-            ? displayAddress(entry.url).toLocaleLowerCase() === text.toLocaleLowerCase()
-            : sameDisplayAddress(displayAddress(entry.url), text)),
-      )
-    : undefined;
+  const completedEntry = hasCompletion
+    ? completionEntry(text, history, "exact")
+    : history.find(
+        (entry) => entry.typedCount > 0 && sameDisplayAddress(displayAddress(entry.url), text),
+      );
   const detected = completedEntry
     ? { kind: "url" as const, url: completedEntry.url }
     : detectStartPageInput(text);
@@ -743,14 +756,16 @@ export function sameIdentity(a: BrowserIdentityChoice, b: BrowserIdentityChoice)
   return a.kind === b.kind && (a.kind === "guest" || a.profileId === (b as typeof a).profileId);
 }
 
+function lowerCaseHost(text: string): string {
+  const endOfHost = text.search(/[/?#]/u);
+  return endOfHost < 0
+    ? text.toLowerCase()
+    : `${text.slice(0, endOfHost).toLowerCase()}${text.slice(endOfHost)}`;
+}
+
 function sameDisplayAddress(display: string, text: string): boolean {
   if (/^[a-z][a-z\d+.-]*:\/\//iu.test(text) || /^www\./iu.test(text)) return false;
-  const endOfHost = text.search(/[/?#]/u);
-  const normalized =
-    endOfHost < 0
-      ? text.toLocaleLowerCase()
-      : `${text.slice(0, endOfHost).toLocaleLowerCase()}${text.slice(endOfHost)}`;
-  return display === normalized;
+  return display === lowerCaseHost(text);
 }
 
 /** An address as a person reads it: no scheme, no `www.`, no lone trailing slash. */

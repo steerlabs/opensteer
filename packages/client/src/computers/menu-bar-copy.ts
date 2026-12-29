@@ -23,6 +23,7 @@ export const menuBarCopy = {
   "menubar.rightNow.app": "An app",
   "menubar.rightNow.files": "Files and commands",
   "menubar.rightNow.running": "Working on this Mac",
+  "menubar.rightNow.working": "Working",
   "menubar.rightNow.backgroundJob": "A background job on this Mac",
   "menubar.rightNow.voice": "A voice call on this Mac",
   "menubar.rightNow.shell": "Files and commands from {machine}",

@@ -18,6 +18,7 @@ import {
   BrowserRuntime,
   BrowserRuntimeServer,
   Ed25519AttachTicketVerifier,
+  type PresentedSurface,
 } from "../packages/browser-runtime-core/src/index.js";
 import { startAccountSignIn } from "../packages/client/src/host/harness-authentication.js";
 import {
@@ -43,7 +44,6 @@ import {
   hostApiVersion,
   hostApiVersionHeader,
 } from "../packages/deployment-authority/src/index.js";
-import { waitForBrowserSurface } from "./browser-sessions.test-support.js";
 
 const loopbackSignIn = "fixture-loopback";
 const replacementSignIn = "fixture-replacement";
@@ -219,8 +219,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const surface = required(browserRuntime.presentSurface(viewer.sessionId, viewer.surfaceId));
       surface.release();
       expect(surface.page.isClosed()).toBe(false);
-      return { ...viewer, page: surface.page };
+      return surface;
     };
+    await expect.poll(() => client.getSnapshot().tabs.get(tabId)?.state).toBe("open");
     const viewer = await activate(tabId);
     expect(
       await stack.host.store.getBrowserSessionForOwner(viewer.sessionId, ownerId),
@@ -229,7 +230,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       runnerId,
       runtimeId,
     });
-    await clickFromViewer(stack, viewer, () =>
+    await clickFromViewer(client, viewer, () =>
       expect
         .poll(() => engine.callbacks.map((url) => url.pathname), { timeout: 5_000 })
         .toEqual(["/oauth-callback"]),
@@ -241,7 +242,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       )
       .toBe("ready");
     await expect.poll(() => flow.getState(), { timeout: 5_000 }).toMatchObject({ kind: "done" });
-    const closed = (viewer: Awaited<ReturnType<typeof activate>>) =>
+    const closed = (viewer: PresentedSurface) =>
       expect.poll(() => viewer.page.isClosed()).toBe(true);
     await expect.poll(tabs).toEqual([]);
     await closed(viewer);
@@ -442,6 +443,7 @@ async function startSignInHome(withBrowser: boolean) {
           new WebSocket(url, { headers: viewerHeaders(active) }) as unknown as WebSocketClient,
       });
       client.watchPersonalResource("harness-catalog", () => {});
+      client.watchPersonalResource("tab", () => {});
       await client.load();
       await expect
         .poll(() => client?.getSnapshot().session, { timeout: 5_000 })
@@ -469,54 +471,53 @@ async function startSignInHome(withBrowser: boolean) {
 }
 
 async function clickFromViewer(
-  stack: PersonalRuntime,
-  {
-    page,
-    sessionId,
-    surfaceId,
-  }: {
-    readonly page: {
-      title(): Promise<string>;
-      settleRendering?(signal?: AbortSignal): Promise<void>;
-    };
-    readonly sessionId: string;
-    readonly surfaceId: string;
-  },
+  client: HttpHostClient,
+  presented: PresentedSurface,
   waitForCallback: () => Promise<void>,
 ) {
-  await expect.poll(() => page.title(), { timeout: 5_000 }).toBe("Fixture authorization");
-  await page.settleRendering?.(AbortSignal.timeout(5_000));
-  const socket = new WebSocket(
-    new URL(`/v1/browser-sessions/${sessionId}/connect`, stack.hostOrigin),
-    { headers: viewerHeaders(stack) },
-  );
+  const { sessionId, surfaceId, page } = presented;
+  const release = client.retainBrowserViewer(sessionId, surfaceId, { selected: true });
   try {
-    await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
-    const followed = waitForBrowserSurface(socket, surfaceId);
-    socket.send(JSON.stringify({ type: "stream.subscribe", surfaceId }));
-    const { surface } = await followed;
-    if (!surface) throw new Error("The sign-in page closed before the viewer followed it.");
+    const cdp = await page.cdp();
+    // Aim once the viewer names this document and its button is under the pointer.
+    // Send one click at the revision the viewer received.
+    await expect
+      .poll(
+        async () => {
+          const surface = client.browserViewerSurface(sessionId, surfaceId);
+          if (surface?.title !== "Fixture authorization") return;
+          const { result } = await cdp.send<{ result: { value?: string } }>("Runtime.evaluate", {
+            expression: `new Promise(resolve => requestAnimationFrame(() => {
+              const hit = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+              resolve(hit?.closest("button:enabled")?.textContent);
+            }))`,
+            awaitPromise: true,
+            returnByValue: true,
+          });
+          return result.value;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe("Approve engine sign-in");
+    const surface = required(client.browserViewerSurface(sessionId, surfaceId));
     for (const action of ["down", "up"] as const) {
-      socket.send(
-        JSON.stringify({
-          action,
-          button: "left",
-          clickCount: 1,
-          surfaceId,
-          type: "input.pointer",
-          // The page's centre at the geometry the viewer was told of; the runtime maps a point
-          // through that geometry, never through the view size named here.
-          geometryRevision: surface.geometryRevision,
-          viewportHeight: 600,
-          viewportWidth: 800,
-          x: 0.5,
-          y: 0.5,
-        }),
-      );
+      client.sendBrowserCommand(sessionId, {
+        action,
+        button: "left",
+        clickCount: 1,
+        modifiers: [],
+        surfaceId,
+        type: "input.pointer",
+        geometryRevision: surface.geometryRevision,
+        viewportHeight: 600,
+        viewportWidth: 800,
+        x: 0.5,
+        y: 0.5,
+      });
     }
     await waitForCallback();
   } finally {
-    socket.close();
+    release();
   }
 }
 

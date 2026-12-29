@@ -381,7 +381,12 @@ it("distinguishes an update from an unavailable browser before mounting the nati
   }
 });
 
-it("says that there is no room, with nothing to press", async () => {
+it.each([
+  ["full", "No room for your browser right now. It opens by itself as soon as there is."],
+  ["growing", "Getting more room for your browser. This takes about a minute."],
+  ["opening", "Opening your browser…"],
+  ["another wait", "Opening your browser…"],
+])("shows the %s wait with nothing to press", async (waiting, words) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   native.foreground = true;
   const container = document.createElement("div");
@@ -391,13 +396,11 @@ it("says that there is no room, with nothing to press", async () => {
   const browser = new HostedBrowser(
     client,
     { browserId: "cloud", ...place },
-    { open: vi.fn(async () => ({ waiting: "full" })), hint: vi.fn() },
+    { open: vi.fn(async () => ({ waiting })), hint: vi.fn() },
   );
   try {
     await act(async () => root.render(<NativeFrame browser={browser} focused shown />));
-    expect(container.textContent).toBe(
-      "No room for your browser right now. It opens by itself as soon as there is.",
-    );
+    expect(container.textContent).toBe(words);
   } finally {
     act(() => root.unmount());
     client.dispose();

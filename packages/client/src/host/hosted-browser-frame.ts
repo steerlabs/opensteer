@@ -12,6 +12,7 @@ export type HostedPhase =
   | "idle"
   | "opening"
   | "waiting"
+  | "growing"
   | "connecting"
   | "live"
   | "waking"
@@ -32,6 +33,12 @@ export function hostedRetryMessage(phase: HostedPhase) {
   if (phase === "viewerStopped") return "The browser view keeps stopping.";
   if (phase === "startFailed") return "Your browser couldn't start.";
   return null;
+}
+
+export function hostedOpeningMessage(phase: HostedPhase) {
+  return phase === "growing"
+    ? "Getting more room for your browser. This takes about a minute."
+    : "Opening your browser…";
 }
 
 export const hostedNoRoom =
@@ -110,6 +117,7 @@ export class HostedBrowserFrame {
   #heldTimer: ReturnType<typeof setTimeout> | undefined;
   #pause = 1000;
   #waitingSince: number | undefined;
+  #growing = false;
   #heartbeat: ReturnType<typeof setTimeout> | undefined;
   #admission: ReturnType<typeof setTimeout> | undefined;
   #startup: ReturnType<typeof setTimeout> | undefined;
@@ -148,7 +156,10 @@ export class HostedBrowserFrame {
   ) {
     this.#input = input;
     this.#home = home;
-    this.#phase = phase;
+    this.#phase = (next) => {
+      this.#growing = next === "growing";
+      phase(next);
+    };
     this.#event = event;
     this.#reset = reset;
     if (input.watch) this.#resume = hostedIdentity(input.tabId)?.id;
@@ -309,6 +320,9 @@ export class HostedBrowserFrame {
     if (this.#remaining !== undefined && this.#startup === undefined)
       this.startDeadline(this.#remaining);
     if (changed) this.presence();
+    // On return, wait for a fresh answer before showing the time estimate.
+    if (this.#reason && !this.#origin && !this.#retry && (this.#request || this.#growing))
+      this.#phase("opening");
     if (!this.watch && this.#heldUrl && !this.#request) {
       const held = this.#heldUrl;
       this.clearHeld();
@@ -324,7 +338,6 @@ export class HostedBrowserFrame {
         return;
       }
     }
-    if (this.#reason && this.#request && !this.#origin && !this.#retry) this.#phase("opening");
     if (this.#reason && !this.#request && !this.#retry) void this.open();
   }
   /**
@@ -494,13 +507,14 @@ export class HostedBrowserFrame {
           this.stopAdmission();
           this.again("capacity", 5000, false);
         } else if (!this.watch) {
+          const phase = answer.waiting === "growing" ? "growing" : "waiting";
           const now = Date.now();
           this.#waitingSince ??= started;
           const withinFirstMinute = now - this.#waitingSince < minute;
           if (withinFirstMinute && now - started >= waitingHeldMs) {
-            this.again("waiting", waitingPauseMs, false);
+            this.again(phase, waitingPauseMs, false);
           } else {
-            this.again("waiting");
+            this.again(phase);
           }
         } else this.again("waiting");
         return;

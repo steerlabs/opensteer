@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
+import { isAbsoluteThreadFolder, newThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   assertMessageLogin,
   blockedChoiceReason,
@@ -75,7 +75,7 @@ export function HomeRoute() {
   const manager = draftId === managerDraftId;
   const { chatId, held } = useManagerSetUp(hostClient, manager);
   const rawFolderParam = params.get("folder");
-  const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
+  const initialFolder = rawFolderParam ? newThreadFolder(rawFolderParam) : null;
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
   const group = useHostSelector(
@@ -299,7 +299,7 @@ function NewTaskComposer({
     scope: scopeKey,
     target: draft?.workspaceTarget,
     // A manager works in Agent home.
-    main: manager,
+    main: manager || (folder !== null && !isAbsoluteThreadFolder(folder)),
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {

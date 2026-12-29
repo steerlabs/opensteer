@@ -773,7 +773,7 @@ it("keeps B at the next start when the update stopped after the switch", () => {
 });
 
 /** B, this checkout's code with a new PostgreSQL digest in a release of its own, and its own preparation. */
-function candidate() {
+function candidate(standIns = "") {
   // B is this checkout's code with a new PostgreSQL digest, in a release of its own.
   const b = join(home, "releases", "1.2.4-bbbbbb");
   mkdirSync(b);
@@ -822,6 +822,7 @@ function candidate() {
          sync() { :; } # macOS syncs every disk at each call; when a release flushes is its own test
          check_release_stamps() { :; }
          same_migrations() { :; }
+         ${standIns}
          prepare_release`,
         "prepare",
         b,
@@ -871,10 +872,19 @@ const forgetPortal = () => {
   writeFileSync(config, without);
 };
 
-// Each prepare starts the recipe's shell anew (about half a second on a Mac), so the portal's
-// cases are two tests: ten starts in one sat at the default five seconds.
+// Exercise prepare_release and its real account and configuration handling. The image and
+// unit checks have their own cases above.
+const portalCandidate = () =>
+  candidate(`
+    plan_inventory() { :; }
+    fetch_release_images() { :; }
+    pin_release() { :; }
+    install_sandbox_policies() { :; }
+    check_units() { :; }
+  `);
+
 it("leaves config.env as it was when the account's answer names no usable portal", () => {
-  const { prepare } = candidate();
+  const { prepare } = portalCandidate();
   const before = readFileSync(join(home, "config.env"), "utf8");
   for (const answer of [
     {},
@@ -892,7 +902,7 @@ it("leaves config.env as it was when the account's answer names no usable portal
 it("takes the account's portal into config.env when it prepares a release, before its gate starts it", () => {
   // A Home installed before its account's boot answer named the portal: its config.env has none,
   // and the code it runs does not ask for one. The release it updates to does, as it prepares.
-  const { b, prepare } = candidate();
+  const { b, prepare } = portalCandidate();
   forgetPortal();
   const before = readFileSync(join(home, "config.env"), "utf8");
   network({ portalOrigin: "https://portal.example.test" });
@@ -930,7 +940,7 @@ it("takes the account's portal into config.env when it prepares a release, befor
 });
 
 it("prepares no release for an account's own Home that doesn't know the account's portal", () => {
-  const { prepare } = candidate();
+  const { prepare } = portalCandidate();
   forgetPortal();
   network(null);
   const refused = prepare();

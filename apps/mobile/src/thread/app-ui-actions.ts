@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { normalizeThreadFolder, type TabId } from "@opensteer/core";
+import { newThreadFolder, type TabId } from "@opensteer/core";
 import type { AppUiAction } from "@opensteer/shared/appSdk";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback } from "react";
@@ -79,7 +79,7 @@ export function useAppUiActionHandler(
         if (action.taskId) {
           navigateTo("Thread", { deploymentId, threadId: action.taskId });
         } else {
-          const folder = action.folder ? normalizeThreadFolder(action.folder) : null;
+          const folder = action.folder ? newThreadFolder(action.folder) : null;
           navigateTo("Home", {
             deploymentId,
             compose: true,

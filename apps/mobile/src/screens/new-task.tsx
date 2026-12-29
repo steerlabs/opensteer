@@ -17,7 +17,7 @@ import { issueLine } from "../ui/client-feedback.js";
 import { ContactAvatar } from "../ui/task-mark.js";
 import { notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { normalizeThreadFolder, type UserId } from "@opensteer/core";
+import { isAbsoluteThreadFolder, newThreadFolder, type UserId } from "@opensteer/core";
 import {
   assertMessageLogin,
   companyRefuses,
@@ -200,7 +200,7 @@ function NewTask(
     },
     [groupId],
   );
-  const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
+  const activeFolder = props.folder ? newThreadFolder(props.folder) : null;
   const text = draft?.text ?? "";
   const connection = hostClient.connection;
   const state = useClientConnection(connection);
@@ -248,7 +248,7 @@ function NewTask(
     draft: draftPick,
     home: snapshot,
     // A manager works in Agent home.
-    main: manager,
+    main: manager || (activeFolder !== null && !isAbsoluteThreadFolder(activeFolder)),
     saved: draft?.workspaceTarget,
     scope: scopeKey,
   });

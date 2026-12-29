@@ -260,6 +260,27 @@ export class TranscriptFileController {
     }
     return { status: "ok", bytes: new Blob(parts) };
   }
+  /** Reads an open file, reopening its source once if the revision moved on. */
+  async readCurrent<Result extends { readonly status: TranscriptFileDownload["status"] }>(
+    threadId: string | null,
+    source: FileSource,
+    file: OpenTranscriptFile,
+    read: (file: OpenTranscriptFile) => Promise<Result>,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly file: OpenTranscriptFile;
+    readonly refreshed?: TranscriptFileState;
+    readonly result: Result | Exclude<TranscriptFileDownload, { readonly status: "ok" }>;
+  }> {
+    const first = await read(file);
+    if (first.status !== "unavailable") return { file, result: first };
+    const reopened = await this.open(threadId, source, signal);
+    if (reopened.status !== "ok")
+      return { file, refreshed: reopened, result: { status: reopened.status } };
+    if (JSON.stringify(reopened.resource) === JSON.stringify(file.resource))
+      return { file, result: first };
+    return { file: reopened, refreshed: reopened, result: await read(reopened) };
+  }
   /** A file's original bytes when only its source is known, as a copy or save of it needs. */
   async original(
     threadId: string | null,

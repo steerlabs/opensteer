@@ -639,6 +639,25 @@ it("says why a cloud browser cannot open, and offers to try again only while tha
   expect(panel()).toBeNull();
 });
 
+it("shows that room is coming until the next ordinary opening reply", async () => {
+  const { open } = await hostedWorkspace();
+  vi.useFakeTimers();
+  try {
+    open
+      .mockResolvedValueOnce({ ok: true, data: { waiting: "growing" } })
+      .mockResolvedValueOnce({ ok: true, data: { waiting: "opening" } });
+    await act(async () => receive({ t: "open", reason: "session" }));
+    const message = () => element(".browser-stage .place-state").textContent;
+    expect(message()).toBe("Getting more room for your browser. This takes about a minute.");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(message()).toBe("Opening your browser…");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("says that there is no room, with nothing to press", async () => {
   const { page, open } = await hostedWorkspace();
   open.mockResolvedValue({ ok: true, data: { waiting: "full" } });

@@ -2131,6 +2131,36 @@ it("reads native or remote viewer attribution without consuming it, after agent 
   }
 });
 
+it("counts an attach as the agent's, and leaves what the person did still to hear", async () => {
+  const page = new FakePage();
+  const ledger = new SurfaceLedger(new FakeContext([page]));
+  await ledger.start();
+  const surfaceId = ledger.active()!.surface.id;
+  const targetId = await page.targetId();
+  const agentCommand = vi.fn();
+  ledger.onAgentCommand(agentCommand);
+  try {
+    ledger.recordViewerInput(surfaceId, "viewer");
+    ledger.recordHumanActivity(surfaceId, { kind: "typing" });
+    expect(ledger.viewerInputAt(surfaceId, Date.now())).not.toBeNull();
+    ledger.recordAgentCommand(targetId, true);
+    expect(agentCommand).toHaveBeenCalledExactlyOnceWith(surfaceId);
+    expect(ledger.latestViewerInput(surfaceId)).toBeNull();
+    expect(ledger.viewerInputAt(surfaceId, Date.now())).toBeNull();
+    expect(ledger.targetActivity(targetId)).toMatchObject({
+      kind: "typing",
+      sinceLastAgentCommand: true,
+    });
+    ledger.recordAgentCommand(targetId);
+    expect(ledger.targetActivity(targetId)).toMatchObject({
+      kind: "typing",
+      sinceLastAgentCommand: false,
+    });
+  } finally {
+    await ledger.close();
+  }
+});
+
 it("names the viewer whose input a page edit followed, judged by when the edit happened", async () => {
   const page = new FakePage(),
     context = new FakeContext([page]);

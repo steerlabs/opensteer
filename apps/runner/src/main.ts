@@ -458,16 +458,23 @@ export async function runRunnerDaemon(
       const mayExchange = () =>
         !!options.onUpdate && proveShutdown && !shutdown.signal.aborted && !signal?.aborted;
       desktopControl = await startDesktopRunnerControl(
-        () =>
+        (allowBackground = "none") =>
           earlierBootsContained &&
-          running.idleForUpdate() &&
-          (!workspace ||
-            (runtime?.activeWatchActivationIds().length === 0 &&
+          running.idleForUpdate(
+            workspace ? "none" : allowBackground === "refused" ? "any" : allowBackground,
+          ) &&
+          (workspace
+            ? runtime?.activeWatchActivationIds().length === 0 &&
               runtime.executionLeaseRunIds().length === 0 &&
               // The computer counts its quiet from the last look that found it busy, and looks
               // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
               runtime.runsQuietMs() >= 30_000 &&
-              !runtime.expectsLook())),
+              !runtime.expectsLook()
+            : runtime === undefined ||
+              (allowBackground === "none"
+                ? runtime.canRestart(false)
+                : !runtime.hasActiveAuthenticationAttempts() &&
+                  !runtime.owesEnds(allowBackground === "refused"))),
         earlierBootsContained,
         workspace,
         workspace

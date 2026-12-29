@@ -820,6 +820,38 @@ describe("SessionCdpRouter", () => {
     await router.close();
   });
 
+  it("tells whoever opened an attachment of each page it joins, asked for or by itself", async () => {
+    const backend = new FakeBackend();
+    backend.targetInfos = [
+      { targetId: "root-a", type: "page" },
+      { targetId: "claimed", type: "page" },
+    ];
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "root-a", async () => true, "/files/a");
+    const joined: string[] = [];
+    const open = () =>
+      router.openStandardClient("a", {
+        wholeContext: false,
+        onAttachTarget: (targetId) => joined.push(targetId),
+      });
+    const asking = open();
+    expect(joined).toEqual([]);
+    await asking.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "root-a", flatten: true },
+    });
+    expect(joined.splice(0)).toEqual(["root-a"]);
+
+    await open().send({
+      method: "Target.setAutoAttach",
+      parameters: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+    });
+    expect(joined.splice(0)).toEqual(["root-a"]);
+    router.claimTarget("a", "claimed");
+    await vi.waitFor(() => expect(joined).toEqual(["claimed"]));
+    await router.close();
+  });
+
   it("tells who claimed a popup when it ends, and not when its opener does", async () => {
     const backend = new FakeBackend();
     const router = new SessionCdpRouter(backend);

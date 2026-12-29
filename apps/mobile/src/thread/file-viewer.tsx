@@ -126,11 +126,17 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
             setLine(null);
             setSaving(true);
             void client.transcriptFiles
-              .download(params.threadId, file.resource)
-              .then(async (result) => {
+              .readCurrent(params.threadId, source, file, (current) =>
+                client.transcriptFiles.download(params.threadId, current.resource),
+              )
+              .then(async ({ file: current, refreshed, result }) => {
+                if (refreshed?.status === "ok") setShown(refreshed);
                 if (result.status === "ok")
-                  await shareFileBytes(result.bytes, file.name, result.metadata.contentType);
-                else if (result.status === "unavailable") setShown({ status: "unavailable" });
+                  await shareFileBytes(result.bytes, current.name, result.metadata.contentType);
+                else if (result.status === "unavailable")
+                  setShown(
+                    refreshed?.status === "unavailable" ? refreshed : { status: "unavailable" },
+                  );
                 else if (result.status === "update-required")
                   setShown({ status: "update-required" });
                 else failed();

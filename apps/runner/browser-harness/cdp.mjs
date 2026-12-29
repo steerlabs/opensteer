@@ -366,13 +366,6 @@ export function createBrowserHarness(client, initialTargetId) {
   let sessionId;
   let targetId;
   const selectedTargetId = initialTargetId;
-  /**
-   * The person's activity and resize the latest attach measured, before the
-   * attach counted as a command.
-   */
-  let attachedActivity;
-  let attachedResize;
-  let attachedObservationPending = false;
   let notedActivity;
   let notedDialog;
   let notedResize;
@@ -556,11 +549,8 @@ export function createBrowserHarness(client, initialTargetId) {
       sessionId = result.sessionId;
       attachedTargets.set(sessionId, targetId);
       attachedSurfaces.set(sessionId, selectedTargetId);
-      attachedActivity = resumed.userActivity;
-      attachedResize = resumed.pageResize;
-      attachedObservationPending = true;
-      notePersonActivity(attachedActivity);
-      notePageResize(attachedResize);
+      notePersonActivity(result.userActivity ?? resumed.userActivity);
+      notePageResize(result.pageResize ?? resumed.pageResize);
       notePageDialog(resumed.dialog);
       if (Object.hasOwn(result, "dialog"))
         noteDialogSnapshot(targetId, result.dialog, attachSequence);
@@ -592,7 +582,6 @@ export function createBrowserHarness(client, initialTargetId) {
     if (!browserLevel && !requestedSessionId && !captured?.sessionId && !sessionId) await attach();
     const pageSessionId =
       requestedSessionId ?? (browserLevel ? undefined : (captured?.sessionId ?? sessionId));
-    if (pageSessionId === sessionId && !browserLevel) attachedObservationPending = false;
     try {
       stale.signal.throwIfAborted();
       if (invalidSessions.has(pageSessionId))
@@ -657,8 +646,7 @@ export function createBrowserHarness(client, initialTargetId) {
   /**
    * Reading target information is not a page command, so the person's
    * activity and resize it carries are measured from the agent's last command
-   * there. An attach this call makes counts as one; what it measured first is
-   * what is reported.
+   * there.
    */
   const currentTab = async () => {
     const attaching = !sessionId;
@@ -670,9 +658,7 @@ export function createBrowserHarness(client, initialTargetId) {
     );
     const info = result.targetInfo;
     if (!info) throw new Error("CDP did not return target information");
-    const userActivity = attachedObservationPending ? attachedActivity : info.userActivity;
-    const pageResize = attachedObservationPending ? attachedResize : info.pageResize;
-    attachedObservationPending = false;
+    const { userActivity, pageResize } = info;
     notePersonActivity(userActivity);
     notePageResize(pageResize);
     const dialog = dialogDescriptions.get(targetId) ?? undefined;

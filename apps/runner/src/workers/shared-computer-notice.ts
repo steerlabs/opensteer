@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { HarnessId } from "@opensteer/core";
 
@@ -9,6 +9,37 @@ import type { HarnessId } from "@opensteer/core";
  */
 export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
   existsSync(join(tools, "pcc_run.py"));
+
+/** More would crowd out what else an agent is told about its computers. */
+const liveFolderNoticeBytes = 2 * 1024;
+
+/**
+ * A computer can say in one file how commands on its other machines work. Then its own words count
+ * instead of ours. Without the file, or with anything but a short text in its place, nothing here
+ * changes. Asked for each Run, as above.
+ */
+export function liveFolderNotice(file = "/run/opensteer-pcc/live.md"): string | undefined {
+  let descriptor: number | undefined;
+  try {
+    // Opened without waiting, since a pipe that nobody writes to would hold the whole Runner.
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(descriptor).isFile()) return undefined;
+    const bytes = Buffer.alloc(liveFolderNoticeBytes + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const read = readSync(descriptor, bytes, length, bytes.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > liveFolderNoticeBytes) return undefined;
+    const words = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+    return words.includes("\0") ? undefined : words.trim() || undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
 
 const comesBack =
   "Changes to the project and /tmp come back, except to a file also changed here. Name each /tmp file it needs. It cannot reach servers here.";
@@ -40,10 +71,14 @@ const heavyInTurn =
  * starts one process per processor, so a few at once miss their time limits long before memory is
  * short. Facts only; the agent decides what is heavy.
  */
-export function sharedComputerNotice(workers: boolean, takesFolder: boolean): string {
+export function sharedComputerNotice(
+  workers: boolean,
+  takesFolder: boolean,
+  liveFolder?: string,
+): string {
   return [
     "One person's tasks share this computer as one user: `pkill node` ends others' programs too.",
-    takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn,
+    liveFolder || (takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn),
     "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails: `systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",
     "The computer sleeps when no program or container runs. cron and timers do not wake it, an automation does (opensteer:automations).",
     "Link a dev server in your reply, e.g. http://localhost:5173 with its port. For a terminal plugin (opensteer:plugins) use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. `-O` keeps websites from typing into it. Editor: `code-server`.",
@@ -52,6 +87,7 @@ export function sharedComputerNotice(workers: boolean, takesFolder: boolean): st
     "Over 20 agents at once? First `pcc size big`.",
     workers &&
       !takesFolder &&
+      !liveFolder &&
       "`pcc run -- <command>` runs a command on a temporary computer of its own, with this computer's files.",
   ]
     .filter(Boolean)

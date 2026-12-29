@@ -839,19 +839,29 @@ export function setTaskDone(
   if (!review || !thread) return confirm();
   void checkTaskDone(hostClient, threadId, review, (question, accept) => {
     if (!question) return confirm();
+    let dismissed = false;
+    const dismiss = () => {
+      dismissed = true;
+      review.cancel();
+    };
     Alert.alert(
       question.title,
       question.detail,
       [
-        { text: question.keep, style: "cancel", onPress: review.cancel },
+        { text: question.keep, style: "cancel", onPress: dismiss },
         {
           text: question.confirm,
           style: thread.chat ? "default" : "destructive",
-          onPress: accept,
+          onPress: () => {
+            if (dismissed) return;
+            dismissed = true;
+            if (review.current()) void accept();
+            else setTaskDone(hostClient, threadId, done, advance);
+          },
         },
       ],
       // Android dismisses only what says it can be, by Back or a tap outside.
-      { cancelable: true, onDismiss: review.cancel },
+      { cancelable: true, onDismiss: dismiss },
     );
   });
 }

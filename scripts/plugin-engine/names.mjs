@@ -65,12 +65,15 @@ export function nameViolations(root) {
   const violations = [];
   for (const path of new Set(listed.stdout.split("\0"))) {
     if (!path || exempt.has(path)) continue;
-    if (!statSync(join(root, path), { throwIfNoEntry: false })?.isFile()) continue;
+    const file = join(root, path);
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const scoped = pluginScoped(path);
     const forbidden = (text) => everywhere.test(text) || (scoped && pluginCode.test(text));
     if (forbidden(path)) violations.push(path);
-    const source = readFileSync(join(root, path), "utf8");
-    if (source.includes("\0")) continue;
+    const source = readFileSync(file, "utf8");
+    // Newlines are non-word characters, so a line match also matches the whole file.
+    // Only split files that need line numbers.
+    if (source.includes("\0") || !forbidden(source)) continue;
     source.split("\n").forEach((line, index) => {
       if (forbidden(line)) violations.push(`${path}:${index + 1}`);
     });

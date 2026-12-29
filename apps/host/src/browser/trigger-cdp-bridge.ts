@@ -631,11 +631,22 @@ function attachCdpSocket<Scope>(
             ...(dialog ? { dialog } : {}),
           },
         });
-      } else
+      } else {
+        const cdpReason =
+          reason ??
+          (error instanceof OpensteerError && error.reason === "browser-input-owner-conflict"
+            ? error.reason
+            : undefined);
         sendJson(socket, {
           id,
-          error: { ...context, code: -32_000, message, ...(reason ? { reason } : {}) },
+          error: {
+            ...context,
+            code: -32_000,
+            message,
+            ...(cdpReason ? { reason: cdpReason } : {}),
+          },
         });
+      }
     };
     // Commands are admitted and dispatched one at a time, in the order they
     // arrived; each is answered whenever the browser answers it. A command

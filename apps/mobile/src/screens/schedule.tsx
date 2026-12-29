@@ -167,21 +167,13 @@ function ScheduleView(props: {
     navigation.setOptions({ title: name });
   }, [name, navigation]);
 
-  const reload = useCallback(
-    () =>
-      schedulesClient(hostClient)
-        .detail(triggerId)
-        .refresh()
-        .catch(() => undefined),
-    [hostClient, triggerId],
-  );
+  const schedule = schedulesClient(hostClient).detail(triggerId);
+  const reload = useCallback(() => schedule.refresh().catch(() => undefined), [schedule]);
   const pull = useCallback(() => {
     setRefreshing(true);
     void reload().finally(() => setRefreshing(false));
   }, [reload]);
 
-  // An unanswered change keeps its idempotency key, so asking again is the check:
-  // the Host answers for the first attempt instead of doing it twice.
   const act = useCallback(
     (action: ScheduleAction) => {
       setPending(action);
@@ -200,12 +192,17 @@ function ScheduleView(props: {
       done: scheduleDone[answer.action],
       happened: scheduleHappened[answer.action],
     };
-    return actionLine(
-      { outcome: { ...answer.outcome, issue }, issue },
-      { check: () => act(answer.action) },
-      answer.action,
-    );
-  }, [act, answer]);
+    const check = () => {
+      // Only Run now has a receipt. For Pause and Resume the current status is what matters.
+      if (answer.action === "run") return act("run");
+      void reload().then(() => {
+        const latest = schedule.getSnapshot();
+        if (latest.status === "ready" && !latest.stale)
+          setAnswer((current) => (current === answer ? null : current));
+      });
+    };
+    return actionLine({ outcome: { ...answer.outcome, issue }, issue }, { check }, answer.action);
+  }, [act, answer, reload, schedule]);
 
   /**
    * A conversation directly under this screen is returned to rather than

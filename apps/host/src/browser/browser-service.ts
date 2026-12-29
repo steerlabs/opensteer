@@ -12843,7 +12843,9 @@ export class HostedBrowserBroker {
           conflict:
             cause.reason === "browser-command-cancelled"
               ? "The browser command was cancelled before dispatch."
-              : "The browser could not complete the command in its current state.",
+              : cause.reason === "browser-input-owner-conflict"
+                ? "Another producer holds input on this page."
+                : "The browser could not complete the command in its current state.",
           forbidden: "This CDP operation is outside the browser attachment's authority.",
           internal: "The browser command failed.",
           not_found: "The browser target or CDP session no longer exists.",
@@ -12858,6 +12860,7 @@ export class HostedBrowserBroker {
               retryable: cause.retryable,
               ...(cause.reason === "browser-command-cancelled" ||
               cause.reason === "browser-input-canceled" ||
+              cause.reason === "browser-input-owner-conflict" ||
               cause.reason === "browser-tab-open-closed" ||
               cause.reason === "browser-cdp-protocol-error"
                 ? { reason: cause.reason }

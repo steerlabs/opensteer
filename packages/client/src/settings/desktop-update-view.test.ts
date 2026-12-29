@@ -271,6 +271,16 @@ describe("a finished update", () => {
     expect(finished({ state: "failed", detail })).toEqual({ tone: "attention", text });
   });
 
+  it("clears the failure notice when the computer runs the target version", () => {
+    const failed = operation({ state: "failed", detail: "update-failed" });
+    expect(view({ status: status({ operation: failed }) }).result?.tone).toBe("attention");
+    const updated = view({
+      status: status({ operation: failed, state: state({ currentVersion: "0.1.401" }) }),
+    });
+    expect(updated.versionLine).toBe("Version 0.1.401");
+    expect(updated.result).toBeNull();
+  });
+
   it("lets an old result go", () => {
     const updatedAt = new Date(now - 25 * 60 * 60 * 1_000).toISOString();
     expect(finished({ state: "failed", detail: "not-applied", updatedAt })).toBeNull();
