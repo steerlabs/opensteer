@@ -40,6 +40,7 @@ import {
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import {
   acquireDeploymentAuthorityLease,
+  AgentConnectionStore,
   AutomationFailureStore,
   beginDeploymentAdoption,
   buildMessageSearchIndex,
@@ -1911,10 +1912,29 @@ it.each(["connect", "off"] as const)(
   "readies the copy a Mac kept of a Home that moved away: the next instance, waiting for the Account and the owner (reached by %s)",
   async (mode) => {
     const fixture = await createStoreFixture();
-    await fixture.createRunFixture("kept-home");
+    const { userId, threadId } = await fixture.createRunFixture("kept-home");
     const source = await computer("kept", fixture.databaseUrl, "/unused");
     try {
       const { database } = fixture;
+      // An agent had made this task, and what it left there still runs.
+      const { connection: agent } = await new AgentConnectionStore(database).createToken({
+        userId,
+        connectionId: `mcn_${randomUUID()}`,
+        label: "Kept agent",
+        accessMode: "full-access",
+        grant: { scope: "everything" },
+        tokenHash: randomUUID(),
+      });
+      const running = {
+        runnerBootId: "kept-boot",
+        sequence: 1,
+        items: [{ id: "one", kind: "command", label: "npm run dev" }],
+        since: new Date().toISOString(),
+      };
+      await sql`update threads set origin_connection_id = ${agent.id},
+        background_work = ${JSON.stringify(running)}::jsonb where id = ${threadId}`.execute(
+        database,
+      );
       const before = await database.selectFrom("deployments").selectAll().executeTakeFirstOrThrow();
       // As the move left it: sealed, and told that another computer took over.
       const left = {
@@ -1987,6 +2007,17 @@ it.each(["connect", "off"] as const)(
           .orderBy("epoch", "desc")
           .executeTakeFirstOrThrow(),
       ).resolves.toEqual({ hostInstanceId: before.activeHostInstanceId, epoch: before.epoch });
+      // Every agent has to sign in again. The clean-up of the next start ends nothing they left.
+      await expect(fixture.store.driveConnectionCleanups()).resolves.toMatchObject({
+        failures: [],
+      });
+      await expect(
+        database
+          .selectFrom("threads")
+          .select("backgroundWork")
+          .where("id", "=", threadId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ backgroundWork: running });
     } finally {
       await source.close();
     }

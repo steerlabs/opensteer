@@ -51,6 +51,8 @@ function world() {
       issuer: string;
       subject: string;
     } | null,
+    /** Whose move `transfer` is. */
+    movesFor: "acct_tim",
     /** The list was read the moment before the flip: the old Host, and no open transfer. */
     listTorn: false,
     leaseEndsAt: null as string | null,
@@ -98,6 +100,8 @@ function world() {
     /** How long ago the Account saw the old main computer. */
     unseenForMs: 60_000,
     receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
+    /** Whose the ended attempts are whose folders are still here. */
+    left: [] as MoveRecord[],
     steps: [] as string[],
   };
   const crash = (step: NonNullable<typeof state.crashAfter>) => {
@@ -155,7 +159,7 @@ function world() {
         if (state.unreachable) throw new TypeError("fetch failed");
         state.steps.push("transfer");
         const transfer = state.transfer;
-        if (state.account?.subject !== "acct_tim" || transfer?.transferId !== transferId)
+        if (state.account?.subject !== state.movesFor || transfer?.transferId !== transferId)
           throw new AccountError(404, "not_found");
         return {
           transferId,
@@ -282,8 +286,18 @@ function world() {
         for (const key of Array.from(state.secrets.keys()))
           if (key.startsWith(`${transferId}/`)) state.secrets.delete(key);
         state.archives.delete(transferId);
+        state.left = state.left.filter((record) => record.transferId !== transferId);
         state.steps.push("remove-attempt");
         crash("remove-attempt");
+      },
+      async leave(record) {
+        state.left.push(record);
+      },
+      async left() {
+        return state.left;
+      },
+      async takeUp(transferId) {
+        state.left = state.left.filter((record) => record.transferId !== transferId);
       },
     },
     home: {
@@ -551,13 +565,17 @@ describe("a Change aimed at this Mac", () => {
       expect(move.view()).toBeNull();
     });
 
-    it("lets a sign-out stop it at once, and goes on where it was", async () => {
+    it("lets a sign-out stop it at once, and brings it all again if nobody signed out after all", async () => {
       const { move, state, elapse, listed } = preparing();
       state.receives = ["wait"];
       move.observe(listed());
       await elapse(2);
       const release = await move.suspend();
-      expect(state.steps.at(-1)).toBe("receive-stopped");
+      expect(state.steps.slice(-3)).toEqual([
+        "receive-stopped",
+        "forget-arrived",
+        "remove-attempt",
+      ]);
       expect(state.record?.step).toBe("copying");
       release();
       await elapse(2);
@@ -595,8 +613,8 @@ describe("a Change aimed at this Mac", () => {
       await move.cancel();
       await elapse(2);
       expect(effects(state.steps).slice(-3)).toEqual([
-        "remove-attempt",
         "forget-arrived",
+        "remove-attempt",
         "record:none",
       ]);
       expect(move.notice()).toBeNull();
@@ -607,7 +625,7 @@ describe("a Change aimed at this Mac", () => {
       ["was not seen for a while", { unseenForMs: 7 * 60_000 }],
       ["has lost its lease", { leaseEndsAt: null }],
     ])("keeps what came when the move ends and the old main computer %s", async (_, gone) => {
-      const { move, state, elapse, listed } = preparing();
+      const { move, state, elapse, listed, relaunch } = preparing();
       state.receives = ["wait"];
       move.observe(listed());
       await elapse(2);
@@ -618,6 +636,66 @@ describe("a Change aimed at this Mac", () => {
       expect(state.record).toBeNull();
       expect(state.steps).not.toContain("remove-attempt");
       expect(state.steps).not.toContain("forget-arrived");
+      // Also after a new start, for as long as nobody knows. Then they go by themselves.
+      const again = relaunch();
+      await again.move.resume();
+      expect(again.state.steps).not.toContain("remove-attempt");
+      Object.assign(again.state, { unseenForMs: 60_000, leaseEndsAt: "2026-12-01T11:00:00.000Z" });
+      again.move.observe(again.listed());
+      await again.elapse(2);
+      expect(again.state.steps.slice(-2)).toEqual(["forget-arrived", "remove-attempt"]);
+      expect(again.state.left).toEqual([]);
+    });
+
+    it("leaves nothing here when its account signs out, unless it may be all that is left", async () => {
+      for (const unseenForMs of [60_000, 7 * 60_000]) {
+        const { move, state, elapse, listed } = preparing();
+        state.receives = ["wait"];
+        state.unseenForMs = unseenForMs;
+        move.observe(listed());
+        await elapse(2);
+        const release = await move.suspend();
+        expect(state.steps.includes("forget-arrived")).toBe(unseenForMs === 60_000);
+        expect(state.steps.includes("remove-attempt")).toBe(unseenForMs === 60_000);
+        state.account = null;
+        release();
+        await elapse(2);
+        // Not known yet to be over: the same account goes on with it.
+        expect(state.record?.transferId).toBe("dtr_change");
+      }
+    });
+
+    it("makes way for another account's move, and is cleaned up for its own account only", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait", "wait"];
+      move.observe(listed());
+      await elapse(2);
+      const tim = state.account;
+      const own = state.transfer!;
+      state.account = { issuer: "https://account.example", subject: "acct_other" };
+      state.movesFor = "acct_other";
+      state.transfer = { ...own, transferId: "dtr_theirs" };
+      state.offer = { ...offer, transferId: "dtr_theirs" } as TransferCopyOffer;
+      await (
+        await move.suspend()
+      )();
+      move.observe(listed());
+      await elapse(3);
+      expect(state.record?.transferId).toBe("dtr_theirs");
+      expect(state.left.map(({ transferId }) => transferId)).toEqual(["dtr_change"]);
+      expect(state.steps).not.toContain("remove-attempt");
+      // Their move stopped: what it brought goes, and nothing else.
+      await move.cancel();
+      await elapse(2);
+      expect(state.record).toBeNull();
+      expect(state.left.map(({ transferId }) => transferId)).toEqual(["dtr_change"]);
+      // The first move's own account is back.
+      state.account = tim;
+      state.movesFor = "acct_tim";
+      state.transfer = { ...own, state: "cancelled" };
+      move.observe(listed());
+      await elapse(2);
+      expect(state.left).toEqual([]);
     });
 
     it("keeps what came when the Account no longer knows the move", async () => {
@@ -878,6 +956,33 @@ describe("a Change aimed at this Mac", () => {
     state.account = null;
     move.observe(null);
     expect(awake).toBe(false);
+  });
+
+  it("goes on with a claimed move when its own account is back before it ended", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await settle(2);
+    expect(state.record).toMatchObject({ step: "fetching", transferId: "dtr_change" });
+    const tim = state.account;
+    // Someone else signs in on this Mac, and has nothing here.
+    const release = await move.suspend();
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    release();
+    move.observe(null);
+    await settle(2);
+    expect(state.record).toBeNull();
+    expect(state.left).toHaveLength(1);
+    // Its own account is back, and the transfer is still open: the same claimant goes on.
+    state.account = tim;
+    state.sourceAsleep = false;
+    move.observe(listed());
+    await settle(1);
+    expect(state.left).toEqual([]);
+    await settle();
+    expect(state.claimants.size).toBe(1);
+    expect(state.opened).toEqual([deploymentId]);
   });
 
   it("leaves a move alone while another account is signed in, and carries on after its own", async () => {

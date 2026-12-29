@@ -177,6 +177,12 @@ export interface MoveFilesPort {
   removeDownload(transferId: string): Promise<void>;
   /** Removes this attempt's folder and everything in it. */
   removeAttempt(transferId: string): Promise<void>;
+  /** Notes in an ended attempt's own folder whose it was, for as long as that folder stays. */
+  leave(record: MoveRecord): Promise<void>;
+  /** The ended attempts whose folders are still here. A note that can't be read counts for none. */
+  left(): Promise<readonly MoveRecord[]>;
+  /** Removes that note alone: its move goes on here after all. */
+  takeUp(transferId: string): Promise<void>;
 }
 
 export interface MoveAdoptInput {
@@ -608,7 +614,24 @@ export class MainComputerMove {
     } catch {
       // Its pass sees the failure, and discards it: suspended, it is no longer current.
     }
+    await this.#emptyBeforeSignOut();
     return release;
+  }
+
+  /**
+   * What travelled ahead doesn't stay on this Mac with nobody of its account signed in, while the
+   * computer it came from is certainly at work: it has all of it. The record stays, so a sign-out
+   * that doesn't happen only copies again.
+   */
+  async #emptyBeforeSignOut(): Promise<void> {
+    const record = this.#ours();
+    if (record?.step !== "copying") return;
+    if (!this.#atWorkElsewhere(record, this.#listedOurs())) return;
+    try {
+      await this.#removeBrought(record);
+    } catch (error) {
+      this.#ports.log?.("desktop.main-computer-move.files-kept", error);
+    }
   }
 
   /**
@@ -827,13 +850,24 @@ export class MainComputerMove {
     account: MoveAccount,
     generation: number,
   ): Promise<void> {
+    const kind = input.kind ?? "change";
+    // Another account signed in meanwhile, and its own is back while the move is still open: the
+    // Account knows this Mac by the key it claimed with, and what came lies here by its name.
+    const before = (await this.#ports.files.left().catch(() => [])).find(
+      (left) =>
+        left.transferId === input.transferId &&
+        left.deploymentId === input.deploymentId &&
+        left.kind === kind &&
+        sameAccount(left.account, account),
+    );
     if (this.#record || !this.#stillFor(account, generation)) return;
     const record: MoveRecord = {
       schemaVersion: 2,
       account: { issuer: account.issuer, subject: account.subject },
-      kind: "change",
-      claimantKey: randomBytes(32).toString("base64url"),
+      claimantKey: before?.claimantKey ?? randomBytes(32).toString("base64url"),
+      ...(before?.archiveId ? { archiveId: before.archiveId } : {}),
       ...input,
+      kind,
       hostInstanceId: createId("hostInstance"),
       archiveBytes: null,
       refusedDownloads: 0,
@@ -842,6 +876,7 @@ export class MainComputerMove {
     // the same claimant key, never with a new one that another claim would block.
     await this.#ports.files.writeRecord(record);
     this.#record = record;
+    if (before) await this.#ports.files.takeUp(record.transferId);
     this.#problem = null;
     // What is still said of an earlier move is over.
     this.#notice = null;
@@ -864,11 +899,11 @@ export class MainComputerMove {
     }
     if (!this.#record) {
       await this.#noticeChangeHere();
+      if (!this.#record) await this.#clearLeft();
       return;
     }
-    // Another account's move is left exactly as it is, and nothing is asked about it.
     const record = this.#ours();
-    if (!record) return;
+    if (!record) return this.#leaveOthers(this.#record);
     if (this.#cancelTimer) return; // A retry is scheduled; nudges meanwhile are not retries.
     try {
       // A Home this move made, written down to be set aside, is set aside before anything else:
@@ -1222,7 +1257,8 @@ export class MainComputerMove {
    * deleted, only kept aside, and nothing happens while another account is signed in. Once a
    * Home was made, the stop is written down first (`setAside`): from then on it is final, and a
    * crash anywhere finishes it without asking anyone again. What it brought here goes only while an
-   * Opensteer that has all of it is certainly at work; else it may be all that is left, and stays.
+   * Opensteer that has all of it is certainly at work; else it may be all that is left, and stays
+   * until that is certain (`#clearLeft`).
    */
   async #stop(stopping: MoveRecord): Promise<void> {
     let record = stopping;
@@ -1237,14 +1273,14 @@ export class MainComputerMove {
         this.#ports.home.park(hostInstanceId, record.kept !== undefined),
       );
     }
-    if (await this.#livesOnElsewhere(record)) {
-      await this.#ports.files.removeAttempt(record.transferId);
-      if (record.archiveId) await this.#ports.home.forgetArrived(record.archiveId);
-    } else
+    if (await this.#livesOnElsewhere(record)) await this.#removeBrought(record);
+    else {
+      await this.#ports.files.leave(record);
       this.#ports.log?.(
         "desktop.main-computer-move.files-kept",
-        new Error(`What ${record.transferId} brought stays on this computer`),
+        new Error(`What ${record.transferId} brought stays on this computer for now`),
       );
+    }
     this.#fence(record);
     await this.#ports.files.writeRecord(null);
     this.#record = null;
@@ -1256,6 +1292,45 @@ export class MainComputerMove {
     if (madeHome) await this.#resumeHome(null);
   }
 
+  async #removeBrought(record: MoveRecord): Promise<void> {
+    // The folder with the note goes last: what a crash leaves is found again by it.
+    if (record.archiveId) await this.#ports.home.forgetArrived(record.archiveId);
+    await this.#ports.files.removeAttempt(record.transferId);
+  }
+
+  /** Looks again at what ended moves of this account left here, and removes what may go by now. */
+  async #clearLeft(): Promise<void> {
+    const generation = this.#generation;
+    try {
+      for (const record of await this.#ports.files.left()) {
+        if (!this.#stillFor(record.account, generation)) continue;
+        if ((await this.#livesOnElsewhere(record)) && this.#stillFor(record.account, generation))
+          await this.#removeBrought(record);
+      }
+    } catch (error) {
+      this.#ports.log?.("desktop.main-computer-move.files-kept", error);
+    }
+  }
+
+  /**
+   * The move of another account than the one signed in. Before it adopts anything it is over here:
+   * its Opensteer is where it was, and a move of this account may begin. From then on only its own
+   * account can say how it ended, so it is left exactly as it is, and nothing is asked about it.
+   */
+  async #leaveOthers(record: MoveRecord): Promise<void> {
+    // Nobody signed in, or not known yet who, says nothing.
+    if (!this.#ports.account.identity()) return;
+    if (record.step !== "copying" && record.step !== "fetching") return;
+    if (record.setAside !== undefined) return;
+    await this.#ports.files.leave(record);
+    await this.#ports.files.writeRecord(null);
+    this.#record = null;
+    this.#problem = null;
+    this.#resetRetry();
+    this.#emit();
+    this.#again = true;
+  }
+
   /**
    * Whether the Account says that this very transfer is over and that its Opensteer's main computer,
    * another than this Mac, has just been seen. That it can't be asked, or doesn't know the transfer,
@@ -1265,17 +1340,23 @@ export class MainComputerMove {
     try {
       const { state } = await this.#ports.account.transfer(record.transferId);
       const listed = await this.#ports.account.read();
-      const seen = Date.parse(listed?.mainComputer?.lastSeenAt ?? "");
       return (
-        (state === "cancelled" || state === "completed") &&
-        listed?.deploymentId === record.deploymentId &&
-        listed.activeHostInstanceId !== record.hostInstanceId &&
-        !listed.leaseExpired &&
-        Math.abs(this.#now() - seen) < justSeenMilliseconds
+        (state === "cancelled" || state === "completed") && this.#atWorkElsewhere(record, listed)
       );
     } catch {
       return false;
     }
+  }
+
+  /** Whether that Opensteer's main computer is another than this Mac, and has just been seen. */
+  #atWorkElsewhere(record: MoveRecord, listed: ListedOpensteer | null): boolean {
+    const seen = Date.parse(listed?.mainComputer?.lastSeenAt ?? "");
+    return (
+      listed?.deploymentId === record.deploymentId &&
+      listed.activeHostInstanceId !== record.hostInstanceId &&
+      !listed.leaseExpired &&
+      Math.abs(this.#now() - seen) < justSeenMilliseconds
+    );
   }
 
   #setProblem(problem: MoveProblem): void {

@@ -93,6 +93,11 @@ export interface MainComputerChangePorts {
    * not a Mac of this Opensteer, removed, or this very computer.
    */
   readonly resolveTarget: (target: MainComputerChangeTarget) => Promise<TransferTarget>;
+  /**
+   * Whether a move's target is one of this Opensteer's devices no longer: signed out there, or
+   * removed here. It could take over nothing.
+   */
+  readonly targetGone: (target: TransferTarget) => Promise<boolean>;
   /** Roughly how many bytes the move's archive takes, for its progress; null when unknown. */
   readonly estimateBytes?: () => Promise<number | null>;
   /** A reason to defer a background copy, never a move the person started. */
@@ -154,6 +159,8 @@ interface StoredChange {
   readonly cloudComputerIsOlder?: true;
   /** With it: the other computer asked for nothing for a day. */
   readonly targetSilent?: true;
+  /** With it: the other computer is no device of this Opensteer any more. */
+  readonly targetGone?: true;
   /** With it: two files or folders in Agent home whose names are one on the other computer. */
   readonly sameName?: readonly [string, string];
 }
@@ -775,17 +782,20 @@ export class MainComputerChange {
             staysHere(
               copied === "too-old"
                 ? "Your Cloud Computer has an older Opensteer, which can't read this one's data"
-                : copied === "silent"
-                  ? "The other computer has asked for nothing for a day"
-                  : copied === "same-name"
-                    ? `Two names in ${same?.copy === "host" ? "Opensteer's own files" : "Agent home"} are one name on the other computer`
-                    : "Your Cloud Computer never fetched Opensteer's files",
+                : copied === "gone"
+                  ? "The other computer is no device of this Opensteer any more"
+                  : copied === "silent"
+                    ? "The other computer has asked for nothing for a day"
+                    : copied === "same-name"
+                      ? `Two names in ${same?.copy === "host" ? "Opensteer's own files" : "Agent home"} are one name on the other computer`
+                      : "Your Cloud Computer never fetched Opensteer's files",
             ),
           );
           await this.#endAfterFailure(change, "write-failed", {
             ...(copied === "too-old" && change.target.kind === "cloud-computer"
               ? { cloudComputerIsOlder: true }
               : {}),
+            ...(copied === "gone" ? { targetGone: true } : {}),
             ...(copied === "silent" ? { targetSilent: true } : {}),
             // Nobody can rename one of Opensteer's own.
             ...(copied === "same-name" && same?.copy === "agent-home" && same.paths
@@ -818,6 +828,15 @@ export class MainComputerChange {
           // Its cause names what never ended. Everybody goes on; nothing left this computer.
           this.#ports.onError?.(staysHere("Something here never finished", error));
           await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
+        // It may have gone since the last look. From here on, going ends the move by itself: it
+        // takes authority away, which a sealed Home does only once it moves no more.
+        if (await this.#ports.targetGone(change.target)) {
+          this.#ports.onError?.(
+            staysHere("The other computer is no device of this Opensteer any more"),
+          );
+          await this.#endAfterFailure(change, "write-failed", { targetGone: true });
           return;
         }
         await this.#transition(change, {
@@ -990,7 +1009,7 @@ export class MainComputerChange {
   async #untilCopied(
     change: StoredChange,
     signal: AbortSignal,
-  ): Promise<"copied" | "never-asked" | "same-name" | "silent" | "too-old" | "pause"> {
+  ): Promise<"copied" | "gone" | "never-asked" | "same-name" | "silent" | "too-old" | "pause"> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
@@ -1005,6 +1024,7 @@ export class MainComputerChange {
     const timeLeft = new TimeLeft();
     for (;;) {
       signal.throwIfAborted();
+      if (await this.#ports.targetGone(change.target)) return "gone";
       if (copies.tooOld(change.transferId!)) return "too-old";
       if (copies.sameName(change.transferId!)) return "same-name";
       if (copies.caughtUp) return "copied";
@@ -1061,7 +1081,10 @@ export class MainComputerChange {
   async #endAfterFailure(
     from: StoredChange,
     failure: NonNullable<StoredChange["failure"]>,
-    why: Pick<StoredChange, "cloudComputerIsOlder" | "sameName" | "targetSilent"> = {},
+    why: Pick<
+      StoredChange,
+      "cloudComputerIsOlder" | "sameName" | "targetGone" | "targetSilent"
+    > = {},
   ): Promise<void> {
     await this.#exclusive(async () => {
       const current = await this.#read();
@@ -1119,6 +1142,7 @@ export class MainComputerChange {
                 reason: current.failure,
                 at: new Date(this.#now()).toISOString(),
                 ...(current.cloudComputerIsOlder ? { cloudComputerIsOlder: true } : {}),
+                ...(current.targetGone ? { targetGone: true } : {}),
                 ...(current.targetSilent ? { targetSilent: true } : {}),
                 ...(current.sameName ? { sameName: [...current.sameName] } : {}),
               }

@@ -120,6 +120,28 @@ describe("an account's MCP servers", () => {
     expect(list).toHaveBeenCalledTimes(2);
   });
 
+  it("shows what has answered, and adds what came late to a slow answer", async () => {
+    const { answers, hold, later, list, mcp, now, shown } = computer([
+      server("beta", "failed"),
+      server("alpha", "on"),
+    ]);
+    hold();
+    const reading = mcp.read();
+    now([server("alpha", "on"), server("beta", "on"), server("gamma", "on")]);
+    later(13_000);
+    answers[0]!.resolve();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(shown()).toEqual(["beta: failed", "alpha: on"]);
+    expect(mcp.getSnapshot().reading).toBe(true);
+
+    later(13_000);
+    answers[1]!.resolve();
+    await reading;
+    expect(shown()).toEqual(["beta: on", "alpha: on", "gamma: on"]);
+    expect(mcp.getSnapshot().reading).toBe(false);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it("switches at once, moves no row, and asks what a server turned on is really like", async () => {
     const { dispatch, list, mcp, now, shown } = computer([
       server("alpha", "on"),

@@ -5082,6 +5082,95 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("gives whoever asks after a partial list of MCP servers the whole one, starting none again", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const kind = HarnessIdSchema.parse("late-mcp-servers-test");
+    const server = (name: string) => ({ name, status: "on" as const, title: name });
+    const whole = deferred<ReturnType<typeof server>[]>();
+    const list = vi.fn<NonNullable<HarnessDriver["mcpServers"]>["list"]>(
+      async (_context, _off, late) => {
+        late?.(whole.promise);
+        return [server("fast")];
+      },
+    );
+    registry.registerDriver({
+      ...catalogDriver(kind),
+      mcpServers: {
+        list,
+        signIn: async () => ({ status: "ready" }),
+        stateKinds: ["ambient"],
+      },
+    });
+    const runtime = configuredRuntime({ environmentId, registry });
+    const harness = harnessDefinition(kind, "Late", 1);
+    const names = async () => (await runtime.listMcpServers(harness)).map(({ name }) => name);
+    try {
+      expect(await names()).toEqual(["fast"]);
+      const rest = names();
+      whole.resolve([server("fast"), server("slow")]);
+      expect(await rest).toEqual(["fast", "slow"]);
+      expect(list).toHaveBeenCalledOnce();
+      await names();
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it.each(["sign-in", "remove"] as const)(
+    "reads an account's MCP servers anew after a %s, and closes only once their engine has ended",
+    async (change) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const kind = HarnessIdSchema.parse(`changed-mcp-servers-${change}-test`);
+      let ended = 0;
+      const list = vi.fn<NonNullable<HarnessDriver["mcpServers"]>["list"]>(
+        async ({ signal }, _off, late) => {
+          late?.(
+            new Promise((_resolve, reject) => {
+              const end = () =>
+                setTimeout(() => {
+                  ended += 1;
+                  reject(new Error("Ended with the Runner"));
+                }, 500);
+              signal.addEventListener("abort", end, { once: true });
+            }),
+          );
+          return [{ name: "service", status: "sign-in", title: "service" }];
+        },
+      );
+      registry.registerDriver({
+        ...catalogDriver(kind),
+        mcpServers: { list, signIn: async () => ({ status: "ready" }), stateKinds: ["ambient"] },
+      });
+      const runtime = configuredRuntime({ environmentId, registry });
+      const harness = harnessDefinition(kind, "Changed", 1);
+      try {
+        await runtime.listMcpServers(harness);
+        if (change === "remove") {
+          await runtime.handleHarnessAuthentication({ action: "remove", harness });
+        } else {
+          await runtime.handleHarnessAuthentication({
+            action: "start-mcp-server",
+            harness,
+            mcpServer: "service",
+          });
+          const read = { action: "read", driverKind: kind, harnessInstanceId: harness.id } as const;
+          await vi.waitFor(async () =>
+            expect((await runtime.handleHarnessAuthentication(read)).state.status).toBe("ready"),
+          );
+        }
+        // The one still open would hold this back, and tell what was before.
+        await runtime.listMcpServers(harness);
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        await runtime.close();
+      }
+      expect(ended).toBe(2);
+    },
+  );
+
   it("answers for an engine that reports no MCP servers, and forgets an account's choices with it", async () => {
     const registry = new HarnessRegistry();
     const environmentId = createId("environment");

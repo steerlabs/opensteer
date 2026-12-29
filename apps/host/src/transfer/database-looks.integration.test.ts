@@ -30,6 +30,7 @@ import {
 } from "@opensteer/deployment-archive";
 import type { DeploymentId } from "@opensteer/core";
 import { sql } from "kysely";
+import { Client } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { localCopy } from "../main-computer/move-copies.js";
 import { DatabaseAhead, restoreDatabaseAhead, type DatabaseLooksSent } from "./database-ahead.js";
@@ -268,6 +269,58 @@ it("sends too much, never too little, while somebody else on the server writes f
   expect(await look()).toEqual({ changed: 4, gone: 0 });
   expect(await look()).toEqual({ changed: 0, gone: 0 });
   await same();
+});
+
+it("holds no more at once than it sends at once, however much changed", async () => {
+  const { first, looks, settled, source } = await setup();
+  await settled();
+  await first();
+  const many = 100_000;
+  /** One look, the most keys in one of its lines, and the most rows one question brought. */
+  const look = async () => {
+    let [inOneLine, inOneAnswer] = [0, 0];
+    const query = Client.prototype.query;
+    const asked = vi.spyOn(Client.prototype, "query").mockImplementation(async function (
+      this: Client,
+      ...question: unknown[]
+    ) {
+      const answer = await (query as (...asked: unknown[]) => Promise<{ rows?: unknown[] }>).apply(
+        this,
+        question,
+      );
+      inOneAnswer = Math.max(inOneAnswer, answer.rows?.length ?? 0);
+      return answer;
+    } as never);
+    try {
+      const seen = await looks.next(async (line) => {
+        inOneLine = Math.max(
+          inOneLine,
+          (JSON.parse(line) as { keys?: string[] }).keys?.length ?? 0,
+        );
+      });
+      return { ...seen, inOneLine, inOneAnswer };
+    } finally {
+      asked.mockRestore();
+    }
+  };
+  await source.query(
+    `insert into made (part, name) select 50, n::text from generate_series(1, ${many}) n`,
+  );
+  expect(await look()).toEqual({
+    changed: many,
+    gone: 0,
+    inOneLine: 10_000,
+    inOneAnswer: 10_000,
+  });
+  await source.query("delete from made where part = 50");
+  expect(await look()).toEqual({
+    changed: 0,
+    gone: many,
+    inOneLine: 10_000,
+    inOneAnswer: 10_000,
+  });
+  await settled();
+  expect(await look()).toMatchObject({ changed: 0, gone: 0 });
 });
 
 it("sends again what a look that broke off had begun to send", async () => {

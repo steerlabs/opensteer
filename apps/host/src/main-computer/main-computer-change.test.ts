@@ -89,6 +89,7 @@ async function harness(
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
     readonly copies?: MainComputerChangePorts["copies"];
+    readonly targetGone?: () => boolean;
   } = {},
 ) {
   let now = Date.parse("2026-12-07T12:00:00.000Z");
@@ -142,6 +143,7 @@ async function harness(
         ? { kind: "device", deviceId: target.deviceId, name: "Studio Mac" }
         : target;
     },
+    targetGone: async () => input.targetGone?.() ?? false,
     estimateBytes: async () => 100,
     ...(input.copies ? { copies: input.copies } : {}),
     renewLease: async () => {
@@ -942,6 +944,46 @@ describe("a move whose files travel first", () => {
       });
     },
   );
+
+  it("ends, and nobody ever paused, when somebody signs out on the other computer meanwhile", async () => {
+    const copies = fakeCopies();
+    let gone = false;
+    const { change, state, account, steps } = await harness({ copies, targetGone: () => gone });
+    await change.start(mac);
+    copies.fraction = 0.4;
+    await vi.waitFor(() => expect(recorded(state).fraction).toBe(0.4));
+    // Signed in there again, it brings the rest. It is no device of this Opensteer all the same.
+    gone = true;
+    Object.assign(copies, { caughtUp: true, done: "always" });
+    await change.idle();
+    expect(state.row!.change).toBeNull();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(steps.filter((step) => step.startsWith("seal"))).toEqual([]);
+    expect(mainComputerStatus(state.row)?.stayed).toMatchObject({
+      reason: "write-failed",
+      targetGone: true,
+    });
+  });
+
+  it("lets everybody go on at once when the other computer went in the moment of the pause", async () => {
+    const copies = fakeCopies();
+    Object.assign(copies, { caughtUp: true, done: "always" });
+    let gone = false;
+    const { change, state, account, steps } = await harness({
+      copies,
+      targetGone: () => gone,
+      seal: async () => {
+        gone = true;
+      },
+    });
+    await change.start(mac);
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "unseal:trf_1"]);
+    expect(state.row!.sealedAt).toBeNull();
+    expect(state.row!.change).toBeNull();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(mainComputerStatus(state.row)?.stayed).toMatchObject({ targetGone: true });
+  });
 
   it("ends before anybody pauses when the other computer can't have two of the names, and says which", async () => {
     const paths = ["notes/a.md", "notes/A.md"] as const;

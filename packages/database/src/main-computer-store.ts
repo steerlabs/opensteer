@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  DeviceIdSchema,
   OpensteerError,
   type DeviceId,
   type RunId,
@@ -688,6 +689,25 @@ export async function resolveMainComputerTarget(
     deviceId: device.id,
     name: device.name.trim().slice(0, 120) || computer,
   };
+}
+
+/**
+ * Whether the target of a move under way was signed out or removed since: no device of this
+ * Opensteer any more. A Cloud Computer never is one of them; only the Account knows of it.
+ */
+export async function mainComputerTargetGone(
+  database: Kysely<DatabaseSchema>,
+  target:
+    { readonly kind: "device"; readonly deviceId: string } | { readonly kind: "cloud-computer" },
+): Promise<boolean> {
+  if (target.kind === "cloud-computer") return false;
+  const device = await database
+    .selectFrom("devices")
+    .select("id")
+    .where("id", "=", DeviceIdSchema.parse(target.deviceId))
+    .where("removedAt", "is", null)
+    .executeTakeFirst();
+  return device === undefined;
 }
 
 /**

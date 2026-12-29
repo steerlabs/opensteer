@@ -42,6 +42,7 @@ type LookLine =
     };
 
 const rowsAtOnce = 200;
+const keysAtOnce = 10_000;
 
 const ownTables = `c.relkind = 'r' and c.relpersistence <> 't'
   and n.nspname not in ('pg_catalog', 'information_schema')`;
@@ -136,11 +137,14 @@ async function readShape(client: Client): Promise<string> {
   return rows[0]!.shape;
 }
 
-/** Names in full, and values written the way every PostgreSQL reads them back exactly. */
+/**
+ * Names in full, and values written the way every PostgreSQL reads them back exactly. Whatever a
+ * cursor finds here is read to its end, so it is planned for all of it.
+ */
 const sessionSettings = `set search_path = pg_catalog; set datestyle = iso; set intervalstyle = postgres;
   set bytea_output = hex;
   set extra_float_digits = 1; set statement_timeout = 0; set idle_in_transaction_session_timeout = 0;
-  set lock_timeout = '500ms';
+  set lock_timeout = '500ms'; set cursor_tuple_fraction = 1;
   set jit = off`;
 
 async function connected(connectionString: string): Promise<Client> {
@@ -229,13 +233,15 @@ export class DatabaseLooks {
         const same = key.map((column) => `t.${column} = s.${column}`).join(" and ");
         const keyOf = (row: string) =>
           `jsonb_build_array(${key.map((column) => `${row}.${column}::text`).join(", ")})::text`;
-        gone += await this.#each(
-          `delete from ${seen} s where not exists (select from ${name} t where ${same})
-           returning ${keyOf("s")} as value`,
-          (keys) => say({ remove: name, keys }),
+        const went = `from ${seen} s where not exists (select from ${name} t where ${same})`;
+        const left = await this.#each(`select ${keyOf("s")} as value ${went}`, keysAtOnce, (keys) =>
+          say({ remove: name, keys }),
         );
+        if (left > 0) await client.query(`delete ${went}`);
+        gone += left;
         const rewritten = await this.#each(
           `select ${keyOf("t")} as value from ${name} t where ${isNew}`,
+          keysAtOnce,
           (keys) => say({ remove: name, keys }),
         );
         if (rewritten === 0) continue;
@@ -246,19 +252,12 @@ export class DatabaseLooks {
         touched.push(table);
         changed += rewritten;
       }
-      for (const { name } of touched) {
-        await client.query(
-          `declare changed no scroll cursor for select t::text as value from ${name} t where ${isNew}`,
+      for (const { name } of touched)
+        await this.#each(
+          `select t::text as value from ${name} t where ${isNew}`,
+          rowsAtOnce,
+          (rows) => say({ insert: name, rows }),
         );
-        for (;;) {
-          const { rows } = await client.query<{ value: string }>(
-            `fetch ${rowsAtOnce} from changed`,
-          );
-          if (rows.length === 0) break;
-          await say({ insert: name, rows: rows.map(({ value }) => value) });
-        }
-        await client.query("close changed");
-      }
       if (last)
         await say({
           counters: await readCounters(client),
@@ -290,14 +289,22 @@ export class DatabaseLooks {
     }
   }
 
+  /** What `select` finds, `atOnce` at a time: all of it could be more than this computer holds. */
   async #each(
-    statement: string,
+    select: string,
+    atOnce: number,
     write: (values: readonly string[]) => Promise<void>,
   ): Promise<number> {
-    const { rows } = await this.#client.query<{ value: string }>(statement);
-    for (let at = 0; at < rows.length; at += 10_000)
-      await write(rows.slice(at, at + 10_000).map(({ value }) => value));
-    return rows.length;
+    await this.#client.query(`declare found no scroll cursor for ${select}`);
+    for (let count = 0; ;) {
+      const { rows } = await this.#client.query<{ value: string }>(`fetch ${atOnce} from found`);
+      if (rows.length === 0) {
+        await this.#client.query("close found");
+        return count;
+      }
+      count += rows.length;
+      await write(rows.map(({ value }) => value));
+    }
   }
 }
 

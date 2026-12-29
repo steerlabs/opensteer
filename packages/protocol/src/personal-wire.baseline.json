@@ -58742,6 +58742,10 @@
          "type": "boolean",
          "const": true
         },
+        "targetGone": {
+         "type": "boolean",
+         "const": true
+        },
         "sameName": {
          "type": "array",
          "prefixItems": [
@@ -133697,6 +133701,10 @@
          "type": "boolean",
          "const": true
         },
+        "targetGone": {
+         "type": "boolean",
+         "const": true
+        },
         "sameName": {
          "type": "array",
          "prefixItems": [
@@ -133967,6 +133975,10 @@
          "type": "boolean",
          "const": true
         },
+        "targetGone": {
+         "type": "boolean",
+         "const": true
+        },
         "sameName": {
          "type": "array",
          "prefixItems": [
@@ -134234,6 +134246,10 @@
          "const": true
         },
         "targetSilent": {
+         "type": "boolean",
+         "const": true
+        },
+        "targetGone": {
          "type": "boolean",
          "const": true
         },
@@ -145014,6 +145030,10 @@
              "const": true
             },
             "targetSilent": {
+             "type": "boolean",
+             "const": true
+            },
+            "targetGone": {
              "type": "boolean",
              "const": true
             },
@@ -161030,6 +161050,10 @@
               "const": true
              },
              "targetSilent": {
+              "type": "boolean",
+              "const": true
+             },
+             "targetGone": {
               "type": "boolean",
               "const": true
              },

@@ -964,11 +964,13 @@ export interface HarnessMcpServers {
   /**
    * Starts the servers a Run on this account would, reports each and stops them; one in `off` is
    * reported as off. A server the engine's own configuration turns off isn't the person's to turn
-   * on here, so it is left out.
+   * on here, so it is left out. An engine that answers before every server has hands the whole
+   * list to `late`, which settles once the servers have ended, too.
    */
   list(
     context: HarnessInspectionContext,
     off: readonly string[],
+    late?: (whole: Promise<readonly HarnessMcpServer[]>) => void,
   ): Promise<readonly HarnessMcpServer[]>;
   /** The engine keeps the sign-in where its own CLI does. */
   signIn(context: HarnessAuthenticationContext, name: string): Promise<HarnessAuthenticationStart>;
