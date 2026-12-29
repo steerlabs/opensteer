@@ -707,8 +707,8 @@ export function App(): ReactNode {
      * The registration is re-checked whenever something that decides it may
      * have changed: a return to the foreground, where a permission can have
      * been granted or revoked in the system's own Settings, and a change of
-     * signed-in Account. Both are cheap — a pass that would register the same
-     * tuple again sends nothing.
+     * signed-in Account. Every eligible pass refreshes the registration so
+     * a device disabled by the provider can receive notifications again.
      */
     const { registration } = notifications;
     const appState = AppState.addEventListener("change", (state) => {
