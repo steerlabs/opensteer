@@ -50,6 +50,7 @@ async function journey() {
   const named = new Map<number, Live>();
   let head = "1";
   let received = 0;
+  const frames: string[] = [];
   /** As the app does: it asks again for a stream with a hole in it, and returns credit. */
   const show = (frame: Omit<Live, "handle">) => {
     const address = { subscriptionId: "detail:0", generation: 1 } as const;
@@ -81,6 +82,7 @@ async function journey() {
     async send(encoded, current) {
       if (!current()) return false;
       const frame = ScopedHostMessageSchema.parse(JSON.parse(encoded));
+      if (frame.type === "host.live" || frame.type === "host.text") frames.push(frame.type);
       if (frame.type === "host.live") {
         named.set(frame.handle, frame);
         show(frame);
@@ -131,6 +133,7 @@ async function journey() {
   return {
     live,
     threadId,
+    frames,
     written: () => written,
     shown: () => text.get(messageId),
     write(words: string) {
@@ -182,6 +185,25 @@ async function pause(reply: Journey, note: string) {
   expect(shown?.totalLength, note).toBe(reply.written().length);
   expect(shown?.incomplete, note).toBe(shown!.offset > 0);
 }
+
+it("reconstructs successive 150 ms batches without sending a frame for every chunk", async () => {
+  const reply = await journey();
+  try {
+    for (let batch = 1; batch <= 20; batch++) {
+      for (const chunk of ["word ", "🙂", "東京 "]) {
+        reply.write(chunk);
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      expect(reply.shown()?.text).toBe(reply.written());
+      expect(reply.frames).toHaveLength(batch);
+      expect(reply.frames.at(-1)).toBe(batch === 1 ? "host.live" : "host.text");
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reply.frames).toHaveLength(20);
+  } finally {
+    reply.close();
+  }
+});
 
 const pieces = [
   "plain words ",

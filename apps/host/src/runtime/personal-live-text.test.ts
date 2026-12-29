@@ -39,19 +39,38 @@ it.each([
   ]);
 });
 
-it("releases an unfinished block at 400 ms during continued output", async () => {
+it.each(["", "B"])("releases the first batch within 150 ms with follow-up %j", async (next) => {
   fixture.append("A");
-  await vi.advanceTimersByTimeAsync(200);
-  fixture.append(" longer");
-  await vi.advanceTimersByTimeAsync(199);
+  await vi.advanceTimersByTimeAsync(50);
+  if (next) fixture.append(next);
+  await vi.advanceTimersByTimeAsync(99);
   expect(fixture.frames()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(fixture.frames()[0]?.update).toMatchObject({ text: "A longer", totalLength: 8 });
+  expect(fixture.frames()).toMatchObject([{ update: { text: "A" + next } }]);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(fixture.frames()).toHaveLength(1);
 });
 
-it("releases a quiet unfinished suffix after 800 ms and appends at UTF-16 offsets", async () => {
+it("keeps the batch deadline for text left behind a throttled Markdown boundary", async () => {
+  fixture.append("First.\n\n");
+  await vi.advanceTimersByTimeAsync(50);
+  fixture.append("Second.\n\nA");
+  await vi.advanceTimersByTimeAsync(50);
+  fixture.append("B");
+  await vi.advanceTimersByTimeAsync(49);
+  expect(fixture.frames()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fixture.frames()[1]?.update).toMatchObject({ operation: "append", text: "Second.\n\n" });
+  await vi.advanceTimersByTimeAsync(25);
+  fixture.append("C");
+  await vi.advanceTimersByTimeAsync(25);
+  expect(fixture.frames()[2]?.update).toMatchObject({ operation: "append", text: "ABC" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("releases a quiet unfinished suffix after 150 ms and appends at UTF-16 offsets", async () => {
   fixture.append("🙂\n\nA");
-  await vi.advanceTimersByTimeAsync(799);
+  await vi.advanceTimersByTimeAsync(149);
   expect(fixture.frames()).toHaveLength(1);
   expect(fixture.frames()[0]?.update).toMatchObject({ text: "🙂\n\n", totalLength: 4 });
   await vi.advanceTimersByTimeAsync(1);
@@ -107,7 +126,9 @@ it("applies paragraph timing to reasoning and retains the short tool coalescing 
   await vi.advanceTimersByTimeAsync(1);
   expect(fixture.frames()).toHaveLength(1);
   expect(fixture.frames()[0]?.update).toMatchObject({ text: "Output" });
-  await vi.advanceTimersByTimeAsync(750);
+  await vi.advanceTimersByTimeAsync(99);
+  expect(fixture.frames()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
   expect(fixture.frames()[1]?.item).toMatchObject({ kind: "reasoning" });
   expect(fixture.frames()[1]?.update).toMatchObject({ text: "Thinking." });
 });

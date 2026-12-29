@@ -22,9 +22,7 @@ type Paragraph = {
   readonly boundary: number;
   through: number;
   lastFlushAt: number;
-  pendingSince: number;
-  maxAt: number;
-  quietAt: number;
+  readonly deadline: number;
   dueAt: number;
 };
 
@@ -53,8 +51,7 @@ const maxStreamText = 12 * 1024;
 const maxRunStreams = 16;
 const maxHostBytes = 16 * 1024 * 1024;
 const maxBindings = 4096;
-const paragraphIntervalMs = 400;
-const paragraphQuietMs = 800;
+const paragraphIntervalMs = 150;
 
 /** How much of well-formed `text`, `bytes` long in UTF-8, to drop so whole code points fit. */
 function overflowLength(text: string, bytes: number): number {
@@ -139,8 +136,6 @@ function boundFrame(frame: TextFrame, exactBytes?: number): { bytes: number; tri
 function markSent(paragraph: Paragraph, through: number, now: number) {
   paragraph.through = through;
   paragraph.lastFlushAt = now;
-  paragraph.pendingSince = now;
-  paragraph.maxAt = Infinity;
   paragraph.dueAt = Infinity;
 }
 
@@ -547,16 +542,13 @@ export class PersonalLiveText {
     const { text, offset } = frame.update;
     const scan = scanMarkdown(text, offset, previous?.scan);
     const pending = previous && Number.isFinite(previous.dueAt);
-    const lastFlushAt = previous?.lastFlushAt ?? -Infinity;
-    const pendingSince = pending ? previous.pendingSince : now;
     return {
       scan,
       boundary: markdownBoundary(scan, text, offset),
       through: previous?.through ?? 0,
-      lastFlushAt,
-      pendingSince,
-      maxAt: pending ? Math.max(pendingSince, lastFlushAt) + paragraphIntervalMs : Infinity,
-      quietAt: now + paragraphQuietMs,
+      lastFlushAt: previous?.lastFlushAt ?? -Infinity,
+      // Neither another append nor sending a Markdown prefix postpones the unsent suffix.
+      deadline: pending ? previous.deadline : now + paragraphIntervalMs,
       dueAt: Infinity,
     };
   }
@@ -572,7 +564,7 @@ export class PersonalLiveText {
       ? paragraph.lastFlushAt + paragraphIntervalMs
       : Infinity;
     const through =
-      replace || now >= Math.min(paragraph.maxAt, paragraph.quietAt)
+      replace || now >= paragraph.deadline
         ? totalLength
         : now >= boundaryAt
           ? boundary
@@ -584,9 +576,9 @@ export class PersonalLiveText {
         immediate: true,
         replace,
       });
-      if (through < totalLength) dueAt = paragraph.quietAt;
+      if (through < totalLength) dueAt = paragraph.deadline;
     } else if (through < totalLength) {
-      dueAt = Math.min(boundaryAt, paragraph.maxAt, paragraph.quietAt);
+      dueAt = Math.min(boundaryAt, paragraph.deadline);
     }
     paragraph.dueAt = dueAt;
     if (Number.isFinite(dueAt)) {
