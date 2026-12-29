@@ -252,9 +252,9 @@ function tabTargetAuthority(
     if (lineage && "ownerId" in target && isHumanGuest(target)) return false;
     const profileId = target.kind === "page" && "profileId" in target ? target.profileId : null;
     if (
-      selected &&
+      lineage &&
       profileId &&
-      !agentGrantAllows(selected.grant, { kind: "browser-profile", profileId }, required)
+      !agentGrantAllows(lineage.grant, { kind: "browser-profile", profileId }, required)
     )
       return false;
     // Rule 1's page rule: to a connection's work a page on an extension's address does not exist,
@@ -469,7 +469,8 @@ export async function deniedTabRows(
       ? actor.caller.connectionId
       : await bindingAgentConnectionId(database, scope(actor).agentBindingId!);
   const connection = agentConnectionId ? await admitTabActor(actor, database, "read-write") : null;
-  if (connection?.grant.scope !== "selected") {
+  const grant = connection?.grant;
+  if (grant?.scope !== "selected") {
     // Membership edits may close even an offline or removed target. They must
     // still leave engine tabs alone, including for tasks without a connection.
     const home = homeAddressesOf(database);
@@ -487,6 +488,10 @@ export async function deniedTabRows(
         .where("purpose", "=", "engine-sign-in")
         .execute();
       const privateIds = new Set(engines.map(({ id }) => id));
+      if (grant)
+        for (const profileId of ids)
+          if (!agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read-write"))
+            privateIds.add(profileId);
       for (const row of rows)
         if (row.profileId && privateIds.has(row.profileId)) denied.add(row.id);
     }

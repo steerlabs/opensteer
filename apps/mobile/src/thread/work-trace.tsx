@@ -1,153 +1,88 @@
 import {
+  agentClockTime,
   phoneSentence,
-  workStepReason,
-  type WorkTraceRun,
+  type HostClient,
   type WorkTraceStep,
   type WorkTraceStretch,
 } from "@opensteer/client/host";
+import { useOperationCalls } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
-import { activitySymbol } from "../ui/activity-symbol.js";
 import { AppText } from "../ui/primitives.js";
-import { useStackedLayout } from "../ui/stacked-layout.js";
-import { Symbol } from "../ui/symbol.js";
-import { trace as traceStyle, traceIndent, traceRow } from "./trace-styles.js";
-import { TraceGlyph, TracePacked, TraceRow } from "./trace-row.js";
+import { TraceGlyph, TraceRow } from "./trace-row.js";
+import { traceIndent } from "./trace-styles.js";
 
-/** One place, with a time range and the same action summaries as the desktop thread. */
-export function TraceStretchView(props: {
+interface HistorySource {
+  readonly client: HostClient;
+  readonly connectionId: string;
+}
+
+export function TraceStretchView({
+  stretch,
+  onToggle,
+  ...source
+}: HistorySource & {
   readonly onToggle: () => void;
   readonly stretch: WorkTraceStretch;
 }): ReactNode {
-  const { stretch, onToggle } = props;
-  const stacked = useStackedLayout();
-  const place = phoneSentence(stretch.place.parts, { quoteNames: false });
+  const [open, setOpen] = useState(false);
   return (
     <View testID={`work-stretch:${stretch.key}`}>
-      <View accessible style={styles.place}>
-        <View style={[traceStyle.slot, stacked && styles.stackedIcon]}>
-          <Symbol
-            name={activitySymbol[stretch.place.icon]}
-            size={stacked ? 21 : 16}
-            tint={color.textSoft}
-          />
-        </View>
-        <View style={[styles.heading, stacked && styles.stacked]}>
-          <AppText role="secondaryMedium" style={styles.name} tone="soft">
-            {phoneSentence(stretch.place.parts.slice(0, 1))}
-            {stretch.place.parts.length > 1 ? (
-              <AppText role="caption" tone="muted">
-                {phoneSentence(stretch.place.parts.slice(1), { quoteNames: false })}
-              </AppText>
-            ) : null}
-          </AppText>
-          <AppText role="caption" style={traceStyle.figures} tone="muted">
-            {stretch.time}
-          </AppText>
-        </View>
-      </View>
-      <View style={styles.steps}>
-        {stretch.runs.map((run) => (
-          <StepRun key={run.key} onToggle={onToggle} place={place} run={run} />
-        ))}
-      </View>
+      <TraceRow
+        mark={<TraceGlyph icon={stretch.place.icon} />}
+        label={phoneSentence(stretch.place.parts, { quoteNames: false })}
+        detail={stretch.reason ? phoneSentence(stretch.reason) : ""}
+        failed={stretch.alert ? stretch.status : null}
+        duration={stretch.now ?? (stretch.alert ? null : (stretch.status ?? stretch.time))}
+        now={!!stretch.now}
+        live={stretch.live}
+        chevron={open ? "down" : "right"}
+        expanded={open}
+        onPress={() => {
+          onToggle();
+          setOpen(!open);
+        }}
+      />
+      {open && stretch.steps.map((step) => <Step key={step.id} {...source} step={step} />)}
     </View>
   );
 }
 
-function StepRun(props: {
-  readonly onToggle: () => void;
-  readonly place: string;
-  readonly run: WorkTraceRun;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  const { summary, steps } = props.run;
+function Step({
+  step,
+  client,
+  connectionId,
+}: HistorySource & { readonly step: WorkTraceStep }): ReactNode {
+  const calls = useOperationCalls(client, connectionId, step.callsId);
   return (
-    <>
-      {summary ? (
-        <TracePacked.Provider value>
-          <TraceRow
-            mark={
-              summary.completed ? (
-                <TraceGlyph icon="list" />
-              ) : (
-                <TraceGlyph icon="alert-circle" failed />
-              )
-            }
-            label={summary.completed ?? summary.failed!}
-            failed={summary.completed ? summary.failed : null}
-            lines={2}
-            chevron={open ? "down" : "right"}
-            expanded={open}
-            accessibilityHint={open ? "Hides individual actions" : "Shows individual actions"}
-            accessibilityLabel={[props.place, summary.completed, summary.failed]
-              .filter(Boolean)
-              .join(", ")}
-            onPress={() => {
-              props.onToggle();
-              setOpen(!open);
-            }}
-          />
-        </TracePacked.Provider>
-      ) : null}
-      {!summary || open ? steps.map((step) => <Step key={step.id} step={step} />) : null}
-    </>
-  );
-}
-
-function Step(props: { readonly step: WorkTraceStep }): ReactNode {
-  const { step } = props;
-  const reason = workStepReason(step);
-  return (
-    <View testID={`work-step:${step.id}`}>
-      <TraceRow
-        mark={
-          <Symbol
-            name={
-              step.state === "failed"
-                ? "exclamationmark.circle"
-                : step.state === "done"
-                  ? "checkmark"
-                  : activitySymbol[step.head.icon]
-            }
-            size={traceRow.glyph}
-            tint={step.state === "asking" || step.state === "failed" ? color.amber : color.mutedDim}
-          />
-        }
-        label={step.head.label}
-        detail={step.head.detail}
-        {...(step.state === "active" ? { live: true } : {})}
-        lines={2}
-      />
-      {reason === null ? null : (
-        <AppText role="caption" style={styles.reason} tone="muted">
-          {phoneSentence(reason, { quoteNames: false })}
+    <View style={styles.step} testID={`work-step:${step.id}`}>
+      <AppText role="caption" tone="soft">
+        {agentClockTime(step.startedAt)} {phoneSentence(step.headlineParts, { quoteNames: false })}
+      </AppText>
+      {step.reason && (
+        <AppText role="caption" tone="muted">
+          {phoneSentence(step.reason)}
         </AppText>
+      )}
+      {step.detailParts && (
+        <AppText role="caption" tone="muted">
+          {phoneSentence(step.detailParts, { quoteNames: false })}
+        </AppText>
+      )}
+      {calls && (
+        <ScrollView nestedScrollEnabled style={styles.code} testID="work-calls">
+          <AppText selectable role="caption" style={styles.calls}>
+            {calls}
+          </AppText>
+        </ScrollView>
       )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  heading: {
-    alignItems: "center",
-    flex: 1,
-    flexDirection: "row",
-    flexWrap: "wrap",
-    columnGap: space[8],
-    rowGap: space[2],
-    justifyContent: "space-between",
-  },
-  name: { flexShrink: 1 },
-  place: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: 30 },
-  reason: { marginBottom: space[6], marginStart: traceIndent },
-  stacked: { alignItems: "flex-start", flexDirection: "column" },
-  stackedIcon: { alignSelf: "flex-start", marginTop: space[10] },
-  steps: {
-    borderStartColor: color.lineStrong,
-    borderStartWidth: StyleSheet.hairlineWidth,
-    marginStart: space[12],
-    paddingStart: space[6],
-  },
+  step: { marginStart: traceIndent, marginBottom: space[8], gap: space[4] },
+  code: { maxHeight: 240, backgroundColor: color.surfaceCode },
+  calls: { fontFamily: "Menlo", padding: space[8] },
 });

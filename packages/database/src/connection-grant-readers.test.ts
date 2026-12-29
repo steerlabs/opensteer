@@ -9,13 +9,14 @@ import { expect, it } from "vitest";
  */
 const allowed: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
   "packages/database/src/resource-access.ts": {
-    count: 1,
-    reason: "The one statement itself (readConnectionStanding).",
+    count: 3,
+    reason:
+      "readConnectionStanding decides standing. readConnectionReach lists access for the person. After admission, forgetsPluginLimits checks whether a plugin change would discard a restriction and require the person's approval. Neither of the latter two grants access.",
   },
   "packages/database/src/agent-connection-store.ts": {
-    count: 7,
+    count: 9,
     reason:
-      "The owner's list, the row an edit rewrites, token creation replay, and the row used to authenticate a token. Plugin publication reads the active binding to check whether a proposed plugin grant needs approval, copies a prior binding's stored grant, and compares the locked previous rows for version handover. It admits the publisher through the standing read before writing.",
+      "The owner's list, token creation replay, token authentication, and the two reads for an edit before ordering a browser and under lock before saving. Plugin publication checks the active binding and locks parents and previous bindings for handover. It admits the publisher through the standing read. The hosted consent update checks for another live grant naming the new browser and only prevents marking it for one agent.",
   },
   "packages/database/src/device-driver-store.ts": {
     count: 1,
@@ -46,7 +47,9 @@ it("reads a connection's grant for its standing in one statement only", () => {
     for (const file of sources(path.join(repository, root))) {
       const text = readFileSync(file, "utf8");
       let count = 0;
-      for (const match of text.matchAll(/selectFrom\(\s*"agentConnections"\s*\)/gu)) {
+      // Include the SQL existence checks inside updates and plugin approval decisions.
+      const reads = /selectFrom\(\s*"agentConnections"\s*\)|select\s+from\s+agent_connections\b/gu;
+      for (const match of text.matchAll(reads)) {
         const rest = text.slice(match.index, match.index + 1500);
         const end = /\.execute(TakeFirst(OrThrow)?)?\(\)/u.exec(rest);
         const statement = end ? rest.slice(0, end.index + end[0].length) : rest;

@@ -1804,7 +1804,7 @@ it("sleeps and wakes a tab a connected agent works in as the runtime's own work,
       }),
     ).rejects.toMatchObject({
       code: "forbidden",
-      message: expect.stringContaining("is not available to a connected agent"),
+      message: expect.stringContaining("is not available in this browser"),
     });
     await expect(
       agent.send({
@@ -1932,7 +1932,7 @@ async function lineageSetup(name: string) {
 
 const outsideLineage = {
   code: "forbidden",
-  message: "CDP target is outside this Browser Session.",
+  message: "That page is not available here.",
 };
 
 it("keeps a connected agent's lineage on its tab when the runtime puts the tab to sleep and wakes it, by the runtime's own record and nothing else (run 12)", async () => {
@@ -2095,7 +2095,7 @@ it("tells a connected agent the same bytes for a tab that never existed, one out
   const outside = (id: number) =>
     JSON.stringify({
       id,
-      error: { code: -32000, message: "CDP target is outside this Browser Session." },
+      error: { code: -32000, message: "That page is not available here." },
     });
   const answers = {
     neverExisted: await attach(agent, "0123456789ABCDEF0123456789ABCDEF"),

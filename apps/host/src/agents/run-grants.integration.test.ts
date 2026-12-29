@@ -348,8 +348,11 @@ integration("Run tool authority", () => {
     expect(before).toBe(200);
     const stoppedAt = Date.now();
     await active.interruptRun(held.threadId, held.runId);
-    const after = await engineToolCall(held);
+    let after = await engineToolCall(held);
     const latencyMs = Date.now() - stoppedAt;
+    // A call on its way as the Stop reaches the Runner may have taken effect, so the Runner calls
+    // its outcome unknown, with 502. The next one is refused.
+    if (after === 502) after = await engineToolCall(held);
     expect([401, 403]).toContain(after);
     const grant = await grantOf(active, held.runId);
     expect(grant).toEqual({

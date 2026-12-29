@@ -19,8 +19,10 @@ import {
   updateProvidedAccount,
 } from "./provided-accounts.js";
 import { drainRunFinish, finalizeRunTransaction } from "./run-finalization.js";
+import { jsonValue } from "./store-primitives.js";
 import {
   describeStore,
+  pendingEvent,
   testContinuationIdentity,
   type StoreFixture,
 } from "./store.integration.test-support.js";
@@ -462,4 +464,102 @@ describeStore("The AI accounts of a company", (it) => {
     expect(await ended(running.run.id)).toEqual(failed);
     expect(await hasWorkUnderWay(database, running.harnessInstance.id)).toBe(false);
   });
+
+  for (const openTools of [0, 129]) {
+    it(`finishes a withdrawn-account Run on interrupt with ${openTools} open tool calls`, async ({
+      storeFixture,
+    }) => {
+      const { database, enqueueHumanTrigger, startRunFixture, store } = storeFixture;
+      const reason = "Acme no longer provides this AI account.";
+      const running = await startRunFixture(`withdrawn-open-${openTools}`);
+      if (openTools > 0) {
+        const startedAt = new Date();
+        await database
+          .insertInto("toolCalls")
+          .values(
+            Array.from({ length: openTools }, (_, index) => ({
+              id: `tc_withdrawn_${openTools}_${index + 1}`,
+              threadId: running.threadId,
+              runId: running.run.id,
+              attemptId: null,
+              bindingGeneration: running.bindingGeneration,
+              nodeId: null,
+              callId: `call_${index + 1}`,
+              origin: "host-harness" as const,
+              tool: jsonValue({ namespace: "codex", name: "shell" }),
+              integration: null,
+              step: jsonValue({
+                kind: "command" as const,
+                effect: "write" as const,
+                target: `echo ${index + 1}`,
+              }),
+              arguments: jsonValue({ command: `echo ${index + 1}` }),
+              argumentDigest: null,
+              provisional: false,
+              status: "open" as const,
+              output: null,
+              isError: null,
+              startedAt,
+              completedAt: null,
+              completionOrder: null,
+            })),
+          )
+          .execute();
+      }
+
+      await store.stopRunsOnWithdrawnAccount(running.harnessInstance.id, reason, vi.fn());
+      const current = await database
+        .selectFrom("runs")
+        .select("nextRunnerOrdinal")
+        .where("id", "=", running.run.id)
+        .executeTakeFirstOrThrow();
+      await store.commitRunnerEvent({
+        environmentId: running.environmentId,
+        runnerBootId: running.runnerBootId,
+        runnerId: running.runnerId,
+        event: pendingEvent({
+          bindingGeneration: running.bindingGeneration,
+          data: { status: "interrupted" },
+          environmentId: running.environmentId,
+          ordinal: current.nextRunnerOrdinal,
+          runId: running.run.id,
+          threadId: running.threadId,
+          type: "run.interrupted",
+        }),
+      });
+
+      const finished = await database
+        .selectFrom("runs")
+        .select(["failure", "finishIntent", "status"])
+        .where("id", "=", running.run.id)
+        .executeTakeFirstOrThrow();
+      expect(finished).toEqual({
+        failure: {
+          code: "account-withdrawn",
+          message: reason,
+          retryable: false,
+          status: "failed",
+        },
+        finishIntent: null,
+        status: "failed",
+      });
+      expect(
+        await database
+          .selectFrom("toolCalls")
+          .select("id")
+          .where("runId", "=", running.run.id)
+          .where("status", "=", "open")
+          .execute(),
+      ).toEqual([]);
+
+      const next = await enqueueHumanTrigger({
+        content: [{ type: "text", text: "Continue after withdrawal" }],
+        idempotencyKey: `after-withdrawn-${openTools}`,
+        requestedBy: running.userId,
+        threadId: running.threadId,
+      });
+      expect(next.run.id).not.toBe(running.run.id);
+      expect(next.run.status).toBe("queued");
+    });
+  }
 });

@@ -1,5 +1,6 @@
 import type { TriggerSummary } from "@opensteer/triggers/models";
-import { describe, expect, it } from "vitest";
+import cronstrue from "cronstrue";
+import { describe, expect, it, vi } from "vitest";
 import {
   describeRepeating,
   runControl,
@@ -325,6 +326,33 @@ it("names another time zone as it is called now, not as it was in 1970", () => {
   expect(describeRepeating({ expression: "0 8 * * *", kind: "cron", timezone })).toContain(
     `(${named(new Date())})`,
   );
+});
+
+it("explains a saved short schedule only on its detail page", () => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const schedule = { expression: "9 * * *", kind: "cron", timezone } as const;
+  const note =
+    "This schedule is missing a part, so it runs once at the first matching time. Check it.";
+  expect(describeRepeating(schedule)).not.toContain(note);
+  expect(describeRepeating(schedule, "detail")).toBe(`${describeRepeating(schedule)}\n${note}`);
+  for (const expression of ["@daily", "0 9 * * *", "15 0 9 * * *"]) {
+    const full = { ...schedule, expression };
+    expect(describeRepeating(full, "detail")).toBe(describeRepeating(full));
+  }
+});
+
+it("says when a schedule exceeds the limit", () => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const expression = "*,*,*,*,* 9 * * *";
+  const format = vi.spyOn(cronstrue, "toString");
+  try {
+    expect(describeRepeating({ expression, kind: "cron", timezone })).toBe(
+      `Invalid cron expression: ${expression}`,
+    );
+    expect(format).not.toHaveBeenCalled();
+  } finally {
+    format.mockRestore();
+  }
 });
 
 describe("the next run", () => {

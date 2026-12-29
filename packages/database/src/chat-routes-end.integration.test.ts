@@ -29,6 +29,7 @@ import {
   historicalPluginSchema,
   initializePluginHistory,
   replayMigrations,
+  seedHistoricalAgent,
 } from "./migration-replay.test-support.js";
 import { removePlatformVerificationMigrationName } from "./platform-verification-removal-migration.js";
 import { chatEndedMessage, lineagePersonalContext } from "./resource-access.js";
@@ -124,7 +125,16 @@ async function seedChannel(storeFixture: StoreFixture, suffix: string) {
 }
 
 const describeHistory: typeof describeStore = (name, body) =>
-  describeStore(name, body, initializePluginHistory);
+  describeStore(name, body, async (database) => {
+    await initializePluginHistory(database);
+    // Current task summaries read Stop. Applying all of 0201 would remove the worker column 0109 reads.
+    await sql`alter table agent_connections add column stopped_at timestamptz`.execute(database);
+  });
+
+async function finishUpgrade(database: Kysely<DatabaseSchema>) {
+  await sql`alter table agent_connections drop column stopped_at`.execute(database);
+  await migrateToLatest(database);
+}
 
 describeHistory("the update ends chat routes, and the work they ran keeps what it had", (it) => {
   it("ties work that ran without personal context to an ended row, keeps the person's own, and cancels what routes queued", async ({
@@ -392,7 +402,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       connectionId: null,
     });
     // The Home that starts after the update has every migration: its live code reads that schema.
-    await migrateToLatest(database);
+    await finishUpgrade(database);
     const updated = storeFixture.store;
     // The queued Run the route's message seeded names the ended row, and the ordinary claim
     // refuses it in a chat's words.
@@ -673,7 +683,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       [running.run.id, humanQueued.run!.id].sort().map((id) => ({ id, connectionId: ended })),
     );
     // The Home that starts after the update has every migration: its live code reads that schema.
-    await migrateToLatest(database);
+    await finishUpgrade(database);
     // The ended row appears in no list.
     const connections = new AgentConnectionStore(database);
     expect(
@@ -781,23 +791,19 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     const rloWithWriting = `Helper\u202E\n${zwjEmoji} ${persian} ${england}`;
 
     // 1. agent_connections (label, client_name, bridge_conversation_name, identity_at_consent)
-    const fallbackAgent = await connections.create({
+    const fallbackAgent = await seedHistoricalAgent(database, {
       userId: fixture.userId,
       label: "Clean",
       clientName: "Clean",
       accessMode: "approval-required",
       grant: everythingAgentGrant,
-      resource: "https://home.example/mcp",
-      expiresAt: new Date(Date.now() + 86_400_000),
     });
-    const emojiAgent = await connections.create({
+    const emojiAgent = await seedHistoricalAgent(database, {
       userId: fixture.userId,
       label: "Emoji",
       clientName: "Emoji",
       accessMode: "approval-required",
       grant: everythingAgentGrant,
-      resource: "https://home.example/mcp",
-      expiresAt: new Date(Date.now() + 86_400_000),
     });
     // Both finished signing in: only a connected agent is listed.
     await connections.connect(fallbackAgent.id, { accessHash: "routes-end-names-fallback" });
@@ -983,7 +989,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).rows[0]!;
     expect((appCard.view as { title?: string }).title).toBe(outsideName(rloWithWriting, 160));
     // The Home that starts after the update has every migration: its live code reads that schema.
-    await migrateToLatest(database);
+    await finishUpgrade(database);
 
     // Every stored value equals outsideName(old, cap) || fallback, preserving real writing joiners & flags.
     const listedAgents = AgentConnectionSchema.array().parse(
@@ -1370,7 +1376,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     expect(ended).not.toBeNull();
 
     // Ordinary Disconnect cleanup sweeps all four waiting/awaiting-approval inputs with zero failures.
-    await migrateToLatest(database);
+    await finishUpgrade(database);
     const driven = await store.driveConnectionCleanups({
       stopper: { stop: async () => "ended" },
     });

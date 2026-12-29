@@ -14,7 +14,6 @@ import {
   type TabId,
   type UserId,
 } from "@opensteer/core";
-import type { StandardCdpMode } from "@opensteer/protocol/standard-cdp";
 import {
   OperationOutcomeUnknown,
   type AgentWorkService,
@@ -31,22 +30,19 @@ import { callerThread, type AgentCaller, type ConnectionCaller } from "../agent-
 import { browserEffect, endedScriptOutput, requireDirectWork, scriptFailure } from "./direct.js";
 import type { ToolCall } from "./types.js";
 
-/** How long one reviewed attachment may hold full control of a profile. */
 /** V4: what an agent is told of a tab that was opened again at its address after it slept. */
 const reopenedNote =
   "The tab reopened at its URL. Typed text, scroll position and page state were lost.";
 
-export const browserConnectIntervalMs = 10 * 60_000;
 export const browserConnectCompletedNext =
-  "This connection was already handed out. For a new connection, browser_connect accepts the same tabId with a fresh operationKey and no operationId.";
+  "The single-use address was already issued. An open connection keeps its original terms. For a new connection, browser_connect accepts the same tabId with a fresh operationKey and no operationId.";
 const intervalWords = "10 minutes";
 
 type ScriptTabs = Pick<TabService, "browserScriptPages" | "bindBrowserScript" | "open">;
 type ScriptResult = Awaited<ReturnType<BrowserScriptService["runBrowserScript"]>>;
 
 const tabNotFound = () => hiddenTarget("Tab not found.", "not_found");
-const notShared = () =>
-  hiddenTarget("That browser profile is not shared with this connected agent.", "forbidden");
+const notShared = () => hiddenTarget("Browser profile not found.");
 /** No profile was named and none is usable: the caller's own grant, so said plainly. */
 const noneShared = () =>
   refused(
@@ -139,8 +135,7 @@ export interface BrowserToolPorts {
   readonly requireDevice: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly issueTicket: BrowserService["issueStandardCdpTicket"];
 
-  /** The Home's own origin, the one connected agents already reach it at. */
-  readonly origin: URL;
+  readonly browserConnectionOrigin: (requestOrigin?: string) => string;
 }
 
 type BrowserTarget = {
@@ -301,6 +296,7 @@ export class BrowserToolHandlers {
               code,
               signal: context.signal,
               recheck: context.recheck,
+              workingIn: context.workingIn,
             }),
           );
         const result = await this.#ports.confinement.run(
@@ -327,6 +323,10 @@ export class BrowserToolHandlers {
     const { tabId, profileId, reason } = input;
     const target = await this.#target(connection, { tabId, profileId });
     const where = target.operation.device ? ` on ${target.operation.device.name}` : "";
+    const duration =
+      connection.accessMode === "full-access"
+        ? `while access lasts (up to ${intervalWords} for exclusive control)`
+        : `for up to ${intervalWords}`;
     const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
       agentConnectionId: connection.connectionId,
@@ -338,11 +338,13 @@ export class BrowserToolHandlers {
       target: target.operation,
       targetGeneration: target.generation === null ? null : String(target.generation),
       effect: "write",
-      calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop the agent, or when you disconnect it.`,
+      calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} ${duration}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends sooner if you stop the agent, disconnect it or change its access.`,
       execute: async (context) => {
         await context.recheck();
         await this.#checkTab(connection, target);
-        const issued = await browserEffect(() => this.#attach(context, target));
+        const issued = await browserEffect(() =>
+          this.#attach(context, target, connection.requestOrigin),
+        );
         // As every reply: work the person stopped meanwhile ends with its receipt, no endpoint.
         if (context.signal.aborted && context.signal.reason instanceof OpensteerError)
           throw interrupted(context);
@@ -373,10 +375,10 @@ export class BrowserToolHandlers {
     if (generation !== target.generation) throw tabNotFound();
   }
 
-  async #attach(context: DirectOperationContext, target: BrowserTarget) {
+  async #attach(context: DirectOperationContext, target: BrowserTarget, requestOrigin?: string) {
     // Asked first: a Cloud Computer may have no address yet, and then no page is opened and no
     // ticket made that nobody could use.
-    const origin = new URL(this.#ports.origin);
+    const origin = new URL(this.#ports.browserConnectionOrigin(requestOrigin));
     origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
     const actor = agentActor(context);
     const tabId =
@@ -388,13 +390,16 @@ export class BrowserToolHandlers {
           `operation:${context.operationId}`,
         )
       ).tab.tabId;
-    const expiresAt = Date.now() + browserConnectIntervalMs;
+    if (!target.tabId) context.workingIn(tabId);
     const authority: CdpAuthority = {
+      ...(context.browserApprovalExpiresAt === undefined
+        ? {}
+        : { expiresAt: context.browserApprovalExpiresAt }),
+      ...(context.requiresOwnBrowser ? { requiresOwnBrowser: true } : {}),
       agentBindingId: context.bindingId,
       ownerId: context.ownerUserId,
-      expiresAt,
     };
-    let issued: { readonly path: string; readonly mode: StandardCdpMode };
+    let issued: Awaited<ReturnType<BrowserToolPorts["issueTicket"]>>;
     let reopened = false;
     try {
       if (target.tabId) {
@@ -406,6 +411,7 @@ export class BrowserToolHandlers {
         savedProfileOnly: true,
         ...(target.generation !== null ? { expectedGeneration: target.generation } : {}),
       });
+      context.workingIn(page.tabId);
       reopened = page.reopened === true;
       await context.recheck();
       issued = await this.#ports.issueTicket({
@@ -429,11 +435,19 @@ export class BrowserToolHandlers {
       endpoint: new URL(issued.path, origin).href,
       mode: issued.mode,
       connect:
-        issued.mode === "whole-context"
+        issued.mode === "whole-context" || issued.standardCdpDefaults
           ? "chromium.connectOverCDP(endpoint)"
           : "chromium.connectOverCDP(endpoint, { noDefaults: true })",
       tabId,
-      expiresAt: new Date(expiresAt).toISOString(),
+      expiresAt: new Date(issued.expiresAt).toISOString(),
+      ...(issued.connectionExpiresAt === undefined
+        ? {}
+        : { connectionExpiresAt: new Date(issued.connectionExpiresAt).toISOString() }),
+      duration:
+        "Use the address once before expiresAt. " +
+        (issued.connectionExpiresAt === undefined
+          ? "The connection lasts as long as your browser access."
+          : `This ${context.mode === "full-access" ? "exclusive connection" : "approval"} lasts up to ${intervalWords}, until connectionExpiresAt or until your browser access ends, whichever comes first.`),
       // V4: a tab that slept by closing comes back at its address, not as itself.
       ...(reopened ? { reopened: true, note: reopenedNote } : {}),
     };
@@ -495,16 +509,18 @@ export class BrowserToolHandlers {
     } else if (profiles.length === 1) {
       profile = profiles[0];
     } else if (profiles.length === 0) {
-      // Shared everything, and there is none: the Home has no profile yet, and the agent can make
-      // one through the Home's door (the person is asked as for any change to the Home). A
-      // selected grant that names none is answered as before.
       if (grant.scope === "everything")
         throw refused(
           "conflict",
           "This Home has no browser profile yet.",
           `opensteer_command ${createProfileCommand} creates a browser profile.`,
         );
-      throw noneShared();
+      // A selected grant with no profile was handled above. Here it names one we cannot list.
+      throw refused(
+        "forbidden",
+        "The browser profile shared with you isn’t available right now.",
+        "Check again later, or ask the person to look in Opensteer.",
+      );
     } else {
       throw refused(
         "bad_request",

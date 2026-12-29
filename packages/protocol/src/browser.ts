@@ -199,6 +199,12 @@ export const BrowserAttachTicketClaimsSchema = z
     standardCdpLineage: z
       .strictObject({ attachmentId: z.uuid(), seedSurfaceId: BrowserSurfaceIdSchema })
       .optional(),
+    /**
+     * The Home holds a connected agent's cookies, in commands and events, to what its person
+     * agreed to. Issued only to a runtime advertising `signInConsent`; without it the commands are
+     * refused and the events carry no value.
+     */
+    signInConsent: z.literal(1).optional(),
     standardCdpLease: z
       .object({
         generation: z.number().int().positive(),
@@ -796,6 +802,8 @@ const BaselineBrowserClientMessageSchema = z
        * auto-attach limit and the clipboard and permission rules itself.
        */
       connection: z.literal(true).optional(),
+      /** As the attach ticket's claim, for a connected agent's command. */
+      signInConsent: z.literal(true).optional(),
       /**
        * The Home's authority rule admitted this execution to persist or remove profile Chrome
        * extensions (`Extensions.loadUnpacked`, `Extensions.uninstall`): Full access with personal
@@ -1328,6 +1336,8 @@ export const browserViewerCloseCodes = {
  * that has not been opened yet, and from a Host older than this field.
  */
 export const BrowserProfileSchema = z.object({
+  madeFor: AgentConnectionIdSchema.optional(),
+  keptFromAgents: z.literal(true).optional(),
   /** Index in the shared cloud profile palette. Local profiles and earlier Homes omit it. */
   colour: z.int().nonnegative().optional(),
   homeRunnerId: RunnerIdSchema.nullable().default(null),
@@ -1810,7 +1820,7 @@ export const CreateBrowserProfileBodySchema = z.strictObject({
 });
 
 export const CreateBrowserProfileResponseSchema = z.object({
-  profile: BrowserProfileSchema,
+  profile: BrowserProfileSchema.omit({ madeFor: true, keptFromAgents: true }),
 });
 
 const startHostedBrowserBase = {

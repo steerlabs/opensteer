@@ -50,7 +50,11 @@ import {
   threadPathLinks,
   type ChannelLinks,
 } from "./store-primitives.js";
-import { pauseTriggerInTransaction, resumedScheduleFireAt } from "./trigger-store.js";
+import {
+  pauseScheduleOverLimit,
+  pauseTriggerInTransaction,
+  resumedScheduleFireAt,
+} from "./trigger-store.js";
 
 /**
  * Present only while an adoption is unfinished. It is created before anything is restored and
@@ -559,7 +563,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0275_kept_services";
+export const restoreReadThrough = "0276_agent_browser";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -1437,6 +1441,7 @@ async function skipMissedSchedules(
     .orderBy("triggers.id")
     .execute();
   for (const trigger of due) {
+    if (await pauseScheduleOverLimit(transaction, trigger)) continue;
     const source = TriggerSourceSchema.parse(trigger.source);
     if (source.kind !== "schedule") continue;
     const next = resumedScheduleFireAt(source.schedule, now);

@@ -1,11 +1,21 @@
 import {
   accessCopy as words,
   agentAccessOptions,
+  agentConsentFacts,
+  canFoldAgentConsent,
+  agentUseWords,
+  availableBrowsers,
+  agentSignInWarning,
+  grantFromDraft,
   agentAccessView,
+  agentAccessGroups,
   type AgentGrantDraft,
+  type AgentAccessExpansion,
 } from "@opensteer/client/access";
 import {
-  agentBrowserOptions,
+  hostedPlaces,
+  draftChoosesSomething,
+  type BrowserRefusal,
   agentWords,
   agentSentence,
   phoneSentence,
@@ -35,13 +45,17 @@ import type {
   NativeSettingsSection as Section,
 } from "./native-settings-page.types.js";
 
+import { agentUseSection, type AgentPresentation } from "./agent-use-rows.js";
+
 type Model = ReturnType<typeof agentAccessView>;
 type Toggle = Model["devices"][number]["rows"][number];
 
 const none: never[] = [];
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
+const selectPlaces = (snapshot: HostSnapshot) => snapshot.browserPlacements;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectIdentity = (snapshot: HostSnapshot) => snapshot.identityConfig;
 
 /** A chat holds only what its Home says it may, and has its own modes and words for them. */
 export interface ChatRules {
@@ -51,10 +65,11 @@ export interface ChatRules {
 
 /**
  * What a connected agent or a chat may use, chosen from what the person allows. `madeFor` is the
- * name of one already connected: a profile made for it is shown, not made again.
+ * identity of one already connected: a profile made for it is shown, not made again.
  */
-export function useAgentEditor(host: HostClient | null, madeFor?: string) {
+export function useAgentEditor(host: HostClient | null, madeFor?: { id: string; name: string }) {
   const access = useAccessRead(host);
+  const [unfolded, unfold] = useState<AgentAccessExpansion>({});
   const [expanded, expand] = useState<string | null>(null);
   const cleared = useClearedTools();
   /** The row whose change went last: it says that it was saved, where the person is looking. */
@@ -62,14 +77,25 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
   const browserProfiles = useHostValue(host, selectProfiles, none);
   const browserProfileHomes = useHostValue(host, selectHomes, undefined);
   const machines = useHostValue(host, selectMachines, none);
+  const identityConfig = useHostValue(host, selectIdentity, null);
+  const placements = useHostValue(host, selectPlaces, none);
   const snapshot = useMemo(
-    () => ({ browserProfiles, browserProfileHomes, machines }),
-    [browserProfiles, browserProfileHomes, machines],
+    () => ({
+      browserProfiles,
+      browserProfileHomes,
+      browserPlacements: placements,
+      machines,
+      identityConfig,
+    }),
+    [browserProfiles, browserProfileHomes, placements, machines, identityConfig],
   );
   const options = useMemo(() => agentAccessOptions(snapshot, madeFor), [snapshot, madeFor]);
   const { view, status, failed } = access;
-  const browser = agentBrowserOptions(snapshot);
-  function sections(input: {
+  const [refusal, setRefusal] = useState<BrowserRefusal | null>(null);
+  const browser = availableBrowsers(snapshot, view, refusal);
+  const [more, setMore] = useState(false);
+  function review(input: {
+    presentation?: AgentPresentation;
     draft: AgentGrantDraft;
     mode: ThreadAccessMode;
     disabled: boolean;
@@ -80,11 +106,18 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
     chat?: ChatRules | undefined;
     /** The last change is saved, for a page that saves each as it is made. */
     saved?: boolean;
-  }): readonly Section[] {
-    if (!view) return status;
+  }) {
+    if (!view) return { sections: status, warning: null, facts: null };
     const { draft, mode, onChange, onMode, agent, open, chat } = input;
     const disabled = input.disabled || failed;
-    const model = agentAccessView(view, draft, mode, options, chat?.shape);
+    const model = agentAccessView(
+      view,
+      draft,
+      mode,
+      { ...options, showsTaskFiles: !!input.presentation },
+      chat?.shape,
+    );
+    const groups = chat ? null : agentAccessGroups(model, unfolded, expanded);
     function toggle(row: Toggle): Row {
       return {
         kind: "toggle",
@@ -130,60 +163,139 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
         }
       }),
     });
-    const result: Section[] = [
-      ...status,
-      {
-        key: "scope",
-        title: words.scopeHeading,
-        rows: choices(model.choices, model.scope, disabled, (c) => onChange(c.draft)),
-        footer: {
-          text: [model.scope === "selected" ? model.summary : null, model.warning]
-            .filter(Boolean)
-            .join("\n"),
-        },
+    const presentation = input.presentation;
+    const facts =
+      presentation?.appearance === "consent"
+        ? agentConsentFacts({
+            page: model,
+            draft,
+            browser,
+            view,
+            machines,
+            roster: presentation.roster,
+          })
+        : null;
+    const finish = (sections: readonly Section[]) => ({
+      sections,
+      facts,
+      warning: facts?.signInWarning ?? null,
+    });
+    const canFold = !facts || canFoldAgentConsent(facts);
+    const showDetails = more || !canFold;
+    const main = presentation
+      ? agentUseSection({
+          ...presentation,
+          view,
+          page: model,
+          draft,
+          browser,
+          machines,
+          cloudProfiles: new Set(hostedPlaces(placements).map((p) => p.profileId)),
+          disabled,
+          onChange,
+          facts,
+          expanded: showDetails,
+        })
+      : null;
+    const result: Section[] = [...status];
+    if (main) result.push(main);
+    if (main && !chat) {
+      result.push(reviewMode());
+      if (canFold)
+        result.push({
+          key: "options",
+          title: "",
+          rows: [
+            {
+              key: "more",
+              kind: "button",
+              expanded: showDetails,
+              disabled,
+              label: showDetails
+                ? agentUseWords.less
+                : facts
+                  ? agentUseWords.moreAccess
+                  : agentUseWords.more,
+              onPress: () => setMore(!more),
+            },
+          ],
+        });
+      if (!showDetails) return finish(result.map(answering));
+    }
+    const wholeChat = chat && model.scope === "everything";
+    result.push({
+      key: "scope",
+      title: words.scopeHeading,
+      rows: choices(model.choices, model.scope, disabled, (c) => onChange(c.draft)),
+      footer: {
+        text: [
+          model.scope === "selected" ? model.summary : null,
+          wholeChat ? agentUseWords.everyBrowser : null,
+          wholeChat && mode === "full-access" ? agentUseWords.settings : null,
+          !main && model.scope === "everything" ? model.tasks?.detail : null,
+          model.warning,
+        ]
+          .filter(Boolean)
+          .join("\n"),
       },
-    ];
+    });
     if (model.scope === "selected") {
-      const newProfile = (homeRunnerId: string | null, value: boolean): Row => ({
-        kind: "toggle",
-        key: "new",
-        label: agentWords("consent.browser.newProfile"),
-        detail: agentWords("consent.browser.newProfile.detail"),
-        value,
-        disabled,
-        onChange: (on) => onChange({ ...draft, newProfile: on ? { homeRunnerId } : null }),
-      });
-      // Chosen before the Home said where profiles can live, it goes where one goes by itself.
-      const newHome = draft.newProfile
-        ? (draft.newProfile.homeRunnerId ?? browser.defaultHome)
-        : undefined;
-      let offersDefault = false;
-      let showsNew = false;
-      const devices = model.devices.flatMap((device): Row[] => {
+      const profiles: Row[] = [];
+      if (!main && model.newProfile) {
+        const homes = browser.homes ?? [{ runnerId: null, name: "" }];
+        const newHome = draft.newProfile
+          ? (draft.newProfile.homeRunnerId ?? browser.defaultHome)
+          : undefined;
+        for (const home of homes) {
+          const homeRunnerId = home.runnerId;
+          const consent = model.browserConsent(homeRunnerId);
+          const label = agentWords("consent.browser.newProfile");
+          profiles.push({
+            kind: "toggle",
+            key: `device:${homeRunnerId}/new`,
+            label: home.name ? `${label} · ${home.name}` : label,
+            detail: !consent
+              ? agentWords("consent.browser.newProfile.detail")
+              : phoneSentence(agentSentence(consent, { agent })),
+            value: newHome === homeRunnerId,
+            disabled,
+            onChange: (on) =>
+              onChange({ ...draft, newProfile: on ? model.newBrowser(homeRunnerId) : null }),
+          });
+        }
+      }
+      if (!main) profiles.push(...model.profiles.map(toggle));
+      if (profiles.length) result.push({ key: "profiles", title: words.profiles, rows: profiles });
+
+      function disclosure(key: "devices" | "plugins"): Row[] {
+        const group = groups?.[key];
+        return group
+          ? [
+              {
+                key: "more",
+                kind: "button",
+                label: group.label,
+                ...(!group.expanded ? { value: words.preset.none } : {}),
+                expanded: group.expanded,
+                onPress: () => {
+                  if (group.closeEditor) expand(null);
+                  unfold(group.next);
+                },
+              },
+            ]
+          : [];
+      }
+      function deviceRows(device: Model["devices"][number]): Row[] {
         const key = "device:" + device.deviceId;
         const machine = snapshot.machines.find((m) => m.id === device.deviceId);
-        const runner = machine?.selfRunnerId ?? machine?.id;
-        const holdsNew =
-          model.newProfile &&
-          !!runner &&
-          (browser.homes === null
-            ? machine?.kind === "home"
-            : browser.homes.some((h) => h.runnerId === runner));
-        const homeRunnerId = browser.homes === null ? null : (runner ?? null);
-        const makesNew = holdsNew && newHome === homeRunnerId;
-        offersDefault ||= holdsNew && homeRunnerId === browser.defaultHome;
-        showsNew ||= makesNew;
-        // Closed, a device still says what the agent gets there, a profile to be made included.
-        const given = [
-          ...(device.rows.some(({ on }) => on) ? [device.summary] : []),
-          ...(makesNew ? [agentWords("consent.browser.newProfile")] : []),
-        ];
         const row: Row = {
           key,
           kind: "button",
           label: device.title,
           ...(machine ? { symbol: deviceSymbol(machine) } : {}),
-          ...(given.length ? { detail: given.join(", ") } : { value: device.summary }),
+          ...(device.rows.some(({ on }) => on)
+            ? { detail: expanded === key ? device.summary : (device.detail ?? device.summary) }
+            : { value: device.summary }),
           expanded: expanded === key,
           onPress: flip(key),
         };
@@ -206,19 +318,15 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
             );
           if (open && thing.link) rows.push(accessLink(thing.link, open));
         }
-        if (holdsNew) rows.push(newProfile(homeRunnerId, makesNew));
         // Every device is in one card, so what is inside each is told apart by its device.
         return [row, ...rows.map((each) => ({ ...each, inside: true, key: `${key}/${each.key}` }))];
-      });
+      }
+      const devices = (groups?.devices.items ?? model.devices).flatMap((d) =>
+        d ? deviceRows(d) : disclosure("devices"),
+      );
       if (devices.length) result.push({ key: "devices", title: words.devices, rows: devices });
-      const profiles = model.profiles.map(toggle);
-      // No device listed here holds it: it has a switch all the same, as it is made and given.
-      const canCreate = browser.homes === null || browser.homes.length > 0;
-      if (model.newProfile && (draft.newProfile ? !showsNew : canCreate && !offersDefault))
-        profiles.push(newProfile(browser.defaultHome, !!draft.newProfile));
-      if (profiles.length) result.push({ key: "profiles", title: words.profiles, rows: profiles });
       const shared = draftSharedProfiles(draft, { profiles: snapshot.browserProfiles });
-      if (shared.length)
+      if (!main && shared.length)
         result.push(
           note(
             "shared",
@@ -226,12 +334,13 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
               agentSentence(
                 "consent.browser.shareWarning",
                 { agent },
-                { profile: shared.join(", ") },
+                { profile: shared.join(", "), warning: words.signInWarning(shared.length) },
               ),
             ),
           ),
         );
-      const plugins = model.plugins.flatMap((plugin): Row[] => {
+      const plugins = (groups?.plugins.items ?? model.plugins).flatMap((plugin): Row[] => {
+        if (!plugin) return disclosure("plugins");
         const key = "plugin:" + plugin.pluginId;
         const rows: Row[] = [];
         if (plugin.note) rows.push(aside(key + ":note", plugin.note));
@@ -254,7 +363,7 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
               label: source.title,
               spoken: `${source.title}, ${plugin.title}`,
               // Off is what its switch says.
-              ...(source.summary === words.off ? {} : { detail: source.summary }),
+              ...(source.summary === words.preset.none ? {} : { detail: source.summary }),
               value: source.on,
               disabled,
               onChange: (on) => onChange(source.set(on)),
@@ -334,7 +443,7 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
             label: plugin.title,
             mark,
             // Off is what its switch says.
-            ...(plugin.summary === words.off
+            ...(plugin.summary === words.preset.none
               ? {}
               : { detail: detail(plugin.summary, plugin.detail) }),
             value: plugin.on,
@@ -380,33 +489,47 @@ export function useAgentEditor(host: HostClient | null, madeFor?: string) {
           onPress: () => onMode(option.mode),
         })),
       });
-    else {
+    else if (!main) result.push(reviewMode());
+    function reviewMode(): Section {
       // One set elsewhere to a mode this page doesn't offer still says what it is.
       const other = !model.mode.choices.some((choice) => choice.value === mode);
-      result.push({
+      return {
         key: "mode",
         title: words.beforeChanges,
         rows: [
           ...(other ? [{ kind: "text" as const, key: "current", label: model.mode.label }] : []),
           ...choices(model.mode.choices, mode, disabled, (choice) => onMode(choice.value)),
         ],
-        footer: { text: model.mode.note },
-      });
+        ...(!main || draftChoosesSomething(draft) ? { footer: { text: model.mode.note } } : {}),
+      };
     }
     if (!model.valid) result.push(note("invalid", agentWords("agent.tooLarge"), true));
-    return result.map(answering);
+    return finish(result.map(answering));
   }
   return {
-    sections,
+    review,
+    sections: (input: Parameters<typeof review>[0]) => review(input).sections,
+    view,
+    machines,
+    tokenWarning: (draft: AgentGrantDraft) =>
+      agentSignInWarning(grantFromDraft(draft), "connection.token.create", machines),
+    more,
+    access,
+    collapse: () => setMore(false),
     /** Its browser profiles, and where a new one can live. */
     browser,
+    noBrowserRoom:
+      browser.homes === null
+        ? refusal !== null && refusal.placements === placements
+        : !!browser.noRoom,
+    refuseBrowser: (runnerId: string | null) => setRefusal({ runnerId, placements }),
     /**
      * The draft as it is shown, for what is sent: a new profile chosen before the Home said where
      * one can live names the device the page says it goes to.
      */
     placed: (draft: AgentGrantDraft): AgentGrantDraft =>
       draft.newProfile && draft.newProfile.homeRunnerId === null
-        ? { ...draft, newProfile: { homeRunnerId: browser.defaultHome } }
+        ? { ...draft, newProfile: { ...draft.newProfile, homeRunnerId: browser.defaultHome } }
         : draft,
     /** Nothing of what it may use was read yet, nor why not. */
     loading: !view && !failed,

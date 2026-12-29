@@ -1,4 +1,5 @@
-import { connectedAgentsCopy, type HostSnapshot } from "@opensteer/client/host";
+import { agentUseWords } from "@opensteer/client/access";
+import type { HostSnapshot } from "@opensteer/client/host";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { GeneralSettingsController } from "./settings-general-controller.js";
@@ -120,7 +121,7 @@ export function settingsHubSections(input: {
       rows: [
         page("devices", "Devices", "laptopcomputer.and.iphone", { name: "SettingsDevices" }),
         page("plugins", "Plugins", "puzzlepiece.extension", { name: "SettingsPlugins" }),
-        page("connected-agents", connectedAgentsCopy["agents.settings.label"], "agents", {
+        page("connected-agents", agentUseWords.agents, "agents", {
           name: "SettingsExternalAgents",
         }),
         page("sign-ins", "Sign-ins", "key", { name: "SettingsSignIns" }),

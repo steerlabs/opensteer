@@ -45,7 +45,7 @@ interface Shortcut {
   readonly tab?: Exclude<DesktopPersonalTabCommand["type"], "open-web-url">;
 }
 
-const shortcuts: readonly Shortcut[] = [
+export const shortcuts: readonly Shortcut[] = [
   {
     description: "New tab",
     chords: [{ label: "⌘T", key: "t", command: true }],
@@ -411,7 +411,7 @@ export function useWorkspaceShortcuts({
       // Native accelerators own tab chords. The DOM fallback also runs before remote input.
       const tabCommand = desktop && !nativeCommands ? workspaceTabKey(event) : null;
       if (tabCommand) execute(tabCommand);
-      else if (fromLivePage(event) || !run(event, event.target)) return;
+      else if ((fromLivePage(event) && !beforePage(event)) || !run(event, event.target)) return;
       event.preventDefault();
       event.stopPropagation();
     };
@@ -422,6 +422,15 @@ export function useWorkspaceShortcuts({
       window.removeEventListener("keydown", handle, true);
     };
   }, [desktop, hostClient, popUps]);
+}
+
+/** What waits for a page to come takes only the typing: these chords are the workspace's. */
+function beforePage(event: KeyboardEvent): boolean {
+  return (
+    (event.ctrlKey || event.metaKey) &&
+    event.target instanceof Element &&
+    event.target.closest('[data-live-page="waiting"]') !== null
+  );
 }
 
 function hasSelectedText(): boolean {

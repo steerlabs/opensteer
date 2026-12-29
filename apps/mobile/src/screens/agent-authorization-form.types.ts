@@ -31,14 +31,16 @@ export type AgentAuthorizationFormProps =
   | {
       readonly kind: "ready";
       readonly selectionInvalid?: boolean;
+      readonly editing?: boolean;
+      readonly warning?: string | null;
       readonly title: string;
-      /** Its provider's mark, or its initial; null for one the Home did not verify. */
+      /** A verified agent’s mark. Unverified claims get no mark. */
       readonly mark: { readonly providerId: string | null; readonly initial: string } | null;
-      /** Where access goes, for an agent the Home didn't verify; a verified one's origins say it. */
+      /** For an unverified name. Verified origins are listed separately. */
       readonly destination: string | null;
       /**
        * Who is asking, in the Home's words: "Verified" with each origin labelled, or the name it
-       * gave itself ("It calls itself …"). The warning is the Home's own line.
+       * gave itself ("It calls itself …"). A null warning leaves the ordinary reminder.
        */
       readonly who: {
         readonly heading: string;
@@ -46,11 +48,6 @@ export type AgentAuthorizationFormProps =
         readonly verified: boolean;
         readonly warning: string | null;
       };
-      /**
-       * Said in place of the warning when the person just chose to connect this agent in
-       * Opensteer ("You started connecting … a moment ago."); null otherwise.
-       */
-      readonly expected: string | null;
       /** More than one sign-in says it is this agent: go by the code. */
       readonly sameAgent: string | null;
       /**

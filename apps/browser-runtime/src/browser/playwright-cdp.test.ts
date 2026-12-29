@@ -135,7 +135,7 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
     sessionFilesRoot: join(scratch, "files"),
     ticketVerifier: verifier,
   });
-  const leases: Promise<void>[] = [];
+  const leases: Promise<unknown>[] = [];
   const attachStandard = runtime.attachStandardCdp.bind(runtime);
   const observeSettlement = vi
     .spyOn(runtime, "attachStandardCdp")
@@ -352,11 +352,17 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
     await page.locator("#file").evaluate((input: HTMLInputElement) => input.files?.[0]?.text()),
   ).toBe("outside");
 
-  // The managed profile denies downloads. Chromium reports the navigation
-  // as a download, but stock Playwright receives no Download artifact.
-  const downloads: string[] = [];
-  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+  // The managed profile denies downloads. Stock Playwright hears of each one,
+  // and that its own copy was canceled.
+  const downloads: Promise<readonly [string, string | null]>[] = [];
+  page.on("download", (download) =>
+    downloads.push(
+      download.failure().then((failure) => [download.suggestedFilename(), failure] as const),
+    ),
+  );
   await expect(page.goto(`${origin}/file`)).rejects.toThrow("Download is starting");
+  await vi.waitFor(() => expect(downloads).toHaveLength(1));
+  expect(await Promise.all(downloads)).toEqual([["fixture.txt", "canceled"]]);
   expect(page.url()).toBe(`${origin}/app`);
 
   await context.grantPermissions(["geolocation"], { origin });
@@ -372,7 +378,7 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
 
   await browser.close();
   await leases[0];
-  expect(downloads).toEqual([]);
+  expect(downloads).toHaveLength(1);
   await expect(connect(rawTicket)).rejects.toThrow();
   const reconnected = await connect(ticket({ standardCdp: "whole-context" }));
   cleanup.push(() => reconnected.close());
@@ -505,10 +511,7 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
   const foreignSink = new FakeSink();
   await runtime.attach(ticket({ sessionId: foreignSessionId }), foreignSink);
   await expect(connect(ticket({ standardCdp: "whole-context" }))).rejects.toThrow();
-  await expect(connect(ticket({ standardCdp: "session" }))).rejects.toThrow(
-    "requires a whole browser context grant",
-  );
-  const shared = await connect(ticket({ standardCdp: "session" }), true);
+  const shared = await connect(ticket({ standardCdp: "session" }));
   cleanup.push(() => shared.close());
   const foreign = await connect(
     ticket({ sessionId: foreignSessionId, standardCdp: "session" }),

@@ -223,13 +223,14 @@ describe("App when a browser's sign-in ended", () => {
     expect(first).toContain("Getting Opensteer ready…");
     expect(first).not.toContain("Signing you in…");
     await runEffectsTwice();
-    await vi.waitFor(() => expect(renderApp(client)).toContain("Sign in again"));
+    await vi.waitFor(() => expect(renderApp(client)).toContain("Continue with Apple"));
     return renderApp(client);
   };
 
   it("signs in again through the website, naming the account it last showed", async () => {
     installWindow(undefined, { "opensteer.account-email": "alex@example.test" }, connectAddress);
     const markup = await asked(createClient(throughWebsite));
+    expect(markup).toContain("Sign in again");
     expect(markup).toContain("Your sign-in in this browser ended.");
     expect(markup).toContain("alex@example.test");
     expect(markup).toContain("Continue with Apple");
@@ -241,7 +242,9 @@ describe("App when a browser's sign-in ended", () => {
   it("asks without a name when this browser never knew it", async () => {
     installWindow(undefined, {}, connectAddress);
     const markup = await asked(createClient(throughWebsite));
-    expect(markup).toContain("Sign in to pick up where you left off.");
+    expect(markup).toContain(">Sign in<");
+    expect(markup).toContain("Sign in to open this Opensteer.");
+    expect(markup).not.toMatch(/again|ended|kept running/i);
   });
 
   it("says that Opensteer moved, not that a sign-in ended, when it has just left once", async () => {

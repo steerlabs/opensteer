@@ -1,6 +1,12 @@
+import { standardCdpClientClosed } from "./standard-cdp-transport.js";
+import { BrowserConnectionLost } from "./hosted-cdp.js";
 import websocket from "@fastify/websocket";
-import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
-import { createId } from "@opensteer/core";
+import { OperationOutcomeUnknown, signInsUnavailable } from "../agent-work/agent-work-service.js";
+import {
+  pageCookieMethods,
+  profileCookieMethods,
+} from "@opensteer/browser-core/session-cdp-router";
+import { createId, refused } from "@opensteer/core";
 import { agentWorkBinding } from "@opensteer/database";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import {
@@ -17,10 +23,15 @@ import { endFailedWebSocket } from "../server/connection-drain.js";
 import { installPersonalVersionGate } from "../server/host-api-registration.js";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import {
+  browserServiceClosing,
   BrowserCdpAuthorityUnconfirmed,
+  BrowserRestarted,
+  BrowserRestartedDuringCommand,
   BrowserCdpConnectionEnded,
   standardCdpCheckDeadlineMs,
   standardCdpFreshMs,
+  standardCdpUnansweredRetry,
+  StandardCdpFreshness,
 } from "./browser-service.js";
 import {
   registerStandardCdpRoute,
@@ -52,10 +63,11 @@ it("stores only a digest, binds the full claims and admits exactly one concurren
   const storage = new Map<string, { claims: StandardCdpTicketClaims; expiresAt: number }>();
   let now = 42_000;
   const tickets = new StandardCdpTickets(() => now, storage);
-  const ticket = tickets.issue({
+  const { ticket, expiresAt } = tickets.issueWithExpiry({
     ...claims,
     authority: { ...claims.authority, environmentId: createId("environment") },
   });
+  expect(expiresAt).toBe(102_000);
   expect(Buffer.from(ticket, "base64url")).toHaveLength(32);
   expect([...storage.entries()]).toEqual([
     [createHash("sha256").update(ticket).digest("hex"), { claims, expiresAt: 102_000 }],
@@ -83,9 +95,22 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function fixture(liveWork?: StandardCdpLiveWork) {
+it("closes browser sockets and forgets unused tickets when Home restarts", async () => {
+  const before = await fixture();
+  const ticket = before.tickets.issue(claims);
+  const socket = await before.connect();
+  await before.admitted.promise;
+  const closed = once(socket, "close");
+  await before.app.close();
+  await closed;
+  const after = await fixture();
+  await expect(after.connect(ticket)).rejects.toThrow("Unexpected server response: 401");
+  expect(after.attach).not.toHaveBeenCalled();
+});
+
+async function fixture(liveWork?: StandardCdpLiveWork, separateRuntimes = false) {
   const tickets = new StandardCdpTickets();
-  const runtime = new AbortController();
+  const shared = new AbortController();
   const received = Promise.withResolvers<Buffer>();
   const admitted = Promise.withResolvers<void>();
   const send = vi.fn(async (frame: Buffer) => received.resolve(frame));
@@ -93,6 +118,7 @@ async function fixture(liveWork?: StandardCdpLiveWork) {
   let read: ((frame: Buffer) => void) | undefined;
   const attach = vi.fn(
     async (_claims: StandardCdpTicketClaims, signal: AbortSignal, _admission?: AbortSignal) => {
+      const runtime = separateRuntimes ? new AbortController() : shared;
       admitted.resolve();
       signal.addEventListener("abort", () => runtime.abort(), { once: true });
       return {
@@ -130,10 +156,10 @@ async function fixture(liveWork?: StandardCdpLiveWork) {
     for (const socket of sockets) socket.terminate();
     await app.close();
   });
-  const connect = async (token = tickets.issue(claims)) => {
+  const connect = async (token = tickets.issue(claims), autoPong = true) => {
     const socket = new WebSocket(
       `${address.replace(/^http/u, "ws")}${standardCdpConnectPrefix}${token}`,
-      { headers: { origin: "https://other.invalid", cookie: "ambient=ignored" } },
+      { autoPong, headers: { origin: "https://other.invalid", cookie: "ambient=ignored" } },
     );
     sockets.push(socket);
     await once(socket, "open");
@@ -147,16 +173,35 @@ async function fixture(liveWork?: StandardCdpLiveWork) {
     attach,
     send,
     reauthorize,
-    runtime,
+    runtime: shared,
     received,
     admitted,
     emit: (frame: Buffer) => read?.(frame),
   };
 }
 
+it("releases a silent client that stops answering pings", async () => {
+  const released = vi.fn();
+  const f = await fixture({
+    note: vi.fn(),
+    connectionOpened: () => ({ release: released, activity: vi.fn() }),
+  });
+  vi.useFakeTimers();
+  const socket = await f.connect(undefined, false);
+  await f.admitted.promise;
+  const closed = once(socket, "close");
+  await vi.advanceTimersByTimeAsync(40_000);
+  await closed;
+  expect(released).toHaveBeenCalledOnce();
+});
+
 it("counts a connected agent's connection as work only once the browser admits it, by that browser, and releases it once", async () => {
   const released = vi.fn();
-  const opened = vi.fn((_binding: string, _browser: string | null) => released);
+  const activity = vi.fn();
+  const opened = vi.fn((_binding: string, _browser: string | null, _session: string) => ({
+    release: released,
+    activity,
+  }));
   const f = await fixture({ note: vi.fn(), connectionOpened: opened });
   const binding = agentWorkBinding(createId("agentConnection"), 1);
   const profileId = "bpr_00000000-0000-4000-8000-000000000001";
@@ -176,14 +221,148 @@ it("counts a connected agent's connection as work only once the browser admits i
   // An admitted one is the agent's work on that browser until the relay ends, released once.
   const socket = await f.connect(f.tickets.issue(session));
   await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
-  expect(opened).toHaveBeenCalledWith(binding, `browser-profile:${profileId}`);
+  expect(opened).toHaveBeenCalledWith(
+    binding,
+    `browser-profile:${profileId}`,
+    claims.browserSessionId,
+  );
   expect(released).not.toHaveBeenCalled();
+  expect(activity).not.toHaveBeenCalled();
+  socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  expect(activity).toHaveBeenCalledOnce();
   const closed = once(socket, "close");
   socket.close();
   await closed;
   await vi.waitFor(() => expect(released).toHaveBeenCalledOnce());
   f.runtime.abort();
   expect(released).toHaveBeenCalledOnce();
+});
+
+describe("a connected agent's cookie commands", () => {
+  const commands = [...profileCookieMethods, ...pageCookieMethods];
+  async function agent(
+    signIns?: Partial<Record<"allowed" | "ask" | "copied" | "changed", () => Promise<any>>>,
+  ) {
+    const f = await fixture({
+      note: vi.fn(),
+      connectionOpened: () => ({
+        release: vi.fn(),
+        activity: vi.fn(),
+        ...(signIns
+          ? {
+              signIns: {
+                allowed: async () => true,
+                ask: async () => {},
+                copied: async () => {},
+                changed: async () => {},
+                ...signIns,
+              },
+            }
+          : {}),
+      }),
+    });
+    const socket = await f.connect();
+    const told: { id: number; error?: { message: string }; result?: unknown }[] = [];
+    socket.on("message", (data) => told.push(JSON.parse(String(data))));
+    const sent = () => f.send.mock.calls.map(([frame]) => JSON.parse(String(frame)).id as number);
+    const send = (id: number, method: string, params = {}) =>
+      socket.send(JSON.stringify({ id, method, params }));
+    return { ...f, socket, told, sent, send };
+  }
+
+  it("need a consent the Home knows", async () => {
+    const f = await agent();
+    commands.forEach((method, id) => f.send(id, method));
+    await vi.waitFor(() => expect(f.told).toHaveLength(commands.length));
+    for (const { error } of f.told) expect(error?.message).toBe(signInsUnavailable);
+    expect(f.sent()).toEqual([]);
+  });
+
+  it("go to the browser or the page itself", async () => {
+    const f = await agent({});
+    const wrap = (method: string, params: object) => ({
+      sessionId: "one",
+      message: JSON.stringify({ id: 1, method, params }),
+    });
+    const nested = commands.flatMap((method) => [
+      wrap(method, {}),
+      wrap("Target.sendMessageToTarget", wrap(method, {})),
+    ]);
+    nested.forEach((params, id) => f.send(id, "Target.sendMessageToTarget", params));
+    await vi.waitFor(() => expect(f.told).toHaveLength(nested.length));
+    for (const { error } of f.told) expect(error?.message).toContain("not inside");
+    expect(f.sent()).toEqual([]);
+  });
+
+  it("wait for the person beside the agent's other commands, and are read again after a yes", async () => {
+    const answer = Promise.withResolvers<void>();
+    const allowed = vi.fn(async () => false);
+    const f = await agent({ allowed, ask: () => answer.promise });
+    f.send(1, "Storage.getCookies");
+    f.send(2, "Runtime.evaluate");
+    await vi.waitFor(() => expect(f.sent()).toEqual([2]));
+    allowed.mockResolvedValue(true);
+    answer.resolve();
+    await vi.waitFor(() => expect(f.sent()).toEqual([2, 1]));
+    expect(allowed).toHaveBeenCalledTimes(2);
+  });
+
+  it("are refused in the words of the refusal", async () => {
+    const f = await agent({
+      allowed: async () => false,
+      ask: () => Promise.reject(refused("forbidden", "Not now.")),
+    });
+    f.send(1, "Storage.clearCookies");
+    await vi.waitFor(() =>
+      expect(f.told).toEqual([{ id: 1, error: { code: -32000, message: "Not now." } }]),
+    );
+    expect(f.sent()).toEqual([]);
+  });
+
+  it("are noted before the agent has the answer, and only for a read that succeeded", async () => {
+    const noted = Promise.withResolvers<void>();
+    const copied = vi.fn(() => noted.promise);
+    const f = await agent({ copied });
+    const reply = (id: number, rest: object) =>
+      f.emit(Buffer.from(JSON.stringify({ id, ...rest })));
+    f.send(1, "Storage.getCookies");
+    f.send(2, "Storage.setCookies");
+    f.send(3, "Network.getCookies");
+    await vi.waitFor(() => expect(f.sent()).toEqual([1, 2, 3]));
+    reply(1, { error: { code: 1, message: "No." } });
+    reply(2, { result: {} });
+    await vi.waitFor(() => expect(f.told.map(({ id }) => id)).toEqual([1, 2]));
+    expect(copied).not.toHaveBeenCalled();
+    reply(3, { result: { cookies: [] } });
+    await vi.waitFor(() => expect(copied).toHaveBeenCalledOnce());
+    expect(f.told).toHaveLength(2);
+    noted.resolve();
+    await vi.waitFor(() => expect(f.told).toHaveLength(3));
+  });
+
+  it("are noted once before a change of them leaves", async () => {
+    const noted = Promise.withResolvers<void>();
+    const changed = vi.fn(() => noted.promise);
+    const f = await agent({ changed });
+    const changes = commands.filter((method) => !method.endsWith(".getCookies"));
+    changes.forEach((method, id) => f.send(id, method));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(f.sent()).toEqual([]);
+    noted.resolve();
+    await vi.waitFor(() => expect(f.sent()).toEqual(changes.map((_, id) => id)));
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it("end the connection where the note fails", async () => {
+    const f = await agent({ copied: () => Promise.reject(new Error("no database")) });
+    const closed = once(f.socket, "close");
+    f.send(1, "Storage.getCookies");
+    await vi.waitFor(() => expect(f.sent()).toEqual([1]));
+    f.emit(Buffer.from(JSON.stringify({ id: 1, result: { cookies: [{ name: "basket" }] } })));
+    await closed;
+    expect(f.told).toEqual([]);
+  });
 });
 
 it("relays original text and refuses replay even with ambient credentials", async () => {
@@ -300,6 +479,21 @@ it("refuses a wire message above eight MiB before runtime handoff", async () => 
   expect(f.send).not.toHaveBeenCalled();
 });
 
+it.each([new BrowserRestarted(), new BrowserRestartedDuringCommand()])(
+  "asks the client to reconnect when the hosted browser restarts: %s",
+  async (reasonToClose) => {
+    const f = await fixture();
+    const socket = await f.connect();
+    const closed = once(socket, "close");
+    f.runtime.abort(reasonToClose);
+    const [code, reason] = await closed;
+    expect(code).toBe(1011);
+    expect(reason.toString()).toMatch(/^The browser started anew\. Connect again\./u);
+    if (reasonToClose instanceof OperationOutcomeUnknown)
+      expect(reason.toString()).toContain("may have happened");
+  },
+);
+
 it("tells a standard client when its write may have happened before the browser disconnected", async () => {
   const f = await fixture();
   const socket = await f.connect();
@@ -318,7 +512,7 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
   async (reason) => {
     const f = await fixture();
     vi.useFakeTimers({
-      toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      toFake: ["Date", "performance", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
     });
     const ticket = f.tickets.issue({
       ...claims,
@@ -344,6 +538,7 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
     }
     expect((await closed)[0]).toBe(reason === "client" || reason === "runtime" ? 1000 : 1008);
     await ended.promise;
+    expect(f.attach.mock.calls[0]![1].reason === standardCdpClientClosed).toBe(reason === "client");
     expect(f.runtime.signal.aborted).toBe(true);
   },
 );
@@ -351,12 +546,13 @@ it.each(["runtime", "client", "idle recheck", "event recheck", "expiry"] as cons
 it("ends a connection whose store stops answering once its authority has gone unconfirmed, and passes nothing meanwhile", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
   await f.received.promise;
   f.reauthorize.mockReturnValue(new Promise<void>(() => {}));
+  vi.setSystemTime(Date.now() - 60_000);
   // Stale: no check has answered since the last positive one, older than its window.
   await vi.advanceTimersByTimeAsync(standardCdpFreshMs);
   const sent = f.send.mock.calls.length;
@@ -377,7 +573,7 @@ it("ends a connection whose store stops answering once its authority has gone un
 it("keeps a working connection whose authority checks go unanswered for a while (a Home under load), sending each frame only once one answers", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
@@ -408,7 +604,7 @@ it("keeps a working connection whose authority checks go unanswered for a while 
 it("passes nothing in either direction between an unanswered check and the next positive one, then delivers each held frame once, in order", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   const toAgent: string[] = [];
@@ -468,7 +664,7 @@ it("passes nothing in either direction between an unanswered check and the next 
 it("ends at the first refusal after checks that went unanswered, with nothing passed", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   const toAgent: string[] = [];
@@ -499,7 +695,7 @@ describe("the close names its cause on every path", () => {
   const open = async () => {
     const f = await fixture();
     vi.useFakeTimers({
-      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
     });
     const socket = await f.connect();
     socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
@@ -553,7 +749,7 @@ describe("the close names its cause on every path", () => {
 it("asks one check at a time for every frame waiting on an unanswered authority", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
@@ -575,7 +771,7 @@ it("asks one check at a time for every frame waiting on an unanswered authority"
 it("holds a busy page's events while no check answers, never cut by their count: only the unconfirmed bound ends it", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
@@ -590,7 +786,7 @@ it("holds a busy page's events while no check answers, never cut by their count:
   );
   let reason: string | undefined;
   void closed.then(([, why]) => (reason = String(why)));
-  // 300 events a second until the connection ends: about 5,000 waiting, far past 128.
+  // 300 events a second until the connection ends: about 5,000 waiting, far past the pending command limit.
   for (let ms = 0; ms < standardCdpUnconfirmedMs + 5_000 && reason === undefined; ms += 1_000) {
     for (let index = 0; index < 300; index++) f.emit(event);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -603,7 +799,7 @@ it("holds a busy page's events while no check answers, never cut by their count:
 it("ends a connection whose events waiting on an unanswered authority pass the byte bound", async () => {
   const f = await fixture();
   vi.useFakeTimers({
-    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
   });
   const socket = await f.connect();
   socket.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
@@ -631,7 +827,7 @@ describe("an authority fresh from the periodic recheck", () => {
   const open = async () => {
     const f = await fixture();
     vi.useFakeTimers({
-      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date", "performance"],
     });
     const socket = await f.connect();
     const toAgent: string[] = [];
@@ -754,6 +950,127 @@ it("aborts stalled admission while another websocket can attach", async () => {
   });
   expect((await closed)[0]).toBe(1008);
   expect(other.readyState).toBe(WebSocket.OPEN);
+});
+
+it("measures freshness and unanswered retries across a wall clock rollback", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const freshness = new StandardCdpFreshness();
+  await freshness.confirm(async () => {});
+  const retry = standardCdpUnansweredRetry(new AbortController().signal);
+  vi.setSystemTime(Date.now() - 60_000);
+  vi.advanceTimersByTime(standardCdpUnconfirmedMs);
+  expect(freshness.fresh).toBe(false);
+  await expect(retry(new Error())).rejects.toBeInstanceOf(BrowserCdpAuthorityUnconfirmed);
+});
+
+it("makes room despite events more than ten minutes after the last command", async () => {
+  const f = await fixture(undefined, true);
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const first = await f.connect();
+  first.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  const reply = once(first, "message");
+  f.emit(Buffer.from('{"id":1,"result":{}}'));
+  await reply;
+  vi.advanceTimersByTime(11 * 60_000);
+  const event = once(first, "message");
+  f.emit(Buffer.from('{"method":"Page.loadEventFired"}'));
+  await event;
+  const closed = once(first, "close");
+  for (let i = 0; i < 4; i++) await f.connect();
+  await vi.waitFor(() => expect(f.attach).toHaveBeenCalledTimes(5));
+  expect((await closed)[1].toString()).toContain("make room");
+});
+
+it.each(["pending", "reply", "event"])(
+  "keeps an older connection with a recent %s or unfinished work",
+  async (kind) => {
+    const f = await fixture(undefined, true);
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const first = await f.connect();
+    if (kind !== "event") {
+      first.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+      await f.received.promise;
+    }
+    vi.advanceTimersByTime(kind === "event" ? 65000 : 11 * 60_000);
+    if (kind !== "pending") {
+      const received = once(first, "message");
+      f.emit(
+        Buffer.from(
+          JSON.stringify(
+            kind === "reply" ? { id: 1, result: {} } : { method: "Page.loadEventFired" },
+          ),
+        ),
+      );
+      await received;
+    }
+    vi.advanceTimersByTime(1);
+    await f.connect();
+    await f.connect();
+    await f.connect();
+    expect((await once(await f.connect(), "close"))[0]).toBe(1013);
+    expect(first.readyState).toBe(WebSocket.OPEN);
+  },
+);
+
+it("admits the fifth connection during a closing handshake", async () => {
+  const f = await fixture(undefined, true);
+  const first = await f.connect();
+  const peer = [...f.app.websocketServer.clients][0]!;
+  await f.connect();
+  await f.connect();
+  await f.connect();
+  first.pause();
+  try {
+    peer.close();
+    const fifth = await f.connect();
+    expect(f.attach).toHaveBeenCalledTimes(5);
+    expect(fifth.readyState).toBe(WebSocket.OPEN);
+  } finally {
+    first.resume();
+  }
+});
+
+it.each([
+  [new BrowserCdpConnectionEnded("private details"), 1008, "Browser authority ended"],
+  [browserServiceClosing, 1001, "Host is shutting down"],
+  [new BrowserConnectionLost("private details"), 1011, "Browser connection interrupted"],
+] as const)("closes for %s with code %i", async (reason, code, words) => {
+  const f = await fixture();
+  const socket = await f.connect();
+  const closed = once(socket, "close");
+  f.runtime.abort(reason);
+  const [actual, message] = await closed;
+  expect([actual, message.toString()]).toEqual([code, words]);
+});
+
+it("makes room for a fifth connection only after a minute of silence, oldest idle first", async () => {
+  const f = await fixture(undefined, true);
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const first = await f.connect();
+  vi.advanceTimersByTime(100);
+  const oldest = await f.connect();
+  vi.advanceTimersByTime(100);
+  await f.connect();
+  await f.connect();
+  first.send(JSON.stringify({ id: 1, method: "Browser.getVersion" }));
+  await f.received.promise;
+  vi.advanceTimersByTime(59899);
+  expect((await once(await f.connect(), "close"))[0]).toBe(1013);
+  vi.advanceTimersByTime(1);
+  const closed = once(oldest, "close");
+  const replacement = await f.connect();
+  expect(String((await closed)[1])).toContain("make room");
+  expect(first.readyState).toBe(WebSocket.OPEN);
+  expect(replacement.readyState).toBe(WebSocket.OPEN);
+  expect(f.attach.mock.calls.map(([, signal]) => signal.aborted)).toEqual([
+    false,
+    true,
+    false,
+    false,
+    false,
+  ]);
+  expect(f.attach).toHaveBeenCalledTimes(5);
 });
 
 it("caps live websocket attachments per binding and bounds a peer that ignores close", async () => {

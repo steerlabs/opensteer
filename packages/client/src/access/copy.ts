@@ -1,8 +1,19 @@
 import type { AccessDecision, DeviceFeature, DeviceReachRule, ToolScope } from "@opensteer/core";
-import { accessNames, type AccessDeviceView } from "@opensteer/protocol";
+import {
+  accessNames,
+  browserProfileAccessWarning,
+  computerBrowsersAccessWarning,
+  selectedBrowsersAccessWarning,
+  type AccessDeviceView,
+} from "@opensteer/protocol";
 import { alsoCoversWords, nameList as accessList } from "@opensteer/protocol/command-review";
 
+import { named, plainSentence } from "../host/sentence-parts.js";
+import { agentWords } from "../host/connected-agents-copy.js";
+
 export { accessList };
+const signInWarning = (profiles: number) =>
+  profiles === 1 ? browserProfileAccessWarning : selectedBrowsersAccessWarning;
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const someTools = (scope: ToolScope) =>
   scope.kind === "selected" ? count(scope.names.length, "tool") : "read-only tools";
@@ -25,12 +36,17 @@ const tools = {
   all: ["All tools", "Includes tools added later."],
   readOnly: [
     "Read-only tools",
-    "Agents can look things up, not change them. Includes read-only tools added later.",
+    "Tools the plugin marks as read-only, including ones added later. Opensteer relies on the plugin for this.",
   ],
   selected: ["Specific tools", "Only what you pick. New tools stay off."],
 } as const;
 
+export const tasksWithOtherAgents =
+  "They run beside your other agents and can use what those are signed in to.";
+
 export const accessCopy = {
+  readOnlyDeviceTools:
+    "Agents can look things up, not change them. Includes read-only tools added later.",
   read: "access settings",
   conflict: "This setting changed on another device. Check it and try again.",
   confirmMore: (name?: string | null) =>
@@ -196,39 +212,50 @@ export const accessCopy = {
     },
     { value: "selected", label: "Selected access", note: "Only what you pick below." },
   ],
-  profileDetail: "Browser profile. It can use every site you’re signed in to there.",
-  profileOn: (device: string) =>
-    `Browser profile on ${device}. It can use every site you’re signed in to there.`,
+  ownBrowser: (agent: string) =>
+    plainSentence([named(agent), " can work there without asking, sending and buying included."]),
+  copiedSignIns: (agents: readonly string[]) =>
+    agents.length === 1
+      ? plainSentence([named(agents[0]!), " can use these sign-ins without Opensteer asking."])
+      : "Agents can use these sign-ins without Opensteer asking.",
+  possibleSignIns: "Agents may be able to use these sign-ins without Opensteer asking.",
+  browserLocation: (device: string) => `On ${device}.`,
+  profileDetail: `Browser profile. ${browserProfileAccessWarning}`,
+  separateScope:
+    "Includes devices, apps and plugins you allow later, except browsers made for other agents.",
+  wholeBrowsers: (separate: boolean) =>
+    separate
+      ? "all browsers, even new ones, except browsers made for other agents"
+      : "all browsers, even new ones",
+  signInWarning,
+  profileOn: (device: string) => `Browser profile on ${device}. ${browserProfileAccessWarning}`,
   tasksTitle: "Tasks",
-  tasksDetail: "The tasks it starts can read and change your files and run commands.",
+  taskFiles: "Files and commands with Tasks",
+  tasksOffDetail: (computer?: string) => {
+    const place = computer || "your main computer";
+    return `The tasks it starts can change any file and run commands on ${place}, or on another computer you allow. They can use what your other agents there are signed in to.`;
+  },
+  tasksDetail: (computer?: string, signInsShown = false) => {
+    const detail = computer
+      ? `The tasks it starts can run on ${computer} or another computer you allow. They can read and change files there and run commands.`
+      : "The tasks it starts can read and change your files and run commands.";
+    return signInsShown ? detail : `${detail} ${tasksWithOtherAgents}`;
+  },
   beforeChanges: "Before it makes changes",
   modes: [
     { value: "approval-required", label: "Ask me" },
     { value: "full-access", label: "Don’t ask" },
   ],
   mode: {
-    "approval-required": ["Ask me", "You approve each change it makes.", "Asks before changes"],
-    "full-access": [
-      "Don’t ask",
-      "It makes changes without asking you.",
-      "Doesn’t ask before changes",
-    ],
-    auto: [
-      "Auto",
-      "It asks before direct changes. In tasks, it approves routine actions automatically.",
-      "Auto",
-    ],
-    "auto-accept-edits": [
-      "Auto-accept edits",
-      "It can edit files without asking. It asks before other changes.",
-      "Auto-accept edits",
-    ],
+    "approval-required": ["Ask me", "Asks before changes"],
+    "full-access": ["Don’t ask", "Doesn’t ask before changes"],
+    auto: ["Auto", "Auto"],
+    "auto-accept-edits": ["Auto-accept edits", "Auto-accept edits"],
   },
-  limit: "It can never do more than you allow.",
   deviceLimit: (name: string) =>
     `You set ${name} to No access, so this does nothing until you change it.`,
   browser: "Opensteer’s browser",
-  profiles: "Browser profiles",
+  profiles: "Browsers",
   whole: "Everything on this device",
   allowedApps: (kind: string) => `Apps you allow on this ${kind}`,
   usePlugin: (name: string) => `Use ${name}`,
@@ -241,6 +268,10 @@ export const accessCopy = {
   blocked: "You don’t allow it",
   blockedNote: (name: string) => `You set ${name} to Don’t allow.`,
   wholeDetail: "Turn this off to choose one by one.",
+  computerProfiles: (separate: boolean) =>
+    separate
+      ? `Browsers made for other agents are left out. ${computerBrowsersAccessWarning}`
+      : computerBrowsersAccessWarning,
   covered: "Included with the device",
   fixed: "Can’t be left out of the whole device",
   /** What an agent has less of, in the row of the device it is on. */
@@ -250,8 +281,16 @@ export const accessCopy = {
   coveredApps: "Included with Computer Use",
   missing: "Not available",
   savedChoices: "Other choices",
-  selection: (d: number, p: number, tasks: boolean, profiles: number, other: number) =>
+  selection: (
+    d: number,
+    p: number,
+    tasks: boolean,
+    profiles: number,
+    other: number,
+    newProfile: boolean,
+  ) =>
     [
+      newProfile && agentWords("consent.browser.newProfile"),
       d && count(d, "device"),
       p && count(p, "plugin"),
       tasks && "Tasks",

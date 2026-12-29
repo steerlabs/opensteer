@@ -1,3 +1,4 @@
+import { agentConsentWarning, agentUseWords, availableDraft } from "@opensteer/client/access";
 import { useAgentEditor } from "./agent-access-editor.js";
 import { useOpenAccess } from "./access-settings.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
@@ -15,10 +16,11 @@ import {
   signInAgentPart,
   signInCodeInput,
   signInCodeRefusal,
-  connectedAgentIdentity,
+  signInIdentity,
   connectionDestination,
+  consentBrowserRefusal,
+  draftChoosesSomething,
   consentVerificationChanged,
-  createDedicatedProfile,
   grantFromDraft,
   startingAgentDraft,
   unwrapRpcResult,
@@ -29,13 +31,28 @@ import {
   consentFinePrintId,
   companyRefuses,
 } from "@opensteer/client/host";
-import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
+import {
+  useAnswerPlace,
+  useConnectedAgentRoster,
+  useAgentSignIns,
+  useConnectedAgents,
+  useHostSelector,
+  type AnswerElement,
+} from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
 import { agentConnectionConsentRefusals, type AgentConnectionConsent } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AgentAuthorizationForm } from "./agent-authorization-form.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { useScreenShowing } from "../thread/screen-showing.js";
+
+const systemForm: AnswerElement = {
+  parentElement: null,
+  scrollLeft: 0,
+  scrollTop: 0,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+};
 
 type Props = StaticScreenProps<{ readonly deploymentId: string; readonly requestId: string }>;
 
@@ -75,6 +92,7 @@ function AgentAuthorization(props: {
 }) {
   const navigation = useNavigation();
   const { deploymentId, host, requestId } = props;
+  const roster = useConnectedAgentRoster(host);
   const signIns = useAgentSignIns(host);
   const agents = useConnectedAgents(host);
   const refused = useHostSelector(host, ({ company }) => companyRefuses(company, "agents"));
@@ -84,6 +102,7 @@ function AgentAuthorization(props: {
   const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
   const [draft, setDraft] = useState<AgentGrantDraft | null>(null);
   const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
+  const [browserRefused, setBrowserRefused] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The Home refused an approval because who the agent is changed: it was read again.
   const [changed, setChanged] = useState(false);
@@ -99,8 +118,6 @@ function AgentAuthorization(props: {
     readonly approved: boolean;
     readonly before: ReadonlySet<string> | null;
   } | null>(null);
-  // A retried approval reuses the profile the first attempt created.
-  const createdProfile = useRef<string | null>(null);
   const mounted = useRef(true);
   const editor = useAgentEditor(host);
   const openAccess = useOpenAccess(deploymentId);
@@ -127,7 +144,12 @@ function AgentAuthorization(props: {
     return () => controller.abort();
   }, [attempt, host, requestId]);
 
-  const chosen = editor.placed(draft ?? startingAgentDraft(editor.browser));
+  const placed = draft && editor.placed(draft);
+  const chosen =
+    placed && editor.view
+      ? availableDraft(placed, editor.browser, editor.view, editor.machines)
+      : (draft ?? startingAgentDraft(editor.browser));
+  const dropped = !!placed && !!editor.view && chosen !== placed;
   // Approved here: once the agent finishes signing in where it started, its page is next.
   const before = answered?.approved ? answered.before : null;
   const arrived =
@@ -142,29 +164,56 @@ function AgentAuthorization(props: {
     navigation.goBack();
     navigation.navigate("ConnectedAgent", { deploymentId, connectionId: arrived });
   }, [arrived, deploymentId, navigation]);
+  const valid = load.kind === "ready" && refused === null && editor.valid(chosen, mode);
+  const facts = load.kind === "ready" ? agentSignInFacts(signIns, load.consent.requestId) : null;
+  const identity =
+    load.kind === "ready"
+      ? signInIdentity({ ...load.consent, expected: facts?.expected === true })
+      : null;
+  const named = identity ? signInAgentPart(identity) : workWords("who.thisAgent");
+  const disabled = busy !== null;
+  const {
+    sections,
+    warning,
+    facts: shown,
+  } = editor.review({
+    presentation: { appearance: "consent", roster },
+    draft: chosen,
+    mode,
+    disabled,
+    agent: named,
+    open: openAccess,
+    onChange: setDraft,
+    onMode: setMode,
+  });
+  const review = useAnswerPlace(
+    useScreenShowing(),
+    JSON.stringify([
+      load.kind === "ready" && load.consent,
+      facts,
+      changed,
+      editor.more,
+      shown,
+      dropped,
+      chosen,
+      mode,
+      valid,
+    ]),
+  );
+  // The system draws this form and tells no positions: time on screen and what it says still count.
+  const { ref } = review;
+  useLayoutEffect(() => ref(systemForm), [ref]);
   const decide = async (approve: boolean) => {
     if (load.kind !== "ready" || busy !== null || (approve && !label.trim())) return;
-    if (approve && (code.length !== 6 || !editor.valid(chosen, mode))) return;
+    if (approve && (code.length !== 6 || !valid || !review.ready())) return;
     const { consent } = load;
     setBusy(approve ? "allow" : "deny");
     setError(null);
+    setBrowserRefused(false);
     setChanged(false);
     setCodeWrong(false);
     try {
       const newProfile = chosen.scope === "selected" ? chosen.newProfile : null;
-      if (approve && newProfile && !createdProfile.current) {
-        try {
-          createdProfile.current = await createDedicatedProfile(host, {
-            name: label,
-            homeRunnerId: newProfile.homeRunnerId,
-          });
-        } catch {
-          if (!mounted.current) return;
-          setBusy(null);
-          setError(agentWords("consent.error.newProfile"));
-          return;
-        }
-      }
       const listed = agents.connections;
       // The completion is not opened here: it works only in the browser that started the
       // sign-in, which finishes it by itself once it hears the answer.
@@ -176,10 +225,8 @@ function AgentAuthorization(props: {
               kind: "approve",
               label,
               accessMode: mode,
-              grant: grantFromDraft(
-                chosen,
-                newProfile ? (createdProfile.current ?? undefined) : undefined,
-              ),
+              grant: grantFromDraft(chosen),
+              newBrowser: newProfile,
               confirmationCode: code,
             }
           : { kind: "deny" },
@@ -208,6 +255,13 @@ function AgentAuthorization(props: {
         return;
       }
       setBusy(null);
+      const noRoom = approve && consentBrowserRefusal(failure, chosen);
+      if (noRoom) {
+        setDraft(noRoom.draft);
+        editor.refuseBrowser(noRoom.runnerId);
+        setBrowserRefused(true);
+        return;
+      }
       const classified = classifyClientFailure(failure);
       if (classified.reason === agentConnectionConsentRefusals.answered)
         setLoad({ kind: "answered" });
@@ -248,7 +302,7 @@ function AgentAuthorization(props: {
   }
 
   if (load.kind === "loading") return <AgentAuthorizationForm kind="loading" />;
-  if (load.kind !== "ready")
+  if (load.kind !== "ready" || !identity)
     return (
       <AgentAuthorizationForm
         kind="failed"
@@ -274,21 +328,10 @@ function AgentAuthorization(props: {
       />
     );
   const { consent } = load;
-  const identity = connectedAgentIdentity(
-    {
-      label,
-      clientName: consent.clientName,
-      ...(consent.identity ? { identity: consent.identity } : {}),
-      ...(consent.identityAtConsent ? { identityAtConsent: consent.identityAtConsent } : {}),
-    },
-    consent.redirectUri,
-  );
   const who = identity.who;
   const heading = agentConsentHeading(who);
   // The Home's verified name is a name; with none, Opensteer's own words for it.
   const agent: SentencePart = heading.mark ? { name: heading.title } : workWords("who.thisAgent");
-  // Inside a sentence: its verified name, or the name it gave itself.
-  const named = signInAgentPart(identity);
   if (answered)
     return (
       <AgentAuthorizationForm
@@ -302,13 +345,13 @@ function AgentAuthorization(props: {
         )}
       />
     );
-  const facts = agentSignInFacts(signIns, consent.requestId);
-  const disabled = busy !== null;
   return (
     <>
       <AgentAuthorizationForm
         kind="ready"
-        selectionInvalid={refused !== null || !editor.valid(chosen, mode)}
+        editing={sections.some((section) => section.key === "scope")}
+        warning={warning}
+        selectionInvalid={!valid}
         busy={busy}
         code={{
           value: code,
@@ -319,12 +362,7 @@ function AgentAuthorization(props: {
             setCodeWrong(false);
           },
         }}
-        destination={who.verified ? null : connectionDestination(consent.redirectUri)}
-        expected={
-          facts?.expected
-            ? phoneSentence(agentSentence("consent.expected", { agent: named }))
-            : null
-        }
+        destination={who.verified ? null : connectionDestination(consent.redirectUri, false)}
         sameAgent={
           facts && facts.sameAgent > 1
             ? phoneSentence(
@@ -337,27 +375,31 @@ function AgentAuthorization(props: {
             : null
         }
         error={error ?? refused}
-        finePrint={phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent }))}
+        finePrint={[
+          phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent })),
+          agentUseWords.disconnect,
+        ].join(" ")}
         label={label}
-        mark={
-          heading.mark
-            ? { providerId: identity.providerId, initial: Array.from(heading.title)[0] ?? "A" }
-            : null
+        mark={heading.mark ? { providerId: who.providerId, initial: identity.initial } : null}
+        notice={
+          [
+            changed && agentWords("consent.error.verificationChanged"),
+            browserRefused &&
+              chosen.scope === "selected" &&
+              !chosen.newProfile &&
+              editor.noBrowserRoom &&
+              agentUseWords.browserRefused,
+            !draftChoosesSomething(chosen) && agentUseWords.emptyConsent,
+            dropped && agentUseWords.dropped,
+          ]
+            .filter(Boolean)
+            .join(" ") || null
         }
-        notice={changed ? agentWords("consent.error.verificationChanged") : null}
         onAllow={() => void decide(true)}
         onDeny={() => void decide(false)}
         onLabel={setLabel}
-        sections={editor.sections({
-          draft: chosen,
-          mode,
-          disabled,
-          agent,
-          open: openAccess,
-          onChange: setDraft,
-          onMode: setMode,
-        })}
-        title={heading.title}
+        sections={sections}
+        title={heading.mark ? heading.title : agentUseWords.wantsIn}
         who={{
           heading: heading.claimParts
             ? phoneSentence(heading.claimParts)
@@ -366,10 +408,7 @@ function AgentAuthorization(props: {
             ? who.origins.map((origin) => phoneSentence(agentWhoOriginParts(origin)))
             : [],
           verified: who.verified,
-          // Nobody chose to connect it from Opensteer: said so, in place of the Home's warning.
-          warning: facts
-            ? phoneSentence(agentSentence("consent.unexpected", { agent: named }))
-            : who.warning,
+          warning: agentConsentWarning(who.verified, facts?.expected === true),
         }}
       />
     </>

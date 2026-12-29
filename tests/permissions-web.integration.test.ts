@@ -5,7 +5,7 @@ import { mkdtemp, rm, realpath, mkdir, writeFile, readFile } from "node:fs/promi
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Locator, type Page } from "playwright-core";
 import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
 import { createDatabase } from "../packages/database/src/connection.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
@@ -23,6 +23,7 @@ import {
   runnerDeviceFactsCapability,
 } from "../packages/protocol/src/index.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
+import { pressAnswer } from "./press-answer.test-support.js";
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
 import {
   agentToolHostRoutePath,
@@ -65,7 +66,6 @@ import {
   windowIds,
   tree,
 } from "../apps/host/src/devices/computer-use-journey.test-support.js";
-import { pressAnswer } from "./press-answer.test-support.js";
 
 // The Host serves the production build. Only the Runners and what they interact with
 // are scripted. Set OPENSTEER_ACCESS_ARTIFACT_DIR to keep both views at each stop.
@@ -79,6 +79,17 @@ beforeAll(async () => {
 afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
+/** Shows a choice, opening the part that holds it where that is folded. */
+async function unfolded(page: Page, choice: Locator) {
+  const fold = page
+    .locator("details.agent-options:not([open]) > summary")
+    .filter({ hasText: /^Device rules for all agents|apps, files, plugins/iu })
+    .first();
+  await choice.or(fold).first().waitFor();
+  if (!(await choice.isVisible())) await fold.click();
+  await choice.waitFor();
+}
+
 async function openHome({ onTestFinished }: TestContext) {
   const db = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
   onTestFinished(() => db.drop());
@@ -265,9 +276,11 @@ async function openHome({ onTestFinished }: TestContext) {
   const text = (p: Page, name: string) => p.getByText(name, { exact: true }).first();
   const radio = (p: Page, name: string) => p.getByRole("radio", { name, exact: true });
   const enter = (name: string) =>
-    both((p) =>
-      p.locator(".settings-content__inner").getByText(name, { exact: true }).first().click(),
-    );
+    both(async (p) => {
+      const row = p.locator(".settings-content__inner").getByText(name, { exact: true }).first();
+      await unfolded(p, row);
+      await row.click();
+    });
   const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
   const saved = async (name: string, check: (p: Page) => Promise<unknown>) => {
     // The phone sees the live change. The desktop must be able to read it back from scratch.
@@ -277,10 +290,10 @@ async function openHome({ onTestFinished }: TestContext) {
     await shot(name);
   };
   const choose = async (name: string, label: string) => {
-    await both((p) => radio(p, label).waitFor());
+    await both((p) => unfolded(p, radio(p, label)));
     await radio(page, label).click();
     await saved(name, (p) =>
-      radio(p, label).and(p.locator('[aria-checked="true"],:checked')).waitFor(),
+      unfolded(p, radio(p, label).and(p.locator('[aria-checked="true"],:checked'))),
     );
   };
   const waiting = async () =>
@@ -510,7 +523,7 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
   await page.getByRole("button", { name: /Reset [0-9]+ settings?/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Reset", exact: true }).click();
   await saved("17-reset", async (p) => {
-    await radio(p, "Ask first").waitFor();
+    await unfolded(p, radio(p, "Ask first"));
     await p.getByRole("button", { name: /Reset [0-9]+ settings?/ }).waitFor({ state: "detached" });
   });
   await start("Read my calendar");
@@ -575,8 +588,8 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
   expect((await pluginCall(gateway, phoneList, range)).value).toBeDefined();
   expect(mobile.invocations).toHaveLength(1);
   await open("/settings/devices");
-  await both((p) => p.locator(".devices-main__open").click());
-  await both((p) => text(p, "Always on").waitFor());
+  await both((p) => p.locator(".device-tree__open").first().click());
+  await both((p) => unfolded(p, text(p, "Always on")));
   expect(await radio(page, "No access").count()).toBe(0);
   await choose("25-main", "Full access");
   expect(
@@ -800,6 +813,57 @@ async function deviceTool(
   return item.path;
 }
 
+it("keeps the first device within reach while access notices wait in Settings", async (ctx) => {
+  const { host, keep, page, other, open, both, text } = await openHome(ctx);
+  keep(await connectAgent(host, { scope: "selected", tasks: false, resources: [] }));
+  keep(await connectAgent(host, { scope: "everything" }));
+  await page.setViewportSize({ width: 320, height: 568 });
+  const notice = (p: Page) => p.locator('.pop-up[data-layout="agent-access"]');
+  const firstDevice = (p: Page) => p.locator(".device-tree__open").first();
+  const ready = async (p: Page) => {
+    await notice(p)
+      .getByText(/can now use everything you allow/)
+      .waitFor();
+    await notice(p).getByRole("button", { name: "Disconnect" }).waitFor();
+    await firstDevice(p).waitFor();
+  };
+  await open("/settings/devices");
+  await both(ready);
+  await both((p) => firstDevice(p).click());
+  await both((p) => unfolded(p, text(p, "Always on")));
+
+  await other.setViewportSize({ width: 320, height: 240 });
+  await other.goto("/settings/devices");
+  await ready(other);
+  const card = notice(other);
+  await expect.poll(() => card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await card.getByRole("button", { name: "Disconnect" }).click({ trial: true });
+  await other.getByRole("link", { name: "Manage browsers" }).click();
+  await other.waitForURL(/\/settings\/sign-ins\/browsers/);
+
+  await page.goto("/settings/devices");
+  await ready(page);
+  const pane = page.locator(".settings-content");
+  const height = () => pane.evaluate((el) => el.clientHeight);
+  const top = () => firstDevice(page).evaluate((el) => el.getBoundingClientRect().top);
+  const close = notice(page).getByRole("button", { name: "Close" });
+  const tall = await top();
+  const fullHeight = await height();
+  await page.locator(".settings__list").click();
+  await page.getByRole("searchbox", { name: "Search settings" }).click();
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await close.click();
+  await notice(page)
+    .getByText(/” connected/)
+    .waitFor();
+  await expect.poll(top).toBeLessThan(tall);
+  const short = await top();
+  await close.click();
+  await notice(page).waitFor({ state: "hidden" });
+  await expect.poll(top).toBeLessThan(short);
+  expect(await height()).toBe(fullHeight);
+}, 90000);
+
 it("keeps connected agents inside their selection and asks separately about changes", async (ctx) => {
   const {
     host,
@@ -885,7 +949,7 @@ it("keeps connected agents inside their selection and asks separately about chan
     [selected, "Selected access", 35],
   ] as const) {
     await open("/settings/external-agents/" + agent.id);
-    await both((p) => p.getByRole("radio", { name: label, checked: true }).waitFor());
+    await both((p) => unfolded(p, p.getByRole("radio", { name: label, checked: true })));
     await both((p) => radio(p, "Ask me").and(p.locator("[aria-checked=true],:checked")).waitFor());
     await both(async (p) => {
       const heading = await p.locator(".connected-agent__header h1").innerText();
@@ -897,13 +961,18 @@ it("keeps connected agents inside their selection and asks separately about chan
     await open("/settings/plugins/installed/" + reminders.pluginId + "?device=" + mac.runnerId);
     await choose(n + 1 + "-ask", "Ask first");
     const before = helper.invocations.length;
-    const pending = agent.call("plugin_call", {
-      calls: { path: write, input: { title: "Buy milk" } },
+    const args = { calls: { path: write, input: { title: "Buy milk" } } };
+    const access = (await agent.call("plugin_call", args)).structuredContent;
+    expect(access).toMatchObject({
+      status: "pending",
+      phase: "access",
+      operationId: expect.any(String),
     });
     const first = await one();
     expect(first.command?.type).toBe("access.set");
     expect(helper.invocations).toHaveLength(before);
     await card(n + 2 + "-access");
+    const pending = agent.call("plugin_call", { ...args, operationId: access!.operationId });
     const second = await one();
     expect(second.id).not.toBe(first.id);
     expect(helper.invocations).toHaveLength(before);
@@ -926,12 +995,16 @@ it("keeps connected agents inside their selection and asks separately about chan
   await open("/settings/devices");
   await enter("Studio Mac");
   await choose("39-ask", "Ask first");
-  const edit = () =>
-    selected.call("computer_use", {
+  const edit = async () => {
+    const args = {
       computerId: mac.runnerId,
       app: apps.notes.bundleId,
       code: 'const w=await (await app("Notes")).window();await w.observe();await w.type("milk")',
-    });
+    };
+    const access = (await selected.call("computer_use", args)).structuredContent;
+    expect(access).toMatchObject({ status: "pending", operationId: expect.any(String) });
+    return selected.call("computer_use", { ...args, operationId: access!.operationId });
+  };
   const firstEdit = edit();
   expect((await one()).command?.type).toBe("access.set");
   await card("39-decline", "Not now");

@@ -98,7 +98,7 @@ export async function discoverAgentHomeSkills(
     }
     metadata.push({
       fullName: name,
-      description: read.description.slice(0, 320),
+      description: read.description.slice(0, 320).toWellFormed(),
       digest: createHash("sha256").update(read.content).digest("hex"),
     });
     digest.update(`${name}\0${read.content}\0`);

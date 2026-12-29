@@ -204,6 +204,7 @@ export function indexedDbCheckpointStorage(
   };
 }
 
+export const agentsRowPrefix = "opensteer.agents-row.v1:";
 const sessionMarkerPrefix = "opensteer.personal-stream.session:";
 
 /**
@@ -396,7 +397,8 @@ export async function dropOtherCheckpointFormats(format: number, origin: string)
 export async function forgetSavedState(): Promise<void> {
   try {
     for (const key of Object.keys(window.localStorage))
-      if (key.startsWith(sessionMarkerPrefix)) window.localStorage.removeItem(key);
+      if (key.startsWith(sessionMarkerPrefix) || key.startsWith(agentsRowPrefix))
+        window.localStorage.removeItem(key);
   } catch {
     // A storage that refuses removal is one nothing can be read from either.
   }

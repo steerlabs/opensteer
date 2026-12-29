@@ -1,3 +1,4 @@
+import { exceptionSource, frameAttachmentStack, withoutScript } from "./cdp-product-isolation.js";
 import { remoteObjectContextId } from "./execution-contexts.js";
 import { SessionCdpRouterError, type CdpParameters } from "./portable-session-cdp-router.js";
 
@@ -53,6 +54,7 @@ const scriptOrWorldMethods = new Set([
   "Runtime.queryObjects",
   "Runtime.releaseObject",
   "Page.createIsolatedWorld",
+  "Page.setDocumentContent",
   "Page.addScriptToEvaluateOnNewDocument",
   "Page.removeScriptToEvaluateOnNewDocument",
   "Debugger.setBreakpointByUrl",
@@ -234,7 +236,7 @@ export class ConnectionExtensionIsolation {
     if (method === "Page.frameAttached") {
       if (
         this.#isExtensionFrameId(params.parentFrameId) ||
-        this.#stackOriginatedOutsideAllowed(params.stack)
+        this.#stackOriginatedOutsideAllowed(frameAttachmentStack(params), true)
       ) {
         if (typeof params.frameId === "string") this.#extensionFrameIds.add(params.frameId);
         return { action: "drop" };
@@ -249,7 +251,27 @@ export class ConnectionExtensionIsolation {
       }
     }
     const scrubbed = this.#scrubStacksIn(params, 0) as CdpParameters;
-    return this.#namesExtension(scrubbed, 0)
+    // OwnRequests already checked where this request goes. The page can quote a
+    // link in a header or console argument without a visit to that address.
+    const headers =
+      method === "Network.requestWillBeSent"
+        ? asRecord(scrubbed.request).headers
+        : method === "Network.requestWillBeSentExtraInfo"
+          ? scrubbed.headers
+          : undefined;
+    const args =
+      method === "Runtime.consoleAPICalled" &&
+      this.#isAllowedContextId(scrubbed.executionContextId) &&
+      Array.isArray(scrubbed.args)
+        ? scrubbed.args
+        : undefined;
+    return this.#namesExtension(
+      scrubbed,
+      0,
+      (parent, key) =>
+        (parent === headers && !/^(?:origin|referer|sec-.*|:.*)$/iu.test(key)) ||
+        (key === "value" && parent.type === "string" && args?.includes(parent) === true),
+    )
       ? { action: "drop" }
       : { action: "forward", params: scrubbed };
   }
@@ -280,15 +302,24 @@ export class ConnectionExtensionIsolation {
    * at any depth, whatever the event is called; keys matter only where the isolation learns new
    * extension frames.
    */
-  #namesExtension(value: unknown, depth: number): boolean {
-    if (typeof value === "string")
-      return (
-        containsExtensionUrl(value) || this.#hides(value) || this.#extensionFrameIds.has(value)
-      );
+  #namesExtension(
+    value: unknown,
+    depth: number,
+    pageData: (parent: Record<string, unknown>, key: string) => boolean,
+  ): boolean {
     if (depth > 32 || !value || typeof value !== "object") return false;
-    if (Array.isArray(value)) return value.some((item) => this.#namesExtension(item, depth + 1));
-    for (const field of Object.values(value as Record<string, unknown>))
-      if (this.#namesExtension(field, depth + 1)) return true;
+    const record = value as Record<string, unknown>;
+    for (const [key, field] of Object.entries(record)) {
+      if (typeof field === "string") {
+        if (
+          containsExtensionUrl(field) ||
+          isExtensionUrl(field) ||
+          this.#extensionFrameIds.has(field) ||
+          (this.#own?.(field) && !pageData(record, key))
+        )
+          return true;
+      } else if (this.#namesExtension(field, depth + 1, pageData)) return true;
+    }
     return false;
   }
 
@@ -491,11 +522,19 @@ export class ConnectionExtensionIsolation {
     }
     if (method === "Runtime.exceptionThrown") {
       const details = asRecord(params.exceptionDetails);
+      const source = exceptionSource(details);
+      if (source !== details && this.#privateErrorSource(source)) return { action: "drop" };
+      if (details.scriptId !== undefined && !this.#isAllowedScriptId(details.scriptId)) {
+        if (!this.#pageError(details)) return { action: "drop" };
+        return {
+          action: "forward",
+          params: { ...params, exceptionDetails: withoutScript(details) },
+        };
+      }
       if (
         (details.executionContextId !== undefined &&
           !this.#isAllowedContextId(details.executionContextId)) ||
         this.#hides(details.url) ||
-        (details.scriptId !== undefined && !this.#isAllowedScriptId(details.scriptId)) ||
         this.#stackOriginatedOutsideAllowed(details.stackTrace) ||
         this.#hasDisallowedReference(details.exception, true)
       )
@@ -684,6 +723,44 @@ export class ConnectionExtensionIsolation {
     return typeof value === "number" && this.#allowedContextIds.has(value);
   }
 
+  /** Without a script inventory, the error must belong to a live page world. */
+  #pageError(details: CdpParameters): boolean {
+    const id = details.executionContextId;
+    const context = typeof id === "number" ? this.#allowedContexts.get(id) : undefined;
+    const aux = asRecord(context?.auxData);
+    const handle = asRecord(details.exception).objectId;
+    return (
+      this.#allowedScripts.size === 0 &&
+      typeof details.scriptId === "string" &&
+      context?.name === "" &&
+      aux.isDefault === true &&
+      aux.type === "default" &&
+      typeof aux.frameId === "string" &&
+      aux.frameId.length > 0 &&
+      !this.#isExtensionFrameId(aux.frameId) &&
+      (handle === undefined || remoteObjectContextId(handle) === id) &&
+      !this.#hasDisallowedReference(details, true) &&
+      !this.#privateErrorSource(context.origin) &&
+      !this.#privateErrorSource(details)
+    );
+  }
+
+  #privateErrorSource(value: unknown, depth = 0): boolean {
+    if (depth > 32) return true;
+    if (typeof value === "string")
+      return (
+        this.#hides(value) ||
+        containsExtensionUrl(value) ||
+        this.#isExtensionFrameId(value) ||
+        /\b(?:file|node|electron):/iu.test(value)
+      );
+    return (
+      !!value &&
+      typeof value === "object" &&
+      Object.values(value).some((field) => this.#privateErrorSource(field, depth + 1))
+    );
+  }
+
   #isAllowedScriptId(value: unknown): boolean {
     return typeof value === "string" && this.#allowedScripts.has(value);
   }
@@ -692,11 +769,8 @@ export class ConnectionExtensionIsolation {
     return typeof value === "string" && this.#extensionFrameIds.has(value);
   }
 
-  #stackOriginatedOutsideAllowed(stack: unknown): boolean {
-    if (!stack || typeof stack !== "object") return false;
-    const frames = asRecord(stack).callFrames;
-    if (!Array.isArray(frames) || frames.length === 0) return false;
-    return frames.every((frame) => {
+  #stackOriginatedOutsideAllowed(stack: unknown, attachment = false): boolean {
+    const outside = (frame: unknown) => {
       const record = asRecord(frame);
       if (this.#hides(record.url)) return true;
       if (
@@ -706,7 +780,16 @@ export class ConnectionExtensionIsolation {
       )
         return true;
       return false;
-    });
+    };
+    // An anonymous eval belongs to the page unless a caller or a known script inventory says otherwise.
+    while (stack && typeof stack === "object") {
+      const { callFrames, parent } = asRecord(stack);
+      if (!attachment)
+        return Array.isArray(callFrames) && callFrames.length > 0 && callFrames.every(outside);
+      if (Array.isArray(callFrames) && callFrames.some(outside)) return true;
+      stack = parent;
+    }
+    return false;
   }
 
   #scrubStackTrace(stack: unknown, depth = 0): unknown {

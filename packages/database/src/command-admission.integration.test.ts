@@ -751,6 +751,74 @@ describeStore("one admission for Home commands", (it) => {
     return { profile, newProfile, tab, browserSession };
   }
 
+  it("checks a dedicated browser for every command and for work done by a task", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect, workFor } = await setup(storeFixture);
+    const { profile, newProfile, tab, browserSession } = await browserFixtures(storeFixture, f);
+    const profileId = profile.id;
+    const other = await newProfile("Other");
+    const deviceId = await storeFixture.store.requireSelfDeviceId(profile.homeRunnerId!);
+    const tabId = await tab("person");
+    const sessionId = await browserSession(f.threadId);
+    const groupId = `tgr_${randomUUID()}`;
+    await database
+      .insertInto("tabLayouts")
+      .values({
+        ownerId: f.userId,
+        items: JSON.stringify([
+          {
+            kind: "group",
+            group: { groupId, name: "Pages", color: "blue", collapsed: false, tabIds: [tabId] },
+          },
+        ]) as never,
+      })
+      .onConflict((c) =>
+        c.column("ownerId").doUpdateSet((eb) => ({ items: eb.ref("excluded.items") })),
+      )
+      .execute();
+    const maker = await connect({ scope: "everything" });
+    const commands = [
+      { type: "tab.open", target: { kind: "page", url: "https://a.example", profileId } },
+      { type: "tab.close", tabIds: [tabId] },
+      { type: "tab.group.close", groupId },
+      { type: "browser.session.start", input: { threadId: f.threadId, profileId } },
+      { type: "browser.session.close", sessionId },
+      { type: "browser.profile.rename", profileId, name: "Another" },
+      { type: "browser.sign-in.copy", from: profileId, to: other.id },
+      { type: "browser.sign-in.copy", from: other.id, to: profileId },
+    ];
+    const check = async (key: string, allowed: boolean) => {
+      for (const command of commands) {
+        const { answer } = await admitCommand(database, {
+          ownerUserId: f.userId,
+          subject: commandSubject(key),
+          command: { idempotencyKey: randomUUID(), ...command } as never,
+        });
+        expect.soft(answer !== "not_found", key + " " + command.type).toBe(allowed);
+      }
+    };
+    await database
+      .updateTable("browserProfiles")
+      .set({ madeForConnectionId: maker.id })
+      .where("id", "=", profileId)
+      .execute();
+    await check("connection:" + maker.id, true);
+    await workFor(maker.id);
+    await check("run:" + f.run.id, true);
+    for (const grant of [
+      { scope: "everything" },
+      { scope: "selected", tasks: true, resources: [{ kind: "device", deviceId }] },
+    ] as const) {
+      const agent = await connect(grant);
+      await check("connection:" + agent.id, false);
+      await workFor(agent.id);
+      await check("run:" + f.run.id, false);
+    }
+    await workFor(null);
+    await check("run:" + f.run.id, true);
+  });
+
   it("reaches a tab group only when every tab in it is reached: tab.group.close (K)", async ({
     storeFixture,
   }) => {
@@ -812,7 +880,7 @@ describeStore("one admission for Home commands", (it) => {
     storeFixture,
   }) => {
     const { f, database, connect, setMode, workFor } = await setup(storeFixture);
-    const { profile, browserSession } = await browserFixtures(storeFixture, f);
+    const { profile, newProfile, browserSession } = await browserFixtures(storeFixture, f);
     const sessionId = await browserSession(f.threadId);
     const url = "https://bank.example/";
     const answer = async (command: Record<string, unknown>) =>
@@ -868,6 +936,17 @@ describeStore("one admission for Home commands", (it) => {
           .where("id", "=", sessionId as never)
           .execute();
         expect(await answer(close), mode).toBe("now");
+      }
+      if (mode === "approval-required") {
+        const dedicated = await newProfile("Task browser");
+        await database
+          .updateTable("browserProfiles")
+          .set({ madeForConnectionId: agent.id })
+          .where("id", "=", dedicated.id)
+          .execute();
+        expect(await answer({ ...named, input: { ...named.input, profileId: dedicated.id } })).toBe(
+          "now",
+        );
       }
     }
   });
@@ -991,12 +1070,14 @@ describeStore("one admission for Home commands", (it) => {
       });
     const previous = await delegate("First");
     const child = await delegate("Second");
-    await workFor(agent.id);
-    await database
-      .updateTable("runs")
-      .set({ connectionId: agent.id })
-      .where("id", "=", child.run.id)
-      .execute();
+    await Promise.all([
+      workFor(agent.id),
+      database
+        .updateTable("runs")
+        .set({ connectionId: agent.id })
+        .where("id", "=", child.run.id)
+        .execute(),
+    ]);
     const direct = `connection:${agent.id}`;
     const answer = async (command: Command, key = `run:${f.run.id}`) =>
       (

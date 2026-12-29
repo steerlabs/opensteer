@@ -80,7 +80,7 @@ describe("deriveSurface", () => {
         fields: [
           {
             id: "decision",
-            prompt: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+            prompt: "Allow does exactly what is shown, once. Not now tells the agent no.",
             choices: [{ label: "Not now", value: "decline" }],
             custom: true,
             multiSelect: false,

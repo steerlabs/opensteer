@@ -1,5 +1,6 @@
 import { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { describe, expect, it, vi } from "vitest";
+import { OwnPages, OwnRequests } from "./own-pages.js";
 import {
   OwnDocumentGates,
   SessionCdpRouter,
@@ -68,7 +69,7 @@ const shop = cookie("basket", ".shop.example.test");
 const local = cookie("opensteer.session", "localhost");
 
 /** The page `page`, on the shop; an agent attached to it as each kind of agent is. */
-async function browser(kind: "client" | "own client" | "script" | "own script") {
+async function browser(kind: "client" | "shared client" | "own client" | "script" | "own script") {
   const root = new Pipe();
   const page = new Pipe();
   const infos = new Map<string, Record<string, unknown>>(
@@ -115,7 +116,11 @@ async function browser(kind: "client" | "own client" | "script" | "own script") 
   const connection = !kind.startsWith("own ");
   let send: (command: CdpCommand) => Promise<unknown>;
   if (kind.endsWith("client")) {
-    const client = router.openStandardClient("session", { wholeContext: true, connection });
+    const client = router.openStandardClient("session", {
+      wholeContext: kind !== "shared client",
+      connection,
+      signInConsent: true,
+    });
     client.onEvent((event) => events.push(event));
     send = (command) => client.send(command);
     await send({ method: "Target.setDiscoverTargets", parameters: { discover: true } });
@@ -128,7 +133,12 @@ async function browser(kind: "client" | "own client" | "script" | "own script") 
       (event) => events.push(event),
       { connection },
     );
-    send = (command) => router.send("session", { ...command, scriptAttachmentId: "script" });
+    send = (command) =>
+      router.send("session", {
+        ...command,
+        scriptAttachmentId: "script",
+        ...(connection ? { signInConsent: true as const } : {}),
+      });
   }
   const attach = async () =>
     (
@@ -144,7 +154,7 @@ async function browser(kind: "client" | "own client" | "script" | "own script") 
   const sets = () => root.sent.filter(({ method }) => method === "Storage.setCookies");
   return { root, page, events, send, attach, go, router, sets, leave: () => leave("page") };
 }
-const kinds = ["client", "own client", "script", "own script"] as const;
+const kinds = ["client", "shared client", "own client", "script", "own script"] as const;
 
 describe.each(kinds)("Opensteer's own pages stay with the person, beside an agent's %s", (kind) => {
   it.each([
@@ -480,10 +490,13 @@ describe.each(kinds)("Opensteer's own pages stay with the person, beside an agen
         send({ method: "Storage.setCookies", parameters: { cookies: [{ ...mine, ...place }] } }),
       ).rejects.toMatchObject({ code: "not_found" });
     await send({ method: "Storage.setCookies", parameters: { cookies: [shop] } });
-    if (kind !== "own script") return;
+    if (kind === "own client") return;
     const sessionId = await attach();
     const urls = [account, site];
-    for (const method of ["Network.getCookies", "Network.getAllCookies"])
+    for (const method of ["Network.getCookies", "Network.getAllCookies"].slice(
+      0,
+      kind === "own script" ? 2 : 1,
+    ))
       expect(await send({ method, parameters: { urls }, sessionId })).toEqual({ cookies: [shop] });
     for (const method of ["Network.setCookie", "Network.deleteCookies"])
       for (const place of places)
@@ -590,6 +603,8 @@ describe("a browser whose root takes no Fetch", () => {
     expect(paused).toHaveLength(0);
     // A client says as much to every tab as it connects, a sleeping one's too.
     await one("Page.enable");
+    await one("Emulation.setEmulatedMedia");
+    await one("Page.setFontFamilies");
     await one("Page.getFrameTree");
     await one("Page.addScriptToEvaluateOnNewDocument", undefined, { source: "", worldName: "own" });
     expect(paused).toHaveLength(0);
@@ -803,7 +818,7 @@ describe("a browser whose root takes no Fetch", () => {
     );
     const refused = expect(
       agent()("Page.addScriptToEvaluateOnNewDocument", undefined, { source: "work()" }),
-    ).rejects.toThrow("no longer available");
+    ).rejects.toThrow("That page is not available here.");
     await settled();
     expect(sent).toEqual([]);
     arrived.resolve(at(`${account}/consent`));
@@ -902,6 +917,117 @@ describe("a browser whose root takes no Fetch", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it.each(["own client", "client"] as const)(
+  "checks a finished frame document against its parent for %s",
+  async (kind) => {
+    const { send, attach, page, events, router, go } = await browser(kind);
+    const parent = await attach();
+    const response = (id: string, frameId = "frame", url = site, type = "Document") =>
+      page.emit("Network.responseReceived", {
+        requestId: id,
+        loaderId: id,
+        type,
+        frameId,
+        response: { url },
+      });
+    response("document");
+    const child = (message: object) =>
+      page.emit("Target.receivedMessageFromTarget", {
+        sessionId: "physical",
+        message: JSON.stringify(message),
+      });
+    let revoke: (() => void) | undefined;
+    page.answer = (method, parameters) => {
+      if (method === "Target.sendMessageToTarget") {
+        const { id, method: nested } = JSON.parse(String(parameters?.message)) as {
+          id: number;
+          method: string;
+        };
+        if (nested === "Network.getResponseBody") revoke?.();
+        child({ id, result: { body: "frame" } });
+      }
+      return {};
+    };
+    page.emit("Target.attachedToTarget", {
+      sessionId: "physical",
+      targetInfo: { targetId: "frame", type: "iframe", url: site },
+    });
+    const sessionId = String(
+      events.find((e) => e.method === "Target.attachedToTarget" && e.sessionId === parent)
+        ?.parameters.sessionId,
+    );
+    const read = (requestId: string, method = "Network.getResponseBody") =>
+      send({ method, sessionId, parameters: { requestId } });
+    const finish = (requestId: string) =>
+      child({ method: "Network.loadingFinished", params: { requestId } });
+    const refused = { code: "not_found", message: "That request is not available here." };
+    await expect(read("document")).rejects.toMatchObject(refused);
+    finish("document");
+    await expect(read("document", "Network.getRequestPostData")).rejects.toMatchObject(refused);
+    if (kind === "client") await expect(read("document")).rejects.toMatchObject(refused);
+    else await expect(read("document")).resolves.toEqual({ body: "frame" });
+    response("sibling", "other");
+    response("image", "frame", site, "Image");
+    response("hidden", "frame", account);
+    for (const id of ["sibling", "image", "unknown", "hidden"]) {
+      finish(id);
+      await expect(read(id)).rejects.toMatchObject(refused);
+    }
+    if (kind === "own client") {
+      await expect(read("document")).resolves.toEqual({ body: "frame" });
+      await send({ method: "Network.disable", sessionId });
+      await expect(read("document")).rejects.toMatchObject(refused);
+      await send({ method: "Network.enable", sessionId });
+      response("next");
+      finish("next");
+      await send({ method: "Network.disable", sessionId: parent });
+      await expect(read("next")).rejects.toMatchObject(refused);
+      await send({ method: "Network.enable", sessionId: parent });
+      response("next");
+      await expect(read("next")).rejects.toMatchObject(refused);
+      finish("next");
+      page.emit("Network.requestWillBeSent", { requestId: "next", request: { url: site } });
+      await expect(read("next")).rejects.toMatchObject(refused);
+      response("private");
+      finish("private");
+      child({
+        method: "Network.requestWillBeSent",
+        params: { requestId: "private", request: { url: account } },
+      });
+      await expect(read("private")).rejects.toMatchObject(refused);
+      response("last");
+      finish("last");
+      revoke = () => response("last", "frame", home);
+      await expect(read("last")).rejects.toMatchObject(refused);
+      response("leaving");
+      finish("leaving");
+      revoke = () => go(home);
+      await expect(read("leaving")).rejects.toMatchObject({ code: "not_found" });
+    }
+    await router.close();
+  },
+);
+
+it("keeps a finished frame document private when the frame's hidden request list is full", () => {
+  const ownPages = new OwnPages(new ThisHomeAddressSet(addresses));
+  const parent = new OwnRequests();
+  const child = new OwnRequests();
+  child.frame = { id: "frame", parent: () => parent };
+  const document = { requestId: "one", loaderId: "one", frameId: "frame", type: "Document" };
+  parent.observe(ownPages, "Network.responseReceived", { ...document, response: { url: site } });
+  child.observe(ownPages, "Network.loadingFinished", { requestId: "one" });
+  for (let i = 0; i < 10_000; i++)
+    child.observe(ownPages, "Network.requestWillBeSent", {
+      requestId: String(i),
+      request: { url: home },
+    });
+  child.observe(ownPages, "Network.requestWillBeSent", {
+    requestId: "one",
+    request: { url: home },
+  });
+  expect(child.isNamedBy(ownPages, "Network.getResponseBody", { requestId: "one" })).toBe(true);
 });
 
 it("lets an agent name only the requests it was told of, and none that went on to the person's", async () => {

@@ -48,6 +48,8 @@ export const FAVORITES_BROWSER_ID = "__favorites__";
  */
 
 export interface ExecutionMenuEngine {
+  /** Shown just before the first entry of a group in the picker. */
+  readonly heading?: string;
   readonly driverKind: string;
   readonly name: string;
   readonly status: ExecutionStatus;
@@ -254,10 +256,8 @@ export interface ExecutionMenuInput {
 }
 
 export interface ExecutionMenu {
-  /** AIs that can run, in display order. */
-  readonly ready: readonly ExecutionMenuEngine[];
-  /** AIs that cannot run right now, each saying why. */
-  readonly unavailable: readonly ExecutionMenuEngine[];
+  /** Usable, sign-in and unavailable AIs in keyboard and display order. */
+  readonly engines: readonly ExecutionMenuEngine[];
   readonly browsed: ExecutionMenuEngine | null;
   /** True when the Favorites rail tab is active. */
   readonly browsingFavorites: boolean;
@@ -413,23 +413,34 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
     }
   }
 
-  const rows = engines.map((engine): ExecutionMenuEngine => {
+  const ready: ExecutionMenuEngine[] = [];
+  const signIn: ExecutionMenuEngine[] = [];
+  const unavailable: ExecutionMenuEngine[] = [];
+  for (const engine of engines) {
     const primary = listedAccount(engine, anchor, history);
     const readyAccounts = engine.accounts.filter((a) => a.available);
     const reportedSignedOut =
       readyAccounts.length > 0 && readyAccounts.every((a) => a.reportedSignedOut === true);
-    return {
+    const blockedAccount = engine.status === "ready" ? null : statusAccount(engine);
+    const needsSignIn =
+      reportedSignedOut || blockedAccount?.availability === "authentication-required";
+    const group = needsSignIn ? signIn : engine.status === "ready" ? ready : unavailable;
+    group.push({
+      ...(group.length === 0 && group !== ready
+        ? { heading: group === signIn ? "Sign in to use" : "Unavailable" }
+        : {}),
       accentColor: primary?.accentColor ?? null,
       accountCount: engine.accounts.length,
       driverKind: engine.driverKind,
       inUse: engine.driverKind === anchor?.driverKind,
       name: engine.engineName,
-      note: engine.status === "ready" ? (reportedSignedOut ? "Sign in" : null) : engineNote(engine),
+      note: blockedAccount ? accountNote(blockedAccount) : reportedSignedOut ? "Sign in" : null,
       readyAccountCount: readyAccounts.length,
       reportedSignedOut,
       status: engine.status,
-    };
-  });
+    });
+  }
+  const rows = [...ready, ...signIn, ...unavailable];
 
   const browsingFavorites = input.browsing === FAVORITES_BROWSER_ID && favorites.length > 0;
   const browsedKind = browsingFavorites
@@ -437,8 +448,7 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
     : ([input.browsing, anchor?.driverKind].find(
         (kind) => kind != null && engines.some((engine) => engine.driverKind === kind),
       ) ??
-      engines.find((engine) => engine.status === "ready")?.driverKind ??
-      engines[0]?.driverKind ??
+      rows[0]?.driverKind ??
       null);
   const engine = browsedKind
     ? (engines.find((candidate) => candidate.driverKind === browsedKind) ?? null)
@@ -602,16 +612,15 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
     current,
     defaultAlias,
     engineAccounts: engine?.accounts ?? [],
+    engines: rows,
     favorites,
     freshness,
     legacyCount: legacyModels.length,
     legacyModels,
     models: allAccountModels,
-    ready: rows.filter((candidate) => candidate.status === "ready"),
     results,
     settings: settingsVisible ? modelSettings(current.model, selection.modelSelection.options) : [],
     subProviderGroups,
-    unavailable: rows.filter((candidate) => candidate.status !== "ready"),
     unavailableModels,
     ungroupedLegacyModels,
     ungroupedModels,
@@ -700,12 +709,12 @@ export function accountNote(
   return placement.returning ?? availabilityNotes[placement.availability] ?? null;
 }
 
-/** The note of the account the engine's status comes from. */
-function engineNote(engine: ExecutionEngine): string | null {
-  const account =
+/** Use the same account for the group and the note beside the AI. */
+function statusAccount(engine: ExecutionEngine) {
+  return (
     engine.accounts.find((candidate) => accountStatus(candidate) === engine.status) ??
-    engine.accounts[0];
-  return account ? accountNote(account) : null;
+    engine.accounts[0]
+  );
 }
 
 /**

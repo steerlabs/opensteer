@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import type { TranscriptItem } from "@opensteer/protocol/transcript";
 import type { AuthSessionId, MessageId } from "@opensteer/core";
 import {
@@ -505,6 +506,7 @@ export function createPersonalReads(
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,
             personWaiting: task.personWaiting,
+            queuedForAgent: task.queuedForAgent ? outsideName(task.queuedForAgent, 120) : undefined,
             // Active rows already carry their work. Keep the outcome for settled rows,
             // including an explicit null when a rewind clears an earlier outcome.
             latestRunStatus:

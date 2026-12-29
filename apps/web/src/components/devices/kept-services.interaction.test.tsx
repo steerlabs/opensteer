@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { MockHostClient } from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
+import { unsupportedHostFeature } from "@opensteer/protocol";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
@@ -17,6 +18,7 @@ afterEach(() => {
   root = undefined;
   host?.dispose();
   host = undefined;
+  refusal = undefined;
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -32,8 +34,17 @@ const site = {
 };
 const bot = { ...site, name: "run-u7.service", label: "node in ~/bot", title: null };
 
+/** What the Home answers instead of its list, for as long as this is set. */
+let refusal: { code: string; message: string; retryable: boolean } | undefined;
+
 async function show(keptServices: (typeof site | typeof bot)[]) {
   host = new MockHostClient({ latencyMs: 0, keptServices });
+  const list = host.rpc["machines.services.list"];
+  Object.defineProperty(host.rpc, "machines.services.list", {
+    configurable: true,
+    value: async (input: Record<string, never>) =>
+      refusal ? { ok: false, error: refusal } : list(input),
+  });
   const snapshot = host.getSnapshot();
   const shell = { hostClient: host, snapshot } as unknown as NonNullable<
     React.ContextType<typeof ShellContext>
@@ -86,4 +97,32 @@ it("says nothing where no task keeps anything running", async () => {
   const page = await show([]);
   await act(async () => void (await host!.rpc["machines.services.list"]({})));
   expect(page.textContent).toBe("");
+});
+
+it("says that the list could not be read, and reads it again", async () => {
+  refusal = { code: "internal", message: "It failed.", retryable: false };
+  const page = await show([site]);
+  await vi.waitFor(() => expect(page.textContent).toContain("Couldn't load what keeps running."));
+  expect(page.querySelector("h2")?.textContent).toBe("Kept running");
+  refusal = undefined;
+  await act(async () => button("Try again").click());
+  await vi.waitFor(() => expect(page.querySelectorAll("li")).toHaveLength(1));
+  expect(page.textContent).not.toContain("Couldn't load");
+});
+
+it("says nothing where an older Home has no such list", async () => {
+  refusal = unsupportedHostFeature;
+  const page = await show([site]);
+  await act(async () => void (await host!.rpc["machines.services.list"]({})));
+  expect(page.textContent).toBe("");
+});
+
+it("stops only the one asked for where another task's has the same name", async () => {
+  const twin = { ...site, threadId: createId("thread"), title: "Another site" };
+  const page = await show([site, twin]);
+  const rows = () => [...page.querySelectorAll("li a")].map(({ textContent }) => textContent);
+  await vi.waitFor(() => expect(rows()).toEqual(["Build my site", "Another site"]));
+  await act(async () => button("Stop site-http: python3 in ~/site, port 4100").click());
+  await act(async () => button("Stop").click());
+  await vi.waitFor(() => expect(rows()).toEqual(["Another site"]));
 });

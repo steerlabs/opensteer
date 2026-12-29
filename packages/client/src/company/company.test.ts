@@ -656,7 +656,7 @@ describe("what stays of the person's own where the company takes none", () => {
       });
       return [status.text, control?.kind ?? null];
     };
-    expect(foot(stopped)).toEqual(["Stopped by you", "resume"]);
+    expect(foot(stopped)).toEqual([expect.stringContaining("You stopped "), "resume"]);
     expect(foot({ ...stopped, refused })).toEqual([refused, null]);
     expect(foot({ ...stopped, refused, stoppedAt: null })).toEqual([refused, "stop"]);
   });

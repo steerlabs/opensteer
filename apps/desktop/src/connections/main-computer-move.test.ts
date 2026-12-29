@@ -99,7 +99,7 @@ function world() {
     /** How bringing it goes, one after the other; `done` after that. */
     /** How long ago the Account saw the old main computer. */
     unseenForMs: 60_000,
-    receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
+    receives: [] as ("done" | "again" | "ended" | "full" | "away" | "wait")[],
     /** Whose the ended attempts are whose folders are still here. */
     left: [] as MoveRecord[],
     steps: [] as string[],
@@ -584,6 +584,36 @@ describe("a Change aimed at this Mac", () => {
       );
       expect(move.view()).toBeNull();
     });
+
+    it.each(["before the sign-out", "while it waits for the last of it", "a look earlier"])(
+      "still takes over when everything came %s, and nobody signed out after all",
+      async (when) => {
+        const { move, state, elapse, listed } = preparing();
+        const last = Promise.withResolvers<void>();
+        if (when === "while it waits for the last of it") state.gates.receive = last.promise;
+        // The old main computer still writes its archive: this one looks again every second.
+        if (when === "a look earlier") state.receives = ["done", "wait"];
+        move.observe(listed());
+        await elapse(1);
+        await vi.waitFor(() => expect(state.record?.archiveId).toBeDefined());
+        if (when === "a look earlier")
+          await vi.waitFor(async () => {
+            await elapse(1);
+            expect(state.steps.filter((step) => step === "receive")).toHaveLength(2);
+          });
+        const suspending = move.suspend();
+        last.resolve();
+        const release = await suspending;
+        // The old main computer has sealed all of it and sends none of it again.
+        state.transfer!.state = "ready";
+        expect(state.steps).toContain("receive");
+        expect(state.steps).not.toContain("forget-arrived");
+        expect(state.steps).not.toContain("remove-attempt");
+        release();
+        await elapse(12);
+        expect(state.opened).toEqual([deploymentId]);
+      },
+    );
 
     it("goes on with the next Change when its news came while this one was ending", async () => {
       const { move, state, elapse, listed } = preparing();

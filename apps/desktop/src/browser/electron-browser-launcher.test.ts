@@ -1364,16 +1364,19 @@ async function hubPage(session: string) {
   const holds = new Map<string, PromiseWithResolvers<unknown>[]>();
   let worlds = 0;
   const answer = debug.sendCommand.getMockImplementation()!;
-  debug.sendCommand.mockImplementation((method: string, parameters?: Record<string, unknown>) => {
-    const held = holds.get(method);
-    if (held) {
-      const reply = Promise.withResolvers<unknown>();
-      held.push(reply);
-      return reply.promise;
-    }
-    if (method === "Runtime.enable") deliver("Runtime.executionContextCreated", world(++worlds));
-    return answer(method, parameters);
-  });
+  debug.sendCommand.mockImplementation(
+    (method: string, parameters?: Record<string, unknown>, session?: string) => {
+      const held = holds.get(method);
+      if (held) {
+        const reply = Promise.withResolvers<unknown>();
+        held.push(reply);
+        return reply.promise;
+      }
+      if (method === "Runtime.enable")
+        deliver("Runtime.executionContextCreated", world(++worlds), session);
+      return answer(method, parameters);
+    },
+  );
   return {
     browser,
     page,
@@ -1459,6 +1462,179 @@ function within(promise: Promise<unknown>): Promise<"fulfilled" | "rejected" | "
   ]);
 }
 
+describe("letting go of a page", () => {
+  /** All that runs before the event it began in is over, as Electron runs it. */
+  const sameTurn = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+  async function heldPage(id: string) {
+    const hub = await hubPage(id);
+    ownSessions(hub);
+    const channel = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    await channel.send("Page.enable");
+    const held = hub.hold("Runtime.evaluate");
+    const open = channel.send("Runtime.evaluate", { expression: "new Promise(() => {})" });
+    open.catch(() => undefined);
+    await vi.waitFor(() => expect(held.replies).toHaveLength(1));
+    /** It is let go of in the turn in which Chromium tells of the end of a frame. */
+    const leave = () => {
+      hub.deliver("Target.detachedFromTarget", { sessionId: "frame-session" }, "cast-1");
+      void channel.close();
+    };
+    return { hub, channel, leave, detach: hub.contents.debugger.detach };
+  }
+
+  it("lets go of a page at once when nothing there is ending", async () => {
+    const { hub, channel, detach } = await heldPage("a00");
+    void channel.close();
+    await sameTurn();
+    expect(hub.sent("Target.detachFromTarget")).toHaveLength(1);
+    expect(detach).toHaveBeenCalledOnce();
+    await hub.browser.close();
+  });
+
+  it.each(["frame", "page"])(
+    "takes nothing from a page while Chromium tells of the end of its %s",
+    async (what) => {
+      const { hub, channel, detach } = await heldPage(what === "frame" ? "a01" : "a02");
+      // Its client has left, and the session stayed for the command that is still open.
+      const close = () => void channel.close();
+      const off = channel.onEvent((method) => {
+        if (method === "Target.detachedFromTarget") close();
+      }, close);
+      if (what === "frame")
+        hub.deliver("Target.detachedFromTarget", { sessionId: "frame-session" }, "cast-1");
+      else hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1" });
+      await sameTurn();
+      expect(hub.sent("Target.detachFromTarget")).toEqual([]);
+      expect(detach).not.toHaveBeenCalled();
+      await nextTurn();
+      // The page's own session has ended by itself where Chromium said so.
+      expect(hub.sent("Target.detachFromTarget")).toHaveLength(what === "frame" ? 1 : 0);
+      await vi.waitFor(() => expect(detach).toHaveBeenCalledOnce());
+      off();
+      await hub.browser.close();
+    },
+  );
+
+  it.each(["crash", "session of its picture"])(
+    "keeps the debugger of a watched page until Chromium is through with its %s",
+    async (what) => {
+      const hub = await hubPage(what === "crash" ? "a03" : "a04");
+      ownSessions(hub);
+      const { detach } = hub.contents.debugger;
+      const person = await hub.page.cdp();
+      const agent = await hub.page.agentCdp();
+      if (what !== "crash") await agent.send("Page.startScreencast", { format: "jpeg" });
+      await person.send("Page.startScreencast", { format: "png", maxHeight: 240, maxWidth: 320 });
+      await agent.close();
+      await nextTurn();
+      expect(detach).not.toHaveBeenCalled();
+      if (what === "crash") {
+        const listeners = hub.contents.on.mock.calls as unknown as [
+          string,
+          (event: object, details: object) => void,
+        ][];
+        for (const [event, listener] of listeners)
+          if (event === "render-process-gone") listener({}, { reason: "crashed" });
+      } else
+        hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1", targetId: "target-1" });
+      await sameTurn();
+      expect(detach).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(detach).toHaveBeenCalledOnce());
+      await hub.browser.close();
+    },
+  );
+
+  it("closes a page at once, whatever was still to be let go of", async () => {
+    const { hub, leave, detach } = await heldPage("a05");
+    leave();
+    await sameTurn();
+    expect(detach).not.toHaveBeenCalled();
+    void hub.page.close();
+    await sameTurn();
+    expect(hub.contents.close).toHaveBeenCalledOnce();
+    await nextTurn();
+    await nextTurn();
+    expect(detach).not.toHaveBeenCalled();
+    expect(hub.sent("Target.detachFromTarget")).toEqual([]);
+    await hub.browser.close();
+  });
+
+  it("asks nothing of a page that is gone by then", async () => {
+    const { hub, leave, detach } = await heldPage("a06");
+    leave();
+    hub.destroy();
+    await nextTurn();
+    await nextTurn();
+    expect(detach).not.toHaveBeenCalled();
+    expect(hub.sent("Target.detachFromTarget")).toEqual([]);
+    await hub.browser.close();
+  });
+
+  it("gives a client that comes in that very turn a debugger of its own", async () => {
+    const { hub, leave, detach } = await heldPage("a07");
+    const { attach } = hub.contents.debugger;
+    leave();
+    await sameTurn();
+    const next = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    // The one before it has gone, with all it had prepared, and the new one's stays.
+    expect(detach).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledOnce();
+    expect(detach.mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);
+    await next.send("Page.enable");
+    await nextTurn();
+    await nextTurn();
+    expect(detach).toHaveBeenCalledOnce();
+    await expect(next.send("Page.disable")).resolves.toEqual({});
+    await hub.browser.close();
+  });
+
+  it("still opens a page whose debugger Chromium would not let go of", async () => {
+    const hub = await hubPage("a09");
+    ownSessions(hub);
+    const { detach } = hub.contents.debugger;
+    const person = await hub.page.cdp();
+    const agent = await hub.page.agentCdp();
+    await agent.send("Page.startScreencast", { format: "jpeg" });
+    await person.send("Page.startScreencast", { format: "png", maxHeight: 240, maxWidth: 320 });
+    await agent.close();
+    detach.mockImplementation(() => {
+      throw new Error("refused");
+    });
+    hub.deliver("Target.detachedFromTarget", { sessionId: "cast-1", targetId: "target-1" });
+    await vi.waitFor(() => expect(detach).toHaveBeenCalled());
+    await nextTurn();
+    detach.mockReset();
+    const next = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    await expect(next.send("Page.enable")).resolves.toEqual({});
+    await hub.browser.close();
+  });
+
+  it("lets go only of the session that was given up beside another client's", async () => {
+    const hub = await hubPage("a08");
+    const own = ownSessions(hub);
+    const first = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    const other = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    await first.send("Page.enable");
+    await other.send("Page.enable");
+    hub.deliver("Target.detachedFromTarget", { sessionId: "frame-session" }, "cast-1");
+    void first.close();
+    await sameTurn();
+    expect(own.detached()).toEqual([]);
+    const next = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    await next.send("Page.enable");
+    await nextTurn();
+    await nextTurn();
+    expect(own.detached()).toEqual(["cast-1"]);
+    expect(hub.contents.debugger.detach).not.toHaveBeenCalled();
+    await expect(next.send("Page.disable")).resolves.toEqual({});
+    await hub.browser.close();
+  });
+});
+
 describe.each([
   {
     method: "Browser.setDownloadBehavior",
@@ -1513,8 +1689,8 @@ describe.each([
 it("inspects profiler scripts on a private Electron session and refuses a renderer change", async () => {
   const hub = await hubPage("91");
   const debug = hub.contents.debugger;
+  const scans = ownSessions(hub);
   const answer = debug.sendCommand.getMockImplementation()!;
-  const inventorySessionId = "agent-native-session";
   const result = {
     profile: {
       nodes: [
@@ -1535,7 +1711,7 @@ it("inspects profiler scripts on a private Electron session and refuses a render
   debug.sendCommand.mockImplementation(async (method, parameters, sessionId) => {
     if (method === "Runtime.getIsolateId") return { id: "page-isolate" };
     if (method === "Profiler.stop") return result;
-    if (sessionId === inventorySessionId) {
+    if (sessionId && scans.attached.includes(sessionId)) {
       if (method === "Runtime.enable")
         hub.deliver("Runtime.executionContextCreated", world(17), sessionId);
       if (method === "Debugger.enable") {
@@ -1554,6 +1730,7 @@ it("inspects profiler scripts on a private Electron session and refuses a render
     await agent.send("Profiler.start");
     await expect(agent.send("Profiler.stop")).resolves.toEqual(result);
     expect(events).not.toHaveBeenCalled();
+    const inventorySessionId = scans.attached[0]!;
     expect(hub.sent("Debugger.enable")).toEqual([
       ["Debugger.enable", { maxScriptsCacheSize: 0 }, inventorySessionId],
     ]);
@@ -1567,7 +1744,7 @@ it("inspects profiler scripts on a private Electron session and refuses a render
     // The page changed under the profile's own inventory, so the scripts alive
     // at stop are read on a second session; every session read is let go.
     expect(hub.sent("Target.attachToTarget")).toHaveLength(3);
-    expect(hub.sent("Target.detachFromTarget")).toHaveLength(3);
+    expect(scans.detached()).toEqual(scans.attached);
   } finally {
     await hub.browser.close();
   }
@@ -1629,8 +1806,8 @@ it("ends all an agent sent or prepared in a tab before a page of the person's ow
 it("knows a page script that ran during a profile and was collected before it stopped", async () => {
   const hub = await hubPage("92");
   const debug = hub.contents.debugger;
+  const scans = ownSessions(hub);
   const answer = debug.sendCommand.getMockImplementation()!;
-  const inventorySessionId = "agent-native-session";
   const platformWorld = {
     context: { ...world(30).context, id: 30, uniqueId: "world-30", name: "opensteer-editing" },
   };
@@ -1656,7 +1833,7 @@ it("knows a page script that ran during a profile and was collected before it st
       return {};
     }
     if (method === "Profiler.stop") return stopped;
-    if (sessionId === inventorySessionId) {
+    if (sessionId && scans.attached.includes(sessionId)) {
       if (method === "Runtime.enable") {
         hub.deliver("Runtime.executionContextCreated", world(17), sessionId);
         hub.deliver("Runtime.executionContextCreated", platformWorld, sessionId);
@@ -1947,6 +2124,475 @@ it("keeps a profile inventory its own channel's, whatever another channel does",
 });
 
 describe("Electron debugger teardown", () => {
+  it.each([
+    ["Page.reload", false],
+    ["Page.reload", true],
+    ["Page.navigate", false],
+    ["Page.navigate", true],
+  ] as const)(
+    "recovers a crashed page through a fresh %s (connected %s)",
+    async (method, connection) => {
+      const hub = await hubPage("96");
+      const own = ownSessions(hub);
+      const { SessionCdpRouter } = await import("@opensteer/browser-core");
+      const router = new SessionCdpRouter(hub.browser.cdp);
+      const targetId = await hub.page.targetId();
+      router.registerSession("agent", targetId, async () => true, "/files");
+      for (const [name, listener] of hub.contents.on.mock.calls)
+        if (name === "render-process-gone") listener({}, { reason: "crashed" });
+      const client = router.openStandardClient("agent", { wholeContext: false, connection });
+      try {
+        const { sessionId } = (await client.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId, flatten: true },
+        })) as { sessionId: string };
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const parameters = method === "Page.navigate" ? { url: "https://example.test/" } : {};
+        await client.send({ method, parameters, sessionId });
+        expect(hub.sent(method)).toHaveLength(1);
+        for (const [name, listener] of hub.contents.on.mock.calls)
+          if (name === "did-navigate") listener({}, "https://example.test/");
+        await client.send({ method: "Runtime.enable", sessionId });
+        expect(own.attached).toHaveLength(1);
+        expect(hub.sent("Runtime.enable").some((call) => call[2] === own.attached[0])).toBe(true);
+      } finally {
+        await router.close();
+        await hub.browser.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "lets a tool leave a crashed page at once, and the next one load it again (connected %s)",
+    async (connection) => {
+      const hub = await hubPage("99");
+      const own = ownSessions(hub);
+      const { SessionCdpRouter } = await import("@opensteer/browser-core");
+      const router = new SessionCdpRouter(hub.browser.cdp);
+      const targetId = await hub.page.targetId();
+      router.registerSession("agent", targetId, async () => true, "/files");
+      const fire = (event: string, ...details: unknown[]) => {
+        for (const [name, listener] of hub.contents.on.mock.calls)
+          if (name === event) listener({}, ...details);
+      };
+      const connect = async () => {
+        const client = router.openStandardClient("agent", { wholeContext: false, connection });
+        const { sessionId } = (await client.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId, flatten: true },
+        })) as { sessionId: string };
+        return { client, sessionId };
+      };
+      fire("render-process-gone", { reason: "crashed" });
+      try {
+        const first = await connect();
+        const waiting = first.client
+          .send({ method: "Runtime.enable", sessionId: first.sessionId })
+          .catch((error: unknown) => error);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        first.client.close();
+        await first.client.settled;
+        expect(await waiting).toMatchObject({ code: "not_found" });
+        expect(hub.sent("Runtime.enable")).toEqual([]);
+
+        const next = await connect();
+        await next.client.send({ method: "Page.reload", sessionId: next.sessionId });
+        fire("did-navigate", "https://example.test/");
+        await next.client.send({ method: "Runtime.enable", sessionId: next.sessionId });
+        expect(hub.sent("Runtime.enable").some((call) => call[2] === own.attached.at(-1))).toBe(
+          true,
+        );
+        next.client.close();
+        await next.client.settled;
+      } finally {
+        await router.close();
+        await hub.browser.close();
+      }
+    },
+  );
+
+  it("ends a connection by time whose page hangs, and lets nobody else in before it answers", async () => {
+    const hub = await hubPage("94");
+    const own = ownSessions(hub);
+    const { SessionCdpRouter } = await import("@opensteer/browser-core");
+    const router = new SessionCdpRouter(hub.browser.cdp);
+    const targetId = await hub.page.targetId();
+    router.registerSession("agent", targetId, async () => true, "/files");
+    const open = () => {
+      const client = router.openStandardClient("agent", { wholeContext: false, connection: true });
+      const attach = async () =>
+        (
+          (await client.send({
+            method: "Target.attachToTarget",
+            parameters: { targetId, flatten: true },
+          })) as { sessionId: string }
+        ).sessionId;
+      return { client, attach };
+    };
+    const first = open();
+    const sessionId = await first.attach();
+    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
+    let hangs = true;
+    // The page itself says nothing; the browser goes on answering for it.
+    hub.contents.debugger.sendCommand.mockImplementation(async (method, params, session) =>
+      hangs && session && own.attached.includes(session) && !method.startsWith("Target.")
+        ? new Promise(() => undefined)
+        : answer(method, params, session),
+    );
+    vi.useFakeTimers();
+    try {
+      void first.client
+        .send({
+          method: "Input.dispatchMouseEvent",
+          parameters: { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 },
+          sessionId,
+        })
+        .catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hub.sent("Input.dispatchMouseEvent")).toHaveLength(1);
+      first.client.close();
+      const settled = vi.fn();
+      void first.client.settled.then(settled);
+      await vi.advanceTimersByTimeAsync(29_900);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_200);
+      expect(settled).toHaveBeenCalledExactlyOnceWith("unknown");
+      const next = open();
+      const refused = next.attach().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await refused).toMatchObject({ message: "The page is not answering; try again." });
+      // It has crashed: nothing it was sent counts any more, and it wants to be loaded again.
+      hangs = false;
+      for (const [name, listener] of hub.contents.on.mock.calls)
+        if (name === "render-process-gone") listener({}, { reason: "crashed" });
+      const reloading = next.attach();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await reloading).toEqual(expect.any(String));
+    } finally {
+      vi.useRealTimers();
+      void router.close();
+      void hub.browser.close().catch(() => undefined);
+    }
+  });
+
+  it("retries a failed opening on the next page command", async () => {
+    const hub = await hubPage("97");
+    const own = ownSessions(hub);
+    const page = await hub.browser.cdp.attach(await hub.page.targetId(), true);
+    try {
+      hub.contents.debugger.sendCommand.mockRejectedValueOnce(new Error("Page unavailable"));
+      await expect(page.send("Page.enable")).rejects.toThrow("Page unavailable");
+      await page.send("Page.enable");
+      expect(own.attached).toHaveLength(1);
+      expect(hub.sent("Page.enable").at(-1)?.[2]).toBe(own.attached[0]);
+    } finally {
+      await page.close();
+      await hub.browser.close();
+    }
+  });
+
+  it("keeps the wheel scale until the last metrics owner leaves", async () => {
+    const hub = await hubPage("98");
+    const unbind = hub.page.bindGeometry!(
+      (operation) => operation(),
+      async () => undefined,
+    );
+    await hub.page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+    ownSessions(hub);
+    const targetId = await hub.page.targetId();
+    const platform = await hub.page.cdp();
+    const first = await hub.browser.cdp.attach(targetId, true);
+    const second = await hub.browser.cdp.attach(targetId, true);
+    const answer = hub.contents.debugger.sendCommand.getMockImplementation()!;
+    hub.contents.debugger.sendCommand.mockImplementation(async (method, params, session) =>
+      method === "Page.getLayoutMetrics"
+        ? { cssVisualViewport: { zoom: 1, scale: 1 } }
+        : answer(method, params, session),
+    );
+    const wheel = async () => {
+      await platform.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: 5,
+        y: 5,
+        deltaX: 10,
+        deltaY: 20,
+      });
+      return hub.sent("Input.dispatchMouseEvent").at(-1)?.[1];
+    };
+    try {
+      const override = (session: typeof first) =>
+        session.send("Emulation.setDeviceMetricsOverride", {
+          width: 500,
+          height: 600,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+      await override(first);
+      await override(second);
+      await first.send("Emulation.clearDeviceMetricsOverride");
+      expect(await wheel()).toMatchObject({ deltaX: 20, deltaY: 40 });
+      await override(first);
+      await first.close();
+      expect(await wheel()).toMatchObject({ deltaX: 20, deltaY: 40 });
+      await second.close();
+      expect(await wheel()).toMatchObject({ deltaX: 10, deltaY: 20 });
+    } finally {
+      unbind();
+      await hub.browser.close();
+    }
+  });
+
+  it.each(["browser", "client", "close", "stop"])(
+    "ends independent page sessions once during %s teardown",
+    async (order) => {
+      const hub = await hubPage("94");
+      const own = ownSessions(hub, { announce: true });
+      const { SessionCdpRouter } = await import("@opensteer/browser-core");
+      const router = new SessionCdpRouter(hub.browser.cdp);
+      const targetId = await hub.page.targetId();
+      router.registerSession("agent", targetId, async () => true, "/files");
+      const client = router.openStandardClient("agent", { wholeContext: false, connection: true });
+      const ended: string[] = [];
+      const heard: string[] = [];
+      client.onEvent(({ method, sessionId, parameters }) => {
+        if (method === "Target.detachedFromTarget") ended.push(String(parameters.sessionId));
+        if (method === "Fetch.requestPaused" && sessionId) heard.push(sessionId);
+      });
+      const attach = async () => {
+        const { sessionId } = (await client.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId, flatten: true },
+        })) as { sessionId: string };
+        await client.send({ sessionId, method: "Page.enable" });
+        await client.send({ sessionId, method: "Fetch.enable" });
+        return sessionId;
+      };
+      try {
+        const page = await attach();
+        const tool = await attach();
+        expect(own.attached).toEqual(["cast-1", "cast-2"]);
+        expect(hub.sent("Fetch.enable").map((call) => call[2])).toEqual(own.attached);
+        const [first, second] = own.attached;
+        hub.deliver(
+          "Fetch.requestPaused",
+          { requestId: "one", request: { url: "https://example.test/" } },
+          second,
+        );
+        expect(heard).toEqual([tool]);
+        const held = hub.hold("Runtime.evaluate");
+        const pending = client.send({
+          sessionId: tool,
+          method: "Runtime.evaluate",
+          parameters: { expression: "42" },
+        });
+        const interrupted = expect(pending).rejects.toMatchObject({ code: "not_found" });
+        await vi.waitFor(() => expect(held.replies).toHaveLength(1));
+        if (order === "close") router.releaseTarget("agent", targetId);
+        if (order === "stop") client.close();
+        if (order === "client")
+          await client.send({ method: "Target.detachFromTarget", parameters: { sessionId: tool } });
+        hub.deliver("Target.detachedFromTarget", { sessionId: second });
+        expect(client.attachedTargetId(tool)).toBe(order === "close" ? targetId : null);
+        await interrupted;
+        if (order === "client" || order === "browser") {
+          expect(ended).toEqual([tool]);
+          await client.send({
+            sessionId: page,
+            method: "Input.dispatchKeyEvent",
+            parameters: { type: "keyUp", key: "a" },
+          });
+          expect(hub.sent("Input.dispatchKeyEvent").at(-1)?.[2]).toBe(first);
+        }
+        client.close();
+        const settled = await within(client.settled);
+        held.replies[0]!.resolve({});
+        expect(settled).toBe("fulfilled");
+        // The browser ended the second one itself, which waited for its last command.
+        expect(own.detached()).toEqual([first]);
+      } finally {
+        await router.close();
+        await hub.browser.close();
+      }
+    },
+  );
+
+  it("keeps platform bindings private and learns contexts and scripts on each page session", async () => {
+    const hub = await hubPage("95");
+    const own = ownSessions(hub);
+    const targetId = await hub.page.targetId();
+    const platform = await hub.page.cdp();
+    await platform.send("Runtime.addBinding", { name: "privateBinding" });
+    const first = await hub.browser.cdp.attach(targetId, true);
+    const second = await hub.browser.cdp.attach(targetId, true);
+    try {
+      await first.send("Runtime.enable");
+      await second.send("Runtime.enable");
+      expect(own.attached).toHaveLength(2);
+      const [a, b] = own.attached;
+      hub.deliver("Runtime.executionContextCreated", world(31), a);
+      hub.deliver(
+        "Runtime.executionContextCreated",
+        { context: { ...world(31).context, name: "Electron Isolated Context" } },
+        b,
+      );
+      hub.deliver(
+        "Debugger.scriptParsed",
+        { executionContextId: 31, scriptId: "73", url: "https://example.test/app.js" },
+        a,
+      );
+      for (const [method, params] of [
+        ["Runtime.evaluate", { contextId: 31, expression: "1" }],
+        ["Runtime.getProperties", { objectId: "300.31.1" }],
+        ["Debugger.getScriptSource", { scriptId: "73" }],
+      ] as const) {
+        await first.send(method, params);
+        expect(hub.sent(method).at(-1)?.[2]).toBe(a);
+        await expect(async () => second.send(method, params)).rejects.toThrow();
+      }
+      for (const tool of [first, second])
+        await expect(async () =>
+          tool.send("Runtime.removeBinding", { name: "privateBinding" }),
+        ).rejects.toThrow();
+      await second.send("Runtime.disable");
+      expect(hub.sent("Runtime.disable").at(-1)?.[2]).toBe(b);
+    } finally {
+      await first.close();
+      await second.close();
+      await hub.browser.close();
+    }
+  });
+
+  it("sends a single detach when two releases precede the browser's event", async () => {
+    const hub = await hubPage("93");
+    const platform = await hub.page.cdp();
+    const frame = { sessionId: "frame" };
+    await Promise.all([
+      platform.send("Target.detachFromTarget", frame),
+      platform.send("Target.detachFromTarget", frame),
+    ]);
+    expect(hub.sent("Target.detachFromTarget")).toHaveLength(1);
+    await hub.browser.close();
+  });
+
+  it.each(["shared_worker", "worker"])(
+    "acknowledges a pending %s detach after the child session has ended",
+    async (type) => {
+      const hub = await hubPage("96");
+      const { SessionCdpRouter } = await import("@opensteer/browser-core");
+      const router = new SessionCdpRouter(hub.browser.cdp);
+      const targetId = await hub.page.targetId();
+      router.registerSession("agent", targetId, async () => true, "/files");
+      const client = router.openStandardClient("agent", {
+        wholeContext: false,
+        connection: true,
+        lineage: { attachmentId: "agent", seedTargetId: targetId },
+      });
+      try {
+        const { sessionId } = (await client.send({
+          method: "Target.attachToTarget",
+          parameters: { targetId, flatten: true },
+        })) as { sessionId: string };
+        await client.send({
+          method: "Target.setAutoAttach",
+          parameters: { autoAttach: true, flatten: true, waitForDebuggerOnStart: false },
+          sessionId,
+        });
+        let child: unknown;
+        client.onEvent((event) => {
+          if (event.method === "Target.attachedToTarget") child = event.parameters.sessionId;
+        });
+        const page = "agent-native-session";
+        hub.deliver(
+          "Target.attachedToTarget",
+          {
+            sessionId: "child",
+            targetInfo: { targetId: "worker", type, url: "https://example.test/worker.js" },
+          },
+          page,
+        );
+        const detach =
+          type === "worker"
+            ? client.send({ method: "Target.detachFromTarget", parameters: { sessionId: child } })
+            : undefined;
+        hub.deliver("Target.detachedFromTarget", { sessionId: "child" }, page);
+        if (detach) await expect(detach).resolves.toEqual({});
+        else expect(child).toBeUndefined();
+        hub.deliver(
+          "Target.attachedToTarget",
+          {
+            sessionId: "live",
+            targetInfo: {
+              targetId: "live",
+              type: "shared_worker",
+              url: "https://example.test/live.js",
+            },
+          },
+          page,
+        );
+        await Promise.resolve();
+        expect(hub.sent("Target.detachFromTarget")).toEqual([
+          ["Target.detachFromTarget", { sessionId: "live" }, page],
+        ]);
+      } finally {
+        await router.close();
+        await hub.browser.close();
+      }
+    },
+  );
+
+  it("releases the last channel's target sessions with the debugger", async () => {
+    const hub = await hubPage("97");
+    const agent = await hub.page.agentCdp();
+    await (await hub.page.cdp()).close();
+    await agent.send("Target.setAutoAttach", {
+      autoAttach: true,
+      flatten: false,
+      waitForDebuggerOnStart: false,
+    });
+    const pending = agent
+      .send("Target.detachFromTarget", { sessionId: "child" })
+      .catch(() => undefined);
+    await agent.close();
+    await pending;
+    expect(hub.contents.debugger.detach).toHaveBeenCalledOnce();
+    expect(hub.sent("Target.detachFromTarget")).toEqual([]);
+    await hub.browser.close();
+  });
+
+  it("detaches only live page sessions while the platform keeps the debugger", async () => {
+    const hub = await hubPage("98");
+    const own = ownSessions(hub);
+    for (const ended of [true, false]) {
+      const agent = await hub.page.agentCdp();
+      await agent.send("Target.setAutoAttach", {
+        autoAttach: true,
+        flatten: false,
+        waitForDebuggerOnStart: false,
+      });
+      if (ended) hub.deliver("Target.detachedFromTarget", { sessionId: own.attached.at(-1) });
+      await agent.close();
+    }
+    expect(own.detached()).toEqual(["cast-2"]);
+    await hub.browser.close();
+  });
+
+  it("acknowledges recent detaches and accepts a new frame on the same page", async () => {
+    const hub = await hubPage("99");
+    const platform = await hub.page.cdp();
+    for (let i = 0; i < 1100; i++)
+      hub.deliver("Target.detachedFromTarget", { sessionId: String(i) });
+    const frame = { sessionId: "1099" };
+    await expect(platform.send("Target.detachFromTarget", frame)).resolves.toEqual({});
+    expect(hub.sent("Target.detachFromTarget")).toEqual([]);
+    hub.deliver("Target.attachedToTarget", {
+      ...frame,
+      targetInfo: { targetId: "frame", type: "iframe" },
+    });
+    await platform.send("Target.detachFromTarget", frame);
+    expect(hub.sent("Target.detachFromTarget")).toEqual([["Target.detachFromTarget", frame]]);
+    await hub.browser.close();
+  });
+
   it("waits for the native page to be destroyed even when no CDP input is pending", async () => {
     const hub = await hubPage("44");
     hub.contents.close.mockImplementation(() => {});
@@ -3552,6 +4198,22 @@ describe("Electron debugger teardown", () => {
     });
     expect(await within(hub.page.close())).toBe("fulfilled");
     expect(hub.contents.debugger.detach).toHaveBeenCalledOnce();
+  });
+
+  it("tells an agent that does not debug of the requests the page's scripts make", async () => {
+    const hub = await hubPage("19");
+    const agent = await hub.page.agentCdp();
+    await agent.send("Network.enable");
+    const heard: unknown[] = [];
+    agent.on("Network.requestWillBeSent", (params) => heard.push(params));
+    const request = { requestId: "1", request: { url: "https://site.test/x.json" } };
+    const stack = { callFrames: [{ scriptId: "7", functionName: "work" }] };
+    hub.deliver("Network.requestWillBeSent", {
+      ...request,
+      initiator: { type: "script", stack },
+    });
+    expect(heard).toEqual([{ ...request, initiator: { type: "script" } }]);
+    await hub.browser.close();
   });
 
   it.each(["resolve", "reject"] as const)(
@@ -5453,6 +6115,7 @@ describe("native page security formerly exercised by Sec01, I and C", () => {
       const view = electron.views.at(-1)!;
       expect(view.options.webPreferences).toMatchObject({
         sandbox: true,
+        devTools: false,
         contextIsolation: true,
         nodeIntegration: false,
       });
@@ -7818,9 +8481,20 @@ it("routes root and attached cookie commands to the admitted native profile cont
     await router.send("agent", { method: "Storage.getCookies", sessionId });
     await router.send("agent", { method: "Storage.getCookies" });
     const native = electron.views.at(-1)!.webContents.debugger.sendCommand;
-    expect(native.mock.calls.filter(([method]) => method === "Storage.getCookies")).toEqual([
-      ["Storage.getCookies", { browserContextId: "native-profile-context" }],
-      ["Storage.getCookies", { browserContextId: "native-profile-context" }],
+    await router.send("agent", {
+      method: "Storage.setCookies",
+      parameters: { cookies: [] },
+      sessionId,
+    });
+    await router.send("agent", { method: "Storage.clearCookies" });
+    // Each as the page's own command.
+    expect(
+      native.mock.calls.filter(([method]) => /^(?!Page|Runtime).*Cookies$/.test(method)),
+    ).toEqual([
+      ["Network.getAllCookies", {}],
+      ["Network.getAllCookies", {}],
+      ["Network.setCookies", { cookies: [] }],
+      ["Network.clearBrowserCookies", {}],
     ]);
     await expect(
       router.send("agent", {
@@ -7837,8 +8511,7 @@ it("routes root and attached cookie commands to the admitted native profile cont
 });
 
 it("answers a connection's browser_connect the one sentence for a command outside the list, before the Mac's own check", async () => {
-  const sentence = (method: string) =>
-    `${method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`;
+  const sentence = (method: string) => `${method} is not available in this browser.`;
   const browser = await new ElectronBrowserLauncher({
     downloads: { accept: () => undefined },
     pagePolicyPreloadPath: "/opensteer/browser-page-preload.cjs",
@@ -8577,6 +9250,41 @@ describe("human local-first desktop tabs", () => {
       }
     },
   );
+
+  it("says where a tab goes and what it is called, as every browser does", async () => {
+    electron.targetId = (id) => `target-${id}`;
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+    });
+    try {
+      const browser = await launcher.launch({
+        partitionKey: "session:goes",
+        storage: { kind: "guest" },
+        initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+      });
+      const page = browser.context.pages()[0]!;
+      const targetId = await page.targetId();
+      const { webContents } = electron.views.at(-1)!;
+      const heard: unknown[] = [];
+      browser.cdp.onEvent((method, parameters) => {
+        if (method === "Target.targetInfoChanged") heard.push([method, parameters]);
+      });
+      webContents.getURL.mockReturnValue("https://shop.example.test/");
+      for (const [name, listener] of webContents.on.mock.calls)
+        if (name === "did-navigate" || name === "page-title-updated")
+          listener({}, "https://shop.example.test/");
+      const targetInfo = { targetId, url: "https://shop.example.test/" };
+      // Once for what came together.
+      await vi.waitFor(() =>
+        expect(heard).toMatchObject([["Target.targetInfoChanged", { targetInfo }]]),
+      );
+      await browser.close();
+    } finally {
+      electron.targetId = undefined;
+      launcher.close();
+    }
+  });
 
   it("says a popup is born only where a page opened it, never for a desktop tab taken in", async () => {
     const { createLocalTabId } = await import("@opensteer/core");

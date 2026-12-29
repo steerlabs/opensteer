@@ -105,7 +105,11 @@ test.each(["Stop", "Disconnect"] as const)(
       if (action === "Stop") {
         expect(
           await agentWork.stop({ ownerUserId: caller.userId, connectionId: caller.connectionId }),
-        ).toEqual({ stopped: true });
+        ).toEqual({
+          stopped: true,
+          stoppedAt: expect.any(Date),
+          connectionIds: [caller.connectionId],
+        });
       } else {
         await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
         const cleanup = await store.driveConnectionCleanups({

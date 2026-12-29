@@ -1148,6 +1148,48 @@ describeStore("restoring a backup", (test) => {
     expect(mainComputerStatus(renewed)).not.toHaveProperty("restoreId");
     expect(await f.store.claimCommand(queued.command.id, "leased")).not.toBeNull();
   });
+  test("resumes a restored Home with a missed schedule over the bound", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("restore-cron-bound");
+    const { trigger } = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "restore-cron-bound",
+      name: "Morning",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+      },
+    });
+    const expression = "*,*,*,*,* 9 * * *";
+    await f.database
+      .updateTable("triggerRevisions")
+      .set({ source: sql`jsonb_set(source, '{schedule,expression}', ${jsonValue(expression)})` })
+      .where("triggerId", "=", trigger.id)
+      .execute();
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    await resumeAfterRestore(f.database, await restore(f));
+    expect(await readMainComputer(f.database)).toBeUndefined();
+    expect(
+      await f.database
+        .selectFrom("triggers")
+        .select(["status", "pausedBy", "nextFireAt", "pauseReason"])
+        .where("id", "=", trigger.id)
+        .executeTakeFirst(),
+    ).toEqual({
+      status: "paused",
+      pausedBy: "system",
+      nextFireAt: null,
+      pauseReason: `Invalid cron expression: ${expression}`,
+    });
+  });
   test("holds a queued Run, skips missed schedules and starts at the next regular time", async ({
     storeFixture: f,
   }) => {

@@ -349,6 +349,16 @@ it("asks before a reset, naming what it puts back, and keeps the keyboard there"
   expect(await own()).toEqual([null, null]);
   await vi.waitFor(() => expect(document.activeElement).toBe(find("Full access")));
 });
+/** Opens the row that stands for all of them that nothing is chosen of ("15 plugins"). */
+async function unfold(what: "plugins" | "devices") {
+  const folded = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      new RegExp(`\\d+ (?:more )?${what}`, "u").test(button.textContent ?? ""),
+    );
+  await vi.waitFor(() => expect(folded()).toBeDefined());
+  await act(async () => folded()!.click());
+}
+
 it("preserves an existing Auto until the person picks a new mode", async () => {
   await start();
   function Connected() {
@@ -370,6 +380,7 @@ it("preserves an existing Auto until the person picks a new mode", async () => {
   await wait("Selected access");
   expect(document.querySelector('[data-value="auto"]')?.getAttribute("aria-checked")).toBe("true");
   await click("Selected access");
+  await unfold("plugins");
   await wait("Gmail");
   await act(async () => row("Mac mini").click());
   expect(document.body.textContent).not.toContain(controlWords.apps);
@@ -405,6 +416,7 @@ it("saves read-only for an agent where the person's own limit already leaves no 
     );
   }
   await mount(<Connected />);
+  await unfold("plugins");
   await wait("Gmail");
   await act(async () => row("Gmail").click());
   const account = (name: string) =>
@@ -581,7 +593,7 @@ it("finds an app, folder, tool, legacy name, and access rules from Settings", as
   expect(search("Taxes")[0]?.suffix).toBe("/" + macBook + "/files");
   expect(search("Write draft")[0]?.label).toBe("Gmail");
   expect(search("imessage").map((r) => r.label)).toContain("Messages");
-  expect(search("external agents")[0]?.label).toBe("Connected agents");
+  expect(search("external agents")[0]?.label).toBe("Agents");
   expect(search("rules").length).toBeGreaterThan(0);
 });
 it("reports an offline app list separately from an empty result and lets the person retry", async () => {

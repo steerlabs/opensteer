@@ -294,7 +294,7 @@ function pluginSelection(plugin: AccessPluginView, draft: AgentGrantDraft) {
     open,
     common,
     summary: !picked.length
-      ? words.off
+      ? words.preset.none
       : picked.every((s) => s.covered)
         ? words.covered
         : picked.every((s) => sameTools(s.holds!, picked[0]!.holds!))
@@ -371,7 +371,7 @@ export function agentPluginView(
           ? words.covered
           : on
             ? toolsSummary(there, holds!)
-            : words.off,
+            : words.preset.none,
       /** What the row of its device says, where the agent has less of it than of the device. */
       less: !on
         ? words.without(plugin.name)

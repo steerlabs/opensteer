@@ -6,6 +6,28 @@ import type { AgentCaller, ConnectionCaller } from "../mcp/agent-caller.js";
 import { commandSubject, companyInForce } from "@opensteer/database";
 import { dispatchCommand, type CommandAuthority } from "../commands/dispatch.js";
 import { ThreadService } from "./thread-service.js";
+it("looks again for a task started during Stop and asks each task only once", async () => {
+  const first = createId("thread"),
+    later = createId("thread");
+  const connectionIds = [createId("agentConnection")];
+  const activeAgentTasks = vi
+    .fn()
+    .mockResolvedValueOnce([first])
+    .mockResolvedValueOnce([first, later])
+    .mockResolvedValue([]);
+  const stopTask = vi.fn().mockResolvedValue({});
+  const service = new ThreadService({
+    store: { activeAgentTasks },
+    commands: { stopTask },
+  } as unknown as ThreadService["options"]);
+  await service.stopTasksWith(createId("user"), "stop", { connectionIds, stoppedAt: new Date() });
+  expect(stopTask.mock.calls.map(([input]) => input)).toMatchObject([
+    { threadId: first },
+    { threadId: later },
+  ]);
+  expect(activeAgentTasks).toHaveBeenCalledTimes(3);
+});
+
 describe("new Thread access ceilings", () => {
   it("permits narrower work and forwards the caller's live authority", async () => {
     const actor: ConnectionCaller = {

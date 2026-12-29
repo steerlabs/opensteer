@@ -318,7 +318,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       .spyOn(browser, "attachStandardCdpForAgent")
       .mockImplementation(async (...args) => {
         const attached = await attach(...args);
-        void attached.settled.then(settled.resolve);
+        void attached.settled.then(() => settled.resolve());
         return attached;
       });
     const arriving = Promise.withResolvers<void>();
@@ -354,9 +354,10 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         .catch(() => undefined);
       await milestone(arriving.promise, "page's pending fetch");
       await client.close();
-      await expect(browser.openAgentSession({ ...right, sessionId: session.id })).rejects.toThrow(
-        "exclusive access",
-      );
+      // Time for a fence that only looks closed at first.
+      await expect(
+        vi.waitFor(() => browser.openAgentSession({ ...right, sessionId: session.id }), 1_000),
+      ).rejects.toThrow("exclusive access");
       await expect(
         store.attachBrowserSession({ ...right, sessionId: session.id }),
       ).rejects.toMatchObject({ reason: "browser-profile-exclusively-held" });
@@ -384,6 +385,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     } finally {
       respond.resolve();
       spy.mockRestore();
+      site.closeAllConnections();
       if (site.listening) await new Promise<void>((resolve) => site.close(() => resolve()));
     }
   },
@@ -572,107 +574,323 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["same Runtime boot", "
   60_000, // 18 s on GitHub's machines when all is well
 );
 
+/** A connected agent with one page of its own and a direct connection to it, or to the profile. */
+async function connectedAgent(
+  fixture: Awaited<ReturnType<typeof startBrowserHome>>,
+  mode: "session" | "whole-context" = "session",
+  /** The computer refuses its first direct connection, after the Home handed it over. */
+  refusedFirst = false,
+) {
+  const { stack, clients, runtime } = fixture;
+  const { browser, store } = stack.host;
+  const owner = await store.firstUser();
+  if (!owner) throw new Error("The Home has no owner.");
+  const runnerId = stack.agentHome.computerId;
+  await store.database
+    .updateTable("devices")
+    .set({ accessPolicy: { ...machineAccessPolicyDefault, browser: true } })
+    .where("id", "=", await store.requireSelfDeviceId(runnerId))
+    .execute();
+  const profile = await browser.createProfile({
+    homeRunnerId: runnerId,
+    ownerId: owner.id,
+    name: "Confined CDP cleanup",
+    idempotencyKey: randomUUID(),
+  });
+  const connections = new AgentConnectionStore(store.database);
+  const connection = await connections.create({
+    userId: owner.id,
+    label: "Confined CDP agent",
+    clientName: "Confined CDP agent",
+    accessMode: "full-access",
+    resource: stack.hostOrigin.href,
+    expiresAt: new Date(Date.now() + 60_000),
+    grant: { scope: "everything" },
+  });
+  expect(
+    await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
+  ).toBe(true);
+  const work = await openAgentWork(store.database, {
+    userId: owner.id,
+    connectionId: connection.id,
+  });
+  const authority = { ownerId: owner.id, agentBindingId: work.bindingId };
+  const actor = {
+    kind: "browser-binding",
+    authority,
+    owner: { kind: "agent", connectionId: connection.id },
+  } as const;
+  const { tab } = await stack.host.tabs.open(
+    actor,
+    { kind: "page", profileId: profile.id, url: "about:blank" },
+    randomUUID(),
+  );
+  const seed = await stack.host.tabs.bindBrowserScript(actor, tab.tabId);
+  const witnesses = async () =>
+    (
+      await stack.host.store.database
+        .selectFrom("browserSessions")
+        .select("standardCdpAttempts")
+        .where("id", "=", seed.sessionId)
+        .executeTakeFirstOrThrow()
+    ).standardCdpAttempts;
+  const connect = async () => {
+    const ticket = await browser.issueStandardCdpTicket({
+      authority,
+      browserSessionId: seed.sessionId,
+      seedTabId: seed.tabId,
+      mode,
+    });
+    expect(ticket.mode).toBe(mode);
+    return chromium.connectOverCDP(
+      new URL(ticket.path, stack.hostOrigin).href.replace(/^http/u, "ws"),
+      { noDefaults: mode === "session" },
+    );
+  };
+  expect(await witnesses()).toEqual({});
+  if (refusedFirst) {
+    const attach = vi
+      .spyOn(runtime, "attachStandardCdp")
+      .mockRejectedValueOnce(new Error("The browser is busy."));
+    try {
+      await expect(connect()).rejects.toThrow();
+      expect(attach).toHaveBeenCalledOnce();
+    } finally {
+      attach.mockRestore();
+    }
+    await vi.waitFor(
+      async () => expect(await listBrowserStandardCdpLeases(store.database, runnerId)).toEqual([]),
+      { timeout: 10_000 },
+    );
+    const refused = Object.values(await witnesses());
+    expect(refused).toEqual([
+      expect.objectContaining({
+        connectionId: connection.id,
+        terminalEvidenceAt: expect.any(String),
+      }),
+    ]);
+    expect(refused[0]).not.toHaveProperty("contactLostAt");
+  }
+  const client = await connect();
+  clients.push(client);
+  expect(
+    await client
+      .contexts()[0]!
+      .pages()[0]!
+      .evaluate(() => 42),
+  ).toBe(42);
+  const leases = () => listBrowserStandardCdpLeases(store.database, runnerId);
+  expect(await leases()).toHaveLength(mode === "session" ? 0 : 1);
+  const [id] = Object.entries(await witnesses()).flatMap(([key, witness]) =>
+    Object.hasOwn(witness as object, "connectionId") &&
+    !Object.hasOwn(witness as object, "terminalEvidenceAt")
+      ? [key]
+      : [],
+  );
+  expect(id).toBeDefined();
+  expect((await witnesses())[id!]).toMatchObject({
+    connectionId: connection.id,
+    ...(mode === "session"
+      ? {
+          recovery: {
+            sessionId: seed.sessionId,
+            attachmentId: id,
+            runtimeBootId: runtime.standardCdpBootId,
+          },
+        }
+      : {}),
+  });
+
+  const disconnect = async () => {
+    const reply = await stack.api["commands.dispatch"]({
+      type: "connection.revoke",
+      connectionId: connection.id,
+      idempotencyKey: randomUUID(),
+    });
+    if (!reply.ok) throw new Error(JSON.stringify(reply));
+    expect(reply.data.type).toBe("connection.revoke");
+  };
+  return { client, connection, connections, disconnect, id: id!, leases, owner, witnesses };
+}
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "gives a profile back when the computer refuses the direct connection it was held for",
+  async () => {
+    const { connection, connections, disconnect, leases, owner } = await connectedAgent(
+      await startBrowserHome(),
+      "whole-context",
+      true,
+    );
+    await disconnect();
+    await vi.waitFor(
+      async () =>
+        expect(await connections.list(owner.id, { includeRevoked: true })).toContainEqual(
+          expect.objectContaining({ id: connection.id, state: "stopped" }),
+        ),
+      { timeout: 15_000 },
+    );
+    expect(await leases()).toEqual([]);
+  },
+  60_000,
+);
+
+it
+  .skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)
+  .each([
+    "",
+    ", also over a lost relay",
+    ", also with the whole profile",
+    ", also with the whole profile over a lost relay",
+  ])(
+  "Disconnect stops an agent when the last command of its direct connection has ended%s",
+  async (also) => {
+    const lost = also.includes("relay");
+    const whole = also.includes("whole");
+    const fixture = await startBrowserHome();
+    const { stack } = fixture;
+    const { network } = stack;
+    if (!(network instanceof NetworkPartition)) throw new Error("Expected a real relay socket.");
+    const { client, connection, connections, disconnect, id, leases, owner, witnesses } =
+      await connectedAgent(fixture, whole ? "whole-context" : "session");
+    const arriving = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    const site = createServer((request, response) => {
+      if (request.url === "/hold") {
+        arriving.resolve();
+        response.on("close", ended.resolve);
+        void respond.promise.then(() => response.end("done"));
+      } else response.end("<title>Last command</title>");
+    });
+    const state = async () =>
+      (await connections.list(owner.id, { includeRevoked: true })).find(
+        ({ id }) => id === connection.id,
+      )?.state;
+    try {
+      site.listen(0, "127.0.0.1");
+      await once(site, "listening");
+      const page = client.contexts()[0]!.pages()[0]!;
+      await page.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}`);
+      const pending = page
+        .evaluate(() => fetch("/hold").then((res) => res.text()))
+        .catch(() => undefined);
+      await milestone(arriving.promise, "page's pending fetch");
+      const asked = performance.now();
+      await disconnect();
+      // The person doesn't wait for what the last command is still at.
+      expect(performance.now() - asked).toBeLessThan(10_000);
+      await pending;
+      // Time for an end that only looks proven at first.
+      await expect(
+        vi.waitFor(async () => expect(await state()).not.toBe("stopping"), 1_000),
+      ).rejects.toThrow();
+      if (lost) {
+        // The page ends with its relay, and so does the question whether it has: the next relay
+        // is asked again.
+        network.block();
+        try {
+          await milestone(ended.promise, "page's end");
+          await vi.waitFor(async () =>
+            expect((await witnesses())[id!]).toHaveProperty("contactLostAt"),
+          );
+        } finally {
+          network.unblock();
+        }
+      } else {
+        // Its computer has stopped waiting for the last command by then.
+        if (whole)
+          await vi.waitFor(
+            async () => expect((await witnesses())[id!]).toHaveProperty("contactLostAt"),
+            { timeout: 10_000 },
+          );
+        respond.resolve();
+      }
+      await vi.waitFor(async () => expect(await state()).toBe("stopped"), { timeout: 15_000 });
+      expect(await leases()).toEqual([]);
+      if (!lost)
+        expect(await connections.list(owner.id, { includeRevoked: true })).toContainEqual(
+          expect.objectContaining({ id: connection.id, lastActionUncertain: false }),
+        );
+    } finally {
+      respond.resolve();
+      site.closeAllConnections();
+      if (site.listening) await new Promise<void>((resolve) => site.close(() => resolve()));
+    }
+  },
+  60_000,
+);
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["session", "whole-context"] as const)(
+  "Disconnect ends a script that never ends, and what you had typed stays (%s)",
+  async (mode) => {
+    const fixture = await startBrowserHome();
+    const { client, connection, connections, disconnect, leases, owner } = await connectedAgent(
+      fixture,
+      mode,
+    );
+    // The page says itself what stands in its field, as long as it lives.
+    let typed: string | undefined;
+    let told = 0;
+    const site = createServer((request, response) => {
+      const { pathname, searchParams } = new URL(request.url!, "http://site.test");
+      if (pathname === "/typed") {
+        typed = searchParams.get("text") ?? "";
+        told++;
+      }
+      response.setHeader("Content-Type", "text/html");
+      response.end(`<input><script>setInterval(() => {
+        fetch("/typed?text=" + encodeURIComponent(document.querySelector("input").value));
+      }, 200)</script>`);
+    });
+    site.listen(0, "127.0.0.1");
+    await once(site, "listening");
+    const page = client.contexts()[0]!.pages()[0]!;
+    await page.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}/`);
+    await page.fill("input", "half a sentence");
+    await vi.waitFor(() => expect(typed).toBe("half a sentence"), { timeout: 5_000 });
+    const endless = page.evaluate("for (;;);").catch(() => undefined);
+    try {
+      // It has fallen silent: the script is at work in it.
+      await vi.waitFor(
+        async () => {
+          const before = told;
+          await expect(vi.waitFor(() => expect(told).not.toBe(before), 1_000)).rejects.toThrow();
+        },
+        { timeout: 10_000 },
+      );
+      await disconnect();
+      await endless;
+      const record = async () =>
+        (await connections.list(owner.id, { includeRevoked: true })).find(
+          ({ id }) => id === connection.id,
+        );
+      await vi.waitFor(async () => expect((await record())?.state).toBe("stopped"), {
+        timeout: 45_000,
+        interval: 250,
+      });
+      expect(await record()).toMatchObject({ lastActionUncertain: true });
+      expect(await leases()).toEqual([]);
+      typed = undefined;
+      await vi.waitFor(() => expect(typed).toBe("half a sentence"), { timeout: 5_000 });
+    } finally {
+      site.closeAllConnections();
+      await new Promise<void>((resolve) => site.close(() => resolve()));
+    }
+  },
+  90_000,
+);
+
 it
   .skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)
   .each(["Home restart", "relay loss", "Runtime replacement"])(
   "Disconnect settles a confined CDP attempt after %s",
   async (failure) => {
     const fixture = await startBrowserHome();
-    const { stack, clients, runtime } = fixture;
-    const { browser, store } = stack.host;
+    const { stack } = fixture;
     const { network } = stack;
     if (!(network instanceof NetworkPartition)) throw new Error("Expected a real relay socket.");
-    const owner = await store.firstUser();
-    if (!owner) throw new Error("The Home has no owner.");
-    const runnerId = stack.agentHome.computerId;
-    await store.database
-      .updateTable("devices")
-      .set({ accessPolicy: { ...machineAccessPolicyDefault, browser: true } })
-      .where("id", "=", await store.requireSelfDeviceId(runnerId))
-      .execute();
-    const profile = await browser.createProfile({
-      homeRunnerId: runnerId,
-      ownerId: owner.id,
-      name: "Confined CDP cleanup",
-      idempotencyKey: randomUUID(),
-    });
-    const connections = new AgentConnectionStore(store.database);
-    const connection = await connections.create({
-      userId: owner.id,
-      label: "Confined CDP agent",
-      clientName: "Confined CDP agent",
-      accessMode: "full-access",
-      resource: stack.hostOrigin.href,
-      expiresAt: new Date(Date.now() + 60_000),
-      grant: { scope: "everything" },
-    });
-    expect(
-      await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
-    ).toBe(true);
-    const work = await openAgentWork(store.database, {
-      userId: owner.id,
-      connectionId: connection.id,
-    });
-    const authority = { ownerId: owner.id, agentBindingId: work.bindingId };
-    const actor = {
-      kind: "browser-binding",
-      authority,
-      owner: { kind: "agent", connectionId: connection.id },
-    } as const;
-    const { tab } = await stack.host.tabs.open(
-      actor,
-      { kind: "page", profileId: profile.id, url: "about:blank" },
-      randomUUID(),
-    );
-    const seed = await stack.host.tabs.bindBrowserScript(actor, tab.tabId);
-    const witnesses = async () =>
-      (
-        await stack.host.store.database
-          .selectFrom("browserSessions")
-          .select("standardCdpAttempts")
-          .where("id", "=", seed.sessionId)
-          .executeTakeFirstOrThrow()
-      ).standardCdpAttempts;
-    const ticket = await browser.issueStandardCdpTicket({
-      authority,
-      browserSessionId: seed.sessionId,
-      seedTabId: seed.tabId,
-      mode: "session",
-    });
-    expect(ticket.mode).toBe("session");
-    expect(await witnesses()).toEqual({});
-    const client = await chromium.connectOverCDP(
-      new URL(ticket.path, stack.hostOrigin).href.replace(/^http/u, "ws"),
-      { noDefaults: true },
-    );
-    clients.push(client);
-    expect(
-      await client
-        .contexts()[0]!
-        .pages()[0]!
-        .evaluate(() => 42),
-    ).toBe(42);
-    expect(await listBrowserStandardCdpLeases(store.database, runnerId)).toEqual([]);
-    const [id] = Object.keys(await witnesses());
-    expect(id).toBeDefined();
-    expect((await witnesses())[id!]).toMatchObject({
-      connectionId: connection.id,
-      recovery: {
-        sessionId: seed.sessionId,
-        attachmentId: id,
-        runtimeBootId: runtime.standardCdpBootId,
-      },
-    });
-
-    const disconnect = async () => {
-      const reply = await stack.api["commands.dispatch"]({
-        type: "connection.revoke",
-        connectionId: connection.id,
-        idempotencyKey: randomUUID(),
-      });
-      if (!reply.ok) throw new Error(JSON.stringify(reply));
-      expect(reply.data.type).toBe("connection.revoke");
-    };
+    const { client, connection, connections, disconnect, id, owner, witnesses } =
+      await connectedAgent(fixture);
 
     if (failure === "Home restart") {
       const close = WebSocket.prototype.close;

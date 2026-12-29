@@ -615,7 +615,7 @@ it("asks what agents can use here in one wide step, and saves it on Continue", a
   expect(container.textContent).not.toContain("Connect your Chrome");
   // Where the tasks run, files are always on and No access isn't a choice.
   expect(container.textContent).toContain("Files and commands are always on here");
-  expect(container.textContent).not.toContain("No access");
+  expect(() => preset("No access")).toThrow("No preset named");
   const save = vi.spyOn(host, "setAccess");
   await act(async () => preset("Ask first").click());
   await act(async () => button("Continue").click());

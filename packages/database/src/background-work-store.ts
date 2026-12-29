@@ -19,6 +19,7 @@ import { requirePersonalOwner } from "./personal-settings-store.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { executionEnvironmentAdmitted, homeWorkWaiting } from "./resource-access.js";
 import { signedOutByRestore } from "./signed-out-by-restore.js";
+import { storableJson, storableText } from "./storable-json.js";
 import { jsonValue, lockThreadRow } from "./store-primitives.js";
 import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
 import type { EnqueueThreadInputRequest } from "./thread-store.js";
@@ -112,13 +113,15 @@ export function recordBackgroundWork(
     await transaction
       .updateTable("threads")
       .set({
-        backgroundWork: jsonValue<TaskBackgroundWork>({
-          runnerBootId: computer.runnerBootId,
-          sequence: list.sequence,
-          items: list.items,
-          since: goesOn ? held.since : new Date().toISOString(),
-          ...(stopping ? { stopping } : {}),
-        }),
+        backgroundWork: jsonValue<TaskBackgroundWork>(
+          storableJson({
+            runnerBootId: computer.runnerBootId,
+            sequence: list.sequence,
+            items: list.items,
+            since: goesOn ? held.since : new Date().toISOString(),
+            ...(stopping ? { stopping } : {}),
+          }),
+        ),
       })
       .where("id", "=", thread.id)
       .execute();
@@ -237,7 +240,7 @@ export async function stopBackgroundWorkInTransaction(
   transaction: Transaction<DatabaseSchema>,
   threadIds: readonly ThreadId[],
   stopping: NonNullable<TaskBackgroundWork["stopping"]> = true,
-): Promise<void> {
+): Promise<boolean> {
   const stopped = await transaction
     .updateTable("threads")
     .set({ backgroundWork: sql`background_work || ${jsonValue({ stopping })}` })
@@ -251,11 +254,12 @@ export async function stopBackgroundWorkInTransaction(
     )
     .returning("id")
     .execute();
-  if (!stopped.length) return;
+  if (!stopped.length) return false;
   for (const { id } of stopped) await publishThreadSummary(transaction, id);
   await commitPersonalMutation(transaction, async (_transaction, mutation) => {
     mutation.react({ type: "backgroundWorkStopped" });
   });
+  return true;
 }
 
 /** End what a task left running. Recheck the agent and record the result with the stop. */
@@ -309,10 +313,11 @@ export async function recordBackgroundReport(
     .executeTakeFirst();
   // News from what is being stopped is no longer wanted.
   if (!run || (report.wakes && run.stopping && run.listed)) return;
-  const input = reportInput(run.requestedBy, report);
+  const cleanText = storableText(report.text);
+  const input = reportInput(run.requestedBy, { ...report, text: cleanText });
   // Why an agent's work ended only the Home knows. It says so itself: that agent's Run may not.
   const { sourceRunId: _, ...source } = input.source;
-  const text = report.text.replace(/^Stopped(?: with the task)?\./u, backgroundAgentLostText);
+  const text = cleanText.replace(/^Stopped(?: with the task)?\./u, backgroundAgentLostText);
   const told: EnqueueThreadInputRequest =
     run.stopping === agentLost && !report.wakes
       ? { ...input, content: [{ type: "text", text }], source }
@@ -330,7 +335,7 @@ export async function recordBackgroundReport(
 
 function reportInput(requestedBy: UserId, report: TaskReport) {
   return {
-    content: [{ type: "text", text: report.text }],
+    content: [{ type: "text", text: storableText(report.text) }],
     idempotencyKey: `background-work:${report.reportId}`,
     policy: report.wakes ? "auto" : "report",
     requestedBy,

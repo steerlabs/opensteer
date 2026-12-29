@@ -7,6 +7,7 @@ import { agentRequestQuestion, taskList } from "@opensteer/client/host";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAgentAccessNoticeIn } from "@opensteer/client/react";
+import { confirmAgentDisconnect } from "../ui/confirm-agent-disconnect.js";
 import { usePopUps, type PopUp } from "../ui/pop-up.js";
 import { MobileNotifications } from "./mobile-notifications.js";
 import type { MobileNotificationPort } from "./notification-port.js";
@@ -19,9 +20,11 @@ import type { PushRegistration } from "./push-registration.js";
  * row of the list, is never said.
  */
 const state = vi.hoisted(() => ({
+  alert: vi.fn(),
   entered: [] as unknown[],
   shown: new Map<string, unknown>(),
 }));
+vi.mock("react-native", () => ({ Alert: { alert: state.alert } }));
 vi.mock("../navigation-ref.js", () => ({
   enterSide: (target: unknown) => void state.entered.push(target),
   navigationRef: {
@@ -30,6 +33,7 @@ vi.mock("../navigation-ref.js", () => ({
 }));
 vi.mock("../ui/pop-up.js", () => {
   const popUps = {
+    done: vi.fn(),
     show: (key: string, popUp: unknown) => {
       state.shown.set(key, popUp);
       return () => state.shown.delete(key);
@@ -49,6 +53,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
   state.entered = [];
   state.shown.clear();
+  state.alert.mockClear();
 });
 
 const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
@@ -58,9 +63,60 @@ function AccessNotice({ client }: { client: MockHostClient }) {
     client,
     () => {},
     () => () => {},
+    confirmAgentDisconnect,
   );
   return null;
 }
+
+it("keeps the Token distinction and asks before disconnecting the named connection", async () => {
+  const [base] = mockConnectedAgents("seeded").connections;
+  const token = { ...base!, credential: "token" as const, id: createId("agentConnection") };
+  const phone = new MockHostClient({
+    latencyMs: 0,
+    connections: [{ ...base!, credential: "oauth" }, token],
+  });
+  clients.push(phone);
+  const snapshot = phone.getSnapshot();
+  vi.spyOn(phone, "getSnapshot").mockReturnValue({
+    ...snapshot,
+    agentAccessNotices: [
+      {
+        id: createId("notification"),
+        agentConnectionId: token.id,
+        body: "Access changed",
+        occurredAt: new Date().toISOString(),
+      },
+    ],
+  });
+  root = createRoot(document.createElement("div"));
+  await act(async () => root!.render(<AccessNotice client={phone} />));
+  await vi.waitFor(() =>
+    expect([...state.shown.values()]).toMatchObject([{ title: "Access changed · Token" }]),
+  );
+  const dispatch = vi.spyOn(phone, "dispatch");
+  const ask = async () => {
+    const notice = [...state.shown.values()][0] as PopUp;
+    expect(notice.action?.label).toBe("Disconnect");
+    await act(async () => notice.action!.run());
+    expect(state.alert).toHaveBeenLastCalledWith(
+      "Disconnect “\u2068Grok\u2069”?",
+      expect.stringContaining("It stops right away"),
+      [
+        expect.objectContaining({ text: "Cancel", style: "cancel" }),
+        expect.objectContaining({ text: "Disconnect", style: "destructive" }),
+      ],
+    );
+    return state.alert.mock.lastCall![2];
+  };
+  const question = await ask();
+  await act(async () => question[0].onPress());
+  expect(dispatch).not.toHaveBeenCalled();
+  const again = await ask();
+  await act(async () => again[1].onPress());
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "connection.revoke", connectionId: token.id }),
+  );
+});
 
 it("keeps a new chat’s notice for another phone and for a reload, without closing it here", async () => {
   const phone = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats-empty") });

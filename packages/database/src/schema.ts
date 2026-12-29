@@ -1688,6 +1688,8 @@ interface CredentialVaultCanaryTable {
 }
 
 export interface BrowserProfileTable {
+  madeForConnectionId: Generated<string | null>;
+  keptFromAgents: Generated<boolean>;
   hostedBrowserId: Generated<string | null>;
   hostedName: Generated<string | null>;
   homeRunnerId: Generated<RunnerId | null>;
@@ -2204,6 +2206,8 @@ export interface AppVersionTable {
 }
 
 export interface AgentConnectionTable {
+  /** Token replay only. This order receipt grants no authority over the browser. */
+  hostedConsentProfileId: Generated<BrowserProfileId | null>;
   id: string;
   userId: UserId;
   label: string;

@@ -770,7 +770,13 @@ describe("a Mac last used on a conversation", () => {
 it("forgets what was saved with the drafts when someone signs out, even where storage refuses it", async () => {
   const mac = desktop();
   await mac.usedBefore();
+  localStorage.setItem("opensteer.agents-row.v1:first:one", "true");
+  localStorage.setItem("opensteer.agents-row.v1:second:two", "false");
+  localStorage.setItem("other-preference", "keep");
   await clearLocalDraftsAndSetup();
+  expect(localStorage.getItem("opensteer.agents-row.v1:first:one")).toBeNull();
+  expect(localStorage.getItem("opensteer.agents-row.v1:second:two")).toBeNull();
+  expect(localStorage.getItem("other-preference")).toBe("keep");
   expect(await savedCount()).toBe(0);
   const opened = await mac.open(mac.at("starting"));
   await opened.shows("Starting Opensteer");

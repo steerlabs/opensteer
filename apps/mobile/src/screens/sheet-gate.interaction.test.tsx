@@ -376,7 +376,7 @@ const sheets: readonly (readonly [string, ComponentType<never>, object])[] = [
   ["Find", ThreadFindScreen, { threadId }],
   ["Running now", RunningNowScreen, { threadId }],
   ["Step", ThreadStepScreen, { entryId: "step", threadId }],
-  ["Connected agents", AgentsScreen, {}],
+  ["Agents", AgentsScreen, {}],
   ["AI", ThreadSettingsScreen, { threadId }],
   ["AI", NewThreadScreen, {}],
   ["Tabs", BrowserTabsScreen, { tabId: "tab_1" }],

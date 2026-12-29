@@ -28,6 +28,20 @@ it("retains return hints across stale pages and clears them when the next scoped
   expect(projection.reconcile(thread, SequenceSchema.parse("2")).returnHint).toBeNull();
 });
 
+it("clears an agent hold when the message leaves the queue, even if an older page arrives", () => {
+  const projection = new ThreadStateProjection();
+  const waiting = {
+    id: createId("thread"),
+    status: "idle",
+    queuedForAgent: "Helper",
+    latestRunStatus: "interrupted",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as unknown as ThreadSummary;
+  projection.reconcile(waiting, SequenceSchema.parse("1"));
+  projection.reconcile({ ...waiting, queuedForAgent: null }, SequenceSchema.parse("2"));
+  expect(projection.reconcile(waiting, SequenceSchema.parse("1")).queuedForAgent).toBeNull();
+});
+
 it("uses work's feed sequence independently of the row revision", () => {
   const projection = new ThreadStateProjection();
   const thread = {

@@ -322,6 +322,8 @@ export class PersonalResources {
             "profile.name",
             "profile.homeRunnerId",
             "profile.purpose",
+            "profile.madeForConnectionId",
+            "profile.keptFromAgents",
             "profile.archivedAt",
             "deletion.runnerId as computerId",
             "deletion.state as deletionState",
@@ -349,7 +351,7 @@ export class PersonalResources {
             ? { signInCopies: copies.filter((copy) => selected.some((row) => row.id === copy.to)) }
             : {}),
           profiles: selected.flatMap((row) =>
-            row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row)],
+            row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row, true)],
           ),
           deletions: selected.flatMap(({ id, computerId, deletionState }) =>
             computerId &&

@@ -3,6 +3,7 @@ import { named, plainSentence, sentence, type SentencePart } from "./said.js";
 import { isLoopbackHostname, type BrowserSourceId } from "@opensteer/core";
 import { decodeBrowserSourceInvitation } from "@opensteer/deployment-authority";
 import {
+  BrowserSignInRequestResponseSchema,
   opensteerChromeExtensionId,
   type BrowserSignInProblem,
   type BrowserSourceExportProblem,
@@ -540,4 +541,15 @@ export function browserSitePreferredSource(
   site: string,
 ): string | null {
   return state.sites.find((grant) => grant.site === site)?.preferredSourceId ?? null;
+}
+
+export function skippedChromeSignIn(value: unknown) {
+  const response = BrowserSignInRequestResponseSchema.safeParse(value);
+  return response.success && response.data.outcome === "chrome-unreachable";
+}
+export function chromeSkipWords(allowed: boolean) {
+  return (
+    "Skipped Chrome sign-in. Nothing was copied." +
+    (allowed ? " Agents still have permission for this site." : "")
+  );
 }

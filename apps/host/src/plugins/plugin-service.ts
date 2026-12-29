@@ -527,6 +527,7 @@ export class PluginService {
     const launchId = randomUUID();
     const callbacks = new Map<Promise<void>, string | undefined>();
     let ready = false;
+    let abandoned = false;
     let resolveReady!: () => void;
     let rejectReady!: (error: Error) => void;
     const started = new Promise<void>((resolve, reject) => {
@@ -537,6 +538,7 @@ export class PluginService {
       if (this.#child !== child) return;
       const parsed = EngineMessageSchema.safeParse(raw);
       if (!parsed.success) {
+        abandoned = true;
         if (supervisor) void supervisor.force();
         else child.kill("SIGTERM");
         rejectReady(new PluginServiceError("invalid", "Plugin engine sent an invalid message"));
@@ -628,7 +630,7 @@ export class PluginService {
       // Any SIGKILL ends the automatic relaunch (below). It is said as a memory kill only on the
       // kernel's own record of one, made while this engine ran; either way what earlier calls
       // did stays unknown.
-      const killed = signal === "SIGKILL" || supervisor?.killed();
+      const killed = !abandoned && (signal === "SIGKILL" || supervisor?.killed());
       const killsAfter =
         killed && !this.#closed && this.#idleStop?.child !== child ? memoryKills() : undefined;
       const outOfMemory =
@@ -764,6 +766,7 @@ export class PluginService {
           new PluginServiceError("unavailable", "Plugin engine readiness timed out"),
       });
     } catch (error) {
+      abandoned = true;
       if (supervisor) await supervisor.force();
       else {
         child.kill("SIGTERM");

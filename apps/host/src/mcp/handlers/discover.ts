@@ -16,6 +16,7 @@ import {
   hiddenTargetMessage,
   AgentOperationIdSchema,
   agentGrantToolFamilies,
+  givenResources,
   BlockedSchema,
   BrowserProfileIdSchema,
   DeviceIdSchema,
@@ -61,6 +62,8 @@ type Lookups = Pick<
   | "plugin_search"
   | "plugin_describe"
   | "plugin_skills"
+  | "opensteer_state"
+  | "opensteer_task_create"
   | "opensteer_task_list"
   | "opensteer_task_read"
 >;
@@ -244,8 +247,28 @@ export function discoverHandler(
   lookups: Lookups,
   sources: {
     readonly tabs: Pick<TabService, "project">;
+    readonly canStartTask?: (caller: ConnectionCaller) => Promise<boolean>;
   },
 ) {
+  async function emptyDiscoveryNext(caller: ConnectionCaller): Promise<string> {
+    const { grant } = caller;
+    if (grant.scope === "everything")
+      return `This Home has nothing set up yet. opensteer_command ${createProfileCommand} creates a browser profile. opensteer_commands lists what else can be set up.`;
+    const hasResources = givenResources(grant).length > 0;
+    if (!grant.tasks)
+      return hasResources
+        ? "Nothing shared with you can be used here right now. Check again later, or ask the person to look in Opensteer."
+        : "Nothing is listed here yet. The person decides what to share, in Opensteer under Settings → Agents.";
+
+    const message = hasResources
+      ? "No browser, app or plugin shared with you can be used here right now. Check again later, or ask the person to look in Opensteer."
+      : "No browser, app or plugin is listed here.";
+    if (!lookups.opensteer_task_create || !sources.canStartTask) return message;
+    if (!(await sources.canStartTask(caller)))
+      return `${message} No computer can run tasks right now.`;
+    return `${message} You can start tasks with opensteer_task_create.`;
+  }
+
   return async (call: DiscoverCall): Promise<z.output<typeof discover.output>> => {
     // A recorded read's receipt stays with whatever this call returns, a later refusal included.
     let recorded: ToolFailureReceipt | undefined;
@@ -280,7 +303,8 @@ export function discoverHandler(
           return unavailable();
         return caller;
       })());
-    const { grant } = await currentCaller();
+    const current = await currentCaller();
+    const { grant } = current;
     const families = new Set(agentGrantToolFamilies(grant));
     if (coveredPluginServers(grant).length) families.add("plugins");
     const scope = createHash("sha256")
@@ -600,13 +624,7 @@ export function discoverHandler(
         ...(plugins?.pluginsUnavailable
           ? { next: "Results are incomplete. Installed plugins are currently unavailable." }
           : empty
-            ? {
-                next: query
-                  ? "No shared items matched."
-                  : (await currentCaller()).grant.scope === "everything"
-                    ? `This Home has nothing set up yet. opensteer_command ${createProfileCommand} creates a browser profile. opensteer_commands lists what else can be set up.`
-                    : "Nothing shared with you is here yet. The person decides what to share.",
-              }
+            ? { next: query ? "No shared items matched." : await emptyDiscoveryNext(current) }
             : {}),
       };
     }

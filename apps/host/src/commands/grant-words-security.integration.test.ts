@@ -318,6 +318,76 @@ describeStore("a card hides nothing of what is stored", (it) => {
   const selected = (resources: readonly object[], fields: object = {}) =>
     AgentGrantSchema.parse({ ...nothing, resources, ...fields });
 
+  it("refuses main computer files alone before asking the person", async ({ storeFixture }) => {
+    const { askGrant, createConnection, database, homeDeviceId } = await setup(storeFixture);
+    const conn = await createConnection("Helper", nothing);
+    await expect(askGrant(conn.id, selected([], { files: [homeDeviceId] }))).rejects.toMatchObject({
+      code: "bad_request",
+      message: "Ask for Tasks to use files and commands on the main computer.",
+    });
+    expect(
+      await database.selectFrom("requests").select("id").where("status", "=", "pending").execute(),
+    ).toEqual([]);
+  });
+
+  it("shows main computer files only with Tasks and saves exactly what was shown", async ({
+    storeFixture,
+  }) => {
+    const { askGrant, approve, connections, createConnection, database, homeDeviceId, f } =
+      await setup(storeFixture);
+    const { deviceId } = await addMac(database, f.runnerId, "Studio Mac");
+    for (const tasks of [true, false]) {
+      const conn = await createConnection(tasks ? "Task helper" : "File helper", nothing);
+      const { request, requestId, view } = await askGrant(
+        conn.id,
+        selected([], { tasks, files: [homeDeviceId, deviceId] }),
+      );
+      const expected = selected([], { tasks, files: [deviceId] });
+      expect(request.command?.command.grant).toEqual(expected);
+      expect(card(view)).not.toContain(homeDeviceId);
+      expect(card(view)).not.toContain("Home Mac");
+      expect(card(view)).toMatch(/files and commands on “Studio Mac”/iu);
+      expect(
+        card(view).match(/tasks, including files and commands on the main computer/giu) ?? [],
+      ).toHaveLength(tasks ? 1 : 0);
+      expect(view.rows).toEqual([]);
+      expect(await approve(requestId)).toMatchObject({ status: "done" });
+      const [saved] = await connections.list(f.userId, { ids: [conn.id] });
+      expect(saved?.grant).toEqual(expected);
+    }
+  });
+
+  it("rechecks a waiting main computer file request before acting", async ({ storeFixture }) => {
+    const { askGrant, approve, connections, createConnection, database, homeDeviceId, f, store } =
+      await setup(storeFixture);
+    for (const tasks of [true, false]) {
+      const conn = await createConnection(tasks ? "Task helper" : "File helper", nothing);
+      // An older card still has the legacy file entry when the Home becomes known.
+      const markGone = (removedAt: Date | null) =>
+        database.updateTable("devices").set({ removedAt }).where("id", "=", homeDeviceId).execute();
+      await markGone(new Date());
+      const { requestId } = await askGrant(conn.id, selected([], { tasks, files: [homeDeviceId] }));
+      await markGone(null);
+      if (tasks) {
+        await expect(approve(requestId)).rejects.toMatchObject({ reason: "request-changed" });
+        const refreshed = await store.requests.get(requestId);
+        expect(refreshed?.command?.command.grant).toEqual(selected([], { tasks }));
+        expect(await approve(requestId)).toMatchObject({ status: "done" });
+      } else {
+        const failed = {
+          status: "failed",
+          message: "Ask for Tasks to use files and commands on the main computer.",
+        };
+        expect(await approve(requestId)).toMatchObject(failed);
+        const closed = await store.requests.get(requestId);
+        expect(closed?.status).not.toBe("pending");
+        expect(closed?.command?.outcome).toMatchObject(failed);
+      }
+      const [saved] = await connections.list(f.userId, { ids: [conn.id] });
+      expect(saved?.grant).toEqual(selected([], { tasks }));
+    }
+  });
+
   it("reads differently for any single changed value, and an Allow stores what it said", async ({
     storeFixture,
   }) => {
@@ -351,7 +421,7 @@ describeStore("a card hides nothing of what is stored", (it) => {
     const target = { kind: "installed", pluginId };
     const write = { access: "read-write" };
     const pool = [
-      homeDeviceId,
+      (await addMac(database, f.runnerId, "Other Mac")).deviceId,
       macId,
       createId("device"),
       profileId,
@@ -360,7 +430,7 @@ describeStore("a card hides nothing of what is stored", (it) => {
       true,
     ];
     const grants = [
-      selected([], { tasks: true, files: [homeDeviceId] }),
+      selected([], { tasks: true, files: [macId] }),
       selected([{ kind: "device", deviceId: homeDeviceId }], { files: [macId] }),
       selected([{ kind: "browser-profile", profileId }]),
       selected([{ kind: "plugin", target, ...write }]),
@@ -403,12 +473,13 @@ describeStore("a card hides nothing of what is stored", (it) => {
     }
   }, 480_000);
 
-  it("says files on the Home's own computer, and shows a device that is gone", async ({
+  it("says files on a second computer, and shows a device that is gone", async ({
     storeFixture,
   }) => {
     const { approve, askGrant, connections, createConnection, database, ...s } =
       await setup(storeFixture);
-    const { f, homeDeviceId, withdraw } = s;
+    const { f, withdraw } = s;
+    const { deviceId: macId } = await addMac(database, f.runnerId, "Studio Mac");
     const conn = await createConnection("Helper", nothing);
     const gone = createId("device");
     const missing = await askGrant(conn.id, selected([], { files: [gone] }));
@@ -418,10 +489,10 @@ describeStore("a card hides nothing of what is stored", (it) => {
     expect(missing.view.rows.flatMap(({ current }) => current ?? [])).toEqual([]);
     await withdraw(missing.requestId);
 
-    const files = selected([], { files: [homeDeviceId] });
+    const files = selected([], { files: [macId] });
     const proposed = await askGrant(conn.id, files);
     expect(proposed.view).toMatchObject({
-      gives: "It could also use files and commands on “Home Mac”.",
+      gives: "It could also use files and commands on “Studio Mac”.",
       rows: [],
     });
     expect(await approve(proposed.requestId)).toMatchObject({ status: "done" });
@@ -429,17 +500,17 @@ describeStore("a card hides nothing of what is stored", (it) => {
     expect(stored?.grant).toEqual(files);
 
     // Of two with one name, the IDs say which it has now and which would come with it.
-    const { deviceId: other } = await addMac(database, f.runnerId, "Home Mac");
-    const two = selected([], { files: [homeDeviceId, other] });
+    const { deviceId: other } = await addMac(database, f.runnerId, "Studio Mac");
+    const two = selected([], { files: [macId, other].sort() });
     const both = await askGrant(conn.id, two, stored!.grantRevision!);
-    const twins = "files and commands on “Home Mac” (which one is shown below).";
+    const twins = "files and commands on “Studio Mac” (which one is shown below).";
     expect(both.view).toMatchObject({
       gives: `It could also use ${twins}`,
       lines: [`It keeps ${twins}`, "It keeps nothing else."],
     });
-    expect(values(both.view).sort()).toEqual([homeDeviceId, other].map((id) => `"${id}"`).sort());
+    expect(values(both.view).sort()).toEqual([macId, other].map((id) => `"${id}"`).sort());
     expect(both.view.rows.flatMap(({ current }) => current ?? [])).toEqual([
-      `Files\n  1: "${homeDeviceId}"`,
+      `Files\n  1: "${macId}"`,
     ]);
   });
 
@@ -453,8 +524,8 @@ describeStore("a card hides nothing of what is stored", (it) => {
       const device = [{ kind: "device", deviceId }];
       const conn = await createConnection(`Helper on ${name}`, selected(device));
       const { view } = await askGrant(conn.id, selected(device, { files: [deviceId] }));
-      // At the start of a line, or in the sentence.
-      expect(card(view)).toMatch(new RegExp(`files and commands on “${name}”`, "iu"));
+      if (deviceId === homeDeviceId) expect(card(view)).not.toMatch(/files and commands/iu);
+      else expect(card(view)).toMatch(new RegExp(`files and commands on “${name}”`, "iu"));
       expect(view.rows).toEqual([]);
     }
   });
@@ -520,8 +591,9 @@ describeStore("a card hides nothing of what is stored", (it) => {
     const device = selected([{ kind: "device", deviceId: homeDeviceId }]);
     const proposed = await askGrant(conn.id, device);
     expect(proposed.view).toMatchObject({
-      gives: "It could also use everything on “Home Mac”.",
+      gives: "It could also use everything on “Home Mac”, except browsers made for other agents.",
       lines: [
+        "It can use and copy every sign-in in browsers you share on this computer, now and later.",
         "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to.",
         "It keeps nothing else.",
         "“Everything” includes things added later.",
@@ -903,7 +975,7 @@ describeStore("a card hides nothing of what is stored", (it) => {
     expect(without.view.gives).toBe(code);
     await withdraw(without.requestId);
 
-    const grant = selected([], { tasks: true });
+    const grant = selected([], { tasks: true, files: [homeDeviceId] });
     await commitPersonalMutation(database, async (tx) => {
       const bind = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
         userId: f.userId,
@@ -921,7 +993,13 @@ describeStore("a card hides nothing of what is stored", (it) => {
       connection: { grant, accessMode: "auto" },
     });
     expect(same.view.gives).toBe(code);
-    expect(same.view.lines).toContain("It keeps your tasks.");
+    expect(same.request.command?.command.connection).toMatchObject({
+      grant: selected([], { tasks: true }),
+    });
+    expect(card(same.view)).not.toContain("Home Mac");
+    expect(same.view.lines).toContain(
+      "It keeps your tasks, including files and commands on the main computer.",
+    );
     await withdraw(same.requestId);
     const wider = await proposeDirect({
       ...publish,
@@ -929,7 +1007,9 @@ describeStore("a card hides nothing of what is stored", (it) => {
       connection: { grant: { scope: "everything" }, accessMode: "auto" },
     });
     expect(wider.view.gives).toBe(code);
-    expect(wider.view.lines[0]).toBe("It could also use everything you allow.");
+    expect(wider.view.lines[0]).toBe(
+      "It could also use everything you allow, except browsers made for other agents.",
+    );
   });
 
   it("tells two apps apart by their kind and by which identifier it is", async ({

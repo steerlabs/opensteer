@@ -33,6 +33,7 @@ import type { CatalogDocument } from "@opensteer/plugin-engine-catalog/feed";
 import type { PluginChange, PluginCommand } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -195,6 +196,10 @@ function selectPageSource(
 export class PluginPublisher {
   readonly #options: PluginPublisherOptions;
   readonly #plugins: PluginStore;
+  readonly #removing = new KeyedMutationQueue();
+  /** The sweep that runs, and the one owed to whoever asked meanwhile. */
+  #sweep: Promise<void> | null = null;
+  #nextSweep: Promise<void> | null = null;
   constructor(options: PluginPublisherOptions) {
     this.#options = options;
     this.#plugins = options.plugins;
@@ -733,26 +738,45 @@ export class PluginPublisher {
 
   /**
    * What a removal does once the plugin is hidden, and the start's sweep again for one left
-   * hidden. The server stops and its data is queued first: neither waits for the cloud.
+   * hidden. The server stops and its data is queued first: neither waits for the cloud. One at
+   * a time per plugin, and nothing for one that is gone by its turn.
    */
-  async #removeHidden(input: Parameters<PluginPublisherOptions["server"]["remove"]>[0]) {
+  #removeHidden(input: Parameters<PluginPublisherOptions["server"]["remove"]>[0]): Promise<void> {
     const { owner, pluginId } = input;
-    await this.#options.cancelPlugin?.(owner, pluginId);
-    await this.#options.server.remove(input);
-    try {
-      await this.#options.hosting.removed(pluginId);
-      await this.#plugins.remove(owner, pluginId);
-    } finally {
-      // Data no placement names goes from the computer now; its next connect retries.
-      void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
-    }
+    return this.#removing.run(pluginId, async () => {
+      if (!(await this.#plugins.deleting(owner)).includes(pluginId)) return;
+      await this.#options.cancelPlugin?.(owner, pluginId);
+      try {
+        await this.#options.server.remove(input);
+        await this.#options.hosting.removed(pluginId);
+        await this.#plugins.remove(owner, pluginId);
+      } finally {
+        // Data no placement names goes from the computer now; its next connect retries.
+        void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+      }
+    });
   }
 
   /**
    * Finishes the removals a stopped Host left. A server not confirmed stopped, or a cloud copy not
-   * confirmed gone, keeps its plugin hidden for the next sweep, and says why.
+   * confirmed gone, keeps its plugin hidden for the next sweep, and says why. Calls coalesce: one
+   * sweep runs, and whoever asks meanwhile gets the one after it.
    */
-  async finishRemovals(owner: UserId): Promise<void> {
+  finishRemovals(owner: UserId): Promise<void> {
+    if (this.#sweep)
+      return (this.#nextSweep ??= this.#sweep
+        .catch(() => undefined)
+        .then(() => {
+          this.#nextSweep = null;
+          return this.finishRemovals(owner);
+        }));
+    this.#sweep = this.#sweepRemovals(owner).finally(() => {
+      this.#sweep = null;
+    });
+    return this.#sweep;
+  }
+
+  async #sweepRemovals(owner: UserId): Promise<void> {
     for (const pluginId of await this.#plugins.deleting(owner))
       await this.#removeHidden({
         owner,

@@ -316,11 +316,11 @@ describe("a page of the person's own Account", () => {
       session.agent("Target.attachToTarget", { targetId, flatten: true }) as Promise<{
         sessionId: string;
       }>;
-    await expect(attach()).rejects.toThrow("no longer available");
+    await expect(attach()).rejects.toThrow("That page is not available here.");
     await vi.waitFor(() => expect(page.url()).toBe(`${account.origin}/consent`), {
       timeout: 15_000,
     });
-    await expect(attach()).rejects.toThrow("no longer available");
+    await expect(attach()).rejects.toThrow("That page is not available here.");
     // The person leaves, and the tab is there for agents again.
     await goes(`${site.origin}/`);
     await vi.waitFor(async () => expect((await attach()).sessionId).toBeTypeOf("string"), {

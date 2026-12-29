@@ -126,7 +126,11 @@ export async function endGrantResource(tx: Tx, owner: UserId, end: End) {
               cleanupMaximumMode: row.accessMode,
               cleanupCompletedAt: null,
             }
-          : { cleanupMinimumGrantRevision: row.grantRevision + 1 }),
+          : {
+              // What this ends has its own time to end in, however long the others take.
+              cleanupRequestedAt: new Date(),
+              cleanupMinimumGrantRevision: row.grantRevision + 1,
+            }),
       })
       .where("id", "=", row.id)
       .execute();

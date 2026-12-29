@@ -10,7 +10,7 @@ import type { HostClient } from "../host/client.js";
 import { mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { useAgentView } from "./use-agent-view.js";
+import { useAgentView, useOperationCalls } from "./use-agent-view.js";
 
 /*
  * An agent's one view reads its history once, then again only when the Home says the agent did
@@ -87,6 +87,21 @@ async function controlled(
 describe("useAgentView", () => {
   const claude = mockAgentWorkAgents.working;
 
+  it("writes out format characters in an open history line", async () => {
+    const calls = "// note\u2066\u200B\n\tprint(1)";
+    const { host, live } = await controlled(async () =>
+      rpcSuccess({ operations: [], commands: [], nextBefore: null, calls }),
+    );
+    const id = live[claude]!.operations[0]!.id;
+    let shown: string | null = null;
+    function Calls() {
+      shown = useOperationCalls(host, claude, id);
+      return null;
+    }
+    await act(async () => root.render(createElement(Calls)));
+    expect(shown).toBe("// note\\u2066\\u200B\n\tprint(1)");
+  });
+
   it("reads its history once, then again only when its activity or its Home process moves", async () => {
     const { host, setLive, getLive, reads, live } = await controlled();
     const record = live[claude]!;
@@ -134,6 +149,52 @@ describe("useAgentView", () => {
       }),
     );
     expect(reads).toHaveBeenCalledTimes(4);
+  });
+
+  it("names only the live handoff in the tab's own profile, never a waiting approval", async () => {
+    let operations: AgentOperationView[] = [];
+    const { host, setLive, live } = await controlled(async () =>
+      rpcSuccess({ operations, commands: [], nextBefore: null }),
+    );
+    const record = live[claude]!;
+    if (record.place?.kind !== "tab") throw new Error("No live tab");
+    const tab = host.getSnapshot().tabs.rows.get(record.place.tabId)!;
+    const current = record.operations[0]!;
+    const same = tab.profile!.profileId;
+    const step = (id: string, name: string, profileId: string, state: "handed-off" | "pending") =>
+      ({
+        id,
+        tool: "browser_use",
+        mode: "auto",
+        effect: "read",
+        state,
+        outcome: null,
+        createdAt: current.since,
+        target: { grant: { kind: "browser-profile", profileId }, name, device: null },
+        handedOffAt: state === "pending" ? null : current.since,
+        completedAt: null,
+        decision: null,
+        requestId: null,
+      }) as AgentOperationView;
+    operations = [
+      step("other", "Other profile", "other", "pending"),
+      step("older", "Earlier", same, "handed-off"),
+      step(current.id, "Current", same, "handed-off"),
+    ];
+    await render(host, claude);
+    await vi.waitFor(() => expect(view?.history.loading).toBe(false));
+    const places = () =>
+      view?.history.days.flatMap((day) => day.items.map((item) => item.place.name));
+    // It works in another browser than its latest tab's: that tab is not where it is.
+    expect(places()).toEqual(["Current", "Other profile"]);
+    const target = { ...current.target, grant: { kind: "browser-profile", profileId: same } };
+    await act(async () =>
+      setLive({
+        ...live,
+        [claude]: { ...record, operations: [{ ...current, target }] } as AgentLive,
+      }),
+    );
+    expect(places()).toEqual([tab.title, "Earlier", "Other profile"]);
   });
 
   it("pages earlier activity and keeps it when the newest page is read again", async () => {
@@ -194,11 +255,7 @@ describe("useAgentView", () => {
     await vi.waitFor(() =>
       expect(
         view?.history.days.flatMap(({ items }) =>
-          items.flatMap((item) =>
-            item.kind === "stretch"
-              ? item.stretch.steps.flatMap(({ operationIds }) => operationIds)
-              : [],
-          ),
+          items.flatMap((item) => item.steps.map(({ id }) => id)),
         ),
       ).toEqual(["aop_older", "aop_today", "aop_later"]),
     );

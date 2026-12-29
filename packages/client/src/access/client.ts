@@ -22,12 +22,22 @@ type AccessHost = Pick<
 export function watchAccess(client: AccessHost, invalidate: () => void) {
   const release = [
     client.watchPersonalResource("machine", invalidate),
+    client.watchPersonalResource("browser-profile", invalidate),
     client.subscribeConnectionsChanged(invalidate),
     client.subscribePluginsChanged(invalidate),
   ];
   return () => release.forEach((stop) => stop());
 }
-const reads = new WeakMap<AccessHost, ClientRead<AccessView>>();
+const reads = new WeakMap<Pick<HostClient, "getAccess">, ClientRead<AccessView>>();
+
+/** Use the editor's current reading when it is open, and never infer support from a stale one. */
+export async function accessAtConsent(client: Pick<HostClient, "getAccess">) {
+  const state = reads.get(client)?.getSnapshot();
+  return state?.status === "ready" && !state.stale && !state.issue
+    ? state.data
+    : client.getAccess();
+}
+
 export function accessRead(client: AccessHost) {
   const existing = reads.get(client);
   if (existing) return existing;

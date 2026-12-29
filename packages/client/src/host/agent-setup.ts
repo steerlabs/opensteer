@@ -3,6 +3,26 @@
  * read from anywhere else: a command a person pastes into their terminal is Opensteer's own.
  */
 
+/** The two service origins used by the picker and by the sign-in destination check. */
+export const agentServiceOrigins = {
+  claude: "https://claude.ai",
+  chatgpt: "https://chatgpt.com",
+} as const;
+
+export const connectAgentsLabel = "Connect Claude or ChatGPT";
+
+/** A coding tool’s sign-in and connecting the corresponding chat service are separate choices. */
+export function agentSignInLink(driver: string, connected: readonly (string | null)[]) {
+  if (driver !== "codex" && driver !== "claude") return null;
+  if (connected.includes(driver === "codex" ? "openai" : "anthropic")) return null;
+  const service = driver === "codex" ? "ChatGPT" : "Claude";
+  return {
+    agent: driver === "codex" ? "chatgpt" : "claude",
+    service,
+    label: `Connect ${service}`,
+  } as const;
+}
+
 /** Opens Claude's "add custom connector" dialog with Opensteer filled in. */
 export function claudeConnectorLink(address: string): string {
   const query = new URLSearchParams({
@@ -10,7 +30,7 @@ export function claudeConnectorLink(address: string): string {
     connectorName: "Opensteer",
     connectorUrl: httpAddress(address),
   });
-  return `https://claude.ai/customize/connectors?${query}`;
+  return `${agentServiceOrigins.claude}/customize/connectors?${query}`;
 }
 
 /** Adds Opensteer to Claude Code for every project of the person running it. */
@@ -185,23 +205,36 @@ export type SetupAction =
   /** An app link: opened where the app can be, copied where it can't. */
   | { readonly kind: "app-link"; readonly label: string; readonly value: string };
 
+export const chatgptSetup = {
+  plans: "Works on the web with ChatGPT Business, Enterprise and Edu.",
+  otherPlans: "On other plans it depends on ChatGPT. If you don't find it there, use ",
+  account: " with a ChatGPT plan that includes it.",
+  afterCopy: "Then, in ChatGPT:",
+  warning:
+    "ChatGPT shows its own risk warning; read it. On Opensteer's next page you choose what ChatGPT may use here.",
+};
+
 export interface SetupCard {
   readonly action: SetupAction;
-  /** The one thing left to do inside the agent. */
-  readonly step: string;
+  /** What to do inside the agent. */
+  readonly steps: readonly string[];
   /** A rarer case, behind a disclosure: its question, then its answer. */
   readonly note: { readonly summary: string; readonly body: string } | null;
   /** Whether the card offers an access token for an agent that can't sign in. */
   readonly tokenFallback: boolean;
-  /** Whether its first action tells the Home this agent's sign-in is expected. */
+  /** Whether to tell the Home to expect a sign-in when starting the connection. */
   readonly expectsSignIn: boolean;
 }
 
-/** How to connect one agent at `address`: one action, one step, and at most one footnote. */
+/** How to connect one agent at the address this Home offers. */
 export function setupCard(id: ConnectAgentId, address: string): SetupCard {
-  const card = (action: SetupAction, step: string, note: SetupCard["note"] = null): SetupCard => ({
+  const card = (
+    action: SetupAction,
+    steps: string | readonly string[],
+    note: SetupCard["note"] = null,
+  ): SetupCard => ({
     action,
-    step,
+    steps: typeof steps === "string" ? [steps] : steps,
     note,
     tokenFallback: id === "other",
     expectsSignIn: id !== "other",
@@ -222,11 +255,19 @@ export function setupCard(id: ConnectAgentId, address: string): SetupCard {
         {
           kind: "address",
           value: url,
-          open: { label: "Open ChatGPT", href: "https://chatgpt.com/plugins" },
+          open: {
+            label: "Open ChatGPT",
+            href: `${agentServiceOrigins.chatgpt}/plugins`,
+          },
         },
-        "Add a custom MCP server, paste the address, choose OAuth, then Create.",
+        [
+          "In Plugins, choose +, then Add custom MCP server.",
+          "Name it Opensteer. Under Server URL, paste the address you copied.",
+          "Choose OAuth. Read the warning and tick the box if you agree.",
+          "Choose Create as a plugin, then Install plugin and Connect.",
+        ],
         {
-          summary: "Business or Enterprise?",
+          summary: "Can't find it?",
           body: "An admin allows Create plugins with MCPs in Workspace settings → Permissions & roles.",
         },
       );

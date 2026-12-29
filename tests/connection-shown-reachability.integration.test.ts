@@ -214,8 +214,10 @@ integration("what a connection is shown", () => {
       ),
     );
     const path = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
-    const held = agent.call("plugin_call", { calls: { path, input: dentist } });
-    await waitForCondition(async () => (await w.waitingRequests()).length > 0);
+    const args = { calls: { path, input: dentist } };
+    const pending = (await agent.call("plugin_call", args)).structuredContent;
+    expect(pending).toMatchObject({ status: "pending", operationId: expect.any(String) });
+    const held = agent.call("plugin_call", { ...args, operationId: pending!.operationId });
     const [request] = await w.waitingRequests();
     await removeMac(w);
     await testRpcData(

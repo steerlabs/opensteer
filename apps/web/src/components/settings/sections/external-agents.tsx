@@ -1,8 +1,17 @@
-import { useMinuteClock } from "../../../ui-utils.js";
-import { accessCopy as words } from "@opensteer/client/access";
+import { AgentControl } from "../../agent-control.js";
+import { useAccessRead } from "../../access/editor.js";
+import { agentUseLine, agentUseWords, accessCopy as words } from "@opensteer/client/access";
 import { requestOrigin } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
-import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
+import {
+  Link,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router";
 import {
   grantDevices,
   agentSignInRow,
@@ -11,7 +20,6 @@ import {
   connectedAgentsView,
   agentsUseRemoteAccess,
   externalAgentsReach,
-  formatRelativeTime,
   joinSentenceParts,
   remoteRepairRunning,
   type AgentSignInRow,
@@ -42,11 +50,9 @@ import {
   type SettingsView,
 } from "../primitives.js";
 import { AddButton } from "../../add-button.js";
-import { AgentRowContent, AgentRowState, type AgentRowLineTone } from "../../agent-row.js";
-import { ConnectAgentDialog, ConnectHero, ReachStrip } from "./connect-agent-dialog.js";
+import { AgentRowContent, type AgentRowLineTone } from "../../agent-row.js";
+import { ConnectAgentDialog, ReachStrip } from "./connect-agent-dialog.js";
 import { ConnectedAgentPage } from "./connected-agent-page.js";
-import { agentViewPath } from "../../workspace/navigation.js";
-import { useOptionalWorkspace } from "../../workspace/workspace-context.js";
 
 const notReading = { status: null, error: null } as const;
 /** `?connect=<agent>` opens Connect an agent, preset to that agent; `any` opens it plain. */
@@ -84,7 +90,7 @@ function WaitingSignInRoute({ client }: { readonly client: HostClient }) {
     <>
       <Link className="settings-link connected-agent__back" to="..">
         <Icon name="chevron-left" />
-        {agentWords("agent.back")}
+        Agents
       </Link>
       <AgentConsent
         client={client}
@@ -148,6 +154,11 @@ export function ConnectAgentHere({
   readonly client: HostClient;
   readonly onClose: () => void;
 }) {
+  const location = useLocation();
+  const opened = useRef(location.key);
+  useEffect(() => {
+    if (location.key !== opened.current) onClose();
+  }, [location.key, onClose]);
   const shell = useShell();
   const agents = useConnectedAgents(client);
   const signIns = useAgentSignIns(client);
@@ -160,6 +171,7 @@ export function ConnectAgentHere({
       client={client}
       connections={agents.connections}
       initialAgent={null}
+      inWorkspace
       onClose={onClose}
       reach={reach}
       remoteAccess={remoteAccess}
@@ -251,10 +263,10 @@ function ConnectedAgentsList({
   return (
     <>
       <SectionHeader
-        title={agentWords("agents.settings.label")}
-        lead={empty ? words.noAgents : words.agentsNote}
+        title={agentUseWords.agents}
+        lead={empty ? words.noAgents : null}
         action={
-          agents.connections !== null && !empty ? (
+          agents.connections !== null ? (
             <AddButton
               className="btn btn--primary btn--small"
               disabled={readFailed}
@@ -262,7 +274,7 @@ function ConnectedAgentsList({
               onClick={() => openConnect(null)}
             >
               <Icon name="plus" />
-              {agentWords("agents.connect.action")}
+              Connect an agent
             </AddButton>
           ) : null
         }
@@ -297,7 +309,6 @@ function ConnectedAgentsList({
           remoteAccess={remoteAccess}
           repairRunning={repairRunning}
         />
-        {empty ? <ConnectHero onConnect={openConnect} /> : null}
         {waiting.length > 0 ? <WaitingRows rows={waiting} /> : null}
         {(roster?.length ?? 0) > 0 || chats.length > 0 ? (
           <section
@@ -315,13 +326,9 @@ function ConnectedAgentsList({
             ) : null}
             <ul className="card connected-agents__list">
               {(roster ?? []).map((line) => (
-                <RosterRow
-                  key={line.connectionId}
-                  line={line}
-                  uses={
-                    list.connected.find(({ id }) => id === line.connectionId)?.lineParts ?? null
-                  }
-                />
+                <li key={line.connectionId} className="agent-list-entry">
+                  <AgentListRow client={client} line={line} />
+                </li>
               ))}
               {chats.map((row) => (
                 <ChatRow key={row.id} row={row} />
@@ -398,54 +405,50 @@ export function rosterLineShape(
   };
 }
 
-/**
- * A connected agent in the person's own list: the row the Agents door draws, opening its page, or
- * what it asks while it asks something.
- * One that has done nothing this app knows of says what it can use instead.
- */
-function RosterRow({
+/** A single destination for the name, whether idle, stopped, working or asking. */
+export function AgentListRow({
+  client,
   line,
-  uses,
+  onOpen,
 }: {
-  readonly line: ConnectedAgentRosterLine;
-  readonly uses: ConnectedAgentRow["lineParts"] | null;
+  client: HostClient;
+  line: ConnectedAgentRosterLine;
+  onOpen?: () => void;
 }) {
-  const now = useMinuteClock(line.state === "quiet" || line.state === "failed");
-  const shape = rosterLineShape(line, { lastStep: true });
-  const workspace = useOptionalWorkspace();
-  // What it asks is answered in its view, which opens beneath Settings and keeps its place.
-  const asks = line.state === "asking" ? agentViewPath(line.connectionId) : null;
+  const { snapshot } = useShell();
+  const panel = !!onOpen;
+  const shape = rosterLineShape(line);
+  const grant = line.connection.grant;
+  const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
+  const access = useAccessRead(client);
+  const uses = agentUseLine(grant, names, access.data);
+  const status = shape.line ?? { parts: uses, tone: "quiet" as const, quoteNames: false };
   return (
-    <li>
+    <>
       <Link
-        className="card__row connected-agents__row agent-row"
+        className={
+          panel ? "agent-row agents-menu__row" : "card__row connected-agents__row agent-row"
+        }
         data-connection-id={line.connectionId}
-        onClick={(event) => {
-          if (!asks || !workspace) return;
-          event.preventDefault();
-          workspace.nav.openConversation(asks);
-        }}
-        to={asks ?? line.connectionId}
+        data-rove
+        data-row-id={line.connectionId}
+        data-state={line.state}
+        onClick={onOpen}
+        to={"/settings/external-agents/" + encodeURIComponent(line.connectionId)}
       >
         <AgentRowContent
           distinction={line.distinction}
-          end={
-            <>
-              <AgentRowState
-                time={line.lastUsedAt ? formatRelativeTime(line.lastUsedAt, new Date(now)) : null}
-                tone={shape.tone}
-              />
-              <Icon className="connected-agents__chevron" name="chevron-right" />
-            </>
-          }
+          end={panel ? null : <Icon className="connected-agents__chevron" name="chevron-right" />}
           identity={line.agent}
-          line={shape.line ?? (uses ? { parts: uses, tone: "quiet" } : null)}
+          line={status}
+          markSize={panel ? 26 : 36}
           nameParts={line.nameParts}
           placeParts={shape.placeParts}
           working={line.state === "working"}
         />
       </Link>
-    </li>
+      <AgentControl client={client} line={line} />
+    </>
   );
 }
 

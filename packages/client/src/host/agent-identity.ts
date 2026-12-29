@@ -1,5 +1,6 @@
 import type { AgentConnectionIdentityAtConsent } from "@opensteer/control-plane-protocol";
 import type { AgentConnectionIdentityPresentation } from "@opensteer/protocol";
+import { agentServiceOrigins } from "./agent-setup.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { workSentence, workWords } from "./agent-work-copy.js";
 import { plainSentence, siteOrigin, type SentencePart } from "./sentence-parts.js";
@@ -8,22 +9,24 @@ import { plainSentence, siteOrigin, type SentencePart } from "./sentence-parts.j
  * Who a connected agent is, as far as the Home could prove at consent. The Home's own
  * presentation decides the words; without one (an agent connected before the Home kept who asked,
  * or one with an access token), it is only the name it gave itself and where it returns to. A logo
- * is shown only for a directory entry the Home verified, never guessed from a domain.
+ * identifies a service destination. Only the Home decides whether the name is verified.
  */
 export interface AgentWho {
   /**
    * A verified directory entry's name, or the self-given name made safe to show on one line. Beside a mark only when `verified`; otherwise only inside a claim.
    */
   readonly heading: string;
-  /** The verified origin, the redirect origin, or "an app on this computer", as plain text. */
+  /** The verified origin, the redirect origin, or "an app on a computer", as plain text. */
   readonly detail: string;
   /** `detail` as parts: each origin an address, each name someone else gave a name. */
   readonly detailParts: readonly SentencePart[];
   readonly verified: boolean;
   /** The heading is only what the client calls itself. */
   readonly selfAsserted: boolean;
-  /** A logo key for a verified directory entry; null otherwise. */
+  /** A logo key for the service receiving access. Never proof of a name. */
   readonly providerId: string | null;
+  /** A single known service destination for the connected agent page. */
+  readonly serviceDestination?: string | null;
   /** The redirect returns to this computer. */
   readonly local: boolean;
   /** When the Home stopped vouching for a verified identity; null while it still does. */
@@ -78,14 +81,85 @@ export function directoryLogoFor(directoryId: string | null | undefined): string
 
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
-export function agentWho(input: {
+type AgentSignInEvidence = {
+  readonly client?: { readonly redirectOrigin: string | null } | undefined;
+  readonly credential?: "oauth" | "token" | undefined;
   readonly clientName: string;
   /** The consented redirect, as a URI or an origin. */
   readonly redirect: string | null;
   readonly identity?: AgentConnectionIdentityPresentation | undefined;
   readonly identityAtConsent?: AgentConnectionIdentityAtConsent | null | undefined;
   readonly withdrawnAt?: string | null | undefined;
-}): AgentWho {
+};
+
+/** Require the Home's recorded sign-in origin. A supplied URI may contradict
+ * that evidence but can never establish the service by itself.
+ * We cannot rule out an open redirect on the service's own site. */
+export function agentServiceOrigin(input: AgentSignInEvidence) {
+  const recorded = input.identityAtConsent;
+  if (
+    input.credential === "token" ||
+    input.withdrawnAt ||
+    (recorded?.kind === "unverified" && recorded.isLoopback)
+  )
+    return null;
+  const addresses = [
+    input.client?.redirectOrigin,
+    recorded?.kind === "verified" ? recorded.origin : recorded?.redirectOrigin,
+    ...(input.identity?.origins.map(({ origin }) => origin) ?? []),
+  ].filter((value): value is string => value != null);
+  if (!addresses.length) return null;
+  if (input.redirect != null) addresses.push(input.redirect);
+  for (const service of ["chatgpt", "claude"] as const) {
+    const origin = agentServiceOrigins[service];
+    if (recorded?.kind === "verified" && recorded.directoryId !== service) continue;
+    if (
+      addresses.every((address) => {
+        try {
+          const url = new URL(address);
+          return (
+            url.protocol === "https:" && !url.username && !url.password && url.origin === origin
+          );
+        } catch {
+          return false;
+        }
+      })
+    )
+      return origin;
+  }
+  return null;
+}
+
+/** Until approval, make the consequence explicit even for a familiar service. */
+export function connectionDestination(address: string, allowed: boolean): string {
+  const host = new URL(address).hostname;
+  if (loopback.has(host)) return "Access goes to an app on the device that started this sign-in.";
+  const destination = `Access goes to ${host}.`;
+  return allowed ? destination : destination + " Anyone who runs that service gets it.";
+}
+
+export function agentDestinationClaim(who: AgentWho): readonly SentencePart[] | null {
+  return who.serviceDestination && !who.verified
+    ? [who.serviceDestination, " It calls itself ", { name: who.heading }, ", not verified."]
+    : null;
+}
+
+type AgentApproval = { allowed: true } | { allowed: false; expected: boolean };
+
+/** Before Allow, a familiar destination alone must never endorse a request. */
+function serviceLogo(service: string | null, verified: boolean, approval: AgentApproval) {
+  if (!approval.allowed && !(verified && approval.expected)) return null;
+  if (service === agentServiceOrigins.claude) return "anthropic";
+  if (service === agentServiceOrigins.chatgpt) return "openai";
+  return null;
+}
+
+export function agentWho(
+  input: AgentSignInEvidence,
+  approval: AgentApproval = { allowed: true },
+): AgentWho {
+  const service = agentServiceOrigin(input);
+  const serviceDestination = service && connectionDestination(service, approval.allowed);
   const host = hostOf(input.redirect);
   const recorded = input.identityAtConsent ?? null;
   const local =
@@ -107,10 +181,8 @@ export function agentWho(input: {
       detailParts,
       verified,
       selfAsserted: presented.selfAsserted,
-      providerId:
-        verified && recorded && recorded.kind !== "unverified"
-          ? (directoryLogos[recorded.directoryId] ?? null)
-          : null,
+      providerId: serviceLogo(service, verified, approval),
+      serviceDestination,
       local,
       withdrawnSince: presented.verified ? withdrawnSince : null,
       warning: presented.warning || workWords("who.consentWarning"),
@@ -138,7 +210,8 @@ export function agentWho(input: {
       detailParts: originParts(recorded.origin),
       verified: withdrawnSince === null,
       selfAsserted: false,
-      providerId: withdrawnSince === null ? (directoryLogos[recorded.directoryId] ?? null) : null,
+      providerId: serviceLogo(service, withdrawnSince === null, approval),
+      serviceDestination,
       local,
       withdrawnSince,
       warning: workWords("who.consentWarning"),
@@ -156,7 +229,8 @@ export function agentWho(input: {
     detailParts,
     verified: false,
     selfAsserted: true,
-    providerId: null,
+    providerId: serviceLogo(service, false, approval),
+    serviceDestination,
     local,
     withdrawnSince: null,
     warning: workWords("who.consentWarning"),
@@ -217,7 +291,7 @@ export function agentWhoOriginParts(origin: AgentWhoOrigin): readonly SentencePa
 
 /**
  * The agent's name as parts: `Verified: “Claude”`, `Says it is “Grok”`, or the plain name of an
- * app on this computer or one whose verification was withdrawn.
+ * app on a computer or one whose verification was withdrawn.
  */
 export function agentWhoNameParts(who: AgentWho): readonly SentencePart[] {
   if (who.verified) return workSentence("who.verifiedAs", { name: { name: who.heading } });
@@ -227,7 +301,7 @@ export function agentWhoNameParts(who: AgentWho): readonly SentencePart[] {
 
 /**
  * The agent's name as every surface says it: "Verified: “Claude”", "Says it is “Grok”", or the
- * plain name of an app on this computer or one whose verification was withdrawn.
+ * plain name of an app on a computer or one whose verification was withdrawn.
  */
 export function agentWhoName(who: AgentWho): string {
   if (who.verified || who.selfAsserted) return plainSentence(agentWhoNameParts(who));

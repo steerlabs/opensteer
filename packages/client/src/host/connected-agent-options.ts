@@ -5,10 +5,13 @@ import type { AgentGrantDraft } from "./connected-agent-view.js";
 import { agentWords } from "./connected-agents-copy.js";
 
 import type { HostSnapshot } from "./client.js";
+import { fullComputers } from "./browser-profile-settings.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 
 /** One existing browser profile an agent could be given, with the Device it lives on. */
 export interface ProfileOption {
+  readonly madeFor?: string | undefined;
+  readonly keptFromAgents?: boolean | undefined;
   readonly id: string;
   readonly name: string;
   readonly resource: Extract<AgentGrantResource, { kind: "browser-profile" }>;
@@ -27,6 +30,12 @@ export interface AgentProfileHomeOption {
   readonly home: boolean;
 }
 
+/** The last answer from the Home takes precedence until placements are read again. */
+export interface BrowserRefusal {
+  readonly runnerId: string | null;
+  readonly placements: HostSnapshot["browserPlacements"];
+}
+
 export interface BrowserOptions {
   readonly profiles: readonly ProfileOption[];
   /**
@@ -34,6 +43,10 @@ export interface BrowserOptions {
    * profile itself; an empty list means no Device can hold one.
    */
   readonly homes: readonly AgentProfileHomeOption[] | null;
+  /** A computer to name when all those that could keep a new browser are full. */
+  readonly noRoom?: { readonly computer: string };
+  /** A refused choice to explain while the person can still pick another computer. */
+  readonly refusedComputer?: string;
   /** The Device a new dedicated profile defaults to, or null when the Home decides. */
   readonly defaultHome: string | null;
 }
@@ -48,7 +61,9 @@ function deviceOf(
 
 /** Profiles and the Devices a new one may live on, from what the snapshot already holds. */
 export function agentBrowserOptions(
-  snapshot: Pick<HostSnapshot, "browserProfiles" | "browserProfileHomes" | "machines">,
+  snapshot: Pick<HostSnapshot, "browserProfiles" | "browserProfileHomes" | "machines"> &
+    Partial<Pick<HostSnapshot, "browserPlacements">>,
+  refusal?: BrowserRefusal | null,
 ): BrowserOptions {
   const profiles = snapshot.browserProfiles.flatMap((profile): ProfileOption[] => {
     const resource = AgentGrantResourceSchema.safeParse({
@@ -61,6 +76,8 @@ export function agentBrowserOptions(
     return [
       {
         id: profile.id,
+        madeFor: profile.madeFor,
+        keptFromAgents: profile.keptFromAgents,
         name: profile.name,
         resource: resource.data,
         homeRunnerId: profile.homeRunnerId,
@@ -78,21 +95,38 @@ export function agentBrowserOptions(
   });
   const listed = snapshot.browserProfileHomes;
   if (listed === undefined) return { profiles, homes: null, defaultHome: null };
+  let noRoom: BrowserOptions["noRoom"];
+  const full = new Set(
+    fullComputers(snapshot.browserPlacements).map(({ placement }) => placement.runnerId),
+  );
+  const refused = refusal?.placements === snapshot.browserPlacements ? refusal?.runnerId : null;
+  let refusedComputer: string | undefined;
   const homes = snapshot.machines.flatMap((machine): AgentProfileHomeOption[] => {
     const runnerId = machineSelfRunnerId(machine);
-    return runnerId && listed.includes(runnerId)
-      ? [
-          {
-            runnerId,
-            name: machine.name,
-            online: machine.status === "online",
-            home: hostsDeployment(machine),
-          },
-        ]
-      : [];
+    if (!runnerId || !listed.includes(runnerId)) return [];
+    if (runnerId === refused || full.has(runnerId)) {
+      const computer = machine.name;
+      if (runnerId === refused) refusedComputer = computer;
+      if (!noRoom || runnerId === refused) noRoom = { computer };
+      return [];
+    }
+    return [
+      {
+        runnerId,
+        name: machine.name,
+        online: machine.status === "online",
+        home: hostsDeployment(machine),
+      },
+    ];
   });
   homes.sort((a, b) => Number(b.home) - Number(a.home) || Number(b.online) - Number(a.online));
-  return { profiles, homes, defaultHome: homes[0]?.runnerId ?? null };
+  return {
+    profiles,
+    homes,
+    defaultHome: homes[0]?.runnerId ?? null,
+    ...(!homes.length && noRoom ? { noRoom } : {}),
+    ...(homes.length && refusedComputer ? { refusedComputer } : {}),
+  };
 }
 
 /**
@@ -100,14 +134,14 @@ export function agentBrowserOptions(
  * profile, or nothing where no Device can hold one.
  */
 export function startingAgentDraft(
-  browser: Pick<BrowserOptions, "homes" | "defaultHome">,
+  browser: Pick<BrowserOptions, "homes" | "defaultHome" | "noRoom">,
 ): AgentGrantDraft {
   return {
     scope: "selected",
     tasks: false,
     resources: [],
     newProfile:
-      browser.homes === null || browser.homes.length > 0
+      !browser.noRoom && (browser.homes === null || browser.homes.length > 0)
         ? { homeRunnerId: browser.defaultHome }
         : null,
   };

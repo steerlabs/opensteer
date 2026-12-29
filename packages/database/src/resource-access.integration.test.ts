@@ -1,5 +1,6 @@
 import {
   agentGrantAccess,
+  excludedBrowsers,
   agentGrantToolFamilies,
   createId,
   type AgentGrant,
@@ -7,6 +8,7 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
+import { createBrowserSessionId } from "@opensteer/protocol";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -25,9 +27,14 @@ import {
   liveAgentConnection,
   reachesTarget,
 } from "./resource-access.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { lentDeviceThings, shownDeviceThings } from "./device-things.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
-import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  enrollTestRunner,
+  type StoreFixture,
+} from "./store.integration.test-support.js";
 
 const refused = { code: "forbidden", message: "Task authority is no longer available" };
 
@@ -296,7 +303,7 @@ describeStore("a grant's covering resources", (it) => {
     };
     const connections = new AgentConnectionStore(database);
     const connect = async (
-      resources: readonly unknown[],
+      resources: readonly unknown[] | "everything",
       accessMode: "approval-required" | "full-access" = "approval-required",
     ) => {
       const created = await connections.create({
@@ -306,7 +313,10 @@ describeStore("a grant's covering resources", (it) => {
         accessMode,
         resource: "http://localhost/mcp",
         expiresAt: new Date(Date.now() + 60_000),
-        grant: { scope: "selected", tasks: false, resources } as AgentGrant,
+        grant:
+          resources === "everything"
+            ? { scope: "everything" }
+            : ({ scope: "selected", tasks: false, resources } as AgentGrant),
       });
       await connections.connect(created.id, { accessHash: `hash-${created.id}` });
       return created.id;
@@ -333,6 +343,144 @@ describeStore("a grant's covering resources", (it) => {
       admit,
     };
   }
+
+  it("keeps explicitly shared browsers under an unrestricted child and combines broad grants", async () => {
+    const id = createId("browserProfile"),
+      other = createId("browserProfile");
+    const target = { kind: "browser-profile", profileId: id } as const;
+    const all = (key: string) =>
+      ({ scope: "everything", [excludedBrowsers]: new Set([key]) }) as const;
+    const named = { scope: "selected", tasks: false, resources: [target] } as const;
+    expect.soft(agentGrantAccess(intersectHeldGrants(all(id), named), target)).toBe("read-write");
+    expect.soft(agentGrantAccess(intersectHeldGrants(named, all(id)), target)).toBeNull();
+    const both = intersectHeldGrants(all(id), all(other));
+    for (const profileId of [id, other])
+      expect.soft(agentGrantAccess(both, { ...target, profileId })).toBeNull();
+  });
+  it("keeps a dedicated browser with the maker and explicitly named agents across expiry", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connections, profile, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    const homeRunnerId = createId("runner");
+    await storeFixture.enablePersonalRemoteAccess();
+    await enrollTestRunner(storeFixture.store, {
+      createdBy: f.userId,
+      environmentId: createId("environment"),
+      runnerId: homeRunnerId,
+      runnerKind: "local",
+      name: "Browser Mac",
+      tokenSuffix: homeRunnerId,
+      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+      modules: { browser: { runtimeId: homeRunnerId, wireVersion: 2 } },
+    });
+    const mac = await storeFixture.store.requireSelfDeviceId(homeRunnerId);
+    const profileId = await profile("person");
+    const target = { kind: "browser-profile", profileId } as const;
+    const device = { kind: "device", deviceId: mac } as const;
+    const maker = await connect("everything", "full-access");
+    await database
+      .updateTable("browserProfiles")
+      .set({ homeRunnerId, madeForConnectionId: maker })
+      .where("id", "=", profileId)
+      .execute();
+    const child = async (parent: string, grant: AgentGrant) => {
+      const { pluginId } = await publishTestPlugin(database, {
+        ownerId: f.userId,
+        name: "Helper " + crypto.randomUUID().slice(0, 5),
+        originConnectionId: parent,
+        publishKey: crypto.randomUUID(),
+        pages: { sha256: "a".repeat(64), sizeBytes: 12 },
+        pageSource: "pages",
+      });
+      await connections.bindPlugin({
+        userId: f.userId,
+        pluginId,
+        subject: { kind: "connection", agentConnectionId: parent },
+        connection: { grant, accessMode: "full-access" },
+        widening: "parent-delegation",
+      });
+      return (
+        await database
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("pluginId", "=", pluginId)
+          .where("parentConnectionId", "=", parent)
+          .executeTakeFirstOrThrow()
+      ).id;
+    };
+    await admit(maker, target);
+    await admit(await child(maker, { scope: "everything" }), target);
+    const named = await connect([device, target], "full-access");
+    await admit(named, target);
+    const sessionId = createBrowserSessionId();
+    await sql`insert into browser_sessions (id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+        values(${sessionId},${sessionId},'person',${profileId},'ephemeral',${homeRunnerId},'browser','ready')`.execute(
+      database,
+    );
+    const page = {
+      type: "browser-page",
+      sessionId,
+      tabId: createId("tab"),
+      title: "Private",
+      url: "https://example.test",
+    } as const;
+    const broad = await connect("everything", "full-access");
+    const whole = await connect([device], "full-access");
+    for (const id of [broad, whole]) {
+      const token = await connections.authenticate("hash-" + id);
+      expect.soft(agentGrantAccess(token!.heldGrant, target)).toBeNull();
+      const nested = await child(id, token!.grant!);
+      for (const connection of [id, nested]) {
+        const grant = await held(connection);
+        expect.soft(agentGrantAccess(grant, target)).toBeNull();
+        const filter = await grantedContent(database, f.userId, grant, [page]);
+        expect.soft(filter(page)).toEqual({ type: "text", text: ungrantedPlaceText });
+        await expect
+          .soft(admit(connection, target))
+          .rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+      }
+    }
+    await database
+      .updateTable("agentConnections")
+      .set({ stoppedAt: new Date() })
+      .where("id", "=", maker)
+      .execute();
+    expect.soft(agentGrantAccess(await held(broad), target)).toBeNull();
+    await database
+      .updateTable("agentConnections")
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where("id", "=", maker)
+      .execute();
+    const later = await connect("everything", "full-access");
+    for (const id of [broad, whole, later])
+      expect.soft(agentGrantAccess(await held(id), target)).toBeNull();
+    await admit(named, target);
+    await database
+      .updateTable("agentConnections")
+      .set({ revokedAt: new Date() })
+      .where("id", "=", maker)
+      .execute();
+    for (const id of [broad, whole, later])
+      expect.soft(agentGrantAccess(await held(id), target)).toBeNull();
+    const plugin = await child(later, { scope: "everything" });
+    expect(agentGrantAccess(await held(plugin), target)).toBeNull();
+    await connections.update(f.userId, {
+      connectionId: later,
+      expectedRevision: 1,
+      grant: { scope: "selected", tasks: false, resources: [target] },
+    });
+    await admit(plugin, target);
+    await database
+      .updateTable("browserProfiles")
+      .set({ archivedAt: new Date() })
+      .where("id", "=", profileId)
+      .execute();
+    const archived = await held(broad);
+    expect.soft(agentGrantAccess(archived, target)).toBeNull();
+    const filter = await grantedContent(database, f.userId, archived, [page]);
+    expect.soft(filter(page)).toEqual({ type: "text", text: ungrantedPlaceText });
+  });
 
   it("carries files, named server tools and account tools through standing, edits and delegation", async ({
     storeFixture,

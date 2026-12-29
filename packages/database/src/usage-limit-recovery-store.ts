@@ -20,6 +20,7 @@ import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/proto
 import { sql, type Expression, type Kysely, type Transaction } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import { getHarnessCatalog } from "./harness-store.js";
+import { assertPersonMayContinue } from "./resource-access.js";
 import type { DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
 import { readMainComputer } from "./main-computer-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -30,6 +31,7 @@ import {
   jsonValue,
   lockCommandIdempotency,
   principalIdForUser,
+  stoppedFromChat,
 } from "./store-primitives.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
@@ -181,7 +183,8 @@ export async function scheduleDelegatedRecovery(
   run: Pick<RunRow, "id" | "createdAt" | "failure">,
 ) {
   const reset = run.failure?.usageLimitResetAt;
-  if (!reset || thread.doneAt || thread.pendingRequestCount) return false;
+  if (!reset || thread.doneAt || thread.pendingRequestCount || thread.inputQueuePausedBy)
+    return false;
   const resetAt = new Date(reset);
   const dispatched = await tx
     .selectFrom("runAttempts")
@@ -247,6 +250,7 @@ export async function resumeLimitedThread(
     readonly manualKey?: string;
   },
 ): Promise<void> {
+  await assertPersonMayContinue(tx, input.requestedBy, thread.originConnectionId, "activate");
   const now = new Date();
   await tx
     .updateTable("threads")
@@ -353,6 +357,13 @@ export async function setThreadLimitRecovery(
           message: "This task is no longer waiting on that usage limit.",
         });
       const { thread, run } = limited;
+      if (input.autoResume && !resumeNow)
+        await assertPersonMayContinue(
+          transaction,
+          input.requestedBy,
+          thread.originConnectionId,
+          "activate",
+        );
       await assertThreadCaller(transaction, input.authority, {
         threadId: thread.id,
         activate: input.autoResume,
@@ -468,7 +479,9 @@ export async function autoArmUsageLimitRecovery(
       // Someone stopped it: it waits until the person writes or schedules it themselves.
       limited.thread.inputQueuePausedBy !== null ||
       limited.thread.limitRecovery !== null ||
-      limited.thread.usageLimitResetAt?.toISOString() !== input.resetAt
+      limited.thread.usageLimitResetAt?.toISOString() !== input.resetAt ||
+      // When the limit ends can become known only after a Stop from a chat, which holds no queue.
+      (await stoppedFromChat(tx, input.threadId, limited.run.createdAt))
     )
       return false;
     await tx

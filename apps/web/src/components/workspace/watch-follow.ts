@@ -1,4 +1,10 @@
-import { agentActing, agentLiveOf, agentWatchTab, type HostClient } from "@opensteer/client/host";
+import {
+  agentActing,
+  agentLiveOf,
+  agentWatchPlace,
+  agentWatchTab,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { AgentConnectionId } from "@opensteer/core";
 import { useSyncExternalStore } from "react";
 import type { WorkspaceNavigation } from "./navigation.js";
@@ -71,7 +77,7 @@ export function followWatch(input: {
     if (!guard.standing()) return stop();
     const snapshot = input.client.getSnapshot();
     const live = agentLiveOf(snapshot, input.connectionId);
-    const place = live?.place ?? null;
+    const place = agentWatchPlace(live);
     const page = agentWatchTab(snapshot, input.connectionId, place);
     const computer = place?.kind === "computer" ? place.computerId : null;
     if (page && page.tabId !== shown) {
@@ -86,6 +92,8 @@ export function followWatch(input: {
       device = computer;
       shown = null;
       guard = input.nav.beginPlaceOperation({ replace: true });
+      pending = true;
+      setPlaceWait({ ...requested, state: "waiting" });
     }
     if (
       pending &&

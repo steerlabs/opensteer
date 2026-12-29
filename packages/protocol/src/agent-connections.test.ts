@@ -1,9 +1,33 @@
 import { AgentConnectionIdentityAtConsentSchema } from "@opensteer/control-plane-protocol";
 import { describe, expect, it } from "vitest";
 import {
+  AgentConnectionListingSchema,
   AgentConnectionBridgeSchema,
   AgentConnectionIdentityPresentationSchema,
 } from "./agent-connections.js";
+
+it("reads Stop with and without an indication of pending work", () => {
+  const stopped = {
+    id: "mcn_00000000-0000-4000-8000-000000000001",
+    userId: "usr_00000000-0000-4000-8000-000000000002",
+    label: "Helper",
+    clientName: "Helper",
+    accessMode: "auto",
+    grant: { scope: "everything" },
+    grantRevision: 1,
+    state: "active",
+    createdAt: "2026-12-08T08:00:00Z",
+    stoppedAt: "2026-12-08T08:01:00Z",
+    lastUsedAt: null,
+    expiresAt: null,
+    latestOperation: null,
+  };
+  expect(AgentConnectionListingSchema.parse({ ...stopped, futureField: true })).toEqual(stopped);
+  for (const stopPending of [true, false]) {
+    const listing = { ...stopped, stopPending };
+    expect(AgentConnectionListingSchema.parse(listing)).toEqual(listing);
+  }
+});
 
 const bridge = {
   accountId: "cha_1",

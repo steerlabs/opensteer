@@ -84,7 +84,7 @@ function answerPlace(visible: boolean) {
 
 export type AnswerPress = number | "Space" | `pointer:${number}`;
 
-function useAnswerPlace(visible: boolean, identity: string) {
+export function useAnswerPlace(visible: boolean, identity: string) {
   const presses = useRef(new Map<AnswerPress, number>());
   const { ref, readyAt, subscribe, armed } = useMemo(
     () => answerPlace(visible),

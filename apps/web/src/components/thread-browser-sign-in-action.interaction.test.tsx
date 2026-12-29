@@ -241,6 +241,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     await render({ profileName: "Personal" });
     // While it waits, the head is the question itself.
     expect(text()).toContain("Use your Chrome sign-in for github.com?");
+    expect(text()).toContain("Allow adds github.com to your allowed sites.");
     expect(text()).toContain("Using your Chrome on Mac sign-in · saves to Personal");
     expect(primaryButton()).toBe("Allow");
     await click("Allow");
@@ -445,7 +446,7 @@ describe("BrowserSignInRequestBody once answered", () => {
   it.each([
     [
       { outcome: "chrome-unreachable" },
-      "Skipped Chrome sign-in · your agent will sign in another way.",
+      "Skipped Chrome sign-in. Nothing was copied. Agents still have permission for this site.",
     ],
     [
       { outcome: "not-signed-in" },
@@ -467,6 +468,18 @@ describe("BrowserSignInRequestBody once answered", () => {
     expect(text()).toContain(words);
   });
 
+  it("does not claim a site is still allowed after removal", async () => {
+    grantSource = null;
+    await render({
+      request: {
+        ...signInRequest(),
+        response: { kind: "external", value: { outcome: "chrome-unreachable" } },
+        status: "fulfilled",
+      } as unknown as RequestView,
+    });
+    expect(text()).toContain("Skipped Chrome sign-in. Nothing was copied.");
+    expect(text()).not.toContain("still have permission");
+  });
   it("says a declined sign-in was not allowed", async () => {
     await render({
       request: { ...signInRequest(), status: "declined" } as unknown as RequestView,

@@ -299,6 +299,7 @@ export class PluginExecutions {
           installation,
         );
       else if (own.unattended || (invocation && installation)) {
+        if (own.unattended && !readOnly) this.options.authority.assertCallComputerRunning();
         const { answer } = await this.options.authority.unattendedTool(
           userId,
           input.pluginId,

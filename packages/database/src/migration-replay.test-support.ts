@@ -12,7 +12,7 @@ import {
   type Kysely,
   type QueryId,
 } from "kysely";
-import type { RunnerId, ThreadId, UserId } from "@opensteer/core";
+import type { AgentGrant, RunnerId, ThreadAccessMode, ThreadId, UserId } from "@opensteer/core";
 import type { IntegrationInstallationId, IntegrationServerId } from "@opensteer/integration-core";
 import type { MigrationProvider } from "kysely/migration";
 import {
@@ -22,6 +22,7 @@ import {
 import {
   agentAccessNoticesMigrationName,
   keptServicesMigrationName,
+  agentBrowserMigrationName,
   directMessagesMigrationName,
   harnessAuthRefusalMigrationName,
   scriptReviewMigrationName,
@@ -59,6 +60,32 @@ import type {
   PluginStaticPages,
   Timestamp,
 } from "./schema.js";
+
+/** Seed pre-0272 connections without making today's store write access notices or browser receipts. */
+export async function seedHistoricalAgent(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    userId: UserId;
+    label: string;
+    accessMode: ThreadAccessMode;
+    grant: AgentGrant;
+  } & ({ connectionId: string; tokenHash: string } | { clientName: string; expiresAt?: Date }),
+) {
+  const token = "tokenHash" in input;
+  const id = token ? input.connectionId : `mcn_${randomUUID()}`;
+  const now = new Date();
+  await sql`insert into agent_connections
+    (id, user_id, label, client_name, access_mode, credential, resource, created_at, connected_at,
+     expires_at, "grant", consent_version)
+    values (${id}, ${input.userId}, ${input.label}, ${token ? input.label : input.clientName},
+      ${input.accessMode}, ${token ? "token" : "oauth"}, ${token ? "opensteer:mcp/any" : "opensteer:mcp/local"},
+      ${now}, ${token ? now : null}, ${!token && input.expiresAt ? input.expiresAt : new Date(now.getTime() + 86_400_000)},
+      ${JSON.stringify(input.grant)}::jsonb, 2)`.execute(database);
+  if (token)
+    await sql`insert into agent_connection_tokens (connection_id, token_hash, kind, created_at)
+      values (${id}, ${input.tokenHash}, 'direct', ${now})`.execute(database);
+  return { id };
+}
 
 interface HistoricalPluginVersion extends Omit<DatabaseSchema["pluginVersions"], "server"> {
   server: JsonColumn<
@@ -247,25 +274,8 @@ const fixtureSchemaMigrations = new Set<string>([
   companyConnectionMigrationName,
   agentAccessNoticesMigrationName,
   keptServicesMigrationName,
+  agentBrowserMigrationName,
 ]);
-
-/**
- * Today's connection store also tells the person about a new agent. A database from before that
- * migration has no table for it, so this lends it one while `run` writes. The migration itself
- * makes it later, in its own place.
- */
-export async function withAgentAccessNotices<T>(
-  database: Kysely<DatabaseSchema>,
-  run: () => Promise<T>,
-): Promise<T> {
-  const migrations = await migrationProvider().getMigrations();
-  await migrations[agentAccessNoticesMigrationName]!.up(database);
-  try {
-    return await run();
-  } finally {
-    await sql`drop table agent_access_notices`.execute(database);
-  }
-}
 
 export async function initializePluginHistory(
   database: Kysely<DatabaseSchema>,

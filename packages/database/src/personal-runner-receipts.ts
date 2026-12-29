@@ -759,9 +759,12 @@ export async function recordFinishedRunnerStatement(
     .select(["status", "finishIntent"])
     .where("id", "=", runId)
     .executeTakeFirstOrThrow();
+  const expected =
+    intent.mode === "recovery" || intent.mode === "steer" ? "queued" : intent.outcome;
+  const matches =
+    run.status === expected || (expected === "interrupted" && run.status === "failed");
   if (
-    run.status !==
-      (intent.mode === "recovery" || intent.mode === "steer" ? "queued" : intent.outcome) ||
+    !matches ||
     run.finishIntent?.statement?.digest !== intent.statement.digest ||
     intent.bindingGeneration === null
   )

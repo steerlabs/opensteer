@@ -8,6 +8,7 @@ import {
   type ApprovedComputerApp,
 } from "@opensteer/protocol";
 import {
+  BrowserProfileIdSchema,
   defaultUsageLimitRecoveryPolicy,
   deviceThingId,
   deviceThingKey,
@@ -2245,7 +2246,9 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
   const handlers: Partial<HostApiHandlers> = {
     "access.get": async () =>
       client.access
-        ? rpcSuccess(client.access.read(client.listConnections()))
+        ? rpcSuccess(
+            client.access.read(client.listConnections(), client.getSnapshot().browserProfiles),
+          )
         : unsupportedMockRpc(),
     ...pluginReads,
     // The phone interface's screens open as a page of their own, as on a Home.
@@ -2309,20 +2312,30 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         unread: false,
       });
     },
-    "connections.activity": async (input) =>
-      rpcSuccess({
-        ...client.agentActivity({ connectionId: input.connectionId, before: input.before }),
+    "connections.activity": async (input) => {
+      const page = client.agentActivity(input);
+      if (!input.operationId) return rpcSuccess(page);
+      const step = page.operations.find(
+        (item) => item.id === input.operationId && item.canReadCalls,
+      );
+      if (!step) throw new Error("Operation is unavailable.");
+      return rpcSuccess({
+        operations: [],
         commands: [],
-      }),
+        nextBefore: null,
+        calls: "print(await page.title())",
+      });
+    },
     "connections.list": async (input) => {
       if (client.unreadable) throw new Error("The preview Home can't be reached.");
       // Each with its newest step, as the Home lists it for the roster's line.
       const listed = (includeRevoked: boolean) =>
-        client.listConnections(includeRevoked).map((connection) => ({
-          ...connection,
-          latestOperation:
-            client.agentActivity({ connectionId: connection.id }).operations[0] ?? null,
-        }));
+        client.listConnections(includeRevoked).map((connection) => {
+          const latest = client.agentActivity({ connectionId: connection.id }).operations[0];
+          if (!latest) return { ...connection, latestOperation: null };
+          const { agentReason: _reason, canReadCalls: _calls, ...latestOperation } = latest;
+          return { ...connection, latestOperation };
+        });
       const connections = listed(input.includeRevoked === true);
       const activeIds = new Set(connections.map((connection) => connection.id));
       return rpcSuccess({
@@ -3725,7 +3738,7 @@ async function executeMockCommand(
       client.dismissAgentAccessNotice(command.noticeId);
       return rpcSuccess({ type: command.type });
     case "machine.service.stop":
-      client.stopKeptService(command.name);
+      client.endKeptService(command);
       return rpcSuccess({ type: command.type });
     case "machine.notice.dismiss":
       await client.dismissDeviceConnectedNotice(command.machineId);
@@ -3805,7 +3818,7 @@ async function executeMockCommand(
       return rpcSuccess(result);
     }
     case "connection.update": {
-      const result = client.updateConnection(command);
+      const result = await client.updateConnection(command);
       for (const listener of client.connectionsListeners) listener();
       return rpcSuccess({ type: command.type, ...result });
     }
@@ -5878,8 +5891,12 @@ export class MockHostClient implements HostClient {
   }
 
   /** A task their own agents can run under a connected agent's lineage. */
-  mockStartedTask(originConnectionId: string, title = "Summarize my notes"): string {
-    return this.#state.mockStartedTask(originConnectionId, title);
+  mockStartedTask(
+    originConnectionId: string,
+    title = "Summarize my notes",
+    status: "idle" | "running" = "idle",
+  ): string {
+    return this.#state.mockStartedTask(originConnectionId, title, status);
   }
 
   /** Seeds a tail-anchored history window on a mock thread so older turns remain unloaded. */
@@ -7290,6 +7307,7 @@ class MockHostState {
     };
   }
   #agentOperations: MockAgentWork["operations"] = [];
+  #agentCommands: MockAgentWork["commands"] = [];
   /** Asks no task holds: a connected agent's and the Home's own. */
   #outsideRequests: Request[] = [];
 
@@ -7329,6 +7347,7 @@ class MockHostState {
     const page = operations.slice(0, 50);
     return {
       operations: page,
+      commands: filter.connectionId === mockAgentWorkAgents.working ? [...this.#agentCommands] : [],
       nextBefore: operations.length > page.length ? key(page.at(-1)!) : null,
     };
   }
@@ -7436,7 +7455,7 @@ class MockHostState {
       runQueue: this.snapshot.runQueue.filter((run) => !affected.has(run.threadId)),
     });
   }
-  updateConnection(command: Extract<HostApiCommand, { type: "connection.update" }>) {
+  async updateConnection(command: Extract<HostApiCommand, { type: "connection.update" }>) {
     const current = this.listConnections().find((row) => row.id === command.connectionId);
     if (!current) throw mockNotFound("This connected agent is no longer connected.");
     if ((current.grantRevision ?? 1) !== command.expectedRevision)
@@ -7473,6 +7492,23 @@ class MockHostState {
       ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
       ...(command.grant !== undefined ? { grant: command.grant } : {}),
     };
+    if (command.newBrowser && next.grant.scope === "selected" && !current.bridge) {
+      const profile =
+        this.snapshot.browserProfiles.find((p) => p.madeFor === current.id) ??
+        (await this.createBrowserProfile(
+          `${current.label}’s browser`,
+          command.newBrowser.homeRunnerId,
+          null,
+          current.id,
+        ));
+      next.grant = {
+        ...next.grant,
+        resources: [
+          ...next.grant.resources,
+          { kind: "browser-profile", profileId: BrowserProfileIdSchema.parse(profile.id) },
+        ],
+      };
+    }
     // A new name is not a change to what it may do: the revision moves only for mode or grant.
     const changed =
       next.accessMode !== current.accessMode ||
@@ -8469,7 +8505,7 @@ class MockHostState {
             : null;
       if (home)
         initial.machines = initial.machines.map((machine) =>
-          machine.kind === "home" ? { ...machine, ...home } : machine,
+          machine.kind === "home" ? { ...machine, ...home, computerUse: null, apps: [] } : machine,
         );
     }
     if (options.unanswered) initial.session = "checking";
@@ -9134,6 +9170,7 @@ class MockHostState {
       ...(options.questionChoices ? { questionChoices: options.questionChoices } : {}),
     });
     this.#agentOperations = [...seed.operations];
+    this.#agentCommands = seed.commands;
     this.#outsideRequests = [
       ...this.#outsideRequests.filter(
         (request) => !seed.requests.some(({ id }) => id === request.id),
@@ -9282,7 +9319,7 @@ class MockHostState {
     });
   }
 
-  mockStartedTask(originConnectionId: string, title: string): string {
+  mockStartedTask(originConnectionId: string, title: string, status: "idle" | "running"): string {
     const template = this.snapshot.threads.find(
       ({ purpose, listed }) => purpose === "task" && listed,
     );
@@ -9296,7 +9333,7 @@ class MockHostState {
       originConnectionId,
       startedByOther: true,
       parentThreadId: null,
-      status: "idle",
+      status,
       pendingRequests: 0,
       doneAt: null,
       doneReason: null,
@@ -9358,8 +9395,11 @@ class MockHostState {
 
   keptServices: import("../host/client.js").KeptService[] = [];
 
-  stopKeptService(name: string): void {
-    this.keptServices = this.keptServices.filter((service) => service.name !== name);
+  endKeptService(ended: { environmentId: string; threadId: string; name: string }): void {
+    this.keptServices = this.keptServices.filter(
+      ({ environmentId, threadId, name }) =>
+        environmentId !== ended.environmentId || threadId !== ended.threadId || name !== ended.name,
+    );
     this.update({ ...this.snapshot, machineRevision: (this.snapshot.machineRevision ?? 0) + 1 });
   }
 
@@ -11935,9 +11975,16 @@ class MockHostState {
           before.resources.some((row) => row.kind === "device" && row.deviceId === home.id)
         )
           return [];
-        return [{ name: profile.name, deviceId: home ? home.id : null }];
+        return [
+          {
+            name: profile.name,
+            madeForConnectionId: profile.madeFor ?? null,
+            deviceId: home ? home.id : null,
+          },
+        ];
       }),
       places.devices.flatMap((id) => this.snapshot.machines.find((row) => row.id === id) ?? []),
+      connection.id,
     );
     if (before && !names.length && !places.tasks && connection.grant.scope !== "everything") return;
     const id = createId("notification");
@@ -11947,7 +11994,13 @@ class MockHostState {
         {
           id,
           agentConnectionId: connection.id,
-          body: agentAccessSentence(connection, names),
+          body: agentAccessSentence(
+            connection,
+            names,
+            places.tasks
+              ? this.snapshot.machines.find((m) => m.id === mockMainDeviceId)?.name
+              : null,
+          ),
           occurredAt: this.now().toISOString(),
         },
         ...(this.snapshot.agentAccessNotices ?? []),
@@ -13436,6 +13489,7 @@ class MockHostState {
     name: string,
     homeRunnerId?: string | null,
     preferredRunnerId?: string | null,
+    madeFor?: string,
   ): Promise<import("../host/client.js").BrowserProfileSummary> {
     const homes = this.snapshot.browserProfileHomes;
     if (homeRunnerId != null && !homes?.includes(homeRunnerId))
@@ -13469,6 +13523,7 @@ class MockHostState {
       });
     const profile = {
       homeRunnerId: home,
+      ...(madeFor ? { madeFor } : {}),
       id: createId("browserProfile"),
       name: outsideName(name, 120) || "Browser profile",
     };

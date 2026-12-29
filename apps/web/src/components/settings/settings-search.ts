@@ -32,10 +32,11 @@ interface SearchAvailability {
 const aliases: Partial<Record<SettingsSection, string>> = {
   ai: "providers engines models mcp servers computer work location codex claude cursor opencode ollama install update automatic updates version",
   devices:
-    "computers phones mac iphone android signed in computer use apps folders files commands screen app approval rules ask first full access no access permissions",
+    "browsers profiles computers phones mac iphone android signed in computer use apps folders files commands screen app approval rules ask first full access no access permissions",
   plugins:
     "tools accounts rules agent access read only specific tools integrations services install catalog update messages calendar contacts reminders",
-  "external-agents": "external agents grant selected access ask me",
+  "external-agents":
+    "external connected agents connect disconnect stop resume grant selected access ask me claude chatgpt",
   account: "sign out",
   company: "work leave limits",
   messaging: "slack imessage",

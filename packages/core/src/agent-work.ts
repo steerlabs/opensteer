@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import { DeviceThingSchema } from "./device-thing.js";
 import { z } from "zod";
 import {
@@ -113,6 +114,16 @@ export const AgentOperationFailureSchema = z.object({
 });
 export type AgentOperationFailure = z.infer<typeof AgentOperationFailureSchema>;
 
+/** A page as it was when the operation ended. No path, query or fragment. */
+export const AgentOperationPageSchema = z.object({
+  tabId: TabIdSchema,
+  title: z.string().max(255),
+  site: z.string().max(255),
+});
+export type AgentOperationPage = z.infer<typeof AgentOperationPageSchema>;
+
+const reasonView = z.string().min(1).max(2_000).optional().catch(undefined);
+
 /**
  * One operation as the person's activity list shows it.
  *
@@ -134,6 +145,9 @@ export const AgentOperationViewSchema = z.object({
   createdAt: z.iso.datetime({ offset: true }),
   handedOffAt: z.iso.datetime({ offset: true }).nullable(),
   completedAt: z.iso.datetime({ offset: true }).nullable(),
+  page: AgentOperationPageSchema.optional().catch(undefined),
+  agentReason: reasonView,
+  canReadCalls: z.boolean().optional().catch(undefined),
   /** For a failed or unknown operation, when the Home kept why. */
   failure: AgentOperationFailureSchema.optional().catch(undefined),
   /** The browser tab it worked in, when the Home recorded it with the outcome. */
@@ -148,8 +162,16 @@ export type AgentOperationView = z.infer<typeof AgentOperationViewSchema>;
  */
 export const agentActingWindowMs = 15_000;
 
+/** The agent's own words on a single line of activity. */
+export function agentReasonLine(reason: string): string {
+  const text = outsideName(reason, 2000);
+  return text.length > 160 ? outsideName(text, 159) + "…" : text;
+}
+
 /** One operation a connected agent is running now, as the Home describes it. */
 export const AgentLiveOperationSchema = z.object({
+  /** Only on the newest operation still running, for the owner. */
+  agentReason: z.string().min(1).max(160).optional().catch(undefined),
   id: AgentOperationIdSchema,
   tool: z.string().min(1).max(100),
   target: AgentOperationTargetViewSchema,
@@ -173,8 +195,8 @@ export type AgentLivePlace = z.infer<typeof AgentLivePlaceSchema>;
  * sent when any of it changes and for each agent with open work as a socket attaches. The Home's
  * process is the one authority on it: work runs there, so a restart that forgets it is the truth
  * (nothing from before can still act). The agent's own thinking between calls is never seen;
- * `acting` says only what the Home can prove: an operation runs, a raw browser connection is
- * open, or one of them ended within `agentActingWindowMs`.
+ * `acting` says only what the Home can prove: an operation runs or ended recently, or a browser
+ * connection opened or sent a command within `agentActingWindowMs`.
  *
  * Whether the person stopped it is not here: that is durable, on the connection
  * (`AgentConnection.stoppedAt`).
@@ -202,6 +224,28 @@ export const AgentLiveSchema = z.object({
 });
 export type AgentLive = z.infer<typeof AgentLiveSchema>;
 
+export function agentResumeReason(label: string) {
+  return `Resume ${outsideName(label, 120)} to go on.`;
+}
+
+export function queuedForAgentLine(label: string) {
+  return `Queued · ${agentResumeReason(label)}`;
+}
+
+/** A settled task whose queue is stopped, or whose most recent run was interrupted. */
+export function taskStopped(task: {
+  status: string;
+  inputQueuePaused: boolean;
+  latestRunStatus?: string | null | undefined;
+  queuedForAgent?: string | null | undefined;
+}) {
+  return (
+    !task.queuedForAgent &&
+    task.status === "idle" &&
+    (task.latestRunStatus === "interrupted" || task.inputQueuePaused)
+  );
+}
+
 /**
  * One command an agent sent through the door, as the person's activity list shows it beside the
  * operations: the Home's sentence naming the agent, and what became of it. A command that asked
@@ -213,6 +257,18 @@ export const AgentCommandActivitySchema = z.object({
   type: z.string().min(1).max(100),
   /** "Claude Code, from the task “Tidy up”, renamed a task: “Notes”", in the Home's words. */
   sentence: z.string().min(1).max(600),
+  task: z
+    .object({
+      id: z.string().min(1),
+      title: z.string().min(1).max(255),
+      stopped: z.boolean().optional().catch(undefined),
+      queuedForAgent: z.string().min(1).max(120).optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+  page: AgentOperationPageSchema.optional().catch(undefined),
+  agentReason: reasonView,
+  browserName: z.string().min(1).max(255).optional().catch(undefined),
   status: z.enum([
     "running",
     "done",

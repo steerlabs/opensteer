@@ -1,23 +1,45 @@
 import { personalNoticeLifetimeMs } from "@opensteer/core";
 import { useEffect, useState } from "react";
 import type { PopUps } from "../feedback/index.js";
-import { shouldShowAccessNotice } from "../host/agent-access-notices.js";
+import {
+  accessNoticeScope,
+  onLocalAccessNotice,
+  shouldShowAccessNotice,
+} from "../host/agent-access-notices.js";
+import { agentNamePart, namedAgent } from "../host/agent-work.js";
+import type { SentencePart } from "../host/sentence-parts.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
+import { connectedAgentDistinctions } from "../host/connected-agent-roster.js";
+import { useConnectedAgents } from "./use-connected-agents.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 import { useStandingPopUpIn } from "./use-standing-pop-up.js";
 
 const selectNotices = (snapshot: HostSnapshot) => snapshot.agentAccessNotices;
 
-/** Leave out only the changes this window made. The Home still holds them for every other window. */
+/** Acknowledge a local change by its exact notice ID, including Allow in another live tab. */
 export function useAgentAccessNoticeIn<Icon extends string>(
   popUps: PopUps<Icon>,
   client: HostClient,
   open: (connectionId: string) => void,
   reportFailure: (action: string) => (error: unknown) => void,
+  askDisconnect: (agent: SentencePart, confirm: () => void, cancel: () => void) => void,
 ) {
+  const scope = useHostSelector(client, accessNoticeScope);
   const notices = useHostSelector(client, selectNotices);
   const [visible, setVisible] = useState<{ client: HostClient; ids: Set<string> }>();
+  useEffect(
+    () =>
+      onLocalAccessNotice(client, (id) => {
+        setVisible((previous) => {
+          if (previous?.client !== client || !previous.ids.has(id)) return previous;
+          const ids = new Set(previous.ids);
+          ids.delete(id);
+          return { client, ids };
+        });
+      }),
+    [client, scope],
+  );
   useEffect(() => {
     if (!notices?.length) {
       setVisible(undefined);
@@ -61,6 +83,10 @@ export function useAgentAccessNoticeIn<Icon extends string>(
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const { connections } = useConnectedAgents(notice ? client : null);
+  const connection = connections?.find((row) => row.id === notice?.agentConnectionId);
+  const distinction =
+    notice && connectedAgentDistinctions(connections ?? []).get(notice.agentConnectionId);
   function close() {
     if (!notice) return;
     void client
@@ -93,13 +119,24 @@ export function useAgentAccessNoticeIn<Icon extends string>(
           }),
       );
   }
+  // Acting on a pop-up takes it away. Cancel brings the same notice back if it still stands.
+  const [attempt, showAgain] = useState(0);
   useStandingPopUpIn(
     popUps,
-    `agent-access:${notice?.id ?? ""}`,
+    `agent-access:${notice?.id ?? ""}:${attempt}`,
     notice
       ? {
-          title: notice.body,
-          action: { label: "Disconnect", run: remove },
+          layout: "agent-access",
+          title: distinction ? `${notice.body} · ${distinction}` : notice.body,
+          action: connection
+            ? {
+                label: "Disconnect",
+                run: () =>
+                  askDisconnect(agentNamePart(namedAgent(connection)), remove, () =>
+                    showAgain((value) => value + 1),
+                  ),
+              }
+            : null,
           onOpen: () => {
             open(notice.agentConnectionId);
             close();

@@ -1,4 +1,11 @@
-import { deleteAgentAccessNotices, recordAgentAccess } from "./agent-access-notices.js";
+import {
+  deleteAgentAccessNotices,
+  expireAgentAccessNotices,
+  recordAgentAccess,
+} from "./agent-access-notices.js";
+import { lockBrowserHomeRunner } from "./browser-home-store.js";
+import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
+import type { RunnerId } from "@opensteer/core";
 import { renewConnectionWatches } from "./trigger-store.js";
 import { assertRaisedWithinCeiling } from "./access-ceiling.js";
 import {
@@ -12,15 +19,21 @@ import { activePersonalMutation, commitPersonalMutation } from "./personal-mutat
 import {
   AgentConnectionIdSchema,
   AgentGrantSchema,
+  BrowserProfileIdSchema,
+  agentGrantMaxResources,
   AppIdSchema,
   agentGrantAllowsTasks,
   chatAddRefusals,
   chatConsentRefusal,
   connectionModeRefusal,
   chatGrantShape,
+  signInCopyConsentVersion,
   OpensteerError,
   raisedBeforeEffect,
   agentConnectionWidened,
+  agentGrantBeyond,
+  agentGrantHolds,
+  directWorkConsentVersion,
   everythingAgentGrant,
   agentGrantNarrowed,
   agentGrantResourceKey,
@@ -72,12 +85,14 @@ import {
   outstandingAttempts,
   publishEndedConnections,
   revokePluginChildren,
+  standardCdpSilentMs,
 } from "./connection-disconnect.js";
 import { assertCompared, comparedDigest, jsonValue } from "./store-primitives.js";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
 import {
   admitExecution,
   assertPluginDelegation,
+  beginCloudOrder,
   connectionGrantsAsHeld,
   intersectHeldGrants,
   grantAsHeld,
@@ -93,6 +108,7 @@ import {
   bridgeStoredExpiry,
   connectionActive,
   expiresByTime,
+  liveConnection,
   liveMcpParent,
   pluginEndedUnrevoked,
 } from "./connection-liveness.js";
@@ -110,12 +126,22 @@ import {
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { channelProviderCatalog, type ChannelAccountId } from "@opensteer/channel-core";
 
+const consentToAskAnew = (version: number) => Math.min(version, directWorkConsentVersion);
+
 interface AgentConnectionEdit {
+  readonly newBrowser?: {
+    readonly homeRunnerId: RunnerId | null;
+    readonly refresh?: (() => Promise<void>) | undefined;
+    readonly erased?: ((id: string) => boolean) | undefined;
+    readonly orderFor?: (label: string) => Promise<HostedConsentOrder | null>;
+  };
   readonly connectionId: string;
   readonly expectedRevision: number;
   readonly label?: string;
   readonly accessMode?: AgentConnection["accessMode"];
   readonly grant?: AgentGrant;
+  /** The person's app showed them `browserProfileAccessWarning` beside what they gave. */
+  readonly sawSignInWarning?: boolean;
   /** What the person read and said yes to (`connectionCompared`). */
   readonly compared?: string | undefined;
 }
@@ -214,9 +240,12 @@ async function pluginConnectionChange(
     db,
     userId,
     sides.flatMap(({ grant, parent }) => [grant, parent?.grant ?? everythingAgentGrant]),
+    sides.flatMap(({ parentConnectionId: id }) => [id ?? "", id ?? ""]),
   );
   const [after, before] = sides.map(({ accessMode, parent }, index) => ({
-    grant: intersectHeldGrants(grants[index * 2]!, grants[index * 2 + 1]!),
+    grant: parent
+      ? intersectHeldGrants(grants[index * 2]!, grants[index * 2 + 1]!)
+      : grants[index * 2]!,
     accessMode: minThreadAccessMode(accessMode, parent?.accessMode),
   }));
   return {
@@ -243,6 +272,24 @@ function pluginBindingRecord(database: Kysely<DatabaseSchema>, owner: UserId, pl
     .where("id", "=", pluginId)
     .where("deleting", "=", false)
     .executeTakeFirst();
+}
+
+/** Main-computer files come with Tasks. A legacy file entry never granted them. */
+export async function grantForStorage(
+  database: Kysely<DatabaseSchema>,
+  grant: AgentGrant,
+): Promise<AgentGrant> {
+  if (grant.scope !== "selected" || !grant.files?.length) return grant;
+  const main = await database
+    .selectFrom("devices")
+    .select("id")
+    .where("kind", "=", "home")
+    .where("removedAt", "is", null)
+    .executeTakeFirst();
+  if (!main || !grant.files.includes(main.id)) return grant;
+  const { files, ...rest } = grant;
+  const kept = files.filter((id) => id !== main.id);
+  return kept.length ? { ...rest, files: kept } : rest;
 }
 
 export class AgentConnectionStore {
@@ -342,7 +389,7 @@ export class AgentConnectionStore {
       : undefined;
     const previous = await this.#readActiveBinding(userId, plugin);
     const change = await pluginConnectionChange(this.database, userId, previous, {
-      grant: AgentGrantSchema.parse(input.connection.grant),
+      grant: await grantForStorage(this.database, AgentGrantSchema.parse(input.connection.grant)),
       accessMode: input.connection.accessMode,
       parentConnectionId: agentId ?? null,
       parent,
@@ -387,11 +434,14 @@ export class AgentConnectionStore {
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (!input.connection) return { originConnectionId, connection: input.connection };
-    const grant = AgentGrantSchema.parse(input.connection.grant);
+    const grant = await grantForStorage(
+      this.database,
+      AgentGrantSchema.parse(input.connection.grant),
+    );
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    return { originConnectionId, connection: input.connection };
+    return { originConnectionId, connection: { ...input.connection, grant } };
   }
 
   async bindPlugin(input: {
@@ -512,8 +562,9 @@ export class AgentConnectionStore {
         return;
       }
       let accessMode = chosen.accessMode;
-      // As it was sent, or for one that is inherited exactly as it is stored.
+      // Inherit the stored grant unchanged.
       let grant = AgentGrantSchema.parse(chosen.grant);
+      if (!inherit) grant = await grantForStorage(tx, grant);
       const execution =
         publisher ??
         (parentConnectionId
@@ -524,7 +575,8 @@ export class AgentConnectionStore {
           : undefined);
       if (execution) {
         if (inherit && execution.agentConnection) {
-          const [held] = await connectionGrantsAsHeld(tx, input.userId, [grant]);
+          const root = parentConnectionId ?? "";
+          const [held] = await connectionGrantsAsHeld(tx, input.userId, [grant], [root]);
           grant = agentGrantNarrowed(grant, execution.agentConnection.grant)
             ? intersectHeldGrants(held!, execution.agentConnection.grant)
             : grant;
@@ -620,8 +672,57 @@ export class AgentConnectionStore {
     };
   }
 
-  /** `consentVersion` 2: the person chose what it gets on the grant screen. */
+  async #checkConsent(database: Kysely<DatabaseSchema>, input: ConsentCheck) {
+    await requirePersonalOwner(database, input.userId);
+    const evidence = input.identityAtConsent;
+    if (input.directoryIssuer && evidence && evidence.kind !== "unverified") {
+      const directory = await new AgentConnectionStore(database, this.now).loadDirectory(
+        input.directoryIssuer,
+      );
+      if (directory && !isIdentityStillVerified(evidence, directory)) {
+        throw new OpensteerError({
+          code: "conflict",
+          reason: agentConnectionConsentRefusals.verificationChanged,
+          message: agentConnectionVerificationChangedMessage,
+        });
+      }
+    }
+    const grant = await grantForStorage(database, AgentGrantSchema.parse(input.grant));
+    const { accessMode } = input;
+    assertConnectionMode("agent", accessMode);
+    await assertGrantable(database, input.userId, grant);
+    return grant;
+  }
+
+  /** Check before asking the Account, then check again inside the commit. Never hold
+   * the personal mutation transaction across an Account call or a catalog refresh. */
+  async #orderBrowser(input: ConsentCheck & { connectionId?: string }, scope: DisposableStack) {
+    if (!input.newBrowser?.order) return null;
+    const grant = await this.#checkConsent(this.database, input);
+    if (grant.scope !== "selected" || grant.resources.length >= agentGrantMaxResources)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Choose selected access with room for a browser.",
+      });
+    if (
+      input.connectionId &&
+      (await this.database
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", input.connectionId)
+        .executeTakeFirst())
+    )
+      return "replay";
+    beginCloudOrder(scope, input.userId);
+    return input.newBrowser.order();
+  }
+
+  /**
+   * `consentVersion` 2: the person chose what it gets on the grant screen; 3 where that screen
+   * says it showed them `browserProfileAccessWarning` too.
+   */
   async create(input: {
+    readonly newBrowser?: NewBrowser | undefined;
     userId: UserId;
     label: string;
     clientName: string;
@@ -630,32 +731,25 @@ export class AgentConnectionStore {
     /** Until when it may finish signing in; `agentConnectionSignInWindowMilliseconds` by default. */
     expiresAt?: Date;
     grant: AgentGrant;
+    sawSignInWarning?: boolean;
     clientFingerprint?: string;
     redirectUri?: string;
     /** Who the person was shown at consent. */
     identityAtConsent?: AgentConnectionIdentityAtConsent;
     directoryIssuer?: string;
   }): Promise<AgentConnection> {
-    return commitPersonalMutation(this.database, async (tx, mutation) => {
+    using scope = new DisposableStack();
+    const ordered = await this.#orderBrowser(input, scope);
+    if (ordered && ordered !== "replay")
+      input = {
+        ...input,
+        grant: includingBrowser(input.grant, ordered.profileId),
+        newBrowser: undefined,
+      };
+    return await commitPersonalMutation(this.database, async (tx, mutation) => {
       mutation.react({ type: "agentGrantChanged" });
-      await requirePersonalOwner(tx, input.userId);
-      const evidence = input.identityAtConsent;
-      if (input.directoryIssuer && evidence && evidence.kind !== "unverified") {
-        const directory = await new AgentConnectionStore(tx, this.now).loadDirectory(
-          input.directoryIssuer,
-        );
-        if (directory && !isIdentityStillVerified(evidence, directory)) {
-          throw new OpensteerError({
-            code: "conflict",
-            reason: agentConnectionConsentRefusals.verificationChanged,
-            message: agentConnectionVerificationChangedMessage,
-          });
-        }
-      }
-      const grant = AgentGrantSchema.parse(input.grant);
+      const grant = await this.#checkConsent(tx, input);
       const { accessMode } = input;
-      assertConnectionMode("agent", accessMode);
-      await assertGrantable(tx, input.userId, grant);
       const row = await tx
         .insertInto("agentConnections")
         .values({
@@ -674,7 +768,7 @@ export class AgentConnectionStore {
           lastUsedAt: null,
           revokedAt: null,
           grant: jsonValue(grant),
-          consentVersion: 2,
+          consentVersion: input.sawSignInWarning ? signInCopyConsentVersion : 2,
           clientFingerprint: input.clientFingerprint ?? null,
           redirectUri: input.redirectUri ?? null,
           identityAtConsent: input.identityAtConsent
@@ -687,7 +781,10 @@ export class AgentConnectionStore {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
-      const connection = view(row, "active");
+      await expireAgentAccessNotices(tx, row.createdAt);
+      if (ordered && ordered !== "replay") await recordHostedConsent(tx, row, ordered);
+      // Told with the browser made for it.
+      const connection = view(await giveNewBrowser(tx, row, input.newBrowser), "active");
       await recordAgentAccess(tx, mutation, connection, row.createdAt);
       return connection;
     });
@@ -698,46 +795,61 @@ export class AgentConnectionStore {
    * OAuth connection; an idempotent replay within the 10-minute window returns the same row.
    */
   async createToken(input: {
+    readonly newBrowser?: NewBrowser | undefined;
     readonly userId: UserId;
     readonly connectionId: string;
     readonly label: string;
     readonly accessMode: AgentConnection["accessMode"];
     readonly grant: AgentGrant;
+    readonly sawSignInWarning?: boolean;
     readonly tokenHash: string;
   }): Promise<{ readonly connection: AgentConnection; readonly created: boolean }> {
-    return commitPersonalMutation(this.database, async (tx, mutation) => {
+    using scope = new DisposableStack();
+    const ordered = await this.#orderBrowser(input, scope);
+    const hostedConsentProfileId =
+      ordered && ordered !== "replay" ? BrowserProfileIdSchema.parse(ordered.profileId) : null;
+    return await commitPersonalMutation(this.database, async (tx, mutation) => {
       mutation.react({ type: "agentGrantChanged" });
       await requirePersonalOwner(tx, input.userId);
       assertConnectionMode("agent", input.accessMode);
-      const grant = AgentGrantSchema.parse(input.grant);
-      await assertGrantable(tx, input.userId, grant);
+      const grant = await grantForStorage(tx, AgentGrantSchema.parse(input.grant));
+      const granted = hostedConsentProfileId
+        ? includingBrowser(grant, hostedConsentProfileId)
+        : grant;
+      await assertGrantable(tx, input.userId, granted);
       const now = this.now();
       const cleanLabel = outsideName(input.label, 120) || "Agent";
-      const inserted = await tx
-        .insertInto("agentConnections")
-        .values({
-          id: input.connectionId,
-          userId: input.userId,
-          label: cleanLabel,
-          clientName: outsideName(input.label, 100) || "Agent",
-          accessMode: input.accessMode,
-          credential: "token",
-          resource: agentConnectionResource.any,
-          createdAt: now,
-          connectedAt: now,
-          expiresAt: new Date(now.getTime() + agentConnectionIdleMilliseconds),
-          lastUsedAt: null,
-          revokedAt: null,
-          grant: jsonValue(grant),
-          consentVersion: 2,
-          clientFingerprint: null,
-          redirectUri: null,
-          identityAtConsent: null,
-        })
-        .onConflict((conflict) => conflict.column("id").doNothing())
-        .returningAll()
-        .executeTakeFirst();
+      const inserted =
+        ordered === "replay"
+          ? undefined
+          : await tx
+              .insertInto("agentConnections")
+              .values({
+                id: input.connectionId,
+                userId: input.userId,
+                label: cleanLabel,
+                clientName: outsideName(input.label, 100) || "Agent",
+                accessMode: input.accessMode,
+                credential: "token",
+                resource: agentConnectionResource.any,
+                createdAt: now,
+                connectedAt: now,
+                expiresAt: new Date(now.getTime() + agentConnectionIdleMilliseconds),
+                lastUsedAt: null,
+                revokedAt: null,
+                hostedConsentProfileId,
+                grant: jsonValue(granted),
+                consentVersion: input.sawSignInWarning ? signInCopyConsentVersion : 2,
+                clientFingerprint: null,
+                redirectUri: null,
+                identityAtConsent: null,
+              })
+              .onConflict((conflict) => conflict.column("id").doNothing())
+              .returningAll()
+              .executeTakeFirst();
       if (inserted) {
+        await expireAgentAccessNotices(tx, now);
+        if (ordered && ordered !== "replay") await recordHostedConsent(tx, inserted, ordered);
         await tx
           .insertInto("agentConnectionTokens")
           .values({
@@ -749,7 +861,10 @@ export class AgentConnectionStore {
             retiredAt: null,
           })
           .execute();
-        const connection = view(inserted, "active");
+        const connection = view(
+          await giveNewBrowser(tx, inserted, hostedConsentProfileId ? undefined : input.newBrowser),
+          "active",
+        );
         await recordAgentAccess(tx, mutation, connection, now);
         return { connection, created: true };
       }
@@ -765,7 +880,10 @@ export class AgentConnectionStore {
         existing.revokedAt === null &&
         existing.label === cleanLabel &&
         existing.accessMode === input.accessMode &&
-        isDeepStrictEqual(AgentGrantSchema.parse(existing.grant), grant) &&
+        isDeepStrictEqual(
+          AgentGrantSchema.parse(existing.grant),
+          await replayGrant(tx, existing, grant, input.newBrowser),
+        ) &&
         now.getTime() - existing.createdAt.getTime() <= agentConnectionSignInWindowMilliseconds
       ) {
         return { connection: view(existing, "active"), created: false };
@@ -784,7 +902,7 @@ export class AgentConnectionStore {
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       mutation.react({ type: "agentGrantChanged" });
       await requirePersonalOwner(tx, input.userId);
-      const grant = AgentGrantSchema.parse(input.grant);
+      const grant = await grantForStorage(tx, AgentGrantSchema.parse(input.grant));
       assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
       const account = await tx
         .selectFrom("channelAccounts")
@@ -843,6 +961,7 @@ export class AgentConnectionStore {
           throw error;
         });
       const connection = view(row, "active");
+      await expireAgentAccessNotices(tx, row.createdAt);
       await recordAgentAccess(tx, mutation, connection, row.createdAt);
       return connection;
     });
@@ -913,6 +1032,45 @@ export class AgentConnectionStore {
     });
   }
 
+  async #stopPending(id: string, stoppedAt: Date): Promise<boolean> {
+    const attempts = await connectionAttempts(this.database, id, { stoppedAt });
+    return outstandingAttempts(attempts).length > 0;
+  }
+
+  // Only subscriptions to a final notice. Neither admission nor the list reads this map.
+  readonly #stopWatches = new Map<string, { userId: UserId; stoppedAt: Date }>();
+
+  /** Called before announcing Stop and again for a Stop recovered at startup. */
+  async watchStop(userId: UserId, id: string, stoppedAt: Date): Promise<void> {
+    // A failed first read leaves the subscription for maintenance to check again.
+    let pending = true;
+    try {
+      pending = await this.#stopPending(id, stoppedAt);
+    } finally {
+      if (pending) this.#stopWatches.set(id, { userId, stoppedAt });
+      else this.#stopWatches.delete(id);
+    }
+  }
+
+  /** Consume each subscription once. Resume, another Stop and Disconnect retire it silently. */
+  async publishFinishedStops(publish: (userId: UserId) => void): Promise<void> {
+    for (const [id, watch] of this.#stopWatches) {
+      if (await this.#stopPending(id, watch.stoppedAt)) continue;
+      const current = await this.database
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", id)
+        .where("userId", "=", watch.userId)
+        .where("stoppedAt", "=", watch.stoppedAt)
+        .where("revokedAt", "is", null)
+        .where("expiresAt", ">", this.now())
+        .executeTakeFirst();
+      if (this.#stopWatches.get(id) !== watch) continue;
+      this.#stopWatches.delete(id);
+      if (current) publish(watch.userId);
+    }
+  }
+
   async nextMaintenance(retryAt: Date): Promise<Date | null> {
     const { rows } = await sql<{ next: Date | null }>`
       select least(
@@ -924,10 +1082,23 @@ export class AgentConnectionStore {
           where (cleanup_requested_at is not null and cleanup_completed_at is null)
             or (removed_at is null and ${chatEndedUnrevoked(this.now())})
             or ${pluginEndedUnrevoked(this.now())}
-        ))
+        )),
+        (select min(cleanup_requested_at) + ${`${standardCdpSilentMs} milliseconds`}::interval
+          from agent_connections
+          where cleanup_requested_at is not null and cleanup_completed_at is null
+            and cleanup_requested_at + ${`${standardCdpSilentMs} milliseconds`}::interval
+              > ${this.now()}::timestamptz)
       ) as next
     `.execute(this.database);
-    return rows[0]?.next ?? null;
+    const next = rows[0]?.next ?? null;
+    if (!this.#stopWatches.size) return next;
+    // A device may stay away for days. The clock schedules reads, never a change of state.
+    const now = this.now().getTime();
+    const recent = [...this.#stopWatches.values()].some(
+      ({ stoppedAt }) => now - stoppedAt.getTime() < 30_000,
+    );
+    const check = new Date(now + (recent ? 1000 : 30_000));
+    return next && next < check ? next : check;
   }
 
   /**
@@ -1095,9 +1266,11 @@ export class AgentConnectionStore {
       .selectFrom("agentConnections")
       .selectAll()
       .select(
-        grantCoverage(sql`agent_connections."grant"`, sql`agent_connections.user_id`).as(
-          "coverage",
-        ),
+        grantCoverage(
+          sql`agent_connections."grant"`,
+          sql`agent_connections.user_id`,
+          sql`agent_connections.id`,
+        ).as("coverage"),
       )
       .where((eb) =>
         eb(
@@ -1192,8 +1365,15 @@ export class AgentConnectionStore {
     // Derived from the durable cleanup record and what its lineage still holds.
     return Promise.all(
       rows.map(async ({ connectionState: chatState, ...row }) => {
-        const view = (input: Selectable<AgentConnectionTable>, state: AgentConnectionState) =>
-          connectionView(input, state, facts.get(row.id));
+        const view = async (
+          input: Selectable<AgentConnectionTable>,
+          state: AgentConnectionState,
+        ) => {
+          const connection = connectionView(input, state, facts.get(row.id));
+          if (state === "active" && row.stoppedAt && !row.bridgeAccountId)
+            connection.stopPending = await this.#stopPending(row.id, row.stoppedAt);
+          return connection;
+        };
         const chat = row.bridgeAccountId !== null;
         // A chat reads as what it is: live is active, waiting is paused, ended is stopping until
         // nothing in its lineage is outstanding, then stopped. It never reads as active once it
@@ -1246,13 +1426,56 @@ export class AgentConnectionStore {
     userId: UserId,
     input: AgentConnectionEdit,
   ): Promise<{ readonly connection: AgentConnection; readonly narrowed: boolean }> {
-    return commitPersonalMutation(this.database, async (tx, mutation) => {
+    // Account calls cannot hold Home locks. Check first, then repeat under the family lock.
+    using scope = new DisposableStack();
+    let ordered: HostedConsentOrder | "existing" | null = null;
+    if (input.newBrowser?.orderFor) {
+      await requirePersonalOwner(this.database, userId);
+      const current = await this.database
+        .selectFrom("agentConnections")
+        .selectAll()
+        .where("userId", "=", userId)
+        .where("id", "=", input.connectionId)
+        .executeTakeFirst();
+      if (!current || !connectionActive(current, this.now()))
+        throw new OpensteerError({
+          code: "not_found",
+          message: "This agent is no longer connected.",
+        });
+      const grant = await grantForStorage(this.database, browserEditGrant(current, input));
+      await assertGrantable(this.database, userId, grant, current.grant);
+      assertConnectionMode("agent", input.accessMode ?? current.accessMode);
+      assertRaisedWithinCeiling(
+        this.database,
+        current.accessMode,
+        input.accessMode ?? current.accessMode,
+      );
+      let existing = await dedicatedBrowser(
+        this.database,
+        userId,
+        current.id,
+        input.newBrowser.erased,
+      );
+      if (existing?.hostedBrowserId && input.newBrowser.refresh) {
+        await input.newBrowser.refresh();
+        existing = await dedicatedBrowser(
+          this.database,
+          userId,
+          current.id,
+          input.newBrowser.erased,
+        );
+      }
+      if (!existing) beginCloudOrder(scope, userId);
+      ordered = existing ? "existing" : await input.newBrowser.orderFor(current.label);
+    }
+    return await commitPersonalMutation(this.database, async (tx, mutation) => {
       const family = await lockConnectionFamily(tx, input.connectionId);
-      const { changed, before, after, ...result } = await this.#writeUpdate(tx, userId, input);
+      const { changed, asksAnew, before, after, row, localBrowser, hostedBrowser, ...result } =
+        await this.#writeUpdate(tx, userId, input, ordered);
+      if (input.newBrowser) mutation.bumpResource("browser-profile");
       if (changed) {
         mutation.react({ type: "agentGrantChanged" });
-        if (input.grant)
-          await recordAgentAccess(tx, mutation, result.connection, this.now(), { before, after });
+        if (input.grant) await expireAgentAccessNotices(tx, this.now());
         const children = family.filter(
           (row) => row.id !== input.connectionId && row.revokedAt === null,
         );
@@ -1262,6 +1485,7 @@ export class AgentConnectionStore {
             .updateTable("agentConnections")
             .set({
               grantRevision: child.grantRevision + 1,
+              ...(asksAnew ? { consentVersion: consentToAskAnew(child.consentVersion) } : {}),
               ...(result.narrowed
                 ? narrowedTo(child.grantRevision + 1, result.connection.accessMode, now)
                 : {}),
@@ -1270,16 +1494,43 @@ export class AgentConnectionStore {
             .execute();
         }
         const affected = [input.connectionId, ...children.map((child) => child.id)];
-        await closeObsoleteAgentOperationRequests(tx, affected, now);
+        // Operations precede the runner and hosted profile. Requests precede profile creation.
+        let lockedHome: RunnerId | undefined;
+        await closeObsoleteAgentOperationRequests(tx, affected, now, async () => {
+          if (localBrowser)
+            lockedHome = await lockBrowserHomeRunner(
+              tx,
+              userId,
+              localBrowser.homeRunnerId ?? undefined,
+            );
+          if (hostedBrowser || localBrowser) await forgetReplacedBrowser(tx, row, hostedBrowser);
+          if (hostedBrowser) await recordHostedConsent(tx, row, hostedBrowser);
+        });
         // Its proposals it may no longer ask for close with the change (D5).
         for (const connectionId of affected)
           await closeLostConnectionProposals(tx, { ownerUserId: userId, connectionId, all: false });
+        if (lockedHome)
+          result.connection = view(await giveBrowserOnLockedHome(tx, row, lockedHome), "active");
+        if (input.grant) {
+          const { grant, id } = result.connection;
+          await recordAgentAccess(tx, mutation, result.connection, now, {
+            before,
+            after: lockedHome
+              ? (await connectionGrantsAsHeld(tx, userId, [grant], [id]))[0]!
+              : after,
+          });
+        }
       }
       return result;
     });
   }
 
-  async #writeUpdate(tx: Transaction<DatabaseSchema>, userId: UserId, input: AgentConnectionEdit) {
+  async #writeUpdate(
+    tx: Transaction<DatabaseSchema>,
+    userId: UserId,
+    input: AgentConnectionEdit,
+    ordered: HostedConsentOrder | "existing" | null,
+  ) {
     await requirePersonalOwner(tx, userId);
     const found = await tx
       .selectFrom("agentConnections")
@@ -1315,7 +1566,30 @@ export class AgentConnectionStore {
         reason: "revision-changed",
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
-    const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
+    let localBrowser: NewBrowser | undefined;
+    let hostedBrowser: HostedConsentOrder | undefined;
+    let grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
+    if (input.newBrowser) {
+      grant = browserEditGrant(current, input);
+      const existing = await dedicatedBrowser(tx, userId, current.id, input.newBrowser.erased);
+      if (existing) {
+        if (
+          !grant.resources.some((r) => r.kind === "browser-profile" && r.profileId === existing.id)
+        )
+          grant = includingBrowser(grant, existing.id);
+      } else if (ordered === "existing") {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This browser was removed. Try again.",
+        });
+      } else if (ordered) {
+        grant = includingBrowser(grant, ordered.profileId);
+        hostedBrowser = ordered;
+      } else {
+        localBrowser = input.newBrowser;
+      }
+    }
+    if (input.grant) grant = await grantForStorage(tx, grant);
     if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)
@@ -1325,20 +1599,47 @@ export class AgentConnectionStore {
     assertConnectionMode(current.bridgeAccountId === null ? "agent" : "chat", accessMode);
     // What each grant covers now, read together: removing or replacing a covering resource
     // withdraws what it covered, and replacing named things with one that covers them does not.
-    const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
+    const root = current.parentConnectionId ?? current.id;
+    const grants = [current.grant, grant];
+    const [held, next] = await connectionGrantsAsHeld(tx, userId, grants, [root, root]);
     assertCompared(input.compared, connectionCompared(current, held!, next!));
     const narrowed =
       agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
     if (
       current.principalKind === "plugin" &&
-      (agentGrantNarrowed(grant, current.grant) ||
+      (agentGrantNarrowed(grant, current.grant.scope === "everything" ? held! : current.grant) ||
         !threadAccessModeAtMost(accessMode, current.accessMode))
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    const changed = !isDeepStrictEqual(current.grant, grant) || current.accessMode !== accessMode;
+    const changed =
+      !!localBrowser ||
+      !isDeepStrictEqual(current.grant, grant) ||
+      current.accessMode !== accessMode;
+    // More browsers than the person's yes was about: without the sentence beside them, one that
+    // copies sign-ins asks again. A whole computer counts by itself, as it adds later ones.
+    const more = agentGrantBeyond(next!, held!);
+    // A whole phone does not add browsers. A live computer includes its Guest browser.
+    const computers = new Set(
+      next?.scope === "selected"
+        ? next.resources.flatMap((r) => (r.kind === "guest-browser" ? [r.deviceId] : []))
+        : [],
+    );
+    const asksAnew =
+      !input.sawSignInWarning &&
+      (!!localBrowser ||
+        more.everything ||
+        more.resources.some(({ kind }) => kind === "browser-profile") ||
+        (grant.scope === "selected" &&
+          grant.resources.some(
+            (r) =>
+              r.kind === "device" &&
+              computers.has(r.deviceId) &&
+              !agentGrantHolds(current.grant, r),
+          )));
     const row = await tx
       .updateTable("agentConnections")
       .set({
+        ...(asksAnew ? { consentVersion: consentToAskAnew(current.consentVersion) } : {}),
         label:
           input.label === undefined
             ? current.label
@@ -1364,10 +1665,14 @@ export class AgentConnectionStore {
               ? "paused"
               : "active",
       ),
+      row,
+      localBrowser,
+      hostedBrowser,
       before: held!,
       after: next!,
       narrowed,
       changed,
+      asksAnew,
     };
   }
   /**
@@ -1975,4 +2280,202 @@ function cleanIdentityNames<Identity extends object>(identity: Identity): Identi
  */
 export function pluginBindingChanged(tx: PersonalMutationTransaction, ownerUserId: UserId) {
   activePersonalMutation(tx)?.react({ type: "pluginBindingChanged", ownerUserId });
+}
+
+export type HostedConsentOrder = { readonly profileId: string } & (
+  | { readonly made: false }
+  | {
+      readonly made: true;
+      readonly browserId: string;
+      readonly sessionId: import("@opensteer/protocol").BrowserSessionId;
+    }
+);
+
+// Only an edit can replace an earlier browser. Lock the old and incoming rows together.
+// An erased profile can stay in the catalog and be merely unlisted after a restart.
+async function forgetReplacedBrowser(
+  tx: Transaction<DatabaseSchema>,
+  row: Selectable<AgentConnectionTable>,
+  order: HostedConsentOrder | undefined,
+) {
+  const incoming = order?.made ? BrowserProfileIdSchema.parse(order.profileId) : null;
+  const locked = await tx
+    .selectFrom("browserProfiles")
+    .select("id")
+    .where("ownerId", "=", row.userId)
+    .where("archivedAt", "is", null)
+    .where((eb) => {
+      const previous = eb("madeForConnectionId", "=", row.id);
+      return incoming ? eb.or([previous, eb("id", "=", incoming)]) : previous;
+    })
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const previous = locked.filter(({ id }) => id !== incoming);
+  if (previous.length)
+    await tx
+      .updateTable("browserProfiles")
+      .set({ madeForConnectionId: null })
+      .where(
+        "id",
+        "in",
+        previous.map(({ id }) => id),
+      )
+      .execute();
+}
+
+async function recordHostedConsent(
+  tx: Transaction<DatabaseSchema>,
+  row: Selectable<AgentConnectionTable>,
+  order: HostedConsentOrder,
+) {
+  if (!order.made) return;
+  const id = BrowserProfileIdSchema.parse(order.profileId);
+  const profile = await tx
+    .selectFrom("browserProfiles")
+    .select("id")
+    .where("id", "=", id)
+    .where("ownerId", "=", row.userId)
+    .where("hostedBrowserId", "=", order.browserId)
+    .where("madeForConnectionId", "is", null)
+    .where("purpose", "=", "person")
+    .where("archivedAt", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!profile) return;
+  // The hosted catalog installs one session even before the browser opens.
+  const sessions = await tx
+    .selectFrom("browserSessions")
+    .select("id")
+    .where("profileId", "=", id)
+    .limit(2)
+    .execute();
+  if (sessions.length !== 1 || sessions[0]?.id !== order.sessionId) return;
+  if (
+    await tx.selectFrom("personalTabs").select("id").where("profileId", "=", id).executeTakeFirst()
+  )
+    return;
+  const named = JSON.stringify([{ kind: "browser-profile", profileId: id }]);
+  await tx
+    .updateTable("browserProfiles")
+    .set({ madeForConnectionId: row.id, keptFromAgents: false })
+    .where("id", "=", id)
+    .where(
+      sql<boolean>`not exists (select from agent_connections
+      where user_id = ${row.userId} and id <> ${row.id} and ${liveConnection(tx)}
+        and "grant"->'resources' @> ${named}::jsonb)`,
+    )
+    .execute();
+}
+
+type NewBrowser = {
+  readonly homeRunnerId: RunnerId | null;
+  readonly order?: () => Promise<HostedConsentOrder | null>;
+};
+interface ConsentCheck {
+  readonly userId: UserId;
+  readonly accessMode: AgentConnection["accessMode"];
+  readonly grant: AgentGrant;
+  readonly identityAtConsent?: AgentConnectionIdentityAtConsent;
+  readonly directoryIssuer?: string;
+  readonly newBrowser?: NewBrowser | undefined;
+}
+function includingBrowser(grant: AgentGrant, profileId: string) {
+  if (grant.scope !== "selected")
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Choose selected access to create a browser.",
+    });
+  return AgentGrantSchema.parse({
+    ...grant,
+    resources: [...grant.resources, { kind: "browser-profile", profileId }],
+  });
+}
+function browserEditGrant(row: Selectable<AgentConnectionTable>, input: AgentConnectionEdit) {
+  if (
+    row.principalKind !== "mcp" ||
+    row.bridgeAccountId !== null ||
+    row.parentConnectionId !== null ||
+    input.compared !== undefined ||
+    row.grantRevision !== input.expectedRevision ||
+    input.grant?.scope !== "selected" ||
+    input.grant.resources.length >= agentGrantMaxResources
+  )
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Choose a connected agent with room for a browser.",
+    });
+  return input.grant;
+}
+async function dedicatedBrowser(
+  db: Kysely<DatabaseSchema>,
+  owner: UserId,
+  id: string,
+  erased?: (browserId: string) => boolean,
+) {
+  const profile = await db
+    .selectFrom("browserProfiles")
+    .select(["id", "hostedBrowserId"])
+    .where("ownerId", "=", owner)
+    .where("madeForConnectionId", "=", id)
+    .where("archivedAt", "is", null)
+    .where("purpose", "=", "person")
+    .executeTakeFirst();
+  return profile?.hostedBrowserId && erased?.(profile.hostedBrowserId) ? undefined : profile;
+}
+async function giveNewBrowser(
+  tx: Transaction<DatabaseSchema>,
+  row: Selectable<AgentConnectionTable>,
+  browser: NewBrowser | undefined,
+) {
+  if (!browser) return row;
+  const homeRunnerId = await lockBrowserHomeRunner(
+    tx,
+    row.userId,
+    browser.homeRunnerId ?? undefined,
+  );
+  return giveBrowserOnLockedHome(tx, row, homeRunnerId);
+}
+async function giveBrowserOnLockedHome(
+  tx: Transaction<DatabaseSchema>,
+  row: Selectable<AgentConnectionTable>,
+  homeRunnerId: RunnerId,
+) {
+  const profile = await insertBrowserProfileOnLockedHome(tx, {
+    name: { agent: row.label },
+    ownerId: row.userId,
+    homeRunnerId,
+  });
+  await tx
+    .updateTable("browserProfiles")
+    .set({ madeForConnectionId: row.id })
+    .where("id", "=", profile.id)
+    .execute();
+  const grant = includingBrowser(AgentGrantSchema.parse(row.grant), profile.id);
+  return tx
+    .updateTable("agentConnections")
+    .set({ grant: jsonValue(grant) })
+    .where("id", "=", row.id)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+}
+async function replayGrant(
+  tx: Transaction<DatabaseSchema>,
+  existing: Selectable<AgentConnectionTable>,
+  grant: AgentGrant,
+  browser: NewBrowser | undefined,
+) {
+  const profiles = tx
+    .selectFrom("browserProfiles")
+    .select(["id", "homeRunnerId"])
+    .where("ownerId", "=", existing.userId);
+  const profile = await (
+    existing.hostedConsentProfileId
+      ? profiles.where("id", "=", existing.hostedConsentProfileId)
+      : profiles.where("madeForConnectionId", "=", existing.id).orderBy("archivedAt", "desc")
+  ).executeTakeFirst();
+  if (!browser) return profile ? null : grant;
+  return profile && (!browser.homeRunnerId || browser.homeRunnerId === profile.homeRunnerId)
+    ? includingBrowser(grant, profile.id)
+    : null;
 }

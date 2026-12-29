@@ -5,6 +5,8 @@ import {
   requestTitleText,
   runTerminationUnprovenCode,
   taskPlaceOf,
+  queuedForAgentLine,
+  taskStopped,
   type IconName,
   requestOrigin,
   type AgentConnectionId,
@@ -804,7 +806,12 @@ function rowOf(
       tone === "failed" ||
       (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
-  const workLine = chat || onlyStalledChildren ? null : work.line;
+  const workLine =
+    thread.queuedForAgent && tone === "waiting"
+      ? queuedForAgentLine(thread.queuedForAgent)
+      : chat || onlyStalledChildren
+        ? null
+        : work.line;
   const place = taskPlaceOf(thread);
   return {
     threadId: thread.id,
@@ -902,7 +909,7 @@ function taskTone(
 ): Exclude<TaskTone, "asking"> {
   if (thread.runStartHoldReason === "previous-stop-unconfirmed") return "waiting";
   if (work.tone === "working") return "working";
-  if (thread.status === "waiting") return "waiting";
+  if (thread.status === "waiting" || thread.queuedForAgent) return "waiting";
   if (thread.status === "failed") {
     if (options.unprovenStop) return "waiting";
     if (!thread.chat || options.usageLimit || options.unseenFailure) return "failed";
@@ -912,7 +919,7 @@ function taskTone(
   if (work.outstanding && work.stoppable) return "idle";
   if (thread.status === "running") return "working";
   if (work.outstanding && !options.onlyStalledChildren) return "waiting";
-  return thread.latestRunStatus === "interrupted" ? "stopped" : "finished";
+  return taskStopped(thread) ? "stopped" : "finished";
 }
 
 function taskLine(

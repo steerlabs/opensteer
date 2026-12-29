@@ -12,6 +12,17 @@ const permissions = [
   "picture-in-picture",
 ];
 
+/** The app's own chords, wherever the keyboard is: its page never receives them, as in a browser. */
+export const appChords: ReadonlySet<string> = new Set([
+  "k",
+  "\\",
+  "n",
+  ",",
+  ".",
+  "arrowup",
+  "arrowdown",
+]);
+
 /** The native menu must have exactly one chance to run each of its accelerators. */
 export function frameShortcuts(desktop: boolean, mac: boolean): HostedBrowserShortcut[] {
   const keys: HostedBrowserShortcut[] = [];
@@ -20,7 +31,10 @@ export function frameShortcuts(desktop: boolean, mac: boolean): HostedBrowserSho
     keys.push({ key, mods, ...(menu ? { menu: true } : {}) });
   };
   for (const key of ["k", "\\"]) add(key, [command], desktop);
+  for (const key of ["n", ",", "."]) add(key, [command], false);
+  for (const key of ["ArrowUp", "ArrowDown"]) add(key, [command, "alt"], false);
   if (desktop) {
+    add("F6", [], false);
     add("Escape", [], true);
     add("Tab", ["ctrl"], true);
     add("Tab", ["ctrl", "shift"], true);

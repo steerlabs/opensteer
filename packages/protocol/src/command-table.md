@@ -215,7 +215,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.source.rename` | a paired Chrome ← `sourceId` | preference | now | ask | now | now |  |
 | `browser.source.revoke` | same | narrow | now | ask | now | now |  |
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | today's `chrome_cookies_request` |
-| `browser.sign-in.copy` | copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites` | widen-self / approve | now/ask | now/ask | now/ask | now/ask | same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy |
+| `browser.sign-in.copy` | copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites` | widen-self / approve | now/ask | ask | now/ask | now/ask | Only Full access can copy between allowed profiles without asking. Paired Chrome always asks once for the whole copy. |
 | `browser.sign-in.copy.dismiss` | dismisses one settled copy notice ← `attemptId` | person-view | nf | nf | nf | nf | person-only receipt dismissal (`server.ts`) |
 | `browser.sign-in.respond` | a sign-in Request ← `requestId`; allow approve / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request |
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |

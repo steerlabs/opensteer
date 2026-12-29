@@ -332,6 +332,19 @@ const stepHomeControls = (
 let residency: AppWorkerResidency | undefined;
 // oxlint-disable-next-line pluginEngine/no-module-level-mutable-state -- invalidates cache capabilities already handed to a live app invocation
 const cacheEpochs = new Map<string, number>();
+// oxlint-disable-next-line pluginEngine/no-module-level-mutable-state -- a request to end a run asks what the run's own request is doing
+const stepsAtWork = new Map<string, number>();
+/** Counts a step from before it asks the host to admit it until nothing of it runs any more. */
+const atWork = async <A>(run: string, step: () => Promise<A>): Promise<A> => {
+  stepsAtWork.set(run, (stepsAtWork.get(run) ?? 0) + 1);
+  try {
+    return await step();
+  } finally {
+    const left = (stepsAtWork.get(run) ?? 1) - 1;
+    if (left > 0) stepsAtWork.set(run, left);
+    else stepsAtWork.delete(run);
+  }
+};
 /** The shared runner over this Worker's loader, data supervisors and outbound network. */
 const runner = (env: Environment, context: Pick<ExecutionContext, "waitUntil" | "exports">) =>
   makeAppRunner({
@@ -644,14 +657,16 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
           ): Effect.Effect<Schema.Json, WorkflowFailure> =>
             native(() =>
               nativeStep.do(holds === 0 ? name : `${name}:held:${holds}`, options, () =>
-                Effect.runPromise(
-                  work().pipe(
-                    Effect.mapError(orHeld),
-                    Effect.catch((error) =>
-                      Effect.die(
-                        error.retryable
-                          ? new Error(workflowFailureMessage(error))
-                          : new NonRetryableError(workflowFailureMessage(error)),
+                atWork(run, () =>
+                  Effect.runPromise(
+                    work().pipe(
+                      Effect.mapError(orHeld),
+                      Effect.catch((error) =>
+                        Effect.die(
+                          error.retryable
+                            ? new Error(workflowFailureMessage(error))
+                            : new NonRetryableError(workflowFailureMessage(error)),
+                        ),
                       ),
                     ),
                   ),
@@ -783,13 +798,15 @@ export default {
       Schema.Struct({
         operation: Schema.Literals(["start", "status", "terminate"]),
         run: Schema.NonEmptyString,
+        idle: Schema.optionalKey(Schema.Boolean),
       }),
     )(await request.json());
     try {
       const handle = await env.RUNS.get(input.run);
       let state = await handle.status();
       const finished = () => ["complete", "errored", "terminated"].includes(state.status);
-      if (input.operation === "terminate" && !finished()) {
+      const busy = () => input.idle === true && stepsAtWork.has(input.run);
+      if (input.operation === "terminate" && !finished() && !busy()) {
         try {
           await handle.terminate();
         } catch (error) {

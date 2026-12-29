@@ -14,6 +14,7 @@ import {
 } from "./administration-command.js";
 import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { removeProfileTabs } from "./tab-store.js";
+import { furtherBrowserMark } from "@opensteer/control-plane-protocol/browser-exit";
 import { eventDataSchemas, type EventData } from "@opensteer/core";
 import { storableText } from "./storable-json.js";
 import {
@@ -70,7 +71,7 @@ import {
 import { databaseOperationOptions, withoutDatabaseOperationSignal } from "./operation-budget.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { agentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
-import { executionEnvironmentAdmitted } from "./resource-access.js";
+import { executionEnvironmentAdmitted, noteCloudProfile } from "./resource-access.js";
 import { type DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import {
@@ -81,7 +82,19 @@ import {
   principalIdForUser,
 } from "./store-primitives.js";
 
+const profileColumns = [
+  "id",
+  "name",
+  "ownerId",
+  "homeRunnerId",
+  "purpose",
+  "madeForConnectionId",
+  "keptFromAgents",
+] as const;
+
 export interface BrowserProfileRecord {
+  readonly madeForConnectionId?: string | null;
+  readonly keptFromAgents?: boolean;
   readonly homeRunnerId: RunnerId | null;
   readonly id: BrowserProfileId;
   readonly name: string;
@@ -151,7 +164,7 @@ export async function ensureEngineSignInProfile(
     await lockOwnerProfiles(tx, ownerId);
     const existing = await tx
       .selectFrom("browserProfiles")
-      .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+      .select(profileColumns)
       .where("ownerId", "=", ownerId)
       .where("homeRunnerId", "=", homeRunnerId)
       .where("purpose", "=", "engine-sign-in")
@@ -214,6 +227,17 @@ export async function seedPersonalBrowserProfile(
   return "settled";
 }
 
+type NewBrowserName = string | { readonly agent: string };
+
+function agentBrowserName(agent: string, profiles: readonly { name: string }[]) {
+  const taken = new Set(profiles.map(({ name }) => name.toLowerCase()));
+  for (let next = 1; ; next++) {
+    const suffix = next === 1 ? "’s browser" : `’s browser ${next}`;
+    const name = (outsideName(agent, 120 - suffix.length) || "Agent") + suffix;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+}
+
 /**
  * Adds one profile within the owner's slots: the person's own command and an
  * approved browser-access Request both create profiles through here.
@@ -221,7 +245,8 @@ export async function seedPersonalBrowserProfile(
 export async function insertBrowserProfileOnLockedHome(
   transaction: Transaction<DatabaseSchema>,
   input: {
-    readonly name: string;
+    readonly keepAfterRestore?: boolean;
+    readonly name: NewBrowserName;
     readonly ownerId: UserId;
     readonly homeRunnerId: RunnerId | null;
   },
@@ -235,7 +260,8 @@ export async function insertBrowserProfileOnLockedHome(
 async function insertLockedBrowserProfile(
   transaction: Transaction<DatabaseSchema>,
   input: {
-    readonly name: string;
+    readonly keepAfterRestore?: boolean;
+    readonly name: NewBrowserName;
     readonly ownerId: UserId;
     readonly homeRunnerId: RunnerId | null;
     readonly purpose: "person" | "engine-sign-in";
@@ -243,7 +269,7 @@ async function insertLockedBrowserProfile(
 ): Promise<BrowserProfileRecord> {
   const existing = await transaction
     .selectFrom("browserProfiles")
-    .select("id")
+    .select(["name", "purpose", "archivedAt"])
     .where("ownerId", "=", input.ownerId)
     // Pending erasure retains a slot until the owning computer confirms it.
     .where((eb) =>
@@ -263,6 +289,13 @@ async function insertLockedBrowserProfile(
   if (existing.length >= 128) {
     throw new OpensteerError({ code: "conflict", message: "Browser profile limit reached" });
   }
+  const name =
+    typeof input.name === "string"
+      ? outsideName(input.name, 120) || "Browser profile"
+      : agentBrowserName(
+          input.name.agent,
+          existing.filter((row) => row.purpose === "person" && row.archivedAt === null),
+        );
   return commitPersonalMutation(transaction, async (tx, mutation) => {
     mutation.bumpResource("browser-profile");
     return tx
@@ -270,12 +303,18 @@ async function insertLockedBrowserProfile(
       .values({
         archivedAt: null,
         id: createId("browserProfile"),
-        name: outsideName(input.name, 120) || "Browser profile",
+        name,
         ownerId: input.ownerId,
         homeRunnerId: input.homeRunnerId,
         purpose: input.purpose,
+        // A retry may find this row before the catalog has linked the hosted ID.
+        // Only the presence of the restore marker is needed, entirely within this insert.
+        keptFromAgents: input.keepAfterRestore
+          ? sql<boolean>`exists (select 1 from deployments
+              where singleton_key = 'primary' and token_derivation_salt <> '')`
+          : false,
       })
-      .returning(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+      .returning(profileColumns)
       .executeTakeFirstOrThrow(databaseOperationOptions());
   });
 }
@@ -283,6 +322,8 @@ async function insertLockedBrowserProfile(
 export async function createBrowserProfile(
   database: Kysely<DatabaseSchema>,
   input: {
+    readonly hostedBrowserId?: string;
+    readonly orderedBrowserId?: string | undefined;
     /** An agent's: admitted again here, and recorded as its command, in this transaction. */
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly idempotencyKey: string;
@@ -335,7 +376,7 @@ export async function createBrowserProfile(
         throw idempotencyConflict(input.idempotencyKey);
       const profile = await transaction
         .selectFrom("browserProfiles")
-        .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+        .select(profileColumns)
         .where("id", "=", recorded.data.profileId)
         .where("ownerId", "=", input.ownerId)
         .where("purpose", "=", "person")
@@ -352,10 +393,15 @@ export async function createBrowserProfile(
         ? null
         : await lockBrowserHomeRunner(transaction, input.ownerId, input.homeRunnerId);
     const profile = await insertBrowserProfileOnLockedHome(transaction, {
+      // Only a further browser can have been made for an agent. A computer's main one never is.
+      keepAfterRestore:
+        input.hostedBrowserId?.startsWith(furtherBrowserMark) === true &&
+        input.hostedBrowserId !== input.orderedBrowserId,
       name: input.name,
       ownerId: input.ownerId,
       homeRunnerId,
     });
+    if (input.hostedBrowserId) noteCloudProfile(input.ownerId, profile.id);
     await transaction
       .insertInto("commands")
       .values({
@@ -411,7 +457,7 @@ async function readBrowserProfile(
   await assertPersonalOwner(database, ownerId);
   const row = await database
     .selectFrom("browserProfiles")
-    .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+    .select(profileColumns)
     .where("id", "=", profileId)
     .where("ownerId", "=", ownerId)
     .$if(personOnly, (query) => query.where("purpose", "=", "person"))
@@ -427,7 +473,7 @@ export async function listBrowserProfiles(
   await assertHomeOwner(database, ownerId);
   return database
     .selectFrom("browserProfiles")
-    .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+    .select(profileColumns)
     .where("ownerId", "=", ownerId)
     .where("purpose", "=", "person")
     .where("archivedAt", "is", null)
@@ -456,7 +502,7 @@ export async function renameBrowserProfile(
         .where("ownerId", "=", input.ownerId)
         .where("purpose", "=", "person")
         .where("archivedAt", "is", null)
-        .returning(["id", "name", "ownerId", "homeRunnerId", "purpose"])
+        .returning(profileColumns)
         .executeTakeFirst(databaseOperationOptions());
       if (!row)
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
@@ -481,7 +527,7 @@ export async function returnHostedBrowserProfile(
   return commitPersonalMutation(database, async (transaction, mutation) => {
     const row = await transaction
       .selectFrom("browserProfiles")
-      .select(["id", "name", "ownerId", "homeRunnerId", "purpose", "archivedAt"])
+      .select([...profileColumns, "archivedAt"])
       .where("hostedBrowserId", "=", input.browserId)
       .where("ownerId", "=", input.ownerId)
       .where("homeRunnerId", "=", input.runnerId)

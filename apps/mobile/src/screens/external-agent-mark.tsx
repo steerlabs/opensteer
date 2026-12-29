@@ -54,7 +54,7 @@ export function ExternalAgentMark(props: {
         <AppText
           maxFontSizeMultiplier={1}
           role="secondaryMedium"
-          style={{ fontSize: Math.round(size * 0.47) }}
+          style={{ fontSize: Math.round(size * (props.initial.length > 1 ? 0.39 : 0.47)) }}
         >
           {props.initial}
         </AppText>

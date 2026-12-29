@@ -104,7 +104,14 @@ const engines = [
   { driverKind: "codex", inUse: true, name: "Codex", note: null, status: "ready" },
   { driverKind: "claude-code", inUse: false, name: "Claude Code", note: null, status: "ready" },
   { driverKind: "antigravity", inUse: false, name: "Antigravity", note: null, status: "ready" },
-  { driverKind: "cursor", inUse: false, name: "Cursor", note: "Sign in", status: "signed-out" },
+  {
+    driverKind: "cursor",
+    heading: "Sign in to use",
+    inUse: false,
+    name: "Cursor",
+    note: "Sign in",
+    status: "attention",
+  },
 ] as const;
 const models = ["Gemini 4 Neon", "Gemini 4 Carbon", "Orchestrator (Neon)"];
 const provider = {
@@ -123,7 +130,7 @@ const provider = {
 } as const;
 
 /** The picker's first page as iOS draws it in a form sheet: its own top inset zero. */
-async function draw(phone: LayoutPhone, fontScale: number, retained = false) {
+async function draw(phone: LayoutPhone, fontScale: number, retained = false, connect = false) {
   geometry.insets = { ...phone.insets, top: 0 };
   geometry.frame = { height: phone.window.height, width: phone.window.width };
   Object.assign(layoutWindow, phone.window, { fontScale });
@@ -149,12 +156,22 @@ async function draw(phone: LayoutPhone, fontScale: number, retained = false) {
           />
           <RecoveryRow
             busy={false}
+            connect={
+              connect
+                ? {
+                    service: "ChatGPT",
+                    computer: "Studio Mac",
+                    label: "Connect ChatGPT",
+                    onPress: () => undefined,
+                  }
+                : undefined
+            }
             disabled={false}
             onPress={() => undefined}
             recovery={{
               action: { kind: "sign-in", label: "Sign in" },
               detail: "Sign in required",
-              placement: {} as never,
+              placement: { engineName: "Codex", driverKind: "codex" } as never,
               title: "Studio Mac",
             }}
           />
@@ -220,6 +237,20 @@ function keepsToColumn(frame: Rect, phone: LayoutPhone): void {
 }
 
 describe("the AI picker", () => {
+  it("keeps both ways into Codex and ChatGPT readable on the narrow phone", async () => {
+    const { container, frames } = await draw(layoutPhones[0]!, 1, false, true);
+    for (const label of [
+      "Work here with Codex",
+      "Sign in",
+      "Let ChatGPT use Studio Mac",
+      "Connect ChatGPT",
+    ]) {
+      const text = textElement(container, label);
+      expect(frames.cut(text), label).toBe(false);
+      expect(text.closest("[data-pressable]")).not.toBeNull();
+    }
+  });
+
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`keeps every piece to one column, clear of the safe area, on ${phone.name} at text size ${fontScale}`, async () => {
@@ -287,6 +318,7 @@ describe("the AI picker", () => {
         expect(rail.x).toBeCloseTo(phone.insets.left, 0);
         expect(rail.x + rail.width).toBeCloseTo(safeRight, 0);
         expect(frames.cut(textElement(container, "Favorites")), "Favorites is cut").toBe(false);
+        expect(container.textContent).toContain("Sign in to use");
         // Each agent's name is whole: a capsule never cuts what it is called.
         for (const engine of engines)
           expect(frames.cut(textElement(container, engine.name)), `${engine.name} is cut`).toBe(

@@ -36,13 +36,103 @@ describe("the agent access sentence", () => {
       "ChatGPT can now use “Personal” and 3 more",
     );
     expect(agentAccessSentence({ ...agent, grant: { scope: "everything" } }, [])).toBe(
-      "ChatGPT can now use everything you allow",
-    );
-    expect(agentAccessSentence({ ...agent, grant: { ...selected, tasks: true } }, [])).toBe(
-      "ChatGPT can now use your tasks",
+      "ChatGPT can now use everything you allow, except browsers made for other agents",
     );
     expect(agentAccessSentence(agent, [])).toBe("ChatGPT connected");
   });
+  it("names the main computer for tasks and counts additional places", () => {
+    const withTasks = { ...agent, grant: { ...selected, tasks: true } };
+    expect(agentAccessSentence(withTasks, [], "Studio")).toBe(
+      "ChatGPT can now run tasks with files and commands on “Studio”",
+    );
+    expect(agentAccessSentence(withTasks, ["Work"], "Studio")).toBe(
+      "ChatGPT can now use “Work” and run tasks with files and commands on “Studio”",
+    );
+    expect(agentAccessSentence(withTasks, ["Work", "Mail"], "Studio")).toBe(
+      "ChatGPT can now use “Work” and 1 more, and run tasks with files and commands on “Studio”",
+    );
+    expect(agentAccessSentence(withTasks, ["Work", "Mail", "Shop"], "Studio")).toBe(
+      "ChatGPT can now use “Work” and 2 more, and run tasks with files and commands on “Studio”",
+    );
+    for (const letter of ["W", "Ｗ", "س"]) {
+      const label = letter.repeat(48);
+      const named = { ...withTasks, identityAtConsent: null, label };
+      for (const count of [1, 64]) {
+        const places = Array.from({ length: count }, () => label);
+        const sentence = agentAccessSentence(named, places, label);
+        expect(sentence).not.toContain(label);
+        expect(sentence.split(letter.repeat(25) + "…")).toHaveLength(4);
+        expect(sentence.length).toBeLessThanOrEqual(notificationBodyMaxCharacters);
+      }
+    }
+  });
+  it.each([20, 26, 27, 48, 120])("marks only clipped names at %i characters", (length) => {
+    const label = "x".repeat(length);
+    const shown = length <= 26 ? label : "x".repeat(25) + "…";
+    const place = length <= 48 ? label : "x".repeat(47) + "…";
+    const connection = { ...agent, label, identityAtConsent: null };
+    const own = agentAccessNames(
+      selected,
+      [{ name: label, deviceId: null, madeForConnectionId: "this" }],
+      [],
+      "this",
+    );
+    expect(agentAccessSentence(connection, own)).toBe(`“${shown}” can now use its own browser`);
+    expect(agentAccessSentence(connection, [label, label])).toBe(
+      `“${shown}” can now use “${place}” and “${place}”`,
+    );
+    const tasks = { ...connection, grant: { ...selected, tasks: true } };
+    expect(agentAccessSentence(tasks, own, label)).toBe(
+      `“${shown}” can now use its own browser and run tasks with files and commands on “${shown}”`,
+    );
+    const verified = {
+      ...agent,
+      identityAtConsent: { ...agent.identityAtConsent, displayName: label },
+    };
+    expect(agentAccessSentence(verified, own)).toBe(`${shown} can now use its own browser`);
+  });
+
+  it("names browsers by the connection they were made for, including in a list with tasks", () => {
+    const connection = { ...agent, identityAtConsent: null, label: "OpenCode" };
+    const profile = (name: string, madeForConnectionId: string | null) => ({
+      name,
+      deviceId: null,
+      madeForConnectionId,
+    });
+    const own = profile("Renamed", "this");
+    const someone = profile("OpenCode’s browser", "other");
+    const personal = profile("Calendar", null);
+    const names = (...rows: ReturnType<typeof profile>[]) =>
+      agentAccessNames(selected, rows, [], "this");
+    expect(agentAccessSentence(connection, names(someone))).toBe(
+      "“OpenCode” can now use “OpenCode’s browser”",
+    );
+    expect(agentAccessSentence(connection, names(someone, own))).toBe(
+      "“OpenCode” can now use its own browser and “OpenCode’s browser”",
+    );
+    expect(agentAccessSentence(connection, names(own, profile("Work", "this")))).toBe(
+      "“OpenCode” can now use its own browsers",
+    );
+    const tasks = { ...connection, grant: { ...selected, tasks: true } };
+    expect(agentAccessSentence(tasks, names(own), "Studio")).toBe(
+      "“OpenCode” can now use its own browser and run tasks with files and commands on “Studio”",
+    );
+    expect(agentAccessSentence(tasks, names(personal, own), "Studio")).toBe(
+      "“OpenCode” can now use its own browser and “Calendar”, and run tasks with files and commands on “Studio”",
+    );
+    const label = "س".repeat(120);
+    const body = agentAccessSentence(
+      { ...tasks, label },
+      names(own, profile("Work", "this"), profile(label, null)),
+      label,
+    );
+    const clipped = `“\u2068${"س".repeat(25)}…\u2069”`;
+    expect(body).toBe(
+      `${clipped} can now use its own browsers and ${clipped}, and run tasks with files and commands on ${clipped}`,
+    );
+    expect(body.length).toBeLessThanOrEqual(notificationBodyMaxCharacters);
+  });
+
   it("uses the verified name even without a logo, never the client's claim", () => {
     const identityAtConsent = {
       ...agent.identityAtConsent,
@@ -77,17 +167,18 @@ describe("the agent access sentence", () => {
       name,
       name,
     ]);
-    expect(sentence).toBe(`${quoted} can now use ${quoted} and ${quoted}`);
+    expect(sentence).toBe(`“\u2068${"س".repeat(25)}…\u2069” can now use ${quoted} and ${quoted}`);
     expect(sentence.length).toBeLessThanOrEqual(notificationBodyMaxCharacters);
   });
   it("cuts at character boundaries and always leaves room for the whole sentence", () => {
+    const label = "a".repeat(24) + "👩‍💻";
     const name = "a".repeat(46) + "👩‍💻".repeat(12);
-    const sentence = agentAccessSentence({ ...agent, identityAtConsent: null, label: name }, [
+    const sentence = agentAccessSentence({ ...agent, identityAtConsent: null, label }, [
       name,
       name,
     ]);
-    const cut = "a".repeat(46);
-    expect(sentence).toBe(`“${cut}” can now use “${cut}” and “${cut}”`);
+    const cut = "a".repeat(46) + "…";
+    expect(sentence).toBe(`“${"a".repeat(24)}…” can now use “${cut}” and “${cut}”`);
     expect(sentence.length).toBeLessThanOrEqual(notificationBodyMaxCharacters);
   });
 });
@@ -184,8 +275,9 @@ it("counts the Home's newly covered browser beside a phone but only once with it
     expect(added.profiles).toEqual([profile.profileId]);
     return agentAccessNames(
       stored,
-      [{ name: "Personal", deviceId: computer.deviceId }],
+      [{ name: "Personal", deviceId: computer.deviceId, madeForConnectionId: null }],
       added.devices.map((id) => ({ id, name: id === computer.deviceId ? "Laptop" : "Phone" })),
+      "this",
     );
   };
   expect(names({ ...selected, resources: [apps, guest, { ...screen, access: "read" }] })).toEqual([

@@ -1,7 +1,7 @@
-import type { AgentLive, AgentLiveOperation, AgentOperationTarget } from "@opensteer/core";
+import type { AgentLive, AgentOperationTarget } from "@opensteer/core";
 import { agentActing, liveTargets } from "./agent-live.js";
-import { agentPlaceKey, agentRequestQuestion, requestAgentId } from "./agent-work.js";
-import { workSentence } from "./agent-work-copy.js";
+import { agentPlaceKey, agentRequestQuestion, requestAgentId, shownTarget } from "./agent-work.js";
+import { livePage } from "./shared-list.js";
 import type { HostSnapshot, WaitingRequestView } from "./client.js";
 import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
@@ -36,6 +36,7 @@ export interface ConnectedAgentNow {
  */
 export function connectedAgentsNow(input: {
   readonly agentLive: HostSnapshot["agentLive"];
+  readonly tabs?: HostSnapshot["tabs"];
   readonly waitingRequests: readonly WaitingRequestView[];
   /** Once read, the profile inventory is authority on which browser targets still exist. */
   readonly profileIds?: ReadonlySet<string> | undefined;
@@ -69,10 +70,15 @@ export function connectedAgentsNow(input: {
     const watchUnavailable = state === "working" && wanted.length > 0 && places.length === 0;
     // Running work includes each raw browser connection held open, by the target it controls.
     const newest = live?.operations.at(-1);
+    const page = livePage(live, input.tabs);
+    const doing =
+      state === "working" && !watchUnavailable && (!newest || exists(newest.target))
+        ? agentDoing(live, page?.title)
+        : null;
     const actionParts: readonly SentencePart[] = waiting
       ? [agentRequestQuestion(waiting.request)]
-      : state === "working" && !watchUnavailable && newest && exists(newest.target)
-        ? liveActionParts(newest)
+      : doing
+        ? [...doing.parts, ...(doing.more ? [" ", doing.more] : [])]
         : [];
     const entry: ConnectedAgentNow = {
       connectionId,
@@ -109,38 +115,40 @@ export function sameConnectedAgentsNow(
         entry.places.every(
           (place, at) =>
             agentPlaceKey(place) === agentPlaceKey(other.places[at]!) &&
-            place.name === other.places[at]!.name,
+            place.name === other.places[at]!.name &&
+            place.device?.name === other.places[at]!.device?.name,
         )
       );
     })
   );
 }
 
-const nowTools = new Set([
-  "tab_list",
-  "tab_open",
-  "tab_close",
-  "browser_use",
-  "browser_connect",
-  "computer_use",
-  "plugin_call",
-]);
-
-/**
- * What it is doing now: its newest running work, a held raw connection included ("Controlling
- * …", by the target that connection controls).
- */
-export function liveActionParts(
-  operation: Pick<AgentLiveOperation, "tool" | "target">,
-): readonly SentencePart[] {
-  const tool = nowTools.has(operation.tool) ? operation.tool : "other";
-  return workSentence(`op.now.${tool}` as "op.now.other", {
-    target: named(operation.target.name),
-  });
+/** The same line in the roster and the dock. Older Homes give the reason only in history. */
+export function agentDoing(
+  live: AgentLive | null,
+  pageTitle?: string,
+  historyReason?: readonly SentencePart[] | null,
+) {
+  const newest = live?.operations.at(-1);
+  const place = newest ? [named(pageTitle ?? shownTarget(newest.target).name)] : [];
+  const reason = newest?.agentReason ? [named(newest.agentReason)] : historyReason;
+  const more = (live?.operations.length ?? 0) - 1;
+  return {
+    parts: reason ?? (place.length ? ["Working in ", ...place] : ["Working"]),
+    ...(reason ? { place } : {}),
+    ...(more > 0 ? { more: `+ ${more} more` } : {}),
+  };
 }
 
 export function distinctAgentPlaces(
   targets: readonly AgentOperationTarget[],
 ): AgentOperationTarget[] {
-  return [...new Map(targets.map((target) => [agentPlaceKey(target), target])).values()];
+  // The newest occurrence of a repeated target belongs last, beside its current action.
+  const places = new Map<string, AgentOperationTarget>();
+  for (const target of targets) {
+    const key = agentPlaceKey(target);
+    places.delete(key);
+    places.set(key, target);
+  }
+  return [...places.values()];
 }

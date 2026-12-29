@@ -1,22 +1,37 @@
-import { agentGrantPluginTargetKey, requestOrigin, requestTitleText } from "@opensteer/core";
+import {
+  agentGrantPluginTargetKey,
+  requestOperationCallsHeading,
+  requestOrigin,
+  requestTitleText,
+} from "@opensteer/core";
 import type {
   AgentCommandActivity,
   AgentConnectionId,
   AgentOperationTarget,
   AgentOperationView,
+  AnsweredQuestion,
   Request,
   ThreadAccessMode,
 } from "@opensteer/core";
-import { connectedAgentDisplayName, type AgentConnection } from "@opensteer/protocol";
+import {
+  browserProfileAccessWarning,
+  connectedAgentDisplayName,
+  type AgentConnection,
+} from "@opensteer/protocol";
+import { outsideProse, scriptReviewText } from "@opensteer/protocol/command-review";
 import { agentWho, type AgentWho } from "./agent-identity.js";
 import { workSentence, workWords } from "./agent-work-copy.js";
+import { hasReviewDetail } from "./question-answers.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /** A connected agent as `connections.list` names it: enough to say who it is. */
 export type NamedConnection = Pick<AgentConnection, "label" | "clientName"> & {
   readonly id: string;
 } & Partial<
-    Pick<AgentConnection, "client" | "identity" | "identityAtConsent" | "verificationWithdrawnAt">
+    Pick<
+      AgentConnection,
+      "client" | "credential" | "identity" | "identityAtConsent" | "verificationWithdrawnAt"
+    >
   >;
 
 /** The parts of a direct operation's Request the Home now joins into one block of text. */
@@ -52,6 +67,38 @@ export function operationRequestSlot(
   };
 }
 
+/**
+ * A script in a plain question, including one opened from a link. A receipt has no call id,
+ * only the Home's plain format and heading. The calls and optional reason share one string.
+ */
+export function requestDetailText(
+  source: Pick<Request, "kind" | "presentation" | "callId" | "agentOperation"> | AnsweredQuestion,
+): string | undefined {
+  const detail = "presentation" in source ? source.presentation.detail : source.detail;
+  if (!detail) return detail;
+  if ("presentation" in source) {
+    if (!hasReviewDetail(source)) return detail;
+    if (!source.agentOperation && !/^script:(?:browser_use|computer_use):/u.test(source.callId))
+      return detail;
+  } else if (source.detailFormat !== "plain") return detail;
+  const heading = detail.indexOf(requestOperationCallsHeading);
+  if (heading === -1) return detail;
+  const start = heading + requestOperationCallsHeading.length;
+  // Keep the reason's first LF separate from a final CR in the script. Task questions
+  // and receipts have only the heading from operationReviewForm to mark that boundary.
+  const calls = "presentation" in source ? source.agentOperation?.calls : undefined;
+  const reasonStart =
+    calls !== undefined && detail.startsWith(calls, start)
+      ? start + calls.length
+      : detail.lastIndexOf("\n\nThe agent's own reason (its words, not checked): ");
+  if (reasonStart < start) return detail.slice(0, start) + scriptReviewText(detail.slice(start));
+  return (
+    detail.slice(0, start) +
+    scriptReviewText(detail.slice(start, reasonStart)) +
+    scriptReviewText(detail.slice(reasonStart))
+  );
+}
+
 /* ------------------------------------------------------------------------- *
  * The agent, as a task or a tab names it.
  * ------------------------------------------------------------------------- */
@@ -74,30 +121,44 @@ export function namedAgent(
   connection: Omit<NamedConnection, "id">,
   withdrawnAt?: string | null,
   redirect?: string,
+  expected?: boolean,
 ): NamedAgent & { readonly who: AgentWho };
 export function namedAgent(
   connection: Omit<NamedConnection, "id"> | null | undefined,
   withdrawnAt?: string | null,
   redirect?: string,
+  expected?: boolean,
 ): NamedAgent;
 export function namedAgent(
   connection: Omit<NamedConnection, "id"> | null | undefined,
   withdrawnAt?: string | null | undefined,
   redirect?: string,
+  expected = false,
 ): NamedAgent {
   if (!connection) return unknownAgent;
-  const who = agentWho({
-    clientName: connection.clientName,
-    redirect: redirect ?? connection.client?.redirectOrigin ?? null,
-    identity: connection.identity,
-    identityAtConsent: connection.identityAtConsent,
-    withdrawnAt: connection.verificationWithdrawnAt ?? withdrawnAt,
-  });
+  // A pending request supplies its redirect. A connection uses the Home's stored origin.
+  const who = agentWho(
+    {
+      clientName: connection.clientName,
+      client: connection.client,
+      credential: connection.credential,
+      redirect: redirect ?? connection.client?.redirectOrigin ?? null,
+      identity: connection.identity,
+      identityAtConsent: connection.identityAtConsent,
+      withdrawnAt: connection.verificationWithdrawnAt ?? withdrawnAt,
+    },
+    redirect === undefined ? { allowed: true } : { allowed: false, expected },
+  );
   const name =
     connectedAgentDisplayName(connection, who.verified ? who.heading : null) || unknownAgent.name;
   return {
     name,
-    initial: Array.from(name)[0]?.toUpperCase() ?? "A",
+    // Distinguish similar claims without giving either a verified mark.
+    initial: /^chatgpt\b/i.test(name)
+      ? "Ch"
+      : /^claude\b/i.test(name)
+        ? "Cl"
+        : (Array.from(name)[0]?.toUpperCase() ?? "A"),
     providerId: who.providerId,
     who,
   };
@@ -113,7 +174,7 @@ export function connectedAgentNamePart(agent: Pick<NamedAgent, "name" | "who">):
 }
 
 export function agentActionParts(
-  key: "work.stop" | "work.resume" | "work.watch",
+  key: "work.stop" | "work.resume" | "work.watch" | "work.watchPhone",
   agent: NamedAgent,
   distinction?: string,
 ): readonly SentencePart[] {
@@ -198,6 +259,9 @@ const knownTools = new Set([
   "tab_close",
   "browser_use",
   "browser_connect",
+  "browser_sign_ins",
+  "browser_sign_ins_copy",
+  "browser_sign_ins_change",
   "computer_use",
   "plugin_call",
 ]);
@@ -237,7 +301,11 @@ export function operationRow(operation: AgentOperationView): OperationRow {
             : decision.reason === "changed" || operation.ending
               ? null
               : workWords("op.refused.other", { message: decision.message })
-        : workWords(`op.by.${decision.by}`);
+        : decision.by === "full-access" &&
+            operation.mode !== "full-access" &&
+            operation.target.grant.kind === "browser-profile"
+          ? workWords("op.by.ownBrowser")
+          : workWords(`op.by.${decision.by}`);
   const outcome = operationOutcome(operation);
   return {
     id: operation.id,
@@ -257,11 +325,15 @@ export function operationDetail(operation: AgentOperationView): string | null {
   if (operation.outcome === "unknown")
     return workWords(`op.ending.${operation.ending ?? "contact-lost"}`);
   const decision = operation.decision;
-  if (operation.outcome === "refused" && decision?.by === "refused") {
-    if (decision.reason === "stopped") return workWords("op.unsent.stopped");
+  if (operation.outcome === "refused") {
+    if (decision?.by === "refused" && decision.reason === "stopped")
+      return workWords("op.ending.stopped");
     const { ending } = operation;
-    if (ending) return workWords(`op.unsent.${ending}`);
-    if (decision.reason === "changed") return decision.message;
+    if (ending)
+      return workWords(
+        ending === "contact-lost" ? "op.unsent.contact-lost" : `op.ending.${ending}`,
+      );
+    if (decision?.by === "refused" && decision.reason === "changed") return decision.message;
   }
   return null;
 }
@@ -476,6 +548,7 @@ export function agentRequestQuestion(
 export type OperationRequestState = "pending" | "allowed" | "denied" | "expired" | "withdrawn";
 
 export interface OperationRequestView {
+  readonly by: readonly SentencePart[];
   readonly agent: NamedAgent;
   /** The Home's question, never the agent's words. */
   readonly question: string;
@@ -493,7 +566,7 @@ export interface OperationRequestView {
     readonly labelParts: readonly SentencePart[];
     readonly text: string;
   } | null;
-  /** The exact script or calls, behind one tap. */
+  /** The script or calls with unseen characters written out, behind one tap. */
   readonly calls: { readonly show: string; readonly hide: string; readonly text: string } | null;
   readonly state: OperationRequestState;
   /** Shown once it is no longer pending. */
@@ -509,6 +582,7 @@ export interface OperationRequestView {
 }
 
 export function operationRequestView(input: {
+  readonly distinction?: string | undefined;
   readonly request: RequestLike;
   /** The agent that asked, as `connections.list` holds it, to name it and say why an ask closed. */
   readonly connection?:
@@ -537,13 +611,17 @@ export function operationRequestView(input: {
           : slot?.expired
             ? "expired"
             : "withdrawn";
-  const listTitleParts = workSentence("ask.title", { agent: agentName }, { question });
-  const agentWordsLabelParts = slot?.agentReason
-    ? workSentence("ask.says", { agent: agentName })
-    : null;
+  const suffix = input.distinction ? [" · ", input.distinction] : [];
+  const listTitleParts = [
+    ...workSentence("ask.title", { agent: agentName }, { question }),
+    ...suffix,
+  ];
+  const reason = slot?.agentReason ? outsideProse(slot.agentReason) : "";
+  const agentWordsLabelParts = reason ? workSentence("ask.says", { agent: agentName }) : null;
+  const connect = request.agentOperation?.browserConnection;
   const settledParts: readonly SentencePart[] | null =
     state === "allowed"
-      ? [workWords("ask.allowed")]
+      ? [workWords(connect ? "ask.connected" : "ask.allowed")]
       : state === "denied"
         ? [workWords("ask.denied")]
         : state === "expired"
@@ -555,25 +633,43 @@ export function operationRequestView(input: {
                 ? workSentence("ask.withdrawn.stopped", { agent: agentName })
                 : [workWords("ask.withdrawn")]
             : null;
-  const afterParts = workSentence("ask.after", { agent: agentName });
+  const afterParts =
+    slot?.target.grant.kind === "browser-profile" &&
+    !slot.summary.endsWith(browserProfileAccessWarning)
+      ? [workWords("ask.sites")]
+      : workSentence("ask.after", { agent: agentName });
+  // The card usually replaces the summary with the place. Keep the Home's warning alongside it.
+  const contextParts = slot
+    ? [
+        ...agentPlaceParts(slot.target),
+        ...(slot.target.grant.kind === "browser-profile" &&
+        slot.summary.endsWith(browserProfileAccessWarning)
+          ? [". ", browserProfileAccessWarning]
+          : []),
+      ]
+    : null;
   return {
     agent,
+    by: [connectedAgentNamePart(agent), ...suffix],
     question,
     listTitle: plainSentence(listTitleParts),
     listTitleParts,
     summary: slot?.summary ?? request.presentation.detail ?? "",
-    context: slot ? plainSentence(agentPlaceParts(slot.target), { quoteNames: false }) : null,
-    contextParts: slot ? agentPlaceParts(slot.target) : null,
-    agentWords:
-      slot?.agentReason && agentWordsLabelParts
-        ? {
-            label: plainSentence(agentWordsLabelParts),
-            labelParts: agentWordsLabelParts,
-            text: slot.agentReason,
-          }
-        : null,
+    context: contextParts ? plainSentence(contextParts, { quoteNames: false }) : null,
+    contextParts,
+    agentWords: agentWordsLabelParts
+      ? {
+          label: plainSentence(agentWordsLabelParts),
+          labelParts: agentWordsLabelParts,
+          text: reason,
+        }
+      : null,
     calls: slot
-      ? { show: workWords("ask.calls"), hide: workWords("ask.hideCalls"), text: slot.calls }
+      ? {
+          show: workWords("ask.calls"),
+          hide: workWords("ask.hideCalls"),
+          text: scriptReviewText(slot.calls),
+        }
       : null,
     state,
     settled: settledParts ? plainSentence(settledParts) : null,
@@ -582,7 +678,10 @@ export function operationRequestView(input: {
       state === "pending"
         ? {
             fieldId,
-            allow: { label: workWords("ask.allow"), value: operationAnswerValues.allow },
+            allow: {
+              label: workWords(connect ? "ask.connect" : "ask.allow"),
+              value: operationAnswerValues.allow,
+            },
             deny: { label: workWords("ask.deny"), value: operationAnswerValues.deny },
           }
         : null,

@@ -95,6 +95,15 @@ an agent stay its own choice: limiting a plugin for everyone, or lifting that
 limit, doesn't change them. Choose whether it asks before each change with **Ask
 me** or **Don't ask**.
 
+With **Tasks** on, an agent can start tasks on the computer where your agents
+work. There they can reach everything on it, including your other agents' work
+and sign-ins. Disconnecting ends the agent's access, but can't take back what it
+has already copied or set up there.
+
+A browser made for one agent isn't part of **Everything I've allowed** for the
+others. In its own browser, an agent can work without asking, sending and buying
+included. The switch for that browser says so before you turn it on.
+
 A plugin that a connected agent makes can do no more than that agent, and loses
 its access when you disconnect it. You can give such a plugin access of its own.
 From then on, that agent asks you before it changes the plugin's code.

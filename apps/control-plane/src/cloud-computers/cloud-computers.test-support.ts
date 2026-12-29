@@ -454,6 +454,7 @@ export function cloudComputerFixture(
   });
 
   beforeEach(async () => {
+    await cloud.browsers.shutdown();
     await resetManagedCloudTables(database);
     await database
       .deleteFrom("deployments")
@@ -516,6 +517,7 @@ export function cloudComputerFixture(
 
   afterAll(async () => {
     await app?.close();
+    await cloud.browsers.shutdown();
     await Promise.all([database.destroy(), other.destroy()]);
   });
 

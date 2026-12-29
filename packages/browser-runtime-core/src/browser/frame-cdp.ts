@@ -195,6 +195,7 @@ class FrameCdpSession implements CdpSession {
     this.#listeners.clear();
   }
   close(): Promise<void> {
+    if (this.#closed) return Promise.resolve();
     this.ended();
     return this.#parent
       .send("Target.detachFromTarget", { sessionId: this.#id })

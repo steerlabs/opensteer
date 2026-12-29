@@ -148,6 +148,30 @@ describe("Devices on the phone", () => {
     expect(sections[1]?.rows[0]?.symbol).toBe("smartphone");
   });
 
+  it("keeps No access on the main computer and on this phone beside a warning", () => {
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "member", runnerId: phone },
+      hereStatus: { text: "Update Opensteer", tone: "amber" },
+      machines: machines.map((m) =>
+        machine({
+          ...m,
+          access: {
+            activeSessions: [],
+            preset: "ask",
+            ownerReachAvailable: true,
+            revision: 1,
+            policy: { use: false, reach: "owner", commands: true, forwarding: true, shares: [] },
+          },
+        }),
+      ),
+      noun: "iPhone",
+      sessions: [],
+    });
+    expect(sections[0]?.rows[0]?.detail).toContain("No access");
+    expect(sections[1]?.rows[0]?.detail).toContain("Update Opensteer · No access");
+  });
+
   it("says of this phone what it knows of itself, not what its Home last heard", () => {
     const here = (hereStatus: IphoneStatusLine) =>
       flat(

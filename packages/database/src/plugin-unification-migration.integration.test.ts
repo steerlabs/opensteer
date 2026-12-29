@@ -1,9 +1,9 @@
 import { ofNoCompany } from "./company.test-support.js";
 import {
+  seedHistoricalAgent,
   beforePluginCutover,
   historicalPluginSchema,
   resultsThrough,
-  withAgentAccessNotices,
 } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from "@opensteer/core";
@@ -212,23 +212,19 @@ async function migratedServerId(transportId: string) {
 
 it("upgrades malformed legacy server grant entries without inventing a target", async () => {
   await useBeforeRegistry();
-  const connections = new AgentConnectionStore(database);
   const ids = [];
   for (const resources of [
     { unexpected: true },
     [{ kind: "plugin", access: "read", target: { kind: "local-server", serverId: null } }],
   ]) {
-    const connection = await withAgentAccessNotices(database, () =>
-      connections.create({
-        userId: home.userId,
-        label: "Legacy malformed grant",
-        clientName: "Legacy client",
-        accessMode: "full-access",
-        resource: "http://localhost/mcp",
-        expiresAt: new Date(Date.now() + 60_000),
-        grant: { scope: "everything" },
-      }),
-    );
+    const connection = await seedHistoricalAgent(database, {
+      userId: home.userId,
+      label: "Legacy malformed grant",
+      clientName: "Legacy client",
+      accessMode: "full-access",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "everything" },
+    });
     const grant = { scope: "selected", tasks: false, resources };
     await sql`update agent_connections set "grant" = ${JSON.stringify(grant)}::jsonb where id = ${connection.id}`.execute(
       database,
@@ -575,17 +571,14 @@ it("preserves app, engine and runner estates and their backend identities across
     ],
   };
   const connectionId = `mcn_${randomUUID()}`;
-  await withAgentAccessNotices(database, () =>
-    new AgentConnectionStore(database).createToken({
-      userId: home.userId,
-      connectionId,
-      label: "Registry fixture",
-      accessMode: "approval-required",
-      // The grant this Home really held is written below. Naming its parts here needs later tables.
-      grant: { scope: "everything" },
-      tokenHash: sha,
-    }),
-  );
+  await seedHistoricalAgent(database, {
+    userId: home.userId,
+    connectionId,
+    label: "Registry fixture",
+    accessMode: "approval-required",
+    grant: { scope: "selected", tasks: true, resources: [] },
+    tokenHash: sha,
+  });
   await database
     .updateTable("agentConnections")
     .set({ grantRevision: 4, grant: sql`${JSON.stringify(grant)}::jsonb` })
@@ -1663,16 +1656,13 @@ async function seedFinalCutoverFixture() {
     ('run_pending_cutover', ${engine}, 'manual', 'awaiting-approval', 'apr_legacy', now() + interval '1 day')`.execute(
     database,
   );
-  const connection = await withAgentAccessNotices(database, () =>
-    new AgentConnectionStore(database).create({
-      userId: home.userId,
-      label: "Legacy grant",
-      clientName: "Legacy client",
-      accessMode: "auto",
-      resource: "http://localhost/mcp",
-      grant: { scope: "everything" },
-    }),
-  );
+  const connection = await seedHistoricalAgent(database, {
+    userId: home.userId,
+    label: "Legacy grant",
+    clientName: "Legacy client",
+    accessMode: "auto",
+    grant: { scope: "everything" },
+  });
   await migrateStage4();
   const { pluginId } = await historicalPluginSchema(database)
     .selectFrom("pluginRegistryIds")

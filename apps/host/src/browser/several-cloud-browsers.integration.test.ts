@@ -1,10 +1,12 @@
 import { checkAttachment, checkDepartedInput } from "./attachment-contract.test-support.js";
 import { once } from "node:events";
-import { createId, everythingAgentGrant } from "@opensteer/core";
+import { createId, everythingAgentGrant, agentGrantAccess } from "@opensteer/core";
 import {
   AgentConnectionStore,
   agentWorkBinding,
+  connectionGrantsAsHeld,
   openAgentWork,
+  readConnectionReach,
   TriggerStore,
 } from "@opensteer/database";
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
@@ -13,7 +15,10 @@ import { BrowserPlacementSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { BrowserService } from "./browser-service.js";
+import { standardCdpEndpoint } from "./standard-cdp-endpoint.test-support.js";
+import { deniedTabRows, tabReadAuthority } from "../tabs/tab-authority.js";
 import { page } from "./hosted-browser.test-support.js";
 import { mainBrowserName } from "@opensteer/control-plane-protocol/browser-exit";
 import { HostedCatalog, hostedProfileName } from "./hosted-catalog.js";
@@ -69,10 +74,20 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
     ]),
   );
   const inputs = vi.fn();
+  const cookieReads = vi.fn();
+  const network = (sessionId: string) => {
+    const cookie = { name: "basket", value: "basket-value", domain: "shop.example" };
+    const params = {
+      requestId: "1",
+      request: { url: "https://shop.example/", headers: { Cookie: "basket=basket-value" } },
+      associatedCookies: [{ blockedReasons: [], cookie }],
+    };
+    return JSON.stringify({ method: "Network.requestWillBeSent", params, sessionId });
+  };
   door.on("connection", (socket, request) => {
     const pages = inventory[request.url!.slice(1)]!;
     socket.on("message", (data) => {
-      const { id, method, params } = JSON.parse(data.toString());
+      const { id, method, params, sessionId } = JSON.parse(data.toString());
       const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
       if (method === "Input.dispatchKeyEvent") {
         inputs();
@@ -83,12 +98,21 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
         );
         return;
       }
+      if (method === "Network.enable") socket.send(network(sessionId));
+      if (method === "Storage.getCookies") {
+        cookieReads();
+        return answer({ cookies: [] });
+      }
       if (method === "Target.createTarget") {
         if (holdCreate) return holdCreate();
         pages.push(target("made"));
         return answer({ targetId: "T-made" });
       }
       if (method === "Opensteer.tabs") return answer({ tabs: pages });
+      if (method === "Target.getTargetInfo") {
+        const known = pages.find(({ targetId }) => targetId === params.targetId);
+        return answer(known ? { targetInfo: { ...known, type: "page", attached: false } } : {});
+      }
       if (method === "Target.getTargets")
         return answer({
           targetInfos: pages.map((t) => ({ ...t, type: "page", attached: false })),
@@ -120,6 +144,11 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
     work,
     tickets,
     inputs,
+    cookieReads,
+    /** Every open connection is told of a request of this tab. */
+    raise: (id: string) => {
+      for (const socket of door.clients) socket.send(network("channel:T-" + id));
+    },
     inventory,
     make,
     authority,
@@ -144,7 +173,228 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
 const titles = (answer: unknown) =>
   (answer as { targetInfos: { targetId: string }[] }).targetInfos.map((t) => t.targetId);
 
+async function markRestored({ database }: StoreFixture) {
+  await database
+    .updateTable("deployments")
+    .set({ tokenDerivationSalt: sql<string>`gen_random_uuid()::text` })
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+}
+
 describeStore("Several cloud browsers of one Home", (it) => {
+  it("keeps a restored browser private when the person names it for one agent", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "restored-grants");
+    const { database, ownerId, runnerId, store } = f;
+    try {
+      await markRestored(storeFixture);
+      const { profileId } = (await f.make("x-unknown", "Found"))!;
+      const connections = new AgentConnectionStore(database);
+      const target = { kind: "browser-profile", profileId } as const;
+      const connect = async (grant: Parameters<typeof connections.createToken>[0]["grant"]) => {
+        const tokenHash = crypto.randomUUID();
+        const { connection } = await connections.createToken({
+          userId: ownerId,
+          connectionId: "mcn_" + crypto.randomUUID(),
+          accessMode: "full-access",
+          label: "Helper",
+          grant,
+          tokenHash,
+        });
+        const held = (await connections.authenticate(tokenHash))!.heldGrant;
+        return { id: connection.id, access: agentGrantAccess(held, target) };
+      };
+      const named = await connect({ scope: "selected", tasks: false, resources: [target] });
+      const broad = await connect(everythingAgentGrant);
+      const computer = await connect({
+        scope: "selected",
+        tasks: true,
+        resources: [{ kind: "device", deviceId: await store.requireSelfDeviceId(runnerId) }],
+      });
+      expect(named.access).toBe("read-write");
+      expect(broad.access).toBeNull();
+      expect(computer.access).toBeNull();
+      expect(await store.getBrowserProfile(profileId, ownerId)).toMatchObject({
+        keptFromAgents: true,
+        madeForConnectionId: null,
+      });
+      const reach = await readConnectionReach(database, ownerId);
+      expect(reach.browsers.find((row) => row.profileId === profileId)).toMatchObject({
+        connectionIds: [named.id],
+        tasks: true,
+      });
+      await expect(
+        database
+          .updateTable("browserProfiles")
+          .set({ madeForConnectionId: named.id })
+          .where("id", "=", profileId)
+          .execute(),
+      ).rejects.toThrow(/browser_profiles_kept_from_agents_check/u);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps a further browser private across a restart before its hosted ID was linked", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "restored-replay");
+    const { store, database, ownerId, runnerId } = f;
+    try {
+      await markRestored(storeFixture);
+      const browserId = "x-replacement";
+      const name = "Found again";
+      // Simulate losing the process between the profile commit and the catalog's ID update.
+      const create = store.createBrowserProfile.bind(store);
+      const crash = vi
+        .spyOn(store, "createBrowserProfile")
+        .mockImplementationOnce(async (input) => {
+          await create(input);
+          throw new Error("Stopped after profile creation");
+        });
+      try {
+        await expect(f.make(browserId, name)).rejects.toThrow("Stopped after profile creation");
+      } finally {
+        crash.mockRestore();
+      }
+      const first = await database
+        .selectFrom("browserProfiles")
+        .select(["id", "hostedBrowserId", "keptFromAgents"])
+        .where("ownerId", "=", ownerId)
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow();
+      expect(first).toMatchObject({ hostedBrowserId: null, keptFromAgents: true });
+      const { connection } = await new AgentConnectionStore(database).createToken({
+        userId: ownerId,
+        connectionId: "mcn_" + crypto.randomUUID(),
+        label: "Helper",
+        accessMode: "full-access",
+        grant: everythingAgentGrant,
+        tokenHash: crypto.randomUUID(),
+      });
+      const reach = await readConnectionReach(database, ownerId);
+      const pending = reach.browsers.find((row) => row.profileId === first.id);
+      expect(pending).toMatchObject({ connectionIds: [], tasks: true });
+      const [held] = await connectionGrantsAsHeld(
+        database,
+        ownerId,
+        [everythingAgentGrant],
+        [connection.id],
+      );
+      expect(agentGrantAccess(held!, { kind: "browser-profile", profileId: first.id })).toBeNull();
+      const replay = (await f.make(browserId, name))!;
+      expect(replay.profileId).toBe(first.id);
+      const returned = await store.returnHostedBrowserProfile({ ownerId, browserId, runnerId });
+      expect(returned).toMatchObject({
+        id: first.id,
+        keptFromAgents: true,
+        madeForConnectionId: null,
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("takes in a restored Home's new main browser as an ordinary one", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "restored-main");
+    try {
+      await markRestored(storeFixture);
+      const main = (await f.make("replacement", "Replacement main browser"))!;
+      f.home.keep(main, true);
+      const { profileId } = main;
+      expect(await f.store.getBrowserProfile(profileId, f.ownerId)).toMatchObject({
+        keptFromAgents: false,
+      });
+      const [held] = await connectionGrantsAsHeld(f.database, f.ownerId, [everythingAgentGrant]);
+      expect(agentGrantAccess(held!, { kind: "browser-profile", profileId })).toBe("read-write");
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps both browsers ordinary on a new Home", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "ordinary-import");
+    try {
+      const [held] = await connectionGrantsAsHeld(f.database, f.ownerId, [everythingAgentGrant]);
+      for (const { profileId } of [f.personal, f.work]) {
+        expect(await f.store.getBrowserProfile(profileId, f.ownerId)).toMatchObject({
+          keptFromAgents: false,
+        });
+        expect(agentGrantAccess(held!, { kind: "browser-profile", profileId })).toBe("read-write");
+      }
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("exempts only the person's exact order during a restored Home's refresh", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "restored-order");
+    const { home, call, ownerId, runnerId, store } = f;
+    try {
+      await markRestored(storeFixture);
+      home.room = 3;
+      call.mockResolvedValue({ browser: { browserId: "x-mine" }, made: true });
+      home.refresh = async () => {
+        home.keep((await f.make("x-found", "Shop"))!);
+        home.keep((await f.make("x-mine", "Shop"))!);
+      };
+      const mine = await f.browser.createProfile({
+        ownerId,
+        name: "Shop",
+        homeRunnerId: runnerId,
+        idempotencyKey: "own-browser",
+      });
+      expect(mine.id).toBe(home.ofBrowser("x-mine")!.catalog.profileId);
+      expect(await store.getBrowserProfile(mine.id, ownerId)).toMatchObject({
+        keptFromAgents: false,
+      });
+      const found = home.ofBrowser("x-found")!.catalog.profileId;
+      expect(await store.getBrowserProfile(found, ownerId)).toMatchObject({ keptFromAgents: true });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps a restored consent order closed until dedication commits", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "restored-consent");
+    const { home, call, ownerId, runnerId, store } = f;
+    try {
+      await markRestored(storeFixture);
+      home.room = 1;
+      call.mockResolvedValue({ browser: { browserId: "x-consent" }, made: true });
+      home.refresh = async () => {
+        const catalog = (await f.make("x-consent", "Helper"))!;
+        home.keep(catalog);
+        expect(await store.getBrowserProfile(catalog.profileId, ownerId)).toMatchObject({
+          keptFromAgents: true,
+          madeForConnectionId: null,
+        });
+      };
+      const { connection } = await new AgentConnectionStore(f.database).createToken({
+        userId: ownerId,
+        connectionId: "mcn_" + crypto.randomUUID(),
+        label: "Helper",
+        grant: { scope: "selected", tasks: false, resources: [] },
+        accessMode: "approval-required",
+        newBrowser: {
+          homeRunnerId: runnerId,
+          order: () => f.browser.orderConsentBrowser(runnerId, "new-helper", "Helper"),
+        },
+        tokenHash: crypto.randomUUID(),
+      });
+      const profileId = home.ofBrowser("x-consent")!.catalog.profileId;
+      expect(await store.getBrowserProfile(profileId, ownerId)).toMatchObject({
+        keptFromAgents: false,
+        madeForConnectionId: connection.id,
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
   it("keeps the attachment contract for departed input in the cloud", async ({ storeFixture }) => {
     const f = await twoBrowsers(storeFixture, "cloud-departed");
     try {
@@ -279,6 +529,123 @@ describeStore("Several cloud browsers of one Home", (it) => {
     }
   });
 
+  it("applies a dedicated browser grant to hosted tabs, attachments and Watch", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "dedicated-grant");
+    const { ownerId, runnerId, store, browser, work, personal, database, authority, actor } = f;
+    try {
+      const connections = new AgentConnectionStore(database);
+      const deviceId = await store.requireSelfDeviceId(runnerId);
+      const grants = [
+        everythingAgentGrant,
+        { scope: "selected", tasks: true, resources: [{ kind: "device", deviceId }] },
+      ] as const;
+      const connect = async (grant: (typeof grants)[number]) =>
+        (
+          await connections.createToken({
+            userId: ownerId,
+            connectionId: "mcn_" + crypto.randomUUID(),
+            label: "Helper",
+            accessMode: "full-access",
+            grant,
+            tokenHash: crypto.randomUUID(),
+          })
+        ).connection.id;
+      const maker = await connect(grants[0]);
+      await database
+        .updateTable("browserProfiles")
+        .set({ madeForConnectionId: maker })
+        .where("id", "=", work.profileId)
+        .execute();
+      const desk = (await work.tabs.get(ownerId, work.id("desk")))!;
+      const workFor = async (connectionId: string) => {
+        await database
+          .updateTable("runs")
+          .set({ connectionId })
+          .where("id", "=", f.run.run.id)
+          .execute();
+        await database
+          .updateTable("threads")
+          .set({ originConnectionId: connectionId })
+          .where("id", "=", f.run.threadId)
+          .execute();
+      };
+      await workFor(maker);
+      expect(
+        (await browser.openAgentSession({ ...authority, profileId: work.profileId })).session.id,
+      ).toBe(work.sessionId);
+      expect(await (await tabReadAuthority(actor, database))(desk)).toBe(true);
+      for (const grant of grants) {
+        const connectionId = await connect(grant);
+        await workFor(connectionId);
+        expect(
+          (await browser.openAgentSession({ ...authority, profileId: personal.profileId })).session
+            .id,
+        ).toBe(personal.sessionId);
+        expect.soft(await (await tabReadAuthority(actor, database))(desk)).toBe(false);
+        expect.soft(await deniedTabRows(actor, [desk], database)).toContain(desk.id);
+        for (const profileId of [work.profileId, createId("browserProfile")]) {
+          await expect
+            .soft(browser.openAgentSession({ ...authority, profileId }))
+            .rejects.toMatchObject({ code: "not_found", message: "Browser unavailable." });
+        }
+        await expect
+          .soft(browser.openAgentSession({ ...authority, sessionId: work.sessionId }))
+          .rejects.toMatchObject({ code: "not_found", message: "Browser unavailable." });
+        await expect
+          .soft(
+            browser.openTab(
+              ownerId,
+              {
+                type: "browser.tab.open",
+                idempotencyKey: crypto.randomUUID(),
+                identity: { kind: "profile", profileId: work.profileId },
+              },
+              f.agent,
+            ),
+          )
+          .rejects.toMatchObject({ code: "not_found" });
+        await expect.soft(browser.pageTabs.bindBrowserScript!(actor, desk)).rejects.toThrow();
+        await expect
+          .soft(browser.attachCdpForAgent({ ...authority, sessionId: work.sessionId }, () => {}))
+          .rejects.toThrow();
+        await expect
+          .soft(
+            browser.issueStandardCdpTicket({
+              authority,
+              browserSessionId: work.sessionId,
+              mode: "session",
+              seedTabId: desk.id,
+            }),
+          )
+          .rejects.toThrow();
+        const { trigger } = await new TriggerStore(database).create({
+          actorConnectionId: connectionId,
+          actorThreadId: null,
+          anchorThreadId: f.run.threadId,
+          createdBy: ownerId,
+          idempotencyKey: crypto.randomUUID(),
+          name: "Watch " + grant.scope,
+          script: { interpreter: null, text: "true" },
+          source: { kind: "watch" },
+        });
+        const watch = await database
+          .selectFrom("triggerWatchActivations")
+          .select("id")
+          .where("triggerId", "=", trigger.id)
+          .executeTakeFirstOrThrow();
+        const agentBindingId = "watch:" + watch.id;
+        await expect
+          .soft(browser.openAgentSession({ ownerId, agentBindingId, profileId: work.profileId }))
+          .rejects.toMatchObject({ code: "not_found" });
+      }
+      expect(f.tickets.get("x-two")).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
   it("keeps an agent allowed in one profile out of the other", async ({ storeFixture }) => {
     const f = await twoBrowsers(storeFixture, "one-of-two-cloud-browsers");
     const { browser, authority, database } = f;
@@ -351,6 +718,75 @@ describeStore("Several cloud browsers of one Home", (it) => {
       await f.close();
     }
   });
+
+  for (const change of ["ceiling", "record"])
+    it(
+      "rechecks own browser tickets and live clients on a change of " + change,
+      async ({ storeFixture }) => {
+        const f = await twoBrowsers(storeFixture, "own-browser-" + change);
+        const { browser, database, ownerId, personal } = f;
+        try {
+          const connections = new AgentConnectionStore(database);
+          const { id: connectionId } = await connections.create({
+            userId: ownerId,
+            label: "Outside agent",
+            clientName: "Outside agent",
+            accessMode: "approval-required",
+            resource: "local",
+            expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
+            grant: everythingAgentGrant,
+          });
+          await connections.connect(connectionId, { accessHash: "outside-agent" });
+          const { generation } = await openAgentWork(database, { connectionId, userId: ownerId });
+          await database
+            .updateTable("browserProfiles")
+            .set({ madeForConnectionId: connectionId })
+            .where("id", "=", personal.profileId)
+            .execute();
+          const authority = {
+            requiresOwnBrowser: true as const,
+            ownerId,
+            agentBindingId: agentWorkBinding(connectionId, generation),
+          };
+          const session = { ...authority, sessionId: personal.sessionId };
+          await browser.openAgentSession(session);
+          const { tabId } = await browser.openAgentTab(
+            { ...authority, owner: { kind: "agent", connectionId } },
+            { identity: { kind: "profile", profile: personal.profileId }, operationKey: "its own" },
+          );
+          const issue = () =>
+            browser.issueStandardCdpTicket({
+              authority,
+              browserSessionId: personal.sessionId,
+              mode: "session",
+              seedTabId: tabId,
+            });
+          const attach = (ticket: string) =>
+            browser.attachStandardCdpForAgent(
+              browser.standardCdpTickets.consume(ticket)!,
+              new AbortController().signal,
+            );
+          const client = await attach((await issue()).ticket);
+          const waiting = await issue();
+          await client.reauthorize();
+          if (change === "ceiling")
+            putCompanyInForce(database, { limits: { access: "approval-required" } });
+          else
+            await database
+              .updateTable("browserProfiles")
+              .set({ madeForConnectionId: null })
+              .where("id", "=", personal.profileId)
+              .execute();
+          await expect(client.reauthorize()).rejects.toThrow();
+          await expect(attach(waiting.ticket)).rejects.toThrow();
+          await expect(issue()).rejects.toThrow();
+          client.close();
+        } finally {
+          putCompanyInForce(database, null);
+          await f.close();
+        }
+      },
+    );
 
   it("lets another agent do nothing more over what it has open once the company allows none", async ({
     storeFixture,
@@ -439,6 +875,158 @@ describeStore("Several cloud browsers of one Home", (it) => {
       reopened.close();
       client.close();
     } finally {
+      await f.close();
+    }
+  });
+
+  it("asks the person before a connected agent copies sign-ins from a cloud browser", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "cloud-sign-ins");
+    const { browser, database, ownerId, personal } = f;
+    const agentWork = new AgentWorkService({ store: f.store, holdMs: 0 });
+    const endpoint = await standardCdpEndpoint(() => browser, {
+      note: () => {},
+      connectionOpened: (...opened) => agentWork.connectionOpened(...opened),
+    });
+    try {
+      const connections = new AgentConnectionStore(database);
+      const { id: connectionId } = await connections.create({
+        userId: ownerId,
+        label: "Outside agent",
+        clientName: "Outside agent",
+        accessMode: "full-access",
+        resource: "http://127.0.0.1/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
+        grant: everythingAgentGrant,
+      });
+      await connections.connect(connectionId, { accessHash: "cloud-agent" });
+      const work = await openAgentWork(database, { connectionId, userId: ownerId });
+      const authority = { ownerId, agentBindingId: work.bindingId };
+      await browser.openAgentSession({ ...authority, sessionId: personal.sessionId });
+      const { tabId } = await browser.openAgentTab(
+        { ...authority, owner: { kind: "agent", connectionId } },
+        { identity: { kind: "profile", profile: personal.profileId }, operationKey: "its own" },
+      );
+      agentWork.liveWork.operationStarted(work, ownerId, {
+        id: createId("agentOperation"),
+        tool: "browser_connect",
+        target: {
+          grant: { kind: "browser-profile", profileId: personal.profileId },
+          name: "Cloud browser",
+          device: null,
+        },
+      });
+      const { path } = await browser.issueStandardCdpTicket({
+        authority,
+        browserSessionId: personal.sessionId,
+        mode: "session",
+        seedTabId: tabId,
+      });
+      const client = await endpoint.open(`ws://home.invalid${path}`);
+      const read = () => client.send("Storage.getCookies");
+      expect(await read()).toMatchObject({
+        error: { message: expect.stringContaining("Opensteer asked the person") },
+      });
+      expect(f.cookieReads).not.toHaveBeenCalled();
+      // A client's and a script's events, by the same agreement.
+      const heard: string[] = [];
+      client.socket.on("message", (data) => heard.push(String(data)));
+      const attach = { targetId: "T-made", flatten: true };
+      const page = (await client.send("Target.attachToTarget", attach)) as {
+        result: { sessionId: string };
+      };
+      expect(page).toHaveProperty("result.sessionId");
+      const relay = await browser.attachCdpForAgent(
+        { ...authority, sessionId: personal.sessionId },
+        (event) => heard.push(JSON.stringify(event)),
+      );
+      const channel = (await relay.request({
+        method: "Target.attachToTarget",
+        parameters: attach,
+      })) as { sessionId: string };
+      const network = async () => {
+        heard.length = 0;
+        await client.send("Network.enable", {}, page.result.sessionId);
+        await relay.request({ method: "Network.enable", sessionId: channel.sessionId });
+        const events = heard.filter((event) => event.includes("requestWillBeSent"));
+        expect(events).toHaveLength(2);
+        return events.filter((event) => event.includes("basket-value")).length;
+      };
+      expect(await network()).toBe(0);
+      await database
+        .updateTable("agentConnections")
+        .set({ consentVersion: 3 })
+        .where("id", "=", connectionId)
+        .execute();
+      expect(await read()).toMatchObject({ result: { cookies: [] } });
+      expect(f.cookieReads).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => expect(await network()).toBe(2), { timeout: 5_000 });
+      // A changed grant is followed at once, also by a recheck that had read the one before.
+      const again = await browser.issueStandardCdpTicket({
+        authority,
+        browserSessionId: personal.sessionId,
+        mode: "session",
+        seedTabId: tabId,
+      });
+      client.socket.close();
+      relay.close();
+      const open = await browser.attachStandardCdpForAgent(
+        browser.standardCdpTickets.consume(again.ticket)!,
+        new AbortController().signal,
+      );
+      const frames: string[] = [];
+      open.onFrame((frame) => frames.push(frame.toString()));
+      const params = { targetId: "T-made", flatten: true };
+      await open.send(
+        Buffer.from(JSON.stringify({ id: 1, method: "Target.attachToTarget", params })),
+      );
+      await vi.waitFor(() => expect(frames.join("")).toContain('"id":1'));
+      const raised = async () => {
+        frames.length = 0;
+        f.raise("made");
+        await vi.waitFor(() => expect(frames.join("")).toContain("requestWillBeSent"));
+        return frames.join("").includes("basket-value");
+      };
+      expect(await raised()).toBe(true);
+      const stood = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const access = f.store.resolveResourceAccess.bind(f.store);
+      vi.spyOn(f.store, "resolveResourceAccess").mockImplementationOnce(async (input) => {
+        const found = await access(input);
+        stood.resolve();
+        await answer.promise;
+        return found;
+      });
+      const recheck = open.reauthorize();
+      await stood.promise;
+      browser.forgetCookieConsents();
+      expect(await raised()).toBe(false);
+      answer.resolve();
+      await recheck;
+      expect(await raised()).toBe(false);
+      await open.reauthorize();
+      expect(await raised()).toBe(true);
+      // Nothing of it is kept once the work ends.
+      const kept = new Set<Map<unknown, unknown>>();
+      const original = Map.prototype.set;
+      const set = vi.spyOn(Map.prototype, "set").mockImplementation(function (
+        this: Map<unknown, unknown>,
+        key: unknown,
+        value: unknown,
+      ) {
+        if (key === work.bindingId && value === true) kept.add(this);
+        return Reflect.apply(original, this, [key, value]);
+      });
+      await open.reauthorize();
+      set.mockRestore();
+      expect(kept.size).toBe(1);
+      await browser.detachAgentSessionsForBinding(work.bindingId);
+      for (const map of kept) expect(map.has(work.bindingId)).toBe(false);
+      open.close();
+    } finally {
+      await endpoint.close();
+      agentWork.shutdown();
       await f.close();
     }
   });
@@ -994,6 +1582,408 @@ describeStore("Several cloud browsers of one Home", (it) => {
         browser: { browserId: "x-three", main: false, name: "Shop", erased: true },
       });
       await expect(create("Shop")).rejects.toMatchObject({ message: "This profile was deleted." });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("explains how to retry consent before the cloud browser is ready", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "consent-not-ready");
+    try {
+      for (const runner of [undefined, createId("runner")]) {
+        await expect(
+          f.browser.orderConsentBrowser(runner, "fresh", "Helper"),
+        ).rejects.toMatchObject({
+          code: "runner_offline",
+          message: "The cloud browser isn’t ready yet. Try connecting again in a moment.",
+        });
+      }
+      expect(f.call).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("replaces erased orders once, even after an Account deletion or two simultaneous edits", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "replace-consent");
+    const { ownerId, runnerId, browser, home, call, database } = f;
+    const store = new AgentConnectionStore(database);
+    try {
+      home.room = 5;
+      const grant = { scope: "selected" as const, tasks: false, resources: [] };
+      const { connection } = await store.createToken({
+        userId: ownerId,
+        connectionId: "mcn_" + crypto.randomUUID(),
+        label: "Helper",
+        accessMode: "approval-required",
+        grant,
+        tokenHash: "replace",
+      });
+      const keys = new Map<string, string>();
+      const erased = new Set<string>();
+      const catalogs = new Map<string, ReturnType<typeof f.make>>();
+      call.mockImplementation(async (action, body) => {
+        if (action !== "make") return { queued: true };
+        const { key } = body as { key: string };
+        const fresh = !keys.has(key);
+        const browserId = keys.get(key) ?? "x-order-" + keys.size;
+        keys.set(key, browserId);
+        if (fresh) catalogs.set(browserId, f.make(browserId, "Helper"));
+        return {
+          browser: { browserId, erased: erased.has(browserId) },
+          ...(fresh && keys.size <= 3 ? { made: true } : {}),
+        };
+      });
+      home.refresh = async () => {
+        for (const [id, catalog] of catalogs)
+          if (!erased.has(id) && !home.ofBrowser(id)) home.keep((await catalog)!);
+      };
+      const orderFor = () =>
+        browser.orderConsentBrowser(runnerId, "edit-browser:" + connection.id, "Helper");
+      const refresh = async () => {
+        for (const browserId of erased) {
+          const current = home.ofBrowser(browserId);
+          if (current) current.missing = "erased";
+          await browser.deleteErasedProfiles([
+            {
+              browserId,
+              main: false,
+              erased: true,
+              erasedByPerson: browserId === "x-order-0" ? true : undefined,
+            },
+          ]);
+        }
+      };
+      const edit = (expectedRevision: number) =>
+        store.update(ownerId, {
+          connectionId: connection.id,
+          expectedRevision,
+          grant,
+          newBrowser: {
+            homeRunnerId: runnerId,
+            orderFor,
+            refresh,
+            erased: (id) => home.ofBrowser(id)?.missing === "erased",
+          },
+        });
+      const first = await edit(connection.grantRevision);
+      const original = home.ofBrowser("x-order-0")!.catalog.profileId;
+      // Only the Account knows about this deletion when the next edit arrives.
+      erased.add("x-order-0");
+      const second = await edit(first.connection.grantRevision);
+      expect(keys.size).toBe(2);
+      const [other] = await connectionGrantsAsHeld(database, ownerId, [everythingAgentGrant]);
+      expect
+        .soft(agentGrantAccess(other!, { kind: "browser-profile", profileId: original }))
+        .toBeNull();
+      const replacement = home.ofBrowser("x-order-1")!.catalog;
+      expect(second.connection.grant).toMatchObject({
+        resources: [{ kind: "browser-profile", profileId: replacement.profileId }],
+      });
+      // Without the person's word, the old profile stays in the list but cannot be reused.
+      erased.add(replacement.browserId);
+      const third = await edit(second.connection.grantRevision);
+      const kept = await f.store.getBrowserProfile(replacement.profileId, ownerId);
+      expect(kept?.madeForConnectionId).toBeNull();
+      expect(browser.publicProfile(kept!, true).madeFor).toBeUndefined();
+      const current = home.ofBrowser("x-order-2")!.catalog;
+      expect(third.connection.grant).toMatchObject({
+        resources: [{ kind: "browser-profile", profileId: current.profileId }],
+      });
+      // On restart only the replacement is active for this connection.
+      const restarted = new HostedHome(f.personal, f.account);
+      try {
+        restarted.keep(replacement).missing = "unlisted";
+        restarted.keep(current);
+        expect(
+          await database
+            .selectFrom("browserProfiles")
+            .select("id")
+            .where("madeForConnectionId", "=", connection.id)
+            .where("archivedAt", "is", null)
+            .execute(),
+        ).toEqual([{ id: current.profileId }]);
+        const again = await new AgentConnectionStore(database).update(ownerId, {
+          connectionId: connection.id,
+          expectedRevision: third.connection.grantRevision,
+          grant,
+          newBrowser: {
+            homeRunnerId: runnerId,
+            orderFor,
+            erased: (id) => restarted.ofBrowser(id)?.missing === "erased",
+          },
+        });
+        expect(again.connection.grant).toEqual(third.connection.grant);
+      } finally {
+        restarted.close();
+      }
+      // The person deletes this one here. Both windows follow the same erased orders.
+      erased.add(current.browserId);
+      await browser.deleteProfile({ ownerId, profileId: current.profileId });
+      const revision = third.connection.grantRevision;
+      const results = await Promise.allSettled([edit(revision), edit(revision)]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(keys.size).toBe(4);
+      expect(await orderFor()).toMatchObject({ browserId: "x-order-3", made: false });
+      expect(
+        await database
+          .selectFrom("browserProfiles")
+          .select("madeForConnectionId")
+          .where("hostedBrowserId", "=", "x-order-3")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ madeForConnectionId: null });
+      call.mockClear();
+      let index = 0;
+      call.mockImplementation(async () => ({
+        browser: { browserId: "x-gone-" + index++, erased: true },
+      }));
+      await expect(orderFor()).rejects.toMatchObject({
+        message: "Too many deleted profiles. Opensteer couldn’t make a new browser for this agent.",
+      });
+      expect(call).toHaveBeenCalledTimes(9);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps concurrent cloud choices separate until consent ends", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "cloud-orders");
+    const { browser, home, ownerId, runnerId, database, call } = f;
+    home.room = 12;
+    const store = new AgentConnectionStore(database);
+    const connect = (name: string) => ({
+      userId: ownerId,
+      connectionId: "mcn_" + crypto.randomUUID(),
+      label: name,
+      accessMode: "full-access" as const,
+      grant: { scope: "selected" as const, tasks: false, resources: [] },
+      tokenHash: name,
+    });
+    const access = async (token: string, profileId: string) =>
+      agentGrantAccess((await store.authenticate(token))!.heldGrant, {
+        kind: "browser-profile",
+        profileId,
+      });
+    const add = async (id: string) => {
+      const catalog = (await f.make("x-" + id, id))!;
+      home.keep(catalog);
+      return catalog.profileId;
+    };
+    const releases: (() => void)[] = [];
+    const orders: Promise<unknown>[] = [];
+    const start = async (name: string) => {
+      const ready = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      releases.push(release.resolve);
+      const result = store.createToken({
+        ...connect(name),
+        newBrowser: {
+          homeRunnerId: runnerId,
+          order: async () => {
+            const order = await browser.orderConsentBrowser(runnerId, name, name);
+            ready.resolve(order.profileId);
+            await release.promise;
+            return order;
+          },
+        },
+      });
+      orders.push(result);
+      void result.catch(ready.reject);
+      return {
+        id: await ready.promise,
+        finish: () => {
+          release.resolve();
+          return result;
+        },
+      };
+    };
+    try {
+      call.mockImplementation(async (_action, body) => {
+        const { name } = body as { name: string };
+        const profileId = await add(name);
+        const [broad] = await connectionGrantsAsHeld(database, ownerId, [everythingAgentGrant]);
+        expect.soft(agentGrantAccess(broad!, { kind: "browser-profile", profileId })).toBeNull();
+        return { made: true, browser: { browserId: "x-" + name } };
+      });
+      const a = await start("alpha");
+      const b = await start("beta");
+      const own = await add("own");
+      await store.createToken({ ...connect("all"), grant: everythingAgentGrant });
+      await store.createToken({
+        ...connect("computer"),
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "device", deviceId: await f.store.requireSelfDeviceId(runnerId) }],
+        },
+      });
+      for (const token of ["all", "computer"]) {
+        for (const id of [a.id, b.id, own]) expect.soft(await access(token, id)).toBeNull();
+        expect.soft(await access(token, f.work.profileId)).toBe("read-write");
+      }
+      await store.createToken({
+        ...connect("named"),
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId: own }],
+        },
+      });
+      expect.soft(await access("named", own)).toBe("read-write");
+      await a.finish();
+      expect.soft(await access("alpha", a.id)).toBe("read-write");
+      for (const id of [a.id, b.id, own]) expect.soft(await access("all", id)).toBeNull();
+      await b.finish();
+      expect.soft(await access("beta", b.id)).toBe("read-write");
+      for (const token of ["all", "computer"]) {
+        for (const id of [a.id, b.id]) expect.soft(await access(token, id)).toBeNull();
+        expect.soft(await access(token, own)).toBe("read-write");
+      }
+      call.mockRejectedValueOnce(new Error("No answer"));
+      await expect(start("failed")).rejects.toMatchObject({ reason: "outcome-unknown" });
+      expect.soft(await access("all", await add("later"))).toBe("read-write");
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const delayed = await start("delayed");
+      const ordinary = await add("ordinary");
+      vi.advanceTimersByTime(119_999);
+      expect.soft(await access("all", ordinary)).toBeNull();
+      vi.advanceTimersByTime(1);
+      vi.useRealTimers();
+      expect.soft(await access("all", ordinary)).toBe("read-write");
+      await delayed.finish();
+      expect.soft(await access("all", delayed.id)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      for (const release of releases) release();
+      await Promise.allSettled(orders);
+      await f.close();
+    }
+  });
+  it("records only a fresh hosted consent order and never upgrades a replay", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "hosted-consent");
+    const { ownerId, runnerId, browser, home, call, database } = f;
+    const store = new AgentConnectionStore(database);
+    try {
+      await store.createToken({
+        userId: ownerId,
+        connectionId: "mcn_" + crypto.randomUUID(),
+        label: "Other",
+        accessMode: "full-access",
+        grant: { scope: "everything" },
+        tokenHash: crypto.randomUUID(),
+      });
+      await store.createToken({
+        userId: ownerId,
+        connectionId: "mcn_" + crypto.randomUUID(),
+        label: "Whole computer",
+        accessMode: "full-access",
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "device", deviceId: await f.store.requireSelfDeviceId(runnerId) }],
+        },
+        tokenHash: crypto.randomUUID(),
+      });
+      home.room = 5;
+      for (const proof of [
+        "fresh",
+        "shared",
+        "older",
+        "known",
+        "used",
+        "failed",
+        "oauth",
+        "edit",
+        "edit-old",
+      ]) {
+        const browserId = "x-" + proof;
+        call.mockResolvedValue({
+          browser: { browserId, main: false },
+          ...(proof === "older" || proof === "edit-old" ? {} : { made: true }),
+        });
+        home.refresh = async () => {
+          const catalog = (await f.make(browserId, "Helper"))!;
+          home.keep(catalog);
+          if (proof === "shared")
+            await store.createToken({
+              userId: ownerId,
+              connectionId: "mcn_" + crypto.randomUUID(),
+              label: "Named",
+              accessMode: "full-access",
+              grant: {
+                scope: "selected",
+                tasks: false,
+                resources: [{ kind: "browser-profile", profileId: catalog.profileId }],
+              },
+              tokenHash: crypto.randomUUID(),
+            });
+          if (proof === "used")
+            await catalog.hint({ browserId, tabs: [page("other")], closed: [], visits: [] });
+        };
+        if (proof === "known") await home.refresh();
+        const order = vi.fn(() => browser.orderConsentBrowser(runnerId, proof, "Helper"));
+        const input = {
+          userId: ownerId,
+          connectionId: "mcn_" + crypto.randomUUID(),
+          label: "Helper",
+          accessMode: "approval-required" as const,
+          grant: { scope: "selected" as const, tasks: false, resources: [] },
+          newBrowser: { homeRunnerId: runnerId, order },
+          tokenHash: proof === "failed" ? "fresh" : proof,
+        };
+        if (proof.startsWith("edit")) {
+          const { connection } = await store.createToken({ ...input, newBrowser: undefined });
+          const change = {
+            connectionId: connection.id,
+            expectedRevision: connection.grantRevision,
+            grant: input.grant,
+            newBrowser: { homeRunnerId: runnerId, orderFor: order },
+          };
+          const updated = await store.update(ownerId, change);
+          expect(updated.connection.grant).toMatchObject({
+            resources: [{ kind: "browser-profile" }],
+          });
+          await expect(store.update(ownerId, change)).rejects.toMatchObject({ code: "conflict" });
+        } else if (proof === "oauth") {
+          const created = await store.create({ ...input, clientName: "Helper", resource: "local" });
+          input.connectionId = created.id;
+        } else if (proof === "failed") await expect(store.createToken(input)).rejects.toThrow();
+        else {
+          const first = await store.createToken(input);
+          expect(first.created).toBe(true);
+          const replay = await store.createToken(input);
+          expect(replay.connection.grant).toEqual(first.connection.grant);
+          expect(replay.created).toBe(false);
+        }
+        expect(order).toHaveBeenCalledOnce();
+        expect(call).toHaveBeenCalledWith("make", {
+          key: expect.stringMatching(/^consent_/u),
+          name: "Helper",
+        });
+        const profile = await database
+          .selectFrom("browserProfiles")
+          .select("madeForConnectionId")
+          .where("hostedBrowserId", "=", browserId)
+          .executeTakeFirstOrThrow();
+        expect(profile.madeForConnectionId, proof).toBe(
+          proof === "fresh" || proof === "oauth" || proof === "edit" ? input.connectionId : null,
+        );
+        if (proof === "failed" || proof === "fresh") {
+          const profileId = home.ofBrowser(browserId)!.catalog.profileId;
+          const [broad] = await connectionGrantsAsHeld(database, ownerId, [everythingAgentGrant]);
+          expect
+            .soft(agentGrantAccess(broad!, { kind: "browser-profile", profileId }))
+            .toBe(proof === "failed" ? "read-write" : null);
+        }
+        call.mockClear();
+      }
     } finally {
       await f.close();
     }

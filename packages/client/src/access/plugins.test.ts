@@ -24,16 +24,29 @@ import { describe, expect, it, vi } from "vitest";
 import { accessRevision } from "./destinations.js";
 import { mockAccessConnections } from "../mock/mock-connected-agents.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { connectedAgentRoster } from "../host/connected-agent-roster.js";
 import { connectedAgentsClient } from "../host/connected-agents.js";
 import { sameGrant } from "../host/connected-agent-view.js";
+import { plainSentence } from "../host/sentence-parts.js";
 import {
+  accessCopy,
+  agentConsentFacts,
+  availableDraft,
+  canFoldAgentConsent,
+  browserSharing,
   agentAccessOptions,
   agentAccessUpdate,
+  agentAccessGroups,
   agentAccessView,
+  agentDeviceDetail,
+  agentUseRows,
+  agentUseWords,
   draftFromGrant,
   grantFromDraft,
   pluginRulesView,
   previewAccessChange,
+  signInWarningBeforeAgreement,
+  tasksWithOtherAgents,
   toolPickerView,
   type AgentAccessOptions,
   type AgentGrantDraft,
@@ -42,6 +55,7 @@ import {
 const agents = mockAccessConnections(new Date());
 const host = new MockHostClient({ latencyMs: 0, connections: agents });
 const view: AccessView = await host.getAccess();
+const machines = host.getSnapshot().machines;
 host.dispose();
 const named = (name: string) => view.devices.find((device) => device.name === name)!;
 const mac = named("Mac mini");
@@ -270,7 +284,7 @@ describe("What agents can do with a plugin", () => {
     expect(page.sources.map(({ summary }) => summary)).toEqual(["Allow", "Ask first, read-only"]);
     const work = page.sources[1]!;
     expect(work.picker!.note).toBe(
-      "Agents can look things up, not change them. Includes read-only tools added later.",
+      "Tools the plugin marks as read-only, including ones added later. Opensteer relies on the plugin for this.",
     );
     expect(work.change("allow")).not.toHaveProperty("tools");
     const next = previewAccessChange(view, work.change("allow"));
@@ -398,6 +412,146 @@ describe("Connected agents", () => {
     ],
   };
   const empty = draftFromGrant({ scope: "selected", resources: [], tasks: false });
+  it("drops only unavailable files, guest browsers, device features and plugins on Allow", () => {
+    const browser = { homes: null, defaultHome: null, profiles: [] };
+    const phone = named("Work iPhone");
+    const draft: AgentGrantDraft = {
+      ...empty,
+      files: [air.deviceId],
+      resources: [
+        { kind: "guest-browser", deviceId: mac.deviceId },
+        { kind: "device-thing", deviceId: phone.deviceId, thing: "screen", access: "read" },
+        { kind: "plugin", target: { kind: "installed", pluginId: gmail.pluginId }, access: "read" },
+      ],
+    };
+    const available = (devices: AccessView["devices"]) =>
+      availableDraft(draft, browser, { ...view, devices, plugins: [] }, []);
+    expect(available([])).toMatchObject({ files: [], resources: [] });
+    expect(available([{ ...air, access: "none" }]).files).toEqual([]);
+    expect(available([{ ...air, files: { ...air.files!, rule: "refuse" } }]).files).toEqual([]);
+    expect(available([{ ...phone, features: [] }]).resources).toEqual([]);
+    expect(available([mac]).resources).toEqual([draft.resources[0]]);
+    const limited = {
+      ...empty,
+      resources: [{ kind: "device" as const, deviceId: phone.deviceId }, draft.resources[1]!],
+    };
+    const remaining = (features: typeof phone.features) =>
+      availableDraft(limited, browser, { ...view, devices: [{ ...phone, features }] }, []);
+    // A remaining device grant still needs its screen restriction.
+    const photos = named("Alex's iPhone").features.filter((f) => f.kind === "photos");
+    expect(remaining(photos)).toBe(limited);
+    // Work iPhone has only Screen. A different draft triggers the dropped-choices notice.
+    const dropped = remaining(phone.features.filter((f) => f.kind !== "screen"));
+    expect(dropped).not.toBe(limited);
+    expect(dropped.resources).toEqual([]);
+  });
+  it("places matching browser names on their computers", () => {
+    const profile = options.profiles[0]!;
+    const other = view.devices.find((d) => d.deviceId !== mac.deviceId)!;
+    const page = agentAccessView(view, empty, "approval-required", {
+      profiles: [
+        profile,
+        {
+          ...profile,
+          deviceId: other.deviceId,
+          resource: { ...profile.resource, profileId: createId("browserProfile") },
+        },
+      ],
+    });
+    expect(page.profiles.map((p) => p.detail)).toEqual(
+      [mac, other].map((d) => expect.stringContaining(`Browser profile on ${d.name}.`)),
+    );
+  });
+  it("identifies a renamed browser by connection even beside a namesake", () => {
+    const profile = options.profiles[0]!;
+    const madeFor = { id: agents[0]!.id, name: "Claude" };
+    const facts = {
+      madeFor,
+      profiles: [
+        { ...profile, madeFor: madeFor.id },
+        {
+          ...profile,
+          title: "Claude’s browser",
+          resource: { ...profile.resource, profileId: createId("browserProfile") },
+        },
+      ],
+    };
+    const draft = { ...empty, resources: [profile.resource] };
+    const reach = {
+      devices: [],
+      browsers: [
+        {
+          profileId: profile.resource.profileId,
+          agents: [],
+          tasks: false,
+          withoutAsking: [madeFor.id],
+        },
+      ],
+      localBrowserConsent: true as const,
+    };
+    const page = agentAccessView({ ...view, reach }, draft, "approval-required", facts);
+    expect(
+      agentAccessView({ ...view, reach }, draft, "approval-required", {
+        madeFor,
+        profiles: [profile],
+      }).mode.note,
+    ).toContain("It asks before it changes anything of yours, or sends or buys anything.");
+    expect(page.ownProfile?.title).toBe("Work");
+    expect(page.ownProfile?.detail).toContain(
+      "can work there without asking, sending and buying included.",
+    );
+    expect(page.profiles[1]?.detail).not.toContain("without asking");
+    expect(
+      agentAccessView(
+        { ...view, reach: { devices: [], browsers: [] } },
+        draft,
+        "approval-required",
+        facts,
+      ).ownProfile?.detail,
+    ).toBe(`On ${mac.name}. It can use and copy every sign-in in this browser.`);
+    expect(
+      agentAccessView({ ...view, reach }, empty, "approval-required", facts).ownProfile?.detail,
+    ).not.toContain("without asking");
+    expect(
+      agentAccessView(view, draft, "approval-required", {
+        ...facts,
+        madeFor: { ...madeFor, id: "two" },
+      }).ownProfile,
+    ).toBeNull();
+  });
+  it("warns for all apps even without a named browser, or for a browser allowed by name", () => {
+    const deviceId = mac.deviceId;
+    const showsWarning = (from: AccessView, whole = false) => {
+      const device = agentAccessView(from, empty, "approval-required", options).devices[0]!;
+      const draft = (whole ? device.whole : device.computerUse!).set(true);
+      const page = agentAccessView(from, draft, "approval-required", options);
+      const detail = agentDeviceDetail(page.devices[0]!);
+      return detail.includes(agentUseWords.browserApps);
+    };
+    const all = previewAccessChange(view, {
+      kind: "device",
+      deviceId,
+      access: "allow",
+      reset: true,
+    });
+    const selected = previewAccessChange(view, { kind: "apps", deviceId, rule: "selected" });
+    const withApp = (displayName: string, rule: "allow" | "refuse") =>
+      previewAccessChange(selected, {
+        kind: "app",
+        deviceId,
+        app: { bundleId: "org.example.viewer", displayName, teamId: null },
+        rule,
+      });
+    for (const whole of [false, true]) {
+      expect(showsWarning(all, whole)).toBe(true);
+      expect(showsWarning(view, whole)).toBe(true);
+      expect(showsWarning(selected, whole)).toBe(false);
+      expect(showsWarning(withApp("Safari", "refuse"), whole)).toBe(false);
+      expect(showsWarning(withApp("Safari", "allow"), whole)).toBe(true);
+      expect(showsWarning(withApp("NimbusBrowser", "allow"), whole)).toBe(true);
+      expect(showsWarning(withApp("Nimbus Browser", "allow"), whole)).toBe(true);
+    }
+  });
   /** A draft that gives a plugin at each account or computer it works through, ticked one by one. */
   const everywhere = (name: string, from: AccessView = view, draft = empty) =>
     plugin(name, from).sources.reduce(
@@ -407,6 +561,248 @@ describe("Connected agents", () => {
           .sources[index]!.set(true),
       draft,
     );
+  it("names each grant and what it covers in folded consent or keeps it open", () => {
+    const profile = options.profiles[0]!;
+    const browser = {
+      homes: null,
+      defaultHome: null,
+      profiles: [
+        {
+          ...profile,
+          id: profile.resource.profileId,
+          name: profile.title,
+          homeRunnerId: null,
+          device: { name: mac.name, online: true },
+          detail: "",
+        },
+      ],
+    };
+    const review = (draft: AgentGrantDraft) =>
+      agentConsentFacts({
+        machines,
+        page: agentAccessView(view, draft, "full-access", options),
+        draft,
+        browser,
+        view,
+      });
+    const editor = agentAccessView(view, empty, "full-access", options);
+    const device = editor.devices.find((d) => d.main)!;
+    const phone = editor.devices.find((d) => d.title === "Work iPhone")!;
+    const tasks = agentUseWords.tasksWithBrowsers;
+    const apps = "In browser apps it can use every site you’re signed in to.";
+    // The separate sign-in acknowledgement concerns only Opensteer's own browser tools.
+    const grants: [string, AgentGrantDraft, string, string[], boolean][] = [
+      [
+        "new-browser",
+        { ...empty, newProfile: { homeRunnerId: null } },
+        "A browser of its own",
+        ["Starts signed out."],
+        false,
+      ],
+      ["browser-profile", editor.profiles[0]!.set(true), "Work", [mac.name], true],
+      [
+        "device",
+        device.whole.set(true),
+        device.title,
+        ["allowed apps, plugins and all browsers, even new ones", apps, "Messages"],
+        true,
+      ],
+      ["device", phone.whole.set(true), phone.title, ["whole screen", "phone data"], false],
+      [
+        "device-apps",
+        device.computerUse!.set(true),
+        device.title,
+        ["Use all allowed apps as you", "Notes", apps],
+        false,
+      ],
+      [
+        "guest-browser",
+        device.rows.find((r) => r.title === "Opensteer’s browser")!.set(true),
+        "Opensteer’s browser",
+        [device.title],
+        false,
+      ],
+      [
+        "device-thing",
+        device.rows.find((r) => r.title === "Notes")!.set(true),
+        "Notes",
+        [device.title],
+        false,
+      ],
+      [
+        "files",
+        { ...empty, files: [air.deviceId] },
+        air.name,
+        ["Selected folders", "Commands are off."],
+        false,
+      ],
+      [
+        "tasks",
+        { ...empty, tasks: true },
+        "Files and commands · everything on this Mac",
+        [tasks],
+        false,
+      ],
+      ["plugin", everywhere("Linear"), "Linear", ["All tools"], false],
+      [
+        "everything",
+        { ...empty, scope: "everything" },
+        "Everything I’ve allowed",
+        ["devices, apps and plugins you allow later", tasks, air.name],
+        true,
+      ],
+    ];
+    for (const [kind, draft, label, covers, acknowledge] of grants) {
+      const facts = review(draft);
+      expect(canFoldAgentConsent(facts), kind).toBe(true);
+      const row = facts.rows.find((row) => row.kind === kind);
+      expect(plainSentence(row!.title), kind).toContain(label);
+      const text = facts.rows.map((r) => plainSentence([...r.title, " ", ...r.detail])).join(" ");
+      for (const phrase of covers) expect(text, kind).toContain(phrase);
+      expect(facts.rows.find((row) => row.kind === "mode")?.title[0]).toContain("without asking");
+      for (const action of ["connection.authorize", "connection.token.create"] as const) {
+        expect(signInWarningBeforeAgreement(grantFromDraft(draft), action, machines), kind).toBe(
+          acknowledge,
+        );
+      }
+    }
+    const mail = (ids: string[]) =>
+      review(
+        draftFromGrant(
+          AgentGrantSchema.parse({
+            scope: "selected",
+            tasks: false,
+            resources: [
+              {
+                kind: "plugin",
+                target: { kind: "installed", pluginId: gmail.pluginId },
+                access: "read",
+                accounts: ids.map((accountId) => ({ accountId, access: "read" })),
+              },
+            ],
+          }),
+        ),
+      );
+    const oneAccount = mail(["acc_gmail_home"]);
+    expect(canFoldAgentConsent(oneAccount)).toBe(true);
+    const source = editor.plugins
+      .find((p) => p.pluginId === gmail.pluginId)!
+      .sources.find((s) => s.source.kind === "account" && s.source.accountId === "acc_gmail_home")!;
+    expect(oneAccount.rows.find((r) => r.kind === "plugin")?.detail).toContainEqual({
+      name: source.title,
+    });
+    // A surviving account cannot stand in for another that disappeared during review.
+    expect(canFoldAgentConsent(mail(["acc_gmail_home", "acc_missing"]))).toBe(false);
+    const stale = draftFromGrant(
+      AgentGrantSchema.parse({
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: gmail.pluginId },
+            access: "read",
+            accounts: ["acc_gmail_home", "acc_missing"].map((accountId) => ({
+              accountId,
+              access: "read",
+            })),
+          },
+        ],
+      }),
+    );
+    const kept = availableDraft(stale, browser, view, machines);
+    expect(kept.resources).toMatchObject([
+      { accounts: [{ accountId: "acc_gmail_home", access: "read" }] },
+    ]);
+    expect(availableDraft(kept, browser, view, machines)).toBe(kept);
+    const missing = { ...empty, files: [createId("device")] };
+    expect(canFoldAgentConsent(review(missing))).toBe(false);
+    expect(
+      canFoldAgentConsent(
+        review({
+          ...empty,
+          resources: [
+            {
+              kind: "browser-profile",
+              profileId: createId("browserProfile"),
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("describes the computer, files and sign-ins before Tasks is switched on", () => {
+    const editor = agentAccessView(view, empty, "approval-required", { profiles: [] });
+    expect(editor.tasks?.detail).toBe(
+      "The tasks it starts can change any file and run commands on Mac mini, or on another computer you allow. They can use what your other agents there are signed in to.",
+    );
+    expect(accessCopy.tasksOffDetail()).toBe(
+      "The tasks it starts can change any file and run commands on your main computer, or on another computer you allow. They can use what your other agents there are signed in to.",
+    );
+  });
+
+  it("explains which sign-ins Tasks can use with or without a named computer", () => {
+    expect(agentUseWords.tasksWithBrowsers).toBe(
+      `Tasks can change files, run commands and use every browser here with its sign-ins. ${tasksWithOtherAgents}`,
+    );
+    expect(accessCopy.tasksDetail(mac.name)).toBe(
+      `The tasks it starts can run on ${mac.name} or another computer you allow. They can read and change files there and run commands. ${tasksWithOtherAgents}`,
+    );
+    expect(accessCopy.tasksDetail()).toBe(
+      `The tasks it starts can read and change your files and run commands. ${tasksWithOtherAgents}`,
+    );
+    const draft = { ...empty, tasks: true };
+    const token = agentAccessView(view, draft, "approval-required", { profiles: [] });
+    expect(token.tasks?.detail).toBe(accessCopy.tasksDetail(mac.name));
+  });
+
+  it("names browser access through commands even without a listed browser on either computer", () => {
+    const browser = { homes: null, defaultHome: null, profiles: [] };
+    const fileGrant = { ...empty, files: [air.deviceId] };
+    const tasks = agentUseWords.tasksWithBrowsers;
+    const files = "It can change files, run commands and use every browser here with its sign-ins.";
+    const detail = (draft: AgentGrantDraft, from: AccessView) => {
+      const page = agentAccessView(from, draft, "approval-required", { profiles: [] });
+      const input = { draft, view: from, browser, page };
+      const facts = agentConsentFacts({ ...input, machines });
+      expect(canFoldAgentConsent(facts)).toBe(true);
+      const rows = agentUseRows({ ...input, machines, appearance: "connected" });
+      return {
+        folded: facts.rows,
+        onDevice: (id: string) => rows.devices.find((d) => d.device.deviceId === id)?.files?.detail,
+      };
+    };
+    const main = detail({ ...empty, tasks: true }, view);
+    expect(main.onDevice(mac.deviceId)).toBe(tasks);
+    expect(main.folded.find((r) => r.kind === "tasks")?.detail).toEqual([tasks]);
+    const whole = { ...empty, resources: [{ kind: "device" as const, deviceId: air.deviceId }] };
+    for (const rule of ["allow", "ask", "selected", "refuse"] as const) {
+      const from = previewAccessChange(view, { kind: "files", deviceId: air.deviceId, rule });
+      const expected =
+        rule === "selected"
+          ? "Selected folders only. Commands are off."
+          : rule === "refuse"
+            ? "Blocked in Devices."
+            : files;
+      for (const draft of [fileGrant, whole]) {
+        const result = detail(draft, from);
+        const row = result.folded.find((r) => r.kind === "files")!;
+        expect(row.title).toContainEqual({ name: air.name });
+        expect(plainSentence(row.title).includes("if approved")).toBe(rule === "ask");
+        expect(row.detail).toEqual([expected]);
+        expect(result.onDevice(air.deviceId)).toBe(expected);
+      }
+      const everything = detail({ ...empty, scope: "everything" }, from).folded;
+      const covered = everything.find(
+        (row) => row.kind === "files" && plainSentence(row.title).includes(air.name),
+      );
+      expect(covered?.detail).toEqual(rule === "refuse" ? undefined : [expected]);
+    }
+    for (const action of ["connection.authorize", "connection.token.create"] as const)
+      expect(signInWarningBeforeAgreement(grantFromDraft(fileGrant), action, machines)).toBe(false);
+  });
+
   it("explains only the controls the selected grant gives, even with every device folded", () => {
     const warning = (draft: AgentGrantDraft) =>
       agentAccessView(view, draft, "approval-required", options).warning;
@@ -451,6 +847,355 @@ describe("Connected agents", () => {
       }),
     ).toBeNull();
   });
+  it("keeps the main computer first and never folds a lone option or a saved choice", () => {
+    const home = { ...mac, main: true, deviceId: createId("device") };
+    const other = { ...mac, main: false };
+    const pair = agentAccessView(
+      { ...view, devices: [other, home], plugins: [plugin("Messages")] },
+      empty,
+      "approval-required",
+      options,
+    );
+    const grouped = agentAccessGroups(pair, {});
+    expect(grouped.devices.items).toEqual(pair.devices);
+    expect(pair.devices.map((d) => d.main)).toEqual([true, false]);
+    expect(grouped.plugins.items).toEqual(pair.plugins);
+  });
+  it("keeps every grant visible when folded, with one left over and with all chosen", () => {
+    const model = agentAccessView(view, empty, "approval-required", options);
+    for (let count = 0; count <= model.plugins.length; count++) {
+      const plugins = model.plugins.map((p, i) => ({ ...p, on: i < count }));
+      const devices = model.devices.map((d, i) => ({
+        ...d,
+        rows: d.rows.map((r) => ({ ...r, on: i < count })),
+      }));
+      const folded = agentAccessGroups({ ...model, plugins, devices }, {});
+      for (const p of plugins) if (p.on) expect(folded.plugins.items).toContain(p);
+      for (const d of devices)
+        if (d.main || d.rows.some((r) => r.on)) expect(folded.devices.items).toContain(d);
+      const left = plugins.length - count;
+      expect(folded.plugins.items).toEqual(left > 1 ? [...plugins.slice(0, count), null] : plugins);
+      const rest = devices.filter((d) => !d.main && !d.rows.some((r) => r.on));
+      expect(folded.devices.items.includes(null)).toBe(rest.length > 1);
+    }
+  });
+  it("holds both sides of each disclosure still until it closes", () => {
+    const start = agentAccessView(view, everywhere("Messages"), "approval-required", options);
+    const closed = agentAccessGroups(start, {});
+    const expanded = { ...closed.devices.next, ...closed.plugins.next };
+    const before = agentAccessGroups(start, expanded);
+    const next = agentAccessView(view, everywhere("Linear"), "approval-required", options);
+    const other = next.devices.find((d) => !d.main)!;
+    const changed = agentAccessView(view, other.rows[0]!.set(true), "approval-required", options);
+    const after = agentAccessGroups(changed, expanded);
+    expect(after.devices.items.map((d) => d?.deviceId)).toEqual(
+      before.devices.items.map((d) => d?.deviceId),
+    );
+    expect(after.plugins.items.map((p) => p?.pluginId)).toEqual(
+      before.plugins.items.map((p) => p?.pluginId),
+    );
+    const folded = agentAccessGroups(changed, {});
+    expect(folded.plugins.items.map((p) => p?.title)).toEqual(["Linear", undefined]);
+    expect(folded.devices.items.map((d) => d?.deviceId)).toEqual([
+      mac.deviceId,
+      other.deviceId,
+      undefined,
+    ]);
+  });
+  it("leaves the warning off an unavailable browser choice", () => {
+    const editor = agentAccessView(
+      view,
+      { ...empty, resources: [options.profiles[0]!.resource] },
+      "approval-required",
+      { profiles: [] },
+    );
+    expect(editor.other[0]).toMatchObject({ title: "Not available", detail: null });
+  });
+
+  it("keeps each selected browser beside its warning when the computer is closed", () => {
+    const editor = agentAccessView(
+      view,
+      { ...empty, files: [mac.deviceId], resources: [options.profiles[0]!.resource] },
+      "approval-required",
+      options,
+    );
+    expect(editor.profiles[0]).toMatchObject({
+      title: "Work",
+      on: true,
+      detail: expect.stringContaining("It can use and copy every sign-in in this browser."),
+    });
+    expect(editor.devices[0]!.detail).toBeNull();
+  });
+
+  it("names Everything through Tasks on the main computer even on newer Homes", () => {
+    const roster = connectedAgentRoster({
+      connections: agents.map((agent) => ({ ...agent, latestOperation: null })),
+      now: [],
+    });
+    const { separateAgentBrowsers: _separate, ...reach } = view.reach!;
+    const target = { deviceId: mac.deviceId };
+    const shared = browserSharing({ ...view, reach }, roster, undefined, target);
+    expect(plainSentence(shared ?? [], { quoteNames: false })).toContain("Codex can use it too.");
+    expect(browserSharing(view, roster, undefined, target)).toEqual(shared);
+    expect(browserSharing(view, roster, agents[1]!.id, target)).toBeNull();
+  });
+
+  it("matches the Home’s direct and task review for each grant and mode", () => {
+    const current = {
+      ...previewAccessChange(view, {
+        kind: "files",
+        deviceId: air.deviceId,
+        rule: "allow",
+      }),
+      reach: { devices: [], browsers: [], localBrowserConsent: true as const },
+    };
+    const local: AgentAccessOptions = {
+      ...options,
+      consentHomes: new Map([
+        ["home", "consent.browser.own"],
+        ["cloud", "consent.browser.may"],
+      ]),
+    };
+    const own = { ...empty, newProfile: { homeRunnerId: "home" } };
+    const personal = options.profiles[0]!.resource;
+    const app = { kind: "device-apps" as const, deviceId: mac.deviceId };
+    // It can stop its own workflow or cancel its waiting launch. Neither changes anything of yours.
+    const ask = "It asks before it changes anything of yours, or sends or buys anything.";
+    const all =
+      "It can start, message, change or stop your tasks and manage automations, tabs and browser sessions without asking. ";
+    const start = " It can start tasks without asking";
+    const work = start + "; they ask before changes too.";
+    const exception = " In its own browser it doesn’t ask.";
+    const full =
+      " can change, send and buy without asking you, unless one of your rules says to ask.";
+    const cases: [AgentGrantDraft, string, string][] = [
+      [own, ask + exception, "It"],
+      [{ ...empty, resources: [personal] }, ask, "It"],
+      [{ ...empty, resources: [app] }, ask, "It"],
+      [{ ...empty, files: [air.deviceId] }, ask, "It"],
+      [{ ...empty, tasks: true }, ask + work, "Its tasks"],
+      [{ ...empty, scope: "everything" }, ask + work, "It and its tasks"],
+      [{ ...empty, files: [air.deviceId], resources: [app, personal] }, ask, "It"],
+      [{ ...empty, resources: [personal], tasks: true }, ask + work, "It and its tasks"],
+      [{ ...own, resources: [personal] }, ask + exception, "It"],
+      [{ ...own, tasks: true }, ask + work + exception, "It and its tasks"],
+    ];
+    for (const [draft, supervised, actor] of cases) {
+      const note = (mode: Parameters<typeof agentAccessView>[2]) =>
+        agentAccessView(current, draft, mode, local).mode.note;
+      expect(note("approval-required")).toBe(supervised);
+      expect(note("full-access")).toBe(actor + full);
+      const automatic = (tasks: string) =>
+        draft.scope === "everything"
+          ? all + "It asks before other changes, sending or buying. " + tasks
+          : actor === "It"
+            ? supervised
+            : ask + start + ". " + tasks + (draft.newProfile ? exception : "");
+      expect(note("auto")).toBe(
+        automatic("Its tasks can make changes without asking when their safety check allows."),
+      );
+      expect(note("auto-accept-edits")).toBe(
+        automatic("Its tasks can edit files in their own folder without asking."),
+      );
+    }
+    expect(agentAccessView(current, empty, "full-access", local).mode.note).toBe(
+      "Nothing is selected, so it can’t make changes.",
+    );
+    const blocked = previewAccessChange(view, {
+      kind: "files",
+      deviceId: air.deviceId,
+      rule: "refuse",
+    });
+    expect(
+      agentAccessView(blocked, { ...empty, files: [air.deviceId] }, "full-access", local).mode.note,
+    ).toBe("File access is blocked in Devices.");
+    const readOnly: AgentGrantDraft = {
+      ...empty,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: gmail.pluginId }, access: "read" },
+      ],
+    };
+    expect(agentAccessView(current, readOnly, "full-access", local).mode.note).toBe(
+      "It can only look things up, without asking. For plugins, Opensteer relies on what the plugin marks as read-only.",
+    );
+    expect(
+      agentAccessView(
+        current,
+        {
+          ...empty,
+          resources: [
+            {
+              kind: "device-thing",
+              deviceId: named("Work iPhone").deviceId,
+              thing: "screen",
+              access: "read",
+            },
+          ],
+        },
+        "approval-required",
+        local,
+      ).mode.note,
+    ).toBe("It can only read, without asking.");
+    const cloud = { ...own, newProfile: { homeRunnerId: "cloud" } };
+    expect(agentAccessView(current, cloud, "approval-required", local).mode.note).toBe(
+      ask + " In its own browser it might go ahead without asking.",
+    );
+    expect(
+      agentAccessView(current, { ...cloud, tasks: true }, "approval-required", local).mode.note,
+    ).toBe(ask + work + " In its own browser it might go ahead without asking.");
+    const limited = { ...view, reach: { devices: [], browsers: [] } };
+    expect(agentAccessView(limited, own, "approval-required", local).mode.note).toBe(ask);
+    expect(agentAccessView(limited, own, "full-access", local).mode.note).toBe(
+      "It can change, send and buy without asking you, unless your rules or your company say to ask.",
+    );
+    expect(agentAccessView(limited, { ...empty, tasks: true }, "auto", local).mode.note).toBe(
+      ask + start + ". Its tasks may need approval depending on company rules.",
+    );
+    const maker = agents[0]!;
+    const profile = { ...options.profiles[0]!, madeFor: maker.id };
+    const made = { profiles: [profile], madeFor: { id: maker.id, name: maker.label } };
+    const draft = { ...empty, resources: [profile.resource] };
+    const confirmed = (withoutAsking: (typeof maker.id)[], selected: AgentGrantDraft = draft) =>
+      agentAccessView(
+        {
+          ...current,
+          reach: {
+            ...current.reach,
+            browsers: [
+              { profileId: profile.resource.profileId, agents: [], tasks: false, withoutAsking },
+            ],
+          },
+        },
+        selected,
+        "approval-required",
+        made,
+      ).mode.note;
+    expect(confirmed([maker.id])).toBe(ask + exception);
+    expect(
+      confirmed([maker.id], {
+        ...empty,
+        resources: [{ kind: "device", deviceId: mac.deviceId }],
+      }),
+    ).toBe(ask + exception);
+    expect(confirmed([])).toBe(ask);
+    expect(agentAccessView(current, draft, "approval-required", made).mode.note).toContain(
+      "In its own browser it might go ahead without asking.",
+    );
+    expect(agentAccessView(limited, draft, "approval-required", made).mode.note).not.toContain(
+      "without asking",
+    );
+  });
+
+  it("keeps a restored browser out of Everything, computer and file grants until named", () => {
+    const profile = { ...options.profiles[0]!, keptFromAgents: true };
+    const facts = { profiles: [profile] };
+    const rows = (draft: AgentGrantDraft) =>
+      agentUseRows({
+        page: agentAccessView(view, draft, "full-access", facts),
+        draft,
+        view,
+        machines,
+        appearance: "connected",
+        browser: {
+          homes: null,
+          defaultHome: null,
+          profiles: [
+            {
+              ...profile,
+              id: profile.resource.profileId,
+              name: profile.title,
+              homeRunnerId: machines.find((m) => m.id === mac.deviceId)!.selfRunnerId ?? null,
+              device: { name: mac.name, online: true },
+              detail: "",
+            },
+          ],
+        },
+      }).profiles[0]!;
+    const whole: AgentGrantDraft = {
+      ...empty,
+      tasks: true,
+      resources: [{ kind: "device", deviceId: mac.deviceId }],
+    };
+    const off = rows(whole);
+    for (const row of [off, rows({ ...whole, scope: "everything" })]) {
+      expect(row).toMatchObject({
+        on: false,
+        covered: false,
+        deviceId: mac.deviceId,
+        detail: "Kept from agents until you give it to one.",
+      });
+    }
+    expect(off.rule?.disabled).toBe(false);
+    const named = off.rule!.set(true);
+    expect(grantFromDraft(named)).toMatchObject({
+      resources: expect.arrayContaining([profile.resource, ...whole.resources]),
+    });
+    expect(rows(named)).toMatchObject({ on: true, direct: true, covered: false });
+    expect(rows(named).detail).toContain(agentUseWords.keptFromAgents);
+    expect(rows({ ...named, scope: "everything" }).on).toBe(false);
+  });
+
+  it("lets a person name a dedicated browser alongside the whole computer", () => {
+    const profile = { ...options.profiles[0]!, madeFor: "one" };
+    const facts = { profiles: [profile], madeFor: { id: "two", name: "Helper" } };
+    const draft = { ...empty, resources: [{ kind: "device" as const, deviceId: mac.deviceId }] };
+    const legacy = { ...view, reach: { devices: [], browsers: [] } };
+    const old = agentAccessView(legacy, draft, "full-access", facts);
+    expect(old.profiles[0]).toMatchObject({ disabled: true, on: true });
+    expect(old.choices[0]!.note).not.toContain("other agents");
+    expect(old.devices[0]!.detail).not.toContain("other agents");
+    const editor = agentAccessView(view, draft, "full-access", facts);
+    expect(editor.choices[0]!.note).toContain("except browsers made for other agents");
+    expect(editor.devices[0]!.detail).toContain("Browsers made for other agents are left out");
+    expect(plainSentence(agentDeviceDetail(editor.devices[0]!))).toContain(
+      "except browsers made for other agents",
+    );
+    const withTasks = { ...draft, tasks: true };
+    const rows = agentUseRows({
+      page: agentAccessView(view, withTasks, "full-access", facts),
+      draft: withTasks,
+      view,
+      machines,
+      appearance: "connected",
+      browser: {
+        homes: null,
+        defaultHome: null,
+        profiles: [
+          {
+            ...profile,
+            id: profile.resource.profileId,
+            name: profile.title,
+            homeRunnerId: machines.find((m) => m.id === mac.deviceId)!.selfRunnerId ?? null,
+            device: { name: mac.name, online: true },
+            detail: "",
+          },
+        ],
+      },
+    });
+    expect(rows.profiles[0]).toMatchObject({
+      on: true,
+      covered: true,
+      deviceId: mac.deviceId,
+      detail: "Included with files and commands",
+    });
+    const row = editor.profiles[0]!;
+    expect(row).toMatchObject({ disabled: false, on: false });
+    const named = row.set(true);
+    expect(grantFromDraft(named)).toMatchObject({
+      resources: expect.arrayContaining([profile.resource, ...draft.resources]),
+    });
+    expect(agentAccessView(view, named, "full-access", facts).profiles[0]).toMatchObject({
+      disabled: false,
+      on: true,
+    });
+    expect(
+      agentAccessView(view, draft, "full-access", {
+        ...facts,
+        madeFor: { id: "one", name: "Helper" },
+      }).profiles[0],
+    ).toMatchObject({ disabled: true, on: true });
+  });
+
   it("edits devices independently and never promotes a files choice to a whole device", () => {
     const editor = agentAccessView(view, empty, "approval-required", options);
     const rows = editor.devices[0]!.rows;
@@ -459,8 +1204,6 @@ describe("Connected agents", () => {
       "Notes",
       "Calendar",
       "Opensteer’s browser",
-      "Work",
-      "Files and commands",
     ]);
     const browser = rows.findIndex((r) => r.title === "Opensteer’s browser");
     expect(grantFromDraft(rows[0]!.set(true))).toMatchObject({
@@ -469,15 +1212,21 @@ describe("Connected agents", () => {
     expect(grantFromDraft(rows[browser]!.set(true))).toMatchObject({
       resources: [{ kind: "guest-browser" }],
     });
-    expect(grantFromDraft(rows[browser + 1]!.set(true))).toMatchObject({
+    expect(grantFromDraft(editor.profiles[0]!.set(true))).toMatchObject({
       resources: [{ kind: "browser-profile" }],
     });
-    const files = rows[browser + 2]!.set(true);
+    expect(editor.devices[0]?.main).toBe(true);
+    expect(
+      agentAccessView(view, { ...empty, tasks: true }, "approval-required", options).devices[0]
+        ?.summary,
+    ).toBe("Files and commands with Tasks");
+    const other = editor.devices.find((d) => !d.main && d.rows.some((r) => r.key === "files"))!;
+    const files = other.rows.find((r) => r.key === "files")!.set(true);
     expect(grantFromDraft(files)).toEqual({
       scope: "selected",
       tasks: false,
       resources: [],
-      files: [mac.deviceId],
+      files: [other.deviceId],
     });
     const whole = agentAccessView(
       view,
@@ -485,15 +1234,18 @@ describe("Connected agents", () => {
       "full-access",
       options,
     );
+    expect(whole.profiles[0]).toMatchObject({ disabled: true, on: true });
     // Files, apps and browsers are given whole or one by one, and say that.
     expect(
       whole.devices[0]!.rows.slice(1).every(
         (r) => r.on && r.disabled && r.detail === "Can’t be left out of the whole device",
       ),
     ).toBe(true);
-    expect(whole.devices[0]!.rows[0]!.set(false).files).toEqual([mac.deviceId]);
+    expect(whole.devices[0]!.rows[0]!.set(false).files).toEqual([other.deviceId]);
     expect(whole.mode.label).toBe("Don’t ask");
-    expect(whole.mode.note).toContain("It can never do more than you allow.");
+    expect(whole.mode.note).toContain(
+      "change, send and buy without asking you, unless one of your rules says to ask.",
+    );
     const all = agentAccessView(view, editor.choices[0]!.draft, "approval-required", options);
     expect(all).toMatchObject({ summary: "Everything I’ve allowed", devices: [], plugins: [] });
     expect(all.choices[1]!.draft).toEqual(empty);
@@ -542,7 +1294,9 @@ describe("Connected agents", () => {
     expect(chat("anyone").choices.map(({ value }) => value)).toEqual(["selected"]);
     expect(chat("anyone").plugins.length).toBeGreaterThan(0);
     expect(chat("owner").choices.map(({ value }) => value)).toEqual(["everything", "selected"]);
-    expect(chat("owner").devices.length).toBeGreaterThan(0);
+    expect(chat("owner").devices.find((d) => d.main)?.summary).toBe(
+      "Files and commands with Tasks",
+    );
   });
   it("shows a grant of a whole plugin on each of its computers, to take away one at a time", () => {
     const { pluginId } = plugin("Messages");
@@ -1365,10 +2119,10 @@ describe("Connected agents", () => {
       };
       const picked = named(everywhere("Gmail"));
       const cleared = shown(picked).setTools(shown(picked).picker!.every!.scope);
-      expect(shown(cleared)).toMatchObject({ on: false, open: true, summary: "Off" });
+      expect(shown(cleared)).toMatchObject({ on: false, open: true, summary: "No access" });
       expect(shown(cleared).sources.map(({ on, summary }) => [on, summary])).toEqual([
-        [false, "Off"],
-        [false, "Off"],
+        [false, "No access"],
+        [false, "No access"],
       ]);
       const { cleared: hold, note, rows } = shown(cleared).picker!;
       expect(rows.some(({ checked }) => checked)).toBe(false);
@@ -1473,7 +2227,9 @@ describe("Connected agents", () => {
     const editor = agentAccessView(view, draft, "auto", options);
     expect(editor.mode.label).toBe("Auto");
     expect(editor.mode.choices.map((m) => m.value)).toEqual(["approval-required", "full-access"]);
-    expect(editor.mode.note).toContain("asks before direct changes");
+    expect(editor.mode.note).toContain(
+      "asks before it changes anything of yours, or sends or buys anything. It can start tasks without asking. Its tasks can make changes without asking when their safety check allows",
+    );
     expect(agentAccessUpdate(agent, draft)).toEqual({ expectedRevision: 1 });
     const picked = editor.plugins.find((p) => p.title === "Gmail")!;
     expect(picked.summary).toBe("Varies");

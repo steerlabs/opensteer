@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
+import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
+  AgentGrantSchema,
   AgentOperationEndingSchema,
   OpensteerError,
   ToolBlockedError,
@@ -10,8 +12,10 @@ import {
   agentOperationHoldMs,
   operationReview,
   agentWorkIdleMs,
+  consentAllowsSignInCopies,
   refused,
   requestOperationCallsMaxLength,
+  type BrowserProfileId,
   type AgentConnectionId,
   type AgentLive,
   type AgentOperationDecision,
@@ -28,6 +32,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
+  ownsConsentBrowser,
   waitingForAccess,
   agentOperationGrantTarget,
   agentWorkBinding,
@@ -42,10 +47,15 @@ import {
   type OperationReviewTarget,
   expireAgentOperationRequests,
   findAgentOperation,
+  findSignInQuestion,
+  signInChangeTool,
+  signInCopyTool,
+  signInQuestionTool,
   handOffAgentOperation,
   idleAgentWork,
   anyAgentWorkOpen,
   openAgentWork,
+  operationPage,
   reachesTarget,
   readAgentOperation,
   refuseUnsentHandedOffAgentOperation,
@@ -64,7 +74,7 @@ import {
   type ExecutionGrantTarget,
   type OpensteerStore,
 } from "@opensteer/database";
-import { controlWarning } from "@opensteer/protocol";
+import { browserProfileAccessWarning, controlWarning } from "@opensteer/protocol";
 import { quotedName } from "@opensteer/protocol/command-review";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
@@ -73,6 +83,7 @@ import { isSettledScriptDeadline } from "../computer-use/computer-repl/computer-
 import { ReplFailureSchema, type ReplFailure } from "../computer-use/computer-repl/messages.js";
 
 import type { TabActor } from "../tabs/ports.js";
+import { signInQuestion } from "./sign-in-question.js";
 
 /** How long one executor call may take before its signal aborts. */
 const defaultExecutionMs = 120_000;
@@ -132,13 +143,16 @@ export function directOperationCopy(
       ? `Let ${quotedAgent} ${action}?`
       : `${action[0]!.toUpperCase()}${action.slice(1)}?`;
   const context = device ? (phone ? device : `${target.name} · ${device}`) : null;
-  const scope =
-    tool === "browser_connect" && target.grant.kind === "browser-profile"
-      ? "It can control its own pages and access every cookie and signed-in site in this profile."
+  const profile = target.grant.kind === "browser-profile";
+  const description =
+    profile && tool === "browser_connect" ? `control its own pages in ${target.name}` : action;
+  const warning =
+    profile && (tool === "browser_connect" || tool === "browser_use")
+      ? browserProfileAccessWarning
       : tool === "computer_use" && effect === "write"
         ? controlWarning(target.grant)
         : null;
-  const sentence = `${quotedAgent} wants to ${action}.${scope ? ` ${scope}` : ""}`;
+  const sentence = `${quotedAgent} wants to ${description}.${warning ? ` ${warning}` : ""}`;
   return { title, summary: context ? `${context}\n${sentence}` : sentence };
 }
 
@@ -149,6 +163,8 @@ export interface DirectOperationContext {
   readonly generation: number;
   readonly operationId: AgentOperationId;
   readonly requestId: RequestId | null;
+  readonly requiresOwnBrowser?: true;
+  readonly browserApprovalExpiresAt?: number;
   readonly grantRevision: number;
   readonly mode: ThreadAccessMode;
   /** The binding every downstream check resolves (`agent:<connectionId>:<generation>`). */
@@ -164,6 +180,8 @@ export interface DirectOperationContext {
    */
   recheck(): Promise<void>;
 
+  /** Bound to this execution, even if another call uses the same binding. */
+  workingIn(tabId: TabId): void;
   readonly computerSubmitted?: () => void;
   readonly computerStopped?: () => never;
 }
@@ -314,6 +332,31 @@ const agentStoppedReason = "agent-stopped";
  * never the agent, so nothing sends the agent to Resume.
  */
 const workStoppedReason = "work-stopped";
+const macStopMessage =
+  "The person stopped your work on this Mac. You can continue elsewhere. Do not use this Mac again unless the person asks you to.";
+
+function macStopFailure(operationId: AgentOperationId, status: "refused" | "unknown") {
+  return new AgentOperationFailure(
+    new OpensteerError({
+      code: "forbidden",
+      reason: workStoppedReason,
+      message: macStopMessage,
+      next: status === "refused" ? "Nothing was sent." : "Part of it may have happened.",
+    }),
+    { operationId, status, ending: "stopped" },
+  );
+}
+
+/** A repeat keeps the scope of the original Stop, even after the work has closed. */
+export function throwIfMacStopped(row: AgentOperationRow) {
+  if (
+    row.tool === "computer_use" &&
+    row.ending === "stopped" &&
+    row.resultSummary?.reason === workStoppedReason &&
+    (row.state === "refused" || row.state === "unknown")
+  )
+    throw macStopFailure(row.id, row.state);
+}
 
 /** The cause an abort carries, if any. */
 function endingOfAbort(error: OpensteerError): AgentOperationEnding | null {
@@ -382,8 +425,23 @@ export function operationArgumentDigest(tool: string, input: unknown): string {
     .digest("hex");
 }
 
+/** A raw browser connection as its agent copies sign-ins from the browser it reaches. */
+interface SignInCopy {
+  readonly work: AgentWorkGeneration;
+  readonly ownerUserId: UserId;
+  readonly target: AgentOperationTarget;
+  readonly browserSessionId: string;
+}
+
+export const signInsUnavailable = "This agent may not use the cookies of this browser.";
+const signInsAsked =
+  "Opensteer asked the person whether you may copy sign-ins from this browser. They have not answered yet. Try again once they have.";
+const signInsDeclined =
+  "The person did not allow copying sign-ins from this browser. Go on without its cookies.";
+
 export class AgentWorkService {
   readonly #store: OpensteerStore;
+  readonly #controls = new KeyedMutationQueue();
   readonly #closeBinding: (bindingId: AgentWorkBinding, reason: string) => void | Promise<void>;
   readonly #onError: (error: unknown) => void;
   /** One controller per generation of open work with work in this process; aborted as it closes. */
@@ -424,6 +482,8 @@ export class AgentWorkService {
     }
   >();
   readonly #decisions = new EventEmitter();
+  /** Each agent's question about copying sign-ins, while its commands wait on the answer. */
+  readonly #signInQuestions = new Map<AgentConnectionId, Promise<AgentOperationRow>>();
   /** What each agent is doing now and where, for its owner; in memory only. */
   readonly liveWork: AgentLiveWork;
   readonly #resetBinding: (
@@ -571,7 +631,7 @@ export class AgentWorkService {
         return {
           status: "completed",
           operationId: existing.id,
-          summary: existing.resultSummary,
+          summary: agentResultSummary(existing),
           ...(operation.reportReplay ? { replayed: true } : {}),
         };
       }
@@ -664,23 +724,41 @@ export class AgentWorkService {
   /**
    * The person's Stop: from its commit every call the agent makes is refused until they resume
    * it. Its open work closes and its asks close in that commit; then what runs here is aborted and
-   * what its work holds is let go. Stopping a stopped agent changes nothing.
+   * what its work holds is let go. Stopping a stopped agent changes nothing. The tasks it started
+   * are the caller's to end (`connectionIds`): they are no work of this service.
    */
   async stop(input: {
+    /** Resume on another device must wait for the task sweep as well as the connection commit. */
+    readonly sweep?: (
+      stop: Pick<Awaited<ReturnType<typeof stopAgent>>, "connectionIds" | "stoppedAt" | "stopped">,
+    ) => Promise<void>;
     readonly ownerUserId: UserId;
     readonly connectionId: AgentConnectionId;
-  }): Promise<{ readonly stopped: boolean }> {
-    const closing = await stopAgent(this.#store.database, {
-      userId: input.ownerUserId,
-      connectionId: input.connectionId,
-    });
-    if (!closing.stopped) return { stopped: false };
-    // Everything of the agent's still running here ends, whichever generation it ran in.
-    const stopped = endedBy("stopped");
-    for (const attempt of this.#running.values())
-      if (attempt.connectionId === input.connectionId) attempt.controller.abort(stopped);
-    await this.#closedWork(input.ownerUserId, closing, "stopped");
-    return { stopped: true };
+  }): Promise<{
+    readonly stopped: boolean;
+    readonly stoppedAt: Date | null;
+    readonly connectionIds: readonly AgentConnectionId[];
+  }> {
+    let cleanup: Promise<void> | undefined;
+    try {
+      return await this.#controls.run(input.connectionId, async () => {
+        const closing = await stopAgent(this.#store.database, {
+          userId: input.ownerUserId,
+          connectionId: input.connectionId,
+        });
+        const { stopped, stoppedAt, connectionIds } = closing;
+        // What it does itself is cut off at once, before its tasks are gone through.
+        if (stopped) {
+          cleanup = this.#closedWork(input.ownerUserId, closing, "stopped");
+          void cleanup.catch(() => undefined);
+        }
+        await input.sweep?.(closing);
+        return { stopped, stoppedAt, connectionIds };
+      });
+    } finally {
+      // Only the generations this Stop closed. A slow device must not hold up Resume.
+      await cleanup;
+    }
   }
 
   /** The person lifts their Stop: the agent's next call opens its next generation of work. */
@@ -688,10 +766,12 @@ export class AgentWorkService {
     readonly ownerUserId: UserId;
     readonly connectionId: AgentConnectionId;
   }): Promise<{ readonly resumed: boolean }> {
-    return resumeAgent(this.#store.database, {
-      userId: input.ownerUserId,
-      connectionId: input.connectionId,
-    });
+    return this.#controls.run(input.connectionId, () =>
+      resumeAgent(this.#store.database, {
+        userId: input.ownerUserId,
+        connectionId: input.connectionId,
+      }),
+    );
   }
 
   /**
@@ -854,19 +934,129 @@ export class AgentWorkService {
 
   /**
    * A raw browser connection of `bindingId`, reaching `browser` (`browserGrantKey`), attached
-   * (the standard CDP route). Returns its release, to call once as it ends: the work was busy
-   * until then, so its quiet time, and its idle limit, start there.
+   * (the standard CDP route). Its commands show activity. Releasing it starts the idle
+   * limit for closing this generation of work. `signIns` holds its cookie commands to what the
+   * person agreed to; absent where the Home knows no browser it was given.
    */
-  connectionOpened(bindingId: string, browser: string | null): (() => void) | undefined {
-    const release = this.liveWork.connectionOpened(bindingId, browser);
-    if (!release) return undefined;
-    return () => {
-      const work = release();
-      if (work)
-        void touchAgentWork(this.#store.database, work.connectionId, work.generation).catch(
-          (error: unknown) => this.#onError(error),
-        );
+  connectionOpened(bindingId: string, browser: string | null, browserSessionId: string) {
+    const connection = this.liveWork.connectionOpened(bindingId, browser);
+    if (!connection) return undefined;
+    const { target } = connection;
+    return {
+      ...(target ? { signIns: this.#signIns({ ...connection, target, browserSessionId }) } : {}),
+      activity: connection.activity,
+      release: () => {
+        const work = connection.release();
+        if (work)
+          void touchAgentWork(this.#store.database, work.connectionId, work.generation).catch(
+            (error: unknown) => this.#onError(error),
+          );
+      },
     };
+  }
+
+  /**
+   * Whether an agent may use the cookies of the browser it was given. Every answer is read from
+   * its connection as it stands now; nothing here is kept.
+   */
+  #signIns(copy: SignInCopy) {
+    const { work, ownerUserId, target, browserSessionId } = copy;
+    const binding = agentWorkBinding(work.connectionId, work.generation);
+    /** What it did with them, noted once for this work in this browser session, without a value. */
+    const note = (tool: string) => async () => {
+      const { status } = await this.run({
+        ownerUserId,
+        agentConnectionId: work.connectionId,
+        operationKey: `${tool}:${browserSessionId}:${work.generation}`,
+        tool,
+        input: { browserSessionId },
+        target,
+        effect: "read",
+        calls: "Use the browser's cookies",
+        execute: async () => undefined,
+      });
+      if (status !== "completed") throw new Error("The use of sign-ins could not be noted.");
+    };
+    return {
+      allowed: async () => {
+        const live = await this.#admit({ ownerUserId, target, effect: "write" }, binding);
+        return consentAllowsSignInCopies(live.agentConnection?.consentVersion ?? 0);
+      },
+      /** Waits a while for the person's answer, and throws what the agent is told without a yes. */
+      ask: async () => {
+        let asking = this.#signInQuestions.get(work.connectionId);
+        if (!asking) {
+          asking = this.#askAboutSignIns(copy).finally(() =>
+            this.#signInQuestions.delete(work.connectionId),
+          );
+          this.#signInQuestions.set(work.connectionId, asking);
+        }
+        const { state, decision, ending } = await asking;
+        if (state === "pending") throw refused("forbidden", signInsAsked);
+        if (decision?.by === "refused" && decision.reason === "person")
+          throw refused("forbidden", signInsDeclined);
+        if (state !== "completed") throw agentOperationRefusal(decision, ending);
+      },
+      copied: note(signInCopyTool),
+      changed: note(signInChangeTool),
+    };
+  }
+
+  async #askAboutSignIns(copy: SignInCopy): Promise<AgentOperationRow> {
+    const { work, ownerUserId, target, browserSessionId } = copy;
+    const { database } = this.#store;
+    const input = { browserSessionId };
+    let row = await findSignInQuestion(
+      database,
+      work.connectionId,
+      operationArgumentDigest(signInQuestionTool, input),
+    );
+    if (!row) {
+      const asking = () =>
+        database
+          .selectFrom("agentConnections as asking")
+          .leftJoin("agentConnections as parent", "parent.id", "asking.parentConnectionId")
+          .select(["asking.label", "asking.grant"])
+          .select("parent.consentVersion as parentConsent")
+          .where("asking.id", "=", work.connectionId)
+          .executeTakeFirstOrThrow();
+      const { parentConsent } = await asking();
+      // A yes to this agent gives it no more than the agent it belongs to has.
+      if (parentConsent !== null && !consentAllowsSignInCopies(parentConsent))
+        throw refused("forbidden", signInsUnavailable);
+      const { operationId } = await this.run({
+        ownerUserId,
+        agentConnectionId: work.connectionId,
+        operationKey: randomUUID(),
+        tool: signInQuestionTool,
+        input,
+        target,
+        effect: "write",
+        calls: "Use the browser's cookies",
+        hold: false,
+        // Its own words and answers in every app: this yes is kept, not for once.
+        // Read after the operation has its revision: one that is older than this is not asked.
+        question: async () => {
+          const asker = await asking();
+          return signInQuestion(database, {
+            ownerUserId,
+            agent: quotedName(asker.label, 120),
+            target,
+            held: async () => {
+              const { agentConnection: live } = await this.#admit(
+                { ownerUserId, target, effect: "write" },
+                agentWorkBinding(work.connectionId, work.generation),
+              );
+              return live!.grant;
+            },
+            given: AgentGrantSchema.parse(asker.grant),
+          });
+        },
+        execute: async () => undefined,
+      });
+      row = await readAgentOperation(database, operationId);
+    }
+    return row.state === "pending" ? this.#wait(row) : row;
   }
 
   /**
@@ -977,13 +1167,14 @@ export class AgentWorkService {
     let row = initial;
     const base = { operationId: row.id };
     for (;;) {
+      throwIfMacStopped(row);
       switch (row.state) {
         case "completed": {
           const result = await operation.replay?.(row, execution);
           return {
             status: "completed",
             ...base,
-            summary: row.resultSummary,
+            summary: agentResultSummary(row),
             ...(result === undefined ? {} : { result }),
           };
         }
@@ -1033,7 +1224,7 @@ export class AgentWorkService {
           return { status: "unknown", ...base, next: unknownNext };
         }
         case "admitted":
-          row = await this.#decide(operation, row);
+          row = await this.#decide(operation, row, execution);
           break;
         case "pending": {
           const decided = operation.hold === false ? row : await this.#wait(row);
@@ -1048,15 +1239,27 @@ export class AgentWorkService {
     }
   }
 
+  async #ownBrowser(row: AgentOperationRow, execution: ExecutionAuthority) {
+    const grant = row.target.grant;
+    return (
+      grant.kind === "browser-profile" &&
+      (row.tool === "browser_use" || row.tool === "browser_connect") &&
+      ownsConsentBrowser(this.#store.database, execution, grant.profileId)
+    );
+  }
+
   async #decide<Result>(
     operation: DirectOperation<Result>,
     row: AgentOperationRow,
+    execution: ExecutionAuthority,
   ): Promise<AgentOperationRow> {
     const decide = (decision: AgentOperationWrittenDecision) =>
       decideAgentOperation(this.#store.database, row, decision);
     const review = operationReview(row.mode, row.effect, "direct");
     if (!operation.question && (review === "structural-read" || review === "full-access"))
       return decide({ by: review });
+    if (!operation.question && (await this.#ownBrowser(row, execution)))
+      return decide({ by: "full-access" });
     const asked = await askForAgentOperation(this.#store.database, this.#store.requests, {
       operation: row,
       generation: row.generation,
@@ -1110,9 +1313,18 @@ export class AgentWorkService {
     const execution = await this.#admit(operation, bindingId);
     const target = operation.target ?? row.target;
     const targetGeneration = operation.targetGeneration ?? null;
+    // In approved state updatedAt is when the person answered. Hand-off writes it again.
+    const browserApprovalExpiresAt =
+      row.tool === "browser_connect" && row.decision?.by === "person"
+        ? row.updatedAt.getTime() + 10 * 60_000
+        : undefined;
     if (
+      (browserApprovalExpiresAt !== undefined && browserApprovalExpiresAt <= Date.now()) ||
       execution.agentConnection!.grantRevision !== row.grantRevision ||
       execution.mode !== row.mode ||
+      (row.decision?.by === "full-access" &&
+        row.mode !== "full-access" &&
+        !(await this.#ownBrowser(row, execution))) ||
       targetGeneration !== row.targetGeneration ||
       canonicalJson(agentOperationGrantTarget(target)) !==
         canonicalJson(agentOperationGrantTarget(row.target))
@@ -1145,7 +1357,7 @@ export class AgentWorkService {
       );
     const controller = new AbortController();
     const running = withAgentOperationReceipt(this.#store.database, handed, () =>
-      this.#execute(operation, handed, bindingId, controller.signal),
+      this.#execute(operation, handed, bindingId, controller.signal, browserApprovalExpiresAt),
     );
     this.#running.set(handed.id, {
       controller,
@@ -1169,7 +1381,7 @@ export class AgentWorkService {
     running: Promise<DirectOperationResult<Result>>,
   ): Promise<DirectOperationResult<Result>> {
     if (!operation.passwordsApproval) return running;
-    const holdMs = operation.hold === false ? 0 : this.#holdMs;
+    const holdMs = operation.hold === false ? 0 : Math.min(3000, this.#holdMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1200,6 +1412,7 @@ export class AgentWorkService {
     row: AgentOperationRow,
     bindingId: AgentWorkBinding,
     stop: AbortSignal,
+    browserApprovalExpiresAt: number | undefined,
   ): Promise<DirectOperationResult<Result>> {
     const work = { connectionId: row.connectionId, generation: row.generation };
     const entry = this.#work.get(bindingId) ?? { controller: new AbortController(), work: 0 };
@@ -1234,8 +1447,26 @@ export class AgentWorkService {
     let outstanding = 0;
     let submitted = 0;
     const tracksSends = operation.tool === "computer_use";
+    let lastTab: TabId | undefined;
+    const historySummary = async (summary: AgentOperationRow["resultSummary"]) => {
+      const grant = row.target.grant;
+      if (!lastTab || grant.kind !== "browser-profile") return summary;
+      // A closed page can still have a descriptor. Never substitute the agent's live place.
+      const tab = await this.#store.database
+        .selectFrom("personalTabs")
+        .select(["id", "title", "url"])
+        .where("ownerId", "=", row.userId)
+        .where("id", "=", lastTab)
+        .where("profileId", "=", grant.profileId as BrowserProfileId)
+        .where("kind", "=", "page")
+        .executeTakeFirst()
+        .catch(this.#onError);
+      if (!tab) return summary;
+      return { ...summary, page: operationPage(tab) };
+    };
     const recorded = async (): Promise<DirectOperationResult<Result>> => {
       const current = await readAgentOperation(this.#store.database, row.id);
+      throwIfMacStopped(current);
       if (current.state === "refused")
         throw new AgentOperationFailure(agentOperationRefusal(current.decision, current.ending), {
           ...base,
@@ -1243,7 +1474,7 @@ export class AgentWorkService {
           ...(current.ending ? { ending: current.ending } : {}),
         });
       if (current.state === "completed")
-        return { ...base, status: "completed", summary: current.resultSummary };
+        return { ...base, status: "completed", summary: agentResultSummary(current) };
       const scriptError = storedScriptError(current);
       return {
         ...base,
@@ -1280,7 +1511,14 @@ export class AgentWorkService {
           endAuthority(error.message, await this.#refusedBy(row));
         throw error;
       });
-      if (live.agentConnection!.grantRevision !== row.grantRevision || live.mode !== row.mode)
+      if (
+        live.agentConnection!.grantRevision !== row.grantRevision ||
+        live.mode !== row.mode ||
+        (row.decision?.by === "full-access" &&
+          row.mode !== "full-access" &&
+          live.ceiling &&
+          live.ceiling !== "full-access")
+      )
         endAuthority("The connected agent's access changed during this work.", "narrowed");
       signal.throwIfAborted();
     };
@@ -1295,6 +1533,7 @@ export class AgentWorkService {
           id: row.id,
           tool: operation.tool,
           target: row.target,
+          agentReason: row.agentReason,
         });
         started = true;
         result = await operation.execute({
@@ -1302,6 +1541,10 @@ export class AgentWorkService {
           generation: row.generation,
           operationId: row.id,
           requestId: row.requestId,
+          ...(browserApprovalExpiresAt === undefined ? {} : { browserApprovalExpiresAt }),
+          ...(row.decision?.by === "full-access" && row.mode !== "full-access"
+            ? { requiresOwnBrowser: true as const }
+            : {}),
           grantRevision: row.grantRevision,
           mode: row.mode,
           bindingId,
@@ -1309,6 +1552,9 @@ export class AgentWorkService {
           signal,
           deadline,
           recheck,
+          workingIn: (tabId) => {
+            lastTab = tabId;
+          },
           ...(operation.tool === "computer_use"
             ? {
                 computerSubmitted: () => {
@@ -1316,12 +1562,7 @@ export class AgentWorkService {
                   if (!signal.aborted && operation.target?.device)
                     this.liveWork.noteComputer(work, operation.target.device.id, operation.target);
                 },
-                computerStopped: () =>
-                  endAuthority(
-                    agentOperationEndingWords.stopped.message,
-                    "stopped",
-                    workStoppedReason,
-                  ),
+                computerStopped: () => endAuthority(macStopMessage, "stopped", workStoppedReason),
               }
             : {}),
         });
@@ -1342,6 +1583,29 @@ export class AgentWorkService {
           (error instanceof OperationOutcomeUnknown
             ? (error.ending ?? agentOperationEndingOf(error.message))
             : null);
+        if (ended?.reason === workStoppedReason) {
+          // Keep only the scope of this Stop, never the script's output.
+          const summary = { reason: workStoppedReason } as const;
+          const settled = submitted
+            ? await settleAgentOperation(
+                this.#store.database,
+                row.id,
+                "unknown",
+                summary,
+                "stopped",
+              )
+            : await refuseUnsentHandedOffAgentOperation(
+                this.#store.database,
+                row.id,
+                macStopMessage,
+                "stopped",
+                "stopped",
+                summary,
+              );
+          this.#changed(row.userId, [row.connectionId]);
+          if (!settled) return recorded();
+          throw macStopFailure(row.id, submitted ? "unknown" : "refused");
+        }
         // Work cut before its executor began, or a tracked send that admission or authority
         // refused before any command reached the wire (a cut, a recheck, a closed gate, a page or
         // a runtime that changed): nothing left the Home, so it is refused with its own reason.
@@ -1381,14 +1645,13 @@ export class AgentWorkService {
           ended || error instanceof OperationOutcomeUnknown || signal.aborted || outstanding > 0
             ? "unknown"
             : "failed";
-        // An unknown operation's summary holds only the words for what was lost; it is never a
-        // result, and nothing reads it as one.
+        // Unknown work has no result, even when history can name its page.
         const words = ended ? undefined : unknownOutcomeWords(error, ending);
         const settled = await settleAgentOperation(
           this.#store.database,
           row.id,
           outcome,
-          words ? { unknown: words } : null,
+          await historySummary(words ? { unknown: words } : null),
           ending,
         );
         this.#changed(row.userId, [row.connectionId]);
@@ -1432,7 +1695,9 @@ export class AgentWorkService {
           this.#store.database,
           row.id,
           "unknown",
-          keepOutput ? (scriptError ? { ...summary, scriptError } : summary) : null,
+          await historySummary(
+            keepOutput ? (scriptError ? { ...summary, scriptError } : summary) : null,
+          ),
           ending,
         );
         this.#changed(row.userId, [row.connectionId]);
@@ -1448,13 +1713,15 @@ export class AgentWorkService {
         this.#store.database,
         row.id,
         scriptError ? "failed" : "completed",
-        scriptError
-          ? {
-              ...summary,
-              scriptError,
-              ...(isSettledScriptDeadline(scriptError) ? { settledScriptDeadline: true } : {}),
-            }
-          : summary,
+        await historySummary(
+          scriptError
+            ? {
+                ...summary,
+                scriptError,
+                ...(isSettledScriptDeadline(scriptError) ? { settledScriptDeadline: true } : {}),
+              }
+            : summary,
+        ),
       );
       this.#changed(row.userId, [row.connectionId]);
       if (!settled) return recorded();
@@ -1474,9 +1741,16 @@ export class AgentWorkService {
   }
 }
 
+/** Receipts, including retries by operation id, never include the person's page history. */
+export function agentResultSummary({ resultSummary }: Pick<AgentOperationRow, "resultSummary">) {
+  if (!resultSummary || !("page" in resultSummary)) return resultSummary;
+  const { page: _page, ...summary } = resultSummary;
+  return Object.keys(summary).length ? summary : null;
+}
+
 export async function withAgentOperationReceipt<Result>(
   database: OpensteerStore["database"],
-  row: Pick<AgentOperationRow, "id">,
+  row: Pick<AgentOperationRow, "id" | "userId" | "connectionId">,
   perform: () => Promise<Result>,
 ): Promise<Result> {
   try {
@@ -1487,13 +1761,19 @@ export async function withAgentOperationReceipt<Result>(
       (error instanceof ToolBlockedError && error.receipt)
     )
       throw error;
-    const current = await readAgentOperation(database, row.id).catch(() => null);
-    const state = current?.state;
+    // A wait can still be resumed by another call. Only a recorded outcome is final here.
+    const current = await database
+      .selectFrom("agentOperations")
+      .select("outcome")
+      .where("userId", "=", row.userId)
+      .where("connectionId", "=", row.connectionId)
+      .where("id", "=", row.id)
+      .executeTakeFirst()
+      .catch(() => undefined);
+    const status = current?.outcome;
     throw new AgentOperationFailure(error, {
       operationId: row.id,
-      ...(state === "refused" || state === "failed" || state === "unknown"
-        ? { status: state }
-        : {}),
+      ...(status === "refused" || status === "failed" || status === "unknown" ? { status } : {}),
     });
   }
 }

@@ -22,9 +22,9 @@ const detachedSnapshot = () => empty;
 const selectRefused = ({ company }: HostSnapshot) => companyRefuses(company, "agents");
 
 /** Mounted by Settings and the Agents door while open; construction and Host attachment read nothing. */
-export function useConnectedAgents(client: HostClient | null) {
+export function useConnectedAgents(client: HostClient | null, { observeOnly = false } = {}) {
   const resource = useMemo(() => (client ? connectedAgentsClient(client) : null), [client]);
-  useEffect(() => resource?.start(), [resource]);
+  useEffect(() => (observeOnly ? undefined : resource?.start()), [resource, observeOnly]);
   const state = useSyncExternalStore(
     resource?.subscribe ?? detachedSubscribe,
     resource?.getSnapshot ?? detachedSnapshot,

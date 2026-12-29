@@ -1,6 +1,8 @@
 import {
+  hasReviewDetail,
   isQuestionOptionChosen,
   questionTakesTyping,
+  requestDetailText,
   type HostClient,
   type SurfaceModel,
 } from "@opensteer/client/host";
@@ -127,7 +129,16 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
   // With no one to name, the pager has the title's line, not a line to itself.
   const besideTitle = pager !== null && pagerBesideTitle(lead !== null, fontScale);
   const { heading, prompt } = questionHeading(props.title ?? requestTitle(request), field.prompt);
-  const detail = presentation.detail ?? "";
+  const detail = requestDetailText(request) ?? "";
+  const review = hasReviewDetail(request);
+  const words =
+    request.kind === "person.question" && !review ? (
+      <Markdown text={detail} />
+    ) : (
+      <AppText role="secondary" tone="soft">
+        {detail}
+      </AppText>
+    );
   const [unfolded, setUnfolded] = useState(false);
 
   useEffect(() => {
@@ -201,21 +212,18 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
         >
           {detail === "" ? null : (
             <View style={styles.detail}>
-              <MessageFold
-                lines={detailFoldLines}
-                more={false}
-                onToggle={() => setUnfolded(!unfolded)}
-                open={unfolded}
-              >
-                {request.kind === "person.question" &&
-                !(presentation.kind === "form" && presentation.detailFormat === "plain") ? (
-                  <Markdown text={detail} />
-                ) : (
-                  <AppText role="secondary" tone="soft">
-                    {detail}
-                  </AppText>
-                )}
-              </MessageFold>
+              {review ? (
+                words
+              ) : (
+                <MessageFold
+                  lines={detailFoldLines}
+                  more={false}
+                  onToggle={() => setUnfolded(!unfolded)}
+                  open={unfolded}
+                >
+                  {words}
+                </MessageFold>
+              )}
             </View>
           )}
           {several ? (

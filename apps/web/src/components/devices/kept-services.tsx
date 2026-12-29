@@ -6,7 +6,7 @@ import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
-import { SettingsError } from "../settings/primitives.js";
+import { SettingsError, SettingsUnreadable } from "../settings/primitives.js";
 import { act, failureWords } from "../use-action.js";
 
 const keyOf = ({ environmentId, name, threadId }: KeptService) =>
@@ -15,7 +15,7 @@ const keyOf = ({ environmentId, name, threadId }: KeptService) =>
 /**
  * What tasks keep running on the person's computers, in one place. It goes on when its task is
  * Done, so this is where it ends. Where nothing does, or an older Home cannot say it, there is no
- * such section.
+ * such section. A list that could not be read may hold something, so that is said.
  */
 export function KeptServices() {
   const { hostClient, snapshot } = useShell();
@@ -31,6 +31,15 @@ export function KeptServices() {
     "machine",
   );
   const services = read.data?.services ?? [];
+  if (!read.data && read.issue && read.issue.code !== "unsupported")
+    return (
+      <section aria-labelledby="devices-kept-title" className="settings-group">
+        <h2 className="settings-group__title" id="devices-kept-title">
+          Kept running
+        </h2>
+        <SettingsUnreadable label="what keeps running" onRetry={read.reload} />
+      </section>
+    );
   if (!services.length) return null;
   const asked = services.find((service) => keyOf(service) === asking);
 

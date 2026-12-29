@@ -5198,7 +5198,7 @@ export class RunnerRuntime {
         completedAt: new Date().toISOString(),
         error: active.abort.signal.aborted
           ? "Trigger program was canceled"
-          : safeMessage(error, this.#safeMessageOptions).slice(0, 20_000),
+          : safeMessage(error, this.#safeMessageOptions).slice(0, 20_000).toWellFormed(),
         exitCode: null,
         occurrenceId: context.occurrenceId,
         result: null,
@@ -7292,9 +7292,11 @@ function catalogErrorDetail(error: unknown, messageOptions = safeMessageOptions)
     return safeMessage(new Error(`Invalid AI engine catalog (${detail})`), {
       ...messageOptions,
       singleLine: true,
-    }).slice(0, 500);
+    })
+      .slice(0, 500)
+      .toWellFormed();
   }
-  return safeMessage(error, messageOptions).slice(0, 500);
+  return safeMessage(error, messageOptions).slice(0, 500).toWellFormed();
 }
 
 /**
@@ -7343,7 +7345,7 @@ function reject(
   return {
     error: {
       code,
-      message: redactNetworkCredentials(message, secrets).slice(0, 2_000),
+      message: redactNetworkCredentials(message, secrets).slice(0, 2_000).toWellFormed(),
       ...(options?.reason ? { reason: options.reason } : {}),
       retryable,
     },

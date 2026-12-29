@@ -2,7 +2,7 @@ import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { SessionCdpRouterError, type LeaveToPerson } from "./portable-session-cdp-router.js";
 
-const pageUnavailable = "The target is no longer available.";
+export const pageUnavailable = "That page is not available here.";
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -204,17 +204,29 @@ export class OwnRequests {
   /** Never forgotten: what a request came to can be asked for long after its end. */
   readonly #ids = new Set<string>();
   readonly #told = {
-    Network: new Map<string, true>(),
+    Network: new Map<string, true | { frameId: string }>(),
     Fetch: new Map<string, true>(),
   };
   /** Headers can come without their request's address, and wait for the event that has it. */
   readonly #waiting = new Map<string, readonly Told[]>();
+  /** Chromium announces the document on the parent and finishes it in the frame's process. */
+  frame?: { id: string; parent: () => OwnRequests | undefined };
+  #finishedDocument: { frameId: string } | undefined;
 
   /** Whether a command names a request that this channel was not told of, or no longer may know. */
   isNamedBy(own: OwnPages, method: string, parameters: Fields | undefined): boolean {
     const { requestId } = asFields(parameters);
     const domain = domainOf(method);
     if (own.home.empty || typeof requestId !== "string" || !domain) return false;
+    if (
+      method === "Network.getResponseBody" &&
+      this.#finishedDocument &&
+      this.#ids.size < mostOwn &&
+      !this.#ids.has(requestId)
+    ) {
+      const parent = this.frame?.parent();
+      if (parent && parent.#told.Network.get(requestId) === this.#finishedDocument) return false;
+    }
     return !this.#told[domain].has(requestId);
   }
 
@@ -222,7 +234,10 @@ export class OwnRequests {
   sent(method: string): void {
     if (method !== "Network.disable" && method !== "Fetch.disable") return;
     this.#told[method === "Network.disable" ? "Network" : "Fetch"].clear();
-    if (method === "Network.disable") this.#waiting.clear();
+    if (method === "Network.disable") {
+      this.#waiting.clear();
+      this.#finishedDocument = undefined;
+    }
   }
 
   /**
@@ -257,14 +272,32 @@ export class OwnRequests {
       return [];
     }
     const event = { method, parameters: withoutListed(own, params) };
-    if (id === undefined || told) return [event];
+    if (id === undefined) return [event];
+    if (method === "Network.loadingFinished" && this.frame) {
+      const parent = this.frame.parent();
+      const document = parent && parent.#told.Network.get(id);
+      if (document && document !== true && document.frameId === this.frame.id)
+        this.#finishedDocument = document;
+    }
     if (urls.length > 0) {
-      remember(this.#told[domain], id, true, 16_384);
-      if (domain === "Fetch") return [event];
+      const url = asFields(params.response).url;
+      if (
+        method === "Network.responseReceived" &&
+        params.type === "Document" &&
+        params.loaderId === id &&
+        typeof params.frameId === "string" &&
+        typeof url === "string" &&
+        /^https?:\/\//iu.test(url)
+      )
+        remember(this.#told.Network, id, { frameId: params.frameId }, 16_384);
+      else if (!told || method === "Network.requestWillBeSent")
+        remember(this.#told[domain], id, true, 16_384);
+      if (told || domain === "Fetch") return [event];
       const waited = this.#waiting.get(id) ?? [];
       this.#waiting.delete(id);
       return [...waited, event];
     }
+    if (told) return [event];
     // The rest tells no more than the page's own scripts can read: frames of an open socket, an end.
     const parts = [params, asFields(params.request), asFields(params.response)];
     if (parts.every(({ headers }) => headers === undefined)) return [event];
@@ -312,7 +345,7 @@ type Go<Result> = (sent: () => void) => Promise<Result>;
 const recovers = new Set(["Page.navigate", "Page.reload", "Page.close", "Page.stopLoading"]);
 /** How long an agent's command waits for a page to answer. */
 const answersMs = 2_000;
-const notAnswering = () =>
+export const notAnswering = () =>
   new SessionCdpRouterError("conflict", "The page is not answering; try again.", { unsent: true });
 
 interface Gate {
@@ -338,6 +371,9 @@ function onlyConnects(method: string, parameters: Fields | undefined): boolean {
 const connects = new Set([
   "Browser.getWindowForTarget",
   "Emulation.setFocusEmulationEnabled",
+  // Session rendering overrides install no script or binding in a future document.
+  "Emulation.setEmulatedMedia",
+  "Page.setFontFamilies",
   "Page.createIsolatedWorld",
   "Page.getFrameTree",
   "Page.setLifecycleEventsEnabled",

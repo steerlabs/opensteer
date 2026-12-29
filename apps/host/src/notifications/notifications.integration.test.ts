@@ -707,7 +707,7 @@ integration("Notifications", () => {
     expect(received.slice(since)).toEqual([alert]);
     expect(alert).toMatchObject({
       kind: "agent-access",
-      body: "“Helper” can now use everything you allow",
+      body: "“Helper” can now use everything you allow, except browsers made for other agents",
     });
     const sent = publications.filter((entry) => entry.agentConnectionId === agentConnectionId);
     expect(sent).toMatchObject([

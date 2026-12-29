@@ -37,6 +37,7 @@ const fields = [
   "runQueued",
   "personWaiting",
   "latestRunStatus",
+  "queuedForAgent",
   "runStartHoldReason",
   "failureCode",
   "failureProviderCode",

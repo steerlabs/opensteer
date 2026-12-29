@@ -1,7 +1,12 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { AgentGrant, ThreadAccessMode, UserId } from "@opensteer/core";
+import {
+  AgentOperationIdSchema,
+  type AgentGrant,
+  type ThreadAccessMode,
+  type UserId,
+} from "@opensteer/core";
 import { AgentConnectionStore, type OpensteerStore } from "@opensteer/database";
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -68,6 +73,18 @@ export async function connectAgent(
       await client.close().catch(() => undefined);
     },
   };
+}
+
+/** For journeys that answer the question while the client waits on the same operation. */
+export async function callAndWait(
+  agent: Awaited<ReturnType<typeof connectAgent>>,
+  name: "plugin_call" | "plugin_execute",
+  args: Record<string, unknown>,
+) {
+  const first = await agent.call(name, args);
+  if (first.structuredContent?.status !== "pending") return first;
+  const operationId = AgentOperationIdSchema.parse(first.structuredContent.operationId);
+  return agent.call(name, { ...args, operationId });
 }
 
 /**

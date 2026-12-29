@@ -1223,6 +1223,7 @@ export class TabService implements TabServicePort {
           }
         },
         initialRevision,
+        actor.agentActivity,
       );
     } catch (error) {
       rollbackOpen?.();
@@ -1453,6 +1454,7 @@ export class TabService implements TabServicePort {
         }
       },
       (row) => permitted.has(row.id),
+      actor.agentActivity,
     );
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {

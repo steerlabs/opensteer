@@ -11,6 +11,7 @@ import {
   outsideProse,
   quotedName,
   quotedNames,
+  scriptReviewText,
 } from "./command-review.js";
 import { everyFieldCommand } from "./command-samples.test-support.js";
 
@@ -25,6 +26,57 @@ function leaves(value: unknown, path: string, into: Map<string, unknown>) {
   for (const [key, item] of Object.entries(value as Record<string, unknown>))
     leaves(item, `${path}/${key.replace(/~/gu, "~0").replace(/\//gu, "~1")}`, into);
 }
+
+describe("a script as the person reviews it", () => {
+  it.each([
+    ["\\u000D", "\r"],
+    ["\\u2028", "\u2028"],
+    ["\\u2029", "\u2029"],
+  ])("keeps the line break after writing out %s", (shown, end) => {
+    expect(scriptReviewText("// note" + end + "run()")).toBe("// note" + shown + "\nrun()");
+    expect(scriptReviewText("// note" + shown + "run()")).toBe("// note" + shown + "run()");
+  });
+
+  it("keeps each line and its indentation", () => {
+    expect(scriptReviewText("// note\u2028run()\r// next\u2029end()")).toBe(
+      "// note\\u2028\nrun()\\u000D\n// next\\u2029\nend()",
+    );
+    expect(scriptReviewText(" \tprint(1)\r\n\n\t// note")).toBe(" \tprint(1)\r\n\n\t// note");
+  });
+
+  it.each([
+    ["\\u202E\\u2069\\u200B", "\u202E\u2069\u200B"],
+    ["\\uFEFF\\u00AD\\u0000", "\uFEFF\u00AD\u0000"],
+    ["\\u034F\\u{E0100}\\u2800\\uD800", "\u034F\u{E0100}\u2800\uD800"],
+  ])("writes out unseen characters as %s", (shown, text) => {
+    expect(scriptReviewText(text)).toBe(shown);
+  });
+
+  it("writes out narrow spaces and keeps nonbreaking spaces in French text", () => {
+    expect(scriptReviewText("a\u2009b\u200Ac")).toBe("a\\u2009b\\u200Ac");
+    expect(scriptReviewText("«\u00A0Oui\u202F!\u00A0»")).toBe("«\u00A0Oui\u202F!\u00A0»");
+  });
+
+  it("keeps the joiners in emoji and words in Arabic, Persian and Hindi", () => {
+    const code = "print('👩🏽\u200D💻 🏳\uFE0F\u200D🌈 م\u200Dن می\u200Cخواهم क्\u200Dष')";
+    expect(scriptReviewText(code)).toBe(code);
+    expect(scriptReviewText("a\u200Db\u200Cc\uFE0F 👩\u200D \u200Cم")).toBe(
+      "a\\u200Db\\u200Cc\\uFE0F 👩\\u200D \\u200Cم",
+    );
+  });
+
+  it("writes out joiners between letters that do not join", () => {
+    expect(scriptReviewText("α\u200Dβ а\u200Cб 中\u200D文 א\u200Cב")).toBe(
+      "α\\u200Dβ а\\u200Cб 中\\u200D文 א\\u200Cב",
+    );
+  });
+
+  it("keeps emoji sequences together and spells out separate format characters", () => {
+    const joined = "👨\u200D👩\u200D👧 1\uFE0F\u20E3 👩\u200D💻";
+    expect(scriptReviewText(joined)).toBe(joined);
+    expect(scriptReviewText("😀\u200D😀 😀\uFE0F")).toBe("😀\\u200D😀 😀\\uFE0F");
+  });
+});
 
 describe("the proposed command as the person reviews it", () => {
   it("shows every argument of every command type, each value whole, nothing left out", () => {

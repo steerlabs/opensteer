@@ -5,8 +5,19 @@ import type {
   ThreadId,
   UserId,
 } from "@opensteer/core";
-import { CommandRequestPartSchema, commandAgentStatus } from "@opensteer/core";
-import { commandRequestState, type DatabaseSchema } from "@opensteer/database";
+import { outsideName } from "@opensteer/shared/outsideName";
+import {
+  taskStopped,
+  AgentOperationPageSchema,
+  CommandRequestPartSchema,
+  commandAgentStatus,
+} from "@opensteer/core";
+import {
+  commandRequestState,
+  threadLatestRunStatus,
+  threadQueuedForAgent,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import {
   commandTable,
   type Command,
@@ -104,21 +115,43 @@ export async function commandActivity(
   let ledger = database
     .selectFrom("commands")
     .select(["commands.id", "commands.type", "commands.payload", "commands.status"])
-    .select(["commands.createdAt", callerKey.as("callerKey")])
+    .select(["commands.createdAt", "commands.threadId"])
     .where("commands.requestedBy", "=", input.userId)
     // What the person approved stands here as their answer to its request.
-    .where("commands.idempotencyKey", "not like", "command-request:%")
-    .where(sql<string>`commands.authority_source->>'kind'`, "=", "mcp");
-  ledger = input.connectionId
-    ? ledger.where(callerKey, "=", `connection:${input.connectionId}`)
-    : ledger.where(
-        callerKey,
-        "in",
-        database
-          .selectFrom("runs")
-          .select(sql<string>`'run:' || runs.id`.as("key"))
-          .where("runs.threadId", "=", input.threadId!),
-      );
+    .where("commands.idempotencyKey", "not like", "command-request:%");
+  const kind = sql<string>`commands.authority_source->>'kind'`;
+  if (input.connectionId) {
+    const key = `connection:${input.connectionId}`;
+    ledger = ledger.where((eb) =>
+      eb.or([
+        eb.and([eb(kind, "in", agent ? ["mcp"] : ["mcp", "personal"]), eb(callerKey, "=", key)]),
+        ...(!agent
+          ? [
+              eb.and([
+                eb(kind, "=", "connection"),
+                eb(
+                  sql<string>`commands.authority_source->>'connectionId'`,
+                  "=",
+                  input.connectionId!,
+                ),
+                eb("commands.type", "like", "thread.%"),
+                // Older queue receipts copied the input's sender, whoever changed it.
+                eb("commands.type", "not like", "thread.input.%"),
+              ]),
+            ]
+          : []),
+      ]),
+    );
+  } else {
+    ledger = ledger.where(kind, "=", "mcp").where(
+      callerKey,
+      "in",
+      database
+        .selectFrom("runs")
+        .select(sql<string>`'run:' || runs.id`.as("key"))
+        .where("runs.threadId", "=", input.threadId!),
+    );
+  }
   if (input.before) ledger = ledger.where("commands.createdAt", "<", input.before.createdAt);
   if (input.since) ledger = ledger.where("commands.createdAt", ">=", input.since);
   let asks = database
@@ -130,14 +163,49 @@ export async function commandActivity(
     : asks.where("originatingThreadId", "=", input.threadId!);
   if (input.before) asks = asks.where("createdAt", "<", input.before.createdAt);
   if (input.since) asks = asks.where("createdAt", ">=", input.since);
-  const [done, asked] = await Promise.all([
+  // A task's first message shares the start receipt's key. Only the input's own
+  // source identifies who sent it. The task's lineage includes the person's messages too.
+  let messages = database
+    .selectFrom("threadInputs as i")
+    .innerJoin("messages as message", "message.id", "i.messageId")
+    .leftJoin("commands as start", (join) =>
+      join
+        .onRef("start.threadId", "=", "i.threadId")
+        .onRef("start.requestedBy", "=", "i.requestedBy")
+        .onRef("start.idempotencyKey", "=", "i.idempotencyKey")
+        .on("start.type", "=", "thread.start"),
+    )
+    .select(["i.messageId as id", "i.threadId", "i.createdAt", "start.type", "start.id as startId"])
+    .where("i.requestedBy", "=", input.userId)
+    .where("i.idempotencyKey", "not like", "command-request:%")
+    .where("i.state", "!=", "cancelled")
+    .where(sql<string>`message.author->>'kind'`, "=", "connection")
+    .where(sql<string>`i.authority_source->>'kind'`, "=", "connection")
+    .where(sql<string>`i.authority_source->>'connectionId'`, "=", input.connectionId ?? "");
+  if (input.before) messages = messages.where("i.createdAt", "<", input.before.createdAt);
+  if (input.since) messages = messages.where("i.createdAt", ">=", input.since);
+  const [commands, asked, sent] = await Promise.all([
     ledger.orderBy("commands.createdAt", "desc").limit(pageLimit).execute(),
     asks
       .select(["id", "status", "command", "createdAt", "response"])
       .orderBy("createdAt", "desc")
       .limit(pageLimit)
       .execute(),
+    !agent && input.connectionId
+      ? messages.orderBy("i.createdAt", "desc").limit(pageLimit).execute()
+      : [],
   ]);
+  // A start with a message is that message, not its receipt as well.
+  const starts = new Set(sent.map(({ startId }) => startId));
+  const done = [
+    ...commands.filter(({ id }) => !starts.has(id)),
+    ...sent.map((row) => ({
+      ...row,
+      type: row.type ?? "thread.sendMessage",
+      status: "succeeded" as const,
+      payload: { threadId: row.threadId },
+    })),
+  ];
 
   // Who sent what ran at once: the connection by its own name, or the engine of the task's Run.
   const sender = done.length ? await senderOf(database, input) : null;
@@ -153,20 +221,81 @@ export async function commandActivity(
     }
   };
 
+  // A start governs its parent. The ledger's thread is the task it actually made.
+  const tasks = new Map<string, NonNullable<AgentCommandActivity["task"]>>();
+  const taskIds =
+    !agent && input.connectionId
+      ? [
+          ...done.flatMap(({ threadId }) => (threadId ? [threadId] : [])),
+          ...asked.flatMap(({ command }) => {
+            const part = CommandRequestPartSchema.safeParse(command).data;
+            return part && typeof part.command.threadId === "string"
+              ? [part.command.threadId as ThreadId]
+              : [];
+          }),
+        ]
+      : [];
+  if (taskIds.length) {
+    const rows = await database
+      .selectFrom("threads")
+      .select([
+        "id",
+        "title",
+        "inputQueuePaused",
+        "status",
+        threadQueuedForAgent.as("queuedForAgent"),
+        threadLatestRunStatus.as("latestRunStatus"),
+      ])
+      .where("createdBy", "=", input.userId)
+      .where("id", "in", taskIds)
+      .execute();
+    for (const { id, title, queuedForAgent, ...task } of rows) {
+      const name = outsideName(title, 255);
+      const stopped = taskStopped({ ...task, queuedForAgent });
+      if (name)
+        tasks.set(id, {
+          id,
+          title: name,
+          ...(queuedForAgent ? { queuedForAgent: outsideName(queuedForAgent, 120) } : {}),
+          ...(stopped ? { stopped } : {}),
+        });
+    }
+  }
   const entries: CommandActivityEntry[] = [];
   for (const row of done) {
     if (!Object.hasOwn(commandTable, row.type)) continue;
     const type = row.type as CommandType;
     // The ledger keeps the command's input as `request` beside its result.
-    const payload = (row.payload ?? {}) as { readonly request?: unknown };
+    const payload = (row.payload ?? {}) as {
+      readonly request?: unknown;
+      resultSummary?: { page?: unknown; agentReason?: string; profileName?: string };
+    };
+    const summary =
+      !agent && (type === "tab.open" || type === "tab.close") ? payload.resultSummary : undefined;
+    const page = AgentOperationPageSchema.safeParse(summary?.page).data;
+    const agentReason =
+      typeof summary?.agentReason === "string" && outsideName(summary.agentReason, 2_000);
+    const browserName =
+      typeof summary?.profileName === "string" && outsideName(summary.profileName, 255);
+    const task = row.threadId && tasks.get(row.threadId);
     const input =
       payload.request && typeof payload.request === "object" ? payload.request : payload;
     const command = { ...(input as object), type } as Command;
     if (agent && !(await agent.reaches(command))) continue;
-    const what = agent ? null : await named(command, type);
+    const what = agent
+      ? null
+      : page
+        ? browserName || null
+        : task
+          ? task.title
+          : await named(command, type);
     entries.push({
       id: row.id,
       type,
+      ...(task ? { task } : {}),
+      ...(page ? { page } : {}),
+      ...(browserName ? { browserName } : {}),
+      ...(agentReason ? { agentReason } : {}),
       sentence: agent ? type : sentence(sender, commandDoneWords(command), what),
       status:
         row.status === "succeeded"
@@ -192,10 +321,16 @@ export async function commandActivity(
     const what = stored.startsWith(`${title}: `) ? stored.slice(title.length + 2) : null;
     const state = commandRequestState(row);
     if (agent && !(await agent.reaches({ ...part.data.command, type } as Command))) continue;
+    const task =
+      typeof part.data.command.threadId === "string" && tasks.get(part.data.command.threadId);
+    const agentReason =
+      !agent && part.data.agentReason && outsideName(part.data.agentReason, 2_000);
     if (part.data.outcome?.status === "running") running.set(row.id, row);
     entries.push({
       id: row.id,
       type,
+      ...(task ? { task } : {}),
+      ...(agentReason ? { agentReason } : {}),
       sentence: agent
         ? type
         : sentence(

@@ -60,7 +60,13 @@ import {
 } from "react";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
-import { ActivityIndicator, StyleSheet, View, type ScrollViewInstance } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+} from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import {
   draftHasContent,
@@ -586,6 +592,19 @@ function NewTask(
           userId={userId}
         />
       )}
+      {root && !manager && !written && snapshot.canConnect && !snapshot.companyWaits && (
+        <Pressable
+          accessibilityLabel="Connect an agent, ChatGPT, Claude or any other agent."
+          accessibilityRole="button"
+          onPress={() => navigation.navigate("Agents", { deploymentId, connect: "choose" })}
+          style={styles.connect}
+        >
+          <AppText role="bodyMedium">Connect an agent</AppText>
+          <AppText role="secondary" tone="soft">
+            ChatGPT, Claude or any other agent.
+          </AppText>
+        </Pressable>
+      )}
       {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
       {line === null ? null : <ComposerOutcome line={line} onClose={() => setLine(null)} />}
     </>
@@ -768,6 +787,7 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
       : null,
     /** The company may have a line to say here (`useCompanyHeld`): in force or over it has none. */
     companyWaits: snapshot.company?.joined === true && snapshot.company.status !== "active",
+    canConnect: !companyRefuses(snapshot.company, "agents"),
     canCreate: snapshot.can?.createTasks === true,
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
@@ -792,6 +812,7 @@ function sameNewTaskHost(
     left.accountsKnown === right.accountsKnown &&
     left.accountsOnlyFrom === right.accountsOnlyFrom &&
     left.companyWaits === right.companyWaits &&
+    left.canConnect === right.canConnect &&
     left.canCreate === right.canCreate &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
@@ -803,6 +824,13 @@ function sameNewTaskHost(
 }
 
 const styles = StyleSheet.create({
+  connect: {
+    gap: space[4],
+    padding: space[12],
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.muted,
+    borderRadius: space[12],
+  },
   // The composer's content keeps its own gap between the invitation's parts.
   invitation: { gap: space[16] },
   manager: { alignItems: "center", gap: space[12] },

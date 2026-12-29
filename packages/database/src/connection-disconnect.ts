@@ -25,7 +25,12 @@ import {
 import type { StandardCdpAttemptReconciliation } from "@opensteer/protocol/standard-cdp";
 import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { agentLost, leftByAgent, stopBackgroundWorkOfAgent } from "./background-work-store.js";
+import {
+  agentLost,
+  hasBackgroundWork,
+  leftByAgent,
+  stopBackgroundWorkOfAgent,
+} from "./background-work-store.js";
 import { serviceOfAgent, stopServicesOfAgent } from "./kept-service-store.js";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
@@ -40,8 +45,10 @@ import {
   chatEndedUnrevoked,
   connectionActive,
   connectionState,
+  connectionWaits,
   liveConnection,
   pluginEndedUnrevoked,
+  startedByAgent,
 } from "./connection-liveness.js";
 import {
   ConnectionWaiting,
@@ -93,6 +100,8 @@ export type LineageAttempt =
   | ConnectionAttempt<"operation", AgentOperationId>
   | (ConnectionAttempt<"standard-cdp"> & {
       readonly standardCdpRecovery?: StandardCdpAttemptReconciliation;
+      /** Its computer had not answered when it was counted as ended. */
+      readonly silent?: true;
     })
   | ConnectionAttempt<"plugin">
   | ConnectionAttempt<"plugin-server">
@@ -144,11 +153,26 @@ export function connectionStopId(attempt: LineageAttempt): CommandId {
   );
 }
 
+type StopEvidence = Pick<LineageAttempt, "terminalEvidenceAt">;
+const runHandoff = sql`(a.admitted_grant_revision is not null or a.first_event_at is not null)`;
+
 /** The same set drives the worker, the connection's state and Remove. */
+export function connectionAttempts(
+  database: Kysely<DatabaseSchema>,
+  connectionId: string,
+): Promise<readonly LineageAttempt[]>;
+/** A person's Stop reads only the evidence. These rows can never be handed to the worker. */
+export function connectionAttempts(
+  database: Kysely<DatabaseSchema>,
+  connectionId: string,
+  stop: { readonly stoppedAt: Date },
+): Promise<readonly StopEvidence[]>;
 export async function connectionAttempts(
   database: Kysely<DatabaseSchema>,
   connectionId: string,
-): Promise<readonly LineageAttempt[]> {
+  stop?: { readonly stoppedAt: Date },
+): Promise<readonly StopEvidence[]> {
+  if (stop) return stopEvidence(database, connectionId, stop.stoppedAt);
   const belowFloor = (
     revision: string | ReturnType<typeof sql>,
     mode: string | ReturnType<typeof sql>,
@@ -160,11 +184,11 @@ export async function connectionAttempts(
   };
   // While the company allows none, its grant holds nothing.
   const holdsNothing = agentsHeld(database) !== null;
-  const runHandoff = sql`(a.admitted_grant_revision is not null or a.first_event_at is not null)`;
   const { rows } = await sql<
     LineageAttempt & {
       readonly disconnected: boolean;
       readonly recovery: StandardCdpAttemptReconciliation | null;
+      readonly goneSilent: boolean | null;
       readonly grant: unknown;
       readonly coverage: unknown;
       readonly parentGrant: unknown;
@@ -414,12 +438,14 @@ export async function connectionAttempts(
         and ${belowFloor("o.grant_revision", "o.mode")}
     )
     select attempts.*, floor.disconnected, cdp_attempts.witness->'recovery' as recovery,
+      cdp_attempts.witness ? 'silent' as gone_silent,
       case when kind = 'agent-work' and not floor.disconnected then floor.grant end as grant,
+      -- Coverage belongs to the one connection. Plan it once, independent of the number of attempts.
       case when kind = 'agent-work' and not floor.disconnected
-        then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
+        then (select ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`, sql`coalesce(floor.parent_connection_id, floor.id)`)} from floor) end as coverage,
       case when kind = 'agent-work' and not floor.disconnected then floor.parent_grant end as parent_grant,
       case when kind = 'agent-work' and not floor.disconnected and floor.parent_grant is not null
-        then ${grantCoverage(sql`floor.parent_grant`, sql`floor.user_id`)} end as parent_coverage,
+        then (select ${grantCoverage(sql`floor.parent_grant`, sql`floor.user_id`, sql`floor.parent_connection_id`)} from floor) end as parent_coverage,
       -- What its open work did: its generation's operations (agent_operations_connection).
       case when kind = 'agent-work' and not floor.disconnected then (
         select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
@@ -442,11 +468,18 @@ export async function connectionAttempts(
       parentCoverage,
       workTargets,
       recovery,
+      goneSilent,
       shellFence,
       ...attempt
     }): LineageAttempt[] => {
-      if (attempt.kind === "standard-cdp" && recovery)
-        return [{ ...attempt, standardCdpRecovery: recovery }];
+      if (attempt.kind === "standard-cdp")
+        return [
+          {
+            ...attempt,
+            ...(recovery ? { standardCdpRecovery: recovery } : {}),
+            ...(goneSilent ? { silent: true as const } : {}),
+          },
+        ];
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
       if (attempt.kind !== "agent-work" || disconnected || holdsNothing) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
@@ -468,7 +501,107 @@ export async function connectionAttempts(
   );
 }
 
-export function outstandingAttempts(attempts: readonly LineageAttempt[]) {
+/**
+ * A Stop keeps the grant. Read its attempts without a cleanup floor, over the family stopped
+ * together. The connection lock fences handoff. Compare timestamps at the precision of stoppedAt
+ * (a JS Date) where PostgreSQL recorded the start with finer precision. A lost reply by itself
+ * is no evidence of an end. A command's settlement is, even when its outcome is unknown.
+ */
+async function stopEvidence(database: Kysely<DatabaseSchema>, id: string, stoppedAt: Date) {
+  const { rows } = await sql<StopEvidence>`
+    with family as (
+      select id, stopped_at + interval '1 millisecond' as until
+      from agent_connections
+      where ${startedByAgent(sql`${id}::text`)} and stopped_at = ${stoppedAt} and revoked_at is null
+    ), owned as (
+      select t.id, t.background_work, t.unconfirmed_stop_run_id, f.until
+      from threads t join family f on f.id = t.origin_connection_id
+      where t.removed_at is null
+    ), task_runs as (
+      -- As in task-stop: every Run in its own task, only its turn in a personal task.
+      select r.id, r.binding_generation, r.status, false as personal, false as unconfirmed
+      from runs r join family f on f.id = r.connection_id
+      join threads t on t.id = r.thread_id
+      where t.origin_connection_id is null and t.removed_at is null and r.created_at < f.until
+      union all
+      select r.id, r.binding_generation, r.status, r.connection_id is null,
+        t.unconfirmed_stop_run_id = r.id
+      from runs r join owned t on t.id = r.thread_id
+      where r.created_at < t.until
+    ), firings as (
+      select o.id, o.runner_id, o.terminal_evidence_at from trigger_occurrences o
+      join triggers t on t.id = o.trigger_id join family f on f.id = t.origin_connection_id
+      -- A Runner's reply can replace the Stop marker before a child plugin ends.
+      where o.created_at < f.until and (o.error->>'agentStopped' = 'true'
+        or (o.connection_id = f.id and o.terminal_evidence_at is not null))
+    ), watches as (
+      select w.id, w.runner_id, w.terminal_evidence_at from trigger_watch_activations w
+      join triggers t on t.id = w.trigger_id join family f on f.id = t.origin_connection_id
+      where w.created_at < f.until and w.desired = 'stopped'
+    ), attempts as (
+      select null::timestamptz as terminal_evidence_at
+      from command_attempts a join family f on f.id = a.connection_id
+      where a.started_at < f.until and a.state = 'running'
+      union all
+      select o.terminal_evidence_at from agent_operations o join family f on f.id = o.connection_id
+      where o.handed_off_at < f.until and o.terminal_evidence_at is null
+      union all
+      -- Closing the work may still be waiting for a device's release.
+      select h.unconfirmed_at from agent_device_holds h join family f on f.id = h.connection_id
+      where h.unconfirmed_at is null
+      union all
+      -- The Run precedes Stop. A queued Run can hand off until the task sweep reaches it.
+      -- Personal attempts normally record only ended_at. Loss or an unconfirmed Stop needs proof.
+      select a.terminal_evidence_at from run_attempts a join task_runs r on r.id = a.run_id
+      where (${runHandoff} or r.unconfirmed) and a.terminal_evidence_at is null
+        and (not r.personal or a.connection_id is not null or a.ended_at is null
+          or r.unconfirmed or a.contact_lost_at is not null)
+      union all
+      select null from task_runs r where r.status in ('queued','starting','running','waiting')
+        and not exists (select 1 from run_attempts a where a.run_id = r.id
+          and a.binding_generation = r.binding_generation and ${runHandoff})
+      union all
+      select null from owned t where ${hasBackgroundWork("t")}
+        and coalesce((t.background_work->>'since')::timestamptz, '-infinity') < t.until
+      union all
+      -- A personal shell's ended_at says the Home closed it. Only a connection's shell
+      -- keeps the target's receipt.
+      select m.terminal_evidence_at from machine_access_sessions m join task_runs r on r.id = m.run_id
+      where m.terminal_evidence_at is null and (m.connection_id is not null or m.ended_at is null)
+      union all
+      -- Stop retires running firings and their watches, leaving the schedules and unsent work.
+      select terminal_evidence_at from firings
+      where runner_id is not null and terminal_evidence_at is null
+      union all
+      select a.terminal_evidence_at from trigger_occurrence_attempts a
+      join trigger_occurrences o on o.id = a.occurrence_id join family f on f.id = a.connection_id
+      where o.created_at < f.until and a.terminal_evidence_at is null
+      union all
+      select terminal_evidence_at from watches
+      where runner_id is not null and terminal_evidence_at is null
+      union all
+      -- A sent plugin can outlive the Run, firing or watch that started it. A schedule
+      -- waiting for approval without sending anything has no work to wait for.
+      select p.terminal_evidence_at from plugin_executions p
+      where p.engine_unsent is distinct from true and p.terminal_evidence_at is null and (
+        exists (select 1 from family f where f.id = coalesce(p.connection_id, p.originating_connection_id)
+          and p.created_at < f.until)
+        or p.run_id in (select id from task_runs)
+        or p.occurrence_id in (select id from firings)
+        or p.watch_activation_id in (select id from watches)
+      )
+      union all
+      select (c.witness->>'terminalEvidenceAt')::timestamptz
+      from browser_sessions b cross join lateral jsonb_each(b.standard_cdp_attempts) c(id, witness)
+      join family f on f.id = c.witness->>'connectionId'
+      where b.standard_cdp_attempts <> '{}' and c.witness->>'terminalEvidenceAt' is null
+    )
+    select terminal_evidence_at from attempts limit 1
+  `.execute(database);
+  return rows;
+}
+
+export function outstandingAttempts<T extends StopEvidence>(attempts: readonly T[]) {
   return attempts.filter((attempt) => attempt.terminalEvidenceAt === null);
 }
 
@@ -476,7 +609,15 @@ export function outstandingAttempts(attempts: readonly LineageAttempt[]) {
 export async function lockConnectionFamily(database: Transaction<DatabaseSchema>, id: string) {
   const connections = database
     .selectFrom("agentConnections")
-    .select(["id", "userId", "revokedAt", "grantRevision", "accessMode"]);
+    .select([
+      "id",
+      "userId",
+      "revokedAt",
+      "grantRevision",
+      "accessMode",
+      "stoppedAt",
+      "consentVersion",
+    ]);
   const root = await connections.where("id", "=", id).forNoKeyUpdate().executeTakeFirst();
   if (!root) return [];
   // A handover holding the parent can insert a child while the first statement waits.
@@ -731,7 +872,14 @@ export async function openCleanups(
   return rows.map(({ id }) => id);
 }
 
+/**
+ * How long a direct browser connection's computer has for its answer. It ends the connection itself
+ * after 30 seconds; one that is away or hangs says nothing, and nobody waits for it any longer.
+ */
+export const standardCdpSilentMs = 35_000;
+
 export interface ConnectionCleanupClaim extends ConnectionCleanup {
+  readonly requestedAt: Date;
   readonly token: string;
   readonly grantRevision: number;
 }
@@ -759,12 +907,14 @@ export async function claimConnectionCleanup(
       "grantRevision",
       "cleanupReason",
       "cleanupMinimumGrantRevision",
+      "cleanupRequestedAt",
       "cleanupCompletedAt",
     ])
     .executeTakeFirst();
   return result?.cleanupReason
     ? {
         token,
+        requestedAt: result.cleanupRequestedAt ?? now,
         connectionId,
         userId: result.userId,
         reason: result.cleanupReason,
@@ -796,7 +946,8 @@ export async function recordConnectionStop(
   database: Kysely<DatabaseSchema>,
   claim: ConnectionCleanupClaim,
   attempt: LineageAttempt,
-  result: "ended" | "contact-lost",
+  /** `silent`: its computer has not answered, and what was open there can still go on. */
+  result: "ended" | "contact-lost" | "silent",
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx) => {
     if (!(await renewConnectionCleanupClaim(tx, claim))) return;
@@ -816,24 +967,29 @@ export async function recordConnectionStop(
     const now = new Date();
     const evidence = {
       terminalEvidenceAt: now,
-      contactLostAt: result === "contact-lost" ? now : null,
+      contactLostAt: result === "ended" ? null : now,
     };
-    if (attempt.kind === "standard-cdp" && attempt.standardCdpRecovery) {
+    if (attempt.kind === "standard-cdp") {
       await tx
         .updateTable("browserSessions")
         .set({
           standardCdpAttempts: sql`jsonb_set(standard_cdp_attempts, array[${attempt.id}],
             ((standard_cdp_attempts -> ${attempt.id}::text) - 'contactLostAt') ||
             jsonb_build_object('terminalEvidenceAt', ${now.toISOString()}::text) ||
-            case when ${result === "contact-lost"} then
+            case when ${result !== "ended"} then
               jsonb_build_object('contactLostAt', ${now.toISOString()}::text)
-            else '{}'::jsonb end)`,
+            else '{}'::jsonb end ||
+            case when ${result === "silent"} then '{"silent": true}'::jsonb else '{}'::jsonb end)`,
         })
-        .where("id", "=", attempt.standardCdpRecovery.sessionId)
         .where(
-          sql<boolean>`standard_cdp_attempts -> ${attempt.id}::text -> 'recovery' ->> 'runtimeBootId' =
-          ${attempt.standardCdpRecovery.runtimeBootId} and
+          sql<boolean>`standard_cdp_attempts <> '{}' and standard_cdp_attempts ? ${attempt.id} and
           not (standard_cdp_attempts -> ${attempt.id}::text ? 'terminalEvidenceAt')`,
+        )
+        .$if(attempt.standardCdpRecovery !== undefined, (query) =>
+          query.where("id", "=", attempt.standardCdpRecovery!.sessionId).where(
+            sql<boolean>`standard_cdp_attempts -> ${attempt.id}::text -> 'recovery' ->>
+              'runtimeBootId' = ${attempt.standardCdpRecovery!.runtimeBootId}`,
+          ),
         )
         .execute();
     } else if (attempt.kind === "plugin-server") {
@@ -1032,11 +1188,13 @@ export async function latestConnectionUncertainty(
           ? "Contact with this device was lost before it confirmed that the connected agent's shell there had closed."
           : latest.kind === "notification"
             ? "A phone alert about this connected agent's work may have been sent; your Opensteer account did not confirm it."
-            : deviceHold
-              ? "The device has not confirmed that its computer use ended."
-              : ending && ending !== "contact-lost"
-                ? null
-                : "Contact was lost before this action confirmed it had ended.",
+            : latest.kind === "standard-cdp" && latest.silent
+              ? "Its computer didn’t answer in time. It may finish once that computer is back."
+              : deviceHold
+                ? "The device has not confirmed that its computer use ended."
+                : ending && ending !== "contact-lost"
+                  ? null
+                  : "Contact was lost before this action confirmed it had ended.",
       ...(latest.runnerId
         ? {
             device:
@@ -1158,11 +1316,12 @@ export async function recordConnectionRunHandoff(
                 and speak_me.linked_user_id = agent_connections.user_id)))`.as("senderMaySpeak"),
       ])
       .select(connectionState(tx).as("state"))
+      .select(connectionWaits(tx).as("waiting"))
       .where("id", "=", input.connectionId)
       .forShare()
       .executeTakeFirst();
     // A chat paused while its Run was prepared is held, from this same read.
-    if (connection?.state === "waiting") throw new ConnectionWaiting(agentsHeld(tx));
+    if (connection?.waiting) throw new ConnectionWaiting(agentsHeld(tx));
     if (
       !connection ||
       connection.state !== "live" ||
@@ -1367,6 +1526,9 @@ export function connectionCdpAttempts(database: Kysely<DatabaseSchema>) {
         )
         .execute();
     },
+    /** It was ended by time: nobody can say what became of its last commands. */
+    unknown: (sessionId: BrowserSessionId, id: string): Promise<void> =>
+      recordReconciledConnectionCdpAttempt(database, sessionId, id, true),
     async lost(sessionId: BrowserSessionId, id: string): Promise<void> {
       await database
         .updateTable("browserSessions")
@@ -1394,7 +1556,7 @@ export async function recordReconciledConnectionCdpAttempt(
     .set({
       standardCdpAttempts: sql`jsonb_set(
         standard_cdp_attempts, array[${id}],
-        standard_cdp_attempts -> ${id}::text ||
+        (standard_cdp_attempts -> ${id}::text) - 'contactLostAt' ||
           jsonb_build_object('terminalEvidenceAt', now()) ||
           case when ${contactLost} then jsonb_build_object(
             'contactLostAt', coalesce(standard_cdp_attempts -> ${id}::text -> 'contactLostAt', to_jsonb(now()))
@@ -1404,6 +1566,20 @@ export async function recordReconciledConnectionCdpAttempt(
     .where("id", "=", sessionId)
     .where(sql<boolean>`standard_cdp_attempts -> ${id}::text ? 'connectionId'`)
     .execute();
+}
+
+/** A removed computer says nothing more: what was open there has ended, with contact lost. */
+export async function loseConnectionCdpAttempts(
+  database: Kysely<DatabaseSchema>,
+  runnerId: RunnerId,
+): Promise<void> {
+  await sql`update browser_sessions b
+    set standard_cdp_attempts = coalesce((
+      select jsonb_object_agg(id, case when witness ? 'terminalEvidenceAt' then witness
+        else jsonb_build_object('contactLostAt', now()) || witness ||
+          jsonb_build_object('terminalEvidenceAt', now()) end)
+      from jsonb_each(b.standard_cdp_attempts) a(id, witness) where witness ? 'connectionId'
+    ), '{}') where b.runner_id = ${runnerId} and b.standard_cdp_attempts <> '{}'`.execute(database);
 }
 
 export async function recoverConnectionCdpAttempts(

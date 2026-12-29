@@ -21,6 +21,63 @@ import {
 } from "./test-support/fakes.js";
 
 describe("BrowserRuntime", () => {
+  it.each([
+    ["ended", undefined],
+    ["was ended by time", "unknown"],
+  ] as const)(
+    "says of a direct connection that it %s, also when asked again",
+    async (_how, end) => {
+      const verifier = new FakeTicketVerifier(freshClaims());
+      const runtime = new BrowserRuntime({
+        launcher: new FakeLauncher(),
+        runtimeId: "runtime_test",
+        sessionFilesRoot: testSessionFilesRoot(),
+        ticketVerifier: verifier,
+      });
+      const seed = freshClaims();
+      const attempt = {
+        attachmentId: randomUUID(),
+        sessionId: seed.sessionId,
+        runtimeBootId: runtime.standardCdpBootId,
+        operationExpiresAt: seed.operationExpiresAt,
+      };
+      verifier.setClaims(
+        "standard",
+        freshClaims({
+          standardCdp: "session",
+          standardCdpAttempt: {
+            attachmentId: attempt.attachmentId,
+            runtimeBootId: attempt.runtimeBootId,
+          },
+        }),
+      );
+      const open = BrowserController.prototype.openStandardCdp;
+      const byTime = vi
+        .spyOn(BrowserController.prototype, "openStandardCdp")
+        .mockImplementationOnce(function (this: BrowserController, ...args) {
+          const client = open.call(this, ...args);
+          return { ...client, settled: client.settled.then(() => end) };
+        });
+      try {
+        await runtime.attach("seed", new FakeSink());
+        await runtime.attachStandardCdp("standard", () => {}, new AbortController().signal);
+        for (const asked of [1, 2]) {
+          const { runtimeBootId, attachmentId } =
+            await runtime.reconcileStandardCdpAttempt(attempt);
+          expect(attachmentId).toBe(attempt.attachmentId);
+          // Another start than the Home knows is contact lost to every version of it.
+          expect(runtimeBootId === attempt.runtimeBootId, `asked ${asked}`).toBe(end === undefined);
+        }
+        expect((await runtime.reconcileStandardCdpLease()).runtimeBootId).toBe(
+          attempt.runtimeBootId,
+        );
+      } finally {
+        byTime.mockRestore();
+        await runtime.shutdown();
+      }
+    },
+  );
+
   it("waits for the exact confined CDP attachment and fences a late attach", async () => {
     const verifier = new FakeTicketVerifier(freshClaims());
     const runtime = new BrowserRuntime({
@@ -434,7 +491,11 @@ describe("BrowserRuntime", () => {
         .filter((command) => command.method === "Emulation.setDeviceMetricsOverride")
         .map((command) => command.parameters),
     ).toEqual([expect.objectContaining(defaultBrowserViewport)]);
-    expect(runtime.health()).toMatchObject({ sessionCount: 1, state: "ready" });
+    expect(runtime.health()).toMatchObject({
+      sessionCount: 1,
+      state: "ready",
+      standardCdpDefaults: 1,
+    });
 
     await attachment.close();
     await runtime.shutdown();

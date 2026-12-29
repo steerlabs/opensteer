@@ -23,6 +23,7 @@ import {
   StreamableHTTPClientTransport,
   type Transport,
 } from "../apps/host/src/mcp/mcp-sdk-client.test-support.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 import { AgentConnectionStore, agentWorkBinding } from "../packages/database/src/index.js";
 import { NotificationStore } from "../packages/database/src/notification-store.js";
 import {
@@ -256,7 +257,7 @@ async function startAgentPersonFixture(options: { readonly agentOperationHoldMs?
     const endpoint = new URL(mcpResourcePath, host.origin);
     const transcript: unknown[] = [];
     const connection = new AgentConnectionStore(host.store.database);
-    const connectAgent = async (bearer: string) => {
+    const connectAgent = async (bearer: string, resumeQuestions = false) => {
       const transport = new StreamableHTTPClientTransport(endpoint, {
         requestInit: { headers: { authorization: "Bearer " + bearer } },
       });
@@ -273,14 +274,30 @@ async function startAgentPersonFixture(options: { readonly agentOperationHoldMs?
       const client = new Client({ name: "external-agent", version: "1" });
       close.push(() => client.close());
       await client.connect(transport as unknown as Transport);
-      return (name: string, args: Record<string, unknown>) => {
+      return async (name: string, args: Record<string, unknown>) => {
         const context = new Error(
           `MCP ${name} (${args.operationKey ?? "no operation key"}) did not return`,
         );
-        return client.callTool({ name, arguments: args }).catch((error: unknown) => {
-          context.cause = error;
-          throw context;
-        });
+        const send = (input: Record<string, unknown>) =>
+          client.callTool({ name, arguments: input }).catch((error: unknown) => {
+            context.cause = error;
+            throw context;
+          });
+        const first = await send(args);
+        if (!resumeQuestions || args.operationId) return first;
+        const reply = first.structuredContent as Record<string, unknown> | undefined;
+        if (name === "ask_person" && args.operationKey === "ask") {
+          expect(reply).toMatchObject({
+            status: "pending",
+            operationId: expect.stringMatching(/^aop_/u),
+            requestId: expect.stringMatching(/^req_/u),
+            next: expect.stringContaining(
+              `${new URL(host.origin).origin}/?ask=${reply?.requestId}`,
+            ),
+          });
+        }
+        if (reply?.status !== "pending") return first;
+        return send({ ...args, operationId: AgentOperationIdSchema.parse(reply.operationId) });
       };
     };
     type AgentCall = Awaited<ReturnType<typeof connectAgent>>;
@@ -309,14 +326,34 @@ async function startAgentPersonFixture(options: { readonly agentOperationHoldMs?
       const shown =
         Promise.withResolvers<Parameters<NonNullable<ReturnType<typeof notices.get>>>[0]>();
       notices.set(kind, shown.resolve);
+      // A pending answer can reach the client after the notice reaches the person.
+      // For races against a *held* operation, wait until the follow-up has entered the Home.
+      const resumed =
+        kind === "person.question" ? vi.spyOn(AgentWorkService.prototype, "run") : null;
       const result = invoke();
       const reaction = await Promise.race([
-        shown.promise,
+        shown.promise.then(async (notice) => {
+          if (resumed)
+            await vi.waitFor(
+              () => {
+                expect(
+                  resumed.mock.calls.some(
+                    ([operation]) =>
+                      operation.agentConnectionId === connectionId && operation.hold !== false,
+                  ),
+                ).toBe(true);
+              },
+              { timeout: 10_000 },
+            );
+          return notice;
+        }),
         result.then((response) => {
           throw new Error("Call ended before opening its Request: " + JSON.stringify(response));
         }),
-      ]);
-      notices.delete(kind);
+      ]).finally(() => {
+        resumed?.mockRestore();
+        notices.delete(kind);
+      });
       const { requestId } = reaction;
       const row = await host.store.database
         .selectFrom("requests")
@@ -393,7 +430,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       });
       const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
       expect(await connection.connect(agent.id, { accessHash: credentialHash(token) })).toBe(true);
-      const call = await connectAgent(token);
+      const call = await connectAgent(token, true);
       const opened = await call("browser_use", {
         profileId: profile.id,
         code: `const page = await newPage(${JSON.stringify(site.origin)}); await page.waitForLoad(); print(page.tabId);`,
@@ -1046,7 +1083,7 @@ async function startReviewFixture() {
     });
     const bearer = connectionCredentialPrefix + randomBytes(32).toString("base64url");
     expect(await connection.connect(entry.id, { accessHash: credentialHash(bearer) })).toBe(true);
-    return { entry, call: await connectAgent(bearer) };
+    return { entry, call: await connectAgent(bearer, true) };
   };
   return {
     ...fixture,

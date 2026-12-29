@@ -1,3 +1,4 @@
+import { pageCookieMethods, profileCookieMethods } from "./cdp-context.js";
 import { isExtensionUrl } from "./connection-extension-isolation.js";
 import {
   standardCdpPageMethods,
@@ -222,17 +223,17 @@ export function cdpCommandRefusal(
   return cdpCommandRefusal(nested.method, nested.params, connection, depth + 1);
 }
 
-/**
- * The domains a connected agent's CDP acts through on its own pages, for the sentence that
- * refuses anything else.
- */
-const pageDomains = [...new Set([...standardCdpPageMethods].map((method) => method.split(".")[0]!))]
-  .sort((left, right) => left.localeCompare(right))
-  .join(", ");
+function listedAtRoot(method: string, standard: boolean): boolean {
+  if (!standard && method === "Target.attachToBrowserTarget") return false;
+  return method === "Browser.getVersion" || standardCdpRootTargetMethods.has(method);
+}
 
-/** The sentence that refuses a method outside the standard lists to a connection's work. */
-export function connectionMethodRefusal(method: string): string {
-  return `${method} is not available to a connected agent. Its CDP acts on its own pages through the ${pageDomains} domains, and at the browser root only through Target and Browser.getVersion.`;
+export function connectionMethodRefusal(method: string, onPage: boolean, standard = true): string {
+  if (onPage && listedAtRoot(method, standard))
+    return `${method} works on the browser connection, not on a page.`;
+  if (!onPage && standardCdpPageMethods.has(method))
+    return `${method} works on a page, not on the browser connection.`;
+  return `${method} is not available in this browser.`;
 }
 
 /**
@@ -266,11 +267,9 @@ export function connectionCdpRefusal(
   if (method.startsWith("Opensteer."))
     return depth === 0 && connectionOpensteerMethods.has(method)
       ? undefined
-      : connectionMethodRefusal(method);
-  const listed = onPage
-    ? standardCdpPageMethods.has(method)
-    : method === "Browser.getVersion" || standardCdpRootTargetMethods.has(method);
-  if (!listed) return connectionMethodRefusal(method);
+      : connectionMethodRefusal(method, onPage, false);
+  const listed = onPage ? standardCdpPageMethods.has(method) : listedAtRoot(method, false);
+  if (!listed) return connectionMethodRefusal(method, onPage, false);
   if (method === "Target.setAutoAttach" && depth > 0) return connectionNestedAutoAttachRefusal;
   if (method !== "Target.sendMessageToTarget") return undefined;
   const nested = decodeNestedCdpMessage(parameters?.message);
@@ -309,6 +308,23 @@ export function connectionAutoAttachParameters(parameters: Parameters | undefine
       { exclude: true },
     ],
   };
+}
+
+export const connectionNestedCookiesRefusal =
+  "A connected agent sends cookie commands to the browser or the page itself, not inside Target.sendMessageToTarget.";
+
+/** Whether a command reads or changes a profile's cookies. */
+export function usesCookies(method: string): boolean {
+  return profileCookieMethods.has(method) || pageCookieMethods.has(method);
+}
+
+/** Whether a `Target.sendMessageToTarget` carries a cookie command at any depth. */
+export function nestsCookies(method: string, parameters: Parameters | undefined): boolean {
+  return (
+    method === "Target.sendMessageToTarget" &&
+    (sendsMethod(profileCookieMethods, method, parameters) ||
+      sendsMethod(pageCookieMethods, method, parameters))
+  );
 }
 
 /** Whether a `Target.sendMessageToTarget` carries an auto-attach at any depth. */

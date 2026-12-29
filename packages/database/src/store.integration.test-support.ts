@@ -1066,6 +1066,7 @@ export const reachOnlyModules: RunnerDescriptor["modules"] = {
   shell: { hostPublicKey: `ssh-ed25519 ${"A".repeat(68)}`, platform: "darwin" },
 };
 
+export { publishTestPlugin } from "./plugin-publication.test-support.js";
 export { seedPersonalOwnerResources } from "./personal-fixture.test-support.js";
 
 export function personalBrowserRepository(store: OpensteerStore) {

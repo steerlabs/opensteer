@@ -35,6 +35,7 @@ import {
 } from "@opensteer/agent-tools";
 import {
   AgentOperationIdSchema,
+  RequestIdSchema,
   OpensteerError,
   hiddenTarget,
   hiddenTargetMessage,
@@ -67,6 +68,7 @@ import {
   AgentStopped,
   liveAgentConnection,
   operationAccessHeld,
+  settleAgentOperationOnAccessEnd,
   shownDeviceThings,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
@@ -78,8 +80,10 @@ import {
   AgentOperationFailure,
   agentOperationRefusal,
   assertOperationArguments,
+  throwIfMacStopped,
   operationArgumentDigest,
   failedScriptNext,
+  agentResultSummary,
   storedScriptError,
   storedUnknownWords,
   unknownOperationNext,
@@ -138,6 +142,23 @@ import type { ObserveCommandEffect } from "../commands/dispatch.js";
 function toolNamed(name: string, caller?: AgentCaller): AgentTool | undefined {
   if (name === "discover") return caller?.kind === "connection" ? discover : undefined;
   return agentTools.find((spec) => spec.name === name);
+}
+
+function pendingGuidance(result: Record<string, unknown>, origin?: () => string | null) {
+  if (result.status !== "pending") return result;
+  const id = RequestIdSchema.safeParse(result.requestId).data;
+  if (!id && typeof result.operationId !== "string") return result;
+  let where = "in Opensteer";
+  if (id && origin) {
+    const address = origin();
+    if (address && URL.canParse(address)) {
+      const url = new URL(address);
+      if (url.protocol === "https:" || url.protocol === "http:")
+        where = "at " + url.origin + "/?ask=" + encodeURIComponent(id);
+    }
+  }
+  const tell = `Tell the person Opensteer is waiting for their OK ${where}.`;
+  return { ...result, next: typeof result.next === "string" ? tell + " " + result.next : tell };
 }
 
 const pluginHomeReads = new Set([
@@ -236,7 +257,15 @@ const accessRefusalCodes: ReadonlyMap<string, string> = new Map([
 async function receiptAfterAccessChange(
   result: { readonly content?: unknown; readonly structuredContent?: unknown },
   change: AgentAccessChange,
-  commandEffect?: McpCall["commandEffect"],
+  {
+    caller,
+    database,
+    commandEffect,
+  }: {
+    readonly caller?: AgentCaller;
+    readonly database?: OpensteerStore["database"] | undefined;
+    readonly commandEffect?: McpCall["commandEffect"];
+  },
 ) {
   if (commandEffect) {
     const [type, readStatus] = commandEffect;
@@ -251,7 +280,6 @@ async function receiptAfterAccessChange(
   const words = agentAccessChangeWords[change];
   const receipt = result.structuredContent as Record<string, unknown> | undefined;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
-  const status = receipt?.status;
   if (commandEffect || !operationId) {
     // A refusal by the changed access itself, in the Home's fixed words, says it already.
     const refused = z.object({ message: z.string() }).safeParse(receipt?.error).data?.message;
@@ -263,6 +291,22 @@ async function receiptAfterAccessChange(
     );
   }
   const identity = { operationId };
+  let status = typeof receipt?.status === "string" ? receipt.status : "pending";
+  if (status === "pending" && change !== "changed") {
+    const outcome =
+      database && caller?.kind === "connection"
+        ? await settleAgentOperationOnAccessEnd(database, caller, operationId, change).catch(
+            () => null,
+          )
+        : null;
+    if (!outcome)
+      return agentToolRecordResult({
+        status: "unknown",
+        ...identity,
+        next: unknownOperationNext(null),
+      });
+    status = outcome;
+  }
   // The Home's own ending sentences, kept where the work said one of them; nothing else of it.
   const error = z
     .object({ code: z.string(), message: z.string(), next: z.string().nullable() })
@@ -319,9 +363,9 @@ async function receiptAfterAccessChange(
       );
     }
     default:
-      // Still waiting for the person: its Request stands only while the connection does.
+      // Only a live connection can still be waiting for the person.
       return agentToolRecordResult({
-        status: typeof status === "string" ? status : "pending",
+        status,
         ...identity,
         next:
           change === "changed"
@@ -386,6 +430,7 @@ export class OpensteerMcpService {
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
+    readonly linkOrigin?: () => string | null;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
       Partial<Pick<PluginExecutions, "replayOperation">>;
@@ -403,6 +448,7 @@ export class OpensteerMcpService {
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
+    readonly linkOrigin?: () => string | null;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
       Partial<Pick<PluginExecutions, "replayOperation">>;
@@ -493,7 +539,9 @@ export class OpensteerMcpService {
       extra: {
         disconnected: disconnected.signal,
         call,
-        caller: authorization,
+        caller: connectionBinding
+          ? { ...connectionBinding.caller, requestOrigin: connectionBinding.origin.origin }
+          : authorization,
       },
     };
     const sessionId = singleHeader(request.headers["mcp-session-id"]);
@@ -790,6 +838,35 @@ export class OpensteerMcpService {
     longRequestHold = false,
   ): Promise<McpServer> {
     const deferredProxy = caller.kind === "run" && caller.claims?.toolExposure === "deferred-proxy";
+    // Direct and deferred tools answer under the caller authenticated for this request.
+    const requestContext = (auth?: AuthInfo) => {
+      const call = auth?.extra?.call as McpCall | undefined;
+      const authenticated = auth?.extra?.caller as AgentCaller | undefined;
+      const activeCaller = authenticated ?? caller;
+      return {
+        activeCaller,
+        identity: {
+          ...(authenticated ? { caller: authenticated } : {}),
+          ...(call
+            ? {
+                keyed: (key: string) => (call.operationKey = key),
+                observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
+                  call.commandEffect = effect;
+                },
+                waiting: (waiting: boolean) => (call.waiting = waiting),
+              }
+            : {}),
+        },
+        finish: async <Result extends { readonly content: unknown }>(result: Result) =>
+          call?.ended
+            ? receiptAfterAccessChange(result, await call.ended, {
+                caller: activeCaller,
+                database: this.options.store.database,
+                commandEffect: call.commandEffect,
+              })
+            : result,
+      };
+    };
     const bindTool = (
       server: McpServer,
       toolName: string,
@@ -802,7 +879,7 @@ export class OpensteerMcpService {
     ) => {
       server.registerTool(toolName, registration, async (args, extra) => {
         const disconnected = extra.authInfo?.extra?.disconnected;
-        const call = extra.authInfo?.extra?.call as McpCall | undefined;
+        const { identity, finish } = requestContext(extra.authInfo);
         const operationKey = mcpToolCallId(
           caller.key,
           detachedSessionId ?? extra.sessionId,
@@ -817,28 +894,15 @@ export class OpensteerMcpService {
           {
             toModel: true,
             operationKey,
-            ...(call
-              ? {
-                  keyed: (key: string) => (call.operationKey = key),
-                  observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
-                    call.commandEffect = effect;
-                  },
-                  waiting: (waiting: boolean) => (call.waiting = waiting),
-                }
-              : {}),
+            ...identity,
             signal:
               disconnected instanceof AbortSignal
                 ? AbortSignal.any([extra.signal, disconnected])
                 : extra.signal,
             longRequestHold,
-            ...(extra.authInfo?.extra?.caller
-              ? { caller: extra.authInfo.extra.caller as AgentCaller }
-              : {}),
           },
         );
-        return call?.ended
-          ? receiptAfterAccessChange(result, await call.ended, call.commandEffect)
-          : result;
+        return finish(result);
       });
     };
 
@@ -947,7 +1011,7 @@ export class OpensteerMcpService {
           inputSchema: z.looseObject({}),
         },
         async (args, extra) => {
-          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const { activeCaller, finish } = requestContext(extra.authInfo);
           const record =
             args && typeof args === "object" && !Array.isArray(args)
               ? (args as Record<string, unknown>)
@@ -971,8 +1035,7 @@ export class OpensteerMcpService {
                           "opensteer_commands",
                           { query },
                           {
-                            caller:
-                              (extra.authInfo?.extra?.caller as AgentCaller | undefined) ?? caller,
+                            caller: activeCaller,
                             operationKey: mcpToolCallId(
                               caller.key,
                               detachedSessionId ?? extra.sessionId,
@@ -999,7 +1062,7 @@ export class OpensteerMcpService {
                     structuredContent: { tools },
                   };
                 })();
-          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+          return finish(result);
         },
       );
       server.registerTool(
@@ -1012,7 +1075,7 @@ export class OpensteerMcpService {
         },
         async (args, extra) => {
           const disconnected = extra.authInfo?.extra?.disconnected;
-          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const { activeCaller, identity, finish } = requestContext(extra.authInfo);
           const record =
             args && typeof args === "object" && !Array.isArray(args)
               ? (args as Record<string, unknown>)
@@ -1043,8 +1106,6 @@ export class OpensteerMcpService {
                 extra.requestId,
                 innerName,
               );
-              const activeCaller =
-                (extra.authInfo?.extra?.caller as AgentCaller | undefined) ?? caller;
               result = await this.callToolResult(
                 extra.authInfo?.token ?? "",
                 innerName,
@@ -1052,20 +1113,12 @@ export class OpensteerMcpService {
                 {
                   toModel: true,
                   operationKey,
-                  ...(call
-                    ? {
-                        keyed: (key: string) => (call.operationKey = key),
-                        waiting: (waiting: boolean) => (call.waiting = waiting),
-                      }
-                    : {}),
+                  ...identity,
                   signal:
                     disconnected instanceof AbortSignal
                       ? AbortSignal.any([extra.signal, disconnected])
                       : extra.signal,
                   longRequestHold,
-                  ...(extra.authInfo?.extra?.caller
-                    ? { caller: extra.authInfo.extra.caller as AgentCaller }
-                    : {}),
                 },
               );
               const expected = advertisedByName.get(innerName);
@@ -1097,7 +1150,7 @@ export class OpensteerMcpService {
               }
             }
           }
-          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+          return finish(result);
         },
       );
       listedTools = [
@@ -1225,7 +1278,9 @@ export class OpensteerMcpService {
       (admitted) => (call.caller = admitted),
     );
     const change = call.caller && (await this.#changeSince(call.caller, name));
-    return change ? receiptAfterAccessChange(result, change, call.commandEffect) : result;
+    return change
+      ? receiptAfterAccessChange(result, change, { ...call, database: this.options.store.database })
+      : result;
   }
 
   /**
@@ -1311,8 +1366,12 @@ export class OpensteerMcpService {
       );
       const context = await this.presentationContext(currentCaller, pluginHome);
       const { tools } = context;
-      const result =
+      const visible =
         typeof answered === "string" ? answered : withoutUnofferedGuidance(answered, tools, name);
+      const result =
+        !pluginHome && currentCaller.kind === "connection" && typeof visible !== "string"
+          ? pendingGuidance(visible, this.options.linkOrigin)
+          : visible;
       // A text result is the whole answer, sent once as written.
       // Each result goes out once, in the shape a model reads best: text as
       // written, a provider's content (text, images, its error) as it came,
@@ -1320,7 +1379,11 @@ export class OpensteerMcpService {
       if (typeof result === "string") return { content: [{ type: "text" as const, text: result }] };
       if (tool?.output === ComputerUseOutputSchema) {
         const script = ComputerUseOutputSchema.parse(result);
-        const { status, operationId, next, ending } = script.structuredContent ?? {};
+        const structuredContent =
+          !pluginHome && currentCaller.kind === "connection" && script.structuredContent
+            ? pendingGuidance(script.structuredContent, this.options.linkOrigin)
+            : script.structuredContent;
+        const { status, operationId, next, ending } = structuredContent ?? {};
         if (
           currentCaller.kind !== "connection" ||
           typeof status !== "string" ||
@@ -1335,6 +1398,7 @@ export class OpensteerMcpService {
         };
         return {
           ...script,
+          structuredContent,
           content: [
             ...script.content,
             { type: "text" as const, text: `Receipt: ${JSON.stringify(receipt)}` },
@@ -1542,6 +1606,7 @@ export class OpensteerMcpService {
         key = row.operationKey;
         identity.keyed?.(key);
         resume = row;
+        throwIfMacStopped(row);
         if (row.state === "refused")
           throw new AgentOperationFailure(agentOperationRefusal(row.decision, row.ending), {
             operationId: row.id,
@@ -1623,7 +1688,7 @@ export class OpensteerMcpService {
                   summary:
                     name === "ask_person"
                       ? { answers: answer === undefined ? 0 : 1 }
-                      : row.resultSummary,
+                      : agentResultSummary(row),
                   ...(name === "ask_person" && row.requestId
                     ? {
                         requestId: row.requestId,
@@ -1711,7 +1776,16 @@ export class OpensteerMcpService {
           ? { observeCommandEffect: identity.observeCommandEffect }
           : {}),
         ...(identity.waiting ? { waiting: identity.waiting } : {}),
-        ...(identity.hold === false ? { hold: false as const } : {}),
+        // A plugin page waits for the result itself. Only a connected agent can
+        // tell the person where to answer and then resume the operation.
+        ...(identity.hold === false ||
+        (!pluginHome &&
+          caller.kind === "connection" &&
+          !operationId &&
+          name !== "plugin_resume" &&
+          connectionDirectTools.has(name))
+          ? { hold: false as const }
+          : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
       // the corresponding member of the input union to the exhaustive map.

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   deviceDriverRouting,
@@ -28,12 +29,21 @@ export function deviceMembershipTurn<T>(
   return turns.run("membership", action);
 }
 
+export type DeviceRemovalNotice = (removed: readonly DeviceId[]) => void;
+const removalNotice = new AsyncLocalStorage<DeviceRemovalNotice>();
+
+/** Only the request that stopped a switch can report which devices it actually removed. */
+export function observeDeviceRemoval<T>(notice: DeviceRemovalNotice, apply: () => Promise<T>) {
+  return removalNotice.run(notice, apply);
+}
+
 /** What a committed removal or sign-out leaves for the runtime: each runner it signed out goes. */
 export async function finishDeviceRemoval(
   dependencies: Dependencies,
   removed: Awaited<ReturnType<OpensteerStore["revokeRunner"]>>,
   afterResponse?: (effect: () => void) => void,
 ) {
+  const notice = removalNotice.getStore();
   try {
     for (const deviceId of removed.removedDeviceIds)
       dependencies.computerApps.forgetDevice(deviceId, true);
@@ -62,6 +72,11 @@ export async function finishDeviceRemoval(
     // which no longer lists the archived profiles' sessions.
     const endLogins = () => {
       dependencies.authenticator.identity.announceSessionsEnded(removed.endedSessionIds);
+      // Only surviving logins receive the notice. Sign-out never waits for it.
+      if (notice)
+        void Promise.resolve()
+          .then(() => notice(removed.removedDeviceIds))
+          .catch(() => undefined);
       dependencies.realtime.refreshObservedBrowserUsage();
       dependencies.realtime.publishTriggersChanged?.();
     };

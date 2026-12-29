@@ -9,12 +9,15 @@ import {
 } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
+  ConnectionWaiting,
+  assertPersonMayContinue,
   assertRequestOriginMayContinue,
   homeWorkHeld,
   homeWorkHeldAtClaim,
 } from "./resource-access.js";
 import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { failNodeStop } from "./node-control.js";
+import { storableJson } from "./storable-json.js";
 import {
   assertThreadCaller,
   callerAuthoritySource,
@@ -81,7 +84,11 @@ import {
 } from "@opensteer/core";
 import { type InsertObject, type Transaction, sql, type Kysely } from "kysely";
 import { companyOf } from "./company.js";
-import { connectionEnded, connectionWaits } from "./connection-liveness.js";
+import {
+  firingStopped as agentFiringStopped,
+  connectionEnded,
+  connectionWaits,
+} from "./connection-liveness.js";
 import {
   jsonValue,
   threadExecutionIsAvailableToUser,
@@ -482,7 +489,6 @@ async function claimObservedCommand(
     let chatEnded = false;
     // Its standing, with whether it still holds the computer the Run works on, in one statement:
     // a Run or a steer of its lineage on a computer it no longer holds ends here.
-    // A Run is the person's task's work: Stop does not reach it.
     const connection = await liveAgentConnection(transaction, observed.requestedBy, lineage, {
       acting: false,
       computer: { environmentId: run.environmentId },
@@ -681,7 +687,7 @@ async function settleClaimedCommand(
   const settled = await transaction
     .updateTable("commands")
     .set({
-      lastError: failure ? jsonValue(failure) : null,
+      lastError: failure ? jsonValue(storableJson(failure)) : null,
       status,
       updatedAt: now,
     })
@@ -1489,7 +1495,7 @@ export async function claimNextCommand(
       .where("commands.status", "=", "pending")
       .where(sqlDispatchableRunSteer("commands"))
       .where(sqlDispatchableRunRestart("commands"))
-      .where((expression) => expression.not(chatWorkHeld(transaction)))
+      .where((expression) => expression.not(connectionWorkHeld(transaction)))
       .where((expression) =>
         expression.or([
           expression("commands.type", "not in", homeHeldCommandTypes),
@@ -1565,7 +1571,9 @@ export async function dispatchRequestResponse(
     const observed = await transaction
       .selectFrom("commands")
       .innerJoin("requests", "requests.responseCommandId", "commands.id")
+      .innerJoin("runs", "runs.id", "commands.runId")
       .select([
+        "runs.connectionId",
         "commands.requestedBy as respondingUserId",
         "commands.payload as responsePayload",
         "commands.runId",
@@ -1592,6 +1600,16 @@ export async function dispatchRequestResponse(
       : undefined;
     if (agentResponder && agentResponder.authority.userId !== observed.respondingUserId)
       throw requestResponseDispatchConflict();
+    // A Stop can overtake an accepted answer before transport. Never undo a receipt.
+    if (!receipt && observed.connectionId) {
+      await lockLineageConnection(transaction, observed.connectionId);
+      await assertPersonMayContinue(
+        transaction,
+        observed.respondingUserId,
+        observed.connectionId,
+        "activate",
+      );
+    }
     if (agentResponder)
       await lockThreadCaller(transaction, agentResponder.authority, [observed.runId], true);
     const run = await transaction
@@ -1745,14 +1763,14 @@ export async function listPendingCommands(
     .leftJoin("runs", "runs.id", "commands.runId")
     .select([
       sql<boolean | null>`bool_or(commands.type = 'trigger.execute')`.as("ticks"),
-      sql<boolean | null>`bool_or(${chatLinkedRun()})`.as("chatRuns"),
+      sql<boolean | null>`bool_or(${connectionRun()})`.as("connectionRuns"),
     ])
     .where("commands.status", "=", "pending")
     .executeTakeFirstOrThrow();
   // No pending command at all.
   if (present.ticks === null) return [];
   const ticks = present.ticks;
-  const chatRuns = present.chatRuns === true;
+  const connectionRuns = present.connectionRuns === true;
   return (
     database
       .selectFrom("commands")
@@ -1848,8 +1866,10 @@ export async function listPendingCommands(
         ]),
       )
       .where(sql<boolean>`not ${workFollowsMainComputer()}`)
-      // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
-      .where(sql<boolean>`not ${chatRuns ? chatRunHeld(database) : sql`(${chatLinkedRun()})`}`)
+      // A connection's held work is listed again when it can run.
+      .where(
+        sql<boolean>`not ${connectionRuns ? connectionRunHeld(database) : sql`(${connectionRun()})`}`,
+      )
       .$if(ticks, (query) => query.where(sql<boolean>`not ${triggerWorkHeld(database)}`))
       // Work this Home may not start now (lease, seal, moved) waits until it may; controls go on.
       .where((expression) =>
@@ -1878,25 +1898,18 @@ function workFollowsMainComputer() {
   return sql<boolean>`(commands.type in ('run.execute', 'trigger.execute')
     and ${taskFollowsMainComputer()})`;
 }
-/**
- * The command is work of a paused chat, or of any connected agent while the company allows none,
- * held until that is over (asked of the one state function): a Run in the chat's lineage or a
- * message steered into one, or an automation's run whose lineage is the chat
- * (`triggers.origin_connection_id`, as authority and Disconnect read it). A paused chat's
- * schedule fires nothing, so only a tick enqueued before the pause is held here. Reads `commands`
- * and the left-joined `runs`.
- */
-function chatWorkHeld(database: Kysely<DatabaseSchema>) {
-  return sql<boolean>`(${chatRunHeld(database)}
+/** Held connections dispatch neither turns nor automation firings. */
+function connectionWorkHeld(database: Kysely<DatabaseSchema>) {
+  return sql<boolean>`(${connectionRunHeld(database)}
     or ${triggerWorkHeld(database)})`;
 }
-/** A Run in a chat's lineage, or a message steered into one. */
-function chatLinkedRun() {
+/** A Run in a connection's lineage, or a message steered into one. */
+function connectionRun() {
   return sql<boolean>`commands.type in ('run.execute', 'run.steer') and runs.connection_id is not null`;
 }
-/** The Run side of `chatWorkHeld`. */
-function chatRunHeld(database: Kysely<DatabaseSchema>) {
-  return sql<boolean>`(${chatLinkedRun()}
+/** The Run side of `connectionWorkHeld`. */
+function connectionRunHeld(database: Kysely<DatabaseSchema>) {
+  return sql<boolean>`(${connectionRun()}
       and exists (
         select 1 from agent_connections
         where agent_connections.id = runs.connection_id
@@ -1915,8 +1928,7 @@ function firingHeld(
         select 1 from trigger_occurrences
         join triggers on triggers.id = trigger_occurrences.trigger_id
         left join agent_connections
-          on agent_connections.id = coalesce(trigger_occurrences.connection_id,
-            triggers.origin_connection_id)
+          on agent_connections.id = triggers.origin_connection_id
         where trigger_occurrences.command_id = ${commandId}
           and (not (${firingMayRun}) or (${connectionWaits(database)})))`;
 }
@@ -2057,7 +2069,6 @@ export async function loadSteerDispatchInput(
               database,
               row.requestedBy,
               row.connectionId!,
-              // A Run is the person's task's work: Stop does not reach it.
               { acting: false, computer: { environmentId: row.environmentId } },
             ).catch((error: unknown) => {
               if (error instanceof OpensteerError && error.code === "not_found")
@@ -2105,8 +2116,10 @@ export async function markCommandFrameSent(
       .where("commandId", "=", commandId)
       .where("status", "=", "running")
       .where(sql<boolean>`not (${firingStopped})`)
+      .returning(agentFiringStopped.as("agentStopped"))
       .executeTakeFirst();
-    if (occurrence.numUpdatedRows === 0n)
+    if (occurrence?.agentStopped) throw new ConnectionWaiting();
+    if (!occurrence)
       throw new OpensteerError({ code: "conflict", message: "This run is no longer active." });
     const command = await transaction
       .updateTable("commands")
@@ -2252,6 +2265,7 @@ export async function retryCommand(
         .set({
           admittedGrantRevision: null,
           admittedAccessMode: null,
+          error: null,
           terminalEvidenceAt: null,
           contactLostAt: null,
           ...(options?.provenNotStarted ? { frameSentAt: null, provenNotStartedAt: now } : {}),

@@ -899,6 +899,22 @@ export class PluginServerStore {
       .execute();
   }
 
+  /**
+   * Lets go of a removed plugin's copy whose server is confirmed stopped, so its data needn't wait
+   * for the plugin's other computers. True when that data is still to be queued: an uninstall and
+   * an earlier removal queued theirs, a publish that left the copy behind (suspended) did not.
+   */
+  async releaseRemoved(tx: Transaction<DatabaseSchema>, installationId: string): Promise<boolean> {
+    const placement = await lockedPlacement(tx, installationId);
+    if (!placement || (placement.retired && !placement.suspended)) return false;
+    await tx
+      .updateTable("pluginServers")
+      .set({ retired: true, suspended: false, updatedAt: new Date() })
+      .where("installationId", "=", installationId)
+      .execute();
+    return true;
+  }
+
   async uninstall(prior: PluginPlacedServer, admit: PluginAdmission) {
     await commitPersonalMutation(this.database, async (tx) => {
       await lockGrantHolders(tx, prior.ownerId);

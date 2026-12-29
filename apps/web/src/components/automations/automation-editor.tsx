@@ -11,6 +11,7 @@ import {
   type ThreadSummary,
   type TriggerDetail,
 } from "@opensteer/client/host";
+import { cronSaveReason } from "@opensteer/triggers/bounds";
 import { TRIGGER_SCRIPT_UPDATE_REASON, type TriggerSource } from "@opensteer/triggers/models";
 import type { AutomationScript } from "@opensteer/triggers/script";
 import { useShell } from "../app-shell.js";
@@ -55,6 +56,18 @@ export function AutomationEditorPage() {
   const onSaved = useReturn(useSettingsOpen() ? null : triggerId, () =>
     navigate(automationPath(triggerId)),
   );
+  const [held, setHeld] = useState<TriggerDetail | null>(null);
+  if (held && (held.trigger.id !== triggerId || archived)) setHeld(null);
+  const heldBase = held && editing && held.trigger.id === editing.trigger.id ? held : null;
+  const base = heldBase ?? editing;
+  const stale = base !== null && editing !== null && editing.revision.id !== base.revision.id;
+  const markDirty = () => {
+    if (base) setHeld((current) => (current?.trigger.id === base.trigger.id ? current : base));
+  };
+  const finishSave = () => {
+    setHeld(null);
+    onSaved();
+  };
 
   const back = (
     <AreaLink className="page__back" to={automationPath(triggerId)}>
@@ -92,8 +105,14 @@ export function AutomationEditorPage() {
             <LoadingRows label="Loading automation" />
           </div>
         ) : null}
-        {editing && !archived ? (
-          <EditorForm editing={editing} key={editing.revision.id} onSaved={onSaved} />
+        {base && !archived ? (
+          <EditorForm
+            editing={base}
+            key={base.revision.id}
+            onDirty={markDirty}
+            onSaved={finishSave}
+            stale={stale}
+          />
         ) : null}
       </div>
     </div>
@@ -102,20 +121,40 @@ export function AutomationEditorPage() {
 
 function EditorForm({
   editing,
+  onDirty,
   onSaved,
+  stale,
 }: {
   readonly editing: TriggerDetail;
+  readonly onDirty: () => void;
   readonly onSaved: () => void;
+  readonly stale: boolean;
 }) {
   const { hostClient, snapshot } = useShell();
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(editing));
+  const [initial] = useState<Draft>(() => draftFrom(editing));
+  const [draft, setDraft] = useState<Draft>(initial);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const set = <Key extends keyof Draft>(key: Key, value: Draft[Key]) =>
+  const cronError =
+    draft.kind === "schedule" &&
+    draft.scheduleKind === "cron" &&
+    (initial.scheduleKind !== "cron" ||
+      draft.expression.trim() !== initial.expression ||
+      draft.timezone.trim() !== initial.timezone)
+      ? cronSaveReason(draft.expression.trim())
+      : null;
+  const set = <Key extends keyof Draft>(key: Key, value: Draft[Key]) => {
+    onDirty();
+    if (error && error === cronError) setError(null);
     setDraft((current) => ({ ...current, [key]: value }));
+  };
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (cronError) {
+      setError(cronError);
+      return;
+    }
     setPending(true);
     setError(null);
     try {
@@ -124,6 +163,9 @@ function EditorForm({
         interpreter: interpreterArgs.length > 0 ? interpreterArgs : null,
         text: draft.source,
       };
+      const source = sourceFrom(draft, editing);
+      const sourceUnchanged =
+        JSON.stringify(source) === JSON.stringify(sourceFrom(initial, editing));
       await act(
         hostClient,
         { label: "save this automation", done: "saved", happened: "this automation was saved" },
@@ -134,7 +176,7 @@ function EditorForm({
               expectedRevisionId: editing.revision.id,
               name: draft.name.trim(),
               script,
-              source: sourceFrom(draft, editing),
+              ...(sourceUnchanged ? {} : { source }),
             },
             triggerId: editing.trigger.id,
             type: "trigger.update",
@@ -151,6 +193,11 @@ function EditorForm({
   const conversations = snapshot.threads.filter(({ id }) => id === editing.trigger.anchorThreadId);
   return (
     <form className="section" onSubmit={(event) => void save(event)}>
+      {stale && !pending ? (
+        <Notice>
+          This automation was changed since you began. Copy your code, then open it again to save.
+        </Notice>
+      ) : null}
       <div className="card">
         <div className="card__form">
           <label className="field">
@@ -189,7 +236,7 @@ function EditorForm({
             </select>
           </label>
           {draft.kind === "schedule" ? (
-            <ScheduleFields draft={draft} set={set} />
+            <ScheduleFields cronError={cronError} draft={draft} set={set} />
           ) : draft.kind === "webhook" ? null : (
             <p className="field__hint">
               The script keeps running on the conversation’s computer until paused or stopped.
@@ -279,9 +326,11 @@ function EditorForm({
 }
 
 function ScheduleFields({
+  cronError,
   draft,
   set,
 }: {
+  readonly cronError: string | null;
   readonly draft: Draft;
   readonly set: <Key extends keyof Draft>(key: Key, value: Draft[Key]) => void;
 }) {
@@ -314,6 +363,7 @@ function ScheduleFields({
           <label className="field">
             <span className="field__label">Cron expression</span>
             <input
+              aria-invalid={cronError !== null}
               className="text-input"
               onChange={(event) => set("expression", event.target.value)}
               placeholder="0 9 * * 1-5"
@@ -322,13 +372,14 @@ function ScheduleFields({
               value={draft.expression}
             />
             <span aria-live="polite" className="field__hint">
-              {draft.expression.trim()
-                ? describeRepeating({
-                    expression: draft.expression.trim(),
-                    kind: "cron",
-                    timezone: draft.timezone.trim() || browserTimeZone(),
-                  })
-                : "Minute, hour, day of month, month and day of week."}
+              {cronError ??
+                (draft.expression.trim()
+                  ? describeRepeating({
+                      expression: draft.expression.trim(),
+                      kind: "cron",
+                      timezone: draft.timezone.trim() || browserTimeZone(),
+                    })
+                  : "Minute, hour, day of month, month and day of week.")}
             </span>
           </label>
           <label className="field">

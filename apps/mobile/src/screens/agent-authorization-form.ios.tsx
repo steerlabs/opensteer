@@ -1,3 +1,4 @@
+import { accessCopy, agentUseWords } from "@opensteer/client/access";
 import {
   Button,
   HStack,
@@ -12,6 +13,7 @@ import {
   VStack,
 } from "@expo/ui/swift-ui";
 import {
+  accessibilityHint,
   accessibilityLabel,
   autocorrectionDisabled,
   contentShape,
@@ -97,7 +99,7 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
               <ExternalAgentMark
                 initial={props.mark.initial}
                 providerId={props.mark.providerId}
-                size={56}
+                size={38}
               />
             </RNHostView>
           )}
@@ -138,14 +140,11 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
               {props.destination}
             </Text>
           )}
-          {props.expected !== null ? (
-            <HStack alignment="firstTextBaseline" spacing={6}>
-              <Image color={color.green} size={13} systemName="checkmark.circle.fill" />
-              <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
-                {props.expected}
-              </Text>
-            </HStack>
-          ) : props.who.warning === null ? null : (
+          {props.who.warning === null ? (
+            <Text modifiers={[font({ textStyle: "footnote" }), secondary]}>
+              {agentUseWords.started}
+            </Text>
+          ) : (
             <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
               {props.who.warning}
             </Text>
@@ -163,24 +162,37 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         </VStack>
       </Section>
       <NativeSettingsSections sections={props.sections} />
-      <Section footer={<Footer text={props.finePrint} />} title={agentWords("consent.name.title")}>
-        <Name busy={busy} label={props.label} onLabel={props.onLabel} />
-      </Section>
-      <Section
-        footer={<Footer text={agentAuthorizationCode.warning} />}
-        title={agentAuthorizationCode.label}
-      >
+      {props.editing !== false ? (
+        <Section
+          footer={<Footer text={props.finePrint} />}
+          title={agentWords("consent.name.title")}
+        >
+          <Name busy={busy} label={props.label} onLabel={props.onLabel} />
+        </Section>
+      ) : null}
+      <Section title={agentAuthorizationCode.label}>
         <Text modifiers={[font({ textStyle: "footnote" }), secondary]}>{props.code.prompt}</Text>
         <Code busy={busy} code={props.code} />
         <ErrorText detail={props.code.error} />
       </Section>
+
       <Section>
+        {props.warning ? (
+          <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
+            {props.warning}
+          </Text>
+        ) : null}
         {props.notice === null ? null : (
           <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(color.amber)]}>
             {props.notice}
           </Text>
         )}
         <ErrorText detail={props.error} />
+        <Button
+          label={props.busy === "deny" ? agentWords("consent.denying") : accessCopy.notNow}
+          modifiers={[disabled(busy)]}
+          onPress={props.onDeny}
+        />
         <Button
           modifiers={[
             disabled(
@@ -202,12 +214,6 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
             <Spacer />
           </HStack>
         </Button>
-        <Button
-          label={props.busy === "deny" ? agentWords("consent.denying") : agentWords("consent.deny")}
-          modifiers={[disabled(busy)]}
-          onPress={props.onDeny}
-          role="destructive"
-        />
       </Section>
     </>
   );
@@ -250,6 +256,7 @@ function Code(props: {
         monospacedDigit(),
         font({ textStyle: "title3", weight: "semibold" }),
         accessibilityLabel(agentAuthorizationCode.label),
+        accessibilityHint(agentAuthorizationCode.warning),
         disabled(props.busy),
       ]}
       placeholder={agentAuthorizationCode.placeholder}

@@ -456,11 +456,6 @@ function ProfileRow({
         ) : null}
         <View style={styles.rowText}>
           <AppText role="bodyMedium">{name}</AppText>
-          {!engineSignIn && !row.device && !row.unopened ? (
-            <AppText role="caption" tone="muted">
-              Your agent's profile
-            </AppText>
-          ) : null}
           {row.missing ? (
             <AppText role="caption" tone="muted">
               {row.missing}

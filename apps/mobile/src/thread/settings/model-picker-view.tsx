@@ -10,7 +10,7 @@ import {
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import * as Haptics from "expo-haptics";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../../theme.js";
 import { AppText, Notice, PrimaryButton, SwitchRow } from "../../ui/primitives.js";
@@ -59,20 +59,26 @@ export function EngineRail(props: {
       {props.engines.map((engine) => {
         const selected = props.browsed === engine.driverKind;
         return (
-          <RailChip
-            accessibilityLabel={`Agent: ${engine.name}${engine.note ? `, ${engine.note}` : ""}`}
-            dimmed={engine.status !== "ready"}
-            key={engine.driverKind}
-            label={engine.name}
-            mark={
-              <EngineMark
-                driverKind={engine.driverKind}
-                tint={selected ? color.background : color.textSoft}
-              />
-            }
-            onPress={() => props.onEngine(engine.driverKind)}
-            selected={selected}
-          />
+          <Fragment key={engine.driverKind}>
+            {engine.heading ? (
+              <AppText role="caption" tone="muted" style={{ alignSelf: "center" }}>
+                {engine.heading}
+              </AppText>
+            ) : null}
+            <RailChip
+              accessibilityLabel={`Agent: ${engine.name}${engine.note ? `, ${engine.note}` : ""}`}
+              dimmed={engine.status !== "ready" || engine.reportedSignedOut}
+              label={engine.name}
+              mark={
+                <EngineMark
+                  driverKind={engine.driverKind}
+                  tint={selected ? color.background : color.textSoft}
+                />
+              }
+              onPress={() => props.onEngine(engine.driverKind)}
+              selected={selected}
+            />
+          </Fragment>
         );
       })}
     </SheetRail>
@@ -353,14 +359,63 @@ export function ProviderHeader(props: {
   );
 }
 
-/** Why the account being looked at can't run, on which computer, with the one step that helps. */
+export interface ConnectChoice {
+  readonly computer: string;
+  readonly service: string;
+  readonly label: string;
+  readonly onPress: () => void;
+}
+
+/** The account's sign-in and, where offered, connecting the chat service. */
 export function RecoveryRow(props: {
   readonly busy: boolean;
+  readonly connect?: ConnectChoice | undefined;
   readonly disabled: boolean;
   readonly onPress: () => void;
   readonly recovery: AccountRecovery;
 }): ReactNode {
   const { action, detail, title } = props.recovery;
+  const { connect, recovery } = props;
+  if (action?.kind === "sign-in" && connect) {
+    const engine = recovery.placement.engineName;
+    const plan =
+      recovery.placement.driverKind === "codex"
+        ? "Sign in with a ChatGPT account whose plan includes Codex."
+        : detail;
+    const choice = (heading: string, label: string, onPress: () => void, note?: string) => (
+      <Pressable
+        accessibilityLabel={`${heading}, ${label}`}
+        accessibilityHint={note}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: props.disabled }}
+        disabled={props.disabled}
+        onPress={onPress}
+        style={({ pressed }) => [
+          sheetRow,
+          pressed && sheetRowPressed,
+          props.disabled && styles.dimmed,
+        ]}
+      >
+        <View style={styles.words}>
+          <AppText role="secondaryMedium">{heading}</AppText>
+          {note && (
+            <AppText role="caption" tone="muted">
+              {note}
+            </AppText>
+          )}
+          <AppText role="secondaryMedium" tone="ember">
+            {label}
+          </AppText>
+        </View>
+      </Pressable>
+    );
+    return (
+      <SheetGroup>
+        {choice(`Work here with ${engine}`, action.label, props.onPress, plan)}
+        {choice(`Let ${connect.service} use ${connect.computer}`, connect.label, connect.onPress)}
+      </SheetGroup>
+    );
+  }
   const words = (
     <View style={styles.words}>
       <AppText role="secondaryMedium">{title}</AppText>

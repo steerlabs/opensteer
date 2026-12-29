@@ -35,6 +35,7 @@ import { setupPath } from "./components/workspace/navigation.js";
 import { PopUpProvider } from "./components/pop-up.js";
 import { outcomeWords, runAction } from "./components/use-action.js";
 import { sessionEndedHere, shouldAutoStartOidc } from "./account/auto-oidc.js";
+import { agentSignInTarget, leaveToSignIn } from "./account/sign-in-stands.js";
 import {
   forgetSignedOutHere,
   rememberSignedOutHere,
@@ -219,7 +220,15 @@ function AppScreens({
   useEffect(() => {
     if (endedHere) rememberSignedOutHere();
   }, [endedHere]);
+  // The agent's page owns this choice, including whether the website can sign in by itself.
+  const launchAgent =
+    snapshot.session === "authentication-required" &&
+    snapshot.identityConfig?.setupState === "complete" &&
+    desktopBridge === null &&
+    nativeOAuthQuery === null &&
+    window.location.pathname === "/mcp-authorization";
   const autoOidcProvider =
+    !launchAgent &&
     snapshot.session === "authentication-required" &&
     snapshot.identityConfig &&
     shouldAutoStartOidc(snapshot.identityConfig, {
@@ -346,7 +355,7 @@ function AppScreens({
           desktopBridge,
           deploymentId: desktopDeployment?.id ?? null,
           hostClient,
-          navigate: (url) => window.location.assign(url),
+          navigate: launchAgent ? leaveToSignIn : (url) => window.location.assign(url),
           oauthQuery: nativeOAuthQuery,
           providerId,
         }),
@@ -433,20 +442,6 @@ function AppScreens({
       </Suspense>
     );
 
-  if (
-    snapshot.session === "authentication-required" &&
-    snapshot.identityConfig?.machineOwner &&
-    window.location.pathname === "/mcp-authorization"
-  ) {
-    return (
-      <Suspense fallback={<p>Opening agent connection…</p>}>
-        <McpAuthorizationLaunch
-          requestId={new URLSearchParams(window.location.search).get("request")}
-          deploymentId={new URLSearchParams(window.location.search).get("deploymentId")}
-        />
-      </Suspense>
-    );
-  }
   if (snapshot.session === "authentication-required") {
     if (!snapshot.identityConfig) {
       return <Splash detail="Opensteer couldn’t load its sign-in. Reload to try again." />;
@@ -481,6 +476,35 @@ function AppScreens({
     // same way, through the website. A page at this Opensteer's own address signs in here, with
     // its own sign-in: the website would only send it back.
     const portalOrigin = websiteSignInOrigin(snapshot.identityConfig);
+    if (launchAgent) {
+      const target = agentSignInTarget();
+      const launch = (onSignIn?: () => void, checking = false) => (
+        <Suspense fallback={<p>Opening agent connection…</p>}>
+          <McpAuthorizationLaunch
+            requestId={target?.requestId ?? null}
+            deploymentId={target?.deploymentId ?? null}
+            onSignIn={onSignIn}
+            pending={onboardingPending || checking}
+            error={onboardingError}
+          />
+        </Suspense>
+      );
+      const { homeKind, machineOwner, oidcProviders } = snapshot.identityConfig;
+      const cloud = homeKind === "cloud-computer" || (!homeKind && !machineOwner);
+      if (!target || !cloud) return launch();
+      if (portalOrigin)
+        return (
+          <SignInAgain
+            agent={launch}
+            leaving={<Splash detail="Signing you in…" quiet />}
+            opening={<Splash detail="Getting Opensteer ready…" quiet />}
+            portalOrigin={portalOrigin}
+          />
+        );
+      // At its own address a Cloud Computer signs in through its managed account provider.
+      const provider = oidcProviders[0];
+      return launch(provider ? () => void startOidc(provider.id) : undefined);
+    }
     if (
       portalOrigin &&
       desktopBridge === null &&

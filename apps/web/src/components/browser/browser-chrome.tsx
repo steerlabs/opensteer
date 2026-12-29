@@ -452,8 +452,9 @@ const BrowserAddress = memo(function BrowserAddress({
   useEffect(() => {
     if (disabled || !tabId || lastFocusedTab.current === tabId) return;
     lastFocusedTab.current = tabId;
-    // One an agent showed takes no keyboard from whatever the person is doing.
-    if (workspace?.nav.shownByAgent(tabId)) return;
+    // One that came unasked takes no keyboard from whatever the person is doing, nor does any
+    // behind an open dialog.
+    if (workspace?.nav.cameUnasked(tabId) || document.querySelector('[aria-modal="true"]')) return;
     if (url === "about:blank" || focusOnMount) inputRef.current?.focus();
   }, [disabled, focusOnMount, tabId, url, workspace]);
   return (

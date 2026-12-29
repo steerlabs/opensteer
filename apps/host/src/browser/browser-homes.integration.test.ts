@@ -7,7 +7,7 @@ import {
   type UserId,
   workOwnerKey,
 } from "@opensteer/core";
-import { TabStore, agentWorkBinding } from "@opensteer/database";
+import { AgentConnectionStore, TabStore, agentWorkBinding } from "@opensteer/database";
 import {
   describeStore,
   enrollTestRunner,
@@ -95,6 +95,103 @@ function service(
 }
 
 describeStore("Host browser homes", (it) => {
+  it("keeps a dedicated browser out of saved sessions and tab opens by name or ID", async ({
+    storeFixture: fixture,
+  }) => {
+    const run = await fixture.startRunFixture("dedicated");
+    const { userId: ownerId } = run;
+    const runnerId = await fixture.enrollBrowserRunner(ownerId, "Browser");
+    const store = new AgentConnectionStore(fixture.database);
+    const deviceId = await fixture.store.requireSelfDeviceId(runnerId);
+    const grants = [
+      { scope: "everything" },
+      { scope: "selected", tasks: true, resources: [{ kind: "device", deviceId }] },
+    ] as const;
+    const connect = async (grant: (typeof grants)[number]) =>
+      (
+        await store.createToken({
+          userId: ownerId,
+          connectionId: "mcn_" + randomUUID(),
+          label: "Agent",
+          accessMode: "full-access",
+          grant,
+          tokenHash: randomUUID(),
+        })
+      ).connection.id;
+    const maker = await connect(grants[0]);
+    const { browser } = service(fixture, { personal: true });
+    try {
+      const profile = await fixture.store.createBrowserProfile({
+        ownerId,
+        homeRunnerId: runnerId,
+        name: "Private",
+        idempotencyKey: randomUUID(),
+      });
+      await fixture.store.createBrowserProfile({
+        ownerId,
+        homeRunnerId: runnerId,
+        name: "Common",
+        idempotencyKey: randomUUID(),
+      });
+      const sessionId = createBrowserSessionId();
+      await sql`insert into browser_sessions (id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+        values(${sessionId},${sessionId},'person',${profile.id},'ephemeral',${runnerId},'browser','ready')`.execute(
+        fixture.database,
+      );
+      await fixture.database
+        .updateTable("browserProfiles")
+        .set({ madeForConnectionId: maker })
+        .where("id", "=", profile.id)
+        .execute();
+      const agent = {
+        ownerId,
+        agentBindingId: "run:" + run.runId,
+        owner: { kind: "task" as const, threadId: run.threadId },
+      };
+      const workFor = async (connectionId: string) => {
+        await fixture.database
+          .updateTable("runs")
+          .set({ connectionId, accessMode: "full-access" })
+          .where("id", "=", run.runId)
+          .execute();
+      };
+      await workFor(maker);
+      expect((await browser.agentReachableSavedSessions(agent)).has(sessionId)).toBe(true);
+      for (const grant of grants) {
+        await workFor(await connect(grant));
+        expect.soft((await browser.agentReachableSavedSessions(agent)).has(sessionId)).toBe(false);
+        for (const name of [
+          profile.id,
+          profile.name,
+          createId("browserProfile"),
+          "Never existed",
+        ]) {
+          await expect
+            .soft(
+              browser.openAgentTab(agent, {
+                identity: { kind: "profile", profile: name },
+                operationKey: randomUUID(),
+                url: "https://example.test/",
+              }),
+            )
+            .rejects.toMatchObject({ code: "not_found", message: "Browser profile not found." });
+        }
+        for (const id of [sessionId, createBrowserSessionId()]) {
+          await expect
+            .soft(browser.openAgentSession({ ...agent, sessionId: id }))
+            .rejects.toMatchObject({ code: "not_found", message: "Browser unavailable." });
+        }
+        for (const profileId of [profile.id, createId("browserProfile")]) {
+          await expect
+            .soft(browser.openAgentSession({ ...agent, profileId }))
+            .rejects.toMatchObject({ code: "not_found", message: "Browser unavailable." });
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
   it("announces only newly inserted profiles and refuses agent access by sign-in profile or session ID", async ({
     storeFixture: fixture,
   }) => {

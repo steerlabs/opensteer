@@ -70,7 +70,7 @@ export class BackgroundWork {
   readonly #latest = new Map<ThreadId, Snapshot>();
   /** Empty lists already sent: a line that was dead by then took them all the same. */
   readonly #cleared = new Map<ThreadId, Snapshot>();
-  readonly #reports = new Map<string, Report>();
+  readonly #reports = new Map<string, { readonly report: Report; readonly since: number }>();
   /** Those a later Runner tells again by itself. */
   readonly #onDisk = new Set<string>();
   readonly #send: (report: Snapshot | Report) => Promise<void> | undefined;
@@ -118,7 +118,7 @@ export class BackgroundWork {
         this.#run(session, {
           id: event.id,
           kind: event.kind,
-          label: scrub(event.label).slice(0, 500),
+          label: scrub(event.label).slice(0, 500).toWellFormed(),
           output,
           lastActivity: previous && output === previous.output ? previous.lastActivity : Date.now(),
         });
@@ -136,13 +136,17 @@ export class BackgroundWork {
           .catch(() => undefined);
       }
       if (event.wake && event.outcome !== "cancelled")
-        this.tell({
-          reportId: event.wakeId ?? randomUUID(),
-          threadId,
-          runId: previous.runId,
-          text: scrub(event.wake).slice(0, 16_000),
-          wakes: true,
-        });
+        this.tell(
+          {
+            reportId: event.wakeId ?? randomUUID(),
+            threadId,
+            runId: previous.runId,
+            text: scrub(event.wake).slice(0, 16_000).toWellFormed(),
+            wakes: true,
+          },
+          false,
+          previous.since,
+        );
     };
   }
 
@@ -173,13 +177,13 @@ export class BackgroundWork {
   }
 
   /** Tells a task something of its work, until the Home has it. With `onDisk` a restart may come. */
-  tell(report: Omit<Report, "type">, onDisk = false) {
+  tell(report: Omit<Report, "type">, onDisk = false, since = 0) {
     if (onDisk) this.#onDisk.add(report.reportId);
     const owed: Report = { ...report, type: "runner.background-report" };
-    this.#reports.set(owed.reportId, owed);
+    this.#reports.set(owed.reportId, { report: owed, since });
     this.#deliver(owed);
     this.#retry ??= setInterval(() => {
-      for (const pending of this.#reports.values()) this.#deliver(pending);
+      for (const { report: pending } of this.#reports.values()) this.#deliver(pending);
     }, 5000).unref();
   }
 
@@ -267,7 +271,7 @@ export class BackgroundWork {
         this.#run(session, {
           id,
           kind: "command",
-          label: session.scrub(program).slice(0, 500),
+          label: session.scrub(program).slice(0, 500).toWellFormed(),
           output: "",
           lastActivity: session.running.get(id)?.lastActivity ?? Date.now(),
           detached: true,
@@ -338,7 +342,7 @@ export class BackgroundWork {
   replay() {
     for (const snapshot of this.#latest.values()) this.#deliver(snapshot);
     for (const snapshot of this.#cleared.values()) this.#deliver(snapshot);
-    for (const report of this.#reports.values()) this.#deliver(report);
+    for (const { report } of this.#reports.values()) this.#deliver(report);
   }
 
   acknowledge(id: string) {
@@ -362,8 +366,13 @@ export class BackgroundWork {
           [...session.running.values()].some(({ since }) => since <= through)),
     );
     for (const session of sessions) session.state = "stopping";
-    for (const report of this.#reports.values())
-      if (report.wakes && report.threadId === threadId) this.acknowledge(report.reportId);
+    for (const { report, since } of this.#reports.values())
+      if (
+        report.wakes &&
+        report.threadId === threadId &&
+        (through === undefined || since <= through)
+      )
+        this.acknowledge(report.reportId);
     return sessions.length > 0;
   }
 

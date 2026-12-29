@@ -145,7 +145,7 @@ function fixture(
     ...(asks ? { blocked: pluginAsksFirst } : {}),
     id: "plg-test",
     name: "Calendar",
-    slug: "calendar",
+    slug: "calendar" as string | null,
     version: 1,
     hasPage: false,
     server: null,
@@ -170,8 +170,16 @@ function fixture(
     input: "{limit:number}",
   };
   const instruction = { name: "Guide", version: "version", revision: "revision" };
+  const canStartTask = vi
+    .fn<(caller: ConnectionCaller) => Promise<boolean>>()
+    .mockResolvedValue(true);
+  const advertisedOnly = async () => {
+    throw new Error("Discovery only names this tool.");
+  };
   const handler = discoverHandler(
     {
+      opensteer_task_create: advertisedOnly,
+      opensteer_state: advertisedOnly,
       browser_profile_list: async ({ caller }) => ({
         profiles:
           visible &&
@@ -220,6 +228,7 @@ function fixture(
       },
     },
     {
+      canStartTask,
       tabs: { project: project ?? (async () => ({ tabs, layout: { revision: 0, items: [] } })) },
     },
   );
@@ -234,7 +243,7 @@ function fixture(
       operationKey: "discover-call",
       ...(liveCaller ? { liveCaller } : {}),
     });
-  return { read, tabList, computerApps, taskList };
+  return { read, tabList, computerApps, taskList, plugin, canStartTask };
 }
 
 describe("discover before registration", () => {
@@ -283,21 +292,156 @@ describe("discover before registration", () => {
     expect(result).not.toHaveProperty("operationId");
     expect(JSON.stringify(result)).not.toContain("not-part-of-discovery");
     expect(tabList).not.toHaveBeenCalled();
-    const profileOnly: ConnectionCaller = {
+  });
+
+  const profile = { kind: "browser-profile", profileId: browserId } as const;
+  const guest = { kind: "guest-browser", deviceId: macId } as const;
+  const phoneScreen = {
+    kind: "device-thing",
+    deviceId: phoneId,
+    thing: "screen",
+    access: "read",
+  } as const;
+  const nothingUsable =
+    "Nothing shared with you can be used here right now. Check again later, or ask the person to look in Opensteer.";
+  const tasksOnly =
+    "No browser, app or plugin is listed here. You can start tasks with opensteer_task_create.";
+  const shared =
+    "No browser, app or plugin shared with you can be used here right now. Check again later, or ask the person to look in Opensteer.";
+  const withTasks = `${shared} You can start tasks with opensteer_task_create.`;
+  const noComputer = `${shared} No computer can run tasks right now.`;
+  const nothingListed =
+    "Nothing is listed here yet. The person decides what to share, in Opensteer under Settings → Agents.";
+
+  it.each([
+    { resources: [profile], tasks: false, next: nothingUsable },
+    { resources: [guest], tasks: false, next: nothingUsable },
+    { resources: [guest], tasks: true, next: withTasks },
+    { resources: [phoneScreen], tasks: true, next: withTasks },
+    { resources: [{ kind: "device", deviceId: macId } as const], tasks: true, next: withTasks },
+    {
+      resources: [{ kind: "device", deviceId: macId } as const],
+      tasks: false,
+      next: nothingUsable,
+    },
+    { resources: [profile], tasks: true, next: withTasks },
+    { resources: [], tasks: true, next: tasksOnly },
+    { resources: [], tasks: false, next: nothingListed },
+  ])(
+    "describes an empty selection for $resources and tasks=$tasks",
+    async ({ resources, tasks, next }) => {
+      const caller: ConnectionCaller = {
+        ...connection,
+        grant: { scope: "selected", tasks, resources },
+      };
+      expect(toolsFor(caller).some(({ name }) => name === "opensteer_task_create")).toBe(tasks);
+      const { read, canStartTask } = fixture(false);
+      expect(await read({}, connection, async () => caller)).toEqual({
+        items: [],
+        nextCursor: null,
+        next,
+      });
+      if (tasks) expect(canStartTask).toHaveBeenCalledExactlyOnceWith(caller);
+      else expect(canStartTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks whether a computer can take a task each time the list is empty", async () => {
+    const { read, canStartTask } = fixture(false);
+    const caller: ConnectionCaller = {
       ...connection,
-      grant: {
-        scope: "selected",
-        tasks: false,
-        resources: [{ kind: "browser-profile", profileId: browserId }],
-      },
+      grant: { scope: "selected", tasks: true, resources: [{ kind: "device", deviceId: macId }] },
     };
-    // Nothing to list says so, naming nothing the selected grant does not hold.
-    const empty = await fixture(false).read({}, profileOnly);
-    expect(empty).toEqual({
-      items: [],
-      nextCursor: null,
-      next: "Nothing shared with you is here yet. The person decides what to share.",
+    canStartTask.mockResolvedValueOnce(false);
+    expect(await read({}, caller)).toEqual({ items: [], nextCursor: null, next: noComputer });
+    expect((await read({}, caller)).next).toBe(withTasks);
+    expect(canStartTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves search misses, Everything and nonempty lists independent of task availability", async () => {
+    const { read, canStartTask } = fixture(false);
+    const caller: ConnectionCaller = {
+      ...connection,
+      grant: { scope: "selected", tasks: true, resources: [] },
+    };
+    expect((await read({ query: "absent" }, caller)).next).toBe("No shared items matched.");
+    expect((await read()).next).toContain("This Home has nothing set up yet.");
+    expect(canStartTask).not.toHaveBeenCalled();
+    const listed = fixture();
+    expect((await listed.read({}, caller)).items).toHaveLength(1);
+    expect(listed.canStartTask).not.toHaveBeenCalled();
+  });
+
+  it("describes an empty list for a shared computer with no apps", async () => {
+    const { read, computerApps } = fixture();
+    computerApps.mockResolvedValueOnce({
+      computers: [{ computerId: macId, name: "Studio", apps: [] }],
+      phones: [],
     });
+    const result = await read(
+      {},
+      {
+        ...connection,
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "device-apps", deviceId: macId }],
+        },
+      },
+    );
+    expect(computerApps).toHaveBeenCalledOnce();
+    expect(result).toEqual({ items: [], nextCursor: null, next: nothingUsable });
+  });
+
+  it("describes an empty list for a shared plugin with only a page", async () => {
+    const { read, plugin } = fixture();
+    plugin.slug = null;
+    plugin.hasPage = true;
+    const result = await read(
+      {},
+      {
+        ...connection,
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [
+            {
+              kind: "plugin",
+              target: { kind: "installed", pluginId: plugin.id },
+              access: "read",
+            },
+          ],
+        },
+      },
+    );
+    expect(result).toEqual({ items: [], nextCursor: null, next: nothingUsable });
+  });
+
+  it("counts neither files nor exceptions to wider grants as things listed here", async () => {
+    const { read } = fixture(false);
+    for (const tasks of [true, false]) {
+      const caller: ConnectionCaller = {
+        ...connection,
+        grant: {
+          scope: "selected",
+          tasks,
+          files: [macId],
+          resources: [
+            {
+              kind: "plugin",
+              target: { kind: "installed", pluginId: "calendar" },
+              access: "read",
+              tools: [],
+            },
+          ],
+        },
+      };
+      expect(await read({}, caller)).toEqual({
+        items: [],
+        nextCursor: null,
+        next: tasks ? tasksOnly : nothingListed,
+      });
+    }
   });
 
   it("uses the recorded tab handler for a profile", async () => {

@@ -190,12 +190,20 @@ function AutomationView({
   const runNow = () =>
     act(async () => {
       const schedules = schedulesClient(client);
-      const outcome = await schedules.act(trigger.id, "run");
+      const { key, retry } = schedules.prepareRun(trigger.id);
+      const outcome = await schedules.act(trigger.id, "run", key);
       if (outcome.kind !== "confirmed") {
         if (outcome.issue) popUps.failed(presentClientIssue(outcome.issue).title);
         return "";
       }
-      return "Queued";
+      if (outcome.value.type !== "trigger.run") return null;
+      const run = outcome.value.occurrence;
+      if (run.status === "pending") return retry ? "Already queued" : "Queued";
+      if (run.status === "running" || run.status === "succeeded") return "Already started";
+      const message = runOutcome(run, null, null, now);
+      if (run.status === "canceled") return message;
+      popUps.failed(message);
+      return null;
     });
 
   const cancelRun = (occurrence: TriggerOccurrence) =>
@@ -588,7 +596,9 @@ function When({
   if (source.kind === "schedule" && source.schedule.kind === "cron") {
     return (
       <>
-        {describeRepeating(source.schedule)}
+        <span style={{ whiteSpace: "pre-line" }}>
+          {describeRepeating(source.schedule, "detail")}
+        </span>
         {next ? (
           <span className="automation-facts__note">
             Next{" "}

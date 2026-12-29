@@ -55,10 +55,13 @@ import { ProductToolHandlers } from "./handlers/product.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 
 const servers: Server[] = [];
+const upgrades = new Set<import("node:stream").Duplex>();
 export let lastService: OpensteerMcpService | undefined;
 export const clients: Client[] = [];
 afterEach(async () => {
   await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+  for (const socket of upgrades) socket.destroy();
+  upgrades.clear();
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     await withTimeout(
@@ -103,6 +106,7 @@ function computersOf({
 export async function serveMcp(
   fixture: Awaited<ReturnType<typeof createStoreFixture>>,
   options: {
+    readonly linkOrigin?: () => string;
     readonly connected?: (environmentId: string) => boolean;
     /** Asleep, and woken by its Home for work; `connected` says it is not there. */
     readonly wakes?: (environmentId: string) => boolean;
@@ -127,6 +131,7 @@ export async function serveMcp(
       >
     >["profiles"];
     readonly administration?: import("./handlers/administration.js").AdministrationToolHandlers;
+    readonly browserUpgrades?: Server;
     readonly browser?: import("./handlers/browser.js").BrowserToolHandlers;
     readonly agentPerson?: import("./handlers/agent-person.js").AgentPersonTools;
     /** The Home's command tools (opensteer_commands, _command and _state). */
@@ -259,6 +264,13 @@ export async function serveMcp(
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
     );
   });
+  const browser = options.browserUpgrades;
+  if (browser)
+    server.on("upgrade", (request, socket, head) => {
+      upgrades.add(socket);
+      socket.once("close", () => upgrades.delete(socket));
+      browser.emit("upgrade", request, socket, head);
+    });
   servers.push(server);
   server.once("close", stopMutationHooks);
   await withTimeout(
@@ -306,6 +318,7 @@ export async function serveMcp(
     company: store.company,
   });
   service = lastService = new OpensteerMcpService({
+    ...(options.linkOrigin ? { linkOrigin: options.linkOrigin } : {}),
     ...(options.onToolError ? { onToolError: options.onToolError } : {}),
     realtime,
     callers: new AgentCallerResolver({
@@ -411,6 +424,7 @@ export async function connection(
   input: {
     readonly userId: Parameters<AgentConnectionStore["create"]>[0]["userId"];
     readonly accessMode: ThreadAccessMode;
+    readonly newBrowser?: Parameters<AgentConnectionStore["create"]>[0]["newBrowser"];
     /** What this agent was given: a test says it, as a person does. */
     readonly grant: AgentGrant;
   },

@@ -281,8 +281,15 @@ export class AdministrationService {
           command.type === "browser.profile.rename" ||
           command.type === "browser.profile.create"
         ) {
-          // Stored command receipts include purpose: "person", omitted on the wire.
-          fields = { profile: BrowserProfileSchema.omit({ purpose: true }).parse(result) };
+          // Stored command receipts include purpose: "person" and whom the browser is kept for.
+          // Neither goes on the wire.
+          fields = {
+            profile: BrowserProfileSchema.omit({
+              purpose: true,
+              madeFor: true,
+              keptFromAgents: true,
+            }).parse(result),
+          };
         }
         return hostApi["commands.dispatch"].success.parse({
           type: command.type,

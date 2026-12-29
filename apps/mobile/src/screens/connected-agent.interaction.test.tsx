@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 
+import { agentBrowserRoom } from "@opensteer/client/test-support";
 import { ThreadIdSchema } from "@opensteer/core";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { agentUseWords } from "@opensteer/client/access";
 import { HostTransportError } from "@opensteer/client/connections";
 import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
@@ -156,6 +158,8 @@ async function open(
   await vi.waitFor(() =>
     expect(section("status") ?? section("now") ?? section("who")).toBeDefined(),
   );
+  const more = section("options")?.rows.find((r) => r.key === "more");
+  if (more?.kind === "button" && !more.disabled) await press(more);
   return client;
 }
 function section(key: string, page = state.page): NativeSettingsSection | undefined {
@@ -216,6 +220,7 @@ describe("one connected agent on the phone", () => {
     await open(claude, client);
     expect(section("now")).toBeUndefined();
     expect(section("earlier")).toBeUndefined();
+    expect(row("thread", "stop")).toMatchObject({ label: "Stop", kind: "button" });
     const thread = row("thread", "open-thread");
     expect(thread).toMatchObject({
       kind: "button",
@@ -232,6 +237,22 @@ describe("one connected agent on the phone", () => {
   it("names it plainly in the navigation title, isolated, as the person's own list does", async () => {
     await open(grok);
     expect(state.setOptions).toHaveBeenLastCalledWith({ title: "\u2068Grok\u2069" });
+  });
+
+  it("distinguishes the verified destination from the name the agent claims", async () => {
+    const {
+      identity: _identity,
+      identityAtConsent: _record,
+      ...agent
+    } = mockConnectedAgents("seeded").connections.find((c) => c.id === claude)!;
+    await open(
+      claude,
+      new MockHostClient({ latencyMs: 0, connections: [{ ...agent, label: "My helper" }] }),
+    );
+    expect(state.setOptions).toHaveBeenLastCalledWith({ title: "\u2068My helper\u2069" });
+    expect(readAsDrawn(row("who", "who").label)).toBe(
+      "Access goes to claude.ai. It calls itself “Claude”, not verified.",
+    );
   });
 
   it("renames it in place, against the revision it was read at, and the title follows", async () => {
@@ -307,9 +328,11 @@ describe("one connected agent on the phone", () => {
     expect(keys.filter((key) => key !== "devices" && key !== "plugins")).toEqual([
       "thread",
       "who",
+      "may-use",
+      "mode",
+      "options",
       "scope",
       "tasks",
-      "mode",
       "about",
       "end",
     ]);
@@ -320,12 +343,14 @@ describe("one connected agent on the phone", () => {
       expanded: false,
       label: "Mac mini",
       symbol: expect.any(String),
-      value: "Off",
+      value: "Files and commands with Tasks",
     });
+    await press(row("plugins", "more"));
     // A plugin is a switch, unless it has several accounts or computers: its row opens those.
     expect(
       section("plugins")?.rows.flatMap(({ key, kind }) => (kind === "toggle" ? [] : [[key, kind]])),
     ).toEqual([
+      ["more", "button"],
       ["plugin:plg_gmail", "button"],
       ["plugin:plg_apple_messages", "button"],
     ]);
@@ -351,6 +376,27 @@ describe("one connected agent on the phone", () => {
       label: "Disconnect “Trip planner”",
       destructive: true,
     });
+  });
+
+  it("saves a browser switch immediately and shows the warning only while on", async () => {
+    const client = await open(grok);
+    const dispatch = vi.spyOn(client, "dispatch");
+    await press(row("options", "more"));
+    expect(section("mode")?.title).toBe("Before it makes changes");
+    expect(section("scope")).toBeUndefined();
+    const profile = () => row("may-use", "profile:" + shopping);
+    expect(profile()).toMatchObject({
+      kind: "toggle",
+      value: true,
+      detail: expect.stringContaining("It can use and copy every sign-in in this browser."),
+    });
+    await turn(profile(), false);
+    await vi.waitFor(() => expect(profile()).toMatchObject({ value: false, disabled: false }));
+    expect(profile()).toMatchObject({ detail: "Saved" });
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "connection.update", connectionId: grok }),
+    );
+    expect(state.alerts).toHaveLength(0);
   });
 
   it("saves each change against the revision it was made on", async () => {
@@ -428,7 +474,17 @@ describe("one connected agent on the phone", () => {
   });
 
   it("saves each thing on a device as it is chosen, creating a new profile first", async () => {
-    const client = await open(grok);
+    const client = new MockHostClient({
+      latencyMs: 0,
+      connections: mockConnectedAgents("seeded").connections,
+    });
+    const getAccess = client.getAccess;
+    vi.spyOn(client, "getAccess").mockImplementation(async () => {
+      const access = await getAccess();
+      if (access.reach) delete access.reach.browserOnUpdate;
+      return access;
+    });
+    await open(grok, client);
     const real = client.dispatch.bind(client);
     const created = "bpr_00000000-0000-4000-8000-0000000000aa";
     const dispatch = vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
@@ -442,7 +498,7 @@ describe("one connected agent on the phone", () => {
     const mac = `device:${macMini}`;
     await press(row("devices", mac));
     expect(dispatch).not.toHaveBeenCalled();
-    await turn(row("devices", `${mac}/new`), true);
+    await turn(row("may-use", "new"), true);
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual([
       "browser.profile.create",
       "connection.update",
@@ -459,32 +515,122 @@ describe("one connected agent on the phone", () => {
     });
   });
 
+  it("explains the empty grant and a full computer on the agent’s page", async () => {
+    const client = new MockHostClient({
+      latencyMs: 0,
+      connections: mockConnectedAgents("seeded").connections.map((connection) =>
+        connection.id === grok
+          ? { ...connection, grant: { scope: "selected" as const, tasks: false, resources: [] } }
+          : connection,
+      ),
+    });
+    vi.spyOn(client, "getSnapshot").mockReturnValue({
+      ...client.getSnapshot(),
+      ...agentBrowserRoom(macMini, 0),
+    });
+    await open(grok, client);
+    expect(row("may-use", "new")).toMatchObject({
+      value: false,
+      disabled: true,
+      detail: "No room for another browser on Mac mini right now.",
+    });
+    expect(section("may-use")?.footer?.text).toBe(
+      "It can’t use anything yet. Switch something on here.",
+    );
+  });
+
+  it("keeps the saved access when another profile takes the last place", async () => {
+    const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
+    vi.spyOn(client, "getSnapshot").mockReturnValue({
+      ...client.getSnapshot(),
+      ...agentBrowserRoom(macMini, 1),
+    });
+    await open(grok, client);
+    vi.spyOn(client, "dispatch").mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "This cloud browser has one profile.",
+        status: 409,
+      }),
+    );
+    await turn(row("may-use", "new"), true);
+    expect(section("conflict")).toBeUndefined();
+    expect(section("note")).toBeUndefined();
+    expect(row("may-use", "new")).toMatchObject({
+      value: false,
+      disabled: true,
+      detail: "No room for another browser on Mac mini right now.",
+    });
+    expect(row("may-use", `profile:${shopping}`)).toMatchObject({ value: true });
+  });
+
   it("makes one profile for the agent and shows it as on, not offering another", async () => {
     const client = await open(grok);
     const dispatch = vi.spyOn(client, "dispatch");
     const mac = `device:${macMini}`;
     await press(row("devices", mac));
-    await turn(row("devices", `${mac}/new`), true);
+    await turn(row("may-use", "new"), true);
     const profiles = () =>
-      client.getSnapshot().browserProfiles.filter(({ name }) => name === "Grok");
+      client.getSnapshot().browserProfiles.filter(({ name }) => name === "Grok’s browser");
     await vi.waitFor(() =>
-      expect(section("devices")?.rows.find(({ label }) => label === "Grok")).toMatchObject({
+      expect(
+        section("may-use")?.rows.find(({ label }) => label === "Grok’s browser"),
+      ).toMatchObject({
+        detail: expect.stringContaining("It can use and copy every sign-in in this browser."),
         value: true,
       }),
     );
     expect(profiles()).toHaveLength(1);
-    expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual([
-      "browser.profile.create",
-      "connection.update",
-    ]);
-    expect(section("devices")?.rows.some(({ key }) => key === `${mac}/new`)).toBe(false);
+    expect(profiles()[0]?.madeFor).toBe(grok);
+    expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.update"]);
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      newBrowser: { homeRunnerId: expect.any(String) },
+    });
+    expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("sawSignInWarning");
+    expect(section("may-use")?.rows.some(({ key }) => key === "new")).toBe(false);
   });
 
+  it("keeps a saved plugin in place after taking its last choice away", async () => {
+    const connection = mockConnectedAgents("seeded").connections.find((c) => c.id === grok)!;
+    await open(
+      grok,
+      new MockHostClient({
+        latencyMs: 0,
+        connections: [
+          {
+            ...connection,
+            grant: {
+              scope: "selected",
+              tasks: false,
+              resources: [
+                {
+                  kind: "plugin",
+                  target: { kind: "installed", pluginId: "plg_linear" },
+                  access: "read-write",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    expect(row("plugins", "more")).toMatchObject({ expanded: false, label: "14 more plugins" });
+    await press(row("plugins", "more"));
+    await turn(row("plugins", "plugin:plg_linear"), false);
+    await vi.waitFor(() =>
+      expect(row("plugins", "plugin:plg_linear")).toMatchObject({ value: false, disabled: false }),
+    );
+    expect(section("plugins")?.rows[0]?.key).toBe("plugin:plg_linear");
+    await press(row("plugins", "more"));
+    expect(section("plugins")?.rows.map((r) => r.key)).toEqual(["more"]);
+    expect(row("plugins", "more")).toMatchObject({ label: "15 plugins" });
+  });
   it("saves read-only for the agent where the person's own limit already leaves no more", async () => {
     const client = await open(grok);
     const dispatch = vi.spyOn(client, "dispatch");
     const gmail = "plugin:plg_gmail";
     // It has two accounts, so its row opens them, none chosen, instead of being a switch.
+    await press(row("plugins", "more"));
     await press(row("plugins", gmail));
     const headings = () =>
       section("plugins")!.rows.flatMap((each) =>
@@ -492,7 +638,7 @@ describe("one connected agent on the phone", () => {
       );
     expect(headings()).toEqual(["Choose which accounts it can use."]);
     for (const account of [0, 1]) {
-      // A switch, which says what a tap does; "Off" beside it would say it twice.
+      // A switch, which says what a tap does; "No access" beside it would say it twice.
       const shown = row("plugins", `${gmail}:${account}`);
       expect(shown).toMatchObject({
         kind: "toggle",
@@ -806,6 +952,24 @@ describe("a chat on the phone", () => {
     },
   );
 
+  it.each(["approval-required", "full-access"] as const)(
+    "describes sign-ins for a chat for you alone with everything allowed in %s",
+    async (accessMode) => {
+      const scene = mockConnectedAgents("chats");
+      const connections = scene.connections.map((item) =>
+        item.id === chat(1)
+          ? { ...item, accessMode, grant: { scope: "everything" as const } }
+          : item,
+      );
+      await open(chat(1), new MockHostClient({ latencyMs: 0, ...scene, connections }));
+      await vi.waitFor(() => expect(section("scope")).toBeDefined());
+      const text = section("scope")?.footer?.text;
+      expect(section("tasks")).toBeUndefined();
+      expect(text?.split(agentUseWords.everyBrowser)).toHaveLength(2);
+      expect(text?.includes(agentUseWords.settings)).toBe(accessMode === "full-access");
+    },
+  );
+
   it("offers an anyone chat only what it may hold, and limits a chat with its tasks kept", async () => {
     await open(chat(2), chats());
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
@@ -933,7 +1097,7 @@ describe("a chat on the phone", () => {
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
     for (const id of ["agent.about.says", "agent.about.origin"] as const)
       expect(labels, id).not.toContain(agentWords(id));
-    expect(labels.join(" ")).not.toMatch(/Says it is|an app on this computer/u);
+    expect(labels.join(" ")).not.toMatch(/Says it is|an app on a computer/u);
   });
 
   it("says a reply may have been sent, never that it failed", async () => {
@@ -1106,8 +1270,19 @@ describe("what a connected agent may use on the phone, device by device", () => 
   it("lets everything on a device stand for each thing on it, until it is chosen one by one", async () => {
     const client = await open(helper, covering());
     const dispatch = vi.spyOn(client, "dispatch");
+    expect(row("devices", mac)).toMatchObject({
+      detail: expect.stringContaining(
+        "It can use and copy every sign-in in browsers you share on this computer, now and later.",
+      ),
+    });
     await press(row("devices", mac));
-    expect(thing("Everything on this device")).toMatchObject({ value: true, disabled: false });
+    expect(thing("Everything on this device")).toMatchObject({
+      value: true,
+      disabled: false,
+      detail: expect.stringContaining(
+        "It can use and copy every sign-in in browsers you share on this computer, now and later.",
+      ),
+    });
     expect(thing("Computer Use")).toMatchObject({
       value: true,
       disabled: true,
@@ -1158,6 +1333,7 @@ it("gives and takes a plugin, saves the mode and keeps the other device choices"
   );
   expect(section("mode")?.rows.map((r) => r.label)).toEqual(["Ask me", "Don’t ask"]);
   const github = "plugin:plg_github";
+  await press(row("plugins", "more"));
   await turn(row("plugins", github), true);
   await vi.waitFor(() =>
     expect(row("plugins", github)).toMatchObject({ value: true, disabled: false }),

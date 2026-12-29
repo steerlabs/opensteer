@@ -172,6 +172,8 @@ import {
   scheduleSubject,
   callbackOperations,
   homeHeldReason,
+  pluginComputerStoppedMessage,
+  pluginComputerStoppedReason,
   type EngineCompany,
   PluginServiceError,
   pluginServerUnreachable,
@@ -599,13 +601,12 @@ export async function startEngine(
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
             const scheduledExecution = yield* CurrentScheduledExecution;
+            const person =
+              request?.context.caller === config.owner && request.operation !== "webhook";
             const { allowed, because, reason } = yield* callback("authorize", {
               caller: config.owner,
               mode: "automatic",
-              operation:
-                request?.context.caller === config.owner && request.operation !== "webhook"
-                  ? "personWorkflow"
-                  : "background",
+              operation: person ? "personWorkflow" : "background",
               plugin,
               ...(run ? { workflowRun: run } : {}),
               ...(scheduledExecution ? { scheduledExecution } : {}),
@@ -617,6 +618,18 @@ export async function startEngine(
             // A run waits before its step, and an occurrence stays due.
             if (reason === homeHeldReason) return yield* Effect.fail(workflowHeld());
             if (refusal) return yield* Effect.fail(refusal());
+            // Its next step waits, too, until the stop has ended the run. Only a start by the person
+            // is refused, and says why.
+            if (reason === pluginComputerStoppedReason)
+              return yield* Effect.fail(
+                person && run === undefined
+                  ? new PluginServiceError(
+                      "unavailable",
+                      pluginComputerStoppedMessage,
+                      pluginComputerStoppedReason,
+                    )
+                  : workflowHeld(pluginComputerStoppedMessage),
+              );
             if (because)
               return yield* Effect.fail(
                 new WorkflowFailure({ reason: "approval", retryable: false, message: because }),
@@ -892,6 +905,19 @@ export async function startEngine(
                 Effect.flatMap((engine) => engine[WorkflowHost].get(run)),
                 Effect.flatMap(({ app }) =>
                   standing(app, undefined, run).pipe(
+                    // A run saved while agents were being stopped ends here: it must not start
+                    // by itself once they go on.
+                    Effect.tapError((error) =>
+                      isWorkflowHeld(error) && error.message === pluginComputerStoppedMessage
+                        ? Deferred.await(ready).pipe(
+                            Effect.flatMap((engine) =>
+                              engine.apps.workflowRuns.terminate({ app: AppId.make(app), run }),
+                            ),
+                            Effect.provideService(CurrentPluginRequest, undefined),
+                            Effect.ignore,
+                          )
+                        : Effect.void,
+                    ),
                     Effect.mapError((error) =>
                       isWorkflowHeld(error)
                         ? // It stays queued, and is started by the next look at queued runs.
@@ -904,7 +930,7 @@ export async function startEngine(
                 ),
                 Effect.andThen(local.workflows.start(run)),
               ),
-            terminate: (run) =>
+            terminate: (run, options) =>
               Effect.flatMap(CurrentPluginRequest, (request) =>
                 request && request.context.caller !== config.owner && request.plugin
                   ? check({
@@ -917,7 +943,7 @@ export async function startEngine(
                       ),
                     )
                   : Effect.void,
-              ).pipe(Effect.andThen(local.workflows.terminate(run))),
+              ).pipe(Effect.andThen(local.workflows.terminate(run, options))),
           },
           registry: memoryRegistry(),
           cache: {
@@ -1009,6 +1035,19 @@ export async function startEngine(
               backgroundScope = undefined;
               scheduler = undefined;
               if (current) yield* Scope.close(current, Exit.void);
+              // A step at work can't be called back, so its run stays open and the Stop unconfirmed
+              // until it ends. Its next step waits, and whoever stops asks again and ends it then.
+              const open = yield* sql<{ id: string }>`
+                select id from plugin_engine_workflow_runs
+                where status in ('queued', 'running')`;
+              yield* Effect.forEach(
+                open,
+                ({ id }) =>
+                  engine[WorkflowHost].endIdle(
+                    Schema.decodeUnknownSync(WorkflowTarget.fields.run)(id),
+                  ),
+                { concurrency: 4, discard: true },
+              );
             } else if (!backgroundScope) {
               backgroundScope = yield* Scope.fork(hostScope);
               scheduler = yield* startScheduleWorker(
@@ -1022,6 +1061,8 @@ export async function startEngine(
                 // The person's request may resume this. What it does from then on is not theirs.
                 Effect.provideService(CurrentPluginRequest, undefined),
               );
+            } else {
+              yield* database.reactivity.write(["schedules"], Effect.void);
             }
             return true;
           });

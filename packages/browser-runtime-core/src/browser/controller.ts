@@ -16,6 +16,7 @@ import {
   SessionCdpRouter,
   SessionCdpRouterError,
   type CdpCommand,
+  type CdpParameters,
   type StandardCdpAttachment,
   type CdpChannel,
 } from "@opensteer/browser-core";
@@ -946,13 +947,14 @@ export class BrowserController {
     wholeContext: boolean,
     onOverflow: () => void,
     scope?: BrowserAttachTicketClaims["standardCdpLineage"],
+    signInConsent = false,
   ): StandardCdpAttachment {
     const seed = scope ? this.ledger.binding(scope.seedSurfaceId) : undefined;
     if (scope && !seed) throw new BrowserRuntimeError("not_found", "The browser page closed.");
     const client = this.cdpRouter.openStandardClient(this.claims.sessionId, {
       wholeContext,
       // The Home issues a lineage only for a connected agent's own direct work.
-      ...(scope ? { connection: true } : {}),
+      ...(scope ? { connection: true, signInConsent } : {}),
       ...(scope && seed
         ? { lineage: { attachmentId: scope.attachmentId, seedTargetId: seed.targetId } }
         : {}),
@@ -998,23 +1000,83 @@ export class BrowserController {
       onAttachTarget: (targetId) => this.ledger.recordAgentCommand(targetId, true),
       onOverflow,
     });
+    /** The buttons and keys this client has down, each with the command that lets it go. */
+    const held = new Map<
+      string,
+      { surfaceId: BrowserSurfaceId; method: string; up: CdpParameters }
+    >();
+    const hold = (surfaceId: BrowserSurfaceId, { method, parameters = {} }: CdpCommand) => {
+      const mouse = method === "Input.dispatchMouseEvent";
+      if (!mouse && method !== "Input.dispatchKeyEvent") return;
+      const { type } = parameters;
+      const key = JSON.stringify([surfaceId, method, mouse ? parameters.button : parameters.code]);
+      if (type === "mousePressed" || type === "keyDown" || type === "rawKeyDown") {
+        const { text: _text, unmodifiedText: _plain, ...rest } = parameters;
+        held.set(key, {
+          surfaceId,
+          method,
+          up: { ...rest, type: mouse ? "mouseReleased" : "keyUp" },
+        });
+      } else if (type === "mouseReleased" || type === "keyUp") held.delete(key);
+    };
+    // A client that leaves in the middle of a click, however it ends, leaves no button down.
+    client.signal.addEventListener(
+      "abort",
+      () => {
+        for (const { surfaceId, method, up } of held.values())
+          void this.ledger
+            .binding(surfaceId)
+            ?.cdp.send(method, up)
+            .catch(() => undefined);
+        held.clear();
+      },
+      { once: true },
+    );
+    const send: typeof client.send = async (command) => {
+      const targetId = command.sessionId ? client.attachedTargetId(command.sessionId) : null;
+      if (targetId) this.ledger.recordAgentCommand(targetId);
+      const finish = this.clipboard?.agentStarted();
+      const finishWrites = this.clipboardWrites?.agentStarted();
+      const send = () => {
+        if (surfaceId) hold(surfaceId, command);
+        return client.send(command, (id) => this.#passkeys?.record(id, "agent"));
+      };
+      // As every command the Home relays: the tab is held for the command's whole duration,
+      // so it is never put to sleep under it (TS12). A sleep already under way is called off.
+      const surfaceId = targetId ? this.ledger.surfaceIdForTarget(targetId) : undefined;
+      try {
+        return await (surfaceId ? this.ledger.use(surfaceId, send) : send());
+      } finally {
+        finish?.();
+        finishWrites?.();
+      }
+    };
+    /** The last input of this client to each of the app's own tabs, until it's answered. */
+    const inputs = new Map<string, Promise<unknown>>();
     return {
       ...client,
-      send: async (command) => {
+      send: (command) => {
         const targetId = command.sessionId ? client.attachedTargetId(command.sessionId) : null;
-        if (targetId) this.ledger.recordAgentCommand(targetId);
-        const finish = this.clipboard?.agentStarted();
-        const finishWrites = this.clipboardWrites?.agentStarted();
-        const send = () => client.send(command, (id) => this.#passkeys?.record(id, "agent"));
-        // As every command the Home relays: the tab is held for the command's whole duration,
-        // so it is never put to sleep under it (TS12). A sleep already under way is called off.
         const surfaceId = targetId ? this.ledger.surfaceIdForTarget(targetId) : undefined;
-        try {
-          return await (surfaceId ? this.ledger.use(surfaceId, send) : send());
-        } finally {
-          finish?.();
-          finishWrites?.();
-        }
+        if (
+          !surfaceId ||
+          !command.method.startsWith("Input.") ||
+          !this.ledger.binding(surfaceId)?.page.nativeSurface
+        )
+          return send(command);
+        // A client may send a whole click at once. Such a tab holds input back until it is drawn,
+        // but never a release, which the app's own cleaning up needs. So here each waits its turn.
+        const before = inputs.get(surfaceId);
+        const answered = before ? before.then(() => send(command)) : send(command);
+        const settled = answered.then(
+          () => undefined,
+          () => undefined,
+        );
+        inputs.set(surfaceId, settled);
+        void settled.then(() => {
+          if (inputs.get(surfaceId) === settled) inputs.delete(surfaceId);
+        });
+        return answered;
       },
     };
   }
@@ -4206,6 +4268,7 @@ export class BrowserController {
       ...(message.replyBudget ? { replyBudget: message.replyBudget } : {}),
       ...(message.scriptAttachmentId ? { scriptAttachmentId: message.scriptAttachmentId } : {}),
       ...(message.connection ? { connection: true as const } : {}),
+      ...(message.signInConsent ? { signInConsent: true as const } : {}),
       ...(message.manageExtensions ? { manageExtensions: true as const } : {}),
       ...(requested.parameters === undefined ? {} : { parameters: requested.parameters }),
       ...(requested.sessionId === undefined ? {} : { sessionId: requested.sessionId }),

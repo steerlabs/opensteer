@@ -126,7 +126,7 @@ describe("only an address is drawn as one", () => {
       expect(isAddress(value), value).toBe(true);
     for (const value of [
       "Tim Jang",
-      "an app on this computer",
+      "an app on a computer",
       "Errand asked for this. AgentPay will hold the access.",
       "Studio",
       "",
@@ -136,7 +136,7 @@ describe("only an address is drawn as one", () => {
 
   it("refuses to draw words as an address", () => {
     expect(() => addressWords("Tim Jang")).toThrow(/Not an address/u);
-    expect(() => addressWords("an app on this computer")).toThrow(/Not an address/u);
+    expect(() => addressWords("an app on a computer")).toThrow(/Not an address/u);
   });
 });
 

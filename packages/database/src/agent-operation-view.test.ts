@@ -46,10 +46,21 @@ function row(overrides: Partial<Parameters<typeof agentOperationView>[0]> = {}) 
 }
 
 describe("agentOperationView", () => {
-  it("never carries the calls, the agent's own reason or the summary", () => {
-    const view = agentOperationView(row({ resultSummary: { texts: 1, images: 0 } }));
+  it("keeps calls off the list and gives the reason and page only to the owner", () => {
+    const view = agentOperationView(row({ resultSummary: { texts: 1, images: 0 } }), true);
     expect(view).not.toHaveProperty("calls");
-    expect(view).not.toHaveProperty("agentReason");
+    expect(view.agentReason).toBe("Send the reply");
+    expect(view.canReadCalls).toBe(true);
+    const page = { tabId: "tab_1", title: "Notes", site: "example.test" };
+    const recorded = row({ resultSummary: { page }, agentReason: "Check\nnotes\u202e" });
+    expect(agentOperationView(recorded, true)).toMatchObject({ page, agentReason: "Check notes" });
+    const listed = agentOperationView(recorded, "roster");
+    expect(listed.page).toEqual(page);
+    expect(listed).not.toHaveProperty("agentReason");
+    expect(listed).not.toHaveProperty("canReadCalls");
+    const agent = agentOperationView(recorded);
+    for (const field of ["agentReason", "calls", "canReadCalls", "page"])
+      expect(agent).not.toHaveProperty(field);
     expect(view).not.toHaveProperty("resultSummary");
     expect(view).not.toHaveProperty("failure");
     expect(view).not.toHaveProperty("tabId");
@@ -143,8 +154,12 @@ describe("AgentOperationViewSchema", () => {
       ...older,
       failure: { from: "a-new-source", words: "Something" },
       tabId: 42,
+      page: { tabId: "tab_1", title: 42 },
+      agentReason: 12,
     });
     expect(newer.failure).toBeUndefined();
     expect(newer.tabId).toBeUndefined();
+    expect(newer.page).toBeUndefined();
+    expect(newer.agentReason).toBeUndefined();
   });
 });

@@ -61,6 +61,7 @@ describe("LocalBrowserRuntimeBridge", () => {
       localProfileStorage,
       mobileViewport: 1,
       tabPreview: 1,
+      standardCdpDefaults: 1,
     });
     const old = await fixture();
     try {
@@ -69,6 +70,7 @@ describe("LocalBrowserRuntimeBridge", () => {
         localProfileStorage,
         mobileViewport: 1,
         tabPreview: 1,
+        standardCdpDefaults: 1,
       });
       expect(await old.bridge.capabilities()).toEqual({ wireVersion: 1 });
     } finally {

@@ -257,7 +257,7 @@ export class KeptUnits {
         .map(({ name, threadId, run, label = name }) => ({
           name,
           threadId,
-          label: label.slice(0, 500),
+          label: label.slice(0, 500).toWellFormed(),
           ...run,
         })),
       ...(known.length > keptServicesMaxItems ? { more: true as const } : {}),
@@ -322,7 +322,11 @@ function lostReportId(machineBootId: string, threadId: ThreadId): string {
 const userUnit = /\/user@\d+\.service\/(?:[A-Za-z0-9:_@.-]+\.slice\/)*([^/\n]+)/u;
 
 function isUnitName(name: string): boolean {
-  return name.length <= 255 && /^(?!@)[A-Za-z0-9:_@.-]+(?<!@)\.(?:service|scope)$/u.test(name);
+  // Keep systemd's \xHH escapes literal from the cgroup path through to systemctl.
+  return (
+    name.length <= 255 &&
+    /^(?![@-])(?:[A-Za-z0-9:_@.-]|\\x[0-9a-fA-F]{2})+(?<!@)\.(?:service|scope)$/u.test(name)
+  );
 }
 
 async function unitOf(pid: number | "self") {

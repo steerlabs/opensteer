@@ -102,6 +102,85 @@ describe("BrowserController", () => {
     await controller.close();
   });
 
+  it("sends a click a client makes all at once to a native tab in its order", async () => {
+    const controller = createController();
+    await controller.start();
+    const targetId = await page.targetId();
+    const surfaceId = ledger.surfaceIdForTarget(targetId)!;
+    const asked: string[] = [];
+    const sent: string[] = [];
+    const drawn = Promise.withResolvers<void>();
+    // As the Mac app's tab: the first input waits until it is drawn, a release never does.
+    const open = cdpRouter.openStandardClient.bind(cdpRouter);
+    vi.spyOn(cdpRouter, "openStandardClient").mockImplementationOnce((...args) => {
+      const real = open(...args);
+      return {
+        ...real,
+        send: async (command, ...rest) => {
+          if (!command.method.startsWith("Input.")) return real.send(command, ...rest);
+          const type = String(command.parameters?.type);
+          asked.push(type);
+          if (type !== "mouseReleased") await drawn.promise;
+          sent.push(type);
+          return {};
+        },
+      };
+    });
+    const client = controller.openStandardCdp(false, () => undefined);
+    const { sessionId } = (await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId, flatten: true },
+    })) as { sessionId: string };
+    const click = () =>
+      Promise.all(
+        ["mouseMoved", "mousePressed", "mouseReleased"].map((type) =>
+          client.send({
+            method: "Input.dispatchMouseEvent",
+            parameters: { type, x: 1, y: 1, button: "left" },
+            sessionId,
+          }),
+        ),
+      );
+    const binding = ledger.binding(surfaceId)!;
+    Object.defineProperty(binding.page, "nativeSurface", { configurable: true, value: {} });
+    const clicked = click();
+    await vi.waitFor(() => expect(asked).toEqual(["mouseMoved"]));
+    drawn.resolve();
+    await clicked;
+    expect(sent).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+    client.close();
+    await controller.close();
+  });
+
+  it.each(["leaves", "is cut off"])("lets go of what a client that %s holds down", async (how) => {
+    const controller = createController();
+    await controller.start();
+    const targetId = await page.targetId();
+    const { cdp } = ledger.binding(ledger.surfaceIdForTarget(targetId)!)!;
+    const client = controller.openStandardCdp(false, () => undefined);
+    const { sessionId } = (await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId, flatten: true },
+    })) as { sessionId: string };
+    const input = (method: string, parameters: Record<string, unknown>) =>
+      client.send({ method: `Input.${method}`, parameters, sessionId });
+    const at = { x: 3, y: 4, clickCount: 1 };
+    await input("dispatchMouseEvent", { ...at, type: "mousePressed", button: "right" });
+    await input("dispatchMouseEvent", { ...at, type: "mouseReleased", button: "right" });
+    await input("dispatchMouseEvent", { ...at, type: "mousePressed", button: "left" });
+    await input("dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", text: "a" });
+    const released = vi.spyOn(cdp, "send");
+    if (how === "leaves") client.close();
+    else void cdpRouter.unregisterSession(validClaims().sessionId);
+    expect(released.mock.calls).toEqual([
+      ["Input.dispatchMouseEvent", { ...at, type: "mouseReleased", button: "left" }],
+      ["Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA" }],
+    ]);
+    client.close();
+    expect(released).toHaveBeenCalledTimes(2);
+    await controller.close();
+  });
+
   it("emits the released ordinary close frames byte for byte", async () => {
     const controller = createController();
     await controller.start();
@@ -954,10 +1033,10 @@ describe("BrowserController", () => {
             type: "cdp.error",
             error: {
               code: "forbidden",
-              message: expect.stringContaining("not available to a connected agent"),
+              message: expect.stringContaining("not available in this browser"),
             },
           });
-        else expect(JSON.stringify(listed)).not.toContain("not available to a connected agent");
+        else expect(JSON.stringify(listed)).not.toContain("not available in this browser");
       }
     } finally {
       await controller.close();

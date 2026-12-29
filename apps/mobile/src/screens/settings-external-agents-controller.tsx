@@ -1,10 +1,5 @@
-import {
-  accessCopy as words,
-  agentAccessOptions,
-  agentAccessView,
-  draftFromGrant,
-} from "@opensteer/client/access";
-import { detail, useAccessRead } from "./access-settings.js";
+import { accessCopy as words, agentUseLine } from "@opensteer/client/access";
+
 import {
   agentSignInRow,
   agentWords,
@@ -57,21 +52,23 @@ function ExternalAgentsSettings(props: {
 }): ReactNode {
   const navigation = useNavigation();
   const { deploymentId, host } = props;
+  const roster = useConnectedAgentRoster(host);
   const flow = useConnectAgentFlow({
     host,
     onReview: (requestId) => {
       navigation.navigate("AgentAuthorization", { deploymentId, requestId });
     },
+    onAI: () => navigation.navigate("SettingsAI", { deploymentId }),
     onAccount: () => {
       navigation.navigate("SettingsAccount", { deploymentId });
     },
   });
   const { agents, connections, connectDisabled, openAccount, readFailed, reach, remote, signIns } =
     flow;
+  const { access } = flow;
   const [repairing, setRepairing] = useState(false);
   const [repairError, setRepairError] = useState<string | null>(null);
-  const roster = useConnectedAgentRoster(host);
-  const access = useAccessRead(host);
+
   const lines = useMemo(
     () => new Map((roster ?? []).map((line) => [line.connectionId, line])),
     [roster],
@@ -100,14 +97,8 @@ function ExternalAgentsSettings(props: {
         quoteNames: false,
       });
       const grant =
-        // One the Home refuses says only that: what it could use here is on its page.
-        !row.connection.bridge && !row.connection.refused && access.view && row.phase === "active"
-          ? agentAccessView(
-              access.view,
-              draftFromGrant(row.connection.grant),
-              row.connection.accessMode,
-              agentAccessOptions(host.getSnapshot()),
-            )
+        !row.connection.bridge && !row.connection.refused && row.phase === "active"
+          ? agentUseLine(row.connection.grant, names, access.view ?? null)
           : null;
       return {
         key: row.id,
@@ -115,16 +106,14 @@ function ExternalAgentsSettings(props: {
         label: distinction ? `${name} · ${distinction}` : name,
         // What it is doing, asks or why its last step failed, as the list of agents says it;
         // otherwise what it can use.
-        detail: grant
-          ? detail(grant.mode.detail, grant.summary, drawn?.line?.text)
-          : drawn?.line
-            ? drawn.line.text
-            : phoneSentence(row.lineParts),
+        detail:
+          drawn?.line?.text ??
+          (grant ? phoneSentence(grant, { quoteNames: false }) : phoneSentence(row.lineParts)),
         ...(drawn?.line?.tone === "amber" ? { tone: "attention" as const } : {}),
         opens: true,
         lead: (
           <ExternalAgentMark
-            initial={row.identity.initial}
+            initial={line?.agent.initial ?? row.identity.initial}
             providerId={row.identity.providerId}
             working={drawn?.working === true}
           />

@@ -22,6 +22,7 @@ import {
   threadVisitSelection,
 } from "./thread-row-mappers.js";
 
+import { stoppedBy } from "./connection-liveness.js";
 import { readListedTaskWork } from "./task-work.js";
 import { outstandingDelegation } from "./work-predicates.js";
 
@@ -166,6 +167,13 @@ export const threadRunQueued = sql<boolean>`(exists (select 1 from runs where ru
  */
 export const threadPersonWaiting = sql<boolean>`(threads.status in ('running','waiting') and coalesce((select runs.person_waited and runs.phase = 'turn' from runs where runs.thread_id = threads.id and runs.maintenance is null and runs.status in ('queued','starting','running','waiting') order by runs.run_ordinal asc limit 1), false))`;
 
+/** A new message has lifted the task's own pause, but still waits for its agent. */
+export const threadQueuedForAgent = sql<string | null>`(case when threads.status = 'idle'
+  and not threads.input_queue_paused and threads.origin_connection_id is not null
+  and exists (select 1 from thread_inputs where thread_id = threads.id and policy = 'queue'
+    and state = 'pending' and authority_source->>'kind' = 'user-session')
+  then (select ${stoppedBy} from agent_connections where id = threads.origin_connection_id) end)`;
+
 /** A settled task's latest non-maintenance Run since rewind. Live tasks show their work instead. */
 export const threadLatestRunStatus = sql<
   import("@opensteer/core").Run["status"] | null
@@ -188,6 +196,7 @@ export function currentTasks(tx: PersonalMutationTransaction, viewerId: UserId) 
     .select(taskFields)
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
+    .select(threadQueuedForAgent.as("queuedForAgent"))
     .select(threadLatestRunStatus.as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
     .where("createdBy", "=", viewerId)

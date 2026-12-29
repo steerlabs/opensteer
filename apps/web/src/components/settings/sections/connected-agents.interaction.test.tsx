@@ -1,11 +1,24 @@
 // @vitest-environment happy-dom
+import {
+  accessCopy,
+  agentUseWords,
+  signInWarningBeforeAgreement,
+  tasksWithOtherAgents,
+} from "@opensteer/client/access";
+import * as clientReact from "@opensteer/client/react";
+import { agentBrowserRoom } from "@opensteer/client/test-support";
 import { ThreadIdSchema } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
 import { HostTransportError } from "@opensteer/client/connections";
-import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
+import {
+  MockHostClient,
+  mockAgentWorkAgents,
+  mockConnectedAgents,
+  mockCoveringDevices,
+} from "@opensteer/client/mock";
 import type { AgentConnection } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
@@ -158,17 +171,15 @@ describe("Connected agents list", () => {
     host = seeded();
     const page = await mount(host);
     await vi.waitFor(() => expect(page.textContent).toContain("Grok"));
-    expect(page.querySelector("h1")?.textContent).toBe("Connected agents");
-    // The person's own list: names plain, the newest added first; one that has done nothing this
-    // app knows of says what it can use.
-    expect(rows(page, "Connected")).toEqual([
-      ["Grok", "Shopping profile · Asks before changes"],
-      ["Claude", "Everything · Doesn’t ask before changes"],
-      ["Trip planner", "Tasks · Auto"],
-      ["AgentPay", "Nothing chosen · Asks before changes"],
-      ["Claude Code", "Tasks · Auto"],
-      ["ChatGPT", "Nothing chosen · Asks before changes"],
-    ]);
+    expect(page.querySelector("h1")?.textContent).toBe("Agents");
+    const active = new Map(rows(page, "Connected").map(([name, summary]) => [name, summary]));
+    expect(active.size).toBe(6);
+    expect(active.get("Claude")).toContain("Files and commands · everything on this Mac");
+    expect(active.get("Grok")).toContain("Shopping");
+    expect(active.get("Trip planner")).toContain("Files and commands · everything on this Mac");
+    expect(active.get("AgentPay")).toBe("May use nothing yet");
+    expect(active.get("Claude Code")).toContain("Files and commands · everything on this Mac");
+    expect(active.get("ChatGPT")).toBe("May use nothing yet");
     // Disconnected agents stay out of the way until asked for.
     expect(rows(page, "Disconnected")).toEqual([]);
     expect(page.querySelector(".connected-agents__count")?.textContent).toBe("3");
@@ -183,7 +194,7 @@ describe("Connected agents list", () => {
       "Grok",
     );
     // A logo only for a platform the Home verified: Claude and ChatGPT, never Grok's domain.
-    expect(page.querySelectorAll(".agent-mark .provider-logo")).toHaveLength(2);
+    expect(page.querySelectorAll(".agent-mark .agent-logo.provider-logo")).toHaveLength(2);
   });
 
   it("says that the company refuses an agent, on its row and its page, and still disconnects it", async () => {
@@ -207,14 +218,11 @@ describe("Connected agents list", () => {
   it("marks each active connection by what it does now and clears the mark when work ends", async () => {
     host = seeded();
     const page = await mount(host);
-    // One that asks opens what it asks, any other its own page: the row is told by its agent.
     const row = (id: string) => page.querySelector(`[data-connection-id="${id}"]`);
-    const dot = (id: string) =>
-      row(id)?.querySelector(".agent-row__end .agent-row__dot--working")
-        ? "working"
-        : row(id)?.querySelector(".agent-row__end .agent-row__dot--asking")
-          ? "asking"
-          : null;
+    const dot = (id: string) => {
+      const state = row(id)?.getAttribute("data-state");
+      return state === "working" || state === "asking" ? state : null;
+    };
     await act(async () => host!.mockAgentWork({ livePanel: "asking" }));
     await vi.waitFor(() => expect(dot(chatgpt)).toBe("working"));
     expect(row(chatgpt)?.querySelector(".agent-row__mark .working-ring")).not.toBeNull();
@@ -296,6 +304,20 @@ describe("one connected agent", () => {
     );
   });
 
+  it("separates a renamed connection from its own claim at a known destination", async () => {
+    const {
+      identity: _identity,
+      identityAtConsent: _record,
+      ...agent
+    } = mockConnectedAgents("seeded").connections.find((c) => c.id === claude)!;
+    host = new MockHostClient({ latencyMs: 0, connections: [{ ...agent, label: "My helper" }] });
+    const page = await mount(host, `${base}/${claude}`);
+    await vi.waitFor(() => expect(page.querySelector("h1")?.textContent).toBe("My helper"));
+    expect(page.querySelector(".agent-who")?.textContent).toBe(
+      "Access goes to claude.ai. It calls itself “Claude”, not verified.",
+    );
+  });
+
   it("keeps to its access and connection, and opens everything it did as its one view", async () => {
     const client = seeded();
     host = client;
@@ -306,26 +328,94 @@ describe("one connected agent", () => {
     });
     const page = await mount(client, `${base}/${claude}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Claude"));
-    // Working or not, its work is never drawn here: no trace, no Watch, no activity read.
+    // Only the current step and Stop are on the page. The full trace opens on a press.
     await act(async () => client.mockAgentWork());
     expect(status(page)).toBe("");
     expect(page.querySelector(".work-trace, .work-step")).toBeNull();
     expect(page.querySelector('button[aria-label="Watch Claude"]')).toBeNull();
     expect(page.textContent).not.toContain("Find flights to Lisbon");
     expect(activity).not.toHaveBeenCalled();
-    // One row says where its work is, and opens it.
-    expect(page.textContent).toContain(
-      "ActivityEverything Claude did here, what it asks, and Stop or Resume.Open",
-    );
-    const open = [...page.querySelectorAll<HTMLAnchorElement>("a")].find(
-      (link) => link.textContent === "Open",
-    )!;
+    expect(page.querySelector(".agent-current")?.textContent).toContain("Check the opening times");
+    expect(page.querySelector(".agent-current--working .agent-control")?.textContent).toBe("Stop");
+    expect(page.querySelector(".connected-agent__end .agent-control")).toBeNull();
+    const open = page.querySelector<HTMLAnchorElement>(".agent-current a")!;
     expect(open.getAttribute("href")).toBe(`/agents/${claude}`);
     await act(async () => open.click());
     expect(path).toBe(`/agents/${claude}`);
   });
 
-  it("opens what an agent asks from its row, and its page from every other row", async () => {
+  it.each([{ roster: null }, { roster: [] }])(
+    "keeps one Stop with roster $roster",
+    async ({ roster }) => {
+      vi.spyOn(clientReact, "useConnectedAgentRoster").mockReturnValue(roster);
+      host = seeded();
+      const stop = vi.spyOn(host, "agentStop");
+      const page = await mount(host, `${base}/${claude}`);
+      const controls = () => page.querySelectorAll<HTMLButtonElement>(".agent-control");
+      await vi.waitFor(() => expect(controls()).toHaveLength(1));
+      expect(controls()[0]?.textContent).toBe("Stop");
+      await act(async () => controls()[0]!.click());
+      expect(stop).toHaveBeenCalledExactlyOnceWith(claude);
+      await vi.waitFor(() => expect(controls()[0]?.textContent).toBe("Resume"));
+      expect(controls()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [0, "It can’t start anything new. What it already began is still ending."],
+    [
+      5,
+      "It can’t start anything new. Opensteer hasn’t heard yet that everything it began has ended.",
+    ],
+  ] as const)(
+    "opens a %i-minute-old Stop with Resume and follows the Home's notice when it ends",
+    async (minutes, explanation) => {
+      const row = mockConnectedAgents("seeded").connections.find((c) => c.id === claude)!;
+      const stoppedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+      const client = seeded([{ ...row, stoppedAt, stopPending: true, lastUsedAt: null }]);
+      host = client;
+      const page = await mount(client, `${base}/${claude}`);
+      const current = () => page.querySelector(".agent-current")?.textContent;
+      await vi.waitFor(() => expect(current()).toContain("Stopping…"));
+      expect(current()).toContain(explanation);
+      expect(current()).not.toContain("Stopped");
+      expect(buttonNamed(page, "Resume").disabled).toBe(false);
+      // A connections-changed notice reads the same Stop again with its terminal evidence.
+      Object.defineProperty(client.rpc, "connections.list", {
+        configurable: true,
+        value: async () => ({
+          ok: true,
+          data: {
+            connections: [{ ...row, stoppedAt, stopPending: false, latestOperation: null }],
+            endedConnections: [],
+          },
+        }),
+      });
+      await act(async () => client.useConnection(row.id));
+      await vi.waitFor(() => expect(current()).toContain("Stopped until you press Resume."));
+      expect(current()).not.toContain(explanation);
+      expect(current()).not.toContain("Stopping…");
+    },
+  );
+
+  it("keeps a quick second press on Stop from resuming an agent on its page", async () => {
+    host = seeded();
+    host.mockAgentWork();
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host, `${base}/${claude}`);
+    const control = () => page.querySelector<HTMLButtonElement>(".agent-current .agent-control");
+    await vi.waitFor(() => expect(control()?.textContent).toBe("Stop"));
+    const stop = control()!;
+    await act(async () => stop.click());
+    await vi.waitFor(() => expect(control()?.textContent).toBe("Resume"));
+    expect(control()).not.toBe(stop);
+    expect(control()?.disabled).toBe(true);
+    await act(async () => control()!.click());
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "agent.resume" }));
+    await vi.waitFor(() => expect(control()?.disabled).toBe(false));
+  });
+
+  it("opens an asking agent on its page, like any other agent", async () => {
     host = seeded();
     host.mockAgentWork();
     const page = await mount(host);
@@ -333,7 +423,7 @@ describe("one connected agent", () => {
       page.querySelector<HTMLAnchorElement>(`a[data-connection-id="${id}"]`);
     await vi.waitFor(() =>
       expect(link(mockAgentWorkAgents.waiting)?.getAttribute("href")).toBe(
-        `/agents/${mockAgentWorkAgents.waiting}`,
+        `${base}/${mockAgentWorkAgents.waiting}`,
       ),
     );
     expect(link(mockAgentWorkAgents.working)?.getAttribute("href")).toBe(
@@ -346,6 +436,20 @@ describe("one connected agent", () => {
     const page = await mount(host, `${base}/mcn_00000000-0000-4000-8000-000000000003`);
     await vi.waitFor(() => expect(page.textContent).toContain("Trip planner"));
     expect(status(page)).toBe("");
+    await vi.waitFor(() => expect(modes(page)).not.toBeNull());
+    expect(modes(page)!.closest("details")).toBeNull();
+    const history = page.querySelector(".agent-history")!;
+    expect(history.textContent).toBe("What it did");
+    const actions = page.querySelectorAll(".connected-agent__end button");
+    expect(actions[0]?.textContent).toBe("Stop");
+    expect(actions[1]?.textContent).toContain("Disconnect");
+    expect(history.previousElementSibling?.contains(modes(page))).toBe(true);
+    expect(history.nextElementSibling?.querySelector("summary")?.textContent).toBe(
+      "Apps, files, plugins and tasks",
+    );
+    expect(page.querySelector(".agent-activity summary")?.textContent).toBe("Connection details");
+    expect(page.querySelector("details[open]")).toBeNull();
+    expect(page.textContent).not.toContain("Changes save immediately.");
     expect(page.textContent).toContain("Calls itself");
     expect(page.textContent).toContain("TravelBot Agent");
     expect(page.textContent).toContain("trips.example");
@@ -353,7 +457,7 @@ describe("one connected agent", () => {
     await accessShown(page);
     expect(toggle(page, "Tasks")!.checked).toBe(true);
     expect(page.textContent).toContain(
-      "The tasks it starts can read and change your files and run commands.",
+      "The tasks it starts can run on Mac mini or another computer you allow. They can read and change files there and run commands.",
     );
     // Ask or not are the two answers offered; Auto is listed only where it is already set.
     expect(chosenMode(page)).toBe("auto");
@@ -362,7 +466,15 @@ describe("one connected agent", () => {
 
   it("saves each change as it is made, against the revision it was made on", async () => {
     host = seeded();
-    const dispatch = vi.spyOn(host, "dispatch");
+    const send = host.dispatch.bind(host);
+    let release!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dispatch = vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.update") await saving;
+      return send(command);
+    });
     const page = await mount(host, `${base}/${grok}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
     expect(page.textContent).not.toContain("Save");
@@ -383,6 +495,10 @@ describe("one connected agent", () => {
         },
       }),
     );
+    const notice = page.querySelector('.agent-may-use [role="status"]')!;
+    expect(notice.textContent).toBe("Saving…");
+    await act(async () => release());
+    await vi.waitFor(() => expect(notice.textContent).toBe(""));
     // The keyboard stays on what it just changed.
     expect(document.activeElement).toBe(toggle(page, "Tasks"));
     await vi.waitFor(() =>
@@ -415,6 +531,10 @@ describe("one connected agent", () => {
       vi.waitFor(() =>
         expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
       );
+    const group = [...page.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("pluginsNo access"),
+    )!;
+    await act(async () => group.click());
     const linear = [...page.querySelectorAll<HTMLButtonElement>(".rule-fold > button")].find(
       ({ textContent }) => textContent?.includes("Linear"),
     )!;
@@ -436,46 +556,123 @@ describe("one connected agent", () => {
     expect(toggle(page, "Use Linear")!.checked).toBe(true);
   });
 
+  it("omits the browser exception when the Home does not support it", async () => {
+    host = seeded();
+    const getAccess = host.getAccess;
+    vi.spyOn(host, "getAccess").mockImplementation(async () => {
+      const access = await getAccess();
+      if (access.reach) delete access.reach.localBrowserConsent;
+      return access;
+    });
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    expect(page.textContent).toContain("It asks before");
+    expect(page.textContent).not.toContain("In its own browser");
+  });
+
+  it("explains the empty grant and a full computer on the agent’s page", async () => {
+    host = seeded(
+      mockConnectedAgents("seeded").connections.map((connection) =>
+        connection.id === grok
+          ? { ...connection, grant: { scope: "selected" as const, tasks: false, resources: [] } }
+          : connection,
+      ),
+    );
+    const snapshot = host.getSnapshot();
+    const main = snapshot.machines.find((m) => m.kind === "home")!;
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      ...agentBrowserRoom(main.selfRunnerId ?? main.id, 0),
+    });
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    const own = toggle(page, "A browser of its own")!;
+    expect(own.disabled).toBe(true);
+    expect(own.checked).toBe(false);
+    expect(own.closest(".card__row")?.textContent).toContain(
+      `No room for another browser on ${main.name} right now.`,
+    );
+    expect(page.textContent).toContain("It can’t use anything yet. Switch something on here.");
+    expect(page.textContent).not.toContain("Nothing chosen");
+  });
+
+  it("keeps the saved access when another profile takes the last place", async () => {
+    host = seeded();
+    const snapshot = host.getSnapshot();
+    const main = snapshot.machines.find((m) => m.kind === "home")!;
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      ...agentBrowserRoom(main.selfRunnerId ?? main.id, 1),
+    });
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    vi.spyOn(host, "dispatch").mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "This Cloud Computer has room for 3 browser profiles.",
+        status: 409,
+      }),
+    );
+    await act(async () => toggle(page, "A browser of its own")!.click());
+    const message = `No room for another browser on ${main.name} right now.`;
+    expect(page.textContent?.split(message)).toHaveLength(2);
+    expect(page.textContent).not.toContain("This Cloud Computer has room for 3 browser profiles.");
+    expect(page.textContent).not.toContain(agentWords("agent.conflict"));
+    expect(toggle(page, "A browser of its own")?.disabled).toBe(true);
+    expect(toggle(page, "A browser of its own")?.checked).toBe(false);
+    expect(toggle(page, "Shopping")?.checked).toBe(true);
+  });
+
   it("makes one profile for the agent, gives it, and shows it as on", async () => {
     host = seeded();
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host, `${base}/${grok}`);
     await accessShown(page);
-    const make = toggle(page, "New dedicated profile")!;
+    const make = toggle(page, "A browser of its own")!;
+    expect(make.closest(".card__row")?.textContent).toContain("Starts signed out.");
     make.focus();
     await act(async () => {
       make.click();
       // A second press before the first one is done asks for nothing more.
       make.click();
     });
-    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(true));
+    await vi.waitFor(() => expect(toggle(page, "Grok’s browser")?.checked).toBe(true));
     const sent = () => dispatch.mock.calls.map(([command]) => command.type);
-    expect(sent()).toEqual(["browser.profile.create", "connection.update"]);
+    expect(sent()).toEqual(["connection.update"]);
     const profiles = () =>
-      host!.getSnapshot().browserProfiles.filter(({ name }) => name === "Grok");
+      host!.getSnapshot().browserProfiles.filter(({ name }) => name === "Grok’s browser");
     expect(profiles()).toHaveLength(1);
     expect(dispatch.mock.lastCall![0]).toMatchObject({
-      grant: {
-        resources: expect.arrayContaining([
-          { kind: "browser-profile", profileId: profiles()[0]!.id },
-        ]),
-      },
+      newBrowser: { homeRunnerId: expect.any(String) },
     });
+    expect(profiles()[0]?.madeFor).toBe(grok);
+    expect(
+      page.textContent?.match(/In its own browser it might go ahead without asking/g),
+    ).toHaveLength(1);
     // The profile's own row stands where the switch was, with the keyboard on it.
-    expect(toggle(page, "New dedicated profile")).toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(toggle(page, "Grok")));
+    expect(toggle(page, "A browser of its own")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(toggle(page, "Grok’s browser")));
+    expect(toggle(page, "Grok’s browser")!.closest(".card__row")?.textContent).toContain(
+      "It can use and copy every sign-in in this browser. It might work there without asking, sending and buying included.",
+    );
     // Turned off and on again it is the same profile.
     await vi.waitFor(() =>
       expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
     );
-    await act(async () => toggle(page, "Grok")!.click());
-    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(false));
-    expect(toggle(page, "New dedicated profile")).toBeNull();
+    await act(async () => toggle(page, "Grok’s browser")!.click());
+    await vi.waitFor(() => expect(toggle(page, "Grok’s browser")?.checked).toBe(false));
+    expect(toggle(page, "A browser of its own")).toBeNull();
     expect(profiles()).toHaveLength(1);
   });
 
   it("says so when a profile was made and not given, and offers that one", async () => {
     host = seeded();
+    const getAccess = host.getAccess;
+    vi.spyOn(host, "getAccess").mockImplementation(async () => {
+      const access = await getAccess();
+      if (access.reach) delete access.reach.browserOnUpdate;
+      return access;
+    });
     const real = host.dispatch.bind(host);
     const dispatch = vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
       if (command.type === "connection.update")
@@ -484,16 +681,16 @@ describe("one connected agent", () => {
     });
     const page = await mount(host, `${base}/${grok}`);
     await accessShown(page);
-    await act(async () => toggle(page, "New dedicated profile")!.click());
+    await act(async () => toggle(page, "A browser of its own")!.click());
     await vi.waitFor(() =>
       expect(page.querySelector('[role="alert"]')?.textContent).toContain(
         "The browser profile was made, but this agent didn’t get it. Turn it on below to try again.",
       ),
     );
-    expect(toggle(page, "Grok")?.checked).toBe(false);
+    expect(toggle(page, "Grok’s browser")?.checked).toBe(false);
     dispatch.mockImplementation(real);
-    await act(async () => toggle(page, "Grok")!.click());
-    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(true));
+    await act(async () => toggle(page, "Grok’s browser")!.click());
+    await vi.waitFor(() => expect(toggle(page, "Grok’s browser")?.checked).toBe(true));
     expect(
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),
     ).toHaveLength(1);
@@ -509,7 +706,11 @@ describe("one connected agent", () => {
     );
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Claude”"));
     await accessShown(page);
-    await act(async () => page.querySelector<HTMLInputElement>('input[value="selected"]')!.click());
+    const selected = page.querySelector<HTMLInputElement>('input[value="selected"]')!;
+    expect(selected.closest("details")).toBeNull();
+    expect(page.querySelector(".agent-options")).toBeNull();
+    expect(page.textContent?.split(tasksWithOtherAgents)).toHaveLength(2);
+    await act(async () => selected.click());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       "Limit “Claude” to what you choose?",
     );
@@ -665,7 +866,7 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("Slack · #team"));
     // Beside an ordinary connected agent; #team speaks through Workshop, which is connected.
     expect(rows(page, "Connected")).toEqual([
-      ["Claude", "Everything · Doesn’t ask before changes"],
+      ["Claude", expect.stringContaining("Files and commands · everything on this Mac")],
       ["Slack", "Direct messages to “Workshop” on Slack · Tasks · Supervised"],
       ["Slack · #team", "“#team” on Slack, through “Workshop” · Tasks · Supervised"],
       ["iMessage", "Paused · its replies are held until it’s back"],
@@ -928,8 +1129,27 @@ describe("a chat, as a connected agent", () => {
       "agent.about.originUnknown",
     ] as const)
       expect(page.textContent, id).not.toContain(agentWords(id));
-    expect(page.textContent).not.toMatch(/Says it is|an app on this computer/u);
+    expect(page.textContent).not.toMatch(/Says it is|an app on a computer/u);
   });
+
+  it.each(["approval-required", "full-access"] as const)(
+    "describes sign-ins for a chat for you alone with everything allowed in %s",
+    async (accessMode) => {
+      const scene = mockConnectedAgents("chats");
+      const connections = scene.connections.map((item) =>
+        item.id === chat(1)
+          ? { ...item, accessMode, grant: { scope: "everything" as const } }
+          : item,
+      );
+      host = new MockHostClient({ latencyMs: 0, ...scene, connections });
+      const page = await mount(host, `${base}/${chat(1)}`);
+      await accessShown(page);
+      const text = page.querySelector(".agent-grant__part")?.textContent;
+      expect(toggle(page, "Tasks")).toBeNull();
+      expect(text?.split(agentUseWords.everyBrowser)).toHaveLength(2);
+      expect(text?.includes(agentUseWords.settings)).toBe(accessMode === "full-access");
+    },
+  );
 
   it("offers an anyone chat only what the Home says it may hold", async () => {
     host = chats();
@@ -948,7 +1168,7 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("You, as “Tim”"));
     await accessShown(page);
     expect(page.querySelector('input[value="everything"]')).not.toBeNull();
-    expect(groups(page)).toEqual(["Devices", "Plugins", "Browser profiles"]);
+    expect(groups(page)).toEqual(["Browsers", "Devices", "Plugins"]);
     expect(toggle(page, "Tasks")).toBeNull();
     // A chat has no direct actions: each of the four modes means something for its tasks.
     expect(modeChoices(page)).toEqual([
@@ -957,6 +1177,29 @@ describe("a chat, as a connected agent", () => {
       "auto",
       "full-access",
     ]);
+  });
+
+  it("sets aside a computer that refused a new browser for a chat for you alone", async () => {
+    host = chats();
+    const snapshot = host.getSnapshot();
+    const main = snapshot.machines.find((m) => m.kind === "home")!;
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      ...agentBrowserRoom(main.selfRunnerId ?? main.id, 1),
+    });
+    const page = await mount(host, `${base}/${chat(1)}`);
+    await accessShown(page);
+    const label = `A browser of its own · ${main.name}`;
+    const dispatch = vi.spyOn(host, "dispatch").mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "This cloud browser has one profile.",
+        status: 409,
+      }),
+    );
+    await act(async () => toggle(page, label)!.click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(toggle(page, label)).toBeNull();
   });
 
   it("says why an ended chat ended and offers nothing that pretends to resume it", async () => {
@@ -1194,4 +1437,142 @@ describe("a chat, as a connected agent", () => {
     expect(status(page)).not.toContain("Not doing anything");
     expect(status(page)).toContain("Summarize my week");
   });
+});
+
+it("switches only apps on a Mac and keeps each browser independent until tasks cover it", async () => {
+  host = seeded();
+  const current = host.getSnapshot();
+  const mac = current.machines.find((m) => m.kind === "home")!;
+  const profile = current.browserProfiles.find((p) => p.name !== "Shopping")!;
+  host.setBrowserProfileHomes([mac.id], { [profile.name]: mac.id });
+  const dispatch = vi.spyOn(host, "dispatch");
+  const page = await mount(host, `${base}/${grok}`);
+  await accessShown(page);
+  const appSwitch = toggle(page, mac.name)!;
+  expect(appSwitch.checked).toBe(false);
+  expect(appSwitch.closest(".card__row")?.textContent).toContain("Use all allowed apps as you.");
+  expect(appSwitch.closest(".card__row")?.textContent).not.toContain("Reads without asking.");
+  expect(toggle(page, profile.name)?.checked).toBe(false);
+  await act(async () => appSwitch.click());
+  await vi.waitFor(() => expect(toggle(page, mac.name)?.checked).toBe(true));
+  expect(appSwitch.closest(".card__row")?.textContent).not.toContain("Reads without asking.");
+  expect(modes(page)?.closest("details")).toBeNull();
+  expect(modes(page)?.parentElement?.textContent).toContain(
+    "It asks before it changes anything of yours, or sends or buys anything.",
+  );
+  expect(appSwitch.closest(".card__row")?.textContent).toContain(
+    "In browser apps it can use every site you’re signed in to.",
+  );
+  expect(
+    page.textContent?.match(
+      /It asks before it changes anything of yours, or sends or buys anything/g,
+    ),
+  ).toHaveLength(1);
+  const initial = mockConnectedAgents("seeded").connections.find((c) => c.id === grok)!.grant;
+  if (initial.scope !== "selected") throw new Error("Expected a selected grant");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "connection.update",
+      grant: {
+        ...initial,
+        resources: [...initial.resources, { kind: "device-apps", deviceId: mac.id }],
+      },
+    }),
+  );
+  expect(toggle(page, profile.name)?.checked).toBe(false);
+  await vi.waitFor(() =>
+    expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
+  );
+  const tasksRow = toggle(page, "Tasks")!.closest(".card__row");
+  expect(tasksRow?.querySelector(".card__row-detail")?.textContent).toBe(
+    accessCopy.tasksOffDetail(mac.name),
+  );
+  await act(async () => toggle(page, "Tasks")!.click());
+  await vi.waitFor(() => expect(toggle(page, profile.name)).toBeNull());
+  const included = [...page.querySelectorAll(".device-tree__row")].find((row) =>
+    row.querySelector(".device-tree__open")?.textContent?.includes(profile.name),
+  );
+  expect(included?.querySelector(".card__row-detail")?.textContent).toBe(
+    "Included with files and commands",
+  );
+  const fileDetail = toggle(page, "Files and commands · everything on this Mac")!.closest(
+    ".card__row",
+  )?.textContent;
+  expect(fileDetail).toContain(agentUseWords.tasksWithBrowsers);
+  expect(page.textContent?.split(tasksWithOtherAgents)).toHaveLength(2);
+  expect(page.querySelector(".device-tree")?.textContent).toContain(
+    "Files and commands · everything on this Mac",
+  );
+  await vi.waitFor(() =>
+    expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
+  );
+  await act(async () => toggle(page, "Files and commands · everything on this Mac")!.click());
+  await vi.waitFor(() => expect(toggle(page, profile.name)?.checked).toBe(false));
+  expect(toggle(page, mac.name)?.checked).toBe(true);
+});
+
+it("names allowed browser apps when selected and shows a saved whole computer as covering browsers", async () => {
+  const seed = mockConnectedAgents("seeded").connections.find((c) => c.id === grok)!;
+  const mac = mockCoveringDevices.macMini;
+  host = seeded([
+    {
+      ...seed,
+      grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId: mac }] },
+    },
+  ]);
+  const profile = host.getSnapshot().browserProfiles[0]!;
+  host.setBrowserProfileHomes([mac], { [profile.name]: mac });
+  const deviceId = (await host.getAccess()).devices.find((d) => d.main)!.deviceId;
+  await host.setAccess({ kind: "apps", deviceId, rule: "selected" });
+  for (const name of ["Numbers", "Photos", "Calendar", "Safari", "Notes"]) {
+    await host.setAccess({
+      kind: "app",
+      deviceId,
+      app: { bundleId: "com.apple." + name, displayName: name, teamId: null },
+      rule: name === "Notes" ? "refuse" : "allow",
+    });
+  }
+  const page = await mount(host, `${base}/${grok}`);
+  await accessShown(page);
+  expect(toggle(page, profile.name)).toBeNull();
+  const included = [...page.querySelectorAll(".device-tree__row")].find((row) =>
+    row.querySelector(".device-tree__open")?.textContent?.includes(profile.name),
+  );
+  expect(included?.textContent).toContain("Included with this computer.");
+  expect(included?.textContent).toContain("It can use and copy every sign-in in this browser.");
+  const name = host.getSnapshot().machines.find((m) => m.id === mac)!.name;
+  const apps = () => toggle(page, name)!;
+  expect(apps().closest(".card__row")?.textContent).toContain("Whole computer");
+  expect(apps().closest(".card__row")?.textContent).toContain(
+    "In browser apps it can use every site",
+  );
+  const grant = {
+    scope: "selected" as const,
+    tasks: false,
+    resources: [{ kind: "device" as const, deviceId: mac }],
+  };
+  expect(
+    signInWarningBeforeAgreement(grant, "connection.authorize", host.getSnapshot().machines),
+  ).toBe(true);
+  expect(
+    signInWarningBeforeAgreement(grant, "connection.token.create", host.getSnapshot().machines),
+  ).toBe(true);
+  expect(
+    signInWarningBeforeAgreement(grant, "connection.update", host.getSnapshot().machines),
+  ).toBe(false);
+  expect(page.querySelector("[data-sign-in-warning]")).toBeNull();
+  await act(async () => apps().click());
+  await vi.waitFor(() => expect(apps().checked).toBe(false));
+  const detail = apps().closest(".card__row")?.textContent;
+  expect(detail).toContain("Use all allowed apps as you.");
+  expect(detail).not.toContain("Safari");
+  await vi.waitFor(() => expect(apps().disabled).toBe(false));
+  await act(async () => apps().click());
+  await vi.waitFor(() => expect(apps().checked).toBe(true));
+  const expanded = apps().closest(".card__row")?.textContent;
+  expect(expanded).toContain("Safari");
+  expect(expanded).not.toContain("Notes");
+  expect(expanded).toContain("In browser apps it can use every site");
+  expect(toggle(page, profile.name)?.disabled).toBe(false);
+  expect(toggle(page, profile.name)?.checked).toBe(false);
 });

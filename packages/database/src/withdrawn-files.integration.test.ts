@@ -4,7 +4,7 @@ import {
   type ContentPart,
   type MessageId,
 } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import { PostgresQueryCompiler, sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { AttachmentStore } from "./attachment-store.js";
 import { refuseSteer } from "./command-store.js";
@@ -125,6 +125,44 @@ async function closeTable(f: StoreFixture, table: string) {
   };
 }
 
+/** The statements of the count, by what only they say. */
+const countStatements = {
+  count: /count\(\*\)/u,
+  list: /^select "attachments"\."id" .* order by /su,
+  search: /with wanted as/u,
+};
+type CountStatement = keyof typeof countStatements;
+
+/** The same database, where these statements take so many seconds longer, in PostgreSQL itself. */
+function slowed(
+  database: Kysely<DatabaseSchema>,
+  seconds: Partial<Record<CountStatement, number>>,
+): { readonly database: Kysely<DatabaseSchema>; readonly ran: CountStatement[] } {
+  const ran: CountStatement[] = [];
+  return {
+    ran,
+    database: database.withPlugin({
+      transformQuery({ node, queryId }) {
+        const text = new PostgresQueryCompiler().compileQuery(node, queryId).sql;
+        const names = Object.keys(countStatements) as CountStatement[];
+        const name = names.find((key) => countStatements[key].test(text));
+        if (!name) return node;
+        ran.push(name);
+        const slow = sql`select it.* from pg_sleep(${sql.lit(seconds[name] ?? 0)}) nap
+          left join (${{ toOperationNode: () => node }}) it on true`;
+        // Kysely takes only the kind of statement back that it gave.
+        return node.kind === "RawNode"
+          ? slow.toOperationNode()
+          : database
+              .selectFrom(sql`(${slow})`.as("slow"))
+              .selectAll()
+              .toOperationNode();
+      },
+      transformResult: async ({ result }) => result,
+    }),
+  };
+}
+
 describeStore("files of withdrawn messages", (it) => {
   it("go a month after the message was withdrawn, and give their space back", async ({
     storeFixture: f,
@@ -167,6 +205,7 @@ describeStore("files of withdrawn messages", (it) => {
       searched: 0,
       named: 0,
       searchMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
     const oldest = await task.upload();
     await task.takeBack(oldest);
@@ -186,7 +225,7 @@ describeStore("files of withdrawn messages", (it) => {
     const days = (count.firstDue!.getTime() - Date.now()) / (24 * 60 * 60 * 1_000);
     expect(days).toBeGreaterThan(19.9);
     expect(days).toBeLessThan(20.1);
-    // The number is of all of them; only the search has a limit, and takes the first due.
+    // The number is of all of them; the search takes the first due.
     expect(await attachments.countWithdrawn({ limit: 1 })).toMatchObject({
       files: 3,
       searched: 1,
@@ -194,7 +233,7 @@ describeStore("files of withdrawn messages", (it) => {
     });
     const open = await closeTable(f, "message_revisions");
     try {
-      expect(await attachments.countWithdrawn({ searchTimeoutMs: 200 })).toMatchObject({
+      expect(await attachments.countWithdrawn({ searchTimeoutMs: 2_000 })).toMatchObject({
         files: 3,
         searched: 3,
         named: null,
@@ -203,6 +242,78 @@ describeStore("files of withdrawn messages", (it) => {
       await open();
     }
     expect(await rows()).toEqual(before);
+  });
+
+  /** Two of them, one named elsewhere, counted with a limit of 2 s for everything. */
+  async function countSlowly(f: StoreFixture, seconds: Parameters<typeof slowed>[1]) {
+    const task = await waitingTask(f);
+    const named = await task.upload();
+    await task.takeBack(named);
+    await task.takeBack(await task.upload());
+    await task.send([words(link(named))]);
+    const { database, ran } = slowed(f.database, seconds);
+    const started = performance.now();
+    const count = await new AttachmentStore(database).countWithdrawn({ searchTimeoutMs: 2_000 });
+    return { count, ran, ms: performance.now() - started };
+  }
+
+  it("are counted as ever when no statement is slow for long", async ({ storeFixture: f }) => {
+    const { count, ran } = await countSlowly(f, { count: 0.1, list: 0.1, search: 0.1 });
+    expect(ran).toEqual(["count", "list", "search"]);
+    expect(count).toMatchObject({
+      files: 2,
+      sizeBytes: 10,
+      firstDue: expect.any(Date),
+      searched: 2,
+      named: 1,
+    });
+  });
+
+  it("are not known, and not none, when counting them takes too long", async ({
+    storeFixture: f,
+  }) => {
+    const { count, ran, ms } = await countSlowly(f, { count: 6 });
+    expect(count).toMatchObject({
+      files: null,
+      sizeBytes: null,
+      firstDue: null,
+      searched: null,
+      named: null,
+    });
+    expect(ran).toEqual(["count"]);
+    expect(ms).toBeLessThan(3_000);
+  });
+
+  it("are counted, but not looked for, when finding the first due takes too long", async ({
+    storeFixture: f,
+  }) => {
+    const { count, ran, ms } = await countSlowly(f, { count: 0.9, list: 6 });
+    expect(count).toMatchObject({
+      files: 2,
+      sizeBytes: 10,
+      firstDue: expect.any(Date),
+      searched: null,
+      named: null,
+    });
+    expect(ran).toEqual(["count", "list"]);
+    // What the count took is gone from the 2 s; with 2 s for each it would be 2.9.
+    expect(ms).toBeLessThan(2_700);
+  });
+
+  it("are counted within one limit for all statements, whichever takes the time", async ({
+    storeFixture: f,
+  }) => {
+    const { count, ran, ms } = await countSlowly(f, { count: 0.8, list: 0.8, search: 6 });
+    expect(count).toMatchObject({
+      files: 2,
+      sizeBytes: 10,
+      firstDue: expect.any(Date),
+      searched: 2,
+      named: null,
+    });
+    expect(ran).toEqual(["count", "list", "search"]);
+    // With 2 s for each it would be 3.6.
+    expect(ms).toBeLessThan(3_000);
   });
 
   it("stay when an editor had them, also after it gave them back", async ({ storeFixture: f }) => {

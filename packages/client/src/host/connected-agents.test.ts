@@ -1,10 +1,18 @@
 import { controlledClientSession } from "../test-support/client-connection.js";
-import { AgentConnectionIdSchema, everythingAgentGrant, UserIdSchema } from "@opensteer/core";
+import {
+  AgentConnectionIdSchema,
+  AgentGrantSchema,
+  createId,
+  everythingAgentGrant,
+  UserIdSchema,
+  type AgentGrant,
+} from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   answerAgentConnection,
+  createAccessToken,
   ConnectedAgentsClient,
   createDedicatedProfile,
   externalAgentAddresses,
@@ -174,6 +182,7 @@ describe("Settings connected agents", () => {
   it("shows a connection approved and revoked on another device without reconnecting", async () => {
     const row = connectionFixture();
     let listed: AgentConnection[] = [];
+    const listeners = new Set<() => void>();
     let changed: (() => void) | undefined;
     const list = vi.fn(async () => ({
       ok: true as const,
@@ -183,12 +192,18 @@ describe("Settings connected agents", () => {
       connection: "connected" as const,
       session: "authenticated" as const,
       user: { id: row.userId },
+      activeTasks: [] as {
+        thread: { id: string; originConnectionId: string; title?: string; revision?: number };
+      }[],
     };
     const host = {
       connection: controlledClientSession().connection,
       rpc: { "connections.list": list },
       dispatch: vi.fn(),
-      subscribe: () => () => undefined,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       getSnapshot: () => snapshot,
       subscribeConnectionsChanged: (listener: () => void) => {
         changed = listener;
@@ -208,11 +223,63 @@ describe("Settings connected agents", () => {
       changed?.();
       await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([]));
       expect(list).toHaveBeenCalledTimes(3);
+      // A plugin can start and finish work without its parent making another call.
+      snapshot.activeTasks = [{ thread: { id: "task", originConnectionId: "plugin" } }];
+      for (const update of listeners) update();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+      const task = snapshot.activeTasks[0]!.thread;
+      for (let revision = 1; revision <= 3; revision++) {
+        snapshot.activeTasks = [{ thread: { ...task, revision } }];
+        for (const update of listeners) update();
+      }
+      expect(list).toHaveBeenCalledTimes(4);
+      snapshot.activeTasks = [{ thread: { ...task, revision: 3, title: "Revised notes" } }];
+      for (const update of listeners) update();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(5));
+      snapshot.activeTasks = [];
+      for (const update of listeners) update();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(6));
     } finally {
       stop();
     }
     expect(changed).toBeUndefined();
   });
+  it("keeps a confirmed Stop pending through a failed read, then takes the Home's answer", async () => {
+    const row = connectionFixture();
+    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
+    const list = vi.fn(host.rpc["connections.list"]);
+    Object.defineProperty(host.rpc, "connections.list", { value: list, configurable: true });
+    const resource = new ConnectedAgentsClient(host);
+    const release = resource.start();
+    try {
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([listed(row)]));
+      vi.spyOn(host, "agentStop").mockResolvedValue(true);
+      list.mockRejectedValue(new Error("unreachable"));
+      await resource.stop(row.id);
+      await resource.refresh();
+      const current = () => resource.getSnapshot().connections?.[0];
+      expect(current()?.stoppedAt).toBeTruthy();
+      expect(current()?.stopPending).toBe(true);
+      vi.spyOn(host, "agentResume").mockResolvedValue(true);
+      await resource.resume(row.id);
+      await resource.refresh();
+      expect(current()).toMatchObject({ stoppedAt: null, stopPending: false });
+      await resource.stop(row.id);
+      expect(current()?.stopPending).toBe(true);
+      const stoppedAt = "2026-12-08T08:01:00Z";
+      list.mockResolvedValue({
+        ok: true,
+        data: { connections: [listed({ ...row, stoppedAt })], endedConnections: [] },
+      });
+      await resource.refresh();
+      expect(current()?.stoppedAt).toBe(stoppedAt);
+      expect(current()?.stopPending).toBeUndefined();
+    } finally {
+      release();
+      host.dispose();
+    }
+  });
+
   it("shows a failed list read without claiming there are no connections", async () => {
     const host = new MockHostClient({ latencyMs: 0 });
     Object.defineProperty(host.rpc, "connections.list", {
@@ -341,6 +408,42 @@ describe("Connected agents", () => {
     }
   });
 
+  it("never acknowledges a warning on an immediate Access switch", async () => {
+    const row = grantedFixture();
+    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
+    const snapshot = { ...host.getSnapshot(), signInConsentAvailable: true };
+    vi.spyOn(host, "getSnapshot").mockReturnValue(snapshot);
+    const dispatch = vi.spyOn(host, "dispatch");
+    const resource = new ConnectedAgentsClient(host);
+    const stop = resource.start();
+    try {
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toHaveLength(1));
+      await resource.update(row.id, { expectedRevision: 1, label: "Other" });
+      expect(dispatch.mock.lastCall![0]).not.toHaveProperty("sawSignInWarning");
+      await resource.update(row.id, {
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+        newBrowser: { homeRunnerId: null },
+      });
+      expect(dispatch.mock.lastCall![0]).toMatchObject({ newBrowser: { homeRunnerId: null } });
+      expect(dispatch.mock.lastCall![0]).not.toHaveProperty("sawSignInWarning");
+      await resource.update(row.id, { expectedRevision: 2, grant: { scope: "everything" } });
+      expect(dispatch.mock.lastCall![0]).not.toHaveProperty("sawSignInWarning");
+      await resource.update(row.id, {
+        expectedRevision: 3,
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId: createId("browserProfile") }],
+        },
+      });
+      expect(dispatch.mock.lastCall![0]).not.toHaveProperty("sawSignInWarning");
+    } finally {
+      stop();
+      host.dispose();
+    }
+  });
+
   it("saves an edit against its revision, and reads again after a stale one", async () => {
     const row = grantedFixture();
     const host = new MockHostClient({ latencyMs: 0, connections: [row] });
@@ -429,9 +532,12 @@ describe("Connected agents", () => {
     });
     try {
       const dispatch = vi.spyOn(host, "dispatch");
-      const profileId = await createDedicatedProfile(host, { name: "Grok", homeRunnerId: null });
+      const profileId = await createDedicatedProfile(host, { agent: "Grok", homeRunnerId: null });
       expect(dispatch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ type: "browser.profile.create", input: { name: "Grok" } }),
+        expect.objectContaining({
+          type: "browser.profile.create",
+          input: { name: "Grok’s browser" },
+        }),
       );
       const consent = unwrapRpcResult(
         await host.rpc["connections.authorization.get"]({ requestId: "r".repeat(43) }),
@@ -460,6 +566,57 @@ describe("Connected agents", () => {
       );
       const [connection] = unwrapRpcResult(await host.rpc["connections.list"]({})).connections;
       expect(connection?.grant).toEqual(grant);
+      // The word that the sentence stood there goes only to a Home that takes it, with a browser.
+      const said = async (
+        grant: AgentGrant,
+        signInConsentAvailable: boolean,
+        newBrowser: { homeRunnerId: null } | null = null,
+      ) => {
+        const sent = vi.fn(async () => Promise.reject(new Error("sent")));
+        const client = {
+          dispatch: sent,
+          getAccess: async () => ({
+            devices: [],
+            plugins: [],
+            reach: { devices: [], browsers: [], browserOnUpdate: true as const },
+          }),
+          getSnapshot: () => ({ ...host.getSnapshot(), signInConsentAvailable }),
+        };
+        const answer = {
+          label: "Grok",
+          accessMode: "approval-required" as const,
+          grant,
+          newBrowser,
+        };
+        await answerAgentConnection(client, consent, { kind: "approve", ...answer }).catch(
+          () => {},
+        );
+        await createAccessToken(client, { idempotencyKey: "token", ...answer }).catch(() => {});
+        return JSON.stringify(sent.mock.calls).split('"sawSignInWarning":true').length - 1;
+      };
+      const tasksOnly = { scope: "selected" as const, tasks: true, resources: [] };
+      expect(await said(grant, true)).toBe(2);
+      expect(await said({ scope: "everything" }, true)).toBe(2);
+      expect(await said(grant, false)).toBe(0);
+      expect(await said(tasksOnly, true)).toBe(0);
+      const device = (kind: "home" | "agent-phone") =>
+        AgentGrantSchema.parse({
+          ...tasksOnly,
+          tasks: false,
+          resources: [
+            {
+              kind: "device",
+              deviceId: host.getSnapshot().machines.find((m) => m.kind === kind)!.id,
+            },
+          ],
+        });
+      expect(await said(device("home"), true)).toBe(2);
+      expect(await said(device("agent-phone"), true)).toBe(0);
+      expect(await said(device("home"), false)).toBe(0);
+      const own = { scope: "selected" as const, tasks: false, resources: [] };
+      expect(await said(own, true, { homeRunnerId: null })).toBe(0);
+      expect(await said(grant, true, { homeRunnerId: null })).toBe(2);
+      expect(await said(own, false, { homeRunnerId: null })).toBe(0);
     } finally {
       host.dispose();
     }

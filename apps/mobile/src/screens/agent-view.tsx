@@ -1,7 +1,6 @@
 import { AccessReceipt } from "../thread/access-receipt.js";
 import {
   agentHistoryDayLabel,
-  agentHistoryLastAt,
   agentWatchTab,
   agentWords,
   connectedAgentDistinctions,
@@ -37,7 +36,7 @@ import type { VisibleView } from "../notifications/notification-routing.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 import { color, space, touchTarget } from "../theme.js";
-import { AgentAsk, AgentDockBar, OperationRowView } from "../thread/agent-cards.js";
+import { AgentAsk, AgentDockBar, AgentHoldingRow } from "../thread/agent-cards.js";
 import { ComposerDockLayout } from "../thread/composer-dock.js";
 import { EarlierButton } from "../thread/earlier-button.js";
 import { TraceStretchView } from "../thread/work-trace.js";
@@ -46,7 +45,6 @@ import { useMobileNotifications } from "../ui/notifications-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
 import { Screen, useCenteredContentInsets } from "../ui/screen.js";
-import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type AgentViewScreenProps = StaticScreenProps<{
@@ -108,26 +106,36 @@ function AgentView(props: {
         .filter(Boolean)
         .join(" · ")
     : "";
+  const access = phoneSentence(view.access, { quoteNames: false });
   useEffect(() => {
     navigation.setOptions({
       title,
-      headerRight: () => (
-        <Pressable
-          accessibilityHint="Opens this agent in Settings"
-          accessibilityLabel="Access"
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={() => navigation.navigate("ConnectedAgent", { deploymentId, connectionId })}
-          style={styles.access}
-        >
-          <Symbol name="shield" size={17} tint={color.textSoft} />
-        </Pressable>
+      headerTitle: () => (
+        <View style={styles.header}>
+          <AppText role="bodyMedium" numberOfLines={1} maxFontSizeMultiplier={1.2}>
+            {title}
+          </AppText>
+          {access ? (
+            <Pressable
+              accessibilityHint="Opens this agent in Settings"
+              accessibilityLabel={access}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={() => navigation.navigate("ConnectedAgent", { deploymentId, connectionId })}
+            >
+              <AppText role="caption" tone="muted" numberOfLines={1} maxFontSizeMultiplier={1.2}>
+                {access}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
       ),
     });
-  }, [connectionId, deploymentId, navigation, title]);
+  }, [connectionId, deploymentId, navigation, title, access]);
 
-  // Watch opens where it works now: its page's tab, or a computer's phone tab, or nothing.
-  const watchTab = useWatchTab(host, connectionId, dock?.watch ?? null);
+  // A computer's screen can be available even without a held tab in the list.
+  const screen = useWatchTab(host, connectionId, dock?.watch ?? null);
+  const watchTab = view.holdings.some((h) => h.id === screen) ? null : screen;
   const showTab = useShowTab(deploymentId);
 
   // The view keeps to the end while the reader is there.
@@ -225,21 +233,40 @@ function AgentView(props: {
   ) : null;
   const control = dock.control;
   const dockBar = (
-    <AgentDockBar
-      busy={view.controlBusy}
-      distinction={distinction}
-      dock={dock}
-      // What Stop or Resume came to when it did not go through; a list that could not be read
-      // says so on its own.
-      issue={agents.issue && !agents.readFailed ? issueLine(agents.issue, "agent-control") : null}
-      lastAt={agentHistoryLastAt(history)}
-      onControl={() => {
-        if (control === null) return;
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        void (control.kind === "resume" ? view.resume() : view.stop());
-      }}
-      onWatch={watchTab === null ? null : () => showTab(watchTab)}
-    />
+    <View>
+      {view.disclosure?.expanded && (
+        <ScrollView style={styles.holdings}>
+          {view.holdings.map((holding) => (
+            <AgentHoldingRow
+              key={holding.id}
+              host={host}
+              holding={holding}
+              onOpen={() =>
+                holding.kind === "tab"
+                  ? showTab(holding.id)
+                  : navigation.navigate("Thread", { deploymentId, threadId: holding.id })
+              }
+            />
+          ))}
+        </ScrollView>
+      )}
+      <AgentDockBar
+        disclosure={view.disclosure}
+        busy={view.controlBusy}
+        distinction={distinction}
+        dock={dock}
+        // What Stop or Resume came to when it did not go through; a list that could not be read
+        // says so on its own.
+        issue={agents.issue && !agents.readFailed ? issueLine(agents.issue, "agent-control") : null}
+        minute={minute}
+        onControl={() => {
+          if (control === null) return;
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          void (control.kind === "resume" ? view.resume() : view.stop());
+        }}
+        onWatch={watchTab === null ? null : () => showTab(watchTab)}
+      />
+    </View>
   );
 
   return (
@@ -311,17 +338,15 @@ function AgentView(props: {
                     {index === 0 ? earlier : null}
                   </View>
                   {index === 0 ? earlierIssue : null}
-                  {day.items.map((item) =>
-                    item.kind === "stretch" ? (
-                      <TraceStretchView
-                        key={item.key}
-                        onToggle={readHistory}
-                        stretch={item.stretch}
-                      />
-                    ) : (
-                      <OperationRowView key={item.key} row={item.row} />
-                    ),
-                  )}
+                  {day.items.map((stretch) => (
+                    <TraceStretchView
+                      key={stretch.key}
+                      client={host}
+                      connectionId={connectionId}
+                      onToggle={readHistory}
+                      stretch={stretch}
+                    />
+                  ))}
                 </View>
               ))}
               {view.receipt && <AccessReceipt card={view.receipt} deploymentId={deploymentId} />}
@@ -358,7 +383,7 @@ function useWatchTab(
 ): TabId | null {
   const select = useCallback(
     (snapshot: HostSnapshot) => {
-      if (place === null) return null;
+      if (place?.kind !== "computer") return null;
       const id = AgentConnectionIdSchema.safeParse(connectionId);
       return id.success ? (agentWatchTab(snapshot, id.data, place)?.tabId ?? null) : null;
     },
@@ -368,12 +393,8 @@ function useWatchTab(
 }
 
 const styles = StyleSheet.create({
-  access: {
-    alignItems: "center",
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget,
-  },
+  header: { alignItems: "center", maxWidth: "100%" },
+  holdings: { maxHeight: 190 },
   content: { gap: space[16] },
   day: { gap: space[8] },
   dayHeading: {

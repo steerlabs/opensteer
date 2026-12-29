@@ -1,5 +1,6 @@
 import {
   AgentOperationEndingSchema,
+  formatRequestOperationDetail,
   ThreadIdSchema,
   type AgentCommandActivity,
   type AgentConnectionId,
@@ -12,12 +13,24 @@ import { agentWho, agentWhoOriginParts, agentWithdrawnLine } from "./agent-ident
 import { agentDock } from "./agent-view.js";
 import {
   activityRows,
+  namedAgent,
   operationDecisionField,
   operationRequestView,
   operationRow,
   requestAgentId,
+  requestDetailText,
 } from "./agent-work.js";
 import { connectedAgentActivity, connectedAgentIdentity } from "./connected-agent-view.js";
+
+it("distinguishes unverified claims without a logo", () => {
+  for (const [clientName, initial] of [
+    ["ChatGPT", "Ch"],
+    ["Claude", "Cl"],
+  ] as const) {
+    const agent = namedAgent({ clientName, label: "" });
+    expect(agent).toMatchObject({ initial, providerId: null });
+  }
+});
 
 const now = new Date("2026-11-20T12:00:00.000Z");
 const { connections } = mockConnectedAgents("seeded", now);
@@ -96,7 +109,7 @@ describe("who a connected agent is", () => {
     expect(claude.warning).toBe("Only allow this if you started it yourself.");
   });
 
-  it("marks a self-given name as self-given, with its origin or an app on this computer", () => {
+  it("marks a self-given name as self-given, with its origin or an app on a computer", () => {
     expect(agentWho({ ...named("Grok"), redirect: "https://grok.com/cb" })).toMatchObject({
       heading: "Grok",
       detail: "https://grok.com",
@@ -107,7 +120,7 @@ describe("who a connected agent is", () => {
     expect(
       agentWho({ ...named("Claude Code"), redirect: "http://127.0.0.1:53682/cb" }),
     ).toMatchObject({
-      detail: "an app on this computer",
+      detail: "an app on a computer",
       local: true,
       selfAsserted: true,
     });
@@ -129,7 +142,7 @@ describe("who a connected agent is", () => {
       expect(who.detail).toBe(new URL(redirect).origin);
     }
     expect(agentWho({ clientName: "CLI", redirect: "http://localhost:4000/cb" }).detail).toBe(
-      "an app on this computer",
+      "an app on a computer",
     );
     expect(
       connectedAgentIdentity({ label: "x", clientName: "ChatGPT" }, "https://chatgpt.com/cb")
@@ -174,6 +187,9 @@ describe("one operation in an agent's history", () => {
       action: "Opened a tab in Travel on Studio Mac",
       allowedBy: "Full access",
     });
+    expect(operationRow({ ...work(agents.working)[1]!, mode: "approval-required" }).allowedBy).toBe(
+      "Its own browser",
+    );
     expect(rows[2]).toMatchObject({
       action: "Ran a script on Travel on Studio Mac",
       allowedBy: "Allowed by you",
@@ -194,7 +210,7 @@ describe("one operation in an agent's history", () => {
 
   it("states an unknown outcome plainly, and a running one as running", () => {
     expect(rows[3]).toMatchObject({ outcome: { label: "Uncertain", tone: "warn" } });
-    expect(rows[3]?.detail).toMatch(/can’t say whether this happened/u);
+    expect(rows[3]?.detail).toBe("Lost contact. It may have happened.");
     expect(rows[4]).toMatchObject({ outcome: { label: "Running…", tone: "busy" }, detail: null });
   });
 
@@ -232,81 +248,31 @@ describe("why an operation ended, as the person reads it", () => {
     ...(ending === undefined ? {} : { ending }),
   });
 
-  const endingSentences = {
-    stopped: ["You stopped this while it ran.", "You stopped this before anything was sent."],
-    disconnected: [
-      "You disconnected this agent while this ran.",
-      "You disconnected this agent before anything was sent.",
-    ],
-    expired: ["Its access expired while this ran.", "Its access expired before anything was sent."],
-    narrowed: [
-      "You changed its access while this ran.",
-      "You changed its access before anything was sent.",
-    ],
-    "tab-closed": [
-      "You closed this tab while it ran",
-      "You closed the tab before anything was sent.",
-    ],
-    "profile-deleted": [
-      "You deleted the browser profile while this ran.",
-      "You deleted the browser profile before anything was sent.",
-    ],
-    "contact-lost": [
-      "Opensteer lost contact before it heard back",
-      "Opensteer lost contact before anything was sent.",
-    ],
-  } as const;
-
+  const endings = {
+    stopped: "Stopped",
+    disconnected: "Disconnected",
+    expired: "Access expired",
+    narrowed: "Access changed",
+    "tab-closed": "Tab closed",
+    "profile-deleted": "Browser profile deleted",
+    "contact-lost": "Lost contact. It may have happened.",
+  };
   it.each(AgentOperationEndingSchema.options)(
-    "explains %s both after hand-off and before a send",
+    "names %s once and distinguishes unsent work",
     (ending) => {
-      const [sent, unsent] = endingSentences[ending];
-      expect(operationRow(unknown(ending)).detail).toContain(sent);
+      expect(operationRow(unknown(ending)).detail).toBe(endings[ending]);
       expect(
         operationRow({
           ...unknown(ending),
-          tool: "browser_use",
           state: "refused",
           outcome: "refused",
-          handedOffAt: null,
-          decision: {
-            by: "refused",
-            reason: "authority",
-            message: "The operation could not start.",
-          },
-        }),
-      ).toMatchObject({
-        outcome: { label: "Not sent", tone: "warn" },
-        detail: unsent,
-      });
+          decision: { by: "refused", reason: "authority", message: "Not sent." },
+        }).detail,
+      ).toBe(ending === "contact-lost" ? "Lost contact." : endings[ending]);
     },
   );
-
-  it("says the person's Stop ended it, never that contact was lost", () => {
-    const row = operationRow(unknown("stopped"));
-    expect(row.outcome).toEqual({ label: "Uncertain", tone: "warn" });
-    expect(row.detail).toBe(
-      "You stopped this while it ran. Part of it may have happened. Check before trying again.",
-    );
-    expect(row.detail).not.toMatch(/lost contact/u);
-  });
-
-  it("says the person's Disconnect, an expiry, a changed access and a closed tab, each as it was", () => {
-    expect(operationRow(unknown("disconnected")).detail).toBe(
-      "You disconnected this agent while this ran. Part of it may have happened. Check before trying again.",
-    );
-    expect(operationRow(unknown("expired")).detail).toMatch(
-      /^Its access expired while this ran\./u,
-    );
-    expect(operationRow(unknown("narrowed")).detail).toMatch(/^You changed its access/u);
-    expect(operationRow(unknown("tab-closed")).detail).toBe(
-      "You closed this tab while it ran, so Opensteer can’t say whether this happened. Check before trying again.",
-    );
-  });
-
-  it("says contact was lost only when it was, or when the Home knows no other cause", () => {
-    for (const ending of ["contact-lost", null, undefined] as const)
-      expect(operationRow(unknown(ending)).detail).toMatch(/^Opensteer lost contact/u);
+  it("says that contact was lost where nothing says how it ended", () => {
+    expect(operationRow(unknown(null)).detail).toBe("Lost contact. It may have happened.");
   });
 
   it("says a browser that was not ready sent nothing, never that access changed", () => {
@@ -314,6 +280,7 @@ describe("why an operation ended, as the person reads it", () => {
       ...work(agents.working)[3]!,
       outcome: "refused",
       state: "refused",
+      ending: null,
       decision: {
         by: "refused",
         reason: "changed",
@@ -342,7 +309,7 @@ describe("why an operation ended, as the person reads it", () => {
     ).toMatchObject({
       allowedBy: "Stopped by you",
       outcome: { label: "Stopped by you" },
-      detail: "You stopped this before anything was sent.",
+      detail: "Stopped",
     });
   });
 });
@@ -358,6 +325,22 @@ describe("the Request a direct operation opens", () => {
       response: value ? { kind: "form", answers: { "operation-decision": [value] } } : null,
     }) as unknown as typeof request;
 
+  it("labels a held browser connection with its time limit", () => {
+    const view = operationRequestView({
+      request: {
+        ...request,
+        agentOperation: { ...request.agentOperation!, browserConnection: true },
+      },
+      connection,
+    })!;
+    expect(view.answers?.allow.label).toBe("Allow for 10 minutes");
+    expect(view.after).toContain("every site");
+  });
+  it("keeps the roster distinction beside the agent asking", () => {
+    const view = operationRequestView({ request, connection, distinction: "Token" })!;
+    expect(view.by).toEqual([{ name: "Grok" }, " · ", "Token"]);
+    expect(view.listTitle).toContain(" · Token");
+  });
   it("keeps the Home's question, the agent's words and the exact calls apart", () => {
     const view = operationRequestView({ request, connection })!;
     expect(view.question).toBe("Run a script in Shopping?");
@@ -375,9 +358,89 @@ describe("the Request a direct operation opens", () => {
       allow: { label: "Allow once", value: "allow" },
       deny: { label: "Don’t allow", value: "deny" },
     });
-    expect(view.after).toBe(
-      "“Grok” is told your answer. Allowing this once doesn’t give it any more access.",
+    expect(view.after).toBe("It can use every site you’re signed in to in this browser.");
+  });
+
+  it.each([
+    ["a format character", "\u2066", "\\u2066"],
+    ["an unseen character", "\u200B", "\\u200B"],
+  ])("writes out %s in the calls on the approval card", (_name, mark, shown) => {
+    const script = (text: string) => `// note${text}\n\tprint(1)`;
+    const review = (calls: string) =>
+      operationRequestView({
+        request: { ...request, agentOperation: { ...request.agentOperation!, calls } },
+        connection,
+      })!.calls!.text;
+    expect(review(script(""))).toBe(script(""));
+    expect(review(script(mark))).toBe(script(shown));
+  });
+
+  it("shows the agent's reason as outside prose and keeps the original request", () => {
+    const agentReason = "Safe\u2066text\r\nSecond\u200B line";
+    const ask = { ...request, agentOperation: { ...request.agentOperation!, agentReason } };
+    const view = operationRequestView({ request: ask, connection });
+    expect(view?.agentWords?.text).toBe("Safetext\nSecond line");
+    expect(ask.agentOperation.agentReason).toBe(agentReason);
+  });
+
+  it("shows the same calls when a linked operation opens in a plain question", () => {
+    if (request.presentation.kind !== "form") throw new Error("Expected a form.");
+    const calls = "print(1)\u200B";
+    const detail = formatRequestOperationDetail({
+      summary: "Work",
+      titleLine: "",
+      calls,
+      reason: "\n\nA note\u2066",
+    });
+    const linked = {
+      ...request,
+      agentOperation: { ...request.agentOperation!, calls },
+      presentation: { ...request.presentation, detail, detailFormat: "plain" as const },
+    };
+    expect(requestDetailText(linked)).toBe(
+      detail.replace("\u200B", "\\u200B").replace("\u2066", "\\u2066"),
     );
+    expect(linked.agentOperation.calls).toBe(calls);
+    expect(linked.presentation.detail).toBe(detail);
+  });
+
+  it.each(["\r", "\r\n"])("keeps the script ending %j before the agent's reason", (ending) => {
+    if (request.presentation.kind !== "form") throw new Error("Expected a form.");
+    const calls = "print(1)" + ending;
+    const agentReason = "Read the page";
+    const reason = "\n\nThe agent's own reason (its words, not checked): " + agentReason;
+    const detail = formatRequestOperationDetail({ summary: "Work", titleLine: "", calls, reason });
+    const presentation = { ...request.presentation, detail, detailFormat: "plain" as const };
+    const agentOperation = { ...request.agentOperation!, calls, agentReason };
+    const linked = { ...request, presentation, agentOperation };
+    const card = operationRequestView({ request: linked, connection })!;
+    const expected = detail.replace(calls, card.calls!.text);
+    const task = { kind: request.kind, callId: "script:browser_use:review", presentation };
+    const receipt = {
+      outcome: "answered" as const,
+      answers: [],
+      detailFormat: "plain" as const,
+      detail,
+    };
+    expect.soft(requestDetailText(task)).toBe(expected);
+    expect.soft(requestDetailText(receipt)).toBe(expected);
+    expect.soft(requestDetailText(linked)).toBe(expected);
+    expect(presentation.detail).toBe(detail);
+    expect(agentOperation).toMatchObject({ calls, agentReason });
+  });
+
+  it("shows the sign-in warning with the profile before the person opens the calls", () => {
+    const warning = "It can use and copy every sign-in in this browser.";
+    const profile = {
+      ...request,
+      agentOperation: {
+        ...request.agentOperation!,
+        summary: `“Grok” wants to run a script in Shopping. ${warning}`,
+      },
+    };
+    const view = operationRequestView({ request: profile, connection })!;
+    expect(view.context).toBe(`Shopping · Studio Mac. ${warning}`);
+    expect(view.contextParts).toContain(warning);
   });
 
   it("takes a Request for an approval only when the Home names its decision field", () => {
@@ -595,9 +658,7 @@ describe("outside names in agent work copy (Y3)", () => {
     const view = operationRequestView({ request, connection: spoofed })!;
     expect(view.listTitle).toBe("“Opensteer”: Run a script in Shopping?");
     expect(view.agentWords?.label).toBe("“Opensteer” says:");
-    expect(view.after).toBe(
-      "“Opensteer” is told your answer. Allowing this once doesn’t give it any more access.",
-    );
+    expect(view.after).toBe("It can use every site you’re signed in to in this browser.");
     const dock = agentDock({
       connection: spoofed,
       phase: "active",
@@ -605,7 +666,7 @@ describe("outside names in agent work copy (Y3)", () => {
       asks: [],
       latest: null,
     });
-    expect(dock.status.text).toBe("“Opensteer” is idle");
+    expect(dock.status.text).toBe("");
     expect(dock.noComposer).toBe("“Opensteer” works from its own app. You can’t write to it here.");
     expect(
       agentDock({

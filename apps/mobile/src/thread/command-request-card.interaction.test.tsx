@@ -303,7 +303,7 @@ describe("a command an agent proposed, on the phone", () => {
       "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(node.textContent).toContain(
-      "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+      "Allow does exactly what is shown, once. Not now tells the agent no.",
     );
   });
 

@@ -15,9 +15,9 @@ export type Tooled = Pick<AccessPluginView, "name" | "tools">;
 
 /** A plugin as it is at one place it works, which has the tools of the version there. */
 export const toolsAt = (
-  { name }: Pick<Tooled, "name">,
+  { name, pluginId }: Pick<AccessPluginView, "name" | "pluginId">,
   { offers }: Pick<AccessPluginSourceView, "offers">,
-): Tooled => ({ name, tools: offers });
+) => ({ name, pluginId, tools: offers });
 
 const onlyReads = ({ tools }: Pick<Tooled, "tools">) =>
   !!tools?.length && tools.every((tool) => tool.readOnly);
@@ -194,7 +194,9 @@ export function toolPickerView(
         : options.allowed && scope && picksNothing(scope)
           ? words.nothingGiven
           : scope
-            ? words.tools[scope.kind][1]
+            ? scope.kind === "readOnly" && !("pluginId" in plugin)
+              ? words.readOnlyDeviceTools
+              : words.tools[scope.kind][1]
             : words.toolsVary,
     limit:
       limits

@@ -3,6 +3,7 @@ import type { TranscriptGroup } from "./agent-activity-model.js";
 import {
   backgroundEndedCause,
   backgroundWakeCause,
+  requestOperationCallsHeading,
   usageLimitContinuationCause,
 } from "@opensteer/core";
 import type { MessageEntry } from "./client.js";
@@ -14,6 +15,26 @@ import {
 } from "./conversation-presentation.js";
 
 describe("answeredQuestionContent", () => {
+  it("shows unseen marks in a plain script review and keeps the person's answer as typed", () => {
+    const answer = "Yes\u200B";
+    const prefix = `Work\u2069${requestOperationCallsHeading}`;
+    const question = {
+      outcome: "answered" as const,
+      answers: [{ prompt: "Allow?", answer: [answer] }],
+      detailFormat: "plain" as const,
+      detail: `${prefix}// note\u2029\tprint(1)`,
+    };
+    const shown = answeredQuestionContent(question, "Review", true);
+    expect(shown.detail).toBe(`${prefix}// note\\u2029\n\tprint(1)`);
+    expect(shown.answers[0]?.text).toBe(answer);
+    expect(answeredQuestionContent(question, "Review", false).detail).toBeUndefined();
+    const ordinary = { ...question, detailFormat: undefined };
+    expect(answeredQuestionContent(ordinary, "Question", true).detail).toBe(question.detail);
+    for (const detail of ["A question\u200B", "Work\n\nNew heading:\n// note\u2066"]) {
+      expect(answeredQuestionContent({ ...question, detail }, "Review", true).detail).toBe(detail);
+    }
+  });
+
   it("keeps multiple answers attached to their own prompts, in order", () => {
     const answers = [
       { prompt: "When?", answer: ["Tuesday", "Wednesday"] },

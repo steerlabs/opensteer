@@ -240,6 +240,9 @@ html.electron-shell .sidebar__header :is(.brand-link, .brand-lockup, .sidebar__t
 html.electron-shell--macos:not(.electron-shell--fullscreen) .sidebar__title {
   visibility: hidden;
   opacity: 0;
+  min-width: 0;
+  padding-left: 0;
+  margin-right: 0;
 }
 
 /* Titlebar insets are measured from the window edge, but desktop page headers

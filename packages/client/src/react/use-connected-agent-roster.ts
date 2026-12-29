@@ -16,9 +16,11 @@ import { useConnectedAgentsNow } from "./use-connected-agents-now.js";
  */
 export function useConnectedAgentRoster(
   client: HostClient,
-  options: { readonly sharedDeviceName?: string | null } = {},
+  options: { readonly sharedDeviceName?: string | null; readonly observeOnly?: boolean } = {},
 ): readonly ConnectedAgentRosterLine[] | null {
-  const { connections, revoked } = useConnectedAgents(client);
+  const { connections, revoked } = useConnectedAgents(client, {
+    observeOnly: options.observeOnly ?? false,
+  });
   const now = useConnectedAgentsNow(client);
 
   return useMemo(() => {

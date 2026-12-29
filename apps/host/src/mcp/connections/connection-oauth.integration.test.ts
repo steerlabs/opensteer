@@ -8,6 +8,7 @@ import {
   createId,
   everythingAgentGrant,
   type AgentGrant,
+  type BrowserProfileId,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import {
@@ -45,7 +46,7 @@ import {
   randomUUID,
   type KeyObject,
 } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
 import { registerHostApi } from "../../server/host-api-registration.js";
 import { injectRpcRequest } from "../../server/test-host-api-request.js";
@@ -61,6 +62,7 @@ import {
   mcpBrowserCookieSeconds,
 } from "./connection-oauth.js";
 import {
+  connectionCommand,
   connectionCommandEffects,
   createConnectionRpcHandlers,
   handleConnectionCommand,
@@ -81,6 +83,7 @@ const testDirectoryIssuer = "https://accounts.example.test";
 
 async function fixture(
   options: {
+    readonly makeHostedProfile?: (key: string) => Promise<string | null>;
     readonly directory?: AgentDirectoryDocument | null;
     readonly admit?: ConnectionRoutesOptions["admit"];
     /** Public keys of the Host instances that ran this Deployment before it moved here. */
@@ -138,6 +141,14 @@ async function fixture(
   const startOAuth = () =>
     new ConnectionOAuth({
       company: withoutCompany(),
+      ...(options.makeHostedProfile
+        ? {
+            makeHostedProfile: (_owner, _runner, _name, key) =>
+              options.makeHostedProfile!(key).then((profileId) =>
+                profileId ? { profileId, made: false } : null,
+              ),
+          }
+        : {}),
       deploymentId: deployment.id,
       store: connections,
       signingKey: keys.privateKey,
@@ -499,7 +510,9 @@ integration("external MCP OAuth over HTTP", () => {
     const notices = () =>
       agentAccessNotices(f.database, f.owner.user.id, new Date(f.now())).execute();
     expect(await notices()).toMatchObject([
-      { body: "“My agent” can now use everything you allow" },
+      {
+        body: "“My agent” can now use everything you allow, except browsers made for other agents",
+      },
     ]);
     const token = await f.exchange(grant);
     expect(token.statusCode, token.body).toBe(200);
@@ -648,6 +661,10 @@ integration("external MCP OAuth over HTTP", () => {
       f.headers,
     );
     expect(removed.statusCode, removed.body).toBe(200);
+    expect(
+      (await injectRpcRequest(f.app, "connections.list", {}, f.headers)).json().data
+        .previouslyConnected,
+    ).toBe(true);
     expect(
       (
         await injectRpcRequest(f.app, "connections.list", { includeRevoked: true }, f.headers)
@@ -1235,7 +1252,7 @@ integration("external MCP OAuth over HTTP", () => {
       (await read((await f.begin({ remoteAddress: elsewhere })).requestId)).identity,
     ).toMatchObject({
       evidenceKind: "unverified",
-      detail: "an app on this computer",
+      detail: "an app on a computer",
       origins: [],
     });
 
@@ -1557,6 +1574,146 @@ integration("external MCP OAuth over HTTP", () => {
     expect((await f.status(requestId)).json()).toMatchObject({ status: "waiting" });
   });
 
+  it("checks consent before ordering a hosted browser and replays without another order", async () => {
+    const orders: string[] = [];
+    let profileId: BrowserProfileId | null = null;
+    const f = await fixture({
+      makeHostedProfile: async (key) => {
+        orders.push(key);
+        if (orders.length === 1) throw new Error("Order response lost");
+        return profileId;
+      },
+    });
+    const ownerId = f.owner.user.id;
+    const homeRunnerId = await f.enrollBrowserRunner(ownerId, "Computer");
+    const command = {
+      type: "connection.token.create" as const,
+      label: "Helper",
+      grant: { scope: "selected" as const, tasks: false, resources: [] },
+      accessMode: "approval-required" as const,
+      newBrowser: { homeRunnerId },
+      idempotencyKey: "hosted-consent",
+    };
+    await expect(f.oauth.createToken(createId("user"), command)).rejects.toThrow();
+    const reserved = await f.store.ensureEngineSignInProfile({
+      ownerId,
+      runnerId: homeRunnerId,
+      name: "Sign-in",
+    });
+    const invalid = {
+      ...command.grant,
+      resources: [{ kind: "browser-profile" as const, profileId: reserved.id }],
+    };
+    await expect(
+      f.oauth.createToken(ownerId, { ...command, grant: invalid }),
+    ).rejects.toMatchObject({ reason: "engine-sign-in-profile" });
+    const { requestId } = await f.begin();
+    const denied = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId,
+        idempotencyKey: "invalid-consent",
+        decision: {
+          ...allowWith(invalid, {
+            label: command.label,
+            confirmationCode: await f.codeOf(requestId),
+          }),
+          newBrowser: command.newBrowser,
+        },
+      },
+      f.headers,
+    );
+    expect(denied.body).toContain("engine-sign-in-profile");
+    expect(orders).toEqual([]);
+    profileId = (
+      await f.store.createBrowserProfile({
+        ownerId,
+        homeRunnerId,
+        name: "Ordered",
+        idempotencyKey: "ordered",
+      })
+    ).id;
+    await expect(f.oauth.createToken(ownerId, command)).rejects.toThrow("Order response lost");
+    const first = await f.oauth.createToken(ownerId, command);
+    expect(first.connection.grant).toMatchObject({
+      resources: [{ kind: "browser-profile", profileId }],
+    });
+    expect(await f.oauth.createToken(ownerId, command)).toEqual(first);
+    await expect(
+      f.oauth.createToken(ownerId, { ...command, label: "Different" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(orders).toEqual([expect.any(String), orders[0]]);
+    expect(
+      await f.database
+        .selectFrom("browserProfiles")
+        .select("madeForConnectionId")
+        .where("id", "=", profileId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ madeForConnectionId: null });
+  });
+
+  it("creates a distinct empty browser with each consent, including token consent", async () => {
+    const f = await fixture();
+    const homeRunnerId = await f.enrollBrowserRunner(f.owner.user.id, "Computer");
+    const begun = await f.begin();
+    const { requestId } = begun;
+    const grant = { scope: "selected" as const, tasks: false, resources: [] };
+    const newBrowser = { homeRunnerId };
+    const approval = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.authorize",
+        requestId,
+        idempotencyKey: "new-browser",
+        decision: {
+          ...allowWith(grant, { label: "Helper", confirmationCode: await f.codeOf(requestId) }),
+          newBrowser,
+          sawSignInWarning: true,
+        },
+      },
+      f.headers,
+    );
+    expect(approval.statusCode, approval.body).toBe(200);
+    await f.finish(begun);
+    const token = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      {
+        type: "connection.token.create",
+        label: "Helper",
+        grant,
+        newBrowser,
+        sawSignInWarning: true,
+        accessMode: "approval-required",
+        idempotencyKey: "new-token-browser",
+      },
+      f.headers,
+    );
+    expect(token.statusCode, token.body).toBe(200);
+    const rows = await f.database
+      .selectFrom("browserProfiles")
+      .innerJoin("agentConnections", "agentConnections.id", "browserProfiles.madeForConnectionId")
+      .select([
+        "browserProfiles.id",
+        "browserProfiles.initialized",
+        "agentConnections.grant",
+        "agentConnections.consentVersion",
+        "agentConnections.credential",
+      ])
+      .execute();
+    expect(rows.map((r) => r.credential).sort()).toEqual(["oauth", "token"]);
+    for (const row of rows) {
+      expect(row.initialized).toBe(false);
+      expect(row.consentVersion).toBe(3);
+      expect(row.grant).toMatchObject({
+        scope: "selected",
+        resources: [{ kind: "browser-profile", profileId: row.id }],
+      });
+    }
+  });
   it("keeps the AI engine sign-in profile out of a selected grant, at consent and on edit", async () => {
     const f = await fixture();
     const ownerId = f.owner.user.id;
@@ -1636,7 +1793,7 @@ integration("external MCP OAuth over HTTP", () => {
       .json()
       .data.connections.find((connection: { readonly id: string }) => connection.id === id);
     expect(row.identity).toBeDefined();
-    expect({ ...everything.json().data.connection, latestOperation: null }).toEqual(row);
+    expect({ ...everything.json().data.connection, latestOperation: null, tasks: [] }).toEqual(row);
   });
 
   it("refreshes with rotation; a retry within 30 seconds gets the same pair; reuse disconnects as the person's Disconnect does", async () => {
@@ -2284,6 +2441,70 @@ integration("external MCP OAuth over HTTP", () => {
     });
   });
 
+  it("keeps that the person read the sentence only where their app says it showed it", async () => {
+    const f = await fixture();
+    const consents = async () =>
+      (await f.database.selectFrom("agentConnections").select("consentVersion").execute()).map(
+        ({ consentVersion }) => consentVersion,
+      );
+    const token = (idempotencyKey: string, sawSignInWarning?: true) => ({
+      type: "connection.token.create" as const,
+      idempotencyKey,
+      label: "Script",
+      accessMode: "full-access" as const,
+      grant: everythingAgentGrant,
+      ...(sawSignInWarning ? { sawSignInWarning } : {}),
+    });
+    const dispatch = async (command: Readonly<Record<string, unknown>>) => {
+      const answer = await injectRpcRequest(f.app, "commands.dispatch", command, f.headers);
+      expect(answer.statusCode, answer.body).toBe(200);
+    };
+    await dispatch(token("older app"));
+    expect(await consents()).toEqual([2]);
+    // Only the person's own session says it.
+    await connectionCommand(f.oauth, token("agent", true), {
+      userId: f.owner.user.id,
+      sessionId: null,
+    });
+    expect(await consents()).toEqual([2, 2]);
+    await dispatch(token("newer app", true));
+    expect((await consents()).sort()).toEqual([2, 2, 3]);
+    for (const saw of [{}, { sawSignInWarning: true as const }]) {
+      const { requestId } = await f.begin();
+      await dispatch({
+        type: "connection.authorize",
+        idempotencyKey: requestId,
+        requestId,
+        decision: allowWith(everythingAgentGrant, {
+          confirmationCode: await f.codeOf(requestId),
+          ...saw,
+        }),
+      });
+    }
+    expect((await consents()).sort()).toEqual([2, 2, 2, 3, 3]);
+    // For a change it is the person's own screen too, not the words of a proposal.
+    const update = vi.spyOn(f.connections, "update").mockRejectedValue(new Error("asked"));
+    const change = {
+      type: "connection.update" as const,
+      idempotencyKey: "change",
+      connectionId: createId("agentConnection"),
+      expectedRevision: 1,
+      sawSignInWarning: true as const,
+    };
+    const userId = f.owner.user.id;
+    for (const owner of [
+      { userId, sessionId: f.owner.id },
+      { userId, sessionId: f.owner.id, compared: "a proposal" },
+      { userId, sessionId: null },
+    ])
+      await expect(connectionCommand(f.oauth, change, owner)).rejects.toThrow("asked");
+    expect(update.mock.calls.map(([, { sawSignInWarning }]) => sawSignInWarning)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
   it("creates person-only direct access tokens, replays idempotently, works across local and remote routes, and ends on Disconnect", async () => {
     const f = await fixture();
     const idempotencyKey = "token-create-1";
@@ -2406,6 +2627,130 @@ integration("Owner management of agent authority without recent sign-in", () => 
     const second = await f.begin();
     const approved = await approve(second.requestId, await f.codeOf(second.requestId));
     expect(approved.statusCode, approved.body).toBe(200);
+  });
+
+  it("reuses a cloud order after a concurrent edit invalidates the first transaction", async () => {
+    let place: (key: string) => Promise<string>;
+    const f = await fixture({ makeHostedProfile: (key) => place(key) });
+    const owner = f.owner.user.id;
+    const homeRunnerId = await f.enrollBrowserRunner(owner, "Computer");
+    const grant = { scope: "selected" as const, tasks: false, resources: [] };
+    const { connection } = await f.oauth.createToken(owner, {
+      type: "connection.token.create",
+      label: "Helper",
+      grant,
+      accessMode: "approval-required",
+      idempotencyKey: "cloud-edit",
+    });
+    const orders = new Map<string, string>();
+    place = async (key) => {
+      const prior = orders.get(key);
+      if (prior) return prior;
+      const profile = await f.store.createBrowserProfile({
+        ownerId: owner,
+        homeRunnerId,
+        name: "Ordered",
+        idempotencyKey: key,
+      });
+      orders.set(key, profile.id);
+      if (orders.size === 1)
+        await f.connections.update(owner, {
+          connectionId: connection.id,
+          expectedRevision: 1,
+          grant: { ...grant, tasks: true },
+        });
+      return profile.id;
+    };
+    const edit = (revision: number) =>
+      dispatch(f, {
+        type: "connection.update",
+        connectionId: connection.id,
+        expectedRevision: revision,
+        grant,
+        newBrowser: { homeRunnerId },
+        idempotencyKey: "edit-" + revision,
+      });
+    expect((await edit(1)).statusCode).toBe(409);
+    const given = await edit(2);
+    expect(given.statusCode, given.body).toBe(200);
+    expect(orders.size).toBe(1);
+    expect(given.json().data.connection.grant.resources).toEqual([
+      { kind: "browser-profile", profileId: [...orders.values()][0] },
+    ]);
+    expect(
+      await f.database
+        .selectFrom("browserProfiles")
+        .select("id")
+        .where("madeForConnectionId", "=", connection.id)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("creates and gives a browser in one edit and returns the same renamed browser later", async () => {
+    const f = await fixture();
+    expect((await f.exchange(await f.authorize("approval-required"))).statusCode).toBe(200);
+    const owner = f.owner.user.id;
+    const [agent] = await f.connections.list(owner);
+    const homeRunnerId = await f.enrollBrowserRunner(owner, "Computer");
+    const grant = { scope: "selected", tasks: false, resources: [] };
+    const edit = (key: string, revision: number, make = true) =>
+      dispatch(f, {
+        type: "connection.update",
+        connectionId: agent!.id,
+        expectedRevision: revision,
+        idempotencyKey: key,
+        grant,
+        ...(make ? { newBrowser: { homeRunnerId } } : {}),
+      });
+    const browsers = () =>
+      f.database
+        .selectFrom("browserProfiles")
+        .select(["id", "name"])
+        .where("madeForConnectionId", "=", agent!.id)
+        .execute();
+    const revision = (await edit("selected", agent!.grantRevision, false)).json().data.connection
+      .grantRevision as number;
+    expect((await edit("stale", revision + 1)).statusCode).not.toBe(200);
+    // Even a failure after inserting the profile must roll back the entire edit.
+    const refused = await dispatch(f, {
+      type: "connection.update",
+      connectionId: agent!.id,
+      expectedRevision: revision,
+      idempotencyKey: "invalid-mode",
+      grant,
+      newBrowser: { homeRunnerId },
+      accessMode: "auto-accept-edits",
+    });
+    expect(refused.statusCode).not.toBe(200);
+    expect(await browsers()).toEqual([]);
+    const response = await edit("make", revision);
+    expect(response.statusCode, response.body).toBe(200);
+    const [profile] = await browsers();
+    expect(response.json().data).toMatchObject({
+      connection: {
+        grantRevision: revision + 1,
+        grant: { resources: [{ kind: "browser-profile", profileId: profile!.id }] },
+      },
+    });
+    expect(
+      await f.database
+        .selectFrom("agentAccessNotices")
+        .select("body")
+        .where("agentConnectionId", "=", agent!.id)
+        .execute(),
+    ).toContainEqual({ body: "“My agent” can now use its own browser" });
+    await f.database
+      .updateTable("browserProfiles")
+      .set({ name: "Renamed" })
+      .where("id", "=", profile!.id)
+      .execute();
+    expect((await edit("take-away", revision + 1, false)).statusCode).toBe(200);
+    const given = await edit("give-back", revision + 2);
+    expect(given.statusCode, given.body).toBe(200);
+    expect(given.json().data.connection.grant.resources).toEqual([
+      { kind: "browser-profile", profileId: profile!.id },
+    ]);
+    expect(await browsers()).toEqual([{ id: profile!.id, name: "Renamed" }]);
   });
 
   it("allows the owner to rename, narrow and widen an agent connection", async () => {

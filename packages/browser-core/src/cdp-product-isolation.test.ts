@@ -312,3 +312,168 @@ it("refuses Debugger.setBreakpointByUrl with a non-empty condition outside expli
     }),
   ).toThrow();
 });
+
+it("tells of a request or message of the page's own without a stack it can't place", () => {
+  const worlds = new CdpProductIsolation();
+  for (const [id, name] of [
+    [1, ""],
+    [3, "Electron Isolated Context"],
+  ] as const)
+    worlds.observe("Runtime.executionContextCreated", {
+      context: { id, name, uniqueId: `world-${id}`, auxData: { frameId: "frame" } },
+    });
+  worlds.observe("Debugger.scriptParsed", { scriptId: "preload", executionContextId: 3 });
+  const stack = (scriptId: string) => ({ callFrames: [{ scriptId, functionName: "work" }] });
+  const request = (scriptId: string) => ({
+    requestId: "1",
+    request: { url: "https://site.test/x.json" },
+    initiator: { type: "script", stack: { ...stack("page"), parent: stack(scriptId) } },
+  });
+  expect(worlds.observe("Network.requestWillBeSent", request("page"))).toBe(false);
+  expect(worlds.withoutStack("Network.requestWillBeSent", request("page"))).toEqual({
+    requestId: "1",
+    request: { url: "https://site.test/x.json" },
+    initiator: { type: "script" },
+  });
+  expect(worlds.withoutStack("Network.requestWillBeSent", request("preload"))).toBeNull();
+  // Nobody announced this script either, but its address says that it is the product's.
+  expect(
+    worlds.withoutStack("Network.requestWillBeSent", {
+      ...request("page"),
+      initiator: { type: "script", url: "file:///app/preload.cjs", stack: stack("page") },
+    }),
+  ).toBeNull();
+
+  const message = (executionContextId: number) => ({
+    type: "log",
+    executionContextId,
+    args: [{ type: "string", value: "hi" }],
+    stackTrace: stack("page"),
+  });
+  expect(worlds.withoutStack("Runtime.consoleAPICalled", message(1))).toEqual({
+    type: "log",
+    executionContextId: 1,
+    args: [{ type: "string", value: "hi" }],
+  });
+  expect(worlds.withoutStack("Runtime.consoleAPICalled", message(3))).toBeNull();
+  const thrown = {
+    exceptionDetails: {
+      text: "Uncaught",
+      executionContextId: 1,
+      scriptId: "page",
+      stackTrace: stack("page"),
+    },
+  };
+  expect(worlds.withoutStack("Runtime.exceptionThrown", thrown)).toEqual({
+    exceptionDetails: { text: "Uncaught", executionContextId: 1 },
+  });
+  const { executionContextId: _world, ...unplaced } = thrown.exceptionDetails;
+  expect(worlds.withoutStack("Runtime.exceptionThrown", { exceptionDetails: unplaced })).toBeNull();
+  expect(worlds.withoutStack("Debugger.paused", { callFrames: [] })).toBeNull();
+});
+
+it("tells an agent why its script failed, without the script's traces", () => {
+  const worlds = new CdpProductIsolation();
+  const context = { id: 1, name: "", origin: "https://site.test", uniqueId: "one" };
+  worlds.observe("Runtime.executionContextCreated", { context });
+  const exception = {
+    type: "object",
+    subtype: "error",
+    className: "Error",
+    description: "Error: no button",
+    objectId: "1.1.2",
+  };
+  const place = { lineNumber: 0, columnNumber: 6 };
+  const failed = (url: string, more: object = {}) => ({
+    result: exception,
+    exceptionDetails: {
+      exceptionId: 1,
+      text: "Uncaught",
+      ...place,
+      scriptId: "12",
+      stackTrace: { callFrames: [{ functionName: "", scriptId: "12", url, ...place }] },
+      exception,
+      ...more,
+    },
+  });
+  for (const method of ["Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.awaitPromise"]) {
+    const answer = failed("");
+    worlds.observeResult(method, {}, answer);
+    expect(answer).toEqual({
+      result: exception,
+      exceptionDetails: { exceptionId: 1, text: "Uncaught", ...place, exception },
+    });
+    // One that comes from the app's own code still doesn't go at all.
+    for (const url of ["file:///app/preload.cjs", "node:electron/js2c/sandbox_bundle"])
+      expect(() => worlds.observeResult(method, {}, failed(url))).toThrow("platform state");
+  }
+  worlds.observe("Runtime.executionContextCreated", {
+    context: { ...context, id: 2, uniqueId: "two", name: "Electron Isolated Context" },
+  });
+  const inside = { exception: { ...exception, objectId: "1.2.3" } };
+  expect(() => worlds.observeResult("Runtime.evaluate", {}, failed("", inside))).toThrow(
+    "platform state",
+  );
+});
+
+it("keeps a script-created frame in the tree when its stack is unknown", () => {
+  const worlds = new CdpProductIsolation();
+  const method = "Page.frameAttached";
+  const ids = { frameId: "child", parentFrameId: "main" };
+  const stack = { callFrames: [{ scriptId: "45", url: "", functionName: "eval" }] };
+  const event = { ...ids, stack };
+  expect(worlds.observe(method, event)).toBe(false);
+  expect(worlds.withoutStack(method, event)).toEqual(ids);
+  expect(event.stack).toBe(stack);
+  expect(worlds.withoutStack(method, { ...event, executionContextId: 3 })).toBeNull();
+
+  worlds.observe("Runtime.executionContextCreated", { context: { id: 1, name: "" } });
+  worlds.observe("Debugger.scriptParsed", { scriptId: "45", executionContextId: 1 });
+  expect(worlds.observe(method, event)).toBe(true);
+});
+
+it("withholds a frame attached by a product script even in a parent stack", () => {
+  const worlds = new CdpProductIsolation();
+  worlds.observe("Runtime.executionContextCreated", {
+    context: { id: 3, name: "Electron Isolated Context" },
+  });
+  worlds.observe("Debugger.scriptParsed", { scriptId: "preload", executionContextId: 3 });
+  for (const frame of [
+    { scriptId: "preload", url: "" },
+    { scriptId: "unknown", url: "file:///app/preload.cjs" },
+    { scriptId: "unknown", url: "node:internal" },
+    { scriptId: "unknown", url: "electron:preload" },
+  ]) {
+    const event = {
+      frameId: "child",
+      parentFrameId: "main",
+      stack: { callFrames: [{ scriptId: "45" }], parent: { callFrames: [frame] } },
+    };
+    expect(worlds.observe("Page.frameAttached", event)).toBe(false);
+    expect(worlds.withoutStack("Page.frameAttached", event)).toBeNull();
+    if (frame.scriptId === "preload") {
+      const hub = new CdpProductIsolation();
+      const bare = hub.withoutStack("Page.frameAttached", event)!;
+      expect(worlds.observe("Page.frameAttached", bare)).toBe(false);
+      expect(worlds.withoutStack("Page.frameAttached", bare)).toBeNull();
+    }
+  }
+});
+
+it("keeps events and evaluation errors from bundles with absolute sourceURL names", () => {
+  const product = new CdpProductIsolation();
+  for (const url of ["/src/app.ts", String.raw`C:\proj\app.ts`]) {
+    const stack = { callFrames: [{ scriptId: "12", url }] };
+    const ids = { frameId: "web", parentFrameId: "main" };
+    expect(product.withoutStack("Page.frameAttached", { ...ids, stack })).toEqual(ids);
+    const request = { initiator: { type: "script", stack } };
+    expect(product.withoutStack("Network.requestWillBeSent", request)).toEqual({
+      initiator: { type: "script" },
+    });
+    const exception = { description: "Error: missing title" };
+    const result = { exceptionDetails: { scriptId: "12", url, stackTrace: stack, exception } };
+    product.observeResult("Runtime.evaluate", {}, result);
+    expect(result.exceptionDetails.exception).toEqual(exception);
+    expect(result.exceptionDetails).not.toHaveProperty("stackTrace");
+  }
+});

@@ -4,7 +4,7 @@
  * phone is one device; screen control is something that phone has.
  *
  * Ways this journey can fail, each checked below:
- *  1. Add a device offers more than Mac and Phone, or Add a phone hides its code, its address or
+ *  1. Add a device offers the wrong choices, or Add a phone hides its code, its address or
  *     the wait behind anything, or offers a spare phone or an Advanced section.
  *  2. A phone that signs in does not move Add a phone on to say it is added, the passing notice
  *     says it a second time, or its offer of screen control does not lead to the cable setup.
@@ -77,21 +77,28 @@ try {
       const dialog = page.locator(".dialog:not(.dialog--large)");
       const heading = () => dialog.locator(".dialog__title").innerText();
       const button = (name: string) => page.getByRole("button", { exact: true, name });
+      const addDevice = page
+        .locator(".devices__add")
+        .getByRole("button", { exact: true, name: "Add" });
 
       await check(`${label}: Add a phone shows its code and waits for the phone`, async () => {
         await page.goto(`${web.origin}${devicesPath}`, { timeout: 18_000 });
-        await button("Add a device").waitFor();
+        await addDevice.waitFor();
         await page.evaluate(() =>
           (Reflect.get(window, "opensteerMock") as MockHostClient).seedUnifiedPhones(),
         );
-        await page.getByText("Lab Pixel", { exact: true }).first().waitFor();
+        const labPixel = page.getByText("Lab Pixel", { exact: true }).first();
+        const moreDevices = page.getByRole("button", { name: /^More devices/u });
+        await labPixel.or(moreDevices).first().waitFor();
+        if (!(await labPixel.isVisible())) await moreDevices.click();
+        await labPixel.waitFor();
         await shot("devices");
-        await button("Add a device").click();
+        await addDevice.click();
         const top = await dialog.locator(".option-row__title").allInnerTexts();
         expectThat(
           { top },
-          top.join() === "Mac,Phone",
-          "Add a device offers more than Mac and Phone",
+          top.join() === "Mac,Phone,Cloud Computer",
+          "Add a device offers the wrong choices",
         );
         await shot("add-device");
         await dialog.getByRole("button", { name: /^Phone/u }).click();
@@ -143,7 +150,7 @@ try {
         `${label}: the cable chooser lists only phones without screen control`,
         async () => {
           await inPlace(page, "/settings/devices");
-          await button("Add a device").click();
+          await addDevice.click();
           await dialog.getByRole("button", { name: /^Phone/u }).click();
           await dialog.getByRole("button", { name: /^Set up screen control by cable/u }).click();
           await page.getByText("Which phone are you plugging in?").waitFor();
@@ -190,6 +197,11 @@ try {
         await dialog.getByRole("button", { name: "Done", exact: true }).click();
         await dialog.waitFor({ state: "detached" });
         await openDevice(page, title.replace(/’s screen is set up$/u, ""));
+        const deviceRules = page.locator("details.agent-options:not([open]) > summary", {
+          hasText: "Device rules for all agents",
+        });
+        await screenChoice(page).or(deviceRules).first().waitFor();
+        if (!(await screenChoice(page).isVisible())) await deviceRules.click();
         await chosen(page, "Ask first");
         return { footer, title };
       });
@@ -285,7 +297,7 @@ try {
         `${label}: an iPhone's screen in a browser says it needs the Mac app`,
         async () => {
           await page.goto(`${web.origin}/settings/devices?mock-cloud=none`, { timeout: 18_000 });
-          await button("Add a device").click();
+          await addDevice.click();
           await dialog.getByRole("button", { name: /^Phone/u }).click();
           await dialog.getByRole("button", { name: /^Set up screen control by cable/u }).click();
           await dialog.getByRole("button", { name: /^(Another )?iPhone/u }).click();

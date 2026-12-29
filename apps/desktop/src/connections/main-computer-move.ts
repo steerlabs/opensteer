@@ -436,6 +436,8 @@ export class MainComputerMove {
   readonly #now: () => number;
   /** Ends the copying under way now; it goes on where it stopped. */
   #copying: AbortController | null = null;
+  /** The move of which everything has come: it is taken over from here, however often it looks. */
+  #allArrived: string | null = null;
   #disposed = false;
 
   constructor(options: MainComputerMoveOptions) {
@@ -621,11 +623,12 @@ export class MainComputerMove {
   /**
    * What travelled ahead doesn't stay on this Mac with nobody of its account signed in, while the
    * computer it came from is certainly at work: it has all of it. The record stays, so a sign-out
-   * that doesn't happen only copies again.
+   * that doesn't happen only copies again. Once all of it is here nobody would send it again: it
+   * stays, as it does from `fetching` on.
    */
   async #emptyBeforeSignOut(): Promise<void> {
     const record = this.#ours();
-    if (record?.step !== "copying") return;
+    if (record?.step !== "copying" || this.#allArrived === record.transferId) return;
     if (!this.#atWorkElsewhere(record, this.#listedOurs())) return;
     try {
       await this.#removeBrought(record);
@@ -1070,13 +1073,16 @@ export class MainComputerMove {
     const copying = new AbortController();
     this.#copying = copying;
     try {
-      return await this.#onHome(record, () =>
-        this.#ports.home.receive(
+      return await this.#onHome(record, async () => {
+        const outcome = await this.#ports.home.receive(
           offer,
           this.#ports.files.path(record.transferId, "arrived"),
           AbortSignal.any([copying.signal, this.#abort.signal]),
-        ),
-      );
+        );
+        // Before a suspension that waits for this step goes on.
+        if (outcome === "done") this.#allArrived = record.transferId;
+        return outcome;
+      });
     } catch (error) {
       this.#fence(record);
       // Stopped by the person: what the Account says about the move is read next.

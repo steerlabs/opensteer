@@ -516,7 +516,7 @@ export function editThreadInput(
         runId: null,
         environmentId: thread.environmentId,
         actorPrincipalId: row.actorPrincipalId,
-        authoritySource: row.authoritySource,
+        authoritySource: jsonValue({ kind: "user-session", userId: input.requestedBy }),
         dispatcherId: null,
         status: "succeeded",
         lastError: null,

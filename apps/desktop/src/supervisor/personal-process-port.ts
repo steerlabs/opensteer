@@ -82,6 +82,7 @@ const maximumOneShotOutputBytes = 128 * 1_024;
 const maximumProcessDurationMs = 10 * 60_000;
 const defaultGracefulTerminationMs = 1_000;
 const defaultForceTerminationMs = 5_000;
+const maxExitWaitAfterWriteErrorMs = 250;
 
 export interface PersonalOneShotProcessOptions {
   /** The owning startup/shutdown operation. Aborting it immediately begins tree termination. */
@@ -137,10 +138,14 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
     const stderr = new BoundedPersonalLog(maximumOneShotOutputBytes, sensitiveValues);
     stdout.attach(child.stdout);
     stderr.attach(child.stderr);
-    const exited = childExit(child);
+    const exited = new Promise<Pick<PersonalProcessResult, "code" | "signal">>((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
     let timer: NodeJS.Timeout | undefined;
     let abort: (() => void) | undefined;
     const interrupted = new Promise<never>((_resolvePromise, rejectPromise) => {
+      // A child error interrupts the command. Only its exit confirms that it stopped.
+      child.once("error", rejectPromise);
       abort = () => rejectPromise(abortReason(options.signal));
       options.signal.addEventListener("abort", abort, { once: true });
       // AbortSignal does not replay an abort that lands between the pre-spawn
@@ -164,7 +169,7 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
       try {
         await terminateOwnedTree(
           child,
-          exited.catch(() => undefined),
+          exited,
           options.gracefulTerminationMs,
           options.forceTerminationMs,
         );
@@ -397,34 +402,14 @@ function managedChild(child: ChildProcess): PersonalChildProcess {
   };
 }
 
-function childExit(
-  child: PersonalChildProcess,
-): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    let settled = false;
-    child.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      rejectPromise(error);
-    });
-    child.once("exit", (code, signal) => {
-      if (settled) return;
-      settled = true;
-      resolvePromise({ code, signal });
-    });
-  });
-}
-
 async function terminateOwnedTree(
   child: PersonalChildProcess,
   exited: Promise<unknown>,
   gracefulTerminationMs: number,
   forceTerminationMs: number,
 ): Promise<void> {
-  const graceful = await commandOrExit(child, exited, "graceful");
-  if (graceful === "exited" || (await waitUntil(exited, gracefulTerminationMs))) return;
-  const forced = await commandOrExit(child, exited, "force");
-  if (forced === "exited" || (await waitUntil(exited, forceTerminationMs))) return;
+  if (await commandOrExit(child, exited, "graceful", gracefulTerminationMs)) return;
+  if (await commandOrExit(child, exited, "force", forceTerminationMs)) return;
   throw new Error("Personal runtime process tree did not stop after forced termination.");
 }
 
@@ -432,21 +417,26 @@ async function commandOrExit(
   child: PersonalChildProcess,
   exited: Promise<unknown>,
   mode: "force" | "graceful",
-): Promise<"commanded" | "exited"> {
-  return Promise.race([
-    exited.then(() => "exited" as const),
-    child.terminate(mode).then(() => "commanded" as const),
-  ]);
+  timeoutMs: number,
+): Promise<boolean> {
+  try {
+    const first = await Promise.race([
+      exited.then(() => "exited" as const),
+      child.terminate(mode).then(() => "commanded" as const),
+    ]);
+    return first === "exited" || waitUntil(exited, timeoutMs);
+  } catch (error) {
+    // The supervisor can close its control pipe just before Node reports its exit.
+    if (await waitUntil(exited, Math.min(timeoutMs, maxExitWaitAfterWriteErrorMs))) return true;
+    throw error;
+  }
 }
 
 async function waitUntil(operation: Promise<unknown>, timeoutMs: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      operation.then(
-        () => true,
-        () => true,
-      ),
+      operation.then(() => true),
       new Promise<false>((resolvePromise) => {
         timer = setTimeout(() => resolvePromise(false), timeoutMs);
         timer.unref?.();

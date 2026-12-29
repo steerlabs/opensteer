@@ -21,6 +21,13 @@ describe("trigger tool input", () => {
     });
   });
 
+  it("applies the schedule bound to a tool's cron input", () => {
+    const cron = "*,*,*,*,* 9 * * *";
+    expect(() => triggerSourceFromInput({ cron, kind: "schedule", timezone: "UTC" })).toThrow(
+      expect.objectContaining({ code: "bad_request", message: `Invalid cron expression: ${cron}` }),
+    );
+  });
+
   it("requires exactly one of at or cron for a schedule", () => {
     expect(() => triggerSourceFromInput({ kind: "schedule" })).toThrow(
       /requires exactly one of at or cron/u,

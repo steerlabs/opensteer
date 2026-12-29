@@ -1,5 +1,8 @@
 import { ofNoCompany, putCompanyInForce } from "./company.test-support.js";
-import { scheduleRanLateAfterMs } from "./trigger-store.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
+import { agentTasks, agentStops } from "./execution-authority.js";
+import { stopAgent, resumeAgent } from "./agent-work-store.js";
+import { scheduleRanLateAfterMs, triggerChatIsWaiting } from "./trigger-store.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -12,6 +15,7 @@ import {
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { randomUUID } from "node:crypto";
 import {
+  AgentConnectionIdSchema,
   everythingAgentGrant,
   HarnessIdSchema,
   ModelSelectionSchema,
@@ -232,6 +236,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     function createScheduleTrigger(
       fixture: Awaited<ReturnType<typeof createFixture>>,
       suffix: string,
+      expression = "0 9 * * *",
     ) {
       return triggers.create({
         actorThreadId: null,
@@ -247,7 +252,7 @@ integration.sequential("Trigger failure auto-pause", () => {
         source: {
           kind: "schedule",
           schedule: {
-            expression: "0 9 * * *",
+            expression,
             kind: "cron",
             timezone: "UTC",
           },
@@ -1643,6 +1648,221 @@ integration.sequential("Trigger failure auto-pause", () => {
     ).not.toBeNull();
     expect((await detail(trigger.id, fixture.userId)).trigger.status).toBe("paused");
   });
+
+  it("asks for five fields when setting a repeating schedule", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers } = storeFixture;
+    const fixture = await createFixture("cron-fields");
+    const refusal = {
+      code: "bad_request",
+      message:
+        "Use five fields (minute, hour, day, month and weekday), for example 0 9 * * MON-FRI.",
+    };
+    for (const expression of ["MON", "* MON", "* * MON", "9  *\t* *"]) {
+      await expect(createScheduleTrigger(fixture, "short", expression)).rejects.toMatchObject(
+        refusal,
+      );
+    }
+    const { trigger, revision } = await createScheduleTrigger(fixture, "daily", "@daily");
+    await expect(
+      triggers.update({
+        actorThreadId: null,
+        expectedRevisionId: revision.id,
+        ownerId: fixture.userId,
+        source: {
+          kind: "schedule",
+          schedule: { expression: "9 * * *", kind: "cron", timezone: "UTC" },
+        },
+        triggerId: trigger.id,
+      }),
+    ).rejects.toMatchObject(refusal);
+    await createScheduleTrigger(fixture, "weekdays", "@weekdays");
+    await createScheduleTrigger(fixture, "seconds", "15 * * * * *");
+  });
+
+  it("keeps the time when renaming a saved short schedule", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers, database, detail } = storeFixture;
+    const fixture = await createFixture("cron-name");
+    const { trigger, revision } = await createScheduleTrigger(fixture, "cron-name");
+    await database
+      .updateTable("triggerRevisions")
+      .set({ source: sql`jsonb_set(source, '{schedule,expression}', '"9 * * *"')` })
+      .where("id", "=", revision.id)
+      .execute();
+    const nextFireAt = new Date(Date.now() + 90_000).toISOString();
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(nextFireAt) })
+      .where("id", "=", trigger.id)
+      .execute();
+    const target = { actorThreadId: null, ownerId: fixture.userId, triggerId: trigger.id };
+    const { source } = (await detail(trigger.id, fixture.userId)).revision;
+    expect(source).toMatchObject({ schedule: { expression: "9 * * *" } });
+    const renamed = await triggers.update({
+      ...target,
+      expectedRevisionId: revision.id,
+      name: "Nine",
+    });
+    expect(renamed.trigger.nextFireAt).toBe(nextFireAt);
+    const echoed = await triggers.update({
+      ...target,
+      expectedRevisionId: renamed.revision.id,
+      name: "Nine daily",
+      source,
+    });
+    expect(echoed.revision.source).toEqual(source);
+    expect(echoed.trigger.nextFireAt).toBe(nextFireAt);
+    await expect(
+      triggers.update({
+        ...target,
+        expectedRevisionId: echoed.revision.id,
+        source: {
+          kind: "schedule",
+          schedule: { expression: "9 * * *", kind: "cron", timezone: "Europe/Berlin" },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it.for([0, 30])(
+    "keeps one run for a saved hour when the Home wakes %i seconds later",
+    async (seconds, { storeFixture }) => {
+      const { createFixture, createScheduleTrigger, triggers, database, detail, complete } =
+        storeFixture;
+      const fixture = await createFixture("saved-hour");
+      const { trigger, revision } = await createScheduleTrigger(fixture, "saved-hour");
+      await database
+        .updateTable("triggerRevisions")
+        .set({ source: sql`jsonb_set(source, '{schedule,expression}', '"9 * * *"')` })
+        .where("id", "=", revision.id)
+        .execute();
+      const due = Date.parse(trigger.nextFireAt!);
+      const pass = await triggers.claimDueSchedules(new Date(due + seconds * 1_000));
+      expect(pass.failures).toEqual([]);
+      expect(pass.occurrences).toHaveLength(1);
+      const run = pass.occurrences[0]!;
+      expect(run.event.source).toEqual({ kind: "schedule", scheduledFor: trigger.nextFireAt });
+      await complete(fixture, run, "succeeded", "saved-hour");
+      expect(await triggers.claimDueSchedules(new Date(due + 59_000))).toMatchObject({
+        changed: false,
+        occurrences: [],
+        failures: [],
+      });
+      const saved = await detail(trigger.id, fixture.userId);
+      expect(saved.occurrences).toHaveLength(1);
+      expect(saved.revision.source).toMatchObject({ schedule: { expression: "9 * * *" } });
+      expect(saved.trigger).toMatchObject({
+        status: "active",
+        nextFireAt: new Date(due + 86_400_000).toISOString(),
+      });
+      await triggers.enqueueManual({
+        actorThreadId: null,
+        ownerId: fixture.userId,
+        triggerId: trigger.id,
+      });
+      expect((await detail(trigger.id, fixture.userId)).occurrences).toHaveLength(2);
+    },
+  );
+
+  it("replaces an overlong schedule with a one-time reminder", async ({ storeFixture }) => {
+    const { createFixture, createScheduleTrigger, triggers, database } = storeFixture;
+    const fixture = await createFixture("cron-repair");
+    const { trigger, revision } = await createScheduleTrigger(fixture, "cron-repair");
+    const expression = "0".repeat(248) + " 9 * * *";
+    await database
+      .updateTable("triggerRevisions")
+      .set({ source: sql`jsonb_set(source, '{schedule,expression}', ${jsonValue(expression)})` })
+      .where("id", "=", revision.id)
+      .execute();
+
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const updated = await triggers.update({
+      actorThreadId: null,
+      expectedRevisionId: revision.id,
+      ownerId: fixture.userId,
+      source: { kind: "schedule", schedule: { kind: "at", at } },
+      triggerId: trigger.id,
+    });
+    expect(updated.trigger.nextFireAt).toBe(at);
+    expect(updated.revision.source).toMatchObject({ schedule: { kind: "at", at } });
+  });
+
+  it.for(["fields", "length"])(
+    "pauses only the schedule over the %s bound and fires all ten others in one pass",
+    async (bound, { storeFixture }) => {
+      const expression = bound === "length" ? "0".repeat(248) + " 9 * * *" : "*,*,*,*,* 9 * * *";
+      const { createFixture, createScheduleTrigger, triggers, database, detail, store } =
+        storeFixture;
+      const fixture = await createFixture("cron-bound");
+      const now = new Date();
+      const ids: TriggerId[] = [];
+      for (let i = 0; i < 11; i++) {
+        const { trigger } = await createScheduleTrigger(fixture, `cron-bound-${i}`);
+        ids.push(trigger.id);
+        await database
+          .updateTable("triggers")
+          .set({ nextFireAt: new Date(+now - 11 + i) })
+          .where("id", "=", trigger.id)
+          .execute();
+      }
+      const id = ids[5]!;
+      const running = await triggers.enqueueManual({
+        actorThreadId: null,
+        ownerId: fixture.userId,
+        triggerId: id,
+      });
+      await store.claimCommand(running.commandId, "cron-bound");
+      await triggers.startExecution({
+        commandId: running.commandId,
+        runnerBootId: "cron-bound",
+        runnerId: fixture.runnerId,
+      });
+      await database
+        .updateTable("triggerRevisions")
+        .set({ source: sql`jsonb_set(source, '{schedule,expression}', ${jsonValue(expression)})` })
+        .where("triggerId", "=", id)
+        .execute();
+
+      const pass = await triggers.claimDueSchedules(now);
+      expect(pass.failures).toEqual([]);
+      expect(pass.occurrences.map((run) => run.triggerId)).toEqual(ids.filter((key) => key !== id));
+      expect(pass.runningFirings).toMatchObject([{ occurrenceId: running.id }]);
+      const { trigger, revision } = await detail(id, fixture.userId);
+      expect(trigger).toMatchObject({
+        status: "paused",
+        nextFireAt: null,
+        pauseReason: `Invalid cron expression: ${expression}`,
+      });
+      const rows = await triggers.listForOwner({ ownerId: fixture.userId });
+      expect(rows.filter((row) => row.status === "active")).toHaveLength(10);
+      const shown = bound === "length" ? `${expression.slice(0, 254)}…` : expression;
+      expect(revision.source).toMatchObject({ schedule: { expression: shown } });
+      expect(rows.find((row) => row.id === id)?.source).toEqual(revision.source);
+      const target = { actorThreadId: null, ownerId: fixture.userId, triggerId: id };
+      await expect(
+        triggers.update({
+          ...target,
+          expectedRevisionId: revision.id,
+          name: "Renamed",
+          source: revision.source,
+        }),
+      ).rejects.toMatchObject({
+        code: "bad_request",
+        message: `Invalid cron expression: ${shown}`,
+      });
+      await expect(triggers.setStatus({ ...target, status: "active" })).rejects.toMatchObject({
+        code: "bad_request",
+        message: `Invalid cron expression: ${expression}`,
+      });
+      expect(
+        await database
+          .selectFrom("triggerRevisions")
+          .select("source")
+          .where("triggerId", "=", id)
+          .execute(),
+      ).toMatchObject([{ source: { schedule: { expression } } }]);
+      expect(await triggers.claimDueSchedules(now)).toMatchObject({ changed: false, failures: [] });
+    },
+  );
 
   it("records a due schedule on a removed task without authorizing dispatch", async ({
     storeFixture,
@@ -4921,11 +5141,9 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(await running()).toBe(1);
   });
 
-  it("ends another agent's program and watch as the company allows none, and starts the watch again after", async ({
-    storeFixture,
-  }) => {
-    const { createFixture, database, store, triggers } = storeFixture;
-    const fixture = await createFixture("company-agent-programs");
+  async function connectedPrograms(storeFixture: StoreFixture) {
+    const { createFixture, database, triggers } = storeFixture;
+    const fixture = await createFixture("connected-programs");
     const connections = new AgentConnectionStore(database);
     const connection = await connections.create({
       userId: fixture.userId,
@@ -4942,9 +5160,15 @@ integration.sequential("Trigger failure auto-pause", () => {
       .set({ originConnectionId: connection.id })
       .where("id", "=", fixture.threadId)
       .execute();
-    const create = (name: string, source: Parameters<typeof triggers.create>[0]["source"]) =>
+    const create = (
+      name: string,
+      source: Parameters<typeof triggers.create>[0]["source"],
+      actorConnectionId: string | null = connection.id,
+      ownTask = false,
+    ) =>
       triggers.create({
-        actorConnectionId: connection.id,
+        ...(actorConnectionId ? { actorConnectionId } : {}),
+        ...(ownTask ? { ownTask: true } : {}),
         actorThreadId: null,
         anchorThreadId: fixture.threadId,
         createdBy: fixture.userId,
@@ -4954,8 +5178,6 @@ integration.sequential("Trigger failure auto-pause", () => {
         source,
         ...(source.kind === "webhook" ? { webhookRouteKey: `whk_${randomUUID()}` } : {}),
       });
-    const watch = await create("A watch", { kind: "watch" });
-    const program = await create("A program", { kind: "webhook" });
     const watches = async () => {
       const { activations } = await triggers.reconcileWatchesForRunner({
         environmentId: fixture.environmentId,
@@ -4966,10 +5188,457 @@ integration.sequential("Trigger failure auto-pause", () => {
       });
       return activations.map(({ activation }) => activation);
     };
+
+    const agent = {
+      connectionId: AgentConnectionIdSchema.parse(connection.id),
+      userId: fixture.userId,
+    };
+    return {
+      fixture,
+      create,
+      watches,
+      connections,
+      agent,
+      stop: () => stopAgent(database, agent),
+      resume: () => resumeAgent(database, agent),
+    };
+  }
+
+  function locksChildrenInOrder(node: string) {
+    return (
+      node.includes("agent_connections") &&
+      node.includes("OrderByNode") &&
+      node.includes("ForNoKeyUpdate")
+    );
+  }
+
+  it("serializes Stop with both handoff and the first watch activation", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, store } = storeFixture;
+    const { fixture, agent, create, watches } = await connectedPrograms(storeFixture);
+    await create("Watch", { kind: "watch" });
+    const { trigger } = await create("Program", { kind: "webhook" });
+    const { commandId } = await triggers.enqueueManual({
+      triggerId: trigger.id,
+      actorThreadId: null,
+      ownerId: fixture.userId,
+    });
+    await store.claimCommand(commandId, "handoff");
+    // Hold Stop after locking the family, before it changes what either reader sees.
+    const barrier = pauseAfterLock(database, locksChildrenInOrder);
+    const stopping = stopAgent(barrier.database, agent);
+    try {
+      await Promise.race([
+        barrier.reached,
+        stopping.then(() => {
+          throw new Error("Stop did not lock the family first");
+        }),
+      ]);
+      const handoff = triggers
+        .startExecution({ commandId, runnerId: fixture.runnerId, runnerBootId: "boot" })
+        .catch(triggerChatIsWaiting);
+      const starting = watches();
+      await expect
+        .poll(
+          async () =>
+            (
+              await sql`select pid from pg_stat_activity where datname=current_database()
+        and wait_event_type='Lock' and query like '%client_sync_state%'`.execute(database)
+            ).rows.length,
+        )
+        .toBe(2);
+      barrier.release();
+      await stopping;
+      expect(await handoff).toBe(true);
+      expect(await agentStops(database, fixture.userId, [agent.connectionId]).execute()).toEqual([
+        { id: agent.connectionId, tasks: 0, automations: true },
+      ]);
+      expect(await starting).toEqual([]);
+      expect(barrier.conflicts).toEqual([]);
+    } finally {
+      barrier.release();
+      await stopping;
+    }
+  });
+
+  it("does not describe an expired or disconnected agent as waiting for Resume", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers } = storeFixture;
+    const { fixture, agent, create, stop, connections } = await connectedPrograms(storeFixture);
+    const { trigger } = await create("Schedule", {
+      kind: "schedule",
+      schedule: { kind: "cron", expression: "* * * * *", timezone: "UTC" },
+    });
+    await stop();
+    const ended = async () => {
+      expect(
+        (await triggers.getForOwner(trigger.id, fixture.userId, 1))?.trigger.waitingReason,
+      ).toBeNull();
+      expect(
+        (await triggers.listForOwner({ ownerId: fixture.userId }))[0]?.waitingReason,
+      ).toBeNull();
+    };
+    const expires = (expiresAt: Date) =>
+      database
+        .updateTable("agentConnections")
+        .set({ expiresAt })
+        .where("id", "=", agent.connectionId)
+        .execute();
+    await expires(new Date(Date.now() - 1000));
+    await ended();
+    await expires(new Date(Date.now() + 60000));
+    await connections.revoke(fixture.userId, agent.connectionId);
+    await ended();
+    await storeFixture.store.driveConnectionCleanups({ stopper: { stop: async () => "ended" } });
+    await connections.remove(fixture.userId, agent.connectionId);
+    await ended();
+  });
+
+  it("resumes an agent with a missed schedule over the bound", async ({ storeFixture }) => {
+    const { database, detail } = storeFixture;
+    const { fixture, create, stop, resume } = await connectedPrograms(storeFixture);
+    const { trigger } = await create("Morning", {
+      kind: "schedule",
+      schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+    });
+    await stop();
+    const expression = "*,*,*,*,* 9 * * *";
+    await database
+      .updateTable("triggerRevisions")
+      .set({ source: sql`jsonb_set(source, '{schedule,expression}', ${jsonValue(expression)})` })
+      .where("triggerId", "=", trigger.id)
+      .execute();
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(Date.now() - 60_000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    await resume();
+    expect((await detail(trigger.id, fixture.userId)).trigger).toMatchObject({
+      status: "paused",
+      nextFireAt: null,
+      pauseReason: `Invalid cron expression: ${expression}`,
+    });
+  });
+
+  it("holds schedules, queued work and watches across a restart, keeping personal and paused automations as they were", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, store, createWatchTrigger } = storeFixture;
+    const { fixture, create, watches, stop, resume } = await connectedPrograms(storeFixture);
+    const { trigger: schedule } = await create("Every minute", {
+      kind: "schedule",
+      schedule: { kind: "cron", expression: "* * * * *", timezone: "UTC" },
+    });
+    const { trigger: webhook } = await create("From outside", { kind: "webhook" });
+    const { trigger: paused } = await create("Already paused", { kind: "webhook" });
+    await triggers.setStatus({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      status: "paused",
+      triggerId: paused.id,
+    });
+    const { trigger: watch } = await create("Watch", { kind: "watch" });
+    const [first] = await watches();
+    expect(first?.triggerId).toBe(watch.id);
+    const own = await create("Personal", { kind: "webhook" }, null, true);
+    expect(
+      await database
+        .selectFrom("threads")
+        .select("originConnectionId")
+        .where("id", "=", own.trigger.anchorThreadId)
+        .executeTakeFirst(),
+    ).toEqual({ originConnectionId: null });
+    const personal = await createWatchTrigger(fixture, "personal-watch");
+    const manual = (triggerId: TriggerId) =>
+      triggers.enqueueManual({ actorThreadId: null, ownerId: fixture.userId, triggerId });
+    const before = await manual(webhook.id);
+    const due = new Date(Date.now() - 2 * 86400000);
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: due })
+      .where("id", "=", schedule.id)
+      .execute();
+    await stop();
+    const restarted = new TriggerStore(database);
+    const listed = async () => restarted.listForOwner({ ownerId: fixture.userId });
+    const rows = await listed();
+    expect(rows.find((row) => row.id === schedule.id)).toMatchObject({
+      status: "active",
+      waitingReason: "Rests while Outside agent is stopped",
+      nextFireAt: due.toISOString(),
+    });
+    expect((await restarted.getForOwner(watch.id, fixture.userId, 10))?.trigger.waitingReason).toBe(
+      "Rests while Outside agent is stopped",
+    );
+    expect(rows.find((row) => row.id === paused.id)).toMatchObject({
+      status: "paused",
+      waitingReason: null,
+    });
+    expect(await restarted.nextScheduleAt()).toBeNull();
+    const later = new Date(+due + 9 * 60_000);
+    expect((await restarted.claimDueSchedules(later)).occurrences).toEqual([]);
+    expect((await store.listPendingCommands()).some((row) => row.id === before.commandId)).toBe(
+      false,
+    );
+    expect(await store.claimCommand(before.commandId, "held")).toBeNull();
+    await expect(manual(schedule.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      restarted.enqueueWebhook({ headers: {}, method: "POST", routeKey: webhook.webhookRouteKey! }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect((await watches()).map((row) => row.triggerId)).toEqual([personal.trigger.id]);
+    const resuming = Date.now();
+    await resume();
+    expect((await listed()).find((row) => row.id === paused.id)?.status).toBe("paused");
+    expect((await listed()).find((row) => row.id === schedule.id)?.waitingReason).toBeNull();
+    expect(await restarted.claimDueSchedules(new Date(resuming))).toMatchObject({
+      changed: false,
+      occurrences: [],
+    });
+    const nextAt = await restarted.nextScheduleAt();
+    expect(nextAt!.getTime()).toBeGreaterThan(resuming);
+    expect(
+      (await restarted.claimDueSchedules(nextAt!)).occurrences.map((row) => row.triggerId),
+    ).toEqual([schedule.id]);
+    expect(await store.claimCommand(before.commandId, "back")).not.toBeNull();
+    const next = (await watches()).find((row) => row.triggerId === watch.id);
+    expect(next).toBeDefined();
+    expect(next?.id).not.toBe(first?.id);
+  });
+
+  it("holds the plugin's own program with its parent and leaves a personal one the agent edited alone", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, createScheduleTrigger } = storeFixture;
+    const { fixture, agent, connections, create, stop } = await connectedPrograms(storeFixture);
+    const ownerId = fixture.userId;
+    const bind = async (name: string) => {
+      const { pluginId } = await publishTestPlugin(database, {
+        ownerId,
+        name,
+        originConnectionId: agent.connectionId,
+        publishKey: randomUUID(),
+        pages: { sha256: "a".repeat(64), sizeBytes: 12 },
+        pageSource: "pages",
+      });
+      await connections.bindPlugin({
+        userId: ownerId,
+        pluginId,
+        subject: { kind: "connection", agentConnectionId: agent.connectionId },
+        connection: { grant: everythingAgentGrant, accessMode: "full-access" },
+        widening: "parent-delegation",
+      });
+      return database
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("pluginId", "=", pluginId)
+        .where("parentConnectionId", "=", agent.connectionId)
+        .executeTakeFirstOrThrow();
+    };
+    const child = await bind("Helper");
+    const other = await bind("Second helper");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: null })
+      .where("id", "=", fixture.threadId)
+      .execute();
+    const personal = await createScheduleTrigger(fixture, "personal");
+    await triggers.update({
+      actorThreadId: null,
+      actorConnectionId: agent.connectionId,
+      ownerId,
+      triggerId: personal.trigger.id,
+      expectedRevisionId: personal.revision.id,
+      name: "Edited",
+    });
+    const { trigger } = await create(
+      "Plugin program",
+      { kind: "schedule", schedule: { kind: "cron", expression: "* * * * *", timezone: "UTC" } },
+      child.id,
+      true,
+    );
+    // A task the plugin started is on the parent's list as well as its own.
+    await database
+      .updateTable("threads")
+      .set({ backgroundWork: sql`'{"items":[{"id":"work"}]}'::jsonb` })
+      .where("id", "=", trigger.anchorThreadId)
+      .execute();
+    for (const connectionId of [agent.connectionId, child.id]) {
+      expect(await agentTasks(database, ownerId, [connectionId]).execute()).toMatchObject([
+        { id: trigger.anchorThreadId, connectionId },
+      ]);
+    }
+    const manual = (triggerId: TriggerId) =>
+      triggers.enqueueManual({ ownerId, actorThreadId: null, triggerId });
+    await stop();
+    expect((await triggers.getForOwner(trigger.id, ownerId, 1))?.trigger.waitingReason).toBe(
+      "Rests while Outside agent is stopped",
+    );
+    await expect(manual(trigger.id)).rejects.toMatchObject({ code: "forbidden" });
+    // A binding made during the Stop has no timestamp of its own.
+    await database
+      .updateTable("agentConnections")
+      .set({ stoppedAt: null })
+      .where("id", "=", child.id)
+      .execute();
+    await expect(manual(trigger.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(manual(personal.trigger.id)).resolves.toMatchObject({ status: "pending" });
+    const target = { threadId: trigger.anchorThreadId, requestedBy: ownerId };
+    const { store } = storeFixture;
+    const sent = await store.enqueueThreadInput({
+      ...target,
+      source: { kind: "human" },
+      content: [{ type: "text", text: "Continue" }],
+      policy: "queue",
+      idempotencyKey: "continue-plugin",
+    });
+    expect(sent.run).toBeNull();
+    expect((await store.getThreadInputQueue(target)).items[0]?.input.waitingReason).toBe(
+      "Resume Outside agent to go on.",
+    );
+    const beforeResume = Date.now();
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(beforeResume - 2 * 86400000) })
+      .where("id", "=", trigger.id)
+      .execute();
+    const barrier = pauseAfterLock(database, locksChildrenInOrder);
+    const resuming = resumeAgent(barrier.database, agent);
+    try {
+      await Promise.race([
+        barrier.reached,
+        resuming.then(() => {
+          throw new Error("Resume did not lock the family first");
+        }),
+      ]);
+    } finally {
+      barrier.release();
+      await resuming;
+    }
+    expect(
+      await database
+        .selectFrom("runs")
+        .select("connectionId")
+        .where("threadId", "=", target.threadId)
+        .execute(),
+    ).toEqual([{ connectionId: child.id }]);
+    expect(
+      (
+        await database
+          .selectFrom("agentConnections")
+          .select("stoppedAt")
+          .where("id", "=", other.id)
+          .executeTakeFirstOrThrow()
+      ).stoppedAt,
+    ).toBeNull();
+    const next = (await triggers.getForOwner(trigger.id, ownerId, 1))?.trigger.nextFireAt;
+    expect(Date.parse(next!)).toBeGreaterThan(beforeResume);
+    await expect(manual(trigger.id)).resolves.toMatchObject({ status: "pending" });
+  });
+
+  it("interrupts work already sent, and retries an unsent handoff with a fresh generation even after a quick Resume", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, store } = storeFixture;
+    const { fixture, create, stop, resume } = await connectedPrograms(storeFixture);
+    const begin = async (name: string) => {
+      const { trigger } = await create(name, { kind: "webhook" });
+      const occurrence = await triggers.enqueueManual({
+        actorThreadId: null,
+        ownerId: fixture.userId,
+        triggerId: trigger.id,
+      });
+      const dispatch = {
+        commandId: occurrence.commandId,
+        runnerBootId: "test-boot",
+        runnerId: fixture.runnerId,
+      };
+      expect(await store.claimCommand(dispatch.commandId, "first")).not.toBeNull();
+      const { executionGeneration } = await triggers.startExecution(dispatch);
+      const binding = {
+        environmentId: fixture.environmentId,
+        executionGeneration,
+        occurrenceId: occurrence.id,
+        requestedBy: fixture.userId,
+        runnerBootId: dispatch.runnerBootId,
+        runnerId: fixture.runnerId,
+        threadId: fixture.threadId,
+      };
+      return { dispatch, binding };
+    };
+    const sent = await begin("Sent");
+    await store.markCommandFrameSent(sent.dispatch.commandId);
+    const unsent = await begin("Handing off");
+    await stop();
+    await resume();
+    expect((await triggers.listPausedRunningFirings()).map((row) => row.occurrenceId)).toContain(
+      sent.binding.occurrenceId,
+    );
+    await expect(triggers.assertActiveExecutionBinding(sent.binding)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    const restarted = new TriggerStore(database);
+    await restarted.completeExecution({
+      ...sent.dispatch,
+      executionGeneration: sent.binding.executionGeneration,
+      output: {
+        occurrenceId: sent.binding.occurrenceId,
+        completedAt: new Date().toISOString(),
+        error: "Lost contact",
+        exitCode: null,
+        result: null,
+        status: "unknown",
+        stderr: "",
+        stdout: "",
+      },
+    });
+    expect(
+      (
+        await restarted.attachRunnerFirings({
+          ...sent.dispatch,
+          dispatchingOccurrenceIds: [unsent.binding.occurrenceId],
+          firings: [{ ...sent.binding, terminal: false }],
+        })
+      ).results,
+    ).toMatchObject([{ status: "revoked" }]);
+    expect(
+      await triggers
+        .assertActiveExecutionBinding({ ...unsent.binding, rejectHeldAnchor: true })
+        .catch(triggerChatIsWaiting),
+    ).toBe(true);
+    expect(
+      await store.markCommandFrameSent(unsent.dispatch.commandId).catch(triggerChatIsWaiting),
+    ).toBe(true);
+    await triggers.recordOccurrenceNotAdmitted(
+      unsent.binding.occurrenceId,
+      unsent.binding.executionGeneration,
+    );
+    await store.retryCommand(unsent.dispatch.commandId, new Error("Not sent"), {
+      provenNotStarted: true,
+    });
+    expect(await store.claimCommand(unsent.dispatch.commandId, "again")).not.toBeNull();
+    const next = await triggers.startExecution(unsent.dispatch);
+    expect(next.executionGeneration).toBe(unsent.binding.executionGeneration + 1);
+    await store.markCommandFrameSent(unsent.dispatch.commandId);
+    await triggers.assertActiveExecutionBinding({
+      ...unsent.binding,
+      executionGeneration: next.executionGeneration,
+    });
+  });
+
+  it("ends another agent's program and watch as the company allows none, and starts the watch again after", async ({
+    storeFixture,
+  }) => {
+    const { database, store, triggers } = storeFixture;
+    const { fixture, connections, agent, create, watches } = await connectedPrograms(storeFixture);
+    const watch = await create("A watch", { kind: "watch" });
+    const program = await create("A program", { kind: "webhook" });
     const [running] = await watches();
     expect(running?.triggerId).toBe(watch.trigger.id);
     const firing = await triggers.enqueueManual({
-      actorConnectionId: connection.id,
+      actorConnectionId: agent.connectionId,
       actorThreadId: null,
       ownerId: fixture.userId,
       triggerId: program.trigger.id,
@@ -4997,7 +5666,9 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(stopped.toSorted()).toEqual([`occurrence ${firing.id}`, `watch ${running!.id}`]);
     expect(await watches()).toEqual([]);
     // The agent's automations are as they were, and its connection stands.
-    expect((await connections.list(fixture.userId)).map(({ id }) => id)).toEqual([connection.id]);
+    expect((await connections.list(fixture.userId)).map(({ id }) => id)).toEqual([
+      agent.connectionId,
+    ]);
 
     // Whichever comes first with the limit gone, the cleanup or the watch, it runs again.
     putCompanyInForce(database, null);

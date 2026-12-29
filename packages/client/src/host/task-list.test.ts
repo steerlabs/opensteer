@@ -91,16 +91,22 @@ it("builds just the changed working row when a reply arrives", () => {
   expect(reads).toBeLessThanOrEqual(6);
 });
 
-it("says stopped only for an interrupted run with no newer work", () => {
+it("says stopped for a paused task or an interrupted run with no newer work", () => {
   const task = entry(1, "Review", "idle", 1, 1);
   const current = (change: Partial<ThreadSummary>) =>
     taskList(snapshot([{ ...task, thread: { ...task.thread, ...change } }])).open[0]!;
   const stopped = current({ latestRunStatus: "interrupted" });
   expect(stopped).toMatchObject({ tone: "stopped", stopped: true, line: "Stopped" });
+  expect(current({ latestRunStatus: "interrupted", queuedForAgent: "Helper" })).toMatchObject({
+    tone: "waiting",
+    stopped: false,
+    line: "Queued · Resume Helper to go on.",
+    workLine: "Queued · Resume Helper to go on.",
+  });
   expect(taskRowLabel(stopped)).toMatch(/, stopped$/u);
   expect(current({ latestRunStatus: "interrupted", status: "running" }).tone).toBe("working");
   expect(current({ latestRunStatus: "completed" }).tone).toBe("finished");
-  expect(current({ inputQueuePaused: true }).tone).toBe("finished");
+  expect(current({ inputQueuePaused: true }).tone).toBe("stopped");
 });
 
 it("moves a snoozed row out of its group until the Home wakes it", () => {
@@ -414,8 +420,8 @@ describe("taskList", () => {
     );
     expect(list.open).toEqual([
       expect.objectContaining({
-        tone: "finished",
-        line: "Got halfway",
+        tone: "stopped",
+        line: "Stopped",
         stopped: true,
         unread: false,
         quiet: true,
@@ -1037,11 +1043,11 @@ describe("taskWaitingReason", () => {
       ]),
     );
     expect(list.open.find((row) => row.title === "Stopped parent")).toMatchObject({
-      tone: "finished",
+      tone: "stopped",
       stopped: true,
       quiet: true,
       workLine: null,
-      line: "Paused.",
+      line: "Stopped",
     });
     expect(list.open.find((row) => row.title === "Waiting parent")).toMatchObject({
       tone: "waiting",

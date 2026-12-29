@@ -1,6 +1,7 @@
 import {
   AccessDecisionSchema,
   AgentConnectionIdSchema,
+  BrowserProfileIdSchema,
   ComputerAppIdentityViewSchema,
   DesktopAppIdentitySchema,
   DeviceFeatureSchema,
@@ -329,9 +330,40 @@ export const AccessPluginViewSchema = z.object({
 });
 export type AccessPluginView = z.infer<typeof AccessPluginViewSchema>;
 
+/**
+ * Who, besides the person's own tasks, can reach each browser and device now, as the Home holds
+ * their access: what a list says of a thing, never worked out from a grant. Whoever the person
+ * stopped is not in it, and neither is anyone a device's own rule keeps out.
+ */
+const reached = {
+  /** The person's own tasks may use it. */
+  tasks: z.boolean(),
+  agents: agentsView,
+};
+export const AccessReachViewSchema = z.object({
+  /** The Home records ownership when it creates a local browser during consent. */
+  localBrowserConsent: z.literal(true).optional(),
+  browserOnUpdate: z.literal(true).optional(),
+  /** Everything and a whole computer leave out browsers made for other agents. */
+  separateAgentBrowsers: z.literal(true).optional(),
+  browsers: z
+    .array(
+      z.object({
+        profileId: BrowserProfileIdSchema,
+        ...reached,
+        withoutAsking: z.array(AgentConnectionIdSchema).max(200).optional(),
+      }),
+    )
+    .max(1_000),
+  devices: z.array(z.object({ deviceId, ...reached })).max(200),
+});
+export type AccessReachView = z.infer<typeof AccessReachViewSchema>;
+
 export const AccessViewSchema = z.object({
   devices: z.array(AccessDeviceViewSchema).max(200),
   plugins: z.array(AccessPluginViewSchema).max(500),
+  /** The person's alone: absent for every agent, and from a Home older than this. */
+  reach: AccessReachViewSchema.optional(),
 });
 export type AccessView = z.infer<typeof AccessViewSchema>;
 

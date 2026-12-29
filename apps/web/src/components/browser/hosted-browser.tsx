@@ -21,7 +21,7 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
-import { Frame } from "./hosted-frame.js";
+import { actsInPage, Frame } from "./hosted-frame.js";
 import { Icon } from "../icon.js";
 import { type ReportFailure } from "../use-action.js";
 
@@ -155,6 +155,7 @@ export function HostedBrowserView({
   const missing = useHostedMissing(client, browser);
   const state = useHostedState(browser);
   const stageRef = useRef<HTMLDivElement>(null);
+  const follow = useRef<((tabId: string) => void) | null>(null);
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
   const id = browser.guest(tabId ?? undefined);
@@ -189,6 +190,7 @@ export function HostedBrowserView({
   const pendingUrl = !tab && !asleep ? (place?.tab.url ?? browser.openingUrl ?? "") : "";
   const shownUrl = url || pendingUrl;
   const shownTitle = tab?.title || (!asleep ? place?.title || pendingUrl : "");
+  const blank = live && url === "about:blank";
   const key = tabId ?? TabIdSchema.parse("opening");
   useBrowserCommandKeys({
     autofillShown: false,
@@ -239,10 +241,15 @@ export function HostedBrowserView({
   }, [id]);
   useEffect(
     () =>
-      browser.onTabSwitch(visible ? id : undefined, (tabId) =>
-        nav.showPlace({ kind: "tab", tabId }),
-      ),
-    [browser, id, nav, visible],
+      browser.onTabSwitch(visible ? id : undefined, (next) => {
+        // The person's own: the page they just acted in opened it (the browser is in it already),
+        // and no agent works there.
+        const agents = tabId ? client.getSnapshot().tabs.get(tabId)?.usedBy.length : 0;
+        if (!agents && browser.inputTab() === browser.guest(next) && actsInPage(stageRef.current))
+          follow.current?.(next);
+        nav.showPlace({ kind: "tab", tabId: next }, { follows: true, unasked: true });
+      }),
+    [browser, client, id, nav, tabId, visible],
   );
   const retryMessage = hostedRetryMessage(state.phase);
   // Selecting a sleeping page opens it at once, so a browser that is not there fails to open first.
@@ -327,7 +334,7 @@ export function HostedBrowserView({
                 </span>
               ) : null
             }
-            focusAddress={live && url === "about:blank"}
+            focusAddress={blank}
             find={
               finding && caps.find
                 ? {
@@ -369,7 +376,9 @@ export function HostedBrowserView({
             style={asleep ? { visibility: "hidden" } : undefined}
           >
             <Frame
+              blank={blank}
               browser={browser}
+              follow={follow}
               tabId={asleep ? undefined : (tabId ?? undefined)}
               shown={visible && !missing.erased && (!asleep || opening)}
               wasChosen={nav.wasChosen}

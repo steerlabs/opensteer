@@ -1,5 +1,8 @@
 import {
   AgentLiveSchema,
+  agentReasonLine,
+  TabIdSchema,
+  type AgentCommandActivity,
   AgentOperationIdSchema,
   DeviceIdSchema,
   RequestIdSchema,
@@ -44,12 +47,16 @@ const studioMac = {
   name: "Studio Mac",
 };
 
-function profile(
-  name: string,
-  profileId = "bpr_00000000-0000-4000-8000-000000000003",
-): AgentOperationTarget {
+/** The sample browsers, by the ids the sample Home lists them under (`mock-places`). */
+const profileIds: Readonly<Record<string, string>> = {
+  Personal: "bpr_00000000-0000-4000-8000-000000000001",
+  Work: "bpr_00000000-0000-4000-8000-000000000002",
+  Shopping: "bpr_00000000-0000-4000-8000-000000000003",
+  Travel: "bpr_00000000-0000-4000-8000-000000000005",
+};
+function profile(name: string): AgentOperationTarget {
   return {
-    grant: { kind: "browser-profile", profileId },
+    grant: { kind: "browser-profile", profileId: profileIds[name] ?? profileIds.Shopping! },
     name,
     device: studioMac,
   };
@@ -94,6 +101,7 @@ export interface MockAgentTab {
 }
 
 export interface MockAgentWork {
+  readonly commands: readonly AgentCommandActivity[];
   /** Every agent's operations, each by the connection that ran it. */
   readonly operations: readonly {
     readonly connectionId: AgentConnectionId;
@@ -200,6 +208,12 @@ export function mockAgentWork(input: {
       minutesAgo,
     );
 
+  const page = (id: string, title: string) => ({
+    tabId: TabIdSchema.parse(id),
+    title,
+    site: "example.test",
+  });
+  const notes = page("tab_notes", "Pickup notes");
   // What each agent did, as `connections.activity` reads it.
   if (!livePanel) {
     add(
@@ -209,13 +223,23 @@ export function mockAgentWork(input: {
         12,
       ),
       op(
-        { tool: "tab_open", target: lisbon, mode: "full-access", decision: { by: "full-access" } },
+        {
+          tool: "tab_open",
+          target: lisbon,
+          page: notes,
+          mode: "full-access",
+          decision: { by: "full-access" },
+        },
         11,
       ),
       op(
         {
           tool: "browser_use",
           target: lisbon,
+          page: notes,
+          agentReason: "Check the pickup time",
+          canReadCalls: true,
+          failure: { from: "work", words: "No time was listed." },
           mode: "auto",
           decision: { by: "person", requestId: mockAgentOperationRequestId },
           outcome: "failed",
@@ -227,6 +251,9 @@ export function mockAgentWork(input: {
         {
           tool: "browser_use",
           target: lisbon,
+          page: page("tab_orders", "Orders"),
+          canReadCalls: true,
+          ending: "contact-lost",
           mode: "full-access",
           decision: { by: "full-access" },
           outcome: "unknown",
@@ -239,6 +266,7 @@ export function mockAgentWork(input: {
         {
           tool: "browser_use",
           target: lisbon,
+          agentReason: "Check the opening times",
           mode: "full-access",
           decision: { by: "full-access" },
           outcome: null,
@@ -265,7 +293,18 @@ export function mockAgentWork(input: {
   if (!history)
     add(
       agents.stopped,
-      op({ tool: "tab_open", target: profile("Personal") }, 90),
+      op(
+        {
+          tool: "browser_use",
+          target: profile("Personal"),
+          page: page("tab_calendar", "Calendar"),
+          state: "unknown",
+          outcome: "unknown",
+          ending: "stopped",
+          canReadCalls: true,
+        },
+        90,
+      ),
       op(
         {
           tool: "browser_use",
@@ -354,8 +393,8 @@ export function mockAgentWork(input: {
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 11);
     const todayAge = (input.now.getTime() - today.getTime()) / 120_000;
     const yesterdayAge = (input.now.getTime() - yesterday.getTime()) / 60_000;
-    const travel = profile("Travel", "bpr_00000000-0000-4000-8000-000000000002");
-    const work = profile("Work", "bpr_00000000-0000-4000-8000-000000000001");
+    const travel = profile("Travel");
+    const work = profile("Work");
     add(
       agents.quiet,
       op({ tool: "tab_list", target: travel }, yesterdayAge + 30),
@@ -384,7 +423,10 @@ export function mockAgentWork(input: {
       operations: acting
         ? operations
             .filter(({ outcome, state }) => outcome === null && state === "handed-off")
-            .map(({ id, tool, target, handedOffAt, createdAt }) => ({
+            .map(({ id, tool, target, handedOffAt, createdAt, agentReason }, i, all) => ({
+              ...(agentReason && i === all.length - 1
+                ? { agentReason: agentReasonLine(agentReason) }
+                : {}),
               id,
               tool,
               target,
@@ -511,6 +553,20 @@ export function mockAgentWork(input: {
     status: "pending",
   });
   return {
+    commands: !livePanel
+      ? [
+          {
+            id: "cmd_notes",
+            type: "thread.start",
+            sentence: "Started a task",
+            task: { id: "thr_notes", title: "Write the pickup notes" },
+            status: "done",
+            outcome: null,
+            requestId: null,
+            createdAt: at(5),
+          },
+        ]
+      : [],
     operations: [...byAgent].flatMap(([connectionId, operations]) =>
       operations.map((operation) => ({ connectionId, operation })),
     ),

@@ -17,6 +17,12 @@ const state = vi.hoisted(() => ({
   sheet: null as ComponentProps<typeof ConnectAgentSheet> | null,
 }));
 
+vi.mock("expo-file-system", () => ({
+  File: class {
+    exists = false;
+  },
+  Paths: { cache: "cache" },
+}));
 vi.mock("react-native", () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
@@ -61,16 +67,6 @@ vi.mock("@react-navigation/native", () => ({
     goBack: state.goBack,
     getState: () => undefined,
   }),
-}));
-// Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what the list asks.
-vi.mock("../top-level.js", () => ({
-  enterTopLevel: (
-    navigation: { dispatch: (action: object) => void },
-    target: { name: string; params: object },
-  ) => {
-    navigation.dispatch({ type: "ENTER", payload: target });
-    return true;
-  },
 }));
 vi.mock("./deployment-gate.js", async () =>
   (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.host),
@@ -145,6 +141,7 @@ async function open(
   client: MockHostClient,
   items = new Map<string, WorkspaceList>(),
   native = false,
+  connect?: "choose" | "chatgpt" | "claude",
 ) {
   host = client;
   state.host = client;
@@ -162,7 +159,11 @@ async function open(
           <SheetChromeContext value={native ? { top: 64, setOptions: () => undefined } : null}>
             <AgentsScreen
               route={
-                { key: "agents", name: "Agents", params: { deploymentId: "deployment-a" } } as never
+                {
+                  key: "agents",
+                  name: "Agents",
+                  params: { deploymentId: "deployment-a", connect },
+                } as never
               }
             />
           </SheetChromeContext>
@@ -242,15 +243,14 @@ describe("the list of agents on the phone", () => {
     await vi.waitFor(() => expect(rows(page).length).toBe(6));
     // Names plain, never quoted; no section names, no state words of their own.
     expect(page.textContent).not.toMatch(/[“”]/u);
-    expect(page.textContent?.replace("Connected agents", "")).not.toMatch(
-      /Connected|Disconnected/u,
-    );
+    expect(page.textContent).not.toMatch(/Connected|Disconnected/u);
     // At work: ringed, a green dot, where it works on the first line and the step under it.
     const claude = rowNamed(page, "Claude, working")!;
     expect(claude.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("true");
     expect(claude.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("green");
     expect(claude.textContent).toContain("Travel");
-    expect(claude.getAttribute("aria-label")).toMatch(/^Claude, working in Travel on Studio Mac/u);
+    expect(claude.textContent).toContain("Check the opening times");
+    expect(claude.getAttribute("aria-label")).toMatch(/^Claude, working in Travel/u);
     // Stopped by the person: a ring rather than a dot, and its line says so.
     const stopped = rowNamed(page, "AgentPay")!;
     expect(stopped.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("false");
@@ -277,17 +277,17 @@ describe("the list of agents on the phone", () => {
     expect(page.querySelector('[data-testid="agents-split"]')).toBeNull();
   });
 
-  it("enters a working agent's one thread as a root, which takes the sheet away with it", async () => {
+  it("opens a working agent’s page with its activity and Stop", async () => {
     const client = seeded();
     client.mockAgentWork();
     const page = await open(client);
     await vi.waitFor(() => expect(rowNamed(page, "Claude, working")).toBeDefined());
     await act(async () => rowNamed(page, "Claude, working")!.click());
-    expect(state.goBack).not.toHaveBeenCalled();
-    expect(state.dispatch.mock.calls[0]?.[0].type).toBe("ENTER");
+    expect(state.goBack).toHaveBeenCalledOnce();
+    expect(state.dispatch.mock.calls[0]?.[0].type).toBe("PUSH");
     expect(pushed()).toEqual([
       {
-        name: "AgentView",
+        name: "ConnectedAgent",
         params: {
           deploymentId: "deployment-a",
           connectionId: mockAgentWorkAgents.working,
@@ -317,13 +317,13 @@ describe("the list of agents on the phone", () => {
     ]);
   });
 
-  it("opens the thread of an agent with nothing under way, never Settings", async () => {
+  it("opens a quiet agent’s page to adjust its access", async () => {
     const page = await open(seeded());
     await vi.waitFor(() => expect(rowNamed(page, "AgentPay")).toBeDefined());
     await act(async () => rowNamed(page, "AgentPay")!.click());
     expect(pushed()).toEqual([
       {
-        name: "AgentView",
+        name: "ConnectedAgent",
         params: { deploymentId: "deployment-a", connectionId: expect.stringMatching(/^mcn_/u) },
       },
     ]);
@@ -351,12 +351,24 @@ describe("the list of agents on the phone", () => {
     ]);
   });
 
+  it.each(["choose", "chatgpt", "claude"] as const)(
+    "opens %s from New task once, after the Home is ready",
+    async (connect) => {
+      await open(seeded(), new Map(), false, connect);
+      await vi.waitFor(() => expect(state.sheet?.open).toBe(true));
+      expect(state.sheet?.picked).toBe(connect === "choose" ? null : connect);
+      await act(async () => state.sheet?.onClose());
+      expect(state.sheet?.open).toBe(false);
+    },
+  );
+
   it("opens Connect over the list, and Manage agents in Settings", async () => {
     const page = await open(seeded());
     await vi.waitFor(() => expect(button(page, "Connect an agent")?.disabled).toBe(false));
     expect(state.sheet?.open).toBe(false);
     await act(async () => button(page, "Connect an agent")!.click());
     expect(state.sheet?.open).toBe(true);
+    expect(state.sheet).not.toHaveProperty("plan");
     // Connect stands over the list: the list stays open beneath it.
     expect(state.goBack).not.toHaveBeenCalled();
     await act(async () => button(page, "Manage agents")!.click());
@@ -408,7 +420,7 @@ describe("the list of agents on the phone", () => {
 
   it("closes from its bar", async () => {
     const page = await open(seeded());
-    expect(page.textContent).toContain("Connected agents");
+    expect(page.textContent).toContain("Agents");
     await act(async () => button(page, "Close")!.click());
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
@@ -422,3 +434,23 @@ const grok: AgentConnectionConsent = {
   resource: "https://home.example/mcp",
   expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
 };
+
+it("shows a service mark on a waiting row only for a verified sign-in started here", async () => {
+  const { signInAgentRow } = await import("./agent-row-model.js");
+  const claude = mockConnectedAgents("seeded").connections.find(({ label }) => label === "Claude")!;
+  const claim = {
+    ...grok,
+    clientName: "Claude",
+    redirectUri: "https://claude.ai/api/mcp/auth_callback",
+    createdAt: new Date().toISOString(),
+    expected: true,
+  };
+  const verified = {
+    ...claim,
+    identity: claude.identity!,
+    identityAtConsent: claude.identityAtConsent!,
+  };
+  expect(signInAgentRow(claim).mark.providerId).toBeNull();
+  expect(signInAgentRow({ ...verified, expected: false }).mark.providerId).toBeNull();
+  expect(signInAgentRow(verified).mark.providerId).toBe("anthropic");
+});

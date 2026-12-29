@@ -612,9 +612,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             ceiling,
           );
     if (!runAccessMode) throw new CommandDispatchError(notAllowedBy(company!.policy!), "failed");
-    // A selected lineage reads only the places its grant reaches, in every message it is sent.
-    const filterPart = selectedGrant
-      ? await grantedContent(this.#store.database, command.requestedBy, selectedGrant, parts)
+    // A connection reads only the places it can reach, in every message it is sent.
+    const filterPart = lineageGrant
+      ? await grantedContent(this.#store.database, command.requestedBy, lineageGrant, parts)
       : undefined;
     const scrub = <Message extends { readonly content: readonly ContentPart[] }>(
       messages: readonly Message[],
@@ -651,6 +651,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         threadId: context.thread.id,
       })
       .catch(async (error: unknown) => {
+        if (connectionIsWaiting(error)) throw chatRunHeld();
         if (error instanceof OpensteerError && error.reason === "earlier-boots-not-contained") {
           await this.#store.failCommand(
             command.id,
@@ -954,16 +955,21 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         // The Runner can report placement before the engine emits run.started.
         // Subscribe before sending, keeping the grant check last.
         await this.#onRunBound?.(context.run.id, binding.bindingGeneration);
-        await this.#store.assertActiveGrant({
-          bindingGeneration: binding.bindingGeneration,
-          grantId: binding.grantId,
-          environmentId: context.run.environmentId,
-          requestedBy: context.run.requestedBy,
-          runId: context.run.id,
-          runnerBootId: identity.bootId,
-          runnerId: identity.runnerId,
-          threadId: context.thread.id,
-        });
+        await this.#store
+          .assertActiveGrant({
+            bindingGeneration: binding.bindingGeneration,
+            grantId: binding.grantId,
+            environmentId: context.run.environmentId,
+            requestedBy: context.run.requestedBy,
+            runId: context.run.id,
+            runnerBootId: identity.bootId,
+            runnerId: identity.runnerId,
+            threadId: context.thread.id,
+          })
+          .catch((error: unknown) => {
+            if (connectionIsWaiting(error)) throw chatRunHeld();
+            throw error;
+          });
         const access = await this.#store.database
           .selectNoFrom(environmentAgentsOff(context.run.environmentId).as("off"))
           .executeTakeFirstOrThrow();
@@ -1196,7 +1202,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         },
         // Z4: Stamp frame_sent_at at the point of no return inside RunnerRegistry.dispatch,
         // after every refusing check (offline, connection replaced, agents stopped, aborted).
-        beforeWireSend: () => this.#store.markCommandFrameSent(command.id),
+        beforeWireSend: () => heldIfWaiting(() => this.#store.markCommandFrameSent(command.id)),
         ...(notAdmitted ? { onNotAdmitted: notAdmitted } : {}),
       });
     } finally {

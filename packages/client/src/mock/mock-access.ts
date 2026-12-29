@@ -1,3 +1,4 @@
+import { machineSelfRunnerId } from "../host/device-projection.js";
 import {
   agentGrantAccess,
   allTools,
@@ -93,7 +94,10 @@ function firstRules(machine: MachineSummary): AccessDeviceView {
     revision: "1",
     access: !main && policy?.use === false ? "none" : (machine.access?.preset ?? "allow"),
     changed: 0,
-    apps: phone ? null : { rule: "allow", own: null, canAllowAll: platform === "macos", set: [] },
+    apps:
+      phone || (main && platform !== "macos" && !machine.computerUse)
+        ? null
+        : { rule: "allow", own: null, canAllowAll: platform === "macos", set: [] },
     files: phone
       ? null
       : {
@@ -209,10 +213,23 @@ export class MockAccess {
     this.#devices.set(deviceId, view.devices[0]!);
   }
 
-  read(connections: readonly AgentConnection[]): AccessView {
-    const agents = (reaches: (grant: AgentGrant) => boolean) =>
+  /** `profiles`: the browsers, each with the Runner it lives on, for who can reach which. */
+  read(
+    connections: readonly AgentConnection[],
+    profiles: readonly {
+      readonly id: string;
+      readonly homeRunnerId: string | null;
+      readonly madeFor?: string | undefined;
+      readonly keptFromAgents?: boolean | undefined;
+    }[] = [],
+  ): AccessView {
+    const machines = this.#machines();
+    const shut = (id: string | undefined) =>
+      id !== undefined && !this.device(id)?.main && this.device(id)?.access === "none";
+    type Reaches = (grant: AgentGrant, connectionId: string) => boolean;
+    const agents = (reaches: Reaches) =>
       connections.flatMap((agent) =>
-        agent.grant && reaches(agent.grant) && !agent.revokedAt
+        agent.grant && reaches(agent.grant, agent.id) && !agent.revokedAt
           ? [
               {
                 connectionId: agent.id,
@@ -222,7 +239,43 @@ export class MockAccess {
             ]
           : [],
       );
+    const reached = (id: string | undefined, reaches: Reaches) => ({
+      tasks: !shut(id),
+      agents: shut(id)
+        ? []
+        : agents(reaches).filter(
+            ({ connectionId }) => !connections.find(({ id }) => id === connectionId)?.stoppedAt,
+          ),
+    });
     return AccessViewSchema.parse({
+      reach: {
+        localBrowserConsent: true,
+        browserOnUpdate: true,
+        separateAgentBrowsers: true,
+        devices: machines.map(({ id }) => ({
+          deviceId: id,
+          ...reached(id, (grant) => reachesDevice(grant, id)),
+        })),
+        browsers: profiles.map(({ id: profileId, homeRunnerId, madeFor, keptFromAgents }) => {
+          const device = machines.find(
+            (machine) => homeRunnerId !== null && machineSelfRunnerId(machine) === homeRunnerId,
+          )?.id;
+          return {
+            profileId,
+            ...reached(device, (grant, connectionId) => {
+              const included = !keptFromAgents && (!madeFor || madeFor === connectionId);
+              if (grant.scope === "everything") return included;
+              return (
+                agentGrantAccess(grant, { kind: "browser-profile", profileId }) !== null ||
+                (included &&
+                  grant.resources.some(
+                    (held) => held.kind === "device" && held.deviceId === device,
+                  ))
+              );
+            }),
+          };
+        }),
+      },
       devices: this.#machines().flatMap(({ id }) => {
         const device = this.device(id);
         return device ? [{ ...device, agents: agents((grant) => reachesDevice(grant, id)) }] : [];

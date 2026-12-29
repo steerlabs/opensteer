@@ -35,6 +35,30 @@ export function assertCompared(compared: string | undefined, state: unknown): vo
     });
 }
 
+/**
+ * Whether a Stop from a linked chat has reached this task since then. The Stop stands at the task
+ * itself, whoever handed out its work (`stopTask`). It holds no queue, so whatever would start the
+ * task by itself for something older than the Stop asks here first.
+ */
+export async function stoppedFromChat(
+  transaction: Transaction<DatabaseSchema>,
+  threadId: ThreadId,
+  since: Date,
+): Promise<boolean> {
+  const stop = await transaction
+    .selectFrom("commands")
+    .select("id")
+    .where("threadId", "=", threadId)
+    .where("type", "=", "thread.stop")
+    .where(
+      sql<boolean>`(authority_source->'chat' is not null or authority_source->>'fromChat' = 'true')`,
+    )
+    .where("createdAt", ">=", since)
+    .limit(1)
+    .executeTakeFirst();
+  return stop !== undefined;
+}
+
 export const systemPrincipalId = PrincipalIdSchema.parse(
   "pri_00000000-0000-4000-8000-000000000001",
 );

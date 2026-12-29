@@ -193,6 +193,16 @@ function resolveRegions(options: {
     /^(input|textarea|select|img|video|audio|iframe|canvas|object|embed|svg)$/u.test(
       element.localName,
     );
+  const summaryOf = (details: HTMLDetailsElement): Element | null =>
+    [...details.children].find((child) => child.localName === "summary") ?? null;
+  /** A closed <details> lays out only its first <summary>; open, its summary then its contents. */
+  const detailsChildren = (details: HTMLDetailsElement): Node[] => {
+    const summary = summaryOf(details);
+    if (!details.open) return summary ? [summary] : [];
+    return summary
+      ? [summary, ...[...details.childNodes].filter((node) => node !== summary)]
+      : [...details.childNodes];
+  };
   const generated = (element: Element, which: "::before" | "::after"): Item | null => {
     const checkable =
       element instanceof HTMLInputElement &&
@@ -216,7 +226,9 @@ function resolveRegions(options: {
     const before = generated(element, "::before");
     if (before) items.push(before);
     if (!opaque(element))
-      for (const node of element.childNodes) {
+      for (const node of element instanceof HTMLDetailsElement
+        ? detailsChildren(element)
+        : element.childNodes) {
         if (node.nodeType === Node.TEXT_NODE) {
           const text = node.textContent ?? "";
           if (text) items.push({ kind: "text", node, blank: !/\S/u.test(text) });
@@ -333,8 +345,9 @@ function resolveRegions(options: {
     }
     if (element instanceof HTMLImageElement && element.complete && element.naturalWidth === 0)
       return null;
-    if (/^(video|audio|details)$/u.test(element.localName) || style.display.includes("table"))
-      return null;
+    if (element instanceof HTMLDetailsElement)
+      return region(style) === "drag" || !summaryOf(element) ? null : element.open ? 1 : 0;
+    if (/^(video|audio)$/u.test(element.localName) || style.display.includes("table")) return null;
     return 0;
   };
 
@@ -623,6 +636,23 @@ async function openSettings(page: Page) {
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
 }
 
+/** Settings' Devices, with Also signed in opened by one press. */
+async function openDevicesDetails(
+  window: Window,
+  origin: string,
+  size: { readonly width: number; readonly height: number },
+) {
+  await load(window, `${origin}/settings/devices`);
+  await window.resize(size.width, size.height);
+  const details = window.page.locator(".dialog--large details.agent-options").first();
+  await details.waitFor();
+  const startedClosed = await details.evaluate((el) => !(el as HTMLDetailsElement).open);
+  if (!startedClosed) throw new Error("details.agent-options did not start closed");
+  await details.locator("summary").first().click();
+  const opened = await details.evaluate((el) => (el as HTMLDetailsElement).open);
+  if (!opened) throw new Error("one press on details.agent-options did not open it");
+}
+
 /** Settings' Devices, and the dialog that adds one, drawn inside Settings. */
 async function openAddDevice(
   window: Window,
@@ -714,6 +744,18 @@ const scenarios: readonly Scenario[] = [
       await openSettings(window.page);
       await window.page.locator(".dialog--large").waitFor();
     },
+  },
+  {
+    name: "Settings Devices over the window: Also signed in opens",
+    titlebars: [],
+    band: true,
+    open: (window, origin) => openDevicesDetails(window, origin, wide),
+  },
+  {
+    name: "Settings Devices filling a narrow window: Also signed in opens",
+    titlebars: [],
+    band: true,
+    open: (window, origin) => openDevicesDetails(window, origin, { width: 860, height: 760 }),
   },
   {
     name: "a dialog opened from Settings",

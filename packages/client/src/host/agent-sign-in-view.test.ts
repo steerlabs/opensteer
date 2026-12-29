@@ -42,6 +42,39 @@ const grok = signIn("g", {
 });
 
 describe("a sign-in waiting to connect", () => {
+  it("uses a service logo only for a verified, expected request on both waiting and Allow", () => {
+    const claimed = signIn("a", {
+      identity: undefined,
+      identityAtConsent: {
+        kind: "unverified",
+        clientName: "Claude",
+        isLoopback: false,
+        redirectOrigin: "https://claude.ai",
+        directoryRevision: null,
+        recordedAt: now.toISOString(),
+      },
+    });
+    for (const entry of [claimed, { ...claimed, expected: true }, signIn("b")]) {
+      const waiting = agentSignInRow(entry, now).identity;
+      const consent = signInIdentity(entry);
+      for (const identity of [waiting, consent]) {
+        expect(identity).toMatchObject({ initial: "Cl", providerId: null });
+        expect(identity.who.providerId).toBeNull();
+      }
+    }
+    // The consent can be ready before the pending list arrives.
+    const verified = signIn("c", { expected: true });
+    const { clientName, redirectUri, identity, identityAtConsent } = verified;
+    expect(
+      signInIdentity({ clientName, redirectUri, identity, identityAtConsent }).providerId,
+    ).toBeNull();
+    expect(agentSignInRow(verified, now).identity.providerId).toBe("anthropic");
+    expect(signInIdentity(verified).who.providerId).toBe("anthropic");
+    expect(
+      signInIdentity({ ...verified, redirectUri: "https://claude.ai.example.org/cb" }).providerId,
+    ).toBeNull();
+  });
+
   it("reads as its verified name, or as the name it gave itself, with when it asked", () => {
     const row = agentSignInRow(signIn("c"), now);
     expect(plainSentence(row.nameParts)).toBe("Claude");
@@ -53,7 +86,7 @@ describe("a sign-in waiting to connect", () => {
       { ...grok, clientName: "Claude Code", redirectUri: "http://127.0.0.1:53682/callback" },
       now,
     );
-    expect(plainSentence(local.lineParts)).toBe("An app on this computer · asked just now");
+    expect(plainSentence(local.lineParts)).toBe("An app on a computer · asked just now");
   });
 
   it("names the agent inside a sentence as Opensteer's words only when it is verified", () => {

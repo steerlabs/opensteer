@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { AnswerView } from "../../test-support/answer-view.js";
 
+import { agentClockTime } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -15,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => {
   const leave = vi.fn();
   return {
+    dimensions: { width: 400, fontScale: 1 },
     host: null as unknown,
     leave,
     navigate: vi.fn(),
@@ -64,17 +66,23 @@ vi.mock("react-native", async () => {
         children?: ReactNode;
         onScrollBeginDrag?: () => void;
         testID?: string;
-        onContentSizeChange: (width: number, height: number) => void;
+        onContentSizeChange?: (width: number, height: number) => void;
+        nestedScrollEnabled?: boolean;
+        style?: { maxHeight?: number };
       },
       ref,
     ) {
-      state.resize = props.onContentSizeChange;
+      if (props.onContentSizeChange) state.resize = props.onContentSizeChange;
       useImperativeHandle(ref, () => ({
         scrollTo: state.scrollTo,
         scrollToEnd: state.scrollToEnd,
       }));
       return (
-        <div data-testid={props.testID} onPointerDown={props.onScrollBeginDrag}>
+        <div
+          data-testid={props.testID}
+          onPointerDown={props.onScrollBeginDrag}
+          data-scroll-limit={props.nestedScrollEnabled ? props.style?.maxHeight : undefined}
+        >
           {props.children}
         </div>
       );
@@ -92,7 +100,7 @@ vi.mock("react-native", async () => {
       });
       return <AnswerView {...props} />;
     },
-    useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
+    useWindowDimensions: () => ({ ...state.dimensions, height: 800, scale: 3 }),
   };
 });
 vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
@@ -162,7 +170,6 @@ vi.mock("../ui/screen.js", () => ({
   useGutter: () => 0,
   useReadingColumn: () => ({}),
 }));
-vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => false }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 
 const { AgentViewScreen } = await import("./agent-view.js");
@@ -176,6 +183,7 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.host = null;
+  state.dimensions = { width: 400, fontScale: 1 };
   state.askTop = 240;
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -212,33 +220,70 @@ const dockButton = (kind: "watch" | "stop" | "resume") =>
 const text = () => document.body.textContent ?? "";
 
 describe("a connected agent's one view on the phone", () => {
+  it("explains an empty activity history for a connected agent", async () => {
+    const client = new MockHostClient({ ...mockConnectedAgents("seeded"), latencyMs: 0 });
+    await open(mockAgentWorkAgents.quiet, client);
+    await vi.waitFor(() =>
+      expect(text()).toContain("It hasn’t used any of your browsers, devices or plugins yet."),
+    );
+  });
+
   it("names the agent, opens its Settings from Access, and shows its work oldest first", async () => {
     const client = scene();
     await open(mockAgentWorkAgents.working, client);
     await vi.waitFor(() => expect(byTestId("agent-dock")).toHaveLength(1));
     const options = state.setOptions.mock.calls.at(-1)![0] as {
       title: string;
-      headerRight: () => ReactNode;
+      headerTitle: () => ReactNode;
     };
     expect(options.title).toContain("Claude");
     // Its access and connection live in Settings, one press away.
     const access = createRoot(document.body.appendChild(document.createElement("div")));
-    await act(async () => access.render(<>{options.headerRight()}</>));
+    await act(async () => access.render(<>{options.headerTitle()}</>));
     await act(async () =>
-      document.querySelector<HTMLButtonElement>('button[aria-label="Access"]')!.click(),
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label^="Files and commands"]')!
+        .click(),
     );
     expect(state.navigate).toHaveBeenCalledWith("ConnectedAgent", {
       deploymentId: "deployment-a",
       connectionId: mockAgentWorkAgents.working,
     });
     act(() => access.unmount());
-    await vi.waitFor(() => expect(text()).toContain("Listed tabs in Travel"));
-    expect(text().indexOf("Listed tabs in Travel")).toBeLessThan(
-      text().indexOf("Run a script on Travel"),
-    );
+    await vi.waitFor(() => expect(text()).toContain("Pickup notes"));
+    expect(text().indexOf("Pickup notes")).toBeLessThan(text().indexOf("Write the pickup notes"));
+    expect(text()).not.toContain("print(");
+    const page = document.querySelector<HTMLButtonElement>(
+      'button[aria-expanded][aria-label*="Pickup notes"]',
+    )!;
+    expect(page.textContent).toContain("Check the pickup time");
+    await act(async () => page.click());
+    await vi.waitFor(() => expect(text()).toContain("print(await page.title())"));
+    const calls = document.querySelector('[data-testid="work-calls"]');
+    expect(calls?.textContent).toContain("print(await page.title())");
+    expect(calls?.getAttribute("data-scroll-limit")).toBe("240");
+    expect(document.querySelectorAll('[data-testid^="work-step:"]')).toHaveLength(2);
+    await act(async () => page.click());
+    expect(text()).not.toContain("print(");
     // Nobody types to it here: no composer, only the dock.
     expect(document.querySelector("textarea, input")).toBeNull();
   });
+
+  it.each([
+    { width: 320, fontScale: 1 },
+    { width: 400, fontScale: 2 },
+  ])(
+    "keeps the verb and accessible name at $width points and text scale $fontScale",
+    async (dimensions) => {
+      state.dimensions = dimensions;
+      await open(mockAgentWorkAgents.working, scene());
+      await vi.waitFor(() => expect(dockButton("stop")?.textContent).toBe("Stop"));
+      expect(dockButton("stop")?.getAttribute("aria-label")).toContain("Stop ");
+      await act(async () => dockButton("stop")!.click());
+      await vi.waitFor(() => expect(dockButton("resume")?.textContent).toBe("Resume"));
+      expect(dockButton("resume")?.getAttribute("aria-label")).toContain("Resume ");
+    },
+  );
 
   it("stops a working agent from its dock, and resumes it there", async () => {
     const client = scene();
@@ -247,6 +292,7 @@ describe("a connected agent's one view on the phone", () => {
     await open(mockAgentWorkAgents.working, client);
     await vi.waitFor(() => expect(dockButton("stop")).not.toBeNull());
     expect(dockButton("stop")!.getAttribute("aria-label")).toBe("Stop Claude");
+    expect(dockButton("stop")!.textContent).toBe("Stop \u2068Claude\u2069");
     expect(dockButton("resume")).toBeNull();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const first = dockButton("stop")!;
@@ -257,6 +303,7 @@ describe("a connected agent's one view on the phone", () => {
     expect(dockButton("stop")).toBeNull();
     expect(dockButton("watch")).toBeNull();
     expect(dockButton("resume")!.getAttribute("aria-label")).toBe("Resume Claude");
+    expect(text()).toContain("You stopped");
     const next = dockButton("resume")!;
     await act(async () => next.click());
     expect(stop).toHaveBeenCalledOnce();
@@ -271,6 +318,34 @@ describe("a connected agent's one view on the phone", () => {
     // Resumed, it works again from its next call, and can be stopped again at any time.
     await vi.waitFor(() => expect(dockButton("resume")).toBeNull());
     expect(dockButton("stop")).not.toBeNull();
+  });
+
+  it.each([
+    [mockAgentWorkAgents.stopped, "May use nothing yet"],
+    [mockAgentWorkAgents.ended, null],
+  ] as const)("only links to access while connected (%s)", async (id, label) => {
+    await open(id, scene());
+    await vi.waitFor(() => expect(byTestId("agent-dock")).toHaveLength(1));
+    const options = state.setOptions.mock.calls.at(-1)![0] as { headerTitle: () => ReactNode };
+    const container = document.body.appendChild(document.createElement("div"));
+    const header = createRoot(container);
+    await act(async () => header.render(<>{options.headerTitle()}</>));
+    expect(container.querySelector("button")?.textContent ?? null).toBe(label);
+    act(() => header.unmount());
+  });
+
+  it("keeps the quiet time up to date without new activity", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout"],
+      now: new Date(2026, 9, 30, 0, 11),
+    });
+    await open(mockAgentWorkAgents.quiet, scene({ livePanel: "history" }));
+    const status = () => byTestId("agent-dock-status")[0]?.textContent;
+    await vi.waitFor(() => expect(status()).toContain("Worked 5 min ago"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(status()).toContain("Worked 6 min ago");
   });
 
   it("offers Resume for an agent the person stopped, and Stop for a quiet one", async () => {
@@ -295,11 +370,61 @@ describe("a connected agent's one view on the phone", () => {
     expect(dockButton("watch")).toBeNull();
   });
 
-  it("watches a working agent in the tab it works in", async () => {
-    await open(mockAgentWorkAgents.working, scene());
-    await vi.waitFor(() => expect(dockButton("watch")).not.toBeNull());
-    await act(async () => dockButton("watch")!.click());
+  it("opens the held tab from the folded list", async () => {
+    const client = scene();
+    await open(mockAgentWorkAgents.working, client);
+    const toggle = () => byTestId("agent-holdings-toggle")[0] as HTMLButtonElement;
+    await vi.waitFor(() => expect(toggle()?.getAttribute("aria-expanded")).toBe("false"));
+    expect(dockButton("watch")).toBeNull();
+    expect(toggle().textContent).toBe("1 tab");
+    await vi.waitFor(() =>
+      expect(byTestId("agent-dock-status")[0]?.textContent).toContain("Check the opening times"),
+    );
+    expect(byTestId("agent-dock-status")[0]?.textContent).toContain("Travel");
+    const active = client.getSnapshot().agentLive![mockAgentWorkAgents.working]!.operations[0]!;
+    const row = () => byTestId(`work-stretch:${active.id}`)[0]?.textContent;
+    expect(row()).toContain("Now");
+    const connectionId = mockAgentWorkAgents.working;
+    const older = client.agentActivity({ connectionId }).operations[1]!;
+    await act(async () =>
+      client.mockAgentLive(connectionId, {
+        operations: [{ ...active, id: older.id, since: older.createdAt }, active],
+      }),
+    );
+    expect(byTestId("agent-dock-status")[0]?.textContent).toContain("+ 1 more");
+    await act(async () => client.settleAgentOperation(active.id, "completed"));
+    const ended = client
+      .agentActivity({ connectionId })
+      .operations.find(({ id }) => id === active.id)!;
+    await vi.waitFor(() => expect(row()).toContain(agentClockTime(ended.completedAt!)));
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const close = byTestId("agent-holding-mock-tab-1-0")[0] as HTMLButtonElement;
+    await act(async () => (close.previousElementSibling as HTMLButtonElement).click());
     expect(state.showTab).toHaveBeenCalledExactlyOnceWith("mock-tab-1-0");
+    const closeTabs = vi.spyOn(client, "closeTabs");
+    await act(async () => close.click());
+    await vi.waitFor(() => expect(closeTabs).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the holdings open when a task starts and stops only that task", async () => {
+    const client = scene();
+    await open(mockAgentWorkAgents.working, client);
+    const toggle = () => byTestId("agent-holdings-toggle")[0] as HTMLButtonElement;
+    await vi.waitFor(() => expect(toggle()).toBeDefined());
+    await act(async () => toggle().click());
+    let task = "";
+    await act(async () => {
+      task = client.mockStartedTask(mockAgentWorkAgents.working, "Review notes", "running");
+    });
+    expect(toggle().textContent).toBe("1 tab, 1 task");
+    const stopTask = vi.spyOn(client, "stopTask");
+    const stop = byTestId(`agent-holding-${task}`)[0] as HTMLButtonElement;
+    await act(async () => stop.click());
+    expect(stopTask).toHaveBeenCalledWith(task);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
   });
 
   it("takes either answer once the same row has settled after the one above shrinks", async () => {
@@ -346,9 +471,15 @@ describe("a connected agent's one view on the phone", () => {
       .getSnapshot()
       .waitingRequests.find(({ request }) => request.id === mockAgentOperationRequestId)!.request;
     expect(request.originatingThreadId).toBeNull();
-    // Asking, it can still be stopped, and watched in the page its work holds.
+    expect(byTestId("agent-dock-status")[0]?.textContent).toContain("Run a script in Shopping?");
+    const options = state.setOptions.mock.calls.at(-1)![0] as { headerTitle: () => ReactNode };
+    const header = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => header.render(<>{options.headerTitle()}</>));
+    expect(text()).toContain("May use the browser “\u2068Shopping\u2069”");
+    act(() => header.unmount());
+    // Its question stays beside Stop.
     expect(dockButton("stop")).not.toBeNull();
-    expect(dockButton("watch")).not.toBeNull();
+    expect(dockButton("watch")).toBeNull();
     const allow = [...document.querySelectorAll("button")].find(
       (button) => button.textContent === "Allow once",
     )!;
@@ -449,6 +580,7 @@ describe("a connected agent's one view on the phone", () => {
       return {
         ...sample,
         id: `aop_${index}`,
+        agentReason: undefined,
         tool: "computer_use",
         effect: "write",
         target: { ...sample.target, name: "Helium" },
@@ -471,14 +603,11 @@ describe("a connected agent's one view on the phone", () => {
     });
     await open(mockAgentWorkAgents.working, client);
     const summary = () =>
-      document.querySelector<HTMLButtonElement>(
-        'button[aria-expanded][aria-label*="actions completed"]',
-      )!;
+      document.querySelector<HTMLButtonElement>('button[aria-expanded][aria-label*="Helium"]')!;
     await vi.waitFor(() => expect(summary()).not.toBeNull());
     expect(summary().getAttribute("aria-expanded")).toBe("false");
-    expect(summary().getAttribute("aria-label")).toContain("4 actions completed, 2 failed");
-    expect(text()).toContain("10:00–10:06");
-    expect(text()).toContain("The Mac is locked.");
+    expect(summary().getAttribute("aria-label")).toContain("Failed");
+    expect(summary().textContent).toContain("The Mac is locked.");
     expect(text()).not.toContain("The window moved.");
     act(() => state.resize!(390, 900));
     expect(state.scrollToEnd).toHaveBeenCalledTimes(1);
@@ -486,11 +615,12 @@ describe("a connected agent's one view on the phone", () => {
     act(() => state.resize!(390, 1250));
     expect(state.scrollToEnd).toHaveBeenCalledTimes(1);
     expect(summary().getAttribute("aria-expanded")).toBe("true");
-    expect(text()).toContain("2 actions completed");
+    expect(document.querySelectorAll('[data-testid^="work-step:"]')).toHaveLength(7);
+    expect(text()).toContain("The Mac is locked.");
     expect(text()).toContain("The window moved.");
     await act(async () => summary().click());
     expect(text()).not.toContain("The window moved.");
-    expect(text()).toContain("The Mac is locked.");
+    expect(summary().textContent).toContain("The Mac is locked.");
   });
 
   it("shows its history one day after another, and pages earlier", async () => {

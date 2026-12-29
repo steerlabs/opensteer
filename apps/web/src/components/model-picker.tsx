@@ -16,6 +16,9 @@ import {
 import {
   FAVORITES_BROWSER_ID,
   accountNote,
+  agentSignInLink,
+  type HostClient,
+  companyRefuses,
   executionMenu,
   executionAccounts,
   findRoute,
@@ -40,7 +43,10 @@ import {
   type PickerNavAction,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useModelName } from "@opensteer/client/react";
+import { hostsDeployment, onThisComputerTitle } from "@opensteer/client/computers";
+import { hereMachine, useHereId } from "./computers/here.js";
+import { useOptionalShell } from "./app-shell.js";
+import { useConnectedAgentRoster, useModelName } from "@opensteer/client/react";
 import { Link } from "react-router";
 import { aiSettingsPath, ManageAccountsLink, type AccountFixes } from "./account-picker.js";
 import { AccessModePanel, accessModeGlyph } from "./access-mode-control.js";
@@ -52,6 +58,89 @@ import { Popover } from "./popover.js";
 import { engineProviderId, ProviderLogo } from "./provider-brand.js";
 import { PlanLimits } from "./usage-meter.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
+
+function codexSignIn(placement: ThreadPlacementOption) {
+  return placement.driverKind === "codex" &&
+    placement.sourceId === "openai" &&
+    placement.harnessAuthenticationAllowed &&
+    placement.setupAvailable
+    ? "Sign in with a ChatGPT account whose plan includes Codex."
+    : null;
+}
+
+function SignInChoices({
+  placement,
+  close,
+  children,
+}: {
+  placement: ThreadPlacementOption;
+  close: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  const shell = useOptionalShell();
+  const here = useHereId();
+  if (
+    !shell ||
+    (placement.availability !== "authentication-required" && !placement.reportedSignedOut) ||
+    companyRefuses(shell.snapshot.company, "agents") ||
+    (placement.driverKind !== "claude" && !codexSignIn(placement))
+  )
+    return children;
+  const { machines, identityConfig } = shell.snapshot;
+  const home = machines.find(hostsDeployment);
+  const computer =
+    home && (shell.desktopDeployment?.onThisComputer || home === hereMachine(machines, here))
+      ? (onThisComputerTitle(home)?.slice("On ".length) ?? "this computer")
+      : (home?.name ?? identityConfig?.deployment.name ?? "your computer");
+  return (
+    <AgentChoices client={shell.hostClient} placement={placement} computer={computer} close={close}>
+      {children}
+    </AgentChoices>
+  );
+}
+
+function AgentChoices({
+  client,
+  placement,
+  computer,
+  close,
+  children,
+}: {
+  client: HostClient;
+  placement: ThreadPlacementOption;
+  computer: string;
+  close: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  const roster = useConnectedAgentRoster(client);
+  const link =
+    roster &&
+    agentSignInLink(
+      placement.driverKind,
+      roster.map(({ agent }) => agent.providerId),
+    );
+  if (!link) return children;
+  return (
+    <div className="execution-menu__choices">
+      <section>
+        <strong>Work here with {placement.engineName}</strong>
+        {children}
+      </section>
+      <section>
+        <strong>
+          Let {link.service} use <bdi>{computer}</bdi>
+        </strong>
+        <Link
+          className="btn btn--small picker__setup"
+          onClick={close}
+          to={`/settings/external-agents?connect=${link.agent}`}
+        >
+          {link.label}
+        </Link>
+      </section>
+    </div>
+  );
+}
 
 export function EngineMark({ driverKind }: { readonly driverKind: string }) {
   const providerId = engineProviderId(driverKind);
@@ -643,7 +732,7 @@ export function EnginePickerPanel({
   const favorite = (model: ExecutionMenuModel) =>
     onToggleFavorite?.(routePreferenceEntry(model.route), !model.isFavorite);
 
-  const engines = [...menu.ready, ...menu.unavailable];
+  const engines = menu.engines;
   const railIds = [
     ...(menu.favorites.length > 0 ? [FAVORITES_BROWSER_ID] : []),
     ...engines.map((engine) => engine.driverKind),
@@ -779,10 +868,10 @@ export function EnginePickerPanel({
           {menu.favorites.length > 0
             ? tab(FAVORITES_BROWSER_ID, "Favorites", <Icon name="star" />)
             : null}
-          {engines.map((engine, index) => (
+          {engines.map((engine) => (
             <div key={engine.driverKind}>
-              {index === menu.ready.length && menu.unavailable.length > 0 ? (
-                <span className="execution-menu__heading">Unavailable</span>
+              {engine.heading ? (
+                <span className="execution-menu__heading">{engine.heading}</span>
               ) : null}
               {tab(
                 engine.driverKind,
@@ -934,34 +1023,45 @@ export function EnginePickerPanel({
               </div>
             ) : null}
             {menu.accountNeedsSignIn && menu.account && !query ? (
-              <div className="execution-menu__attention" role="status">
-                <span>Sign-in needs attention</span>
-                {menu.account.harnessAuthenticationAllowed ? (
-                  <AccountAction
-                    kind={menu.account.setupAvailable ? "sign-in" : "refresh"}
-                    label={menu.account.setupAvailable ? "Sign in" : "Try again"}
-                    onAuthenticate={onAuthenticate}
-                    onRefresh={recheck}
-                    placement={menu.account}
-                  />
-                ) : null}
-              </div>
+              <SignInChoices placement={menu.account} close={onClose}>
+                <div className="execution-menu__attention" role="status">
+                  <span>Sign-in needs attention. {codexSignIn(menu.account)}</span>
+                  {menu.account.harnessAuthenticationAllowed ? (
+                    <AccountAction
+                      kind={menu.account.setupAvailable ? "sign-in" : "refresh"}
+                      label={menu.account.setupAvailable ? "Sign in" : "Try again"}
+                      onAuthenticate={onAuthenticate}
+                      onRefresh={recheck}
+                      placement={menu.account}
+                    />
+                  ) : null}
+                </div>
+              </SignInChoices>
             ) : null}
             {menu.blocked && menu.blockedRecovery && !query ? (
               <div className="execution-menu__scroll">
-                <p className="picker__empty">
-                  <strong className="execution-menu__where">
-                    {menu.blockedRecovery.computerName}
-                  </strong>
-                  {menu.blockedRecovery.detail}
-                </p>
-                <AccountAction
-                  kind={menu.blockedRecovery.kind}
-                  label={menu.blockedRecovery.label}
-                  onAuthenticate={onAuthenticate}
-                  onRefresh={recheck}
-                  placement={menu.blocked}
-                />
+                <SignInChoices placement={menu.blocked} close={onClose}>
+                  <p className="picker__empty">
+                    {!(
+                      menu.blocked.availability === "authentication-required" &&
+                      menu.blockedRecovery.computerName === "Main"
+                    ) && (
+                      <strong className="execution-menu__where">
+                        {menu.blockedRecovery.computerName}
+                      </strong>
+                    )}
+                    {menu.blockedRecovery.kind === "sign-in"
+                      ? (codexSignIn(menu.blocked) ?? menu.blockedRecovery.detail)
+                      : menu.blockedRecovery.detail}
+                  </p>
+                  <AccountAction
+                    kind={menu.blockedRecovery.kind}
+                    label={menu.blockedRecovery.label}
+                    onAuthenticate={onAuthenticate}
+                    onRefresh={recheck}
+                    placement={menu.blocked}
+                  />
+                </SignInChoices>
               </div>
             ) : (
               <ModelList

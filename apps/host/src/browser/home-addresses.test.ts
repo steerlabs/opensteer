@@ -50,6 +50,33 @@ describe("HomeAddressBook", () => {
     expect(readRoute).not.toHaveBeenCalled();
   });
 
+  it("uses only the current Mac client routes for browser addresses", () => {
+    const book = new HomeAddressBook({
+      canonicalOrigin: new URL("http://127.0.0.1:4310"),
+      personalRemoteAccess: true,
+      listenPort: 4310,
+      readRoute: async () => null,
+      accountOrigins: [new URL("https://account.test")],
+    });
+    const remote = "https://remote.connect.test";
+    book.publish(remote);
+    for (const local of ["http://localhost:4310", "http://[::1]:4310", "http://127.0.0.1:4310"])
+      expect(book.browserConnectionOrigin(local)).toBe(local);
+    for (const unknown of [
+      undefined,
+      "https://forged.test",
+      "http://127.0.0.1:8000",
+      "http://app.localhost:4310",
+      "https://account.test",
+      "https://remote.connect.test@forged.test",
+    ])
+      expect(book.browserConnectionOrigin(unknown)).toBe(remote);
+    book.publish("https://next.connect.test");
+    expect(book.browserConnectionOrigin(remote)).toBe("https://next.connect.test");
+    book.publish(null);
+    expect(book.browserConnectionOrigin(remote)).toBe("http://127.0.0.1:4310");
+  });
+
   it("only gives out a Cloud Computer's current Connect route, even after a change", () => {
     const book = new HomeAddressBook({
       canonicalOrigin: new URL("https://private.home.test"),
@@ -58,11 +85,17 @@ describe("HomeAddressBook", () => {
       readRoute: async () => null,
     });
     expect(() => book.connectionOrigin()).toThrow(/Connect/);
+    expect(() => book.browserConnectionOrigin("https://private.home.test")).toThrow(/Connect/);
     // A link is written where a task's end is recorded, so it always has an address.
+    expect(book.questionOrigin()).toBeNull();
     expect(book.linkOrigin()).toBe("https://private.home.test");
     book.publish("https://first.connect.test");
     expect(book.linkOrigin()).toBe("https://first.connect.test");
+    expect(book.questionOrigin()).toBe(book.linkOrigin());
     expect(book.connectionOrigin()).toBe("https://first.connect.test");
+    expect(book.browserConnectionOrigin("https://private.home.test")).toBe(
+      "https://first.connect.test",
+    );
     book.publish("https://second.connect.test");
     expect(book.connectionOrigin()).toBe("https://second.connect.test");
     book.publish(null);

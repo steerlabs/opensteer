@@ -12,6 +12,7 @@ import { sql, type Kysely } from "kysely";
 import { settleAssignmentAfterRun } from "./assignment-store.js";
 import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { applyAdmittedTaskStopInterrupt, pauseThreadQueueForStop } from "./command-store.js";
+import { agentTasks } from "./execution-authority.js";
 import { TransactionScopeChanged } from "./connection.js";
 import {
   admittedDelegationTree,
@@ -42,6 +43,7 @@ import { projectThreadState, publishThreadSummary } from "./thread-status.js";
 
 export interface TaskStopInput extends Command<"thread.stop"> {
   readonly requestedBy: UserId;
+  readonly agentStop?: { readonly connectionId: string; readonly stoppedAt: Date };
   readonly subject: AuthoritySubject;
   readonly readmit?: (database: Kysely<DatabaseSchema>) => Promise<void>;
   readonly authoritySource: Readonly<Record<string, unknown>>;
@@ -87,7 +89,7 @@ async function admittedTree(
   );
   if (!admitted.has(input.threadId))
     throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-  return admittedDelegationTree(input.threadId, edges, (threadId) => admitted.has(threadId));
+  return admittedDelegationTree(input.threadId, edges, (id) => admitted.has(id));
 }
 
 export async function taskStopScope(database: Kysely<DatabaseSchema>, input: TaskStopInput) {
@@ -100,6 +102,8 @@ async function discoverTaskStopScope(
   input: TaskStopInput,
   execution: ExecutionAuthority | null,
 ) {
+  // The agent sweep visits each task under its own lineage, including delegated work.
+  if (input.agentStop) return { threadIds: [input.threadId], edges: [] };
   const edges = await collectDelegationTree(database, input.threadId);
   return admittedTree(database, input, execution, edges);
 }
@@ -115,6 +119,7 @@ async function scopeRuns(
     .where("threadId", "in", threadIds)
     .where("status", "in", nonTerminalRunStatuses)
     .orderBy("runOrdinal")
+    .orderBy("id")
     .execute();
   const own =
     runs.find(({ threadId, status }) => threadId === root && status !== "queued") ??
@@ -168,6 +173,21 @@ export function stopTask(
         };
       }
 
+      const stop = input.agentStop;
+      const unchanged = { ...receipt([], false), interruptCommands: [], revokedGrants: [] };
+      if (stop) {
+        // The stop and its target must both still stand. Resume takes the same connection lock.
+        const held = await tx
+          .selectFrom("agentConnections")
+          .select("id")
+          .where("id", "=", stop.connectionId)
+          .where("userId", "=", input.requestedBy)
+          .where("stoppedAt", "=", stop.stoppedAt)
+          .where("revokedAt", "is", null)
+          .forShare()
+          .executeTakeFirst();
+        if (!held) return unchanged;
+      }
       const scope = await discoverTaskStopScope(tx, input, execution);
       if (scope.threadIds.some((id) => !admittedThreadIds.has(id))) return null;
       const runs = await scopeRuns(tx, scope.threadIds, input.threadId);
@@ -196,10 +216,30 @@ export function stopTask(
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
+      // Resolve the target again under the task lock. A personal task may have moved on to
+      // somebody else's run since the sweep discovered it.
+      const target =
+        stop &&
+        (await agentTasks(tx, input.requestedBy, [stop.connectionId])
+          .select(["threads.originConnectionId", "agentConnections.id as workerId"])
+          .where("threads.id", "=", input.threadId)
+          // A plugin stopped independently can still have a Run waiting for its runner.
+          .where("agentConnections.stoppedAt", "=", stop.stoppedAt)
+          .where("agentConnections.revokedAt", "is", null)
+          .executeTakeFirst());
+      const runOnly = target?.originConnectionId === null;
+      if (
+        stop &&
+        (!target || (runOnly && runs.some((run) => run.connectionId !== target.workerId)))
+      )
+        return unchanged;
+
       // Handed-out work that waits for its limit to reset: this Stop calls that off, so whoever
       // handed it out hears now that it ended.
       const scheduledRunIds = threads.flatMap(({ id, limitRecovery }) =>
-        limitRecovery?.autoResume && scope.threadIds.includes(id) ? [limitRecovery.runId] : [],
+        !runOnly && limitRecovery?.autoResume && scope.threadIds.includes(id)
+          ? [limitRecovery.runId]
+          : [],
       );
       const calledOff = scheduledRunIds.length
         ? await tx
@@ -253,11 +293,28 @@ export function stopTask(
           .execute();
       }
 
+      let paused = false;
       for (const thread of threads) {
         if (
+          runOnly ||
           !scope.threadIds.includes(thread.id) ||
           thread.purpose === "voice" ||
           (thread.inputQueuePausedBy !== null && !thread.limitRecovery?.autoResume)
+        )
+          continue;
+        // The person can already have written between Stop and this sweep. Let Resume find
+        // that message, just as if it had arrived immediately after the sweep.
+        if (
+          stop &&
+          (await tx
+            .selectFrom("threadInputs")
+            .select("messageId")
+            .where("threadId", "=", thread.id)
+            .where("state", "=", "pending")
+            .where("policy", "=", "queue")
+            .where("createdAt", ">=", stop.stoppedAt)
+            .where(sql<boolean>`authority_source->>'kind' = 'user-session'`)
+            .executeTakeFirst())
         )
           continue;
         await pauseThreadQueueForStop(
@@ -266,6 +323,7 @@ export function stopTask(
           input.requestedBy,
           input.authoritySource.chat !== undefined,
         );
+        paused = true;
         await projectThreadState(tx, thread.id, new Date());
         await publishThreadSummary(tx, thread.id);
       }
@@ -278,7 +336,7 @@ export function stopTask(
             failureSummary: null,
             finishedAt: new Date(),
           });
-      await stopBackgroundWorkInTransaction(tx, scope.threadIds);
+      const background = !runOnly && (await stopBackgroundWorkInTransaction(tx, scope.threadIds));
       const id = createId("command");
       const interrupted: StoppedRun[] = [];
       const interruptCommands: CommandRow[] = [];
@@ -328,6 +386,7 @@ export function stopTask(
         revokedGrants.push(...stopped.revokedGrants);
       }
 
+      if (stop && !paused && !background && !interrupted.length) return unchanged;
       const ledger: TaskStopLedger = { edges: scope.edges, runs: interrupted };
       await tx
         .insertInto("commands")

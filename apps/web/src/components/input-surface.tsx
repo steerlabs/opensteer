@@ -75,10 +75,12 @@ import { UnifiedRequestAction } from "./unified-request-card.js";
 import {
   browserSiteLabel,
   deriveSurface,
+  hasReviewDetail,
   isQuestionRequest,
   isolatedPlainSentence,
   agentQuestionTitleParts,
   requestAgentId,
+  requestDetailText,
   mutationIdempotencyKey,
   requestsWaitingOn,
   waitingRequestSource,
@@ -901,7 +903,8 @@ function RequestPanel({
       ? undefined
       : request.payload.kind === "browser.sign-in"
         ? request.payload.reason
-        : request.presentation.detail;
+        : requestDetailText(request);
+  const review = hasReviewDetail(request);
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   // A Chrome sign-in card names the site with its own icon, so the panel's own head would only say
@@ -936,15 +939,9 @@ function RequestPanel({
       <div className="action-panel__content" data-scroll-edges="" ref={contentRef}>
         {detail && !ownHead && (request.kind !== "plugin.input" || surface.denied) ? (
           <RequestDetail
-            fold
+            fold={!review}
             key={request.id}
-            markdown={
-              request.kind === "person.question" &&
-              !(
-                request.presentation.kind === "form" &&
-                request.presentation.detailFormat === "plain"
-              )
-            }
+            markdown={request.kind === "person.question" && !review}
             mono={request.kind === "harness.approval"}
             text={detail}
           />

@@ -11,6 +11,8 @@ import type { StandardCdpMode } from "@opensteer/protocol/standard-cdp";
 export const standardCdpConnectPrefix = "/v1/browser/connect/";
 
 export interface CdpAuthority {
+  /** This attachment was admitted only because the browser was made for the connection. */
+  readonly requiresOwnBrowser?: true;
   /** Internal to a reviewed script. No raw CDP ticket receives this authority. */
   readonly script?: import("@opensteer/database").TaskScriptScope & {
     readonly profileId: BrowserProfileId;
@@ -22,6 +24,7 @@ export interface CdpAuthority {
 }
 
 export interface StandardCdpFacts {
+  readonly requiresOwnBrowser?: true;
   readonly profileId: BrowserProfileId | null;
   readonly profileBindingId: string | null;
   readonly runtimeId: string;
@@ -48,6 +51,11 @@ const ticketPattern = /^[A-Za-z0-9_-]{43}$/u;
 const maxTickets = 4_096;
 const maxTtl = 300_000;
 
+type TicketInput = Omit<StandardCdpTicketClaims, "authority"> & {
+  readonly authority: CdpAuthority;
+  readonly ttl?: number;
+};
+
 interface StoredTicket {
   claims: StandardCdpTicketClaims;
   expiresAt: number;
@@ -62,12 +70,11 @@ export class StandardCdpTickets {
     this.#claims = claims;
   }
 
-  issue(
-    input: Omit<StandardCdpTicketClaims, "authority"> & {
-      readonly authority: CdpAuthority;
-      readonly ttl?: number;
-    },
-  ): string {
+  issue(input: TicketInput): string {
+    return this.issueWithExpiry(input).ticket;
+  }
+
+  issueWithExpiry(input: TicketInput) {
     const { ttl = 60_000, authority, browserSessionId, mode, facts } = input;
     if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > maxTtl)
       throw new OpensteerError({
@@ -89,6 +96,7 @@ export class StandardCdpTickets {
     const entry: StoredTicket = {
       claims: Object.freeze({
         authority: Object.freeze({
+          ...(facts.requiresOwnBrowser ? { requiresOwnBrowser: true as const } : {}),
           agentBindingId: authority.agentBindingId,
           ownerId: authority.ownerId,
           ...(authority.expiresAt !== undefined ? { expiresAt: authority.expiresAt } : {}),
@@ -101,7 +109,7 @@ export class StandardCdpTickets {
     };
 
     this.#claims.set(key, entry);
-    return ticket;
+    return { ticket, expiresAt };
   }
 
   consume(ticket: string): StandardCdpTicketClaims | undefined {

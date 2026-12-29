@@ -107,5 +107,5 @@ function toProtocolError(error: unknown): ProtocolError {
 
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "Runner command failed";
-  return message.slice(0, 2_000) || "Runner command failed";
+  return message.slice(0, 2_000).toWellFormed() || "Runner command failed";
 }

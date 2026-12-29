@@ -37,6 +37,10 @@ function shownLive(live: LiveByAgent): LiveByAgent {
   for (const [id, record] of Object.entries(live))
     shown[id] = {
       ...record,
+      place:
+        record.place?.kind === "computer"
+          ? { ...record.place, target: shownTarget(record.place.target) }
+          : record.place,
       operations: record.operations.map((operation) => ({
         ...operation,
         target: shownTarget(operation.target),
@@ -57,6 +61,7 @@ export function useConnectedAgentsNow(client: HostSnapshotSource): readonly Conn
   const select = useCallback(
     (snapshot: HostSnapshot) =>
       connectedAgentsNow({
+        tabs: snapshot.tabs,
         agentLive: shownLive(selectLive(snapshot)),
         waitingRequests: selectAgentAsks(snapshot),
         profileIds: profileIds ? new Set(profileIds) : undefined,

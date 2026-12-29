@@ -7,6 +7,10 @@ import {
   type Command,
   type CommandRow,
 } from "@opensteer/protocol/command-table";
+import {
+  observeDeviceRemoval,
+  type DeviceRemovalNotice,
+} from "../administration/device-removal.js";
 
 export interface SealedHomePorts {
   readonly read: () => Promise<MainComputerRow | undefined>;
@@ -15,7 +19,7 @@ export interface SealedHomePorts {
    * once the Account confirmed it: it throws when the move already completed (Opensteer moved) or
    * when the Account could not say, and nothing that waited for it may then apply.
    */
-  readonly stopMove: () => Promise<void>;
+  readonly stopMove: () => Promise<DeviceRemovalNotice | void>;
 }
 
 /**
@@ -125,7 +129,7 @@ export class SealedHome {
   }
 
   /** Ends the move, on the Account's word, so a change that only narrows may apply. */
-  stopMove(): Promise<void> {
+  stopMove(): Promise<DeviceRemovalNotice | void> {
     return this.#ports.stopMove();
   }
 
@@ -135,8 +139,14 @@ export class SealedHome {
    * Account's word, and this throws when it could not (nothing may then apply). Never called
    * before the caller is known, so a request that fails authentication never stops a move.
    */
-  async beforeNarrowing(): Promise<void> {
-    if (this.#sealed) await this.stopMove();
+  async beforeNarrowing(): Promise<DeviceRemovalNotice | void> {
+    return this.#sealed ? this.stopMove() : undefined;
+  }
+
+  /** The stop comes first. Only the committed removal knows which device left. */
+  async removingDevice<T>(apply: () => Promise<T>): Promise<T> {
+    const notice = await this.beforeNarrowing();
+    return notice ? observeDeviceRemoval(notice, apply) : apply();
   }
 
   /** Counted from before the seal is read until `apply` settles. */
@@ -154,6 +164,8 @@ export class SealedHome {
     return this.count(command.type, async () => {
       if (this.#sealed && !governsTheMove(command)) {
         if (!commandMayNarrow(command as Command)) throw await this.refusal();
+        if (command.type === "machine.revoke" || command.type === "session.revoke")
+          return this.removingDevice(apply);
         await this.beforeNarrowing();
       }
       return apply();

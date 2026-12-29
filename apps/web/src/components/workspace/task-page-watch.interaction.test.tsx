@@ -47,8 +47,10 @@ async function watch(
   });
   // Watch stands in the agent's dock only while it works somewhere.
   const dock = () => element(".agent-view .composer-dock");
-  await vi.waitFor(() => expect(button("Watch ChatGPT", dock())).toBeDefined());
-  const watching = button("Watch ChatGPT", dock())!;
+  await vi.waitFor(() =>
+    expect(button("Follow ChatGPT across tabs and apps", dock())).toBeDefined(),
+  );
+  const watching = button("Follow ChatGPT across tabs and apps", dock())!;
   beforeClick?.();
   await act(async () => watching.click());
 }
@@ -73,7 +75,7 @@ it.each([
 
 it("lands Watch on the agent's page between its calls, while its work there stays open", async () => {
   await watch("one", (source) => source.mockAgentLive(chatgpt, { acting: false, operations: [] }));
-  expect(element(".agent-view .agent-dock").textContent).toMatch(/ChatGPT.? is idle/u);
+  expect(element(".agent-view .agent-dock__toggle").getAttribute("aria-expanded")).toBe("false");
   expect(history.at(-1)?.path).toBe(agentView);
   expect(shownTab()).toBe("mock-tab-1-0");
 });
@@ -216,4 +218,41 @@ it("follows the agent to a phone's screen once its tab reaches this client", asy
     tabId = (await client.openTab({ kind: "phone", computerId: mockIphoneScreenDeviceId })).tabId;
   });
   expect(shownTab()).toBe(tabId);
+});
+
+it("follows a step from an open tab into Notes even before the computer supplies a window", async () => {
+  await watch("one");
+  expect(shownTab()).toBe("mock-tab-1-0");
+  const machine = client.getSnapshot().machines.find((m) => m.kind === "home")!;
+  const place = computerPlace(machine.id, machine.name, {
+    bundleId: "com.apple.Notes",
+    displayName: "Notes",
+  });
+  if (place.kind !== "computer") throw new Error("No computer");
+  const previous = client.getSnapshot().agentLive![chatgpt]!.operations.at(-1)!;
+  await act(async () => {
+    client.mockAgentLive(chatgpt, {
+      acting: true,
+      operations: [
+        previous,
+        {
+          ...previous,
+          tool: "computer_use",
+          target: place.target,
+          agentReason: "Read the trip notes",
+        },
+      ],
+      place,
+    });
+  });
+  await vi.waitFor(() => expect(waitLine()).toContain("Read the trip notes"));
+  expect(document.querySelector('[aria-label="Watch"] .place-state > p')?.textContent).toContain(
+    "Notes · " + machine.name,
+  );
+  expect(waitLine()).not.toContain("Waiting");
+  expect(shownTab()).toBeNull();
+  await act(async () =>
+    client.mockAgentLive(chatgpt, { operations: [previous], place: tabPlace("mock-tab-1-0") }),
+  );
+  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-1-0"));
 });

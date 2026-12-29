@@ -393,6 +393,11 @@
     border-color var(--duration-fast) var(--ease-out);
 }
 
+/* Of an odd number the first takes the row, so no hole is left beside the last. */
+.add-device-card:first-child:nth-last-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .add-device-card:hover {
   border-color: var(--line-strong);
   background-color: var(--fill-quiet);

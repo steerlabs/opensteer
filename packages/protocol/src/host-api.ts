@@ -38,6 +38,7 @@ import {
   AgentCommandActivitySchema,
   AgentConnectionIdSchema,
   NotificationIdSchema,
+  AgentOperationIdSchema,
   AgentOperationViewSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
@@ -706,6 +707,7 @@ const MachineServiceStopCommandSchema = z.strictObject({
 });
 
 const AgentOperationPageSchema = z.object({
+  calls: z.string().optional(),
   operations: z.array(AgentOperationViewSchema).max(100),
   nextBefore: z.string().max(200).nullable(),
   /** The commands sent through the door in the same span as this page's operations, newest first. */
@@ -1377,6 +1379,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
         kind: z.literal("approve"),
         label: z.string().trim().min(1).max(120),
         accessMode: ThreadAccessModeSchema,
+        newBrowser: z.strictObject({ homeRunnerId: RunnerIdSchema.nullable() }).optional(),
         verificationSnapshot: z
           .string()
           .regex(/^[a-f0-9]{64}$/u)
@@ -1388,6 +1391,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
          * reads it itself; on any other device the person types it.
          */
         confirmationCode: AgentConnectionSignInCodeSchema.optional(),
+        /** `browserProfileAccessWarning` stood where the person approved. Needs `sign-in-consent-v1`. */
+        sawSignInWarning: z.literal(true).optional(),
       }),
     ]),
     type: z.literal("connection.authorize"),
@@ -1410,6 +1415,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     label: z.string().trim().min(1).max(120),
     accessMode: ThreadAccessModeSchema,
     grant: AgentGrantSchema,
+    newBrowser: z.strictObject({ homeRunnerId: RunnerIdSchema.nullable() }).optional(),
+    /** As in `connection.authorize`. */
+    sawSignInWarning: z.literal(true).optional(),
     type: z.literal("connection.token.create"),
   }),
   /** Changes take effect on the agent's next call; a narrowing stops its live work. */
@@ -1421,6 +1429,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     accessMode: ThreadAccessModeSchema.optional(),
     /** Replaces the whole grant, as it is sent: one that leaves a list out gives what that means. */
     grant: AgentGrantSchema.optional(),
+    newBrowser: z.strictObject({ homeRunnerId: RunnerIdSchema.nullable() }).optional(),
+    /** As in `connection.authorize`: browsers added without it have the agent ask anew. */
+    sawSignInWarning: z.literal(true).optional(),
     type: z.literal("connection.update"),
   }),
   /** The person checked what the agent's last uncertain action did. */
@@ -1430,8 +1441,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("connection.uncertain.acknowledge"),
   }),
   /**
-   * Stops a connected agent: its work now ends, its pending asks close, and every call it makes is
-   * refused until the person resumes it. Stopping a stopped agent changes nothing.
+   * Stops a connected agent: its work now ends, its pending asks close, every call it makes is
+   * refused until the person resumes it, and the tasks it started end, but for those the person
+   * wrote in. Stopping a stopped agent changes nothing.
    */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -2112,7 +2124,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     status: z.enum(["declined", "fulfilled", "pending", "withdrawn", "cancelled"]),
   }),
 
-  z.object({ profile: BrowserProfileSchema, type: z.literal("browser.profile.rename") }),
+  z.object({
+    profile: BrowserProfileSchema.omit({ madeFor: true, keptFromAgents: true }),
+    type: z.literal("browser.profile.rename"),
+  }),
   z.object({
     type: z.literal("browser.profile.delete"),
     deletion: BrowserProfileDeletionSchema.optional().catch(undefined),
@@ -2323,6 +2338,8 @@ const hostApiGroup3 = defineRpc({
       connections: z.array(AgentConnectionListingSchema),
       /** Those that ended, which the person may still look at or remove. */
       endedConnections: z.array(AgentConnectionListingSchema),
+      /** An empty list can also mean the person removed the last agent. */
+      previouslyConnected: z.boolean().optional(),
     }),
   ),
   /** A connected agent's direct operations, newest first, paged: its whole history. */
@@ -2330,6 +2347,7 @@ const hostApiGroup3 = defineRpc({
     "GET",
     z.strictObject({
       connectionId: AgentConnectionIdSchema,
+      operationId: AgentOperationIdSchema.optional(),
       before: z.string().min(1).max(200).optional(),
     }),
     AgentOperationPageSchema,

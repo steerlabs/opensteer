@@ -7,6 +7,7 @@ import {
   useProfileSignIns,
   useUnreadableResources,
 } from "@opensteer/client/react";
+import { agentUseWords } from "@opensteer/client/access";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -35,7 +36,7 @@ import { InlineFailure } from "../../notice.js";
 
 /**
  * Settings → Browser profiles. Each profile is its own browser with its own
- * sign-ins; your agent may browse as any of them.
+ * sign-ins and sharing rules.
  */
 const profileKinds = ["browser-profile"] as const;
 
@@ -302,6 +303,9 @@ function BrowserProfileRow({
                 {title}
               </span>
               {row.missing ? <span className="card__row-detail">{row.missing}</span> : null}
+              {profile.keptFromAgents ? (
+                <span className="card__row-detail">{agentUseWords.keptFromAgents}</span>
+              ) : null}
             </span>
             {row.device && !sharedDevice ? (
               <DeviceLabel className="browser-profile-settings__device" device={row.device} />

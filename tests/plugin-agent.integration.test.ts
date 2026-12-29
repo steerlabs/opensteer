@@ -1351,14 +1351,14 @@ export default defineApp({}, {
 
     release?.();
     release = undefined;
-    const refusedStep = {
-      status: "errored",
-      error: "credentials",
-      failure: { step: "next" },
-    };
+    // Whoever stops asks again until nothing is open, as the Home does for its own computer.
+    const ended = { status: "terminated" };
     await vi.waitFor(
-      async () => expect(await workflowStatus(started.id)).toMatchObject(refusedStep),
-      { timeout: 10_000 },
+      async () => {
+        expect(await wired.service.agentWork({ stopped: true }, ownerContext)).toBe(true);
+        expect(await workflowStatus(started.id)).toMatchObject(ended);
+      },
+      { timeout: 10_000, interval: 250 },
     );
     expect(registry.requests.some((request) => request.endsWith("/workflow-stop-same-step"))).toBe(
       true,
@@ -1370,7 +1370,7 @@ export default defineApp({}, {
 
     wired.hostingMacStopped = false;
     expect(await wired.service.agentWork({ stopped: false }, ownerContext)).toBe(true);
-    expect(await workflowStatus(started.id)).toMatchObject(refusedStep);
+    expect(await workflowStatus(started.id)).toMatchObject(ended);
   } finally {
     release?.();
     wired.holdWorkflowStep = undefined;
@@ -1386,6 +1386,106 @@ export default defineApp({}, {
     await wired.service.remove({ plugin: id }, ownerContext);
   }
 });
+test("a step whose go-ahead is still on its way never works after a confirmed Stop", async () => {
+  const path = "/workflow-stop-late";
+  const installed = await wired.service.install(
+    {
+      kind: "files",
+      name: "Late go-ahead fixture",
+      files: pluginFixtureFiles(1).map((file) =>
+        file.path === "index.ts"
+          ? {
+              ...file,
+              content: `
+import { defineApp, object, workflow } from "apps";
+export default defineApp({}, {
+  workflows: {
+    late: workflow({ input: object({}) }, (ctx) => ctx.step.do("work", async (step) =>
+      (await step.fetch("https://api.fixture.invalid${path}")).text())),
+  },
+});
+`,
+            }
+          : file,
+      ),
+      publication: await home.publication("Late go-ahead fixture"),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Late go-ahead fixture did not install");
+  const { id } = installed.plugin;
+  const worked = () => registry.requests.filter((request) => request.endsWith(path)).length;
+  const authorize = wired.authority.authorize.bind(wired.authority);
+  // The run asks several times before and in its step. Whichever answer is on its way when the Stop
+  // comes, a confirmed Stop must mean that nothing works any more.
+  let turn = 0;
+  let seen = 0;
+  let reached = Promise.withResolvers<void>();
+  let arrive = Promise.withResolvers<void>();
+  const asked = vi.spyOn(wired.authority, "authorize").mockImplementation(async (input, signal) => {
+    const answer = await authorize(input, signal);
+    if (
+      input.workflowRun &&
+      input.operation === "background" &&
+      answer.allowed &&
+      ++seen === turn
+    ) {
+      reached.resolve();
+      await arrive.promise;
+    }
+    return answer;
+  });
+  const confirmedAt: boolean[] = [];
+  try {
+    const caller = await run("full-access");
+    for (turn = 1; turn <= 4; turn += 1) {
+      seen = 0;
+      reached = Promise.withResolvers<void>();
+      arrive = Promise.withResolvers<void>();
+      // The first answer lets the run start, so whoever starts it waits for that one, too.
+      const starting = call(caller, "opensteer_plugin_resource_update", {
+        pluginId: id,
+        change: { action: "workflow.start", workflow: "late", input: {}, key: randomUUID() },
+      }).catch(() => undefined);
+      await deadline(reached.promise, `The run never asked ${turn} times`);
+      wired.hostingMacStopped = true;
+      const stopping = wired.service.agentWork({ stopped: true }, ownerContext);
+      // A pending Stop is unconfirmed. Await the original below so any failure still fails the test.
+      const done = await deadline(stopping, "Stop still pending", 3_000).catch(() => false);
+      const confirmed = done && !(await hasUnfinishedPluginWorkflows(database));
+      const before = worked();
+      confirmedAt.push(confirmed);
+      arrive.resolve();
+      await Promise.all([starting, stopping]);
+      if (confirmed) {
+        await expect(
+          vi.waitUntil(() => worked() !== before, 2_000),
+          `after answer ${turn}`,
+        ).rejects.toThrow();
+        expect(worked(), `after answer ${turn}`).toBe(before);
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await wired.service.agentWork({ stopped: true }, ownerContext)).toBe(true);
+          expect(await hasUnfinishedPluginWorkflows(database)).toBe(false);
+        },
+        { timeout: 10_000, interval: 250 },
+      );
+      wired.hostingMacStopped = false;
+      expect(await wired.service.agentWork({ stopped: false }, ownerContext)).toBe(true);
+    }
+    // At least one of these answers was a step's, and it kept the Stop unconfirmed.
+    expect(confirmedAt).toContain(false);
+  } finally {
+    arrive.resolve();
+    asked.mockRestore();
+    if (wired.hostingMacStopped) {
+      wired.hostingMacStopped = false;
+      await wired.service.agentWork({ stopped: false }, ownerContext);
+    }
+    await wired.service.remove({ plugin: id }, ownerContext);
+  }
+}, 120_000);
 test("the hosting Mac stops a plugin call in flight and refuses new agent work", async () => {
   const caller = await connect("full-access", "read");
   const entered = Promise.withResolvers<void>();

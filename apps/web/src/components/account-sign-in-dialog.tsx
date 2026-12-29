@@ -70,6 +70,9 @@ export function AccountSignInDialog({
   const state = useSyncExternalStore(flow.subscribe, flow.getState);
   const signingIn = state.kind === "signing-in" ? state : null;
   const method = signingIn?.methods.find(({ methodId }) => methodId === signingIn.methodId) ?? null;
+  const main = whereLabel === "Main";
+  const computer = main ? "the computer running Opensteer" : whereLabel;
+  const openBrowser = main ? "Open a browser on that computer" : `Open in ${whereLabel}’s browser`;
   const view = signingIn?.session?.view ?? null;
   const pending = view?.kind === "pending" ? view : null;
   const code = pending && pending.inputPrompt === undefined ? pending.userCode : null;
@@ -267,7 +270,8 @@ export function AccountSignInDialog({
   } else if (view?.kind === "disconnected") {
     body = (
       <Notice live tone="caution">
-        {whereLabel} is offline. Sign-in continues when it’s back.
+        {main ? "The computer running Opensteer" : whereLabel} is offline. Sign-in continues when
+        it’s back.
       </Notice>
     );
   } else if (method?.kind === "secret-input") {
@@ -327,7 +331,7 @@ export function AccountSignInDialog({
             </button>
           </span>
           <span className="field__hint" id="account-sign-in-secret-hint">
-            Stored only on {whereLabel}.
+            Stored only on {computer}.
           </span>
         </div>
       </form>
@@ -372,7 +376,7 @@ export function AccountSignInDialog({
           <>
             {signingIn.homeBrowser && onShowTab ? (
               <button className="btn" onClick={() => setUseHomeBrowser(true)} type="button">
-                Open in {whereLabel}’s browser
+                {openBrowser}
               </button>
             ) : null}
             <button className="btn" onClick={() => setHere(true)} type="button">
@@ -451,14 +455,14 @@ export function AccountSignInDialog({
           onClick={show}
           type="button"
         >
-          {homeBrowser.opening ? "Opening…" : `Open in ${whereLabel}’s browser`}
+          {homeBrowser.opening ? "Opening…" : openBrowser}
         </button>
       </>
     );
     body = (
       <div className="account-sign-in__form">
         <p className="account-sign-in__lead">
-          This sign-in finishes on {whereLabel}. It opens there as a browser tab you use from here,
+          This sign-in finishes on {computer}. It opens there as a browser tab you use from here,
           and the tab closes when you’re done.
         </p>
         {failure !== null || homeBrowser.error !== null ? (

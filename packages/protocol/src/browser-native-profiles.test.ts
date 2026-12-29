@@ -1,3 +1,4 @@
+import { hostApi } from "./host-api.js";
 import { BrowserProfileSchema, CreateBrowserProfileBodySchema } from "./browser.js";
 import { RunnerBrowserModuleSchema } from "./runner.js";
 import { createId } from "@opensteer/core";
@@ -150,4 +151,20 @@ it("recognizes phone engines and disables unknown agent action versions", () => 
   expect(
     RunnerBrowserModuleSchema.parse({ runtimeId: "future", agentActions: 2 }).agentActions,
   ).toBeUndefined();
+});
+
+it("keeps ownership in the personal list and out of command answers", () => {
+  const profile = {
+    id: createId("browserProfile"),
+    name: "Work",
+    madeFor: createId("agentConnection"),
+  };
+  const kept = { id: profile.id, name: profile.name, keptFromAgents: true };
+  expect(BrowserProfileSchema.parse(profile).madeFor).toBe(profile.madeFor);
+  expect(BrowserProfileSchema.parse(kept).keptFromAgents).toBe(true);
+  for (const type of ["browser.profile.rename", "browser.profile.create"]) {
+    const answer = hostApi["commands.dispatch"].success;
+    expect(answer.parse({ type, profile })).not.toHaveProperty("profile.madeFor");
+    expect(answer.parse({ type, profile: kept })).not.toHaveProperty("profile.keptFromAgents");
+  }
 });

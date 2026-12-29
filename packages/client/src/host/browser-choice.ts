@@ -7,7 +7,7 @@ import type {
   HostClient,
   HostSnapshot,
 } from "./client.js";
-import { createDedicatedProfile } from "./connected-agents.js";
+import { createNamedProfile } from "./connected-agents.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import { linkOnComputerNetwork } from "./link-places.js";
 import {
@@ -432,7 +432,7 @@ export async function createLocalProfile(
   const before = client.getSnapshot?.();
   const beforeDeploymentId = before?.deploymentId ?? null;
   const beforeUserId = before?.user?.id ?? null;
-  const profileId = await createDedicatedProfile(client, {
+  const profileId = await createNamedProfile(client, {
     name: offer.name,
     homeRunnerId: offer.runnerId,
     idempotencyKey,

@@ -105,3 +105,29 @@ it("brings the tab back to where it was, once", () => {
   returnToPlace();
   expect(at()).toBe("/settings/devices");
 });
+
+it("keeps just the two ids of this request and leaves once for each request in this tab", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  home.mockImplementation(async () => Response.json({ stands: true }));
+  const request = (id: string) =>
+    `/mcp-authorization?request=${id.repeat(43)}&deploymentId=dep_00000000-0000-4000-8000-000000000001`;
+  window.history.replaceState(null, "", request("r") + "&view=other#page");
+  expect(await signInStands()).toBe("leaves");
+  leaveToSignIn(website);
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe(request("r"));
+  expect(await signInStands()).toBe("moved");
+  vi.setSystemTime(Date.now() + 61_000);
+  window.history.replaceState(null, "", request("s"));
+  expect(await signInStands()).toBe("leaves");
+  leaveToSignIn(website);
+  vi.setSystemTime(Date.now() + 61_000);
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe(request("s"));
+  expect(await signInStands()).toBe("review");
+  window.history.replaceState(null, "", request("r"));
+  expect(await signInStands()).toBe("review");
+  expect(home).toHaveBeenCalledTimes(5);
+});

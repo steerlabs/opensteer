@@ -1,3 +1,4 @@
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { createId, workOwnerKey, type Tab } from "@opensteer/core";
 import { BrowserRuntime, type BrowserAttachment } from "@opensteer/browser-runtime-core";
 import {
@@ -393,7 +394,7 @@ integration("page tab adapter", () => {
     expect(errors).toEqual([]);
   });
 
-  async function createConnectedTabFixture(label: string) {
+  async function createConnectedTabFixture(label: string, supervised = false) {
     const fixture = await createStoreFixture(),
       f = await fixture.startRunFixture(label);
     const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-tab-holder-")));
@@ -420,7 +421,7 @@ integration("page tab adapter", () => {
       userId: f.userId,
       label: "Connected agent",
       clientName: "Connected agent",
-      accessMode: "full-access",
+      accessMode: supervised ? "approval-required" : "full-access",
       grant: { scope: "everything" },
       resource: "https://connected.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
@@ -466,6 +467,7 @@ integration("page tab adapter", () => {
       }
     };
     const observations: Promise<void>[] = [];
+    const bootId = randomUUID();
     const baseRepository = personalBrowserRepository(store);
     const faults = { failOpenerVisibility: false, rejectAuthorize: false };
     const browser = new BrowserService({
@@ -516,6 +518,31 @@ integration("page tab adapter", () => {
         resolve: (placement) =>
           placement.runnerId === f.runnerId
             ? {
+                standardCdpLineage: true,
+                standardCdpRecovery: {
+                  relayId: "test",
+                  boot: async () => bootId,
+                  end: async () => bootId,
+                  assertCurrent: () => {},
+                },
+                reconcileStandardCdpAttempt: async () => bootId,
+                standardRuntime: {
+                  attachStandardCdp: async () => {
+                    const lifetime = new AbortController();
+                    const settled = Promise.withResolvers<void>();
+                    return {
+                      signal: lifetime.signal,
+                      settled: settled.promise,
+                      send: async () => ({}),
+                      onEvent: () => () => {},
+                      attachedTargetId: () => null,
+                      close: () => {
+                        lifetime.abort();
+                        settled.resolve();
+                      },
+                    };
+                  },
+                },
                 runtimeId: "tabs-holder-test",
                 placementKey: "test",
                 localProfileStorage: runtime.localProfileStorage!,
@@ -601,6 +628,46 @@ integration("page tab adapter", () => {
       errors,
     };
   }
+
+  it("ends local own-browser access for a live client and an unused ticket when the company tightens access", async () => {
+    const { store, connection, profile, browser, tabService, agentActor } =
+      await createConnectedTabFixture("own-browser-limit", true);
+    const db = store.database;
+    await db
+      .updateTable("browserProfiles")
+      .set({ madeForConnectionId: connection.id })
+      .where("id", "=", profile.id)
+      .execute();
+    const { tab } = await tabService.open(
+      agentActor,
+      { kind: "page", profileId: profile.id, url: "about:blank" },
+      "own",
+    );
+    const bound = await tabService.bindBrowserScript(agentActor, tab.tabId);
+    const issue = () =>
+      browser.issueStandardCdpTicket({
+        authority: { ...agentActor.authority, requiresOwnBrowser: true },
+        browserSessionId: bound.sessionId,
+        seedTabId: tab.tabId,
+        mode: "session",
+      });
+    const attach = (ticket: string) =>
+      browser.attachStandardCdpForAgent(
+        browser.standardCdpTickets.consume(ticket)!,
+        new AbortController().signal,
+      );
+    const client = await attach((await issue()).ticket);
+    try {
+      const waiting = await issue();
+      await client.reauthorize();
+      putCompanyInForce(db, { limits: { access: "approval-required" } });
+      await expect(client.reauthorize()).rejects.toThrow("authority changed");
+      await expect(attach(waiting.ticket)).rejects.toThrow("authority changed");
+    } finally {
+      putCompanyInForce(db, null);
+      client.close();
+    }
+  });
 
   it("aborts a standalone bind without retaking the tab that narrowing removed", async () => {
     const {

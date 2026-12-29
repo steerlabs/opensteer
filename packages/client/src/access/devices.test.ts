@@ -66,6 +66,11 @@ describe("Devices", () => {
       ["Plugins on this Mac", "4", "plugins"],
     ]);
     expect(page.rows[0]?.detail).toBe("See and control apps");
+    const disabled = deviceAccessView(view, mini, {
+      here: mini.deviceId,
+      computerUseOff: "Computer Use is off.",
+    });
+    expect(disabled.rows[0]?.summary).toBe("Off");
     expect(page.features).toEqual([]);
     expect(page.who?.note).toBe("Claude Code and Codex can also use this Mac.");
     expect(page.browser).toBe(

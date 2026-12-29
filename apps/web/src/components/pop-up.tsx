@@ -122,11 +122,22 @@ function PopUpCards({
     if (!layer?.contains(layer.ownerDocument.activeElement)) setFocused(false);
   }, [cards, layer]);
 
+  // A passing confirmation can briefly take the standing notice’s place.
+  // Keep the measured space until the last standing notice leaves.
+  const keepRoom = at === "head" && cards.some((card) => card.stays);
+  useLayoutEffect(() => {
+    if (!layer || !keepRoom) return;
+    return () => {
+      layer.ownerDocument.documentElement.style.removeProperty("--standing-pop-up-bottom");
+    };
+  }, [keepRoom, layer]);
+
+  const standing = at === "head" && shown.find((card) => card.stays);
   useLayoutEffect(() => {
     if (!layer) return;
+    const root = layer.ownerDocument.documentElement;
     let frame = 0;
     const position = () => {
-      frame = 0;
       const bounds = placement?.element.getBoundingClientRect();
       if (!bounds?.width) {
         for (const side of ["left", "right", "top", "bottom"]) layer.style.removeProperty(side);
@@ -146,18 +157,30 @@ function PopUpCards({
           : "auto";
       layer.style.setProperty("--pop-up-row-height", `${bounds.height}px`);
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(position);
+    // Narrow Settings leaves room for a standing notice. Its edge can move even when
+    // the words still fit on the same lines.
+    const layout = () => {
+      frame = 0;
+      position();
+      if (standing) {
+        const bottom = layer.getBoundingClientRect().bottom;
+        root.style.setProperty("--standing-pop-up-bottom", `${bottom}px`);
+      }
     };
-    position();
-    const stopResize = observeResize(placement ? [placement.element] : [], schedule);
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(layout);
+    };
+    layout();
+    const observed = placement ? [placement.element] : [];
+    if (standing) observed.push(layer);
+    const stopResize = observeResize(observed, schedule);
     window.addEventListener("resize", schedule);
     return () => {
       cancelAnimationFrame(frame);
       stopResize();
       window.removeEventListener("resize", schedule);
     };
-  }, [at, layer, placement, toolbar]);
+  }, [at, layer, placement, standing, toolbar]);
 
   useEffect(() => {
     const address = (event: FocusEvent) =>
@@ -222,6 +245,7 @@ function PopUpCards({
       <section
         aria-label="Pop-ups"
         className={toolbar ? "pop-ups pop-ups--toolbar" : "pop-ups"}
+        data-standing={standing ? "" : undefined}
         hidden={toolbar && covered}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
@@ -267,6 +291,7 @@ function PopUpCard({
     <div
       aria-atomic="true"
       className={failed ? "pop-up pop-up--failed" : `pop-up pop-up--${tone}`}
+      data-layout={card.layout}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.stopPropagation();

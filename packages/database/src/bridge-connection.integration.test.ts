@@ -160,16 +160,24 @@ describeStore("a bridge is made on the same consent as a connected agent", (it) 
     });
     const connections = new AgentConnectionStore(storeFixture.database);
     const base = { userId: fixture.userId, accountId: configured.account.id } as const;
+    const runner = await storeFixture.enrollBrowserRunner(fixture.userId, "Home");
+    const home = await storeFixture.store.requireSelfDeviceId(runner);
     const bridge = await connections.createBridge({
       ...base,
       senders: "owner",
       accessMode: "approval-required",
-      grant: tasksOnly,
+      grant: { ...tasksOnly, scope: "selected", files: [home] },
     });
+    expect(bridge.grant).toEqual(tasksOnly);
     expect(
       await agentAccessNotices(storeFixture.database, fixture.userId, new Date()).execute(),
     ).toMatchObject([
-      { agentConnectionId: bridge.id, body: `“${bridge.label}” can now use your tasks` },
+      {
+        agentConnectionId: bridge.id,
+        body: expect.stringContaining(
+          `“${bridge.label}” can now run tasks with files and commands on `,
+        ),
+      },
     ]);
     expect(bridge).toMatchObject({
       label: "Slack",

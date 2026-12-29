@@ -125,7 +125,7 @@ async function render(
 }
 
 const mainRow = (container: HTMLElement) =>
-  container.querySelector("section.devices-main .devices-main__inner");
+  container.querySelector(".device-tree__device > .device-tree__row");
 
 describe("Devices: the main computer says what kind it is", () => {
   it("shows the computer’s own name once, whatever it is called", async () => {
@@ -136,7 +136,7 @@ describe("Devices: the main computer says what kind it is", () => {
         ),
     });
     await vi.waitFor(() =>
-      expect(container.querySelector("#devices-main-title")?.textContent).toBe("Main computer"),
+      expect(mainRow(container)?.querySelector("a")?.textContent).toBe("Main computer"),
     );
   });
 
@@ -156,40 +156,27 @@ describe("Devices: the main computer says what kind it is", () => {
     );
   });
 
-  it("is this computer when this window runs on the main computer", async () => {
-    const { container } = await render(<DevicesSection />, { onThisComputer: true });
-    await vi.waitFor(() =>
-      expect(mainRow(container)?.textContent).toContain("This computer · Awake"),
-    );
-    // The summary names the computer once; it is not said again in a lead above it.
-    expect(container.textContent).not.toContain("Opensteer runs on");
-    expect(container.querySelector("#devices-main-lead")?.textContent).toBe("Your agents run on");
-    expect(container.querySelector("section.devices-main")?.getAttribute("aria-labelledby")).toBe(
-      "devices-main-lead devices-main-title",
-    );
-    expect(container.textContent).not.toMatch(/main computer/iu);
-    const firstComputer = container.querySelector(".devices-row, .devices-main__inner");
-    expect(firstComputer).toBe(mainRow(container));
-    expect(firstComputer?.textContent).toContain("Your agents run on");
-    const name = firstComputer?.querySelector(".devices-row__name")?.textContent;
-    expect(name).toBeTruthy();
-    expect(
-      [...container.querySelectorAll(".devices-row__name")].filter(
-        (row) => row.textContent === name,
-      ),
-    ).toHaveLength(1);
-  });
+  it.each([true, false])(
+    "keeps the named computer first with no positive status, local %s",
+    async (onThisComputer) => {
+      const { container, snapshot } = await render(<DevicesSection />, { onThisComputer });
+      const main = snapshot.machines.find(hostsDeployment)!;
+      const first = mainRow(container);
+      expect(first?.textContent).toBe(main.name);
+      expect(first?.querySelector("a")?.getAttribute("href")).toContain(main.id);
+      expect(
+        [...container.querySelectorAll(".device-tree__device > .device-tree__row")].filter(
+          (row) => row.textContent === main.name,
+        ),
+      ).toHaveLength(1);
+      expect(container.textContent).not.toContain("Your agents run on");
+    },
+  );
 
-  it("is another Mac, awake, from anywhere else", async () => {
-    const { container } = await render(<DevicesSection />);
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/AwakeFull access$/u));
-    expect(mainRow(container)?.textContent).not.toContain("Home");
-  });
-
-  it("is a plain server that is On when the Host is networked and the Account doesn't list it", async () => {
-    const { container } = await render(<DevicesSection />, { exposure: "networked" });
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/OnFull access$/u));
-    expect(mainRow(container)?.textContent).not.toMatch(/Home|Server/u);
+  it("shows a networked server by name without listing permissions on Devices", async () => {
+    const { container, snapshot } = await render(<DevicesSection />, { exposure: "networked" });
+    expect(mainRow(container)?.textContent).toBe(snapshot.machines.find(hostsDeployment)?.name);
+    expect(container.textContent).not.toContain("Full access");
   });
 
   it("is the Cloud Computer when the Account's view for this deployment says so", async () => {
@@ -198,9 +185,7 @@ describe("Devices: the main computer says what kind it is", () => {
       deploymentId: mockCloudComputerDeploymentId,
       cloud: new MockCloudComputerAccount("ready"),
     });
-    await vi.waitFor(() =>
-      expect(mainRow(container)?.textContent).toContain("Cloud Computer · On"),
-    );
+    await vi.waitFor(() => expect(mainRow(container)?.textContent).toBe("Cloud Computer"));
     expect(mainRow(container)?.textContent).toContain("Cloud Computer");
     expect(mainRow(container)?.textContent).not.toContain("Home");
     expect(container.textContent).not.toContain("Opensteer runs on");
@@ -208,7 +193,7 @@ describe("Devices: the main computer says what kind it is", () => {
 });
 
 describe("Devices: the other devices", () => {
-  it("shows asleep in amber, offline quietly, an update by name, and what's on when online", async () => {
+  it("keeps offline devices under More and shows their names without access summaries", async () => {
     const since = new Date(Date.now() - 20 * 60_000).toISOString();
     let names: string[] = [];
     const { container } = await render(<DevicesSection />, {
@@ -243,42 +228,55 @@ describe("Devices: the other devices", () => {
             name: names[2]!,
             status: "needs-update",
           },
+          {
+            ...first!,
+            id: "rnr_00000000-0000-4000-8000-0000000000a4",
+            name: "Z blocked Mac",
+            status: "offline",
+            access: {
+              activeSessions: [],
+              preset: "ask",
+              ownerReachAvailable: true,
+              revision: 1,
+              policy: { use: false, reach: "owner", commands: true, forwarding: true, shares: [] },
+            },
+          },
         ];
       },
     });
     const row = (name: string) =>
-      [...container.querySelectorAll(".devices-row--machine")].find(
-        (entry) => entry.querySelector(".devices-row__name")?.textContent === name,
+      [...container.querySelectorAll(".device-tree__device > .device-tree__row")].find(
+        (entry) => entry.querySelector("bdi")?.textContent === name,
       );
-    await vi.waitFor(() => expect(row(names[0]!)?.textContent).toContain("Asleep · seen 20m"));
-    expect(row(names[0]!)?.querySelector(".status-dot--warn")).not.toBeNull();
-    // A computer that doesn't answer is asleep too; only the dot says it has been a while.
-    expect(row(names[1]!)?.textContent).toMatch(/Asleep · seen |Asleep$/u);
-    expect(row(names[1]!)?.querySelector(".status-dot--muted")).not.toBeNull();
-    expect(row(names[2]!)?.textContent).toContain(`Update Opensteer on ${names[2]}`);
-    // How it is, and at the end of its row what agents may use there.
-    const online = row("Alex's MacBook Pro");
-    expect(online?.querySelector(".devices-row__status")?.textContent).toBe("Awake");
-    expect(online?.querySelector(".rule-summary")?.textContent).toBe("Ask first");
+    const more = [...container.querySelectorAll<HTMLButtonElement>(".device-tree__more")].find(
+      (button) => button.textContent.includes("More devices"),
+    )!;
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(row("Z blocked Mac")?.textContent).toContain("No access");
+    await act(async () => more.click());
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    for (const name of names) expect(row(name)?.textContent).toContain("Offline");
+    expect(row("Alex's MacBook Pro")?.textContent).toBe("Alex's MacBook Pro");
     expect(row("Alex's iPhone")).toBeDefined();
+    expect(container.querySelector(".rule-summary")).toBeNull();
     expect(container.textContent).not.toMatch(/Agent Phone|\bServer\b/u);
   });
 
   it("offers no Linux computer: Add device is a Mac or a phone", async () => {
     const { container } = await render(<DevicesSection />);
-    await vi.waitFor(() => expect(container.querySelector(".devices-row--machine")).not.toBeNull());
+    await vi.waitFor(() => expect(container.querySelector(".device-tree__device")).not.toBeNull());
     expect(container.textContent).not.toContain("Linux");
   });
 });
 
 describe("Devices: the main computer card", () => {
-  const card = (container: HTMLElement) => container.querySelector("section.devices-main");
+  const card = mainRow;
   const button = (label: string) =>
     [...document.querySelectorAll("button")].find((item) => item.textContent === label);
 
   it("says where your agents run, and says nothing about backups", async () => {
     const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)?.textContent).toContain("Your agents run on"));
+    await vi.waitFor(() => expect(card(container)?.textContent).toBeTruthy());
     expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
     // Another computer has Switch on its own page.
     expect(button("Switch")).toBeUndefined();
@@ -286,7 +284,7 @@ describe("Devices: the main computer card", () => {
 
   /** The other computer's row, under the main one: its words and its buttons. */
   const switchRow = (container: HTMLElement) =>
-    card(container)?.closest("ul")?.querySelector(":scope > li + li") ?? null;
+    container.querySelector(".devices-extra .devices-list__item");
   const both = (
     <>
       <MainComputerHeldNotice />
@@ -309,7 +307,7 @@ describe("Devices: the main computer card", () => {
     await vi.waitFor(() => expect(switchRow(container)?.textContent).toMatch(words));
     expect(container.querySelector(".composer-notice")).toBeNull();
     // The computer agents run on keeps its own row.
-    expect(card(container)?.textContent).toContain("Your agents run on");
+    expect(card(container)?.textContent).toBeTruthy();
   });
 
   it("switches on one press, with no question first", async () => {

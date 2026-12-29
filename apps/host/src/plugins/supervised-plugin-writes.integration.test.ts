@@ -645,30 +645,36 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     const detail = JSON.stringify(await agent.call("discover", { id: item!.id }));
     expect(detail).toContain("tick");
     expect(detail).not.toContain("runs read-only");
-    const tick = (operationKey: string) =>
-      agent.call("plugin_call", {
+    const asked = async (operationKey: string) => {
+      const args = {
         calls: { path: `${item!.id}.tick`, input: { source: "agent" } },
         operationKey,
+      };
+      const pending = (await agent.call("plugin_call", args)).structuredContent;
+      const requests = await waitingRequests();
+      expect(requests).toHaveLength(1);
+      const requestId = requests[0]!.id;
+      expect(pending).toMatchObject({
+        status: "pending",
+        phase: "approval",
+        requestId,
+        operationId: expect.any(String),
       });
-    // The Host holds the call while the person is asked: exactly one Request waits and nothing
-    // has run; the person's answer settles the same call.
-    const asked = async (operationKey: string) => {
-      const call = tick(operationKey);
-      await waitForCondition(async () => (await waitingRequests()).length > 0);
-      const [request, ...more] = await waitingRequests();
-      expect(more).toEqual([]);
-      return { call, requestId: request!.id };
+      return {
+        resume: () => agent.call("plugin_call", { ...args, operationId: pending!.operationId }),
+        requestId,
+      };
     };
     const before = await ticks();
     const allowed = await asked("supervised-tick");
     expect(await ticks()).toBe(before);
     await answerRequest(allowed.requestId, "allow");
-    expect(JSON.stringify(await allowed.call)).toContain("ticked agent");
+    expect(JSON.stringify(await allowed.resume())).toContain("ticked agent");
     expect(await ticks()).toBe(before + 1);
 
     const refused = await asked("supervised-tick-refused");
     await answerRequest(refused.requestId, "deny");
-    expect(JSON.stringify(await refused.call)).toContain("The person did not allow it.");
+    expect(JSON.stringify(await refused.resume())).toContain("The person did not allow it.");
     expect(await ticks()).toBe(before + 1);
     expect(await waitingRequests()).toEqual([]);
   });

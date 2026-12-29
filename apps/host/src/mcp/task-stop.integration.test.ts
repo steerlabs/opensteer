@@ -1,14 +1,31 @@
+import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
-import type { AgentGrant, RunId, ThreadAccessMode, ThreadId } from "@opensteer/core";
-import { AgentConnectionStore, type OpensteerStore } from "@opensteer/database";
+import {
+  createId,
+  type AgentGrant,
+  type RunId,
+  type ThreadAccessMode,
+  type ThreadId,
+} from "@opensteer/core";
+import {
+  AgentConnectionStore,
+  type OpensteerStore,
+  stopAgent,
+  resumeAgent,
+  readTranscriptItem,
+  agentStops,
+  threadQueuedForAgent,
+} from "@opensteer/database";
 import {
   createStoreFixture,
   testContinuationIdentity,
   testModelSelection,
 } from "@opensteer/database/test-support/store";
+import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { CommandService, KeyedAdmissionQueue } from "@opensteer/orchestration";
 import type { PendingAgentEvent } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { ThreadService } from "../threads/thread-service.js";
 import type { ConnectionCaller } from "./agent-caller.js";
 import { idempotencyKey, operationId } from "./operations.js";
@@ -501,6 +518,558 @@ integration("Task Stop", () => {
     expect(await paused(f.threadId)).toBe(true);
     expect(await paused(worker.thread.id)).toBe(false);
     expect(await status(worker.run.id)).toBe("running");
+  });
+
+  async function connectedTask(personal = false) {
+    const f = await fixture.startRunFixture(randomUUID());
+    const caller = await connect(f, { scope: "everything" });
+    const { connectionId, userId } = caller;
+    const { database, store } = fixture;
+    if (!personal)
+      await database
+        .updateTable("threads")
+        .set({ originConnectionId: connectionId })
+        .where("id", "=", f.threadId)
+        .execute();
+    if (!personal)
+      await database.updateTable("runs").set({ connectionId }).where("id", "=", f.run.id).execute();
+    const service = new ThreadService({ store, commands } as unknown as ThreadService["options"]);
+    return {
+      f,
+      service,
+      connectionId,
+      send: (source: Parameters<OpensteerStore["enqueueThreadInput"]>[0]["source"]) =>
+        store.enqueueThreadInput({
+          threadId: f.threadId,
+          requestedBy: userId,
+          policy: "queue",
+          source,
+          content: [{ type: "text", text: "Continue" }],
+          idempotencyKey: randomUUID(),
+        }),
+      starter: { kind: "connection", connectionId } as const,
+      target: { threadId: f.threadId, requestedBy: userId },
+      stopAll: async () => {
+        const stop = await stopAgent(database, { connectionId, userId });
+        await service.stopTasksWith(userId, "stop", stop);
+      },
+      resume: () => resumeAgent(database, { connectionId, userId }),
+      runs: (threadId = f.threadId) =>
+        database
+          .selectFrom("runs")
+          .select(["connectionId", "status"])
+          .where("threadId", "=", threadId)
+          .orderBy("runOrdinal")
+          .execute(),
+    };
+  }
+
+  it("interrupts the agent's run in a personal task without pausing the task", async () => {
+    const { f, send, starter, stopAll, runs, connectionId } = await connectedTask(true);
+    await finish(f);
+    const first = await send(starter);
+    expect(first.run?.id).toBeTruthy();
+    expect(await fixture.store.activeAgentTasks(f.userId, [connectionId])).toEqual([f.threadId]);
+    await stopAll();
+    expect(await paused(f.threadId)).toBe(false);
+    expect((await runs()).at(-1)?.status).toBe("interrupted");
+    expect((await send({ kind: "human" })).run).not.toBeNull();
+  });
+
+  it("removes the agent's waiting message from a personal task and leaves the person's turn alone", async () => {
+    const { f, send, starter, stopAll, runs } = await connectedTask(true);
+    const old = await send(starter);
+    await send({ kind: "human" });
+    await stopAll();
+    expect(await status(f.run.id)).toBe("running");
+    await finish(f);
+    expect((await runs()).at(-1)).toEqual({ connectionId: null, status: "queued" });
+    expect(
+      await fixture.database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", old.message.id)
+        .executeTakeFirst(),
+    ).toEqual({ state: "cancelled" });
+  });
+
+  it("drops the agent's older input before the person's message is released", async () => {
+    const { f, send, starter, stopAll, resume } = await connectedTask();
+    await send(starter);
+    await finish(f);
+    await send(starter);
+    await stopAll();
+    const own = await send({ kind: "human" });
+    await resume();
+    expect(
+      await fixture.database
+        .selectFrom("runs")
+        .select("seedInputId")
+        .where("threadId", "=", f.threadId)
+        .where("status", "=", "queued")
+        .execute(),
+    ).toEqual([{ seedInputId: own.message.id }]);
+  });
+
+  it("stops two agents with messages on the same tasks while another run starts", async () => {
+    const a = await connectedTask(true);
+    const b = await connectedTask(true);
+    const other = await connectedTask(true);
+    await finish(other.f);
+    for (const task of [a, b]) {
+      await task.send(a.starter);
+      await task.send(b.starter);
+    }
+    const [, , starting] = await Promise.all([
+      a.stopAll(),
+      b.stopAll(),
+      other.send({ kind: "human" }),
+    ]);
+    expect(starting.run?.status).toBe("queued");
+    await finish(a.f);
+    await finish(b.f);
+    for (const task of [a, b]) expect(await task.runs()).toHaveLength(1);
+  });
+
+  it("recovers a Stop committed before the agent's waiting messages were withdrawn", async () => {
+    const { f, service, send, starter, connectionId, resume, runs } = await connectedTask(true);
+    await send(starter);
+    await fixture.database
+      .updateTable("agentConnections")
+      .set({ stoppedAt: new Date() })
+      .where("id", "=", connectionId)
+      .execute();
+    await service.recoverAgentStops(fixture.database);
+    await resume();
+    await finish(f);
+    expect(await runs()).toHaveLength(1);
+  });
+
+  it("releases messages on two different tasks in one Resume", async () => {
+    const a = await connectedTask();
+    const b = await connectedTask();
+    await finish(a.f);
+    await finish(b.f);
+    await fixture.database
+      .updateTable("threads")
+      .set({ originConnectionId: a.connectionId })
+      .where("id", "=", b.f.threadId)
+      .execute();
+    await a.stopAll();
+    for (const task of [a, b]) await task.send({ kind: "human" });
+    await a.resume();
+    for (const task of [a, b]) expect((await task.runs()).at(-1)?.status).toBe("queued");
+  });
+
+  it("finishes the sweep before a simultaneous Resume can let old work through", async () => {
+    const { f, connectionId, service, send, starter, runs } = await connectedTask();
+    await finish(f);
+    await send(starter);
+    await send(starter);
+    const work = new AgentWorkService({ store: fixture.store });
+    const owner = { ownerUserId: f.userId, connectionId };
+    const stopping = work.stop({
+      ...owner,
+      sweep: (result) => service.stopTasksWith(f.userId, "stop", result),
+    });
+    const resuming = work.resume(owner);
+    await Promise.all([stopping, resuming]);
+    expect((await runs()).map((r) => r.status)).toEqual(["completed", "interrupted"]);
+    await send(starter);
+    expect((await runs()).at(-1)?.status).toBe("queued");
+  });
+
+  it("leaves task cleanup to Disconnect after the Stop commit", async () => {
+    const { f, connectionId, service } = await connectedTask();
+    const { database } = fixture;
+    const stop = await stopAgent(database, { userId: f.userId, connectionId });
+    await new AgentConnectionStore(database).revoke(f.userId, connectionId);
+    await service.stopTasksWith(f.userId, "late", stop);
+    expect(await paused(f.threadId)).toBe(false);
+    expect(await agentStops(database, f.userId, [connectionId]).execute()).toMatchObject([
+      { tasks: 0 },
+    ]);
+    expect(await stopAgent(database, { userId: f.userId, connectionId })).toMatchObject({
+      stoppedAt: null,
+    });
+  });
+
+  async function pluginTask(f: Started, runId: RunId) {
+    const first = await connect(f, { scope: "everything" });
+    const second = await connect(f, { scope: "everything" });
+    const [child, parent] = [first.connectionId, second.connectionId].sort() as [
+      typeof first.connectionId,
+      typeof first.connectionId,
+    ];
+    const { database } = fixture;
+    await database
+      .updateTable("agentConnections")
+      .set({
+        parentConnectionId: parent,
+        credential: null,
+        pluginId: randomUUID(),
+        pluginVersion: 1,
+        pluginActivationGeneration: 1,
+      })
+      .where("id", "=", child)
+      .execute();
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: child })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ connectionId: child })
+      .where("id", "=", runId)
+      .execute();
+    return { child, parent };
+  }
+
+  it("does not count an independently stopped plugin again while its runner is away", async () => {
+    const { f, service } = await connectedTask(true);
+    const { database } = fixture;
+    const { parent, child } = await pluginTask(f, f.run.id);
+    for (const connectionId of [child, parent]) {
+      const stopped = await stopAgent(database, { userId: f.userId, connectionId });
+      await service.stopTasksWith(f.userId, "stop", stopped);
+      expect(await status(f.run.id)).toBe("running");
+    }
+    const stops = await agentStops(database, f.userId, [parent, child]).execute();
+    expect(stops.find((row) => row.id === child)?.tasks).toBe(1);
+    expect(stops.find((row) => row.id === parent)?.tasks).toBe(0);
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", f.run.id)
+        .where("type", "=", "run.interrupt")
+        .execute(),
+    ).toHaveLength(1);
+  });
+
+  it("attributes a plugin task to the parent even when the plugin sorts first at restart", async () => {
+    const { f, service, send } = await connectedTask(true);
+    await finish(f);
+    const turn = await send({ kind: "human" });
+    const { database } = fixture;
+    const { parent } = await pluginTask(f, turn.run!.id);
+    await stopAgent(database, { userId: f.userId, connectionId: parent });
+    await service.recoverAgentStops(database);
+    expect(await agentStops(database, f.userId, [parent]).execute()).toMatchObject([{ tasks: 1 }]);
+  });
+
+  it("does not count a task already paused with its background work already stopping", async () => {
+    const { f, connectionId, stopAll } = await connectedTask();
+    await finish(f);
+    await fixture.database
+      .updateTable("threads")
+      .set({
+        inputQueuePaused: true,
+        inputQueuePausedBy: f.userId,
+        backgroundWork: sql`'{"items":[{}],"stopping":true}'::jsonb`,
+      })
+      .where("id", "=", f.threadId)
+      .execute();
+    await stopAll();
+    expect(await agentStops(fixture.database, f.userId, [connectionId]).execute()).toMatchObject([
+      { tasks: 0 },
+    ]);
+  });
+
+  it("does not let a delayed Stop reach a run started after Resume", async () => {
+    const { f, connectionId, service, send, starter, resume, runs } = await connectedTask();
+    const pending = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const perform = fixture.store.stopTask.bind(fixture.store);
+    const delayed = vi.spyOn(fixture.store, "stopTask").mockImplementationOnce(async (...args) => {
+      pending.resolve();
+      await release.promise;
+      return perform(...args);
+    });
+    const stopped = await stopAgent(fixture.database, { userId: f.userId, connectionId });
+    const sweep = service.stopTasksWith(f.userId, "late", stopped);
+    try {
+      await pending.promise;
+      await resume();
+      await finish(f);
+      await send(starter);
+    } finally {
+      release.resolve();
+      await sweep;
+      delayed.mockRestore();
+    }
+    expect((await runs()).at(-1)?.status).toBe("queued");
+    expect(await paused(f.threadId)).toBe(false);
+  });
+
+  it("keeps a message written after Stop but before the sweep", async () => {
+    const { f, connectionId, service, send, starter, resume, runs } = await connectedTask();
+    await finish(f);
+    await send(starter);
+    const stopped = await stopAgent(fixture.database, { userId: f.userId, connectionId });
+    await send({ kind: "human" });
+    await service.stopTasksWith(f.userId, "sweep", stopped);
+    await resume();
+    expect((await runs()).map(({ status }) => status)).toEqual([
+      "completed",
+      "interrupted",
+      "queued",
+    ]);
+  });
+
+  it("recovers after Stop committed before the sweep and after Resume before queue refresh", async () => {
+    const { f, connectionId, service, send, starter, runs } = await connectedTask();
+    await finish(f);
+    await send(starter);
+    await stopAgent(fixture.database, { userId: f.userId, connectionId });
+    await service.recoverAgentStops(fixture.database);
+    expect((await runs()).at(-1)?.status).toBe("interrupted");
+    await send({ kind: "human" });
+    await fixture.database
+      .updateTable("agentConnections")
+      .set({ stoppedAt: null })
+      .where("id", "=", connectionId)
+      .execute();
+    await service.recoverAgentStops(fixture.database);
+    await service.recoverAgentStops(fixture.database);
+    expect((await runs()).map(({ status }) => status)).toEqual([
+      "completed",
+      "interrupted",
+      "queued",
+    ]);
+  });
+
+  it("shows what an interrupted task is waiting for until Resume", async () => {
+    const { f, send, starter, stopAll, resume } = await connectedTask();
+    const queued = async () =>
+      (
+        await fixture.database
+          .selectFrom("threads")
+          .select(threadQueuedForAgent.as("label"))
+          .where("id", "=", f.threadId)
+          .executeTakeFirstOrThrow()
+      ).label;
+    await finish(f);
+    await send(starter);
+    await stopAll();
+    expect(await queued()).toBeNull();
+    await send({ kind: "human" });
+    expect(await queued()).toBe("Fixture");
+    await resume();
+    expect(await queued()).toBeNull();
+  });
+
+  it("respects withdrawal and a separate task Stop before Resume", async () => {
+    const { f, send, stopAll, resume, target, runs } = await connectedTask();
+    await finish(f);
+    await stopAll();
+    const first = await send({ kind: "human" });
+    await fixture.store.cancelThreadInput({
+      ...target,
+      messageId: first.message.id,
+      idempotencyKey: "withdraw",
+    });
+    await resume();
+    expect(await runs()).toHaveLength(1);
+    await stopAll();
+    await send({ kind: "human" });
+    await stop(f);
+    await resume();
+    expect(await paused(f.threadId)).toBe(true);
+    expect(await runs()).toHaveLength(1);
+  });
+
+  it("says who disconnected when a person's message was waiting at Stop", async () => {
+    const { f, send, stopAll, connectionId } = await connectedTask();
+    await finish(f);
+    await stopAll();
+    const own = await send({ kind: "human" });
+    const { store, database } = fixture;
+    await new AgentConnectionStore(database).revoke(f.userId, connectionId);
+    await store.driveConnectionCleanups({ stopper: { stop: async () => undefined } });
+    expect(
+      await readTranscriptItem(database, {
+        viewerId: f.userId,
+        scope: { kind: "thread", threadId: f.threadId },
+        itemId: own.message.id,
+      }),
+    ).toMatchObject({
+      kind: "item",
+      item: { delivery: { status: "failed", reason: "Not sent. Fixture is no longer connected." } },
+    });
+  });
+
+  it("stops a task the person wrote in and its resting middle task before the last child returns", async () => {
+    const { f, connectionId, stopAll, resume, runs } = await connectedTask();
+    const child = await delegate(f, f.run, "middle");
+    const generation = await startWorker(f, child);
+    const last = await delegate(f, child.run, "last");
+    await finish(f, child.run, generation);
+    const ids = [f.threadId, child.thread.id, last.thread.id];
+    expect(await fixture.store.activeAgentTasks(f.userId, [connectionId])).toEqual([...ids].sort());
+    await stopAll();
+    expect(await status(last.run.id)).toBe("interrupted");
+    const stopped = () => agentStops(fixture.database, f.userId, [connectionId]).execute();
+    expect(await stopped()).toEqual([{ id: connectionId, tasks: 3, automations: false }]);
+    await resume();
+    expect(await stopped()).toEqual([]);
+    for (const id of ids) expect(await paused(id)).toBe(true);
+    expect(await runs(child.thread.id)).toHaveLength(1);
+  });
+
+  it("cancels the scheduled return at the limit and waits for a message after Resume", async () => {
+    const { f, stopAll, resume, runs, send, starter, target } = await connectedTask();
+    await finish(f);
+    await fixture.database
+      .updateTable("threads")
+      .set({
+        inputQueuePaused: true,
+        limitRecovery: sql`${JSON.stringify({ runId: f.run.id, autoResume: true, resetAt: new Date().toISOString() })}::jsonb`,
+      })
+      .where("id", "=", f.threadId)
+      .execute();
+    await stopAll();
+    await expect(send(starter)).rejects.toMatchObject({ reason: "agent-stopped" });
+    const other = await connect(f, { scope: "everything" });
+    await expect(
+      send({ kind: "connection", connectionId: other.connectionId }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    const own = await fixture.startRunFixture("personal");
+    await expect(send({ kind: "agent", runId: own.run.id })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(
+      fixture.store.resumeThreadInputQueue({ ...target, idempotencyKey: "release" }),
+    ).rejects.toMatchObject({ reason: "agent-stopped" });
+    await resume();
+    expect(await paused(f.threadId)).toBe(true);
+    expect((await fixture.store.getThreadForOwner(f.threadId, f.userId))?.limitRecovery).toBeNull();
+    expect(await runs()).toHaveLength(1);
+    expect((await send(starter)).run).not.toBeNull();
+  });
+
+  it("keeps a task's own Stop when its starter writes again", async () => {
+    const { f, send, starter } = await connectedTask();
+    await finish(f);
+    await stop(f);
+    await send(starter);
+    expect(await paused(f.threadId)).toBe(true);
+  });
+
+  it.each([
+    ["still held from the agent's Stop", false],
+    ["at rest after its starter had it go on", true],
+  ])("keeps the person's Stop of the task above for a worker %s", async (_name, wentOn) => {
+    const { f, connectionId, stopAll, resume } = await connectedTask();
+    const write = (threadId: ThreadId) =>
+      fixture.store.enqueueThreadInput({
+        threadId,
+        requestedBy: f.userId,
+        policy: "queue",
+        source: { kind: "connection", connectionId },
+        content: [{ type: "text", text: "Continue" }],
+        idempotencyKey: randomUUID(),
+      });
+    const worker = await delegate(f, f.run, "worker");
+    const generation = await startWorker(f, worker);
+    await delegate(f, worker.run, "helper");
+    await finish(f, worker.run, generation);
+    await stopAll();
+    await resume();
+    if (wentOn) {
+      await write(worker.thread.id);
+      expect(await paused(worker.thread.id)).toBe(false);
+      const next = await fixture.database
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", worker.thread.id)
+        .where("status", "=", "queued")
+        .executeTakeFirstOrThrow();
+      const { bindingGeneration } = await startPersonalQueuedRunFixture(
+        fixture.store,
+        next.id,
+        f.runnerBootId,
+      );
+      await finish(f, { ...worker.run, id: next.id }, bindingGeneration);
+    }
+
+    await stop(f);
+    const { payload } = await fixture.database
+      .selectFrom("commands")
+      .select("payload")
+      .where("threadId", "=", f.threadId)
+      .where("type", "=", "thread.stop")
+      .orderBy("createdAt", "desc")
+      .limit(1)
+      .executeTakeFirstOrThrow();
+    expect(payload).toMatchObject({
+      edges: expect.arrayContaining([expect.objectContaining({ childThreadId: worker.thread.id })]),
+    });
+    expect(await paused(worker.thread.id)).toBe(true);
+
+    await write(f.threadId);
+    expect(await paused(f.threadId)).toBe(true);
+    await write(worker.thread.id);
+    expect(await paused(worker.thread.id)).toBe(true);
+  });
+
+  it("refuses a new answer and fences one already on its way before the task sweep", async () => {
+    const { f, connectionId, target } = await connectedTask();
+    const { store, database } = fixture;
+    const first = createId("request"),
+      second = createId("request");
+    for (const id of [first, second]) await fixture.openLiveRequest(f, id);
+    const answer = async (requestId: typeof first) =>
+      store.enqueueRunnerControl({
+        ...target,
+        requestId,
+        type: "request.respond",
+        runId: f.run.id,
+        idempotencyKey: requestId,
+        expectedRevision: (await store.requests.revision(requestId))!,
+        response: { kind: "choice", optionId: "allow" },
+        sealedResponse: {
+          envelope: Buffer.from("answer"),
+          keyVersion: 1,
+          requestFingerprint: requestId,
+        },
+      });
+    const { command } = await answer(first);
+    await store.claimCommand(command.id, "answers");
+    const sent = vi.fn();
+    await expect(
+      store.dispatchRequestResponse(command.id, async (_ack, enqueue) => {
+        await stopAgent(database, { connectionId, userId: f.userId });
+        await enqueue(sent);
+      }),
+    ).rejects.toMatchObject({ reason: "agent-stopped" });
+    expect(sent).not.toHaveBeenCalled();
+    await expect(answer(second)).rejects.toMatchObject({ reason: "agent-stopped" });
+  });
+
+  it("holds the person's message through Stop and starts it under the original connection on Resume", async () => {
+    const { f, connectionId, stopAll, resume, runs, send, starter, target } = await connectedTask();
+    await finish(f);
+    const { command } = await send(starter);
+    // Even before the sweep reaches this turn a dispatcher can no longer take it.
+    await stopAgent(fixture.database, { connectionId, userId: f.userId });
+    expect(await fixture.store.claimCommand(command!.id, "dispatch")).toBeNull();
+    await stopAll();
+    expect(await paused(f.threadId)).toBe(true);
+    await send({ kind: "human" });
+    expect(await runs()).toHaveLength(2);
+    expect(
+      (await fixture.store.getThreadInputQueue(target)).items.map(
+        ({ input }) => input.waitingReason,
+      ),
+    ).toEqual(["Resume Fixture to go on."]);
+    await resume();
+    expect(await runs()).toEqual([
+      { connectionId, status: "completed" },
+      { connectionId, status: "interrupted" },
+      { connectionId, status: "queued" },
+    ]);
   });
 
   it("uses task Stop through the MCP door when the parent has no active Run", async () => {

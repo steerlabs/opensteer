@@ -28,6 +28,26 @@ function stale(): never {
   throw new OpensteerError({ code: "conflict", message: "This browser page has changed." });
 }
 
+// A placement refresh may discover several browsers, even for concurrent orders.
+// Only the exact ID returned for this Home's ordinary order is exempt on first import.
+const orders = new WeakMap<OpensteerStore, Set<{ ownerId: UserId; browserId: string }>>();
+
+export async function takeInOrderedBrowser(
+  home: HostedCatalog,
+  browserId: string,
+  refresh: () => Promise<void>,
+) {
+  const pending = orders.get(home.store) ?? new Set<{ ownerId: UserId; browserId: string }>();
+  orders.set(home.store, pending);
+  const order = { ownerId: home.ownerId, browserId };
+  pending.add(order);
+  try {
+    await refresh();
+  } finally {
+    pending.delete(order);
+  }
+}
+
 export class HostedCatalog {
   readonly store: OpensteerStore;
   readonly browserId: string;
@@ -113,6 +133,10 @@ export class HostedCatalog {
         ownerId,
         homeRunnerId: runnerId,
         idempotencyKey: "hosted:" + browserId,
+        hostedBrowserId: browserId,
+        orderedBrowserId: [...(orders.get(store) ?? [])].find(
+          (order) => order.ownerId === ownerId && order.browserId === browserId,
+        )?.browserId,
       }));
     await db
       .updateTable("browserProfiles")

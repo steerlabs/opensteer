@@ -1542,14 +1542,18 @@ integration("Cloud browser lifetime", () => {
             .execute(),
         "a browser taken over": () => service.takeOver(id, randomUUID(), key),
       };
-      const settled = await crossing(
-        "a",
-        () => store.revokeAccountSession(account.id, session.id),
-        other[kind],
-      );
-      expect(settled.map((run) => (run.status === "rejected" ? String(run.reason) : "ok"))).toEqual(
-        ["ok", "ok"],
-      );
+      try {
+        const settled = await crossing(
+          "a",
+          () => store.revokeAccountSession(account.id, session.id),
+          other[kind],
+        );
+        expect(
+          settled.map((run) => (run.status === "rejected" ? String(run.reason) : "ok")),
+        ).toEqual(["ok", "ok"]);
+      } finally {
+        await service.shutdown();
+      }
     },
   );
   it("lets two Accounts open one browser first at the same moment", async () => {

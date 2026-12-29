@@ -42,6 +42,7 @@ export interface BrowserUseBudget {
 }
 export interface BrowserUseCall extends BrowserUseBudget {
   readonly contextKey: string;
+  readonly workingIn?: (tabId: string) => void;
   readonly signal: AbortSignal;
   readonly deadline: number;
 }
@@ -248,6 +249,7 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
     signal?: AbortSignal,
     bindingKey?: string,
     recheck?: () => Promise<void>,
+    workingIn?: BrowserUseCall["workingIn"],
   ): Promise<ReplResult> {
     return this.#repl.execute(
       {
@@ -257,10 +259,10 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
       },
       code,
       signal,
-      recheck
+      recheck || workingIn
         ? async (request) => {
-            await recheck();
-            return this.#invoke(request);
+            await recheck?.();
+            return this.#invoke(request, workingIn);
           }
         : undefined,
       bindingKey,
@@ -507,7 +509,10 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
     }
   }
 
-  async #invoke(request: BrowserInvocation): Promise<ReplReply> {
+  async #invoke(
+    request: BrowserInvocation,
+    workingIn?: BrowserUseCall["workingIn"],
+  ): Promise<ReplReply> {
     const { signal, deadline } = request;
     signal.throwIfAborted();
     const screenshot =
@@ -516,6 +521,7 @@ export class BrowserReplService<Target extends BrowserUseTarget = BrowserUseTarg
       request.args.method === "Page.captureScreenshot";
     const call = {
       contextKey: request.context.runId,
+      ...(workingIn ? { workingIn } : {}),
       signal,
       deadline,
       maxDepth: depth - 1,

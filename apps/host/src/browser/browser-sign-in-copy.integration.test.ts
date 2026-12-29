@@ -1208,7 +1208,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
     }
   });
 
-  it("enforces command admission: now in Auto & Full access when holding both profiles, ask below, not_found outside grant or device switch off, and single ask for Chrome", async ({
+  it("asks before copying between allowed profiles below Full access and always asks for paired Chrome", async ({
     storeFixture,
   }) => {
     const f = await setup(storeFixture);
@@ -1259,7 +1259,6 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         }),
       ).toMatchObject({ answer: "now" });
 
-      // Agent with both profiles: now in full-access AND auto, ask in approval-required.
       const fullSubject = await makeConnection("full-access", bothProfilesGrant);
       const autoSubject = await makeConnection("auto", bothProfilesGrant);
       const askSubject = await makeConnection("approval-required", bothProfilesGrant);
@@ -1279,7 +1278,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           subject: autoSubject,
           command: copyCmd,
         }),
-      ).toMatchObject({ answer: "now" });
+      ).toMatchObject({ answer: "ask", reason: "mode" });
       expect(
         await admitCommand(f.database, {
           ownerUserId: f.ownerId,

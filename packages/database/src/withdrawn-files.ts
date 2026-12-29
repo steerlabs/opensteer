@@ -30,6 +30,7 @@ const recentMs = 60 * 60 * 1_000;
 
 export interface WithdrawnFilesOptions {
   readonly limit?: number;
+  /** Of the search; in the count, of all its statements together. */
   readonly searchTimeoutMs?: number;
 }
 
@@ -124,6 +125,11 @@ async function mentionedFiles(
   return rows.map(({ id }) => id);
 }
 
+/** Whether a statement was ended by its time limit. */
+function gaveUp(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "57014";
+}
+
 /** `mentionedFiles`, or null after `timeoutMs`: then nothing is known of any of them. */
 async function searchWithin(
   transaction: Transaction<DatabaseSchema>,
@@ -136,7 +142,7 @@ async function searchWithin(
     await sql`set local statement_timeout = ${sql.lit(timeoutMs)}`.execute(transaction);
     return await mentionedFiles(transaction, ids, since);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "57014") return null;
+    if (gaveUp(error)) return null;
     throw error;
   } finally {
     // Takes the time limit back as well.
@@ -157,55 +163,87 @@ function searchEverything(
     .execute((transaction) => searchWithin(transaction, timeoutMs, ids));
 }
 
-/** What `countWithdrawnFiles` found. */
+/** What `countWithdrawnFiles` found. Null is what it did not find out in its time, never none. */
 export interface WithdrawnFilesCount {
-  readonly files: number;
-  readonly sizeBytes: number;
-  /** When the first of them has had its time. */
+  readonly files: number | null;
+  readonly sizeBytes: number | null;
+  /** When the first of them has had its time; null too when there are none (`files` is 0). */
   readonly firstDue: Date | null;
-  /** How many of them, the first due, were looked for elsewhere. */
-  readonly searched: number;
-  /** How many of those something else names; null when the search gave up. */
+  /** How many of them, the first due, were to be looked for elsewhere. */
+  readonly searched: number | null;
+  /** How many of those something else names. */
   readonly named: number | null;
-  readonly searchMs: number;
+  /** How long that search took. */
+  readonly searchMs: number | null;
+  readonly totalMs: number;
 }
 
-/** The files that would go in time, whatever their age today. Changes nothing. */
+/**
+ * The files that would go in time, whatever their age today. Changes nothing. All of it has one
+ * time limit, as a Home that closes waits for all of it: each statement gets what is left.
+ */
 export async function countWithdrawnFiles(
   database: Kysely<DatabaseSchema>,
   { limit = filesAtOnce, searchTimeoutMs = defaultSearchTimeoutMs }: WithdrawnFilesOptions = {},
 ): Promise<WithdrawnFilesCount> {
+  const started = performance.now();
+  const passed = () => Math.round(performance.now() - started);
+  let count: Omit<WithdrawnFilesCount, "totalMs"> = {
+    files: null,
+    sizeBytes: null,
+    firstDue: null,
+    searched: null,
+    named: null,
+    searchMs: null,
+  };
   const due = sql<Date>`greatest(attachments.expires_at,
     input.updated_at + ${withdrawnFileLifetimeMs}::float8 * interval '1 millisecond')`;
-  const total = await withdrawnFiles(database)
-    .clearSelect()
-    .select(({ fn }) => [
-      fn.countAll<string>().as("files"),
-      fn.sum<string | null>("attachments.sizeBytes").as("sizeBytes"),
-      fn.min<Date | null>(due).as("firstDue"),
-    ])
-    .executeTakeFirstOrThrow();
-  const first = await withdrawnFiles(database)
-    .orderBy(due)
-    .orderBy("attachments.id")
-    .limit(limit)
-    .execute();
-  const started = performance.now();
-  const named = first.length
-    ? await searchEverything(
-        database,
-        searchTimeoutMs,
-        first.map(({ id }) => id),
-      )
-    : [];
-  return {
-    files: Number(total.files),
-    sizeBytes: Number(total.sizeBytes ?? 0),
-    firstDue: total.firstDue,
-    searched: first.length,
-    named: named?.length ?? null,
-    searchMs: Math.round(performance.now() - started),
-  };
+  try {
+    await database
+      .transaction()
+      .setAccessMode("read only")
+      .execute(async (transaction) => {
+        // At least 1: PostgreSQL takes 0 for no limit.
+        const limitNext = () =>
+          sql`set local statement_timeout = ${sql.lit(Math.max(1, searchTimeoutMs - passed()))}`.execute(
+            transaction,
+          );
+        await limitNext();
+        const total = await withdrawnFiles(transaction)
+          .clearSelect()
+          .select(({ fn }) => [
+            fn.countAll<string>().as("files"),
+            fn.sum<string | null>("attachments.sizeBytes").as("sizeBytes"),
+            fn.min<Date | null>(due).as("firstDue"),
+          ])
+          .executeTakeFirstOrThrow();
+        count = {
+          ...count,
+          files: Number(total.files),
+          sizeBytes: Number(total.sizeBytes ?? 0),
+          firstDue: total.firstDue,
+        };
+        await limitNext();
+        const first = await withdrawnFiles(transaction)
+          .orderBy(due)
+          .orderBy("attachments.id")
+          .limit(limit)
+          .execute();
+        count = { ...count, searched: first.length };
+        await limitNext();
+        const before = passed();
+        const named = first.length
+          ? await mentionedFiles(
+              transaction,
+              first.map(({ id }) => id),
+            )
+          : [];
+        count = { ...count, named: named.length, searchMs: passed() - before };
+      });
+  } catch (error) {
+    if (!gaveUp(error)) throw error;
+  }
+  return { ...count, totalMs: passed() };
 }
 
 /** Marks as `deleting` up to `limit` files that went with their withdrawn message. */

@@ -43,7 +43,9 @@ vi.mock(
 );
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
-vi.mock("./native-settings-page.android.js", () => ({ NativeSettingsSections: () => null }));
+vi.mock("./native-settings-page.android.js", () => ({
+  NativeSettingsSections: () => <div data-access />,
+}));
 vi.mock("./settings-page-layout.android.js", () => ({
   SettingsPageLayout: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -65,17 +67,15 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 function ready(code: string): Extract<AgentAuthorizationFormProps, { kind: "ready" }> {
   return {
     kind: "ready",
-    title: "An agent wants to connect",
+    title: "An agent wants in.",
     mark: null,
     destination: "Access goes to grok.com. Anyone who runs that service gets it.",
     who: {
       heading: "It calls itself: “Grok”",
       origins: [],
       verified: false,
-      warning:
-        "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
+      warning: "Opensteer couldn’t verify this name. Only allow this if you started it yourself.",
     },
-    expected: null,
     sameAgent: "2 sign-ins for “Grok” are waiting. Enter the code shown where you started.",
     code: {
       value: code,
@@ -105,6 +105,10 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
       (candidate) =>
         candidate.closest("[data-field]")?.querySelector("label")?.textContent === "6-digit code",
     )!;
+    expect(
+      field.compareDocumentPosition(element.querySelector("[data-access]")!) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
     expect(field.dataset.keyboard).toBe("number");
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
@@ -115,11 +119,12 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
     });
     // Kept as its six digits at the field, before the caller sees it.
     expect(props.code.onChange).toHaveBeenCalledWith("482913");
+    expect(element.textContent).not.toContain("Only enter a code");
     expect(element.textContent).toContain(
       "2 sign-ins for “Grok” are waiting. Enter the code shown where you started.",
     );
     expect(element.textContent).toContain(
-      "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
+      "Opensteer couldn’t verify this name. Only allow this if you started it yourself.",
     );
     const allow = () =>
       [...element.querySelectorAll("button")].find((button) => button.textContent === "Allow")!;

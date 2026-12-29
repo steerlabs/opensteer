@@ -46,7 +46,9 @@ export const AgentRow = memo(function AgentRow(props: {
         )}
       </AppText>
       {row.line === null ? null : (
+        // What it is at may be long: one line, but whole where the text is large.
         <AppText
+          {...(row.working && !stacked ? { numberOfLines: 1 } : {})}
           role="secondary"
           style={row.line.tone === "amber" ? styles.amber : undefined}
           tone={row.line.tone === "amber" ? "default" : row.line.tone}

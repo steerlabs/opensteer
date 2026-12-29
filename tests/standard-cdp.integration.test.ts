@@ -1,3 +1,7 @@
+import { SealedHome } from "../apps/host/src/main-computer/sealed-home.js";
+import { putCompanyInForce } from "../packages/database/src/company.test-support.js";
+import { publishTestPlugin } from "../packages/database/src/plugin-publication.test-support.js";
+import { commandSubject } from "../packages/database/src/resource-access.js";
 import { MediaHub } from "../apps/host/src/media/media-hub.js";
 import { mediaRouter } from "../apps/host/src/media/media-service.js";
 import {
@@ -25,6 +29,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import {
   createId,
+  AgentConnectionIdSchema,
   TabIdSchema,
   workOwnerKey,
   type BrowserProfileId,
@@ -34,8 +39,14 @@ import {
 } from "../packages/core/src/index.js";
 import { withTimeout } from "../packages/shared/src/withTimeout.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
-import { openAgentWork } from "../packages/database/src/agent-work-store.js";
+import {
+  agentWorkBinding,
+  listAgentOperations,
+  openAgentWork,
+} from "../packages/database/src/agent-work-store.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
+import { allBrowsersAccessWarning } from "../packages/protocol/src/agent-connections.js";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { PlaywrightChromiumLauncher } from "../apps/browser-runtime/src/browser/playwright-launcher.js";
@@ -65,6 +76,7 @@ async function startRelayFixture(
   /** Advertises sleeping tabs as the shipped browser service does (main.ts). */
   sleepingTabs = false,
   connected = false,
+  holdMs = 0,
 ) {
   const fixture = await createStoreFixture();
   const first = await fixture.startRunFixture("standard-cdp-first");
@@ -139,7 +151,7 @@ async function startRelayFixture(
   const stream: RunnerAuxiliaryStream = {
     auxiliaryStreamId,
     fence,
-    streamLeaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
+    streamLeaseExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
     identity: {
       ...primaryFence,
       fence: primaryFence,
@@ -185,9 +197,11 @@ async function startRelayFixture(
     signer: new BrowserAttachTicketSigner({ privateKey: key.privateKey, keyId: "test" }),
     onSessionsChanged: () => {},
   });
-  if (connected && tabs) direct = directBrowser(fixture, browser, tabs);
+  if (connected && tabs) direct = directBrowser(fixture, browser, tabs, holdMs);
+  const sealedHome = new SealedHome({ read: async () => undefined, stopMove: async () => {} });
   const home = await createHostServer(
     hostServerTestDependencies({
+      sealedHome,
       browser,
       ...(direct ? { agentOperations: direct.agentWork } : {}),
       mediaHub,
@@ -208,9 +222,10 @@ async function startRelayFixture(
       }),
     }),
   );
-  const site = createServer((_request, response) =>
-    response.end("<title>Home CDP fixture</title><button>Home</button>"),
-  );
+  const site = createServer((request, response) => {
+    if (request.url === "/sets") response.setHeader("Set-Cookie", "set-name=set-value; HttpOnly");
+    response.end("<title>Home CDP fixture</title><button>Home</button>");
+  });
   const clients: Awaited<ReturnType<typeof chromium.connectOverCDP>>[] = [];
   // The step the close is in, named by the containment error if the close overruns.
   let closing: string | undefined;
@@ -258,6 +273,8 @@ async function startRelayFixture(
   await listening;
   const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   return {
+    homeServer: home.server,
+    sealedHome,
     direct,
     fixture,
     first,
@@ -312,7 +329,7 @@ async function checkPageCdp(
           // A connection's refused command answers the one method sentence, naming no Home.
           return expect(fill).rejects.toThrow(
             connection
-              ? `${method} is not available to a connected agent.`
+              ? `${method} is not available in this browser.`
               : "Saved login and card fills use browser_use",
           );
         }),
@@ -404,15 +421,18 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       browserSessionId: two,
       mode: "whole-context",
     });
+    expect(aTicket.connectionExpiresAt).toBeGreaterThan(Date.now() + 590_000);
+    expect(aTicket.connectionExpiresAt).toBeLessThanOrEqual(Date.now() + 600_000);
     expect(aTicket.mode).toBe("whole-context");
     expect(bTicket.mode).toBe("session");
+    expect(bTicket.standardCdpDefaults).toBe(true);
     phase = "connecting both clients";
-    const connect = async (path: string, noDefaults = false) => {
-      const client = await chromium.connectOverCDP(homeUrl + path, { noDefaults });
+    const connect = async (path: string) => {
+      const client = await chromium.connectOverCDP(homeUrl + path);
       clients.push(client);
       return client;
     };
-    const [left, right] = await Promise.all([connect(aTicket.path), connect(bTicket.path, true)]);
+    const [left, right] = await Promise.all([connect(aTicket.path), connect(bTicket.path)]);
     phase = "checking ticket replay";
     await expect(chromium.connectOverCDP(homeUrl + aTicket.path)).rejects.toThrow("401");
     const leftContext = left.contexts()[0]!;
@@ -736,6 +756,14 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       mode: "full-access",
       targetGeneration: row.generation,
     } as const;
+    const cap = Date.now() + 120_000;
+    const capped = await browser.issueStandardCdpTicket({
+      ...request,
+      authority: { ...authority, expiresAt: cap },
+      operationWitness: witness,
+    });
+    expect(capped.connectionExpiresAt).toBe(cap);
+    expect(browser.standardCdpTickets.consume(capped.ticket)?.authority.expiresAt).toBe(cap);
     for (const operationWitness of [
       { ...witness, grantRevision: witness.grantRevision + 1 },
       { ...witness, targetGeneration: witness.targetGeneration + 1 },
@@ -753,6 +781,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         operationWitness: { ...witness, mode, grantRevision },
       });
       expect(ticket.mode).toBe("session");
+      if (mode === "approval-required")
+        expect(ticket.connectionExpiresAt).toBeGreaterThan(Date.now() + 590_000);
+      else expect(ticket.connectionExpiresAt).toBeUndefined();
       const client = await chromium.connectOverCDP(homeUrl + ticket.path, { noDefaults: true });
       clients.push(client);
       return { client, page: client.contexts()[0]!.pages()[0]! };
@@ -1021,8 +1052,8 @@ async function openRelayPage(
   return { authority, id: row.id, seed };
 }
 
-async function directFixture(signal: AbortSignal) {
-  const relay = await startRelayFixture(true, signal, true, true);
+async function directFixture(signal: AbortSignal, holdMs = 0) {
+  const relay = await startRelayFixture(true, signal, true, true, holdMs);
   const { first, browser, store, direct, tabs, homeUrl, clients } = relay;
   if (!direct || !tabs) throw new Error("Missing direct browser fixture");
   const ownerId = first.userId;
@@ -1032,7 +1063,8 @@ async function directFixture(signal: AbortSignal) {
     name: "Direct",
     idempotencyKey: "direct",
   });
-  const agent = await connectAgent(store, await direct.serve(homeUrl), {
+  const remote = await direct.serve(homeUrl, relay.homeServer);
+  const agent = await connectAgent(store, remote, {
     userId: ownerId,
     accessMode: "full-access",
     grant: { scope: "everything" },
@@ -1055,8 +1087,22 @@ async function directFixture(signal: AbortSignal) {
     });
     expect(result.isError, text(result)).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ mode });
-    const endpoint = (result.structuredContent as { endpoint: string }).endpoint;
-    const client = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+    const { endpoint, expiresAt, connectionExpiresAt, duration } = result.structuredContent as {
+      endpoint: string;
+      expiresAt: string;
+      connectionExpiresAt?: string;
+      duration: string;
+    };
+    expect(new URL(endpoint).origin).toBe(remote.origin.replace(/^http/u, "ws"));
+    expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.now() + 60_000);
+    if (mode === "session") {
+      expect(connectionExpiresAt).toBeUndefined();
+      expect(duration).toContain("as long as your browser access");
+    } else {
+      expect(Date.parse(connectionExpiresAt!) - Date.now()).toBeGreaterThan(590_000);
+      expect(duration).toContain("exclusive connection lasts up to 10 minutes");
+    }
+    const client = await chromium.connectOverCDP(endpoint);
     clients.push(client);
     return client.contexts()[0]!;
   };
@@ -1064,6 +1110,150 @@ async function directFixture(signal: AbortSignal) {
 }
 const text = (result: Record<string, unknown>) => JSON.stringify(result.content);
 const directTest = it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
+
+directTest("ends an open plugin browser connection when its parent stops", async ({ signal }) => {
+  const { database, ownerId, agent, profile, browser, tabs, clients, homeUrl, agentWork } =
+    await directFixture(signal);
+  const { pluginId } = await publishTestPlugin(database, {
+    ownerId,
+    name: "Page reader",
+    publishKey: randomUUID(),
+    originConnectionId: agent.id,
+    pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+    pageSource: "pages",
+  });
+  const connections = new AgentConnectionStore(database);
+  await connections.bindPlugin({
+    userId: ownerId,
+    pluginId,
+    subject: commandSubject(`connection:${agent.id}`),
+    connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+    widening: "parent-delegation",
+  });
+  const child = await connections.pluginBinding(ownerId, pluginId, 1);
+  const connectionId = AgentConnectionIdSchema.parse(child?.id);
+  const work = await openAgentWork(database, { userId: ownerId, connectionId });
+  const { authority, seed } = await openRelayPage(
+    browser,
+    tabs,
+    ownerId,
+    profile.id,
+    work.bindingId,
+    { kind: "agent", connectionId },
+    "child",
+  );
+  const ticket = await browser.issueStandardCdpTicket({
+    authority,
+    browserSessionId: seed.sessionId,
+    seedTabId: seed.tabId,
+    mode: "session",
+  });
+  const client = await chromium.connectOverCDP(homeUrl + ticket.path);
+  clients.push(client);
+  await Promise.all([
+    waitForDisconnect(client, signal),
+    agentWork.stop({ ownerUserId: ownerId, connectionId: agent.id }),
+  ]);
+});
+
+for (const ending of [
+  "company limit",
+  "move seal",
+  "access expiry",
+  "Stop",
+  "Disconnect",
+  "profile removal",
+  "grant revision",
+  "browser shutdown",
+  "computer removal",
+] as const)
+  directTest(`keeps a session past ten minutes and ends it on ${ending}`, async ({ signal }) => {
+    const {
+      first,
+      ownerId,
+      browser,
+      tabs,
+      profile,
+      tab,
+      origin,
+      connect,
+      agent,
+      database,
+      agentWork,
+      engines,
+      sealedHome,
+    } = await directFixture(signal);
+    // A second holder makes this a session connection on a runtime supporting both modes.
+    await openRelayPage(
+      browser,
+      tabs,
+      ownerId,
+      profile.id,
+      `run:${first.runId}`,
+      { kind: "task", threadId: first.threadId },
+      "shared",
+    );
+    const id = await tab(`return (await newPage("${origin}")).tabId`);
+    const context = await connect(id, "session");
+    const page = context.pages().find((page) => page.url() === origin + "/")!;
+    const now = Date.now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 11 * 60_000);
+    try {
+      expect(await page.evaluate(() => document.title)).toBe("Home CDP fixture");
+    } finally {
+      clock.mockRestore();
+    }
+    // These changes deliberately bypass the Home's socket hooks. Its idle check must
+    // notice them even if the agent sends nothing else.
+    const end = async () => {
+      const connections = new AgentConnectionStore(database);
+      switch (ending) {
+        case "company limit":
+          return putCompanyInForce(database, { limits: { access: "approval-required" } });
+        case "move seal":
+          return sealedHome.fence(true);
+        case "access expiry":
+          return database
+            .updateTable("agentConnections")
+            .set({ expiresAt: new Date(now() - 1000) })
+            .where("id", "=", agent.id)
+            .execute();
+        case "Stop":
+          return agentWork.stop({ ownerUserId: ownerId, connectionId: agent.id });
+        case "Disconnect":
+          return connections.revoke(ownerId, agent.id);
+        case "browser shutdown":
+          return engines.get(profile.id)!.close();
+        case "computer removal":
+          return database
+            .updateTable("runners")
+            .set({ revokedAt: new Date() })
+            .where("id", "=", first.runnerId)
+            .execute();
+        case "profile removal":
+        case "grant revision": {
+          const { grantRevision } = await database
+            .selectFrom("agentConnections")
+            .select("grantRevision")
+            .where("id", "=", agent.id)
+            .executeTakeFirstOrThrow();
+          return connections.update(ownerId, {
+            connectionId: agent.id,
+            expectedRevision: grantRevision,
+            grant: {
+              scope: "selected",
+              tasks: false,
+              resources:
+                ending === "profile removal"
+                  ? []
+                  : [{ kind: "browser-profile", profileId: profile.id }],
+            },
+          });
+        }
+      }
+    };
+    await Promise.all([waitForDisconnect(context.browser()!, signal), end()]);
+  });
 
 directTest(
   "recovers at the page-handle limit after failed scripts",
@@ -1300,3 +1490,391 @@ directTest(
     expect(await page.locator("input").inputValue()).toBe(sentinel);
   },
 );
+
+/** A connected agent of version 2 in a page of its browser, which holds a sign-in of the person's. */
+async function copyingAgent(
+  signal: AbortSignal,
+  holdMs: number,
+  mode: "session" | "whole-context",
+) {
+  const f = await directFixture(signal, holdMs);
+  const { database, store, ownerId, agent, agentWork, browser, tabs, profile, first, origin } = f;
+  if (mode === "session")
+    await openRelayPage(
+      browser,
+      tabs,
+      ownerId,
+      profile.id,
+      `run:${first.runId}`,
+      { kind: "task", threadId: first.threadId },
+      "shared",
+    );
+  const id = await f.tab(`return (await newPage("${origin}")).tabId`);
+  const context = await f.connect(id, mode);
+  const person = f.engines.get(profile.id)!.cdp;
+  const signIn = { name: "basket-name", value: "basket-value" };
+  await person.send("Storage.setCookies", { cookies: [{ ...signIn, url: origin }] });
+  const questions = () =>
+    database
+      .selectFrom("requests")
+      .select(["id", "status", "revision"])
+      .where("originatingConnectionId", "=", agent.id)
+      .orderBy("createdAt")
+      .execute();
+  const open = () =>
+    vi.waitFor(async () => {
+      const [question, ...more] = (await questions()).filter(({ status }) => status === "pending");
+      expect(more).toEqual([]);
+      if (!question) throw new Error("Nobody was asked.");
+      const { presentation } = (await store.requests.get(question.id))!;
+      return { ...question, presentation };
+    });
+  const answer = async (choice: "allow" | "deny") => {
+    const question = await open();
+    await agentWork.respond({
+      requestId: question.id,
+      expectedRevision: question.revision,
+      resolvedBy: ownerId,
+      response: { kind: "form", answers: { decision: [choice] } },
+    });
+  };
+  const consent = async (connectionId: string = agent.id) =>
+    (
+      await database
+        .selectFrom("agentConnections")
+        .select("consentVersion")
+        .where("id", "=", connectionId as never)
+        .executeTakeFirstOrThrow()
+    ).consentVersion;
+  const notes = () =>
+    database
+      .selectFrom("agentOperations")
+      .selectAll()
+      .where("connectionId", "=", agent.id)
+      .where("tool", "=", "browser_sign_ins_copy")
+      .execute();
+  const page = context.pages().find((page) => page.url() === origin + "/")!;
+  const names = async () =>
+    ((await person.send("Storage.getCookies")) as { cookies: { name: string }[] }).cookies.map(
+      ({ name }) => name,
+    );
+  return { ...f, context, page, person, signIn, questions, open, answer, consent, notes, names };
+}
+
+for (const mode of ["session", "whole-context"] as const)
+  directTest(
+    `asks once before an agent of an earlier consent copies sign-ins in a ${mode}, keeps the yes and notes the copy`,
+    async ({ signal }) => {
+      const written: string[] = [];
+      for (const stream of [process.stdout, process.stderr])
+        vi.spyOn(stream, "write").mockImplementation((chunk) => !!written.push(String(chunk)));
+      try {
+        const f = await copyingAgent(signal, 20_000, mode);
+        // Two commands at once wait on one question, and the agent's others go on.
+        const reads = Promise.all([f.context.storageState(), f.context.cookies()]);
+        const question = await f.open();
+        expect(await f.page.evaluate("6 * 7")).toBe(42);
+        expect(question.presentation).toMatchObject({
+          kind: "form",
+          title: "Let “Test agent” copy sign-ins from every browser you share?",
+          detail: expect.stringContaining(
+            `Browsers made for other agents are left out. ${allBrowsersAccessWarning}`,
+          ),
+          fields: [{ choices: [{ label: "Allow" }, { label: "Not now" }] }],
+        });
+        expect(await f.notes()).toEqual([]);
+        await f.answer("allow");
+        const [{ cookies }, listed] = await reads;
+        expect(cookies).toEqual([expect.objectContaining(f.signIn)]);
+        expect(listed).toEqual(cookies);
+        expect(await f.questions()).toHaveLength(1);
+        expect(await f.consent()).toBe(3);
+        // Many reads are one entry: which agent, which browser, when.
+        await f.context.storageState();
+        // As are many changes, in one of their own.
+        const changes = () =>
+          f.database
+            .selectFrom("agentOperations")
+            .selectAll()
+            .where("tool", "=", "browser_sign_ins_change")
+            .execute();
+        expect(await changes()).toEqual([]);
+        await f.context.addCookies([{ ...f.signIn, url: f.origin }]);
+        await f.context.clearCookies();
+        expect(await changes()).toMatchObject([
+          { connectionId: f.agent.id, state: "completed", target: { name: "Direct" } },
+        ]);
+        const [note, ...more] = await f.notes();
+        expect(more).toEqual([]);
+        const { operations } = await listAgentOperations(f.database, {
+          userId: f.ownerId,
+          connectionId: f.agent.id,
+          limit: 2,
+        });
+        expect(operations).toMatchObject([
+          { tool: "browser_sign_ins_change", decision: null, outcome: "completed" },
+          { id: note!.id, decision: null, outcome: "completed" },
+        ]);
+        expect(note).toMatchObject({
+          connectionId: f.agent.id,
+          state: "completed",
+          target: { grant: { kind: "browser-profile", profileId: f.profile.id }, name: "Direct" },
+          completedAt: expect.any(Date),
+        });
+        const kept = await Promise.all(
+          (["agentOperations", "requests"] as const).map((table) =>
+            f.database.selectFrom(table).selectAll().execute(),
+          ),
+        );
+        for (const secret of Object.values(f.signIn)) {
+          expect(JSON.stringify(kept)).not.toContain(secret);
+          expect(written.join("")).not.toContain(secret);
+        }
+        // Another process of this Home reads the same yes.
+        const work = { connectionId: f.agent.id, generation: note!.generation };
+        const later = new AgentWorkService({ store: f.store });
+        later.liveWork.operationStarted(work, f.ownerId, {
+          id: note!.id,
+          tool: "browser_connect",
+          target: note!.target,
+        });
+        const opened = later.connectionOpened(
+          agentWorkBinding(work.connectionId, work.generation),
+          `browser-profile:${f.profile.id}`,
+          "another session",
+        );
+        expect(await opened!.signIns!.allowed()).toBe(true);
+        opened!.release();
+        later.shutdown();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+for (const mode of ["session", "whole-context"] as const)
+  directTest(
+    `keeps cookie commands to the connection's agreement in a ${mode}, and asks no more after Not now`,
+    async ({ signal }) => {
+      const f = await copyingAgent(signal, 0, mode);
+      const cdp = await f.context.newCDPSession(f.page);
+      const send = (method: string, params = {}): Promise<unknown> =>
+        Reflect.apply(cdp.send, cdp, [method, params]);
+      const own = { ...f.signIn, value: "changed", url: f.origin };
+      const commands = () => [
+        () => f.context.storageState(),
+        () => f.context.addCookies([own]),
+        () => f.context.clearCookies(),
+        () => send("Network.getCookies"),
+        () => send("Network.setCookie", own),
+        () => send("Network.setCookies", { cookies: [own] }),
+        () => send("Network.deleteCookies", own),
+      ];
+      for (const command of commands())
+        await expect(command()).rejects.toThrow("Opensteer asked the person whether you may copy");
+      expect(await f.questions()).toHaveLength(1);
+      await f.answer("deny");
+      for (const command of commands())
+        await expect(command()).rejects.toThrow("The person did not allow copying sign-ins");
+      // A browser_use script has no cookie commands, whatever the agreement.
+      for (const consentVersion of [3, 2]) {
+        await f.database.updateTable("agentConnections").set({ consentVersion }).execute();
+        for (const method of [
+          "Storage.getCookies",
+          "Network.getCookies",
+          "Network.getAllCookies",
+        ]) {
+          const result = await f.use(`
+            const page = await newPage("${f.origin}");
+            return await page.cdp("${method}").finally(() => page.close());
+          `);
+          expect(result.isError, text(result)).toBe(true);
+          expect(text(result)).toContain(`${method} is not available in this browser.`);
+        }
+      }
+      expect(await f.questions()).toMatchObject([{ status: "declined" }]);
+      expect(await f.consent()).toBe(2);
+      expect(await f.notes()).toEqual([]);
+      expect(await f.names()).toEqual([f.signIn.name]);
+    },
+  );
+
+for (const mode of ["session", "whole-context"] as const)
+  directTest(
+    `gives cookie values in events by the connection's agreement in a ${mode}`,
+    async ({ signal }) => {
+      const f = await copyingAgent(signal, 0, mode);
+      const cdp = await f.context.newCDPSession(f.page);
+      const values = [f.signIn.value, "set-value"];
+      const client: { method: string; params: object }[] = [];
+      for (const method of [
+        "Network.requestWillBeSent",
+        "Network.requestWillBeSentExtraInfo",
+        "Network.responseReceived",
+        "Network.responseReceivedExtraInfo",
+        "Fetch.requestPaused",
+      ] as const)
+        cdp.on(method, (params: object) => client.push({ method, params }));
+      const byClient = async () => {
+        client.length = 0;
+        await f.page.goto(`${f.origin}/sets`);
+        await vi.waitFor(() => expect(new Set(client.map(({ method }) => method)).size).toBe(5));
+        return JSON.stringify(client);
+      };
+      const byScript = () =>
+        f.run(`
+          const page = await newPage("about:blank");
+          await page.cdp("Network.enable");
+          await page.gotoUrl("${f.origin}/sets");
+          await page.waitForNetworkIdle();
+          const events = page.drainEvents().filter(({ method }) => method.startsWith("Network."));
+          await page.close();
+          return events;
+        `);
+      const roads = async () => [await byClient(), await byScript()];
+      const continuations: Promise<unknown>[] = [];
+      const failures: unknown[] = [];
+      const resume = ({ requestId }: { requestId: string }) => {
+        continuations.push(
+          cdp.send("Fetch.continueRequest", { requestId }).catch((error: unknown) => {
+            failures.push(error);
+          }),
+        );
+      };
+      cdp.on("Fetch.requestPaused", resume);
+      try {
+        await cdp.send("Network.enable");
+        await cdp.send("Fetch.enable", {
+          patterns: [{ urlPattern: `${f.origin}/sets`, requestStage: "Response" }],
+        });
+        for (const heard of await roads()) {
+          expect(heard).toContain("Network.responseReceivedExtraInfo");
+          expect(heard).toContain(f.signIn.name);
+          for (const value of values) expect(heard).not.toContain(value);
+        }
+        // Nobody is asked because of an event.
+        expect(await f.questions()).toEqual([]);
+        await f.database.updateTable("agentConnections").set({ consentVersion: 3 }).execute();
+        await vi.waitFor(
+          async () => {
+            for (const heard of await roads())
+              for (const value of values) expect(heard).toContain(value);
+          },
+          { timeout: 15_000 },
+        );
+      } finally {
+        // Wait for every reply before the fixture closes the client.
+        cdp.off("Fetch.requestPaused", resume);
+        await Promise.all(continuations);
+      }
+      if (failures.length) throw new AggregateError(failures, "Could not continue a request");
+    },
+    60_000,
+  );
+
+for (const ending of ["Stop", "Disconnect", "a narrowed grant"] as const)
+  directTest(`closes the open question about sign-ins on ${ending}`, async ({ signal }) => {
+    const f = await copyingAgent(signal, 20_000, "whole-context");
+    const read = expect(f.context.storageState()).rejects.toThrow();
+    const question = await f.open();
+    const connections = new AgentConnectionStore(f.database);
+    if (ending === "Stop")
+      await f.agentWork.stop({ ownerUserId: f.ownerId, connectionId: f.agent.id });
+    else if (ending === "Disconnect") {
+      await connections.revoke(f.ownerId, f.agent.id);
+      await f.store.driveConnectionCleanups();
+    } else
+      await connections.update(f.ownerId, {
+        connectionId: f.agent.id,
+        expectedRevision: 1,
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId: f.profile.id }],
+        },
+      });
+    await read;
+    expect((await f.questions()).map(({ status }) => status)).not.toContain("pending");
+    // A late yes to it changes nothing.
+    await expect(
+      f.agentWork.respond({
+        requestId: question.id,
+        expectedRevision: question.revision,
+        resolvedBy: f.ownerId,
+        response: { kind: "form", answers: { decision: ["allow"] } },
+      }),
+    ).rejects.toThrow();
+    expect(await f.consent()).toBe(2);
+    expect(await f.notes()).toEqual([]);
+  });
+
+directTest("holds a plugin's agent to the agent it belongs to", async ({ signal }) => {
+  const f = await copyingAgent(signal, 0, "whole-context");
+  const { database, ownerId, agent, agentWork, profile } = f;
+  const { pluginId } = await publishTestPlugin(database, {
+    ownerId,
+    name: "Page reader",
+    publishKey: randomUUID(),
+    originConnectionId: agent.id,
+    pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+    pageSource: "pages",
+  });
+  const connections = new AgentConnectionStore(database);
+  await connections.bindPlugin({
+    userId: ownerId,
+    pluginId,
+    subject: commandSubject(`connection:${agent.id}`),
+    connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+    widening: "parent-delegation",
+  });
+  const connectionId = AgentConnectionIdSchema.parse(
+    (await connections.pluginBinding(ownerId, pluginId, 1))?.id,
+  );
+  const work = await openAgentWork(database, { userId: ownerId, connectionId });
+  agentWork.liveWork.operationStarted(work, ownerId, {
+    id: createId("agentOperation"),
+    tool: "browser_connect",
+    target: {
+      grant: { kind: "browser-profile", profileId: profile.id },
+      name: "Direct",
+      device: null,
+    },
+  });
+  const { signIns } = agentWork.connectionOpened(
+    work.bindingId,
+    `browser-profile:${profile.id}`,
+    "session",
+  )!;
+  const raise = (id: string, consentVersion: number) =>
+    database
+      .updateTable("agentConnections")
+      .set({ consentVersion })
+      .where("id", "=", id as never)
+      .execute();
+  expect(await f.consent(connectionId)).toBe(2);
+  await raise(connectionId, 3);
+  expect(await signIns!.allowed()).toBe(false);
+  await expect(signIns!.ask()).rejects.toThrow("may not use the cookies");
+  await raise(agent.id, 3);
+  expect(await signIns!.allowed()).toBe(true);
+  await raise(connectionId, 2);
+  expect(await signIns!.allowed()).toBe(false);
+  await expect(signIns!.ask()).rejects.toThrow("Opensteer asked the person");
+  // More for the agent it belongs to is more for it: both ask anew.
+  const one = { kind: "browser-profile" as const, profileId: profile.id };
+  await database
+    .updateTable("agentConnections")
+    .set({
+      consentVersion: 3,
+      grant: { scope: "selected", tasks: false, resources: [one] },
+    })
+    .where("id", "=", agent.id)
+    .execute();
+  await raise(connectionId, 3);
+  await connections.update(ownerId, {
+    connectionId: agent.id,
+    expectedRevision: 1,
+    grant: { scope: "everything" },
+  });
+  expect([await f.consent(), await f.consent(connectionId)]).toEqual([2, 2]);
+});

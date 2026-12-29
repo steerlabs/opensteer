@@ -20,7 +20,11 @@ import {
 import { usePlace, usePlaceActivity, useTabStrip } from "@opensteer/client/react";
 import type { TabGroup, TabId, WorkOwner } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
-import { isCommittedPrimaryPress, preopenHostedTab } from "../browser/preopen-hosted.js";
+import {
+  isCommittedPrimaryPress,
+  keepKeyboardOnPress,
+  preopenHostedTab,
+} from "../browser/preopen-hosted.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
@@ -465,6 +469,9 @@ const StripTab = memo(function StripTab({
         aria-label={label}
         className="tab-strip__main"
         onClick={() => onOpen(place.destination)}
+        onMouseDown={(event) => {
+          if (active) keepKeyboardOnPress(event, place.key);
+        }}
         onPointerDown={(event) => {
           if (!active && !unavailable && !place.asleep && isCommittedPrimaryPress(event))
             preopenHostedTab(hostClient, place.key);

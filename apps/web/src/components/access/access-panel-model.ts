@@ -81,7 +81,7 @@ export function presetChoices(device: AccessDeviceView): readonly PresetChoice[]
 export const decisionLabels: Readonly<Record<AccessDecision, string>> = {
   allow: "Allow",
   ask: "Ask",
-  refuse: "Off",
+  refuse: words.preset.none,
 };
 
 /** Whether the panel's tabs carry a mark for choices that differ from the preset. */
@@ -168,7 +168,7 @@ const fileLabels = {
   allow: "All files and commands",
   ask: "Ask first",
   selected: "Only these folders",
-  refuse: "Off",
+  refuse: words.preset.none,
 } as const;
 
 /**

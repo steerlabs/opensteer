@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   agentActingWindowMs,
+  agentReasonLine,
   type AgentConnectionId,
   type AgentLive,
   type AgentLiveOperation,
@@ -20,6 +21,11 @@ export interface AgentWorkGeneration {
   readonly generation: number;
 }
 
+interface LiveConnection {
+  readonly operation: AgentLiveOperation | null;
+  quiet?: NodeJS.Timeout;
+}
+
 interface LiveAgent {
   readonly ownerUserId: UserId;
   /** The generation of open work this process ran for it; null once that work closed. */
@@ -30,7 +36,7 @@ interface LiveAgent {
    * Each raw browser connection open now, as the work it is: the `browser_connect` operation
    * that issued its ticket, on the target that operation named (null when none is known).
    */
-  readonly connections: Map<number, AgentLiveOperation | null>;
+  readonly connections: Map<number, LiveConnection>;
   /** The latest `browser_connect` operation for each browser it reached, by `browserGrantKey`. */
   readonly connects: Map<string, Pick<AgentLiveOperation, "id" | "target">>;
   acting: boolean;
@@ -66,8 +72,8 @@ export function browserGrantKey(
  * It is fed only from where work actually starts and ends, so it cannot drift from it:
  * `AgentWorkService` brackets each handed-off operation, and the standard CDP route each raw
  * browser connection. Nothing here is guessed about the agent's own thinking between calls:
- * `acting` holds while an operation runs or a connection is open, and for `agentActingWindowMs`
- * after the last of them ends, so calls in quick succession read as one stretch of work.
+ * `acting` holds while an operation runs and for `agentActingWindowMs`
+ * after it ends or a browser command arrives, so calls in quick succession read as one stretch of work.
  *
  * The place is where its latest command went (a tab, or an app or phone screen on a device),
  * kept between calls so Watch follows the agent, and only for the generation of open work that
@@ -104,6 +110,7 @@ export class AgentLiveWork {
     operation: {
       readonly id: AgentOperationId;
       readonly tool: string;
+      readonly agentReason?: string | null | undefined;
       readonly target: AgentOperationTarget;
     },
   ): void {
@@ -115,7 +122,9 @@ export class AgentLiveWork {
       agent.connects.clear();
     }
     const now = this.#now();
+    const agentReason = agentReasonLine(operation.agentReason ?? "");
     agent.operations.set(operation.id, {
+      ...(agentReason ? { agentReason } : {}),
       id: operation.id,
       tool: operation.tool,
       target: operation.target,
@@ -138,44 +147,60 @@ export class AgentLiveWork {
 
   /**
    * A raw browser connection of `bindingId`, reaching `browser` (`browserGrantKey`), attached:
-   * the browser admitted it. Returns its release, to call once as it ends, which returns the work
+   * the browser admitted it. Its release, called once as it ends, returns the work
    * it belonged to while that generation is still the agent's open work. Any binding but an
    * agent's open work this process has run is not counted.
    */
-  connectionOpened(
-    bindingId: string,
-    browser: string | null,
-  ): (() => AgentWorkGeneration | null) | undefined {
+  connectionOpened(bindingId: string, browser: string | null) {
     const work = parseAgentWorkBinding(bindingId);
     const agent = work && this.#agents.get(work.connectionId);
     if (!work || !agent || agent.generation !== work.generation) return undefined;
-    const now = this.#now();
     const key = ++this.#connections;
     const issued = browser === null ? undefined : agent.connects.get(browser);
-    agent.connections.set(
-      key,
-      issued
+    const connection: LiveConnection = {
+      operation: issued
         ? {
             id: issued.id,
             tool: "browser_connect",
             target: issued.target,
-            since: new Date(now).toISOString(),
+            since: new Date(this.#now()).toISOString(),
           }
         : null,
-    );
-    this.#active(work.connectionId, agent, now);
-    let released = false;
-    return () => {
-      if (released) return null;
-      released = true;
+    };
+    agent.connections.set(key, connection);
+    // Holding work open and showing recent activity have different lifetimes. Only commands
+    // refresh this window, never page events, authority checks or WebSocket pongs.
+    const activity = () => {
+      if (!agent.connections.has(key)) return;
+      if (connection.quiet) {
+        agent.lastActivityAt = this.#now();
+        connection.quiet.refresh();
+        return;
+      }
+      connection.quiet = setTimeout(() => {
+        delete connection.quiet;
+        if (!agent.operations.size && !agent.quiet && !this.#busy(agent)) agent.acting = false;
+        this.#tell(work.connectionId, agent);
+      }, this.#actingWindowMs);
+      connection.quiet.unref();
+      this.#active(work.connectionId, agent, this.#now());
+    };
+    activity();
+    const release = () => {
       if (this.#agents.get(work.connectionId) !== agent || !agent.connections.delete(key))
         return null;
+      clearTimeout(connection.quiet);
       this.#settled(work.connectionId, agent);
       return agent.generation === work.generation ? work : null;
     };
+    return { release, activity, work, ownerUserId: agent.ownerUserId, target: issued?.target };
   }
 
-  /** The agent holds a raw browser connection open: it is at work, however long since a call. */
+  #busy(agent: LiveAgent) {
+    return [...agent.connections.values()].some((connection) => connection.quiet);
+  }
+
+  /** Idle connections still hold their generation of work open. */
   holdsConnection(connectionId: AgentConnectionId): boolean {
     return (this.#agents.get(connectionId)?.connections.size ?? 0) > 0;
   }
@@ -262,6 +287,7 @@ export class AgentLiveWork {
     agent.generation = null;
     agent.place = null;
     agent.operations.clear();
+    for (const connection of agent.connections.values()) clearTimeout(connection.quiet);
     agent.connections.clear();
     agent.connects.clear();
     agent.acting = false;
@@ -280,7 +306,10 @@ export class AgentLiveWork {
 
   /** The Home stops: forget everything, telling no one (their sockets close with it). */
   clear(): void {
-    for (const agent of this.#agents.values()) this.#stopQuiet(agent);
+    for (const agent of this.#agents.values()) {
+      this.#stopQuiet(agent);
+      for (const connection of agent.connections.values()) clearTimeout(connection.quiet);
+    }
     this.#agents.clear();
   }
 
@@ -336,11 +365,11 @@ export class AgentLiveWork {
   /** Work ended. With nothing else live, the agent stays acting for the window, then not. */
   #settled(connectionId: AgentConnectionId, agent: LiveAgent): void {
     agent.lastActivityAt = this.#now();
-    if (agent.operations.size === 0 && agent.connections.size === 0) {
+    if (agent.operations.size === 0 && agent.acting) {
       this.#stopQuiet(agent);
       agent.quiet = setTimeout(() => {
         agent.quiet = undefined;
-        if (this.#agents.get(connectionId) !== agent) return;
+        if (this.#agents.get(connectionId) !== agent || this.#busy(agent)) return;
         agent.acting = false;
         this.#tell(connectionId, agent);
       }, this.#actingWindowMs);
@@ -372,10 +401,15 @@ export class AgentLiveWork {
       // Operations and held connections together, oldest first: the newest is what it does now.
       operations: [
         ...agent.operations.values(),
-        ...[...agent.connections.values()].filter((held) => held !== null),
+        ...[...agent.connections.values()].flatMap(({ quiet, operation }) =>
+          quiet && operation ? [operation] : [],
+        ),
       ]
         .sort((left, right) => left.since.localeCompare(right.since))
-        .slice(-64),
+        .slice(-64)
+        .map(({ agentReason, ...operation }, index, all) =>
+          agentReason && index === all.length - 1 ? { ...operation, agentReason } : operation,
+        ),
       connections: agent.connections.size,
       ...(agent.lastActivityAt === undefined
         ? {}

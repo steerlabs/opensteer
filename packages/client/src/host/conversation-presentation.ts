@@ -7,6 +7,7 @@ import {
   type MessageAuthor,
 } from "@opensteer/core";
 import type { TranscriptGroup } from "./agent-activity-model.js";
+import { requestDetailText } from "./agent-work.js";
 import type { MessageEntry } from "./client.js";
 import { formatClockTime } from "./thread-list-model.js";
 
@@ -100,7 +101,7 @@ export function answeredQuestionContent(question: AnsweredQuestion, title: strin
     dismissed,
     status: dismissed ? "Dismissed" : "You answered",
     expandable,
-    detail: open ? question.detail : undefined,
+    detail: open ? requestDetailText(question) : undefined,
     prompts: open ? prompts : [],
     answers,
   };

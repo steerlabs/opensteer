@@ -2,6 +2,7 @@ import {
   AgentGrantSchema,
   agentGrantAccess,
   type AgentGrant,
+  resolveHostHomeKind,
   allTools,
   deviceThingKey,
   readOnlyTools,
@@ -30,9 +31,10 @@ import {
   type AgentGrantDraft,
   type TooledGrant,
 } from "../host/connected-agent-view.js";
-import { dedicatedProfileName, type ConnectedAgentUpdate } from "../host/connected-agents.js";
+import type { ConnectedAgentUpdate } from "../host/connected-agents.js";
 import type { HostSnapshot } from "../host/client.js";
 import { accessCopy as words, accessList } from "./copy.js";
+import { agentReview, agentUseWords } from "./agent-use.js";
 import { appRow } from "./computer-use.js";
 import { deviceKind } from "./devices.js";
 import { accessDestination, type AccessDestination } from "./destinations.js";
@@ -74,8 +76,9 @@ function grantWarning(view: AccessView, grant: AgentGrant) {
         row.app &&
         agentGrantAccess(grant, row, actTool) === "read-write" &&
         appRow(device, row.app).checked
-      )
+      ) {
         warnings.add(controlWords.apps);
+      }
     }
   }
   return [...warnings].join(" ") || null;
@@ -85,22 +88,41 @@ type DeviceThingGrant = Extract<AgentGrantResource, { kind: "device-thing" }>;
 
 /** The browser profiles a grant may name, each on the device it lives on. */
 export interface AgentAccessOptions {
+  /** The editor also shows a files row for Tasks, even with the choices closed. */
+  readonly showsTaskFiles?: boolean;
+  readonly cloudHome?: boolean;
+  readonly consentHomes?: ReadonlyMap<string, "consent.browser.own" | "consent.browser.may">;
   profiles: readonly {
     deviceId: string | null;
     title: string;
     resource: ProfileOption["resource"];
+    madeFor?: string | undefined;
+    keptFromAgents?: boolean | undefined;
   }[];
-  /** The agent's own name, which a profile made for it was given. Absent before it is connected. */
-  readonly madeFor?: string | undefined;
+  /** The connection being edited. Absent before it is connected. */
+  readonly madeFor?: { id: string; name: string } | undefined;
 }
 export function agentAccessOptions(
-  snapshot: Pick<HostSnapshot, "browserProfiles" | "browserProfileHomes" | "machines">,
-  madeFor?: string,
+  snapshot: Pick<HostSnapshot, "browserProfiles" | "browserProfileHomes" | "machines"> &
+    Partial<Pick<HostSnapshot, "identityConfig">>,
+  madeFor?: AgentAccessOptions["madeFor"],
 ): AgentAccessOptions {
+  const browser = agentBrowserOptions(snapshot);
+  const kind = resolveHostHomeKind(snapshot.identityConfig);
   return {
     madeFor,
-    profiles: agentBrowserOptions(snapshot).profiles.map((profile) => ({
+    cloudHome: kind === "cloud-computer",
+    // On the cloud computer, only the answer to this particular order can confirm creation.
+    consentHomes: new Map(
+      (kind ? (browser.homes ?? []) : []).map((home) => [
+        home.runnerId,
+        kind === "cloud-computer" && home.home ? "consent.browser.may" : "consent.browser.own",
+      ]),
+    ),
+    profiles: browser.profiles.map((profile) => ({
       title: profile.name,
+      madeFor: profile.madeFor,
+      keptFromAgents: profile.keptFromAgents,
       resource: profile.resource,
       deviceId: profile.homeRunnerId
         ? (snapshot.machines.find((m) => m.selfRunnerId === profile.homeRunnerId)?.id ??
@@ -135,6 +157,7 @@ export function agentAccessView(
   chat?: ChatGrantShape,
 ) {
   const offered = (kind: AgentGrantResource["kind"]) => !chat || chat.resources.includes(kind);
+  const separate = !!view.reach?.separateAgentBrowsers;
   const seen = new Set<string>();
   /**
    * An entry for something that is not there now, such as a plugin taken off a Mac, under something
@@ -238,36 +261,48 @@ export function agentAccessView(
       const { deviceId } = device;
       const whole = { kind: "device", deviceId } as const;
       const covered = draftHas(draft, whole) ? words.fixed : null;
+      const profilesHere = options.profiles.filter((p) => p.deviceId === deviceId);
+      const computer = !!(device.files || device.apps) || profilesHere.length > 0;
       const apps = { kind: "device-apps", deviceId } as const;
       const blocked = (kind: "files" | "apps", title: string) =>
         device.access !== "none" && device[kind]?.rule === "refuse"
           ? { label: words.open(title), destination: accessDestination({ kind, deviceId }) }
           : null;
       const rows: AgentThingRow[] = [];
-      if (covered)
-        rows.push({
-          ...toggle(words.whole, whole, null, words.wholeDetail),
-          // What only limited it, of something that is not on it now, goes with it.
-          set: () => {
-            const { resources } = toggleDraftResource(draft, whole, false);
-            return {
-              ...draft,
-              resources: resources.filter((r) => !unseenLimit(r) || broaderGrant(resources, r)),
-            };
-          },
-        });
-      if (device.apps)
-        rows.push({
-          ...toggle(
-            words.computerUse,
-            apps,
-            covered,
-            device.apps.rule === "refuse"
-              ? words.blocked
-              : words.allowedApps(deviceKind(device.platform)),
-          ),
-          link: blocked("apps", words.computerUse),
-        });
+      const wholeRow = toggle(
+        words.whole,
+        whole,
+        null,
+        computer ? `${words.wholeDetail} ${words.computerProfiles(separate)}` : words.wholeDetail,
+      );
+      const wholeDevice: AgentThingRow = covered
+        ? {
+            ...wholeRow,
+            // What only limited it, of something that is not on it now, goes with it.
+            set: () => {
+              const { resources } = toggleDraftResource(draft, whole, false);
+              return {
+                ...draft,
+                resources: resources.filter((r) => !unseenLimit(r) || broaderGrant(resources, r)),
+              };
+            },
+          }
+        : { ...wholeRow, disabled: device.access === "none" };
+      if (covered) rows.push(wholeDevice);
+      const computerUse = device.apps
+        ? {
+            ...toggle(
+              words.computerUse,
+              apps,
+              covered,
+              device.apps.rule === "refuse"
+                ? words.blocked
+                : words.allowedApps(deviceKind(device.platform)),
+            ),
+            link: blocked("apps", words.computerUse),
+          }
+        : null;
+      if (computerUse) rows.push(computerUse);
       // The apps the person made a choice for, and any this agent already has.
       const named = [
         ...(device.apps?.set.map(({ app }) => app) ?? []),
@@ -305,11 +340,7 @@ export function agentAccessView(
       }
       if (device.files || device.apps)
         rows.push(toggle(words.browser, { kind: "guest-browser", deviceId }, covered));
-      for (const profile of options.profiles) {
-        if (profile.deviceId === deviceId)
-          rows.push(toggle(profile.title, profile.resource, covered, words.profileDetail));
-      }
-      if (device.files) {
+      if (device.files && !device.main) {
         const rest = (draft.files ?? []).filter((id) => id !== deviceId);
         rows.push({
           title: words.filesTitle,
@@ -322,19 +353,27 @@ export function agentAccessView(
             covered ? draft : { ...draft, files: on ? [...rest, deviceId] : rest },
         });
       }
-      const picked = rows.filter((r) => r.on);
+      const picked = rows.filter((r) => r.on).map((r) => r.less ?? r.title);
+      if (device.main && draft.tasks) picked.push(words.taskFiles);
       const pluginsHere = plugins.flatMap(({ sources }) =>
         sources.filter(({ source }) => source.kind === "device" && source.deviceId === deviceId),
       );
+      const summary = covered
+        ? [words.whole, ...[...rows, ...pluginsHere].flatMap(({ less }) => less ?? [])].join(", ")
+        : picked.length
+          ? accessList(picked)
+          : words.preset.none;
       return {
         deviceId,
-        title: device.name,
+        main: device.main,
+        whole: wholeDevice,
+        wholeBrowsers: words.wholeBrowsers(separate),
+        computerUse,
+        access: device,
+        title: device.main && options.cloudHome ? "Cloud computer" : device.name,
+        detail: covered && computer ? `${summary}. ${words.computerProfiles(separate)}` : null,
         rows,
-        summary: covered
-          ? [words.whole, ...[...rows, ...pluginsHere].flatMap(({ less }) => less ?? [])].join(", ")
-          : picked.length
-            ? accessList(picked.map((r) => r.less ?? r.title))
-            : words.off,
+        summary,
         note: device.access === "none" ? words.deviceLimit(device.name) : null,
         link:
           device.access === "none"
@@ -342,16 +381,53 @@ export function agentAccessView(
             : null,
       };
     })
-    .filter((d) => d.rows.length);
+    .filter((d) => d.rows.length)
+    .sort((a, b) => Number(b.main) - Number(a.main));
   for (const { pluginId, sources } of plugins)
     for (const target of [
       { kind: "installed" as const, pluginId },
       ...sources.map((source) => source.target),
     ])
       seen.add(agentGrantResourceKey({ kind: "plugin", target, access: "read" }));
-  const profiles = options.profiles
-    .filter((p) => !view.devices.some((d) => d.deviceId === p.deviceId))
-    .map((p) => toggle(p.title, p.resource, null, words.profileDetail));
+  const includesBrowser = (madeFor?: string, keptFromAgents?: boolean) =>
+    !keptFromAgents && (!separate || !madeFor || madeFor === options.madeFor?.id);
+  const ownBrowsers = new Map<string, "consent.browser.own" | "consent.browser.may">();
+  const profiles = options.profiles.map((p) => {
+    const device = view.devices.find((d) => d.deviceId === p.deviceId);
+    const covered =
+      device &&
+      includesBrowser(p.madeFor, p.keptFromAgents) &&
+      draftHas(draft, { kind: "device", deviceId: device.deviceId });
+    const location = device ? words.profileOn(device.name) : words.profileDetail;
+    const description = p.keptFromAgents ? location + " " + agentUseWords.keptFromAgents : location;
+    const row = toggle(
+      p.title,
+      p.resource,
+      covered ? description + " " + words.fixed : null,
+      description,
+    );
+    if (!options.madeFor || p.madeFor !== options.madeFor.id || chat) return row;
+    const direct = view.reach?.browsers.find(
+      (b) => b.profileId === p.resource.profileId,
+    )?.withoutAsking;
+    if (view.reach?.localBrowserConsent) {
+      if (direct?.some((id) => id === p.madeFor)) ownBrowsers.set(row.key, "consent.browser.own");
+      else if (!direct) ownBrowsers.set(row.key, "consent.browser.may");
+    }
+    return {
+      ...row,
+      detail:
+        [
+          device && words.browserLocation(device.name),
+          row.on &&
+            ownBrowsers.get(row.key) === "consent.browser.own" &&
+            words.ownBrowser(options.madeFor.name),
+          words.signInWarning(1),
+        ]
+          .filter(Boolean)
+          .join(" ") || row.detail,
+    };
+  });
   const other = draft.resources
     .filter((r) => !seen.has(agentGrantResourceKey(r)) && !unseenLimit(r))
     .map((r) => toggle(words.missing, r));
@@ -370,43 +446,64 @@ export function agentAccessView(
   const selected = draft.scope === "selected";
   // The profile made for this agent is given again rather than made twice.
   const made = options.profiles.filter(
-    ({ title }) =>
-      options.madeFor !== undefined &&
-      title.toLocaleLowerCase() === dedicatedProfileName(options.madeFor).toLocaleLowerCase(),
+    ({ madeFor }) => !chat && madeFor !== undefined && madeFor === options.madeFor?.id,
   );
   const ownProfile = made.find(({ resource }) => draftHas(draft, resource)) ?? made[0];
   const ownRow =
-    ownProfile &&
-    [...devices.flatMap(({ rows }) => rows), ...profiles].find(
-      ({ key }) => key === agentGrantResourceKey(ownProfile.resource),
-    );
-  const ownDevice = view.devices.find(({ deviceId }) => deviceId === ownProfile?.deviceId);
-  const [label, note, detail] = words.mode[mode];
+    ownProfile && profiles.find(({ key }) => key === agentGrantResourceKey(ownProfile.resource));
+  const onUpdate = !!options.madeFor && !chat && !!view.reach?.browserOnUpdate;
+  const browserConsent = (runnerId: string | null) =>
+    !chat &&
+    (!options.madeFor || onUpdate) &&
+    selected &&
+    !!view.reach?.localBrowserConsent &&
+    runnerId
+      ? options.consentHomes?.get(runnerId)
+      : undefined;
+  const [label, detail] = words.mode[mode];
+  const ownConsent =
+    ownRow && (ownRow.on || !selected)
+      ? ownBrowsers.get(ownRow.key)
+      : browserConsent(draft.newProfile?.homeRunnerId ?? null);
+  const note = agentReview(mode, draft, ownConsent, view);
   const grant = grantFromDraft(draft);
+  const taskComputer = options.cloudHome
+    ? "the cloud computer"
+    : devices.find((d) => d.main)?.title;
   return {
+    browserConsent,
+    /** Whether the browser of its own, made or chosen here, works without asking. */
+    ownConsent,
+    localBrowser: (runnerId: string) =>
+      options.consentHomes?.get(runnerId) === "consent.browser.own",
+    includesBrowser,
+    newBrowser: (homeRunnerId: string | null) => ({
+      homeRunnerId,
+      ...(onUpdate ? { onUpdate } : {}),
+    }),
     scope: draft.scope,
     warning: grantWarning(view, grant),
     choices: words.scope
       .filter(({ value }) => value !== "everything" || !chat || chat.everything)
-      .map((choice) => ({ ...choice, draft: { ...draft, scope: choice.value } })),
+      .map((choice) => ({
+        ...choice,
+        note: separate && choice.value === "everything" ? words.separateScope : choice.note,
+        draft: { ...draft, scope: choice.value },
+      })),
     summary: selected
       ? words.selection(
           devices.filter((d) => d.rows.some((r) => r.on)).length,
           plugins.filter((p) => p.on).length,
           draft.tasks && !chat,
-          profiles.filter((p) => p.on).length + (draft.newProfile ? 1 : 0),
+          profiles.filter((p) => p.on && !p.disabled).length,
           other.length,
+          !!draft.newProfile,
         )
       : words.scope[0].label,
     devices: selected && offered("device") ? devices : [],
     profiles: selected && offered("browser-profile") ? profiles : [],
-    /** The profile made for it, also among the rows of its device; null while it has none. */
-    ownProfile:
-      selected && offered("browser-profile") && ownRow
-        ? ownDevice && !ownRow.disabled
-          ? { ...ownRow, detail: words.profileOn(ownDevice.name) }
-          : ownRow
-        : null,
+    /** The profile made for it; null while it has none. */
+    ownProfile: selected && offered("browser-profile") && ownRow ? ownRow : null,
     /** Whether a new browser profile can be made for it. */
     newProfile: selected && offered("browser-profile") && !ownRow,
     plugins: selected && offered("plugin") ? plugins : [],
@@ -415,11 +512,14 @@ export function agentAccessView(
       ? null
       : {
           title: words.tasksTitle,
-          detail: words.tasksDetail,
+          detail:
+            selected && !draft.tasks
+              ? words.tasksOffDetail(taskComputer)
+              : words.tasksDetail(taskComputer, selected && options.showsTaskFiles),
           on: draft.tasks,
           set: (on: boolean) => ({ ...draft, tasks: on }),
         },
-    mode: { value: mode, label, detail, note: note + " " + words.limit, choices: words.modes },
+    mode: { value: mode, label, detail, note, choices: words.modes },
     valid: AgentGrantSchema.safeParse(grant).success,
   };
 }
@@ -435,5 +535,57 @@ export function agentAccessUpdate(
     expectedRevision: connection.grantRevision,
     ...(sameGrant(connection.grant, grant) ? {} : { grant }),
     ...(mode === connection.accessMode ? {} : { accessMode: mode }),
+  };
+}
+
+/** While open, remember which rows stood above the disclosure when it was pressed. */
+export type AgentAccessExpansion = Partial<
+  Record<"devices" | "plugins", ReadonlySet<string> | undefined>
+>;
+
+export function agentAccessGroups(
+  model: ReturnType<typeof agentAccessView>,
+  expanded: AgentAccessExpansion,
+  editing?: string | null,
+) {
+  function group<T>(
+    kind: "devices" | "plugins",
+    rows: readonly T[],
+    id: (row: T) => string,
+    chosen: (row: T) => boolean,
+  ) {
+    const pinned = expanded[kind];
+    const first: T[] = [];
+    const rest: T[] = [];
+    for (const row of rows) {
+      // An open editor stays available for Bring back and for picking tools again.
+      if (pinned ? pinned.has(id(row)) : chosen(row) || editing === id(row)) first.push(row);
+      else rest.push(row);
+    }
+    // A null entry marks the disclosure, keeping the same keyed rows on either side.
+    const items: (T | null)[] = [...first];
+    if (rest.length > 1) items.push(null);
+    if (pinned || rest.length <= 1) items.push(...rest);
+    return {
+      items,
+      label: `${rest.length} ${first.length ? "more " : ""}${kind}`,
+      expanded: !!pinned,
+      closeEditor: !!pinned && rows.some((row) => id(row) === editing && !chosen(row)),
+      next: { ...expanded, [kind]: pinned ? undefined : new Set(first.map(id)) },
+    };
+  }
+  return {
+    devices: group(
+      "devices",
+      model.devices,
+      (d) => `device:${d.deviceId}`,
+      (d) => d.main || d.rows.some((r) => r.on),
+    ),
+    plugins: group(
+      "plugins",
+      model.plugins,
+      (p) => `plugin:${p.pluginId}`,
+      (p) => p.on,
+    ),
   };
 }

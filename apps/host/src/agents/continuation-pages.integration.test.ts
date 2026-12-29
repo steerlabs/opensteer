@@ -83,6 +83,7 @@ describeStore("Continuation paging", (it) => {
     const service = new ContinuationService({
       requests: {
         get: (id) => store.requests.get(id),
+        continuationGrant: (request) => store.requests.continuationGrant(request),
         listPendingContinuations: (_limit, retryBefore, excludedRuns) =>
           store.requests.listPendingContinuations(2, retryBefore, excludedRuns),
         nextContinuationDeadline: (retryMs, excludedRuns, asOf) =>

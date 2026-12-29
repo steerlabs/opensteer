@@ -457,9 +457,11 @@ it("advertises exact prepared storage through the reachable Personal browser com
     standardCdpLineage: 1,
     // The runtime holds a connected agent's command lists itself where it unpacks a command.
     connectionCommands: 1,
+    signInConsent: 1,
     wholeContextCdp: 1,
     standardCdpLeaseRecovery: 1,
     standardCdpAttemptRecovery: 1,
+    standardCdpDefaults: 1,
     localProfileStorage: { storageInstanceId: expect.any(String), engine: "chromium" },
   });
   await vi.waitFor(

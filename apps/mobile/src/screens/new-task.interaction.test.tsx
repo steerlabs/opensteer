@@ -864,6 +864,7 @@ describe("setting up a personal manager", () => {
     const key = newTaskDraftKey(managerDraftId);
     const plan = {
       attachmentId: createId("attachment"),
+      expiresAt: null,
       localUri: "file:///private/plan.draft",
       mediaType: "text/plain",
       name: "plan.txt",
@@ -1509,6 +1510,15 @@ function homeRoot() {
 }
 
 describe("NewTaskPane drawn as Home", () => {
+  it("opens the first Connect screen from the empty Home composer", async () => {
+    const { container, deploymentId, render } = await loadHome();
+    await render(homeRoot());
+    const card = container.querySelector<HTMLElement>('[aria-label^="Connect an agent,"]')!;
+    expect(card.textContent).toContain("ChatGPT, Claude or any other agent.");
+    await act(async () => card.click());
+    expect(harness.navigate).toHaveBeenCalledWith("Agents", { deploymentId, connect: "choose" });
+  });
+
   it("is a new task whatever is open: Home's question, ways to begin and no list", async () => {
     const { container, host, render } = await loadHome();
     const { taskList } = await import("@opensteer/client/host");

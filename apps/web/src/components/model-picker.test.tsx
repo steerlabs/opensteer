@@ -10,6 +10,8 @@ import {
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { MemoryRouter } from "react-router";
+import { MockHostClient } from "@opensteer/client/mock";
+import { ShellContext } from "./app-shell.js";
 import { ModelPicker, EnginePickerPanel } from "./model-picker.js";
 
 const gptOnCodex = HarnessModelDescriptorSchema.parse({
@@ -177,6 +179,8 @@ describe("EnginePickerPanel", () => {
       </MemoryRouter>,
     );
     expect(html).toContain("Sign in to use Cursor. Run `agent login` on this computer.");
+    expect(html).toContain(">Sign in to use</span>");
+    expect(html).not.toContain(">Unavailable</span>");
     expect(html).toContain("Try again");
     expect(html).not.toContain(">Sign in</button>");
   });
@@ -191,63 +195,110 @@ describe("EnginePickerPanel", () => {
       harnessAuthenticationAllowed: true,
       setupAvailable: true,
     };
-    const onAuthenticate = vi.fn();
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <EnginePickerPanel
-          blocked={null}
-          history={[]}
-          onAuthenticate={onAuthenticate}
-          onSelect={vi.fn()}
-          selection={null}
-          placements={[managed]}
-        />
-      </MemoryRouter>,
-    );
+    const render = (overrides: Partial<ThreadPlacementOption> = {}) =>
+      renderToStaticMarkup(
+        <MemoryRouter>
+          <EnginePickerPanel
+            blocked={null}
+            history={[]}
+            onAuthenticate={vi.fn()}
+            onSelect={vi.fn()}
+            selection={null}
+            placements={[{ ...managed, ...overrides }]}
+          />
+        </MemoryRouter>,
+      );
+    const html = render();
     expect(html).toContain(">Sign in</button>");
-
-    const localHtml = renderToStaticMarkup(
-      <MemoryRouter>
-        <EnginePickerPanel
-          blocked={null}
-          history={[]}
-          onAuthenticate={onAuthenticate}
-          onSelect={vi.fn()}
-          selection={null}
-          placements={[{ ...managed, environmentKind: "local" }]}
-        />
-      </MemoryRouter>,
+    expect(html).not.toContain(">Main<");
+    expect(html).toContain("Sign in with a ChatGPT account whose plan includes Codex.");
+    expect(html).not.toContain("Connect ChatGPT");
+    expect(render({ environmentKind: "local" })).toContain(">Sign in</button>");
+    expect(render({ sourceId: "openai-compatible" })).not.toContain(
+      "a ChatGPT account whose plan includes Codex",
     );
-    expect(localHtml).toContain(">Sign in</button>");
-
-    const forbiddenHtml = renderToStaticMarkup(
-      <MemoryRouter>
-        <EnginePickerPanel
-          blocked={null}
-          history={[]}
-          onAuthenticate={onAuthenticate}
-          onSelect={vi.fn()}
-          selection={null}
-          placements={[{ ...managed, harnessAuthenticationAllowed: false }]}
-        />
-      </MemoryRouter>,
-    );
-    expect(forbiddenHtml).not.toContain(">Sign in</button>");
-
-    const unsupportedHtml = renderToStaticMarkup(
-      <MemoryRouter>
-        <EnginePickerPanel
-          blocked={null}
-          history={[]}
-          onAuthenticate={onAuthenticate}
-          onSelect={vi.fn()}
-          selection={null}
-          placements={[{ ...managed, setupAvailable: false }]}
-        />
-      </MemoryRouter>,
-    );
-    expect(unsupportedHtml).not.toContain(">Sign in</button>");
+    for (const blocked of [{ harnessAuthenticationAllowed: false }, { setupAvailable: false }]) {
+      const unavailable = render(blocked);
+      expect(unavailable).not.toContain(">Sign in</button>");
+      expect(unavailable).not.toContain("a ChatGPT account whose plan includes Codex");
+    }
   });
+
+  it.each([
+    ["codex", "ChatGPT"],
+    ["claude", "Claude"],
+  ] as const)(
+    "offers equal sign-in and connect actions under %s unless the company refuses",
+    async (driverKind, service) => {
+      const client = new MockHostClient({ latencyMs: 0, connections: [] });
+      const placementToSignIn = placement(
+        driverKind === "codex" ? "Codex" : "Claude Code",
+        "hin-test",
+        [],
+        {
+          driverKind,
+          availability: "authentication-required",
+          available: false,
+          harnessAuthenticationAllowed: true,
+          setupAvailable: true,
+        },
+      );
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      const show = () =>
+        act(async () => {
+          const context = {
+            hostClient: client,
+            snapshot: client.getSnapshot(),
+          } as unknown as ShellContext;
+          root.render(
+            <MemoryRouter>
+              <ShellContext value={context}>
+                <EnginePickerPanel
+                  blocked={null}
+                  history={[]}
+                  onAuthenticate={vi.fn()}
+                  onSelect={vi.fn()}
+                  placements={[placementToSignIn]}
+                  selection={null}
+                />
+              </ShellContext>
+            </MemoryRouter>,
+          );
+        });
+      try {
+        await show();
+        const connect = () => container.querySelector('a[href*="external-agents?connect="]');
+        await vi.waitFor(() => expect(connect()?.textContent).toBe("Connect " + service));
+        expect(connect()?.getAttribute("href")).toBe(
+          "/settings/external-agents?connect=" + service.toLowerCase(),
+        );
+        const choices = container.querySelectorAll(".execution-menu__choices section");
+        expect(choices).toHaveLength(2);
+        expect(choices[0]?.querySelector("strong")?.textContent).toBe(
+          "Work here with " + placementToSignIn.engineName,
+        );
+        expect(choices[0]?.querySelector("button.btn")?.textContent).toBe("Sign in");
+        expect(choices[1]?.querySelector("strong")?.textContent).toMatch(
+          new RegExp("^Let " + service + " use .+"),
+        );
+        expect(choices[1]?.querySelector("a.btn")).toBe(connect());
+        expect(container.querySelector(".execution-menu__where")).toBeNull();
+        const account = "Sign in with a ChatGPT account whose plan includes Codex.";
+        expect(container.textContent?.includes(account)).toBe(driverKind === "codex");
+        client.mockCompany("limited", {
+          limits: { says: [], refused: { agents: "Agents are off." } },
+        });
+        await show();
+        expect(connect()).toBeNull();
+        expect(container.textContent?.includes(account)).toBe(driverKind === "codex");
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        client.dispose();
+      }
+    },
+  );
 
   it("signs a blocked AI in through its own fix, leaving the window alone", async () => {
     const managed: ThreadPlacementOption = {
@@ -1127,7 +1178,11 @@ describe("the model menu", () => {
         whereLabel: "Studio Mac",
         ...overrides,
       });
-    const actions = async (account: ThreadPlacementOption, refreshes = true) => {
+    const actions = async (
+      account: ThreadPlacementOption,
+      refreshes = true,
+      detail = account.detail,
+    ) => {
       await openMenu({
         onAuthenticate,
         ...(refreshes ? { onRefresh } : {}),
@@ -1135,7 +1190,7 @@ describe("the model menu", () => {
         placements: [account],
         selection: on(account, gptOnCodex),
       });
-      expect(find(".picker__empty").textContent).toBe(`Studio Mac${account.detail}`);
+      expect(find(".picker__empty").textContent).toBe(`Studio Mac${detail}`);
       expect(menu()!.querySelector('[aria-label="Refresh models"]')).toBeNull();
       return [...menu()!.querySelectorAll<HTMLButtonElement>(".execution-menu__scroll button")];
     };
@@ -1155,7 +1210,11 @@ describe("the model menu", () => {
     }
 
     const signedOut = blocked({ availability: "authentication-required", detail: "Sign in" });
-    const [signIn, ...others] = await actions(signedOut);
+    const [signIn, ...others] = await actions(
+      signedOut,
+      true,
+      "Sign in with a ChatGPT account whose plan includes Codex.",
+    );
     expect(signIn!.textContent).toBe("Sign in");
     expect(others).toEqual([]);
     await click(signIn!);
@@ -1197,7 +1256,9 @@ describe("the model menu", () => {
       return { account, banner, buttons: [...(banner?.querySelectorAll("button") ?? [])] };
     };
     const refused = await attention({});
-    expect(refused.banner!.textContent).toBe("Sign-in needs attentionSign in");
+    expect(refused.banner!.textContent).toBe(
+      "Sign-in needs attention. Sign in with a ChatGPT account whose plan includes Codex.Sign in",
+    );
     expect(
       refused.banner!.compareDocumentPosition(find('[role="menu"]')) &
         Node.DOCUMENT_POSITION_FOLLOWING,

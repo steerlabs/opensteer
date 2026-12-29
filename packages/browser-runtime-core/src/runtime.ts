@@ -115,7 +115,9 @@ export interface BrowserRuntimeHealth {
   tabPreview: 1;
   standardCdp: 1;
   standardCdpLineage: 1;
+  standardCdpDefaults: 1;
   connectionCommands: 1;
+  signInConsent: 1;
   wholeContextCdp?: 1;
   standardCdpLeaseRecovery: 1;
   standardCdpAttemptRecovery: 1;
@@ -234,6 +236,8 @@ export class BrowserRuntime implements NativePresentationSource {
     { sessionId: BrowserSessionId; client: StandardCdpAttachment }
   >();
   private readonly stoppedStandardCdpAttempts = new Map<string, number>();
+  /** Direct connections that were ended by time. The Home can ask about one more than once. */
+  private readonly unknownStandardCdpEnds = new Set<string>();
   private readonly initialViewport: Viewport;
   private readonly launcher: BrowserLauncher;
   private readonly lanes = new LifecycleLanes<BrowserPartitionKey>();
@@ -383,7 +387,9 @@ export class BrowserRuntime implements NativePresentationSource {
       tabPreview: 1,
       standardCdp: 1,
       standardCdpLineage: 1,
+      standardCdpDefaults: 1,
       connectionCommands: 1,
+      signInConsent: 1,
       standardCdpLeaseRecovery: 1,
       standardCdpAttemptRecovery: 1,
       ...(this.launcher.hostCost === "process" && this.localProfileStorage?.engine === "chromium"
@@ -683,6 +689,14 @@ export class BrowserRuntime implements NativePresentationSource {
     return result;
   }
 
+  /**
+   * The start a direct connection has ended in, as the Home takes it: another one than the Home
+   * knows says that the end is not known, in every version of the Home.
+   */
+  private standardCdpEndedIn(connection: string): string {
+    return this.unknownStandardCdpEnds.has(connection) ? randomUUID() : this.standardCdpBootId;
+  }
+
   async reconcileStandardCdpLease(lease?: StandardCdpLeaseReconciliation) {
     if (lease) {
       const hostKey = `profile:${lease.profileId}` as const;
@@ -694,6 +708,7 @@ export class BrowserRuntime implements NativePresentationSource {
         active.client.close();
         await active.client.settled;
       }
+      return { runtimeBootId: this.standardCdpEndedIn(`${hostKey}:${lease.generation}`) };
     }
     return { runtimeBootId: this.standardCdpBootId };
   }
@@ -716,7 +731,10 @@ export class BrowserRuntime implements NativePresentationSource {
         await active.client.settled;
       }
     }
-    return { runtimeBootId: this.standardCdpBootId, attachmentId: attempt.attachmentId };
+    return {
+      runtimeBootId: this.standardCdpEndedIn(attempt.attachmentId),
+      attachmentId: attempt.attachmentId,
+    };
   }
 
   /** A signed raw CDP ticket attaches to a live Browser Session without taking its lifecycle lease. */
@@ -783,17 +801,22 @@ export class BrowserRuntime implements NativePresentationSource {
         wholeContext,
         onOverflow,
         claims.standardCdpLineage,
+        claims.signInConsent === 1,
       );
 
       if (attempt) {
         this.standardCdpAttempts.set(attempt.attachmentId, { sessionId: claims.sessionId, client });
-        void client.settled.then(() => this.standardCdpAttempts.delete(attempt.attachmentId));
+        void client.settled.then((end) => {
+          if (end) this.unknownStandardCdpEnds.add(attempt.attachmentId);
+          this.standardCdpAttempts.delete(attempt.attachmentId);
+        });
       }
       if (wholeContext && exclusive) {
         const entry = { generation: exclusive.generation, client };
         const lease = { generation: exclusive.generation, active: entry };
         this.standardCdpLeases.set(hostKey, lease);
-        void client.settled.then(() => {
+        void client.settled.then((end) => {
+          if (end) this.unknownStandardCdpEnds.add(`${hostKey}:${exclusive.generation}`);
           const current = this.standardCdpLeases.get(hostKey);
           if (current?.active === entry) delete current.active;
         });

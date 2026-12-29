@@ -1,6 +1,11 @@
 import { useWebAnswer } from "./answer-place.js";
 import { agentAskAnswers, chromeSignInQuestion, requestDecision } from "@opensteer/client/host";
-import { useHostSelector, useTab, useTabIcon } from "@opensteer/client/react";
+import {
+  useSkippedChromeSignIn,
+  useHostSelector,
+  useTab,
+  useTabIcon,
+} from "@opensteer/client/react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { BrowserSourceId } from "@opensteer/core";
 import {
@@ -254,7 +259,7 @@ export function BrowserSignInRequestBody({
     return (
       <div className="sign-in-card">
         {head}
-        <SettledLine domain={domain} request={request} />
+        <SettledLine client={client} domain={domain} request={request} />
       </div>
     );
   }
@@ -446,6 +451,11 @@ export function BrowserSignInRequestBody({
       <div aria-live="polite" className="sign-in-card__state">
         {state}
       </div>
+      {!signedIn && !pinned && !reconnecting && chosen?.online && (
+        <p className="sign-in-card__reason">
+          Allow adds <bdi>{domain}</bdi> to your allowed sites.
+        </p>
+      )}
       {error ? (
         <InlineFailure>
           <span>{error}</span>
@@ -537,12 +547,19 @@ function SignInHead({
 }
 
 function SettledLine({
+  client,
   domain,
   request,
 }: {
   readonly domain: string;
   readonly request: RequestView;
+  readonly client: BrowserSignInRequestClient;
 }) {
+  const skipped = useSkippedChromeSignIn(
+    client,
+    request.payload.kind === "browser.sign-in" ? request.payload.site : null,
+    request.response?.kind === "external" ? request.response.value : null,
+  );
   const response = BrowserSignInRequestResponseSchema.safeParse(
     request.response?.kind === "external" ? request.response.value : null,
   );
@@ -553,8 +570,8 @@ function SettledLine({
       ? "Not allowed."
       : outcome === "applied"
         ? `Signed in to ${domain}.`
-        : outcome === "chrome-unreachable"
-          ? "Skipped Chrome sign-in · your agent will sign in another way."
+        : skipped
+          ? skipped
           : outcome === "not-signed-in"
             ? `${domain} isn’t signed in there · your agent will help you sign in another way.`
             : outcome === "unconfirmed"

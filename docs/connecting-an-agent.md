@@ -1,8 +1,10 @@
 # Connecting an agent
 
-Open **Settings → Connected agents** and choose a setup method for your client.
-For manual setup, use the MCP address shown there. It ends in `/mcp` and uses
-Streamable HTTP. A local address works on the Mac running your Home.
+Choose **Connect an agent** on the first page or in **Settings → Agents**, then
+Claude, ChatGPT or another agent. Opensteer copies the address your agent needs
+and says where it goes. For manual setup, use the MCP address shown there. It
+ends in `/mcp` and uses Streamable HTTP. A local address works on the Mac
+running your Home.
 
 - **OAuth** opens Opensteer so you can choose what to share and when the agent
   needs to ask. MCP clients can use OAuth discovery and PKCE (`S256`).
@@ -11,15 +13,22 @@ Streamable HTTP. A local address works on the Mac running your Home.
 
 The MCP `initialize` response includes instructions for this connection.
 `discover` lists shared resources. You can change what you share in
-**Connected agents**. When an agent proposes a change to its grant, you
+**Settings → Agents**. When an agent proposes a change to its grant, you
 review the change before it takes effect.
 
 Once you're signed in, you can change permissions and answer approval requests
 without Touch ID, Face ID or signing in again. Connected agents must still ask
 each time they want to use a [saved login or card](passwords.md).
 
-The agent has its own activity view. **Stop** interrupts its work and blocks
-new calls until you select **Resume**. **Disconnect** ends the connection.
+The agent has its own page with what it may use, its tabs and tasks, and what it
+did. **Stop** interrupts its work and blocks new calls until you select
+**Resume**. It ends the agent's work in its own tasks, and in yours only the
+agent's part. Its automations and the plugins it made rest too. A message you
+write to one of its tasks meanwhile waits until you resume the agent.
+**Disconnect** ends the connection.
+
+You can give an agent a browser of its own. It starts signed out, and other agents
+can't use it unless you give it to them.
 
 ## How an agent follows a request
 

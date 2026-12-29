@@ -310,7 +310,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * derivation salt. A connected agent's direct work is its own, in no task: its operation reads
  * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
  * and writes no task. A Stop's hold no longer keeps a task holding nothing from going quiet, so the
- * quiet-task read drops it.
+ * quiet-task read drops it. A connection's standing reads the Stop of the agent it was made for
+ * with its own, in the same statement.
  * Tab membership locks read icon references without fetching favicon bytes. The existing startup
  * preview inventory read also flags unverified non-phone browser pictures for cleanup on upgrade.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
@@ -357,6 +358,14 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * The task windows include the last Run status for settled tasks, without another statement.
  * The first start after the search upgrade checks the word index, reads the builder's backend
  * PID and builds it concurrently ("home startup": 288 -> 291). Later starts only check it.
+ * A task an agent started ends with the agent's Stop. A start finishes a Stop the Home went down in:
+ * it reads the stopped agents once, and lifts, in one short transaction, queues still held after a
+ * Resume ("home startup"). The task windows name the stopped agent a person's message
+ * waits for (one lookup for the whole window), and an agent's due automations rest while it is
+ * stopped, in the statements they had.
+ * A connection's standing reads the browsers made for other agents, for its own grant and for the
+ * one of the agent it was made for, in the same statement ("direct hand-off", "direct operation
+ * run").
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

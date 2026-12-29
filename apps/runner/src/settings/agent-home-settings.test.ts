@@ -8,8 +8,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    lstat: ((...args: Parameters<typeof actual.lstat>) => {
-      lstatSpy(...args);
+    lstat: (async (...args: Parameters<typeof actual.lstat>) => {
+      await lstatSpy(...args);
       return actual.lstat(...args);
     }) as typeof actual.lstat,
   };
@@ -80,6 +80,34 @@ it("reads settings.json and says exactly where a broken one is wrong", async () 
   });
 });
 
+it("reports an edit made just after the first settings read", async () => {
+  const path = await home();
+  const file = join(path, "settings.json");
+  await writeFile(file, "{}");
+  const changed = vi.fn();
+  const edited = Promise.withResolvers<void>();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  // Hold any async lookup started by the watcher, leaving the Runner's read free to finish.
+  lstatSpy.mockReturnValueOnce(edited.promise);
+  const stop = watchAgentHomeSettings(path, changed);
+  lstatSpy.mockReset();
+  try {
+    expect(await readAgentHomeSettings(path)).toEqual({ status: "valid", settings: {} });
+    await writeFile(file, JSON.stringify({ taskTitleInstructions: "Keep titles short." }));
+    edited.resolve();
+    vi.advanceTimersByTime(30_000);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    expect(await readAgentHomeSettings(path)).toEqual({
+      status: "valid",
+      settings: { taskTitleInstructions: "Keep titles short." },
+    });
+  } finally {
+    edited.resolve();
+    stop();
+    vi.useRealTimers();
+  }
+});
+
 it("recovers without a directory watcher and stops reporting after disconnect", async () => {
   const root = await home();
   const path = join(root, "returning");
@@ -124,21 +152,14 @@ it("does not poll settings.json every 2 seconds while the directory watcher is a
   const path = await home();
   const changed = vi.fn();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  lstatSpy.mockClear();
   const stop = watchAgentHomeSettings(path, changed);
   try {
-    // Allow initial version read to settle.
-    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
-    lstatSpy.mockClear();
-
-    // 10 seconds idle while directory watcher is attached must not trigger 2 s fallback polls.
-    vi.advanceTimersByTime(10_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(lstatSpy).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lstatSpy).not.toHaveBeenCalled();
 
     // The slow resume-safety check still runs at 30 s.
-    vi.advanceTimersByTime(20_000);
-    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lstatSpy).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     vi.useRealTimers();
@@ -158,9 +179,6 @@ it("recovers and re-attaches promptly when Agent home is moved away and replaced
   const changed = vi.fn();
   const stop = watchAgentHomeSettings(dir, changed);
   try {
-    // Allow initial lstat baseline to settle.
-    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
-
     // Move Agent home away and swap in a new folder containing a new settings.json.
     // Must fire within a few seconds (not waiting for the 30 s safety poll).
     await rename(dir, movedAway);

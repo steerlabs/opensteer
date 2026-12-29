@@ -13,7 +13,7 @@ export interface AgentSignInRow {
   readonly identity: ConnectedAgentIdentity;
   /** Its verified name, or the name it gave itself, quoted. */
   readonly nameParts: readonly SentencePart[];
-  /** Where access goes (its verified origin, its own, or an app on this computer) and when it asked. */
+  /** Where access goes (its verified origin, its own, or an app on a computer) and when it asked. */
   readonly lineParts: readonly SentencePart[];
   readonly expected: boolean;
 }
@@ -45,12 +45,13 @@ export function signInIdentity(
   signIn: Pick<
     AgentConnectionPendingSignIn,
     "clientName" | "redirectUri" | "identity" | "identityAtConsent"
-  >,
+  > & { readonly expected?: boolean },
 ): ConnectedAgentIdentity {
   return connectedAgentIdentity(
     {
       label: signIn.clientName,
       clientName: signIn.clientName,
+      expected: signIn.expected === true,
       ...(signIn.identity ? { identity: signIn.identity } : {}),
       ...(signIn.identityAtConsent ? { identityAtConsent: signIn.identityAtConsent } : {}),
     },

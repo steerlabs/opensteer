@@ -137,14 +137,18 @@ export class RequestHold {
                   await stopRun(reason);
                   throw executionEnded;
                 }
-                const record = outcomeRecord(input.tool, input.result, outcome);
+                const grant = input.caller.agentConnection?.grant;
+                const choice = approvedProfile(outcome.request, grant);
+                const record = choice
+                  ? outcomeRecord(input.tool, input.result, outcome, choice)
+                  : requestResult(outcome.request, "Check browser_profile_list.");
                 input.signal.throwIfAborted();
                 const delivery = await this.options.store.requests.markToolDelivered(
                   id.data,
                   claims,
                 );
                 if (delivery === "refused") throw executionEnded;
-                return { record, text: outcome.text };
+                return choice ? { record, text: outcome.text } : { record };
               }
               if (snapshot.steered)
                 return {
@@ -199,6 +203,7 @@ function outcomeRecord(
     readonly loginRef?: string;
     readonly publicCard?: { readonly brand: string; readonly lastFour: string };
   },
+  choice: NonNullable<ReturnType<typeof approvedProfile>>,
 ): Record<string, unknown> {
   const { request, loginRef } = outcome;
   if (tool === "ask_person") return questionResult(request, pending.replayed === true);
@@ -254,7 +259,7 @@ function outcomeRecord(
   }
   const record: Record<string, unknown> = {
     ...pending,
-    ...approvedProfile(request),
+    ...choice,
     ...requestResult(request, outcome.text),
   };
   // A retry can see the approval before the command finishes. Discard that

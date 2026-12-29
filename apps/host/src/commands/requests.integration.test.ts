@@ -739,7 +739,8 @@ describeStore("command Requests at the Home", (it) => {
     expect(view.gives).toBe("You could ask your agents to work from that conversation.");
     expect(view.lines).toEqual([
       "It listens to direct messages on a chat account (shown below).",
-      "It could use everything you allow.",
+      "It could use everything you allow, except browsers made for other agents.",
+      "It can use and copy every sign-in in browsers you share, now and later.",
       "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
       "It asks before direct changes, and approves routine actions in its tasks.",
       "“Everything” includes things added later.",
@@ -1331,6 +1332,116 @@ describeStore("command Requests at the Home", (it) => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
+  it("names both browsers and approves just one sign-in copy for an Auto task", async ({
+    storeFixture,
+  }) => {
+    const { f, store, run, door, approve, ran } = await setup(storeFixture);
+    const profile = (name: string) =>
+      store.createBrowserProfile({
+        ownerId: f.userId,
+        homeRunnerId: null,
+        name,
+        idempotencyKey: randomUUID(),
+      });
+    const copy = {
+      type: "browser.sign-in.copy" as const,
+      from: (await profile("Work")).id,
+      to: (await profile("Research")).id,
+      sites: ["example.com"],
+      idempotencyKey: randomUUID(),
+    };
+    const send = (key = copy.idempotencyKey) =>
+      dispatchCommand(run, { ...copy, idempotencyKey: key }, door(run));
+    const pending = await send();
+    if (pending.status !== "pending") throw new Error("Expected an approval request");
+    const request = await store.requests.get(RequestIdSchema.parse(pending.requestId));
+    expect(request?.command?.sentence).toBe("Copy sign-ins from “Work” to “Research”");
+    expect(await send()).toMatchObject({ requestId: pending.requestId, existing: true });
+    expect(ran).toHaveLength(0);
+    await approve(pending.requestId, copy);
+    expect(await send()).toMatchObject({ status: "answered", outcome: { status: "done" } });
+    expect(await send(randomUUID())).toMatchObject({ status: "pending", existing: false });
+    expect(ran).toHaveLength(1);
+    expect(ran[0]?.command).toMatchObject({ from: copy.from, to: copy.to, sites: copy.sites });
+  });
+
+  it("tells browsers with matching names apart and checks their names again at approval", async ({
+    storeFixture,
+  }) => {
+    const { f, store, database, run, door, approve, ran } = await setup(storeFixture);
+    const mini = await addMac(database, f.runnerId, "Mac mini");
+    await database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["browser"]'::jsonb` })
+      .where("id", "=", mini.runnerId)
+      .execute();
+    const profile = () =>
+      store.createBrowserProfile({
+        ownerId: f.userId,
+        homeRunnerId: mini.runnerId,
+        name: "Work",
+        idempotencyKey: randomUUID(),
+      });
+    const work = await profile();
+    const chrome = createId("browserSource");
+    await database
+      .insertInto("browserSources")
+      .values({
+        id: chrome,
+        ownerId: f.userId,
+        deviceId: (await addMac(database, f.runnerId, "Laptop")).deviceId,
+        name: "Work",
+        tokenHash: "0".repeat(64),
+        revokedAt: null,
+        lastSeenAt: null,
+      })
+      .execute();
+    const ask = async (from: typeof chrome | typeof work.id) => {
+      const copy = {
+        type: "browser.sign-in.copy" as const,
+        from,
+        to: work.id,
+        idempotencyKey: randomUUID(),
+      };
+      const pending = await dispatchCommand(run, copy, door(run));
+      if (pending.status !== "pending") throw new Error("Expected an approval request");
+      const id = RequestIdSchema.parse(pending.requestId);
+      return { read: async () => (await store.requests.get(id))!, allow: () => approve(id, copy) };
+    };
+    const paired = await ask(chrome);
+    expect((await paired.read()).command?.sentence).toBe(
+      "Copy sign-ins from “Work” in Chrome on “Laptop” to “Work” on “Mac mini”",
+    );
+    const other = await profile();
+    await database
+      .updateTable("browserSources")
+      .set({ name: "Personal" })
+      .where("id", "=", chrome)
+      .execute();
+    await expect(paired.allow()).rejects.toMatchObject({ reason: "request-changed" });
+    expect(ran).toEqual([]);
+    expect((await paired.read()).command?.sentence).toBe(
+      "Copy sign-ins from “Personal” to “Work” on “Mac mini”",
+    );
+    await paired.allow();
+    await database
+      .updateTable("browserProfiles")
+      .set({ createdAt: new Date("2025-01-01T10:00:00Z") })
+      .where("id", "=", work.id)
+      .execute();
+    const local = await ask(other.id);
+    const rows = commandRequestView(await local.read())!.rows;
+    const from = rows.find(({ path }) => path === "/from")!.name;
+    const to = rows.find(({ path }) => path === "/to")!.name;
+    expect(from).toContain("“Work” on “Mac mini”, added ");
+    expect(to).toContain("“Work” on “Mac mini”, added ");
+    expect(from).not.toBe(to);
+    await store.renameBrowserProfile({ ownerId: f.userId, profileId: other.id, name: "Research" });
+    await expect(local.allow()).rejects.toMatchObject({ reason: "request-changed" });
+    expect((await local.read()).command?.sentence).toBe("Copy sign-ins from “Research” to “Work”");
+    expect(ran).toHaveLength(1);
+  });
+
   it("answers the same approval again with its first outcome, running nothing twice (X10)", async ({
     storeFixture,
   }) => {
@@ -1822,8 +1933,9 @@ describeStore("command Requests at the Home", (it) => {
     const card = async () => (await store.requests.get(requestId))!;
     const gives = (profile: string) => `It could also use the browser profile “${profile}”.`;
     const lines = [
+      "It can use and copy every sign-in in this browser.",
       "From now on it makes changes without asking you.",
-      "It would lose your tasks.",
+      "It would lose your tasks, including files and commands on the main computer.",
       "It keeps nothing else.",
       "Its name would be “Helper” instead of “Research”.",
     ];
@@ -2067,7 +2179,7 @@ describeStore("command Requests at the Home", (it) => {
     const shown = (await store.requests.get(pending))!;
     const lines = [
       "It still makes changes without asking you.",
-      "It keeps everything you allow.",
+      "It keeps everything you allow, except browsers made for other agents.",
       "“Everything” includes things added later.",
     ];
     expect(shown.command?.words).toEqual({
@@ -2085,9 +2197,10 @@ describeStore("command Requests at the Home", (it) => {
     });
     expect(await stored()).toEqual(bound);
     const restores = {
-      gives: "It could also use everything you allow.",
+      gives: "It could also use everything you allow, except browsers made for other agents.",
       words: {
         lines: [
+          "It can use and copy every sign-in in browsers you share, now and later.",
           "From now on it makes changes without asking you.",
           freed,
           "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",

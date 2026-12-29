@@ -1,15 +1,25 @@
 import { accessProposal } from "../access/requests.js";
 import { useAccessReceipt } from "./use-access-request.js";
-import type { AgentConnectionId, AgentOperationView } from "@opensteer/core";
+import { taskStopped, type AgentConnectionId, type AgentOperationView } from "@opensteer/core";
+import { scriptReviewText } from "@opensteer/protocol/command-review";
 import { useCallback, useMemo, useState, useEffect, useRef } from "react";
 import { agentActivityRevision, agentLiveOf } from "../host/agent-live.js";
 import { requestAgentId, shownTarget } from "../host/agent-work.js";
-import { agentDock, agentHistory } from "../host/agent-view.js";
+import { grantDevices } from "../host/agent-grant-coverage.js";
+import { agentUseLine } from "../access/agent-use.js";
+import { accessRead } from "../access/client.js";
+import { useClientRead } from "./use-client-read.js";
+import { agentDock, agentHistory, holdingCount } from "../host/agent-view.js";
 import type { HostClient, HostSnapshot, WaitingRequestView } from "../host/client.js";
-import { connectedAgentPhase } from "../host/connected-agent-view.js";
+import { connectedAgentPhase, connectedAgentConnected } from "../host/connected-agent-view.js";
+import { unwrapRpcResult } from "../host/host-session-client.js";
+import { workWords } from "../host/agent-work-copy.js";
+import { livePage } from "../host/shared-list.js";
+import { useAgentHoldings } from "./use-shared-list.js";
 import { useConnectedAgentHistory } from "./use-connected-agent-history.js";
-import { useConnectedAgents } from "./use-connected-agents.js";
+import { threadInDirectory } from "../host/host-snapshot-selectors.js";
 import { useResumeDelay } from "./use-resume-delay.js";
+import { useConnectedAgents, useLiveTasks } from "./use-connected-agents.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 const sameAsks = (left: readonly WaitingRequestView[], right: readonly WaitingRequestView[]) =>
@@ -65,33 +75,101 @@ export function useAgentView(
     connectionId,
   );
   const read = useConnectedAgentHistory(client, connectionId, agentActivityRevision(live));
+  const tasks = useLiveTasks(client);
   const { sharedDeviceName } = options;
+  const holdings = useAgentHoldings(client, connectionId, connection?.tasks);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const phase = connection ? connectedAgentPhase(connection, agents.revoked) : null;
+  const profiles = useHostSelector(client, (s) => s.browserProfiles);
+  const machines = useHostSelector(client, (s) => s.machines);
+  const { data: permissions } = useClientRead(connection ? accessRead(client) : null);
+  const access = useMemo(() => {
+    if (!connection || !phase || !connectedAgentConnected(phase)) return [];
+    return agentUseLine(
+      connection.grant,
+      { profiles, devices: grantDevices(machines) },
+      permissions,
+      "full",
+    );
+  }, [connection, phase, profiles, machines, permissions]);
+  // The Home writes down the page as an operation ends. Until then, with one running, it is the
+  // tab its latest command went to.
+  const page = useHostSelector(
+    client,
+    (s) => livePage(live, s.tabs),
+    (a, b) => a?.tabId === b?.tabId && a?.title === b?.title,
+  );
+  const liveId = live?.operations.at(-1)?.id;
   const history = useMemo(
     () =>
       agentHistory({
-        page: read.page,
+        page: read.page && {
+          ...read.page,
+          commands: read.page.commands.map((command) => {
+            const task = command.task;
+            if (!task) return command;
+            const thread = threadInDirectory(task.id, tasks);
+            return thread
+              ? {
+                  ...command,
+                  task: {
+                    ...task,
+                    stopped: taskStopped(thread),
+                    queuedForAgent: thread.queuedForAgent ?? undefined,
+                  },
+                }
+              : command;
+          }),
+        },
+        liveId,
+        tasks: connection?.tasks,
         loadingMore: read.loadingMore,
         failed: read.failed,
         shown: (operations: readonly AgentOperationView[]) =>
-          operations.map((operation) => ({ ...operation, target: shownTarget(operation.target) })),
+          operations.map((operation) => ({
+            ...operation,
+            target: shownTarget(operation.target),
+            ...(page &&
+            operation.id === liveId &&
+            operation.state === "handed-off" &&
+            !operation.outcome
+              ? { page }
+              : {}),
+          })),
         sharedDeviceName: sharedDeviceName ?? null,
       }),
-    [read.failed, read.loadingMore, read.page, sharedDeviceName],
+    [
+      read.failed,
+      read.loadingMore,
+      read.page,
+      sharedDeviceName,
+      page,
+      liveId,
+      tasks,
+      connection?.tasks,
+    ],
   );
-  const phase = connection ? connectedAgentPhase(connection, agents.revoked) : null;
   const dock = useMemo(
     () =>
       connection && phase
-        ? agentDock({ connection, phase, live, asks, latest: history.latest })
+        ? agentDock({
+            connection,
+            phase,
+            live,
+            asks,
+            pageTitle: page?.title,
+            current: history.current,
+            latest: history.latest,
+          })
         : null,
-    [asks, connection, history.latest, live, phase],
+    [asks, connection, history, live, page, phase],
   );
   const { stop: stopAgent, resume: resumeAgent } = agents;
   const id = connectionId as AgentConnectionId;
   const stop = useCallback(() => stopAgent?.(id) ?? Promise.resolve(false), [id, stopAgent]);
   const resume = useCallback(() => resumeAgent?.(id) ?? Promise.resolve(false), [id, resumeAgent]);
   const controlBusy =
-    useResumeDelay(dock?.control?.kind) ||
+    useResumeDelay(dock?.control?.kind, { client, connectionId }) ||
     (agents.pending === connectionId &&
       (agents.pendingAction === "stop" || agents.pendingAction === "resume"));
   return {
@@ -103,6 +181,16 @@ export function useAgentView(
     asks,
     receipt,
     history,
+    access,
+    holdings,
+    disclosure:
+      holdings.length && dock && dock.state !== "ended"
+        ? {
+            label: holdingCount(holdings),
+            expanded: expanded === connectionId,
+            toggle: () => setExpanded(expanded === connectionId ? null : connectionId),
+          }
+        : null,
     dock,
     /** A control is pending or Resume just took the place of Stop. */
     controlBusy,
@@ -111,4 +199,28 @@ export function useAgentView(
     showEarlier: read.showEarlier,
     retry: read.retry,
   };
+}
+
+/** Mounted only for an open line. A Home that did not offer calls gets no extra input. */
+export function useOperationCalls(
+  client: HostClient,
+  connectionId: string,
+  operationId: AgentOperationView["id"] | null,
+) {
+  const [calls, setCalls] = useState<string | null>(null);
+  useEffect(() => {
+    setCalls(null);
+    if (!operationId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void client.rpc["connections.activity"]({ connectionId, operationId }, { signal })
+      .then((result) => unwrapRpcResult(result).calls)
+      .catch(() => undefined)
+      .then((text) => {
+        if (signal.aborted) return;
+        setCalls(text === undefined ? workWords("trace.callsUnavailable") : scriptReviewText(text));
+      });
+    return () => controller.abort();
+  }, [client, connectionId, operationId]);
+  return calls;
 }

@@ -1,4 +1,4 @@
-import type { AgentLive } from "@opensteer/core";
+import type { AgentLive, AgentLivePlace } from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
 
 /**
@@ -26,10 +26,19 @@ export function agentActsIn(live: AgentLive | null, tabIds: readonly string[]): 
   return agentActing(live) && live?.place?.kind === "tab" && tabIds.includes(live.place.tabId);
 }
 
-/** What the record says the agent works in now, newest last: running work, or its last target. */
+/** A running app call can precede the first command that moves Watch off the last tab. */
+export function agentWatchPlace(live: AgentLive | null): AgentLivePlace | null {
+  const operation = live?.operations.at(-1);
+  return operation?.tool === "computer_use" && operation.target.grant.kind === "device-thing"
+    ? { kind: "computer", computerId: operation.target.grant.deviceId, target: operation.target }
+    : (live?.place ?? null);
+}
+
+/** Running work, newest last. Between calls prefer the computer Watch is following. */
 export function liveTargets(live: AgentLive | null) {
   if (!live) return [];
   if (live.operations.length) return live.operations.map(({ target }) => target);
+  if (live.place?.kind === "computer") return [live.place.target];
   return live.lastTarget ? [live.lastTarget] : [];
 }
 

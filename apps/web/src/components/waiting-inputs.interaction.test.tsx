@@ -857,4 +857,59 @@ describe("WaitingInputs", () => {
     expect(field(container)).toBeNull();
     expect(document.activeElement).toBe(trigger());
   });
+
+  it("sends updated words as a new message after outbox storage fails once", async () => {
+    const editor = fakeEditor("Old", {
+      save: vi.fn(async () => {
+        throw new HostClientRequestError({ code: "conflict", message: "taken", status: 409 });
+      }),
+    });
+    const client = new MockHostClient({ latencyMs: 0 });
+    vi.spyOn(client, "dispatch").mockRejectedValue(new TypeError("The connection was lost."));
+    client.editWaitingMessage = async () => editor;
+    const records = new Map<string, string>();
+    let failOnce = true;
+    const outbox = initializeMessageOutbox(client, {
+      storage: createMessageOutboxStorage({
+        read: async (key) => records.get(key) ?? null,
+        write: async (key, value) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error("QuotaExceededError");
+          }
+          records.set(key, value);
+        },
+        remove: async (key) => {
+          records.delete(key);
+        },
+      }),
+      drafts: { restore: async () => "restored" },
+    });
+    const onError = vi.fn();
+    try {
+      const container = mount(
+        render(
+          client,
+          inputsOf([item("mine", "Old", { canEdit: true })], { threadId: createId("thread") }),
+          { onError },
+        ),
+      );
+      await clickWords(container, "mine");
+      await write(field(container)!, "First try");
+      await press(field(container)!, "Enter");
+      await act(async () => button(container, "Send as new message").click());
+      expect(onError).toHaveBeenCalledOnce();
+      expect(field(container)).not.toBeNull();
+      expect(outbox.getSnapshot().messages).toEqual([]);
+
+      await write(field(container)!, "Second try");
+      await act(async () => button(container, "Send as new message").click());
+      expect(field(container)).toBeNull();
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { command: { content: [{ type: "text", text: "Second try" }] } },
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
 });

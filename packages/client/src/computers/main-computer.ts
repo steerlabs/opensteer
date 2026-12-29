@@ -46,7 +46,7 @@ export const mainComputerCopy = {
   "switch.silent":
     "Couldn’t switch. The other computer stopped answering. Everything is still on {computer}.",
   "switch.gone":
-    "Couldn’t switch. The other computer was signed out or removed. Everything is still on {computer}.",
+    "Couldn’t switch. The other computer was signed out or removed. Everything is still on {computer}. Sign in there and switch again.",
   "switch.sameName":
     "Couldn’t switch. “{one}” and “{other}” have the same name on the other computer. Rename one of them in your agents’ folder, then switch again.",
   "switch.olderCloud":

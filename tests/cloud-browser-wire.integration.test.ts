@@ -47,13 +47,14 @@ integration("A Home and its Account", () => {
       });
       return new Response(answer.body, { status: answer.statusCode });
     };
+    const store = { database: { selectFrom: () => link } } as unknown as OpensteerStore;
     const home = new HostedAccount(
-      { database: { selectFrom: () => link } } as unknown as OpensteerStore,
+      store,
       new URL("https://account.example.test"),
       send as unknown as typeof fetch,
     );
     const list = async () => (await home.placement("runner" as RunnerId))!;
-    const catalog = (browserId: string) => ({ browserId }) as HostedCatalog;
+    const catalog = (browserId: string) => ({ browserId, store }) as HostedCatalog;
     const hosted = new HostedHome(catalog((await list()).browsers[0]!.browserId), home);
     hosted.refresh = async () => {
       const { browsers, room } = await list();

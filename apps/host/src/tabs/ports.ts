@@ -48,11 +48,12 @@ export type BrowserBindingTabActor = {
   owner: WorkOwner;
   signal?: AbortSignal;
 };
-export type TabActor =
+export type TabActor = (
   | BrowserBindingTabActor
   | { kind: "person"; ownerId: UserId; engineSignIn?: true }
   | { kind: "run"; claims: RunToolScope }
-  | { kind: "connection"; caller: ConnectionCaller };
+  | { kind: "connection"; caller: ConnectionCaller }
+) & { agentActivity?: import("@opensteer/database").AgentTabActivity };
 export interface TabServicePort {
   connectionTab(
     actor: Extract<TabActor, { kind: "connection" | "browser-binding" }>,

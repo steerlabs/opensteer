@@ -139,6 +139,7 @@ export function describeTranscriptMessage(input: {
   readonly edited: boolean;
   readonly edit?: MessageEdit;
   readonly cancelReason?: string | null;
+  readonly disconnectedAgent?: string | null;
   readonly admittedSeed: boolean;
   readonly seedInRun: boolean;
   readonly assigned: boolean;
@@ -164,6 +165,7 @@ export function describeTranscriptMessage(input: {
       (input.state === "cancelled" && input.cancelReason !== "withdrawn"))
       ? threadInputDelivery({
           cancelReason: input.cancelReason ?? null,
+          disconnectedAgent: input.disconnectedAgent,
           policy: input.policy,
           state: input.state,
         })

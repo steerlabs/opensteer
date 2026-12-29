@@ -2,7 +2,7 @@ import { testHostConnection } from "../test-support/host-connection.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invalidateScheduleAnchor } from "./schedule-anchor-invalidation.js";
 import { createId, defaultTaskSymbol, type AgentEventView } from "@opensteer/core";
-import type { TriggerSummary } from "@opensteer/triggers/models";
+import type { TriggerOccurrence, TriggerSummary } from "@opensteer/triggers/models";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import {
   HostClientRequestError,
@@ -360,6 +360,198 @@ describe("schedules", () => {
     expect(f.dispatch).toHaveBeenCalledTimes(3);
     expect(await notSent).toMatchObject({ kind: "not-sent" });
   });
+  async function runNow(reply: "confirmed" | "unconfirmed") {
+    const f = fixture();
+    const { triggers } = unwrapRpcResult(await f.mock.rpc["triggers.list"]({}));
+    const { id, currentRevisionId, source } = triggers.find((t) => t.name === "Nightly typecheck")!;
+    if (source.kind !== "schedule") throw new Error("Expected a schedule");
+    const payload = { report: "daily", limit: 10 };
+    await f.mock.dispatch({
+      type: "trigger.update",
+      triggerId: id,
+      idempotencyKey: "report",
+      input: {
+        expectedRevisionId: currentRevisionId,
+        source: { kind: "schedule", schedule: { ...source.schedule, payload } },
+      },
+    });
+    const store = schedulesClient(f.client);
+    const detail = store.detail(id);
+    await detail.refresh();
+    const schedule = detail.getSnapshot().data!.definition.revision.source;
+    if (schedule.kind !== "schedule") throw new Error("Expected a schedule");
+
+    // The Home supplies the schedule's input and returns the same occurrence for a repeated key.
+    const receipts = new Map<string, TriggerOccurrence>();
+    f.dispatch.mockImplementation(async (command) => {
+      if (command.type !== "trigger.run") throw new Error("Expected Run now");
+      const receipt = receipts.get(command.idempotencyKey);
+      if (receipt) return { type: command.type, occurrence: receipt };
+      const answer = await f.mock.dispatch({ ...command, payload: schedule.schedule.payload });
+      if (answer.type !== "trigger.run") throw new Error("Expected a run");
+      receipts.set(command.idempotencyKey, answer.occurrence);
+      if (receipts.size === 1 && reply === "unconfirmed") throw new Error("Lost answer");
+      return answer;
+    });
+    expect(await store.act(id, "run")).toMatchObject({ kind: reply });
+    const [firstKey, first] = [...receipts][0]!;
+    expect(f.dispatch.mock.calls[0]![0]).not.toHaveProperty("payload");
+    expect(first.event.payload).toEqual(payload);
+    const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: id }));
+    return { f, id, detail, store, first, firstKey, wire, receipts };
+  }
+
+  it("starts a second run when the first used the schedule's input and has ended", async () => {
+    const { f, id, detail, store, first, firstKey, wire, receipts } = await runNow("unconfirmed");
+    const finished = { ...first, status: "succeeded" as const, completedAt: first.createdAt };
+    receipts.set(firstKey, finished);
+    f.get.mockResolvedValue({
+      ok: true,
+      data: { ...wire, occurrences: [finished, ...wire.occurrences.slice(1)] },
+    });
+    await detail.refresh();
+    expect(detail.getSnapshot().data?.item.latestOccurrence?.status).toBe("succeeded");
+
+    const next = await store.act(id, "run");
+    expect(f.dispatch.mock.calls[1]![0]).not.toHaveProperty("payload");
+    expect(f.dispatch.mock.calls[1]![0]).not.toMatchObject({ idempotencyKey: firstKey });
+    expect(receipts.size).toBe(2);
+    expect(next).toMatchObject({
+      kind: "confirmed",
+      value: { type: "trigger.run", occurrence: { status: "pending" } },
+    });
+  });
+
+  it("starts a new run while history refreshes after a confirmed run ended", async () => {
+    const { f, id, detail, store, first, firstKey, wire, receipts } = await runNow("confirmed");
+    const finished = { ...first, status: "succeeded" as const, completedAt: first.createdAt };
+    receipts.set(firstKey, finished);
+    f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences: [finished] } });
+    await detail.refresh();
+    const refreshing = detail.refresh();
+    expect(detail.getSnapshot()).toMatchObject({
+      stale: true,
+      data: { item: { latestOccurrence: { id: first.id, status: "succeeded" } } },
+    });
+    const next = store.act(id, "run");
+    await refreshing;
+    expect(await next).toMatchObject({ kind: "confirmed" });
+    expect(f.dispatch.mock.calls[1]![0]).not.toMatchObject({ idempotencyKey: firstKey });
+    expect(receipts.size).toBe(2);
+  });
+
+  it("starts a new run after a full page of later completed runs", async () => {
+    const { f, id, detail, store, first, firstKey, wire, receipts } = await runNow("confirmed");
+    const finished = { ...first, status: "succeeded" as const, completedAt: first.createdAt };
+    receipts.set(firstKey, finished);
+    const occurrences = Array.from({ length: 25 }, (_, index) => {
+      const occurrenceId = createId("triggerOccurrence");
+      const createdAt = new Date(Date.parse(first.createdAt) + (25 - index) * 1000).toISOString();
+      return {
+        ...finished,
+        id: occurrenceId,
+        event: { ...finished.event, id: occurrenceId, receivedAt: createdAt },
+        createdAt,
+        completedAt: createdAt,
+      };
+    });
+    const older = new Date(Date.parse(first.createdAt) - 1000).toISOString();
+    for (const last of [
+      { ...occurrences[24]!, status: "pending" as const, completedAt: null },
+      { ...occurrences[24]!, createdAt: older, completedAt: older },
+    ]) {
+      f.get.mockResolvedValue({
+        ok: true,
+        data: { ...wire, occurrences: [...occurrences.slice(0, 24), last] },
+      });
+      await detail.refresh();
+      expect(store.prepareRun(id)).toEqual({ key: firstKey, retry: true });
+    }
+    f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences } });
+    await detail.refresh();
+    expect(await store.act(id, "run")).toMatchObject({ kind: "confirmed" });
+    expect(f.dispatch.mock.calls[1]![0]).not.toMatchObject({ idempotencyKey: firstKey });
+    expect(receipts.size).toBe(2);
+  });
+
+  it("keeps the request when a refresh begun before the tap reveals a run", async () => {
+    const f = fixture();
+    const { triggers } = unwrapRpcResult(await f.mock.rpc["triggers.list"]({}));
+    const { id } = triggers.find((t) => t.name === "Nightly typecheck")!;
+    const store = schedulesClient(f.client);
+    const detail = store.detail(id);
+    await detail.refresh();
+    await f.mock.dispatch({ type: "trigger.run", triggerId: id, idempotencyKey: "prior" });
+    await f.mock.dispatch({ type: "trigger.cancel", triggerId: id, idempotencyKey: "cancel" });
+    const refreshing = detail.refresh();
+    expect(detail.getSnapshot()).toMatchObject({ stale: true });
+    f.dispatch.mockRejectedValueOnce(new Error("Lost answer"));
+    expect(await store.act(id, "run")).toMatchObject({ kind: "unconfirmed" });
+    await refreshing;
+    expect(detail.getSnapshot()).toMatchObject({
+      stale: false,
+      data: { item: { latestOccurrence: { status: "canceled" } } },
+    });
+    expect(await store.act(id, "run")).toMatchObject({ kind: "confirmed" });
+    expect(f.dispatch.mock.calls[1]).toEqual(f.dispatch.mock.calls[0]);
+  });
+
+  it.each(["pending", "running"] as const)(
+    "keeps the same request while the run in the receipt is %s",
+    async (status) => {
+      const { f, id, detail, store, first, firstKey, wire, receipts } = await runNow("unconfirmed");
+      const active = { ...first, status };
+      receipts.set(firstKey, active);
+      f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences: [active] } });
+      await detail.refresh();
+      expect(await store.act(id, "run")).toMatchObject({
+        kind: "confirmed",
+        value: { occurrence: { id: first.id, status } },
+      });
+      expect(f.dispatch.mock.calls[1]).toEqual(f.dispatch.mock.calls[0]);
+
+      // A different manual run in the history cannot settle this receipt.
+      const other = { ...first, id: createId("triggerOccurrence"), status: "succeeded" as const };
+      f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences: [other] } });
+      await detail.refresh();
+      await store.act(id, "run");
+      expect(f.dispatch.mock.calls[2]).toEqual(f.dispatch.mock.calls[0]);
+      expect(receipts.size).toBe(1);
+
+      const ended = { ...first, status: "succeeded" as const, completedAt: first.createdAt };
+      receipts.set(firstKey, ended);
+      f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences: [other, ended] } });
+      await detail.refresh();
+      await store.act(id, "run");
+      expect(receipts.size).toBe(2);
+    },
+  );
+
+  it("keeps the run key across an offline retry and scheduled activity", async () => {
+    const f = fixture();
+    const { triggers } = unwrapRpcResult(await f.mock.rpc["triggers.list"]({}));
+    const { id } = triggers.find((t) => t.name === "Nightly typecheck")!;
+    const store = schedulesClient(f.client);
+    const detail = store.detail(id);
+    await f.mock.dispatch({ type: "trigger.run", triggerId: id, idempotencyKey: "prior" });
+    await f.mock.dispatch({ type: "trigger.cancel", triggerId: id, idempotencyKey: "cancel" });
+    await detail.refresh();
+    const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: id }));
+    f.dispatch.mockRejectedValueOnce(new Error("Lost answer"));
+    expect(await store.act(id, "run")).toMatchObject({ kind: "unconfirmed" });
+    f.emit({ network: "offline" });
+    expect(await store.act(id, "run")).toMatchObject({ kind: "not-sent" });
+    f.emit({ network: "online" });
+    const automatic = { ...wire.occurrences[1]!, id: createId("triggerOccurrence") };
+    f.get.mockResolvedValue({
+      ok: true,
+      data: { ...wire, occurrences: [automatic, ...wire.occurrences] },
+    });
+    await detail.refresh();
+    expect(await store.act(id, "run")).toMatchObject({ kind: "confirmed" });
+    expect(f.dispatch.mock.calls[1]![0]).toEqual(f.dispatch.mock.calls[0]![0]);
+  });
+
   it.each(["completed", "failed"] as const)(
     "discovers delayed non-anchor work and follows it to %s without refreshing the list",
     async (status) => {

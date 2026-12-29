@@ -83,9 +83,37 @@ export class HomeAddressBook {
     return this.#route ?? this.#canonicalOrigin;
   }
 
+  /** A question must open now. A managed Home without a route has no usable link. */
+  questionOrigin(): string | null {
+    return this.#personalRemoteAccess &&
+      !this.#route &&
+      !isLoopbackHostname(new URL(this.#canonicalOrigin).hostname)
+      ? null
+      : this.linkOrigin();
+  }
+
   /** The address a client dials now. Throws while a Cloud Computer has none: never record with it. */
   connectionOrigin(): string {
     return homeConnectionOrigins(this.#canonicalOrigin, this.#personalRemoteAccess, this.#route)[0];
+  }
+
+  /** Only client routes qualify. App and Account origins in the page protection set do not. */
+  browserConnectionOrigin(requestOrigin?: string): string {
+    const origins = homeConnectionOrigins(
+      this.#canonicalOrigin,
+      this.#personalRemoteAccess,
+      this.#route,
+    );
+    if (requestOrigin && origins.includes(requestOrigin)) return requestOrigin;
+    // MCP also accepts these HTTP aliases on a Mac's canonical port.
+    const local = new URL(this.#canonicalOrigin);
+    if (requestOrigin && local.protocol === "http:" && isLoopbackHostname(local.hostname)) {
+      for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+        local.hostname = host;
+        if (requestOrigin === local.origin) return local.origin;
+      }
+    }
+    return origins.at(-1)!;
   }
 
   /** Reads the route now and keeps the set it gives: at startup, when nothing else has it. */

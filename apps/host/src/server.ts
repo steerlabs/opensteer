@@ -595,6 +595,7 @@ export interface HostServerDependencies {
     readonly initialized: () => boolean;
   };
   readonly connections?: ConnectionOAuth;
+  readonly onAgentStop?: (userId: UserId, connectionId: string, stoppedAt: Date) => Promise<void>;
   readonly connectionEffects?: ConnectionCommandEffects;
   /**
    * Connected agents' direct work: the person's answers to its asks, their Stop and Resume, and
@@ -608,8 +609,7 @@ export interface HostServerDependencies {
       import("./agent-work/agent-live-work.js").AgentLiveWork,
       "note" | "current"
     >;
-    /** An agent's raw browser connection attached; returns its release. */
-    connectionOpened?(bindingId: string, browser: string | null): (() => void) | undefined;
+    connectionOpened?: import("./agent-work/agent-work-service.js").AgentWorkService["connectionOpened"];
   };
   /** Where agents work now, as told to each owner over realtime. */
   readonly placePresence?: Pick<import("./runtime/place-presence.js").PlacePresence, "current">;
@@ -865,8 +865,9 @@ export async function createHostServer(
     });
   installCompanyGate(app, dependencies.company, isPluginPage);
   installSealedHomeGate(app, dependencies.sealedHome);
-  /** A narrowing route's handler, once it knows the caller: see `SealedHome.beforeNarrowing`. */
-  const beforeNarrowing = async () => dependencies.sealedHome?.beforeNarrowing();
+  /** A sign-out route, once it knows the caller. */
+  const removingDevice = (apply: () => Promise<void>) =>
+    dependencies.sealedHome ? dependencies.sealedHome.removingDevice(apply) : apply();
   recordHostRoutes(app);
   const noSendKeys: ReadonlyMap<string, string> = new Map();
   const readSendKeys =
@@ -1130,13 +1131,10 @@ export async function createHostServer(
     liveWork
       ? {
           note: (bindingId, tabId) => liveWork.note(bindingId, tabId),
-          connectionOpened: (bindingId, browser) =>
-            agentOperations.connectionOpened?.(bindingId, browser),
+          connectionOpened: (...opened) => agentOperations.connectionOpened?.(...opened),
         }
       : undefined,
-    dependencies.sealedHome
-      ? () => dependencies.sealedHome!.admit("an agent's browser connection")
-      : undefined,
+    dependencies.sealedHome,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
@@ -2252,6 +2250,7 @@ export async function createHostServer(
           requireRpcSession(context).user.id,
           null,
           dependencies.pluginStanding,
+          { reach: true },
         ),
       ),
     "machines.wakeWorkspace": async ({ environmentId }, context) => {
@@ -3252,13 +3251,22 @@ export async function createHostServer(
           type: command.type,
         };
       // The person's Stop on a connected agent: from its commit every call it makes is refused
-      // until they resume it. Its roster changes on every device the person has open.
+      // until they resume it, and the tasks it started end.
+      // Its roster changes on every device the person has open.
       case "agent.stop": {
         const result = await requireAgentWork().stop({
           ownerUserId: userId,
           connectionId: command.connectionId,
+          sweep: async (stop) => {
+            if (stop.stopped) {
+              if (stop.stoppedAt)
+                await dependencies.onAgentStop?.(userId, command.connectionId, stop.stoppedAt);
+              dependencies.realtime.publishConnectionsChanged(userId);
+              dependencies.realtime.publishTriggersChanged?.();
+            }
+            await threadService.stopTasksWith(userId, `agent-stop:${command.idempotencyKey}`, stop);
+          },
         });
-        if (result.stopped) dependencies.realtime.publishConnectionsChanged(userId);
         return { stopped: result.stopped, type: command.type };
       }
       case "agent.resume": {
@@ -3266,7 +3274,10 @@ export async function createHostServer(
           ownerUserId: userId,
           connectionId: command.connectionId,
         });
-        if (result.resumed) dependencies.realtime.publishConnectionsChanged(userId);
+        if (result.resumed) {
+          dependencies.realtime.publishConnectionsChanged(userId);
+          dependencies.realtime.publishTriggersChanged?.();
+        }
         return { resumed: result.resumed, type: command.type };
       }
       case "request.respond": {
@@ -3762,24 +3773,10 @@ export async function createHostServer(
     userId: UserId,
     key: string,
   ) {
-    for (const { threadId } of await dependencies.store.threadsExecutingOnRunner(runnerId))
-      await threadService
-        .stopTask(
-          { kind: "person", userId },
-          {
-            type: "thread.stop",
-            threadId,
-            idempotencyKey: `device-off:${createHash("sha256")
-              .update(`${key}\0${threadId}`)
-              .digest("base64url")}`,
-          },
-        )
-        .catch((error: unknown) =>
-          console.warn("Turning a device off could not stop a task there", {
-            threadId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+    const placed = await dependencies.store.threadsExecutingOnRunner(runnerId);
+    await threadService.stopTasksWith(userId, `device-off:${key}`, {
+      threadIds: placed.map(({ threadId }) => threadId),
+    });
   }
   function tasksStopped(effects: DeviceAccessEffects | null | undefined) {
     return effects && deviceAccess(effects.before).agents && !deviceAccess(effects.after).agents;
@@ -3851,15 +3848,15 @@ export async function createHostServer(
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
     // Signing out the session that signed in (authenticated by its scope) only narrows.
-    async (session, sessionId, afterResponse) => {
-      await beforeNarrowing();
-      await signOutDeviceSession(
-        dependencies,
-        { userId: session.user.id, sessionId: session.id },
-        sessionId,
-        afterResponse,
-      );
-    },
+    (session, sessionId, afterResponse) =>
+      removingDevice(() =>
+        signOutDeviceSession(
+          dependencies,
+          { userId: session.user.id, sessionId: session.id },
+          sessionId,
+          afterResponse,
+        ),
+      ),
   );
 
   const hostApiHandlers: Parameters<typeof registerHostApi>[2] = {
@@ -4066,8 +4063,7 @@ export async function createHostServer(
       const proof = RunnerLeaveRequestSchema.parse(request.body);
       // Only a device that proved it is itself may stop a move to sign itself out.
       await dependencies.store.verifyDeviceLeave(proof);
-      await beforeNarrowing();
-      await removeSignedDevice(dependencies, proof);
+      await removingDevice(() => removeSignedDevice(dependencies, proof));
       return reply
         .header("cache-control", "no-store")
         .send(RunnerLeaveResponseSchema.parse({ outcome: "removed" }));
@@ -4591,6 +4587,7 @@ export function advertisedCapabilities(
     "kept-services-v1",
     "chat-tasks-v1",
     "agent-access-v1",
+    "sign-in-consent-v1",
     "company-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-sign-in-copy-status-v1",

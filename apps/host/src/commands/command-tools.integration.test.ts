@@ -901,6 +901,46 @@ it("checks effective connection standing and the reviewed task state at the writ
   }
 }, 90_000);
 
+it("stops an approved Run with its connection and leaves the person's queue alone", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, agent, database, task, queue, approve } = await taskReview(close);
+    const target = await task("Inbox", "full-access");
+    await approve(await queue(target));
+    const run = await database
+      .selectFrom("runs")
+      .select(["id", "connectionId"])
+      .where("threadId", "=", target)
+      .executeTakeFirstOrThrow();
+    expect(run.connectionId).toBe(agent.id);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "agent.stop", idempotencyKey: randomUUID(), connectionId: agent.id },
+      { headers: host.ownerHeaders },
+    );
+    const stopped = await database
+      .selectFrom("commands")
+      .select(["authoritySource", "payload"])
+      .where("threadId", "=", target)
+      .where("type", "=", "thread.stop")
+      .executeTakeFirstOrThrow();
+    expect(stopped).toMatchObject({
+      authoritySource: { stoppedWithAgent: true, stoppedByConnection: agent.id },
+      payload: { runs: [{ runId: run.id, threadId: target }] },
+    });
+    expect(
+      await database
+        .selectFrom("threads")
+        .select(["originConnectionId", "inputQueuePaused"])
+        .where("id", "=", target)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ originConnectionId: null, inputQueuePaused: false });
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
 it("keeps an approved message and its Run with the connection", async () => {
   const close: (() => Promise<unknown>)[] = [];
   try {
@@ -1479,6 +1519,62 @@ it("returns, waits or continues according to the originating task and only deliv
   }
 });
 
+it("describes the grant at the start of each session on the same connection", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, connect, connections, owner, mcp } = await commandHome(close);
+    const agent = await connect({ scope: "selected", tasks: true, resources: [] });
+    expect(agent.client.getInstructions()).not.toContain("Nothing was shared");
+    expect((await agent.client.listTools()).tools.map(({ name }) => name)).toContain(
+      "opensteer_task_create",
+    );
+    await connections.update(owner, {
+      connectionId: agent.id,
+      expectedRevision: 1,
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
+    const next = await mcp(new URL(mcpResourcePath, host.origin), agent.token);
+    expect((await next.listTools()).tools.map(({ name }) => name)).toEqual(["opensteer_state"]);
+    expect(next.getInstructions()).toContain(
+      "Nothing was shared with you when this session began.",
+    );
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+});
+
+it("tells an agent to ask for Tasks instead of main computer files without opening a card", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, machine, connect, call } = await commandHome(close);
+    const agent = await connect({ scope: "selected", tasks: true, resources: [] });
+    const home = await host.store.requireSelfDeviceId(machine.runnerId);
+    const answer = await call(agent.client, "opensteer_command", {
+      command: {
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [], files: [home] },
+      },
+    });
+    expect(answer.structuredContent, JSON.stringify(answer.content)).toMatchObject({
+      error: {
+        code: "invalid_input",
+        message: "Ask for Tasks to use files and commands on the main computer.",
+      },
+    });
+    expect(
+      await host.store.database
+        .selectFrom("requests")
+        .select("id")
+        .where("status", "=", "pending")
+        .execute(),
+    ).toEqual([]);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+});
+
 /**
  * The three tools (A5) on a real Home: what a caller may change is listed from the one rule,
  * a command goes through the one door, and what waits for the person opens a Request.
@@ -1740,7 +1836,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       link: `[Request](opensteer:${request.id})`,
       waitingFor: "person-action",
       onPending: "return",
-      next: "This waits for the person in Opensteer. opensteer_request_read with requestId shows the status or waits for a decision.",
+      next: `Tell the person Opensteer is waiting for their OK at ${new URL(host.origin).origin}/?ask=${request.id}. This waits for the person in Opensteer. opensteer_request_read with requestId shows the status or waits for a decision.`,
     });
     expect(await host.store.requests.get(request.id)).toMatchObject({ status: "pending" });
     await testRpcData(
@@ -3754,11 +3850,11 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
           "next",
           "Results are incomplete. Installed plugins are currently unavailable.",
         );
-      // A selected grant that lists no installed plugins has nothing here: it is told so.
+      // Only tasks are shared with this connection.
       else {
         expect(partial.structuredContent).toHaveProperty(
           "next",
-          "Nothing shared with you is here yet. The person decides what to share.",
+          "No browser, app or plugin is listed here. No computer can run tasks right now.",
         );
         const miss = await client.callTool({ name: "discover", arguments: { query: "missing" } });
         expect(miss.isError).not.toBe(true);

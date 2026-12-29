@@ -35,7 +35,7 @@ it("counts every write of a session row, raw SQL included, file by file", () => 
   });
   expect(counts(/(?:update|insert\s+into|delete\s+from)\s+browser_sessions\b/giu)).toEqual({
     "packages/database/src/agent-entity-migration.ts": 1,
-    "packages/database/src/connection-disconnect.ts": 1,
+    "packages/database/src/connection-disconnect.ts": 2,
   });
 });
 

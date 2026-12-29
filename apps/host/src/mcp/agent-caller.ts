@@ -46,6 +46,8 @@ export interface ProgramCaller extends AgentCallerBase {
 }
 export interface ConnectionCaller extends AgentCallerBase {
   readonly kind: "connection";
+  /** Origin authenticated for this MCP request, absent for internal calls. */
+  readonly requestOrigin?: string;
   readonly connectionId: AgentConnectionId;
   readonly grant: AgentGrant;
   readonly grantRevision: number;

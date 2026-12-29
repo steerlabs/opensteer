@@ -210,6 +210,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "personal-remote-access-off":
     "Sign in on the computer your agents run on first, then add this one.",
   "device-stopped": "Agents are stopped on this device.",
+  "computer-stopped": "Agents are stopped. Resume them to continue.",
   "device-access-off": "Access is off on this device.",
   "device-offline": "Open Opensteer on the device and keep it open, then try again.",
   "device-needs-update": "Update Opensteer on this computer and try again.",

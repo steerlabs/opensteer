@@ -187,7 +187,7 @@ export function deviceScreenRow(
     temporary: isTemporaryComputer(machine),
     thisDevice: options.thisDevice,
     main: options.main ?? false,
-    detail: tone === "online" && choice ? `${status} · ${choice}` : status,
+    detail: (tone === "online" || preset === "none") && choice ? `${status} · ${choice}` : status,
     status,
     choice,
     tone,

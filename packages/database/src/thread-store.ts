@@ -37,7 +37,7 @@ import {
   withThreadCallerTransaction,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
-import { bindingAgentConnectionId } from "./resource-access.js";
+import { assertPersonMayContinue, bindingAgentConnectionId } from "./resource-access.js";
 import { admitThreadWrite, requireThreadWriteAuthority } from "./task-done.js";
 import { TransactionScopeChanged } from "./connection.js";
 import { resumeLimitedThread, usageLimitResumeKey } from "./usage-limit-recovery-store.js";
@@ -1473,7 +1473,7 @@ export async function createThread(
 }
 export async function createThreadInTransaction(
   transaction: Transaction<DatabaseSchema>,
-  input: CreateThreadInput,
+  input: CreateThreadInput & { readonly automationStarter?: string | null },
   replaceVoiceThreadId: ThreadId | null = null,
   startPayload?: Readonly<Record<string, unknown>>,
 ): Promise<ThreadCreationResult> {
@@ -1540,11 +1540,13 @@ export async function createThreadInTransaction(
     if (purpose !== "task" || input.parentThreadId) throw notAListedTask();
     await requireTaskGroup(transaction, input.createdBy, input.groupId);
   }
-  // Lineage is fixed at creation: the creator's connection, otherwise the parent task's.
+  // An automation's own task belongs to its creator, even on another starter's task.
   const originConnectionId =
-    (input.authority ? await threadCallerLineageId(transaction, input.authority) : null) ??
-    parent?.originConnectionId ??
-    null;
+    input.automationStarter !== undefined
+      ? input.automationStarter
+      : ((input.authority ? await threadCallerLineageId(transaction, input.authority) : null) ??
+        parent?.originConnectionId ??
+        null);
   const thread = await insertThread({
     ...(originConnectionId ? { originConnectionId } : {}),
     accessMode: resolvedInput.accessMode,
@@ -2046,12 +2048,7 @@ export async function updateThreadExecutionSelection(
         .insertInto("commands")
         .values({
           actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
-          authoritySource: jsonValue(
-            callerAuthoritySource(
-              input.authority?.kind === "connection" ? input.authority : undefined,
-              input.requestedBy,
-            ),
-          ),
+          authoritySource: jsonValue(callerAuthoritySource(input.authority, input.requestedBy)),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),
@@ -2152,7 +2149,10 @@ export async function wakeChatQueues(
  * The same for every agent and chat as the company's limit on them comes or goes (`agentsHeld`):
  * what waited starts, or its queue says why it waits.
  */
-export async function refreshAgentQueues(database: Kysely<DatabaseSchema>): Promise<void> {
+export async function refreshAgentQueues(
+  database: Kysely<DatabaseSchema>,
+  resumed?: readonly string[],
+): Promise<void> {
   await wakeQueues(
     database,
     database
@@ -2162,11 +2162,11 @@ export async function refreshAgentQueues(database: Kysely<DatabaseSchema>): Prom
       .distinct()
       .where("threadInputs.state", "=", "pending")
       .where("threadInputs.policy", "=", "queue")
-      .where((eb) =>
-        eb.or([
-          eb("threads.originConnectionId", "is not", null),
-          eb("threadInputs.connectionId", "is not", null),
-        ]),
+      // A task Stop still holds its queue. A personal task can also have an agent’s input.
+      .where(
+        resumed
+          ? sql<boolean>`coalesce(threads.origin_connection_id, thread_inputs.connection_id) = any(${[...resumed]}::text[])`
+          : sql<boolean>`(threads.origin_connection_id is not null or thread_inputs.connection_id is not null)`,
       )
       .orderBy("threads.id"),
     true,
@@ -2275,6 +2275,12 @@ export async function resumeThreadInputQueue(
           thread: threadFromRow(thread),
         };
       }
+      await assertPersonMayContinue(
+        transaction,
+        input.requestedBy,
+        thread.originConnectionId,
+        "activate",
+      );
       if (input.runId) {
         if (
           !resumeRun ||
@@ -2327,12 +2333,7 @@ export async function resumeThreadInputQueue(
         .insertInto("commands")
         .values({
           actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
-          authoritySource: jsonValue(
-            callerAuthoritySource(
-              input.authority?.kind === "connection" ? input.authority : undefined,
-              input.requestedBy,
-            ),
-          ),
+          authoritySource: jsonValue(callerAuthoritySource(input.authority, input.requestedBy)),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),
@@ -2468,12 +2469,7 @@ async function editThread(
         .insertInto("commands")
         .values({
           actorPrincipalId,
-          authoritySource: jsonValue(
-            callerAuthoritySource(
-              input.authority?.kind === "connection" ? input.authority : undefined,
-              input.requestedBy,
-            ),
-          ),
+          authoritySource: jsonValue(callerAuthoritySource(input.authority, input.requestedBy)),
           dispatcherId: null,
           environmentId: thread.environmentId,
           id: createId("command"),

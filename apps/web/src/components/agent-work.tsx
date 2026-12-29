@@ -1,6 +1,6 @@
 import { RequestExtrasSlot } from "./request-extras.js";
 import {
-  connectedAgentNamePart,
+  connectedAgentDistinctions,
   isolatedPlainSentence,
   mutationIdempotencyKey,
   agentActionParts,
@@ -10,21 +10,20 @@ import {
   type OperationRequestView,
   type RequestView,
   type NamedAgent,
-  type WorkStepState,
+  type HostClient,
+  agentClockTime,
   type WorkTraceStep,
   type WorkTraceStretch,
   type SentencePart,
-  type WorkTraceRun,
-  workStepReason,
 } from "@opensteer/client/host";
-import { useConnectedAgents } from "@opensteer/client/react";
+import { useConnectedAgents, useOperationCalls } from "@opensteer/client/react";
 import type { Request } from "@opensteer/core";
 import { useWebAnswer, type ReviewedAnswer } from "./answer-place.js";
 import { useState } from "react";
 import { ActionLine } from "./action-line.js";
 import { TraceLine } from "./trace.js";
 import { useShell } from "./app-shell.js";
-import { Icon, type IconName } from "./icon.js";
+import { Icon } from "./icon.js";
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { requestAnswer, useAction } from "./use-action.js";
@@ -46,88 +45,76 @@ export function TaskOriginLine({ parts }: { readonly parts: readonly SentencePar
   ) : null;
 }
 
-/** Where a stretch of its work happened, then its steps in order under it. */
-export function TraceStretch({ stretch }: { readonly stretch: WorkTraceStretch }) {
+interface HistorySource {
+  readonly client: HostClient;
+  readonly connectionId: string;
+}
+
+export function TraceStretch({
+  stretch,
+  ...source
+}: HistorySource & { readonly stretch: WorkTraceStretch }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className="work-trace__stretch">
       <TraceLine
         className="work-trace__place"
         icon={<Icon name={stretch.place.icon} />}
         label={<SentenceText parts={stretch.place.parts} quoteNames={false} />}
-        duration={<time dateTime={stretch.steps[0]!.startedAt}>{stretch.time}</time>}
-        wrap
+        detail={stretch.reason && <SentenceText parts={stretch.reason} />}
+        live={stretch.live}
+        duration={
+          <>
+            {stretch.status && (
+              <span
+                className={`work-trace__status${stretch.alert ? " work-trace__status--alert" : ""}`}
+              >
+                {stretch.status}
+              </span>
+            )}
+            {stretch.now ? (
+              <span className="work-trace__now">{stretch.now}</span>
+            ) : (
+              !stretch.status && <time dateTime={stretch.steps[0]!.startedAt}>{stretch.time}</time>
+            )}
+          </>
+        }
+        open={open}
+        onToggle={() => setOpen(!open)}
       />
-      <div className="work-trace__steps">
-        {stretch.runs.map((run) => (
-          <StepRun key={run.key} run={run} />
-        ))}
-      </div>
+      {open && (
+        <div className="work-trace__steps">
+          {stretch.steps.map((step) => (
+            <WorkStep key={step.id} {...source} step={step} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-function StepRun({ run }: { readonly run: WorkTraceRun }) {
-  const [open, setOpen] = useState(false);
-  const { summary, steps } = run;
+function WorkStep({
+  client,
+  connectionId,
+  step,
+}: HistorySource & { readonly step: WorkTraceStep }) {
+  const calls = useOperationCalls(client, connectionId, step.callsId);
   return (
-    <>
-      {summary ? (
-        <TraceLine
-          className="work-trace__summary"
-          icon={<Icon name="list" />}
-          label={
-            <>
-              {summary.completed}
-              {summary.completed && summary.failed ? " " : null}
-              {summary.failed ? <span className="trace-line__failed">{summary.failed}</span> : null}
-            </>
-          }
-          onToggle={() => setOpen(!open)}
-          open={open}
-          wrap
-        />
-      ) : null}
-      {!summary || open ? steps.map((step) => <WorkStep key={step.id} step={step} />) : null}
-    </>
-  );
-}
-
-/** How a step went, in its icon slot: an agent's steps read as a sequence of outcomes. */
-function stepMark(state: WorkStepState): IconName {
-  switch (state) {
-    case "failed":
-      return "alert-circle";
-    case "refused":
-    case "unknown":
-      return "stop";
-    // Waiting on the person's Allow is not yet approved: it reads as under way.
-    case "asking":
-    case "active":
-      return "dot";
-    case "done":
-      return "check";
-  }
-}
-
-function WorkStep({ step }: { readonly step: WorkTraceStep }) {
-  const reason = workStepReason(step);
-  const { head } = step;
-  return (
-    <TraceLine
-      className={`work-step work-step--${step.state}`}
-      detail={head.detail}
-      detailKind={head.detailKind}
-      wrap
-      icon={<Icon name={stepMark(step.state)} />}
-      label={head.label}
-      live={step.state === "active"}
-    >
-      {reason ? (
+    <div className={`work-step work-step--${step.state}`}>
+      <time dateTime={step.startedAt}>{agentClockTime(step.startedAt)}</time>{" "}
+      <SentenceText parts={step.headlineParts} quoteNames={false} />
+      {step.reason && (
+        <blockquote>
+          <SentenceText parts={step.reason} />
+        </blockquote>
+      )}
+      {step.detailParts && (
         <p className="work-step__why">
-          <SentenceText parts={reason} quoteNames={false} />
+          <SentenceText parts={step.detailParts} quoteNames={false} />
         </p>
-      ) : null}
-    </TraceLine>
+      )}
+      {calls && <pre className="operation-request__code">{calls}</pre>}
+    </div>
   );
 }
 
@@ -152,6 +139,9 @@ export function useOperationRequest(
   const { connections } = useConnectedAgents(connectionId === null ? null : hostClient);
   if (connectionId === null) return null;
   return operationRequestView({
+    distinction: connectionId
+      ? connectedAgentDistinctions(connections ?? []).get(connectionId)
+      : undefined,
     request,
     connection: connections?.find(({ id }) => id === connectionId) ?? null,
   });
@@ -205,7 +195,7 @@ export function OperationRequestPanel({
       <div className="operation-request__by">
         <AgentMark identity={view.agent} size={16} />
         <strong>
-          <SentenceText parts={[connectedAgentNamePart(view.agent)]} quoteNames />
+          <SentenceText parts={view.by} quoteNames />
         </strong>
         <RequestExtrasSlot />
       </div>

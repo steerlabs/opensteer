@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import { sql } from "kysely";
 import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import type {
@@ -35,6 +36,7 @@ import {
   taskPageThreadSelections,
   taskPageThreadsFromRows,
   threadLatestRunStatus,
+  threadQueuedForAgent,
   threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
@@ -90,6 +92,7 @@ export function taskView(
     runQueued: task.runQueued,
     personWaiting: task.personWaiting,
     latestRunStatus: task.latestRunStatus,
+    ...(task.queuedForAgent ? { queuedForAgent: outsideName(task.queuedForAgent, 120) } : {}),
     runStartHoldReason: task.runStartHoldReason ?? null,
     retry: task.retry ?? null,
   };
@@ -192,6 +195,7 @@ export async function detailThreadValue(
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
     .select(threadPersonWaiting.as("personWaiting"))
+    .select(threadQueuedForAgent.as("queuedForAgent"))
     .select(threadLatestRunStatus.as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
     .select(queuedExecutions(tx).as("queuedExecutions"))

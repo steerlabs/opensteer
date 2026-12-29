@@ -61,6 +61,39 @@ const key = (target: EventTarget, name: string) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
   });
 
+it("uses the full access layout only when requested, even with the same action and title", () => {
+  const ordinary = { title: "Ready", action: { label: "Disconnect", run: vi.fn() } };
+  render(ordinary);
+  expect(cards()[0]!.hasAttribute("data-layout")).toBe(false);
+  render({ ...ordinary, layout: "agent-access" });
+  expect(cards()[0]!.dataset["layout"]).toBe("agent-access");
+  render(ordinary);
+  expect(cards()[0]!.hasAttribute("data-layout")).toBe(false);
+});
+
+it("keeps the standing notice’s room while a short confirmation takes its place", () => {
+  const room = () => document.documentElement.style.getPropertyValue("--standing-pop-up-bottom");
+  const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  box.mockReturnValue(new DOMRect(0, 94, 288, 160));
+  render({ title: "Connected", layout: "agent-access", stays: true });
+  expect(room()).toBe("254px");
+
+  box.mockReturnValue(new DOMRect(0, 94, 288, 44));
+  act(() => popUps.done("Saved"));
+  expect(titles()).toEqual(["Saved"]);
+  expect(room()).toBe("254px");
+
+  box.mockReturnValue(new DOMRect(0, 94, 288, 160));
+  wait(5_000);
+  expect(titles()).toEqual(["Connected"]);
+  expect(room()).toBe("254px");
+
+  act(() => popUps.done("Saved"));
+  render(null);
+  expect(titles()).toEqual(["Saved"]);
+  expect(room()).toBe("");
+});
+
 it("leaves by itself, but never while it is hovered, focused or behind another window", () => {
   render();
   act(() => popUps.done("Saved"));

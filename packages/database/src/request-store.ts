@@ -1,7 +1,11 @@
 import { operationAllow, operationDecisionFieldId } from "./agent-work-store.js";
 import { expiredPersonalSignInRequests, nextPersonalRequestDeadline } from "./request-deadlines.js";
 import { liveConnection } from "./connection-liveness.js";
-import { assertRequestOriginMayContinue } from "./resource-access.js";
+import {
+  assertRequestOriginMayContinue,
+  bindingAgentConnectionId,
+  standingGrant,
+} from "./resource-access.js";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { getBrowserSessionForOwner } from "./browser-session-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -2726,6 +2730,13 @@ export class RequestStore {
       .limit(1)
       .executeTakeFirst();
     return row?.deadline ?? null;
+  }
+
+  async continuationGrant(request: Request) {
+    const run = request.originatingRunId ?? request.settlement?.sourceRunId;
+    if (!run) return null;
+    const id = await bindingAgentConnectionId(this.#database, `run:${run}`);
+    return id ? standingGrant(this.#database, request.requestedBy, id) : undefined;
   }
 
   async listPendingContinuations(

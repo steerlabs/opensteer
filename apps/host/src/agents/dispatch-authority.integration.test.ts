@@ -1,4 +1,5 @@
 import {
+  AgentConnectionIdSchema,
   everythingAgentGrant,
   createId,
   OpensteerError,
@@ -12,6 +13,8 @@ import {
   OpensteerStore,
   TriggerStore,
   wakeChatQueues,
+  stopAgent,
+  resumeAgent,
 } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -406,6 +409,64 @@ describeStore("a connected agent's authority at the send", (it) => {
     expect(sent.filter(({ type }) => type === "run.execute")).toHaveLength(2);
     expect((await runOf(waiting.run.id)).status).toBe("waiting");
   });
+
+  for (const boundary of ["binding", "handoff", "grant"] as const)
+    it(`holds an agent run stopped before ${boundary} without sending or failing its message`, async ({
+      storeFixture,
+    }) => {
+      const { store, database } = storeFixture;
+      const { bridgeId, fixture } = await storeFixture.createChannelDeliveryFixture(
+        `stop-${boundary}`,
+      );
+      await database
+        .updateTable("threads")
+        .set({ originConnectionId: bridgeId })
+        .where("id", "=", fixture.thread.id)
+        .execute();
+      const queued = await store.enqueueThreadInput({
+        requestedBy: fixture.userId,
+        threadId: fixture.thread.id,
+        content: [{ type: "text", text: "Continue" }],
+        source: { kind: "human" },
+        policy: "queue",
+        idempotencyKey: "stop-at-send",
+      });
+      const claimed = await store.claimCommand(queued.command!.id, "stop-at-send");
+      if (!claimed || claimed.terminalFailure) throw new Error("Expected a claimed run");
+      const stop = async () => {
+        await stopAgent(database, {
+          connectionId: AgentConnectionIdSchema.parse(bridgeId),
+          userId: fixture.userId,
+        });
+      };
+      const before =
+        <T, R>(run: (input: T) => Promise<R>) =>
+        async (input: T) => {
+          await stop();
+          return run(input);
+        };
+      const bind = store.acquireExecutionBinding.bind(store);
+      const record = store.recordConnectionRunHandoff.bind(store);
+      const check = store.assertActiveGrant.bind(store);
+      const spy =
+        boundary === "binding"
+          ? vi.spyOn(store, "acquireExecutionBinding").mockImplementationOnce(before(bind))
+          : boundary === "handoff"
+            ? vi.spyOn(store, "recordConnectionRunHandoff").mockImplementationOnce(before(record))
+            : vi.spyOn(store, "assertActiveGrant").mockImplementationOnce(before(check));
+      const sent: RunnerCommand[] = [];
+      try {
+        await expect(
+          dispatcher(storeFixture, fixture.runnerId, { planning: async () => {} }, sent).dispatch(
+            claimed.command,
+            new AbortController().signal,
+          ),
+        ).rejects.toMatchObject({ disposition: "held" });
+        expect(sent).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
 
   it("holds a chat's queued Run while the chat is paused, and never fails it for that", async ({
     storeFixture,
@@ -1438,6 +1499,33 @@ describeStore("a connected agent's authority at the send", (it) => {
       new AbortController().signal,
     );
     expect(sent.map(({ type }) => type)).toEqual(["trigger.execute"]);
+  });
+
+  it("holds an unsent attempt when Stop and Resume both land after the final binding check", async ({
+    storeFixture,
+  }) => {
+    const { database, store } = storeFixture;
+    const { fixture, occurrence, chat } = await liveTick(storeFixture, "tick-stop");
+    const owner = { userId: fixture.userId, connectionId: AgentConnectionIdSchema.parse(chat.id) };
+    const claimed = await store.claimCommand(occurrence.commandId, "tick-stop");
+    if (!claimed || claimed.terminalFailure) throw new Error("Expected the automation's command");
+    const sent: RunnerCommand[] = [];
+    const dispatch = dispatcher(
+      storeFixture,
+      fixture.runnerId,
+      {
+        planning: async () => {},
+        afterFence: async () => {
+          await stopAgent(database, owner);
+          await resumeAgent(database, owner);
+        },
+      },
+      sent,
+    );
+    await expect(
+      dispatch.dispatch(claimed.command, new AbortController().signal),
+    ).rejects.toMatchObject({ disposition: "held" });
+    expect(sent).toEqual([]);
   });
 
   it("fails a tick as itself when something other than a paused chat refuses it, even while paused", async ({

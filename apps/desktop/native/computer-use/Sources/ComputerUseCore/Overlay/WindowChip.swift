@@ -6,7 +6,7 @@ enum ChipAction: Equatable {
   case nothing
   /// Widen the chip to show its word.
   case open
-  /// Stop the agent working in the app.
+  /// Stop the agent’s work on this Mac.
   case stop
   /// Dismiss the amber notice.
   case dismiss
@@ -15,8 +15,8 @@ enum ChipAction: Equatable {
 /// The one mark an agent leaves on a window it works in: a short dark
 /// capsule tucked onto the middle of the window's top edge, one dot.
 ///
-/// Pointing at it widens it to show `Stop`; pressing that stops the agent
-/// working in that app. It lives inside the app like the window it marks: its
+/// Pointing at it widens it to show `Stop`; pressing that stops the agent’s
+/// work on this Mac. It lives inside the app like the window it marks: its
 /// panel is ordered directly above that window, so whatever covers the window
 /// covers it, and it is never seen chasing the window: the moment the window
 /// moves or resizes it is gone, and it fades back in at the new place once
@@ -571,7 +571,7 @@ final class ChipView: NSView {
     guard let chip else { return nil }
     switch chip.look {
     case .connectionLost: return OverlayModel.connectionLostSentence
-    case .agent: return "Stop the agent working in \(chip.app.name)"
+    case .agent: return "Stop using this Mac"
     }
   }
 

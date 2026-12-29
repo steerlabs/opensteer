@@ -540,6 +540,14 @@
     grid-column: 1 / -1;
     width: 100%;
   }
+  .settings-layout .device-tree__row:has(> .settings-select) {
+    flex-wrap: wrap;
+  }
+  .settings-layout .device-tree__row > .settings-select {
+    order: 1;
+    flex-basis: 100%;
+    max-width: none;
+  }
 }
 
 .settings-select {
@@ -860,11 +868,27 @@
 @media (max-width: 900px) {
   .settings-layout {
     --settings-top: var(--space-16);
+    --settings-inset: env(safe-area-inset-top, 0px);
+    --settings-bar-top: calc(var(--space-6) + var(--settings-inset));
+    --settings-bar-height: max(
+      var(--touch-target) + var(--space-8),
+      var(--settings-bar-top) + var(--control-height) + var(--space-2)
+    );
+    --notice-room: max(0px, var(--standing-pop-up-bottom, 0px) - var(--settings-bar-height));
     --settings-bottom: calc(var(--space-48) + env(safe-area-inset-bottom, 0px));
     --settings-gutter-start: calc(var(--space-16) + env(safe-area-inset-left, 0px));
     --settings-gutter-end: calc(var(--space-16) + env(safe-area-inset-right, 0px));
 
     position: relative;
+  }
+
+  /* Keep the first control clear at the top and let this space scroll away with the page. */
+  .settings-layout .settings-content {
+    scroll-padding-top: var(--notice-room);
+  }
+
+  .settings-layout .settings-content__inner {
+    padding-top: calc(var(--settings-top) + var(--notice-room));
   }
 
   .settings-content__inner {
@@ -881,7 +905,7 @@
     width: 100%;
     border-right: 0;
     background: var(--sheen) var(--surface-elevated);
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: var(--settings-inset);
     padding-left: env(safe-area-inset-left, 0px);
     visibility: hidden;
     transform: translateX(-102%);
@@ -900,6 +924,10 @@
 
   .settings-navigation__title {
     min-height: var(--space-64);
+    margin-bottom: max(
+      0px,
+      var(--standing-pop-up-bottom, 0px) - var(--settings-inset) - var(--space-64) + var(--space-8)
+    );
     padding-inline-end: var(--space-56);
   }
 
@@ -922,16 +950,15 @@
     display: flex;
     align-items: center;
     flex: none;
-    min-height: calc(var(--touch-target) + var(--space-8));
-    padding: calc(var(--space-6) + env(safe-area-inset-top, 0px))
-      calc(var(--space-56) + env(safe-area-inset-right, 0px)) var(--space-2)
-      calc(var(--space-8) + env(safe-area-inset-left, 0px));
+    min-height: var(--settings-bar-height);
+    padding: var(--settings-bar-top) calc(var(--space-56) + env(safe-area-inset-right, 0px))
+      var(--space-2) calc(var(--space-8) + env(safe-area-inset-left, 0px));
   }
 
   /* The window's own buttons sit where the bar starts in the desktop app. */
-  html.electron-shell .settings__bar,
-  html.electron-shell .settings-navigation {
-    padding-top: var(--desktop-titlebar-height);
+  html.electron-shell .settings-layout {
+    --settings-inset: var(--desktop-titlebar-height);
+    --settings-bar-top: var(--settings-inset);
   }
 }
 
@@ -947,6 +974,9 @@
   .settings-layout .card > .card__row,
   .settings-layout .devices-list .card__row {
     padding: var(--space-12);
+  }
+  .settings-layout .card.device-tree > .device-tree__row {
+    padding-inline: var(--space-16);
   }
 }
 
@@ -1496,6 +1526,7 @@ button.card__row > .card__row-body {
   margin-bottom: var(--space-8);
 }
 .agent-consent__where {
+  text-wrap: balance;
   display: flex;
   align-items: flex-start;
   gap: var(--space-8);
@@ -1529,6 +1560,17 @@ button.card__row > .card__row-body {
 }
 .agent-consent__where .agent-consent__verified {
   color: var(--green);
+}
+.agent-consent--launch {
+  .settings-section__lead,
+  .settings-footnote {
+    max-width: none;
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
 }
 .agent-consent__handoff {
   display: flex;
@@ -1832,6 +1874,9 @@ a.connected-agents__row:focus-visible {
   margin: 0;
   color: var(--text-soft);
 }
+.connect-note > p > .settings-link {
+  font-size: inherit;
+}
 .connect-back {
   display: inline-flex;
   align-items: center;
@@ -1957,7 +2002,7 @@ a.connected-agents__row:focus-visible {
   flex-direction: column;
   gap: var(--space-12);
   margin: 0;
-  padding: var(--space-16);
+  padding: 0;
   list-style: none;
   counter-reset: connect-step;
 }
@@ -2433,4 +2478,32 @@ a.connected-agents__row:focus-visible {
 }
 .interface-notice .shell-operation__actions {
   margin-top: var(--space-4);
+}
+
+.agent-consent__details {
+  display: contents;
+}
+
+/* The same short review in a window, in Settings and inside Connect. */
+.settings--alone .agent-consent:has(> .agent-consent__details) {
+  display: flex;
+  flex-direction: column;
+  max-width: 40rem;
+  gap: var(--space-16);
+}
+.agent-consent__details .agent-consent__code {
+  padding: 0;
+}
+@media (min-width: 1024px) {
+  .settings--alone .agent-consent:has(> .agent-consent__details),
+  .settings-layout .agent-consent .agent-grant__part:has(> .device-tree),
+  .agent-consent .rule-stack,
+  .connect-consent .rule-stack {
+    gap: var(--space-8);
+  }
+  .agent-consent .device-tree .card__row.device-tree__row,
+  .connect-consent .device-tree .card__row.device-tree__row {
+    padding-block: var(--space-4);
+    min-height: 44px;
+  }
 }

@@ -785,6 +785,7 @@ export class ComputerUseService {
             waitForReadyMs: 8_000,
           });
       }
+      this.#checkStop(session);
       if (!this.#holds(session))
         throw new ComputerUseError(
           "failed",
@@ -1017,11 +1018,10 @@ export class ComputerUseService {
     let checkSaved: () => void = () => undefined;
     let savedDeadline: number | undefined;
     const checkSession = () => {
+      this.#checkStop(session);
       if (this.#closed) throw new ComputerUseError("failed", "Opensteer is shutting down.", true);
       if (signal?.aborted || (deadline !== undefined && this.#now() >= deadline))
         throw new ComputerUseError("failed", "Computer use was cancelled. Nothing was performed.");
-      if (this.#stopped.has(stopKey(session.runId, session.deviceId)))
-        throw stoppedByUser(session.deviceName);
       if (this.#sessions.get(key) !== session)
         throw sessionEndedBeforeSend(session.deviceName, target);
     };
@@ -1062,6 +1062,7 @@ export class ComputerUseService {
           ...(signal ? [signal] : []),
         ]);
         const check = () => {
+          this.#checkStop(session);
           if (signal?.aborted || this.#now() >= actDeadline)
             throw new ComputerUseError(
               "failed",
@@ -1069,8 +1070,6 @@ export class ComputerUseService {
             );
           if (this.#closed || this.#sessions.get(key) !== session)
             throw sessionEndedBeforeSend(session.deviceName, target);
-          if (this.#stopped.has(stopKey(session.runId, session.deviceId)))
-            throw stoppedByUser(session.deviceName);
           if (
             canonicalJson(this.#loginReceiver?.(session.deviceId) ?? null) !==
             canonicalJson(receiver)
@@ -1122,6 +1121,7 @@ export class ComputerUseService {
               },
             );
           } catch {
+            this.#checkStop(session);
             throw new ComputerUseError(
               "failed",
               "The saved login could not be prepared. Nothing was performed. Call saved_login_request again.",
@@ -1394,8 +1394,7 @@ export class ComputerUseService {
     };
     if (outcome.kind === "error") {
       if (outcome.abandoned) {
-        if (this.#stopped.has(stopKey(session.runId, session.deviceId)))
-          throw stoppedByUser(session.deviceName);
+        this.#checkStop(session);
         // The Host gave up on this answer — the caller went away, or the
         // deadline and its grace passed — so whatever the Mac is still doing
         // for it belongs to nobody. Only this session ends; the Run may use
@@ -1428,8 +1427,7 @@ export class ComputerUseService {
       );
     }
     if (this.#sessions.get(key) !== session) {
-      if (this.#stopped.has(stopKey(session.runId, session.deviceId)))
-        throw stoppedByUser(session.deviceName);
+      this.#checkStop(session);
       // The answer arrived after the session ended here, so its observation
       // may already be stale, and a request that could change something may have done so.
       throw new ComputerUseError(
@@ -2582,6 +2580,12 @@ export class ComputerUseService {
       throw new ComputerUseError("unsupported", "Only this computer's owner can do that.");
     }
     await this.#assertMachineOwner(session.deviceId, actorUserId);
+  }
+
+  /** A Stop also ends the session and cancels pending work. Report the person's decision first. */
+  #checkStop(session: Session): void {
+    if (this.#stopped.has(stopKey(session.runId, session.deviceId)))
+      throw stoppedByUser(session.deviceName);
   }
 
   /** Whether this is still the live session for its Run on its Mac. */

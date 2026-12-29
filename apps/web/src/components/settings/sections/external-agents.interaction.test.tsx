@@ -10,11 +10,13 @@ import {
   externalAgentsReach,
   HostClientRequestError,
 } from "@opensteer/client/host";
+import { tasksWithOtherAgents } from "@opensteer/client/access";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
 import type { SettingsView } from "../primitives.js";
+import { ConnectAgentDialog } from "./connect-agent-dialog.js";
 import { ExternalAgentsSection } from "./external-agents.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -130,10 +132,11 @@ function stayHere(event: Event) {
   if (link?.target === "_blank" || link?.getAttribute("href")?.startsWith("cursor:"))
     event.preventDefault();
 }
-async function openConnect(page: HTMLElement) {
+async function openConnect(page: HTMLElement, advanced = true) {
   await vi.waitFor(() => expect(buttonIn(page, "Connect an agent").disabled).toBe(false));
   await act(async () => buttonIn(page, "Connect an agent").click());
   expect(dialog()).not.toBeNull();
+  if (advanced) await act(async () => buttonIn(dialog()!, "Another agent").click());
 }
 async function pick(name: string) {
   await act(async () =>
@@ -154,42 +157,42 @@ describe("Connected agents: the page", () => {
     await vi.waitFor(() =>
       expect(page.textContent).toContain("Couldn't load your connected agents."),
     );
-    expect(page.querySelector(".connect-hero")).toBeNull();
+    expect(page.textContent).not.toContain("Connect an agent");
     const retry = [...page.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
     await act(async () => retry.click());
-    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
+    await vi.waitFor(() => expect(page.textContent).toContain("Connect an agent"));
     expect(page.textContent).not.toContain("Couldn't load your connected agents.");
   });
 
-  it("with nobody connected, offers the agents people start with and one way to connect", async () => {
+  it("offers three ways to connect before the address, with access chosen only on Allow", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
-    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
-    const hero = page.querySelector(".connect-hero")!;
-    expect(hero.textContent).toContain("Use Opensteer from the AI you already use.");
-    expect(
-      [...hero.querySelectorAll(".connect-hero__tile")].map((tile) =>
-        tile.getAttribute("aria-label"),
-      ),
-    ).toEqual(["Claude", "ChatGPT", "Claude Code", "Codex", "Cursor"]);
-    // A networked Home is always reachable: no strip, and no header button while it is empty.
     expect(page.querySelector(".reach-strip")).toBeNull();
-    expect(page.querySelector(".settings-section__title-row button")).toBeNull();
-    // A tile opens Connect preset to its agent, as `?connect=` does.
-    await act(async () => buttonIn(hero, "Codex").click());
-    expect(search).toBe("?connect=codex");
-    expect(dialog()?.querySelector(".connect-setup__title")?.textContent).toBe("Codex");
-    await act(async () => buttonIn(dialog()!, "Close").click());
+    await openConnect(page, false);
+    const body = dialog()!;
+    expect(body.textContent).not.toContain("What may it use?");
+    expect(body.querySelector("[role=switch]")).toBeNull();
+    expect(body.querySelector("code")).toBeNull();
+    expect(body.querySelectorAll(".connect-providers a")).toHaveLength(1);
+    expect(buttonIn(body, "ChatGPT")).toBeDefined();
+    expect(body.textContent).toContain("Grok or any other agent");
+    expect(body.querySelector("[role=tablist]")).toBeNull();
+    await act(async () => buttonIn(body, "Another agent").click());
+    await act(async () => tab("URL").click());
+    expect(body.querySelector("code")?.textContent).toBe(addressOf(host));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(search).toBe("?connect=any");
+    await act(async () => buttonIn(body, "Close").click());
     expect(dialog()).toBeNull();
     expect(search).toBe("");
   });
 
-  it("opens Connect from a link that names an agent", async () => {
+  it("also offers all three choices from a link for Claude", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     await mount(host, `${base}?connect=claude`);
-    await vi.waitFor(() =>
-      expect(dialog()?.querySelector(".connect-setup__title")?.textContent).toBe("Claude"),
-    );
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("Another agent"));
+    expect(dialog()?.querySelector(".connect-providers a")?.textContent).toBe("Claude");
   });
 
   it("shows the same Connect URL after the Home moves to a Cloud Computer", async () => {
@@ -204,9 +207,7 @@ describe("Connected agents: the page", () => {
     );
     expect(page.querySelector(".reach-strip button")).toBeNull();
     await act(async () => host!.connectRemoteAccess("https://main.connect.example"));
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await vi.waitFor(() => expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull());
     await act(async () => tab("URL").click());
     expect(dialog()!.querySelector("code")?.textContent).toBe("https://main.connect.example/mcp");
@@ -224,9 +225,7 @@ describe("Connected agents: the page", () => {
     expect(page.querySelector(".reach-strip")?.textContent).toContain(
       "Opensteer can’t be reached from other devices",
     );
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page, false);
     const panel = dialog()!.querySelector(".connect-turn-on")!;
     expect(panel.textContent).toContain("Reach Opensteer from anywhere");
     expect(panel.textContent).not.toMatch(/remote access|turn on/iu);
@@ -235,6 +234,7 @@ describe("Connected agents: the page", () => {
     expect(dialog()!.textContent).not.toContain("127.0.0.1");
     // Once Connect is live, the panel gives way to the ways to connect, in place.
     await act(async () => host!.connectRemoteAccess("https://mac.connect.example"));
+    await act(async () => buttonIn(dialog()!, "Another agent").click());
     await vi.waitFor(() => expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull());
     expect(page.querySelector(".reach-strip")).toBeNull();
     await act(async () => tab("URL").click());
@@ -254,9 +254,7 @@ describe("Connected agents: the page", () => {
     });
     const page = await mount(host);
     await vi.waitFor(() => expect(page.querySelector(".reach-strip")).not.toBeNull());
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     // One line above the tabs offers Sign in; the tabs work with this computer's address.
     expect(dialog()!.querySelector(".connect-turn-on")).toBeNull();
     expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull();
@@ -379,11 +377,9 @@ describe("Connected agents: the page", () => {
       configurable: true,
     });
     const page = await mount(host);
-    await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
+    await vi.waitFor(() => expect(page.textContent).toContain("Connect an agent"));
     expect(page.querySelector(".reach-strip")).toBeNull();
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     const locked = [...dialog()!.querySelectorAll(".connect-tile")]
       .filter((tile) => tile.querySelector(".connect-tile__lock"))
       .map((tile) => tile.textContent);
@@ -398,23 +394,170 @@ describe("Connected agents: the page", () => {
 });
 
 describe("Connected agents: connecting one", () => {
+  it.each([true, false])(
+    "separates copying from opening ChatGPT and resets on return (copied: %s)",
+    async (copied) => {
+      document.addEventListener("click", stayHere);
+      const writeText = vi.fn(async () => {
+        if (!copied) throw new Error("blocked");
+      });
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+      const dispatch = vi.spyOn(host, "dispatch");
+      const page = await mount(host);
+      await openConnect(page, false);
+      const body = dialog()!;
+      await act(async () => buttonIn(body, "ChatGPT").click());
+      expect(body.querySelector("[role=tablist]")).toBeNull();
+      expect(body.querySelector("code")?.textContent).toBe(addressOf(host));
+      expect(body.querySelector(".connect-lead")?.textContent).toBe(
+        "Works on the web with ChatGPT Business, Enterprise and Edu.",
+      );
+      const note = body.querySelector<HTMLDetailsElement>("details.connect-note")!;
+      expect(note.open).toBe(false);
+      expect(note.querySelector("summary")?.textContent).toBe("Can't find it?");
+      expect(note.querySelector("p")?.textContent).toBe(
+        "On other plans it depends on ChatGPT. If you don't find it there, use Codex with a ChatGPT plan that includes it.",
+      );
+      expect(note.querySelector("p + p")?.textContent).toContain("An admin allows");
+      expect(note.querySelector('a[href="/settings/ai"]')?.textContent).toBe("Codex");
+      expect(body.querySelectorAll(".connect-steps li")).toHaveLength(4);
+      expect(body.textContent).toContain("Server URL");
+      expect(body.textContent).toContain("Install plugin and Connect");
+      expect(body.textContent).toContain(
+        "ChatGPT shows its own risk warning; read it. On Opensteer's next page you choose what ChatGPT may use here.",
+      );
+      expect(writeText).not.toHaveBeenCalled();
+      expect(body.querySelector('a[href="https://chatgpt.com/plugins"]')).toBeNull();
+      // The first thing to do stands first, then what happens in ChatGPT.
+      const shown = body.textContent!;
+      const order = ["Copy address", "Then, in ChatGPT:", "In Plugins, choose +", "ChatGPT shows"];
+      const places = order.map((words) => shown.indexOf(words));
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((a, b) => a - b));
+      expect(body.textContent).toContain(
+        "Name it Opensteer. Under Server URL, paste the address you copied.",
+      );
+      expect(body.querySelector(".connect-copy button")).toBeNull();
+      await act(async () => buttonIn(body, "Copy address").click());
+      expect(body.textContent).toContain(
+        copied ? "Copied" : "Copy was blocked. Select the address and copy it by hand.",
+      );
+      expect(body.textContent?.includes("Copied")).toBe(copied);
+      expect(body.textContent).not.toContain("Copy address");
+      expect(body.querySelector("code")?.textContent).toBe(addressOf(host));
+      expect(intents(dispatch)).toEqual([]);
+      expect(statusOf()).toBe("");
+      const open = [...body.querySelectorAll("a")].find((a) => a.textContent === "Open ChatGPT")!;
+      expect(open.href).toBe("https://chatgpt.com/plugins");
+      await act(async () => open.click());
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(addressOf(host));
+      expect(intents(dispatch)).toEqual(["chatgpt"]);
+      expect(statusOf()).toBe("Waiting for ChatGPT…");
+      expect(body.querySelector("code")?.textContent).toBe(addressOf(host));
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(body.textContent).toContain("ChatGPT isn’t connected yet.");
+      expect(statusOf()).toBe("");
+      expect(buttonIn(body, "Copy address")).toBeDefined();
+      expect(body.textContent).not.toContain("Open ChatGPT");
+      expect(body.querySelectorAll(".connect-steps li")).toHaveLength(4);
+    },
+  );
+
+  it("shows the connection the Home received on another tab instead of asking to copy again", async () => {
+    document.addEventListener("click", stayHere);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    const client = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    host = client;
+    const context = {
+      hostClient: client,
+      snapshot: client.getSnapshot(),
+    } as unknown as ShellContext;
+    const { connections } = mockConnectedAgents("seeded");
+    const chat = connections.find((row) => row.label === "ChatGPT")!;
+    const other = connections.find((row) => row.label === "Claude")!;
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    const render = (connected: boolean) =>
+      act(async () =>
+        root!.render(
+          <MemoryRouter>
+            <ShellContext value={context}>
+              <ConnectAgentDialog
+                client={client}
+                connections={connected ? [other, chat] : []}
+                initialAgent="chatgpt"
+                onClose={vi.fn()}
+                reach={{
+                  kind: "ready",
+                  personal: true,
+                  reach: "internet",
+                  url: addressOf(client),
+                  thisComputer: null,
+                }}
+                remoteAccess={{} as never}
+                repairRunning={false}
+                signIns={[]}
+              />
+            </ShellContext>
+          </MemoryRouter>,
+        ),
+      );
+    await render(false);
+    await act(async () => buttonIn(dialog()!, "Copy address").click());
+    await act(async () =>
+      dialog()!.querySelector<HTMLAnchorElement>('a[href="https://chatgpt.com/plugins"]')!.click(),
+    );
+    await render(true);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(statusOf()).toBe("“ChatGPT” is connected.");
+    expect(dialog()!.textContent).toContain("Open in Agents");
+    expect(dialog()!.textContent).not.toContain("Copy address");
+  });
+
+  it("uses the same address step for Grok and Zed, which has no site to open", async () => {
+    document.addEventListener("click", stayHere);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    await openConnect(await mount(host));
+    await pick("Grok");
+    expect(dialog()!.textContent).not.toContain("Open Grok");
+    await act(async () => buttonIn(dialog()!, "Copy address").click());
+    expect(dialog()!.textContent).toContain("Open Grok");
+    await act(async () =>
+      buttonIn(dialog()!.querySelector(".connect-setup")!, "All agents").click(),
+    );
+    await pick("Zed");
+    await act(async () => buttonIn(dialog()!, "Copy address").click());
+    expect(dialog()!.textContent).toContain("Copied");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(dialog()!.textContent).toContain("Zed isn’t connected yet.");
+  });
+
   it("opens Claude with Opensteer filled in, telling the Home first, then allows it right here", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
     document.addEventListener("click", stayHere);
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
-    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Claude").click());
-    const open = [...dialog()!.querySelectorAll("a")].find((a) => a.textContent === "Open Claude")!;
+    await openConnect(page, false);
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const open = dialog()!.querySelector<HTMLAnchorElement>(".connect-providers a")!;
+    expect(open.textContent).toBe("Claude");
+    expect(open.getAttribute("aria-label")).toBe("Open Claude’s site");
     expect(open.getAttribute("href")).toBe(claudeConnectorLink(addressOf(host)));
-    expect(dialog()!.textContent).toContain("Click Add, then Connect.");
-    expect(dialog()!.querySelector(".connect-note summary")?.textContent).toBe(
-      "Team or Enterprise?",
-    );
     // Nothing is said to be waiting until the person acts.
     expect(statusOf()).toBe("");
     expect(intents(dispatch)).toEqual([]);
     await act(async () => open.click());
     expect(intents(dispatch)).toEqual(["claude"]);
+    expect(writeText).not.toHaveBeenCalled();
     expect(statusOf()).toBe("Waiting for Claude…");
     // Its sign-in arrives as the one the person just chose: its consent opens in the dialog.
     await act(async () =>
@@ -422,24 +565,16 @@ describe("Connected agents: connecting one", () => {
     );
     await vi.waitFor(() => expect(dialog()!.querySelector("#agent-consent-code")).not.toBeNull());
     expect(path).toBe(base);
-    expect(dialog()!.querySelector("h2.agent-consent__title")?.textContent).toBe("Claude");
-    expect(dialog()!.querySelector(".agent-consent__expected")?.textContent).toBe(
-      "You started connecting Claude a moment ago.",
+    expect(dialog()!.querySelector("h2.agent-consent__title")?.textContent).toBe(
+      "Claude wants in.",
     );
+    expect(dialog()!.textContent).toContain("Only allow this if you started it yourself.");
     await type(dialog()!.querySelector<HTMLInputElement>("#agent-consent-code")!, "137904");
+    vi.advanceTimersByTime(1_000);
     await act(async () => buttonIn(dialog()!, "Allow").click());
-    await vi.waitFor(() => expect(statusOf()).toBe("“Claude” is connected."));
-    expect(dialog()!.textContent).toContain(
-      "Use Opensteer: check what you can use, then suggest three things you could do for me.",
-    );
-    expect(buttonIn(dialog()!, "Done").className).toContain("btn--primary");
-    await act(async () => buttonIn(dialog()!, "Done").click());
+    await vi.waitFor(() => expect(path).toMatch(/^\/settings\/external-agents\/mcn_/u));
     expect(dialog()).toBeNull();
-    await vi.waitFor(() =>
-      expect(page.querySelector(".connected-agents__row .agent-row__name")?.textContent).toBe(
-        "Claude",
-      ),
-    );
+    expect(page.textContent).toContain("May use");
   });
 
   it.each([
@@ -458,9 +593,7 @@ describe("Connected agents: connecting one", () => {
       const writeText = vi.fn(async () => undefined);
       vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
       const page = await mount(host);
-      await act(async () =>
-        buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-      );
+      await openConnect(page);
       await pick(name);
       expect(dialog()!.querySelector("code")?.textContent).toBe(command(addressOf(host)));
       expect(dialog()!.textContent).toContain(after);
@@ -483,7 +616,8 @@ describe("Connected agents: connecting one", () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
-    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Cursor").click());
+    await openConnect(page);
+    await pick("Cursor");
     const link = [...dialog()!.querySelectorAll("a")].find(
       (a) => a.textContent === "Add to Cursor",
     )!;
@@ -496,9 +630,7 @@ describe("Connected agents: connecting one", () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await act(async () => tab("URL").click());
     await act(async () => copyIn(dialog()!).click());
     expect(statusOf()).toBe("Waiting for your agent…");
@@ -527,9 +659,7 @@ describe("Connected agents: connecting one", () => {
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const page = await mount(host);
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await pick("Claude Code");
     vi.setSystemTime(new Date(start.getTime() + 1_000));
     host.recordConnectionAttempt({
@@ -566,7 +696,8 @@ describe("Connected agents: connecting one", () => {
       return dispatch(command);
     });
     const page = await mount(host);
-    await act(async () => buttonIn(page.querySelector(".connect-hero")!, "Claude").click());
+    await openConnect(page);
+    await pick("Claude");
     // Claude's sign-in is expected from here on.
     await act(async () =>
       [...dialog()!.querySelectorAll("a")].find((a) => a.textContent === "Open Claude")!.click(),
@@ -597,12 +728,11 @@ describe("Connected agents: connecting one", () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     host.mockCompany("limited");
     const page = await mount(host);
-    const hero = page.querySelector(".connect-hero")!;
-    const connect = buttonIn(hero, "Connect an agent");
+    const connect = buttonIn(page, "Connect an agent");
     expect(document.getElementById(connect.getAttribute("aria-describedby")!)?.textContent).toBe(
       "Not allowed by Acme.",
     );
-    expect([...hero.querySelectorAll("button")].every(({ disabled }) => disabled)).toBe(true);
+    expect(connect.disabled).toBe(true);
     act(() => root?.unmount());
     await mount(host, `${base}?connect=any`);
     expect(dialog()!.querySelector('[role="status"]')?.textContent).toBe("Not allowed by Acme.");
@@ -623,9 +753,7 @@ describe("Connected agents: connecting one", () => {
       return dispatch(command);
     });
     const page = await mount(host);
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await act(async () => tab("Token").click());
     await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
     await act(async () => buttonIn(dialog()!, "Create token").click());
@@ -676,9 +804,7 @@ describe("Connected agents: connecting one", () => {
       return dispatch(command);
     });
     const page = await mount(host);
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await act(async () => tab("Token").click());
     await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
     const readsBefore = read.mock.calls.length;
@@ -713,13 +839,23 @@ describe("Connected agents: connecting one", () => {
     expect(document.body.textContent).not.toContain(token.slice(7));
   });
 
+  it("explains Tasks once for a token with everything allowed", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    const page = await mount(host);
+    await openConnect(page);
+    await act(async () => tab("Token").click());
+    const everything = () => dialog()!.querySelector<HTMLInputElement>('input[value="everything"]');
+    await vi.waitFor(() => expect(everything()).not.toBeNull());
+    await act(async () => everything()!.click());
+    expect(everything()!.checked).toBe(true);
+    expect(dialog()!.textContent?.split(tasksWithOtherAgents)).toHaveLength(2);
+  });
+
   it("creates an access token, shows it once, and lists it as a connected agent", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
-    await act(async () =>
-      buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
-    );
+    await openConnect(page);
     await act(async () => tab("Token").click());
     expect(tab("Token").getAttribute("aria-label")).toBe("Access token");
     // Beside Close, however long what it can use is.

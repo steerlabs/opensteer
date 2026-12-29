@@ -264,7 +264,7 @@ async function recordCommands({ stop = 0, disable = 0, wait = "" } = {}) {
   await writeFile(
     file,
     `#!/bin/sh
-echo "$@" >> "$0.log"
+printf '%s %s %s %s\\n' "$@" >> "$0.log"
 if [ "$2" = "${wait}" ]; then exec /bin/sleep 20; fi
 if [ "$2" = stop ]; then exit ${stop}; fi
 exit ${disable}
@@ -276,7 +276,19 @@ exit ${disable}
     (await readFile(file + ".log", "utf8").catch(() => "")).split("\n").filter(Boolean);
 }
 
+const escapedNames = ["my\\x20server.service", "\\x2dworker.scope", "worker@caf\\xc3\\xa9.service"];
 const otherNames = [
+  "-site.service",
+  "some/site.service",
+  "some site.service",
+  "some\nsite.service",
+  "some\rsite.service",
+  "job[1].scope",
+  "my\\server.service",
+  "my\\x2.service",
+  "my\\x2gserver.service",
+  "my\\X20server.service",
+  "my\\x20server*.service",
   "*.service",
   "foo@.service",
   "@one.service",
@@ -286,17 +298,22 @@ const otherNames = [
 ];
 
 it("lists only complete unit names", async () => {
+  for (const name of escapedNames) {
+    expect(await listed("app.slice/" + name)).toEqual([{ name, threadId: first }]);
+  }
   for (const name of otherNames) expect(await listed("app.slice/" + name)).toEqual([]);
 });
 
 it("calls systemctl only for complete unit names", async () => {
   const calls = await recordCommands();
-  for (const name of otherNames) {
+  for (const name of [...otherNames, ...escapedNames]) {
     const { kept } = runner("one", { units: [{ name, threadId: first }] });
     await kept.stop(first, name);
     await kept.close();
   }
-  expect(await calls()).toEqual([]);
+  expect(await calls()).toEqual(
+    escapedNames.flatMap((name) => [`--user disable -- ${name}`, `--user stop -- ${name}`]),
+  );
 });
 
 const both = ["--user disable -- site.service", "--user stop -- site.service"];

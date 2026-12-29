@@ -14,7 +14,6 @@ import {
   connectAddress,
   connectAgent,
   createAccessToken,
-  makeDraftProfile,
   expectAgentConnection,
   agentsUseRemoteAccess,
   externalAgentsReach,
@@ -33,7 +32,7 @@ import {
   useReachStallTick,
 } from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { ConnectAgentSheet, type ConnectSheetTab } from "./external-agent-setup-sheet.js";
 import { useSettingsHost } from "./use-settings-host.js";
 
@@ -58,10 +57,13 @@ const noneChosen = draftFromGrant({ scope: "selected", tasks: false, resources: 
  */
 export function useConnectAgentFlow(input: {
   readonly host: HostClient | null;
+  /** New task can open the chooser or go directly to one service. */
+  readonly initial?: "choose" | "chatgpt" | "claude" | undefined;
   /** Opens a waiting sign-in's consent, after the sheet has closed. */
   readonly onReview: (requestId: string) => void;
   /** Opens Account, where Sign in is, after the sheet has closed. */
   readonly onAccount: () => void;
+  readonly onAI: () => void;
 }) {
   const { host, onReview, onAccount } = input;
   const snapshot = useSettingsHost(host);
@@ -135,7 +137,9 @@ export function useConnectAgentFlow(input: {
   const arrivedUnasked = connecting ? arrivedSignIn(signIns, waitingBefore) : null;
   const connections = agents.connections;
   const arrived =
-    connecting && tab !== "token" && !revealing ? arrivedConnection(connections, baseline) : null;
+    connecting && tab !== "token" && !revealing
+      ? arrivedConnection(connections, baseline, tab === "agent" ? picked : null)
+      : null;
   const watching = connecting && asked && arrivedUnasked === null && arrived === null;
   const attempts = useConnectionAttempts(host, watching, openedAt);
   const quiet = watching
@@ -183,6 +187,7 @@ export function useConnectAgentFlow(input: {
     setTab("agent");
     setPicked(null);
     setTokenForm(emptyTokenForm);
+    editor.collapse();
     setTokenError(null);
     setMade(null);
     setMadeId(null);
@@ -193,6 +198,15 @@ export function useConnectAgentFlow(input: {
     sheet.current += 1;
     setConnecting(true);
   };
+  const initial = useRef(input.initial);
+  const openInitial = useEffectEvent(openConnect);
+  useEffect(() => {
+    const choice = initial.current;
+    if (!choice || connectDisabled) return;
+    initial.current = undefined;
+    openInitial();
+    if (choice !== "choose") setPicked(choice);
+  }, [connectDisabled]);
   const changeToken = (next: ConnectTokenForm) => {
     // The token being made is the one asked for: nothing changes it until its answer settles.
     if (creatingTokenRef.current || madeRef.current !== null) return;
@@ -211,15 +225,12 @@ export function useConnectAgentFlow(input: {
     setCreatingToken(true);
     setTokenError(null);
     try {
-      const draft = await makeDraftProfile(host, form.name, tokenDraft);
-      if (sheet.current !== opening) return;
-      // Once made, the profile is part of this draft, including on a retry.
-      if (draft !== tokenDraft) setTokenForm({ ...form, draft });
       const created = await createAccessToken(host, {
         idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
         label: form.name,
         accessMode: form.mode,
-        grant: grantFromDraft(draft),
+        grant: grantFromDraft(tokenDraft),
+        newBrowser: tokenDraft.scope === "selected" ? tokenDraft.newProfile : null,
       });
       // The sheet closed while the Home answered: nothing is left to show the token in. Nor
       // does a late answer replace a token already shown.
@@ -244,6 +255,7 @@ export function useConnectAgentFlow(input: {
     madeId !== null ? (connections?.find(({ id }) => id === madeId) ?? null) : null;
   const madeConnected =
     madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
+  const tokenWarning = editor.tokenWarning(tokenDraft);
   const connectSheet: ReactNode =
     connecting && tab === "token" && !made ? (
       <NativeSettingsPage
@@ -275,6 +287,15 @@ export function useConnectAgentFlow(input: {
             onChange: (draft) => changeToken({ ...tokenForm, draft }),
             onMode: (mode) => changeToken({ ...tokenForm, mode }),
           }),
+          ...(tokenWarning
+            ? [
+                {
+                  key: "warning",
+                  title: "",
+                  rows: [{ key: "warning", kind: "text" as const, label: tokenWarning }],
+                },
+              ]
+            : []),
           {
             key: "create",
             title: "",
@@ -305,6 +326,7 @@ export function useConnectAgentFlow(input: {
       />
     ) : (
       <ConnectAgentSheet
+        key={sheet.current}
         address={
           tab === "agent" && pickedAgent
             ? connectAddress(pickedAgent, reach)
@@ -322,6 +344,10 @@ export function useConnectAgentFlow(input: {
         onClose={close}
         made={made}
         madeConnected={madeConnected}
+        onAI={() => {
+          close();
+          input.onAI();
+        }}
         onExpect={(agentId) => {
           setAsked(true);
           if (host && agentId && agentId !== "other")
@@ -345,6 +371,7 @@ export function useConnectAgentFlow(input: {
     );
   return {
     agents,
+    access: editor.access,
     connections,
     connectDisabled,
     connecting,

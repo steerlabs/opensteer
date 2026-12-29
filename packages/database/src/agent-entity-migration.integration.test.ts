@@ -1,10 +1,9 @@
+import { seedHistoricalAgent } from "./migration-replay.test-support.js";
 import { ofNoCompany } from "./company.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentConnectionIdSchema, createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { AgentConnectionStore } from "./agent-connection-store.js";
-import { withAgentAccessNotices } from "./migration-replay.test-support.js";
 import { listAgentOperations } from "./agent-work-store.js";
 import { createDatabase } from "./connection.js";
 import { ensureMainComputerRow, recordLeaseRenewed } from "./main-computer-store.js";
@@ -89,18 +88,15 @@ const question = {
 async function legacyHome() {
   const owner = await seedPersonalFixture(database, "/fixture/agent-entity");
   const { userId, environmentId } = owner;
-  const store = new AgentConnectionStore(database);
   const connect = async (label: string) => {
-    const { connection } = await withAgentAccessNotices(database, () =>
-      store.createToken({
-        connectionId: `mcn_${randomUUID()}`,
-        tokenHash: randomUUID(),
-        userId,
-        label,
-        grant: { scope: "everything" },
-        accessMode: "full-access",
-      }),
-    );
+    const connection = await seedHistoricalAgent(database, {
+      connectionId: `mcn_${randomUUID()}`,
+      tokenHash: randomUUID(),
+      userId,
+      label,
+      grant: { scope: "everything" },
+      accessMode: "full-access",
+    });
     return AgentConnectionIdSchema.parse(connection.id);
   };
   // The Home's reserved engine for connected agents' tasks, and the one its own tasks run on.

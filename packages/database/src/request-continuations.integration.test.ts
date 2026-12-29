@@ -75,6 +75,98 @@ async function finish(store: OpensteerStore, fixture: Started, interrupted = fal
   });
 }
 describeStore("Request continuation admission", (it) => {
+  for (const settled of ["closed", "answered"] as const) {
+    it(`${settled === "closed" ? "starts nothing for a question closed by itself" : "goes on with the person's answer"} after a stop from a linked chat`, async ({
+      storeFixture: { store, database, startRunFixture },
+    }) => {
+      const fixture = await startRunFixture(`chat-stop-question-${settled}`);
+      const { request } = await store.requests.create({
+        callId: "choose-export",
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: fixture.run.id,
+        originatingThreadId: fixture.thread.id,
+        requestedBy: fixture.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Choose export",
+          fields: [
+            {
+              id: "format",
+              prompt: "Which format?",
+              custom: true,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      });
+      expect(
+        await store.stopTask(
+          {
+            type: "thread.stop",
+            threadId: fixture.thread.id,
+            idempotencyKey: "stop-from-chat",
+            requestedBy: fixture.userId,
+            subject: { kind: "person" },
+            authoritySource: {
+              kind: "user-session",
+              userId: fixture.userId,
+              chat: { occurredAt: new Date().toISOString() },
+            },
+          },
+          new Set([fixture.thread.id]),
+        ),
+      ).not.toBeNull();
+      await finish(store, fixture, true);
+      if (settled === "answered")
+        await store.requests.answerPersonQuestion({
+          requestId: request.id,
+          resolvedBy: fixture.userId,
+          response: { kind: "form", answers: { format: ["CSV"] } },
+          expectedRevision: (await store.requests.revision(request.id))!,
+        });
+      else
+        await commitPersonalMutation(database, (tx) =>
+          cancelPending(tx, {
+            reason: "resource-deleted",
+            requestIds: [request.id],
+            resolvedAt: new Date(),
+          }),
+        );
+      // As the continuation outbox sends it.
+      await store.enqueueThreadInput({
+        content: [{ type: "text", text: `Request ${request.id} settled.` }],
+        idempotencyKey: `request-continuation:${request.id}`,
+        policy: "queue",
+        requestedBy: fixture.userId,
+        source: {
+          cause: "request-resolved",
+          kind: "platform",
+          referenceId: request.id,
+          sourceRunId: fixture.run.id,
+        },
+        threadId: fixture.thread.id,
+      });
+      expect(
+        await database
+          .selectFrom("runs")
+          .select("id")
+          .where("threadId", "=", fixture.thread.id)
+          .execute(),
+      ).toHaveLength(settled === "answered" ? 2 : 1);
+      if (settled === "closed")
+        expect(
+          await database
+            .selectFrom("threadInputs")
+            .select(["policy", "state"])
+            .where("idempotencyKey", "=", `request-continuation:${request.id}`)
+            .execute(),
+        ).toEqual([{ policy: "report", state: "pending" }]);
+    });
+  }
   it("settles a durable question after reopening the store and refuses a stale revision", async ({
     storeFixture: { store, database, startRunFixture },
   }) => {

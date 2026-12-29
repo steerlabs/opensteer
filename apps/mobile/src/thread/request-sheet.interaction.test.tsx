@@ -29,6 +29,8 @@ import { createThreadMutationGate, type ThreadMutationGate } from "./thread-muta
 import { addressValue, addressWords } from "../ui/address-words.js";
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
 
+const skippedNotice = vi.hoisted(() => vi.fn());
+vi.mock("../ui/pop-up.js", () => ({ usePopUps: () => ({ show: skippedNotice }) }));
 vi.mock("./agent-mark.js", () => ({
   AgentEngine: ({ children }: { readonly children: unknown }) => children,
   AskerMark: () => null,
@@ -735,7 +737,7 @@ describe("RequestSheetContent browser profile requests", () => {
     // Personal is taken, so it is never offered as a new name.
     expect(() => button("Name it Personal")).toThrow();
     await click("Name it Finance");
-    await click("Create and allow");
+    await click("Create profile");
 
     expect(dispatch).toHaveBeenCalledWith({
       idempotencyKey: expect.any(String),
@@ -778,7 +780,22 @@ it("creates no profile for the agent where there is no room", async () => {
     },
   });
   expect(text()).toContain("This Cloud Computer has room for one browser profile.");
-  expect(button("Create and allow").disabled).toBe(true);
+  expect(button("Create profile").disabled).toBe(true);
+  const warning = "It can use and copy every sign-in in this browser.";
+  expect(text()).not.toContain(warning);
+  await click("Personal");
+  expect(button("Personal").textContent).toContain(
+    "Your agent keeps its current access. It can use and copy every sign-in in this browser.",
+  );
+  expect(text()).not.toContain("starts signed out");
+  expect(text()).not.toContain("gets full control");
+  expect(button("Use for this task").disabled).toBe(false);
+  await click("New profile");
+  expect(button("New profile").textContent).toContain(
+    "This profile starts signed out and stays in your list until you remove it.",
+  );
+  expect(text()).not.toContain("gets full control");
+  expect(text()).not.toContain(warning);
 });
 
 describe("RequestSheetContent external requests", () => {
@@ -951,6 +968,7 @@ describe("RequestSheetContent external requests", () => {
 
     await click("Work Chrome");
     expect(text()).toContain("from Work Chrome.");
+    expect(text()).toContain(`Allow adds ${addressWords("github.com")} to your allowed sites.`);
     await click("Not now");
     expect(dispatch).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1_000);
@@ -992,6 +1010,10 @@ describe("RequestSheetContent external requests", () => {
 
       await click("Sign in another way");
       await settle();
+      expect(skippedNotice).toHaveBeenCalledWith(signInRequest().id, {
+        title:
+          "Skipped Chrome sign-in. Nothing was copied. Agents still have permission for this site.",
+      });
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           decision: { decision: "skip" },
@@ -1059,6 +1081,15 @@ async function render(
             getThreadTranscript: () => undefined,
             getSnapshot: () => snapshot,
             rpc: {
+              "browser.sources.get": async () => {
+                const { payload } = signInRequest();
+                return {
+                  ok: true,
+                  data: {
+                    sites: payload.kind === "browser.sign-in" ? [{ site: payload.site }] : [],
+                  },
+                };
+              },
               "browser.sources.inspect": options.inspect ?? vi.fn(),
               "browser.password-sign-in.get":
                 options.passwordRead ?? vi.fn(async () => ({ ok: true, data: { stage: "gone" } })),

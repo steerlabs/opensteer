@@ -77,7 +77,7 @@ export const trace = StyleSheet.create({
   figures: { fontVariant: ["tabular-nums"] },
   /** The quiet words a row ends with: its duration, and how many of its steps failed. */
   aside: { color: color.mutedDim, flexShrink: 0, fontSize: 13, lineHeight: 18 },
-  failed: { color: color.amber },
+  failed: { color: color.amber, maxWidth: "55%" },
   /** The row's last slot, the same width with or without its chevron, so the chevrons line up. */
   trail: { alignItems: "center", justifyContent: "center", width: 16 },
   pressed: { ...material.quiet },

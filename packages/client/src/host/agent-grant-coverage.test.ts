@@ -35,7 +35,7 @@ describe("what a covering resource covers, as a screen shows it", () => {
       "Everything on Work Mac",
     );
     expect(coveringResourceLabel({ kind: "device-apps", deviceId: mac }, devices)).toBe(
-      "All apps on Work Mac",
+      "All allowed apps on Work Mac",
     );
     expect(coveringResourceLabel({ kind: "guest-browser", deviceId: mac }, devices)).toBe(
       "Guest browser on Work Mac",

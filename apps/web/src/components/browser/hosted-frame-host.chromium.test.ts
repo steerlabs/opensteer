@@ -2,7 +2,8 @@ import { createServer, type ServerResponse } from "node:http";
 import { build } from "esbuild";
 import { chromium, webkit, type Page } from "playwright-core";
 import { expect, it } from "vitest";
-import { frameShortcuts } from "./hosted-frame-host.js";
+import { shortcuts } from "../workspace/shortcuts.js";
+import { appChords, frameShortcuts } from "./hosted-frame-host.js";
 
 it("leaves the native menu sole ownership of its chords", () => {
   const keys = frameShortcuts(true, true);
@@ -16,6 +17,35 @@ it("leaves the native menu sole ownership of its chords", () => {
   expect(frameShortcuts(false, true).filter((k) => k.key === "f")).toEqual([
     { key: "f", mods: ["cmd"] },
   ]);
+});
+
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+])("keeps every action chord of the app from the page (desktop %s, Mac %s)", (desktop, mac) => {
+  const keys = frameShortcuts(desktop, mac);
+  for (const { action, chords, desktop: only } of shortcuts) {
+    // "?" is a letter to the page.
+    if (!action || action === "help") continue;
+    for (const chord of chords) {
+      if ((only || chord.desktop) && !desktop) continue;
+      const mods = [
+        ...(chord.command ? [mac ? "cmd" : "ctrl"] : []),
+        ...(chord.alt ? ["alt"] : []),
+        ...(chord.shift ? ["shift"] : []),
+      ];
+      const kept = keys.find(
+        ({ key, mods: held }) =>
+          key.toLowerCase() === chord.key &&
+          held.length === mods.length &&
+          mods.every((mod) => held.includes(mod as never)),
+      );
+      expect(kept, chord.label).toBeDefined();
+      expect(kept!.menu || appChords.has(kept!.key.toLowerCase()), chord.label).toBe(true);
+    }
+  }
 });
 
 it("binds the correct cross-origin frame, transfers one port and drops it on sign-out", async () => {

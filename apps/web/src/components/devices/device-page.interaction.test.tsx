@@ -246,7 +246,7 @@ it("says that the company refuses another computer or a phone, and still removes
       return source;
     },
   });
-  expect(button("Add a device")!.disabled).toBe(true);
+  expect(button("Add")!.disabled).toBe(true);
   for (const called of ["Alex's MacBook Pro", "Alex's iPhone"]) {
     await act(async () => goTo!(devicesRoute));
     const { id } = client.getSnapshot().machines.find(({ name }) => name === called)!;
@@ -698,8 +698,8 @@ it("shows Asleep status and calm explanation on Devices list and device page", a
 
   await mount(devicesRoute, { hostClient: withSleepingMac });
   await vi.waitFor(() => {
-    if (!document.body.textContent?.includes("Asleep · seen 20m"))
-      throw new Error(`Devices list never showed Asleep: ${document.body.textContent}`);
+    if (!document.querySelector(`[data-device-id="${targetId}"]`)?.textContent?.includes("Offline"))
+      throw new Error(`Devices list never showed Offline: ${document.body.textContent}`);
   });
 
   await act(async () => goTo!(deviceRoute(targetId)));
@@ -778,7 +778,7 @@ it("shows a Temporary badge in Devices and its one-sentence notice on the device
 
   await vi.waitFor(
     () => {
-      const row = [...document.querySelectorAll(".devices-row")].find((entry) =>
+      const row = [...document.querySelectorAll(".device-tree__row")].find((entry) =>
         entry.textContent?.includes("Cloud GPU"),
       );
       if (!row?.textContent?.includes("Temporary"))
@@ -838,7 +838,7 @@ it("runs the agents on this computer on one press, and goes to its row in Device
     type: "mainComputer.change.start",
     target: { kind: "device", deviceId: id },
   });
-  await vi.waitFor(() => expect(document.querySelector(".devices-main")).not.toBeNull());
+  await vi.waitFor(() => expect(document.querySelector(".device-tree")).not.toBeNull());
 });
 
 it("says what a computer needs first, with nothing to press", async () => {

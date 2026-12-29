@@ -15,9 +15,12 @@ const { COMBINED_PLATFORMS, LEGACY_PLATFORMS, platformsOf, samePlatforms } = scr
   "../../scripts/release-platforms.cjs",
 );
 const repo = "steerlabs/opensteer";
-/** Changes that never reach a desktop, APK or Account image: documentation and CI only. */
+/** Changes that never reach a desktop, APK, Account or Home image: documentation, CI and the website. */
 export const unreleasedPaths = [
   "docs/**",
+  // The website goes online by itself. Only its package.json is part of the container's build.
+  "apps/marketing/!(package.json)",
+  "apps/marketing/*/**",
   "packages/deployment-authority/src/released-api.ts",
   "README.md",
   "AGENTS.md",
@@ -60,6 +63,11 @@ function isNewer(version, than) {
   const [a, b] = [version, than].map((value) => value.split(".").map(BigInt));
   return (a.map((value, index) => value - b[index]).find((value) => value !== 0n) ?? 0n) > 0n;
 }
+const newestOf = (versions) =>
+  versions.reduce(
+    (best, version) => (best === undefined || isNewer(version, best) ? version : best),
+    undefined,
+  );
 // Releases and main's CI runs grow with every push, so neither is ever read whole:
 // a release is found by its tag, and a run list is read newest first, one page.
 function client(root, run) {
@@ -306,6 +314,9 @@ function homePlan(source, github) {
   // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
   if (homeCovered(source.version, github))
     return { ...source, superseded: true, supersededBy: source.tag };
+  const newest = newestOf(homeVersions(github.git));
+  if (newest !== undefined && holdsEverything(`home-v${newest}`, source.sha, github))
+    return { ...source, superseded: true, supersededBy: `home-v${newest}` };
   // Older apps see just ten Atom entries. Reserve a slot for the Beta and one
   // for another release. A same-number Home may have appeared after its Beta.
   const beta = insiderPattern.exec(newestInsiderTag(github.git))?.[1];
@@ -364,22 +375,26 @@ function newestGreen(sourceSha, mainSha, { git, newest }) {
 }
 /** A commit whose releasable files a published insider already holds does not release again. */
 function coveredElsewhere(source, { git, publishedVersions }) {
-  const latest = publishedVersions(insiderPattern, "refs/tags/v*-insider").reduce(
-    (best, version) => (best === undefined || isNewer(version, best) ? version : best),
-    undefined,
-  );
+  const latest = newestOf(publishedVersions(insiderPattern, "refs/tags/v*-insider"));
   if (latest === undefined) return undefined;
   const tag = `v${latest}-insider`;
   // The remote listed a tag that may have been published after this run fetched its tags.
   git("fetch", "--no-tags", "origin", `refs/tags/${tag}:refs/tags/${tag}`);
+  return holdsEverything(tag, source.sha, { git })
+    ? { ...source, superseded: true, supersededBy: tag }
+    : undefined;
+}
+/** Whether a published release already holds every releasable file of this commit. */
+function holdsEverything(tag, sha, { git }) {
   const released = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
-  const changed = git("diff", "--name-only", released, source.sha).split("\n").filter(Boolean);
-  if (
-    git("merge-base", released, source.sha) === source.sha ||
-    changed.every((file) => unreleasedPaths.some((pattern) => path.matchesGlob(file, pattern)))
-  )
-    return { ...source, superseded: true, supersededBy: tag };
-  return undefined;
+  return (
+    git("merge-base", released, sha) === sha ||
+    // A moved file counts at its old place as well.
+    git("diff", "--name-only", "--no-renames", released, sha)
+      .split("\n")
+      .filter(Boolean)
+      .every((file) => unreleasedPaths.some((pattern) => path.matchesGlob(file, pattern)))
+  );
 }
 
 class SourceChecksPending extends Error {

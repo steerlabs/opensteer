@@ -941,6 +941,7 @@ const requestBaseShape = {
       target: AgentOperationTargetViewSchema,
       /** The form field the person answers it on: `allow` or `deny`. */
       decisionFieldId: RequestIdentifierSchema,
+      browserConnection: z.literal(true).optional(),
       /** It reached the end of its lifetime unanswered, rather than being no longer needed. */
       expired: z.boolean().optional(),
     })

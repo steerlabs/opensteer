@@ -2,6 +2,7 @@ import type { TriggerOccurrence } from "@opensteer/triggers/models";
 import { tasksOffLabel } from "./thread-activity.js";
 import type { EnvironmentSummary, TriggerDetail } from "./client.js";
 import cronstrue from "cronstrue";
+import { cronLimitReason, shortCronFields } from "@opensteer/triggers/bounds";
 import type { TriggerSchedule, TriggerSource, TriggerSummary } from "@opensteer/triggers/models";
 
 /** A pending invocation stays on the computer chosen when it was queued,
@@ -359,7 +360,12 @@ function timeZoneName(timeZone: string): string {
  * Friday". The schedule keeps its own time zone; it is named only when it is
  * not the reader's, so "8:00 AM" never silently means someone else's morning.
  */
-export function describeRepeating(schedule: Extract<TriggerSchedule, { kind: "cron" }>): string {
+export function describeRepeating(
+  schedule: Extract<TriggerSchedule, { kind: "cron" }>,
+  view?: "detail",
+): string {
+  const reason = cronLimitReason(schedule.expression);
+  if (reason) return reason;
   let words: string;
   try {
     words = cronstrue.toString(schedule.expression, {
@@ -373,7 +379,10 @@ export function describeRepeating(schedule: Extract<TriggerSchedule, { kind: "cr
     words = `On the schedule ${schedule.expression}`;
   }
   const zone = timeZoneName(schedule.timezone);
-  return zone === timeZoneName(viewerTimeZone) ? words : `${words} (${zone})`;
+  const description = zone === timeZoneName(viewerTimeZone) ? words : `${words} (${zone})`;
+  return view === "detail" && shortCronFields(schedule.expression)
+    ? `${description}\nThis schedule is missing a part, so it runs once at the first matching time. Check it.`
+    : description;
 }
 
 /** How an event-driven automation starts, in words. */

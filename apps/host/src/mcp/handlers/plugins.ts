@@ -659,7 +659,12 @@ export class PluginToolHandlers {
           input,
           links,
         );
-        if (!target) continue;
+        if (!target) {
+          // An account can be allowed between resolving the tools and reading its decision.
+          // Let dispatch resolve the batch again if the listing still says to ask.
+          if (call.caller.kind === "connection" && asksWhenCalled(entry.blocked)) ready = undefined;
+          continue;
+        }
         ready = undefined;
         const wait = await access.ask(call.caller, target, {
           callKey: call.operationKey,
@@ -798,19 +803,23 @@ export class PluginToolHandlers {
         );
         return { matched: matches.length > 0, provider: visible.length === 1 ? visible[0] : null };
       };
-      let { matched, provider } = await find();
       const access = o.access?.();
-      const settings = access ? await o.settings.settings(caller.userId) : [];
+      // Read settings first so that an Allow between the reads is visible in the listing.
+      let settings = access ? await o.settings.settings(caller.userId) : [];
+      let { matched, provider } = await find();
       // The engine lists no plugin that asks first as a whole.
-      const asksAsWhole = matched
-        ? undefined
-        : await this.#pluginAt(
-            caller,
-            namespace,
-            settings.flatMap((s) =>
-              s.decision === "ask" && s.access === "off" ? [s.pluginId] : [],
-            ),
-          );
+      const asking = () =>
+        this.#pluginAt(
+          caller,
+          namespace,
+          settings.flatMap((s) => (s.decision === "ask" && s.access === "off" ? [s.pluginId] : [])),
+        );
+      let asksAsWhole = matched ? undefined : await asking();
+      if (!matched && !asksAsWhole && access) {
+        // The person can also change Allow to Ask between the reads.
+        settings = await o.settings.settings(caller.userId);
+        asksAsWhole = await asking();
+      }
       const pluginId = provider?.id ?? asksAsWhole;
       if (!pluginId) {
         const refused = matched ? undefined : await o.authority.refusedTool(context, namespace);
@@ -832,10 +841,14 @@ export class PluginToolHandlers {
           throw error;
         });
         if (!subject && asksAsWhole) {
-          subject = { kind: "plugin", pluginId, source: { kind: "plugin" } };
-          // A grant of some accounts is no reason to ask for all of them.
-          if ((await access.decision(caller, subject)).answer === "refuse")
-            throw new ToolBlockedError(programAsksFirst);
+          // The person may have allowed an account since the first listing.
+          ({ matched, provider } = await find());
+          if (!matched) {
+            subject = { kind: "plugin", pluginId, source: { kind: "plugin" } };
+            // A grant of some accounts is no reason to ask for all of them.
+            if ((await access.decision(caller, subject)).answer === "refuse")
+              throw new ToolBlockedError(programAsksFirst);
+          }
         }
         if (subject) {
           const answer = await access.ask(caller, subject, {
@@ -856,7 +869,7 @@ export class PluginToolHandlers {
           if (!provider) ({ provider } = await find());
         }
       }
-      if (!provider?.version) throw unavailable();
+      if (!provider?.version || provider.id !== pluginId) throw unavailable();
       target = {
         plugin: provider.id,
         name: provider.name,

@@ -725,7 +725,6 @@ export async function acquireExecutionBinding(
         run.requestedBy,
         run.originConnectionId,
         run.connectionId,
-        // A Run is the person's task's work: Stop does not reach it.
         { acting: false, computer: { environmentId: run.environmentId } },
       ).catch((error: unknown) => {
         if (error instanceof OpensteerError && error.code === "not_found") return null;

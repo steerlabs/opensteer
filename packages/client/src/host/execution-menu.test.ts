@@ -54,12 +54,10 @@ describe("execution menu", () => {
       placements: [codexPro, claude, cursor],
       selection: onTerra,
     });
-    expect(menu.ready.map((engine) => [engine.name, engine.inUse])).toEqual([
-      ["Codex", true],
-      ["Claude Code", false],
-    ]);
-    expect(menu.unavailable).toEqual([
-      expect.objectContaining({ name: "Cursor", note: "Sign in" }),
+    expect(menu.engines).toEqual([
+      expect.objectContaining({ name: "Codex", inUse: true }),
+      expect.objectContaining({ name: "Claude Code", inUse: false }),
+      expect.objectContaining({ name: "Cursor", note: "Sign in", heading: "Sign in to use" }),
     ]);
     expect(menu.browsed?.name).toBe("Codex");
     expect(menu.models.map((row) => [row.name, row.description, row.checked])).toEqual([
@@ -68,6 +66,29 @@ describe("execution menu", () => {
     ]);
     expect(menu.settings).toEqual([expect.objectContaining({ kind: "ladder", step: 2 })]);
     expect(menu.blocked).toBeNull();
+  });
+
+  it("orders usable, sign-in and unavailable AIs with one heading per blocked group", () => {
+    const unavailable = placement({
+      availability: "unavailable",
+      driverKind: "opencode",
+      engineName: "OpenCode",
+      id: "opencode",
+      models: [],
+    });
+    const menu = executionMenu({
+      browsing: null,
+      history: [],
+      placements: [unavailable, cursor, { ...codexPro, reportedSignedOut: true }, claude],
+      selection: null,
+    });
+    expect(menu.engines.map(({ name, heading }) => [name, heading])).toEqual([
+      ["Claude Code", undefined],
+      ["Codex", "Sign in to use"],
+      ["Cursor", undefined],
+      ["OpenCode", "Unavailable"],
+    ]);
+    expect(menu.browsed?.name).toBe("Claude Code");
   });
 
   it("says at a free model's name what may become of what one writes", () => {
@@ -414,8 +435,11 @@ describe("conversation accounts", () => {
       selection: choose(signedOutReady, terra, {}),
     });
     expect(menu.accountNeedsSignIn).toBe(true);
-    expect(menu.ready[0]?.reportedSignedOut).toBe(true);
-    expect(menu.ready[0]?.note).toBe("Sign in");
+    expect(menu.engines[0]).toMatchObject({
+      heading: "Sign in to use",
+      reportedSignedOut: true,
+      note: "Sign in",
+    });
   });
 });
 
