@@ -616,6 +616,11 @@ export const Composer = memo(function Composer(props: {
       setFailure(issueLine({ code: "sign-in" }, `send:${Date.now()}`));
       return;
     }
+    const releaseQuote =
+      dictating || speech.saving
+        ? drafts.holdReplyQuote(deploymentId, userId, threadId)
+        : undefined;
+    if (releaseQuote === null) return;
     finishingSend.current = true;
     try {
       const generation = input.current?.readSnapshot().generation ?? null;
@@ -630,8 +635,12 @@ export const Composer = memo(function Composer(props: {
         words = flushed.text;
       }
       if (!mounted.current || !speech.visible.current || !latestSend.current.canSend) return;
-      await latestSend.current.sendMessage(scope, words, delivery);
+      // Keep the quote and other carried content from the tap while the
+      // dictated words save. The current view still decides if Send is allowed.
+      const submit = releaseQuote ? sendMessage : latestSend.current.sendMessage;
+      await submit(scope, words, delivery);
     } finally {
+      releaseQuote?.();
       finishingSend.current = false;
     }
   };

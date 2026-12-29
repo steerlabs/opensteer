@@ -108,6 +108,7 @@ export async function finalizeRunTransaction(
       "runs.bindingGeneration",
       "runs.environmentId",
       "runs.activationInputId",
+      "runs.authoritySource",
       "runs.harnessInstanceId",
       "runs.id",
       "runs.maintenance",
@@ -619,6 +620,7 @@ async function finalizeRunOutcome(
     | "doneWhenFinished"
     | "bindingGeneration"
     | "activationInputId"
+    | "authoritySource"
     | "harnessInstanceId"
     | "id"
     | "maintenance"
@@ -772,6 +774,14 @@ async function finalizeRunOutcome(
         state: "cancelled",
         updatedAt: input.completedAt,
       } as const);
+  const keepAssignmentReturn =
+    !offline &&
+    input.status === "interrupted" &&
+    input.currentAttemptUnsent === true &&
+    input.queuedInputCancellation === "activation-input" &&
+    !run.assignmentId &&
+    run.authoritySource.kind === "platform" &&
+    run.authoritySource.cause === "assignment-result";
   const cancelled =
     run.runStatus === "queued"
       ? await transaction
@@ -788,6 +798,7 @@ async function finalizeRunOutcome(
           .$if(input.queuedInputCancellation === "activation-input", (query) =>
             query.where("messageId", "=", run.activationInputId),
           )
+          .$if(keepAssignmentReturn, (query) => query.where("messageId", "!=", run.seedInputId))
           .where("state", "=", "pending")
           .returningAll()
           .execute()
@@ -801,6 +812,7 @@ async function finalizeRunOutcome(
           .where("runId", "=", run.id)
           .where("policy", "!=", "report")
           .where("steerCommandId", "is", null)
+          .$if(keepAssignmentReturn, (query) => query.where("messageId", "!=", run.seedInputId))
           .where("state", "=", "claimed")
           .returningAll()
           .execute();
@@ -812,6 +824,7 @@ async function finalizeRunOutcome(
         .where("runId", "=", run.id)
         .where("policy", "!=", "report")
         .where("steerCommandId", "is", null)
+        .$if(keepAssignmentReturn, (query) => query.where("messageId", "!=", run.seedInputId))
         .where("state", "=", "claimed")
         .returningAll()
         .execute()),
@@ -827,11 +840,38 @@ async function finalizeRunOutcome(
           updatedAt: input.completedAt,
         })
         .where("messageId", "=", run.activationInputId)
+        .$if(keepAssignmentReturn, (query) => query.where("messageId", "!=", run.seedInputId))
         .where("state", "=", "pending")
         .returningAll()
         .execute()),
     );
   }
+  const keptReturn = keepAssignmentReturn
+    ? await transaction
+        .updateTable("threadInputs")
+        .set({
+          cancelReason: null,
+          // A queue that goes on after the Stop, as a chat's does, would start it again at once: there
+          // the task reads it with its next message (`deliverAssignmentReturnTransaction`).
+          ...(thread.inputQueuePaused ? {} : { policy: "report" as const }),
+          runId: null,
+          state: "pending",
+          steerCommandId: null,
+          updatedAt: input.completedAt,
+        })
+        .where("messageId", "=", run.seedInputId)
+        .where("policy", "=", "queue")
+        .where("state", "in", ["pending", "claimed"])
+        .where((eb) => eb.or([eb("runId", "is", null), eb("runId", "=", run.id)]))
+        .returningAll()
+        .executeTakeFirst()
+    : undefined;
+  if (keptReturn)
+    await transaction
+      .updateTable("messages")
+      .set({ runId: null })
+      .where("id", "=", keptReturn.messageId)
+      .execute();
   // A terminal event without a start receipt cannot prove whether the provider
   // saw the frozen reports. Retain that uncertainty; only later real work may
   // deliver them again, with the same IDs and the old snapshot still on its Run.
@@ -895,6 +935,7 @@ async function finalizeRunOutcome(
     .where("id", "=", run.id)
     .returning(transcriptRunColumns)
     .executeTakeFirstOrThrow();
+  if (keptReturn) await publishExecutionInput(transaction, keptReturn);
   if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
   const unproven = input.status === "failed" && input.failure?.code === runTerminationUnprovenCode;
   if (unproven) {

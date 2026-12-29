@@ -50,6 +50,7 @@ export type ComposerDictationSendResult =
 export interface ComposerDictation {
   readonly controller: DictationController;
   readonly dictating: boolean;
+  readonly saving: boolean;
   readonly displayedText: string;
   readonly finishForSend: () => Promise<ComposerDictationSendResult>;
   readonly onSelectionChange: (selection: { readonly start: number; readonly end: number }) => void;
@@ -103,6 +104,7 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
       ? pendingCommit.preview
       : null);
   const dictating = ["starting", "listening", "finishing"].includes(speechView.phase);
+  const saving = pendingCommit?.owner === owner;
   const displayedText = activePreview?.text ?? text;
 
   const visible = useRef(false);
@@ -236,19 +238,34 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
   };
 
   const finishForSend = async (): Promise<ComposerDictationSendResult> => {
+    const generation = inputRef.current?.readSnapshot().generation;
     const result = dictating ? await controller.stop(owner) : ({ kind: "idle" } as const);
     if (result.kind === "failed" || result.kind === "aborted" || !mounted.current)
       return { kind: "abort" };
-    if (result.kind === "committed") {
-      if (!(await dictationSave.current)) return { kind: "abort" };
-      return { kind: "committed", text: result.text };
-    }
-    return result;
+    if (result.kind !== "committed" && !saving) return result;
+    const save = dictationSave.current;
+    const current = () =>
+      mounted.current &&
+      currentOwner.current === owner &&
+      visible.current &&
+      dictationSave.current === save;
+    if (!(await save) || !current()) return { kind: "abort" };
+    const kept = result.kind === "committed" ? result.text : displayedText;
+    if (drafts && drafts.readDraft(deploymentId, userId, draftKey)?.text !== kept)
+      return { kind: "abort" };
+    // A correction accepted by the keyboard at Send may still be on its way
+    // to React. The live field publishes it to the draft as it is read.
+    const editor = inputRef.current;
+    if (!editor || generation === undefined) return { kind: "abort" };
+    const live = await editor.flushPendingInput(generation).catch(() => null);
+    if (!live || live.composing || !current()) return { kind: "abort" };
+    return { kind: "committed", text: live.text };
   };
 
   return {
     controller,
     dictating,
+    saving,
     displayedText,
     finishForSend,
     onSelectionChange: (next) => {

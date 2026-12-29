@@ -568,7 +568,7 @@ function NewTask(
   // What Send came to and what the draft carries, under that line.
   const notices = (
     <>
-      {wake ? (
+      {wake?.message ? (
         <ComposerNotice
           action={wake.action ? { label: wake.action.label, onPress: wake.action.run } : null}
           tone="waiting"

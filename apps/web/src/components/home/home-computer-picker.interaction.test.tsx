@@ -263,7 +263,7 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. Using the message box wakes it and can incur charges.",
+    "Your Cloud Computer is asleep. Using the message box wakes it, which can cost money.",
   );
   // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
@@ -349,7 +349,7 @@ it("can wake the only Cloud Computer explicitly, with no picker or second device
   const create = watchStarts();
   await write(await until("no composer", () => composerField(document.body)), "Build my project");
   expect(wake).not.toHaveBeenCalled();
-  expect(document.body.textContent).toContain("can incur charges");
+  expect(document.body.textContent).toContain("can cost money");
   const button = [...document.querySelectorAll("button")].find(
     (item) => item.textContent === "Wake computer",
   )!;
@@ -428,7 +428,7 @@ async function selectSleepingComputer() {
     if (!found) throw new Error("Wake button missing");
     return found;
   });
-  expect(document.body.textContent).toContain("can incur charges");
+  expect(document.body.textContent).toContain("can cost money");
   return { ...selected, button };
 }
 
@@ -437,6 +437,41 @@ function closeWindow() {
   setRoot(null);
   document.body.replaceChildren();
 }
+
+it("keeps a new task's file when the computer list arrives after the signed-in session", async () => {
+  await mount("/");
+  const { environments, deploymentId, user } = client.getSnapshot();
+  const main = environments.find((environment) => environment.kind === "main")!;
+  const key = composerDraftKey(
+    { deploymentId: deploymentId!, userId: user!.id },
+    { kind: "task", draftId: homeDraftId },
+  );
+  closeWindow();
+  const mention = "[film.mov](./Uploads/film.mov)";
+  const file = {
+    name: "film.mov",
+    mediaType: "video/quicktime",
+    sizeBytes: 30_000_000,
+    part: null,
+    mention,
+    mentionPlace: JSON.stringify(["folder", main.id, null]),
+  };
+  await composerDrafts.update(key, { text: "Check this", files: [file] });
+  const computers = environments.splice(0);
+  await mount("/", { sameHost: true });
+  await until("missing composer", () =>
+    expect(composerField(document.body).textContent).toContain("Check this"),
+  );
+  expect(element<HTMLButtonElement>('button[aria-label="Start task"]').disabled).toBe(true);
+  await act(async () => {
+    client.getSnapshot().environments.push(...computers);
+    client.setEnvironmentConnected(main.id, true);
+  });
+  await until("file still waiting", () =>
+    expect(element<HTMLButtonElement>('button[aria-label="Start task"]').disabled).toBe(false),
+  );
+  expect(await composerDrafts.transaction((store) => store.read(key)?.files)).toEqual([file]);
+});
 
 it.each(["sleep", "removal"])(
   "does not redirect an online Linux draft to Home after %s",
@@ -621,4 +656,44 @@ it("says in the message box why the company's AI can't start a task, and offers 
   expect(
     [...document.querySelectorAll("button")].map(({ textContent }) => textContent),
   ).not.toContain("Sign in");
+});
+
+it("hides the notice during a quiet Cloud Computer restart without offering wake", async () => {
+  await mount("/", {
+    hostClient(source) {
+      const { environments } = source.getSnapshot();
+      const main = environments.find((env) => env.kind === "main")!;
+      environments.splice(0, environments.length, main);
+      main.managedWorkspace = true;
+      main.can = { executeTasks: false, wakeWorkspace: true };
+      main.workspaceReturn = {
+        reason: "updating",
+        expectedAt: "2026-12-26T12:02:00.000Z",
+        expiresAt: "2026-12-26T12:04:00.000Z",
+      };
+      source.setEnvironmentConnected(main.id, false);
+      return source;
+    },
+  });
+  const noticeTitles = () =>
+    [...document.querySelectorAll(".composer-notice__title")].map((el) => el.textContent ?? "");
+  await until("updating notice never appeared", () => {
+    expect(noticeTitles()).toEqual(["Updating, about 2 min"]);
+  });
+
+  await act(async () => {
+    const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
+    main.workspaceReturn = {
+      reason: "updating",
+      expectedAt: "2026-12-26T12:02:00.000Z",
+      expiresAt: "2026-12-26T12:04:00.000Z",
+      quiet: true,
+    };
+    client.setEnvironmentConnected(main.id, false);
+  });
+  await until("quiet notice stayed visible", () => {
+    expect(noticeTitles()).toEqual([]);
+  });
+  expect(document.body.textContent).not.toContain("Wake computer");
+  expect(element<HTMLButtonElement>('button[aria-label="Start task"]').disabled).toBe(true);
 });

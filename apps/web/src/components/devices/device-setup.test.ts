@@ -196,5 +196,5 @@ it("does not promise local erasure on a standalone Linux computer", () => {
   });
   expect(body).toContain("Opensteer removes the browser profile Work");
   expect(body).toMatch(/saved sign-ins may remain/i);
-  expect(body).not.toMatch(/are deleted|erases|charges|through this Mac/i);
+  expect(body).not.toMatch(/are deleted|erases|cost money|through this Mac/i);
 });

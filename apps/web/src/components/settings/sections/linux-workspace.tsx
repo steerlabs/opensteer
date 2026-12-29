@@ -617,7 +617,7 @@ function T3Connection({ ssh }: { readonly ssh: NonNullable<LinuxWorkspace["ssh"]
         <CopyBlock label="Run once in a Linux terminal" value="t3 service install" />
         <p>
           Check it with <code>t3 service status</code>. By default, the service keeps the computer
-          awake and can incur charges. Run <code>pcc sleep allow t3code.service</code> to let the
+          awake, which can cost money. Run <code>pcc sleep allow t3code.service</code> to let the
           service sleep. T3 Code keeps the computer awake while agents work. Disconnect SSH when
           you’re done. Wake through Opensteer or the SSH wake shortcut.
         </p>

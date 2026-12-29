@@ -100,6 +100,7 @@ import {
   thisPhoneThere,
   type PhoneAgents,
 } from "./phone-sign-out.js";
+import { notificationSettingsModel } from "./settings-model.js";
 
 type Props = StaticScreenProps<{ readonly deploymentId: string; readonly machineId: string }>;
 
@@ -357,6 +358,12 @@ function DevicePage(props: {
   const status = thisDevice ? `${deviceWords("devices.tag.thisDevice")} · ${state}` : state;
   const nameFooter = [status, temporaryDetail].filter(Boolean).join("\n");
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
+  const notificationsFooter =
+    push.status === "permission-denied"
+      ? "Notifications are off in Settings. Allow in Settings."
+      : push.status === "permission-undetermined"
+        ? null
+        : (notificationSettingsModel(push, false)?.detail ?? null);
   const browser = deviceBrowser(machine, profiles);
   const exit = exitSwitch(machine, browserExit);
   const tab = TabTargetSchema.safeParse({ kind: "phone", computerId: machine.id });
@@ -541,12 +548,15 @@ function DevicePage(props: {
             label: phoneLeavesWords(leaving).confirm,
             destructive: true,
             onPress: () =>
-              confirmPhoneLeaves(leaving, () => {
-                void client
-                  .signOut(props.deploymentId)
-                  .then(resetToDeployments)
-                  .catch(() => setSignOutFailed(true));
-              }),
+              confirmPhoneLeaves(
+                { ...leaving, client, deploymentId: props.deploymentId },
+                (...review) => {
+                  void client
+                    .signOut(props.deploymentId, ...review)
+                    .then(resetToDeployments)
+                    .catch(() => setSignOutFailed(true));
+                },
+              ),
           }
         : removal === null
           ? null
@@ -872,9 +882,7 @@ function DevicePage(props: {
           {
             key: "here",
             title: `On this ${thisPhoneNoun}`,
-            ...(push.status === "permission-denied"
-              ? { footer: { text: "Notifications are off in Settings. Allow in Settings." } }
-              : {}),
+            ...(notificationsFooter ? { footer: { text: notificationsFooter } } : {}),
             rows: [
               {
                 key: "notifications",

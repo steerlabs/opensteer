@@ -173,7 +173,10 @@ export class MessagingFrameRouter {
       clearTimeout(pending.timer);
       this.#pending.delete(response.requestId);
       if (response.ok) pending.resolve(response.result);
-      else pending.reject(new Error(response.error.message));
+      else
+        pending.reject(
+          Object.assign(new Error(response.error.message), { code: response.error.code }),
+        );
       return;
     }
     if (message.type === "host.deliveries.available") {

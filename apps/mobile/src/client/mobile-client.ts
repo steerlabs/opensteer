@@ -1,6 +1,7 @@
 import { flushQuietNow } from "../platform/scroll-activity.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
+  clearBrowserPreferences,
   connectionName,
   createMessageOutboxStorage,
   disposeMessageOutbox,
@@ -10,7 +11,11 @@ import {
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
   writtenForComputer,
+  type BrowserPreferencesStorage,
+  type ClearedOutboxMessage,
+  type MessageOutboxScope,
   type MessageOutboxStorage,
+  type MessageOutboxReview,
 } from "@opensteer/client/host";
 import {
   clientLoginId,
@@ -230,7 +235,17 @@ async function dispatchWithin(
   }
 }
 
+export interface UnsentCounts {
+  readonly review?: MessageOutboxReview | null;
+  readonly messages: number | null;
+  readonly drafts: number | null;
+  /** Of those messages, how many wait for an Opensteer that isn't the one open now. */
+  readonly elsewhere?: number;
+  readonly keptDeployments?: ReadonlySet<string>;
+}
+
 export interface MobileClientOptions {
+  readonly browsingChoiceStorage?: BrowserPreferencesStorage;
   readonly clearPhoneBrowser?: (id: DeploymentId) => void;
   readonly afterMessageSent?: () => void;
   readonly forgetMessageFiles?: (
@@ -446,10 +461,12 @@ export class MobileClient {
     storageFailure: null,
   };
 
+  readonly #browsingChoiceStorage: BrowserPreferencesStorage | undefined;
   readonly #clearPhoneBrowser: MobileClientOptions["clearPhoneBrowser"];
   readonly #afterMessageSent: MobileClientOptions["afterMessageSent"];
   readonly #forgetMessageFiles: MobileClientOptions["forgetMessageFiles"];
   constructor(options: MobileClientOptions) {
+    this.#browsingChoiceStorage = options.browsingChoiceStorage;
     this.#clearPhoneBrowser = options.clearPhoneBrowser;
     this.#afterMessageSent = options.afterMessageSent;
     this.#forgetMessageFiles = options.forgetMessageFiles;
@@ -1094,7 +1111,10 @@ export class MobileClient {
    * is the caller's to show: dropping the record anyway would leave a
    * credential this phone can no longer revoke and that Host still honours.
    */
-  async signOut(deploymentId: DeploymentId | string): Promise<void> {
+  async signOut(
+    deploymentId: DeploymentId | string,
+    review?: MessageOutboxReview | null,
+  ): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
     this.cancelOpenComputer();
@@ -1104,6 +1124,7 @@ export class MobileClient {
       async ({ stopped }) => {
         const leave = await this.#tellHostIphoneStopped(stopped);
         await this.#signOutNow(id, {
+          review,
           revoke: leave === "removed" || stopped?.sessionBound !== true,
           removed: leave === "removed",
         });
@@ -1435,11 +1456,14 @@ export class MobileClient {
     );
   }
 
-  async removeHostSession(session: import("@opensteer/core").AuthSessionSummary): Promise<void> {
+  async removeHostSession(
+    session: import("@opensteer/core").AuthSessionSummary,
+    review?: MessageOutboxReview | null,
+  ): Promise<void> {
     if (!this.#hostClient || !this.#attachedDeploymentId)
       throw new Error("Connect to the computer first.");
     if (session.current) {
-      await this.signOut(this.#attachedDeploymentId);
+      await this.signOut(this.#attachedDeploymentId, review);
       return;
     }
     await (await import("@opensteer/client/host")).removeHostSession(this.#hostClient, session.id);
@@ -1510,6 +1534,20 @@ export class MobileClient {
     this.#queueAccountIphoneLeave(next);
     const leaving = this.#accountPhoneLeaves.splice(0);
     for (const stopped of leaving) await this.#iphoneApps?.tellHost(stopped);
+    if (next === null || next.kind !== "account") return;
+    const catalog = await this.catalog.load();
+    const kept = this.#keptDeployments(catalog, next);
+    const current = this.#state.account.account.identity;
+    const switched =
+      catalog.deployments.length > kept.size ||
+      (this.#accountSubject !== null && this.#accountSubject !== next.subject) ||
+      (current !== null && (current.subject !== next.subject || current.issuer !== next.issuer));
+    if (!switched) return;
+    if (this.#attachedDeploymentId !== null && !kept.has(this.#attachedDeploymentId))
+      this.#disposeHostClient();
+    const scope = { except: kept };
+    const review = await this.#messageStorage.review?.(scope).catch(() => null);
+    await this.#clearOtherAccountData(scope, review ?? null);
   }
 
   /** The Opensteer the Account lists that this phone shares with, which it leaves with the Account. */
@@ -1529,6 +1567,34 @@ export class MobileClient {
   #stopAccountIphoneApps(next: DeploymentConnection["source"] | null): IphoneAppsStopped | null {
     const account = this.#accountIphoneHome(next);
     return account === null ? null : this.#stopIphoneApps(account.authority.document.deploymentId);
+  }
+
+  /** Counts waiting messages and begun drafts that signing out of `deploymentId` (or the account) would clear. */
+  async countUnsent(deploymentId: string | null): Promise<UnsentCounts> {
+    let keptDeployments: ReadonlySet<string> | undefined;
+    if (deploymentId === null) {
+      try {
+        keptDeployments = this.#keptDeployments(await this.catalog.load());
+      } catch {
+        return { messages: null, drafts: null, review: null };
+      }
+    }
+    const scope: MessageOutboxScope = keptDeployments
+      ? { except: keptDeployments }
+      : { only: deploymentId! };
+    const [review, drafts] = await Promise.all([
+      this.#messageStorage.review?.(scope).catch(() => null) ?? Promise.resolve(null),
+      this.drafts
+        .load()
+        .then(() => this.drafts.countDrafts?.(scope) ?? null)
+        .catch(() => null),
+    ]);
+    return {
+      review,
+      messages: review?.messages ?? null,
+      drafts,
+      ...(keptDeployments ? { keptDeployments } : {}),
+    };
   }
 
   /**
@@ -1567,6 +1633,7 @@ export class MobileClient {
   async signOutAccount(
     options: {
       readonly continueOpening?: boolean;
+      readonly review?: MessageOutboxReview | null;
       readonly withdraw?: () => Promise<void>;
     } = {},
   ): Promise<void> {
@@ -1588,17 +1655,24 @@ export class MobileClient {
           }
           await this.#leaveAccountIphoneApps();
           const selected = this.#attachedDeploymentId;
+          const kept = this.#keptDeployments(await this.catalog.load());
           await this.oauth.signOutAccount();
           this.#accountGeneration += 1;
           this.#credentialsGeneration += 1;
           changed();
           const catalog = await this.catalog.load();
-          if (
+          const removedSelection =
             selected !== null &&
             !catalog.deployments.some(
               ({ authority }) => authority.document.deploymentId === selected,
-            )
-          ) {
+            );
+          if (removedSelection) {
+            await this.#clearPrivateState(selected);
+            this.#releaseAttachment();
+          }
+          if (options.review !== undefined)
+            await this.#clearLocalUserData({ except: kept }, options.review);
+          if (removedSelection) {
             await this.#forgetRemovedSelectionNow();
             return;
           }
@@ -2493,7 +2567,12 @@ export class MobileClient {
 
   async #signOutNow(
     id: DeploymentId,
-    options: { revoke: boolean; removed: boolean; waitForRevoke?: boolean } = {
+    options: {
+      revoke: boolean;
+      removed: boolean;
+      waitForRevoke?: boolean;
+      review?: MessageOutboxReview | null | undefined;
+    } = {
       revoke: true,
       removed: false,
     },
@@ -2524,10 +2603,15 @@ export class MobileClient {
       this.#disposeHostClient();
       this.#attachmentGeneration = this.#fence.generation;
     }
+    if (options.review !== undefined) await this.#clearLocalUserData({ only: id }, options.review);
     await this.#republish();
   }
 
-  async #removeNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
+  async #removeNow(
+    id: DeploymentId,
+    options = { revoke: true, removed: false },
+    review?: MessageOutboxReview | null,
+  ): Promise<void> {
     const connection = this.#requireConnection(id);
     try {
       if (usesHostNativeOAuth(connection)) await this.oauth.signOutHost(connection);
@@ -2554,6 +2638,7 @@ export class MobileClient {
     if (selected) {
       this.#releaseAttachment();
     }
+    if (review !== undefined) await this.#clearOtherAccountData({ only: id }, review);
     await this.#republish();
   }
 
@@ -2707,6 +2792,62 @@ export class MobileClient {
     return this.#state.catalog.deployments
       .filter(({ source }) => source.kind === "account")
       .map(({ authority }) => authority.document.deploymentId);
+  }
+
+  /** Deployments that stay signed in when leaving the account or switching to `next`. */
+  #keptDeployments(
+    catalog: DeploymentCatalog,
+    next: DeploymentConnection["source"] | null = null,
+  ): ReadonlySet<string> {
+    return new Set(
+      catalog.deployments
+        .filter(
+          ({ source }) =>
+            source.kind === "manual" || (next !== null && sameConnectionSource(source, next)),
+        )
+        .map(({ authority }) => authority.document.deploymentId),
+    );
+  }
+
+  async #clearLocalUserData(
+    scope: MessageOutboxScope,
+    review: MessageOutboxReview | null,
+  ): Promise<void> {
+    const cleared =
+      (await this.#messageStorage
+        .clear?.(scope, review)
+        .catch(() => [] as readonly ClearedOutboxMessage[])) ?? [];
+    for (const {
+      scope: { deploymentId, viewerId: userId },
+      command,
+      localAttachmentUris,
+    } of cleared) {
+      const fileScope =
+        command.type === "thread.start"
+          ? {
+              deploymentId,
+              draftId: newTaskDraftId(command.chat),
+              kind: "new-task" as const,
+              userId,
+            }
+          : { deploymentId, threadId: command.threadId, userId };
+      await Promise.resolve(this.#forgetMessageFiles?.(fileScope, localAttachmentUris)).catch(
+        () => {
+          /* Continue clearing the rest. */
+        },
+      );
+    }
+    await this.drafts.clearScope?.(scope).catch(() => {
+      /* Draft error must not stop clearing choices. */
+    });
+  }
+
+  async #clearOtherAccountData(
+    scope: MessageOutboxScope,
+    review: MessageOutboxReview | null,
+  ): Promise<void> {
+    await this.#clearLocalUserData(scope, review);
+    if (this.#browsingChoiceStorage) clearBrowserPreferences(this.#browsingChoiceStorage, scope);
   }
 
   async #clearSignOutSuppressionNow(id: DeploymentId): Promise<void> {
@@ -3513,7 +3654,10 @@ export class MobileClient {
       await this.#integrationAttempts.clear(id);
       await this.#notificationPreviews?.clear(id);
       await this.#operations
-        .run(() => this.#removeNow(id, { revoke: false, removed: false }))
+        .run(async () => {
+          const review = await this.#messageStorage.review?.({ only: id }).catch(() => null);
+          await this.#removeNow(id, { revoke: false, removed: false }, review ?? null);
+        })
         .catch(noop);
     }
   }

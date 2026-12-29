@@ -1781,10 +1781,10 @@ export async function createHostRuntime(
       onError: (error) => reportComputerUseSweepError(error),
       // A live session is a row on the machines list and a card in its Thread, so opening,
       // closing, or changing what it holds is a change to publish, and so is a phone's count.
-      onSessionsChanged: () => {
+      onSessionsChanged: (options) => {
         nativeMedia?.sourcesChanged();
-        announceResources("machine");
-        tabs?.changed();
+        if (options?.tabs !== false) tabs?.changed();
+        announceResources("machine", ...(options?.tabs === false ? [] : (["tab"] as const)));
       },
       onPresenceChanged: (ownerUserId, sessions) =>
         notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),

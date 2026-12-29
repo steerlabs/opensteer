@@ -58,6 +58,7 @@ export interface StagedAttachment {
   readonly mediaType: string;
   /** How the message names a large file once it is in the task's folder; null until then. */
   readonly mention: string | null;
+  readonly mentionPlace?: string | undefined;
   readonly name: string;
   /** How much of a large file is there, from 0 to 1. */
   readonly progress: number | null;
@@ -125,8 +126,28 @@ const noState: State = { items: noItems, notice: null };
 const fallbackMediaType = "application/octet-stream";
 const addAgain = "This file has to be added again.";
 
+/** A relative link belongs to one task or to one folder on one computer. */
+function mentionPlace(place: FileSearchPlace | null): string | undefined {
+  if (!place) return undefined;
+  return JSON.stringify(
+    "threadId" in place
+      ? ["thread", place.threadId]
+      : ["folder", place.environmentId, place.folder],
+  );
+}
+
+export function draftFile(item: StagedAttachment): DraftFile {
+  return {
+    mediaType: item.mediaType,
+    name: item.name,
+    part: item.part,
+    ...(item.mention ? { mention: item.mention, mentionPlace: item.mentionPlace } : {}),
+    sizeBytes: item.sizeBytes,
+  };
+}
+
 /** Whether two saved file lists carry the same files, regardless of object key order. */
-function sameDraftFiles(first: readonly DraftFile[], second: readonly DraftFile[]): boolean {
+export function sameDraftFiles(first: readonly DraftFile[], second: readonly DraftFile[]): boolean {
   return (
     first.length === second.length &&
     first.every((file, index) => {
@@ -136,6 +157,7 @@ function sameDraftFiles(first: readonly DraftFile[], second: readonly DraftFile[
         file.name === other.name &&
         file.sizeBytes === other.sizeBytes &&
         file.mention === other.mention &&
+        file.mentionPlace === other.mentionPlace &&
         (file.part === null) === (other.part === null) &&
         file.part?.artifactId === other.part?.artifactId &&
         file.part?.mediaType === other.part?.mediaType &&
@@ -205,12 +227,16 @@ class StagedFiles {
       source: null,
     });
     if (part) this.#unchecked.push(localId);
-    const mention = file.mention ?? null;
+    const mention =
+      file.mentionPlace && (!this.#place || file.mentionPlace === mentionPlace(this.#place))
+        ? (file.mention ?? null)
+        : null;
     return {
       error: part || mention ? null : addAgain,
       localId,
       mediaType: file.mediaType,
       mention,
+      mentionPlace: mention ? file.mentionPlace : undefined,
       name: file.name,
       part: null,
       previewUrl: null,
@@ -218,7 +244,7 @@ class StagedFiles {
       retryable: false,
       sizeBytes: file.sizeBytes,
       slot: null,
-      status: part ? "checking" : mention ? "ready" : "failed",
+      status: part || (mention && !this.#place) ? "checking" : mention ? "ready" : "failed",
     };
   }
 
@@ -278,12 +304,26 @@ class StagedFiles {
 
   /** A task not started yet may move to another folder or computer: its large files go there. */
   moveTo(place: FileSearchPlace | null): void {
-    if (JSON.stringify(place) === JSON.stringify(this.#place)) return;
+    const destination = mentionPlace(place);
+    if (destination === mentionPlace(this.#place)) return;
     this.#place = place;
     for (const item of this.#state.items) {
       const record = this.#records.get(item.localId);
       if (!record?.large) continue;
-      this.#patch(item.localId, { mention: null, progress: null });
+      // The signed-in draft can arrive before the list of computers. Hold its link until
+      // the destination is known, even if a different attachment finishes in the meantime.
+      if (!place) {
+        record.controller?.abort();
+        record.controller = null;
+        if (item.mention || record.source)
+          this.#patch(item.localId, { status: "checking", error: null, progress: null });
+        continue;
+      }
+      if (item.mention && item.mentionPlace === destination) {
+        this.#patch(item.localId, { status: "ready", error: null });
+        continue;
+      }
+      this.#patch(item.localId, { mention: null, mentionPlace: undefined, progress: null });
       if (record.source) this.#upload(item.localId);
       else this.#patch(item.localId, { error: addAgain, retryable: false, status: "failed" });
     }
@@ -335,13 +375,9 @@ class StagedFiles {
   }
 
   #saveFiles(): void {
-    const files = this.#state.items.map((item) => ({
-      mediaType: item.mediaType,
-      name: item.name,
-      part: item.part ?? this.#records.get(item.localId)?.part ?? null,
-      ...(item.mention ? { mention: item.mention } : {}),
-      sizeBytes: item.sizeBytes,
-    }));
+    const files = this.#state.items.map((item) =>
+      draftFile({ ...item, part: item.part ?? this.#records.get(item.localId)?.part ?? null }),
+    );
     void composerDrafts
       .transaction((drafts) => {
         if (this.#asideFromDraft || sessions.get(this.#scope) !== this) return;
@@ -499,7 +535,12 @@ class StagedFiles {
       if (signal.aborted) return;
       record.controller = null;
       const mention = fileMention({ kind: "file", path });
-      this.#patch(localId, { mention, progress: null, status: "ready" });
+      this.#patch(localId, {
+        mention,
+        mentionPlace: mentionPlace(place),
+        progress: null,
+        status: "ready",
+      });
     } catch (error) {
       if (signal.aborted) return;
       record.controller = null;

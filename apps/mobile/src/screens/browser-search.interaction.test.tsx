@@ -758,9 +758,9 @@ it("adds to Favorites and removes from a tile's menu, keeps them, and leaves the
   expect(tiles(section("recent")).filter((label) => label.startsWith("Pixel 7"))).toEqual([]);
   // Unpinned from Pinned itself, the last one leaves it.
   await act(async () => {
-    const unpin = [...pinned.querySelectorAll<HTMLButtonElement>('[data-menu-action="pin"]')].find(
-      (each) => each.textContent === "Remove from Favorites",
-    )!;
+    const unpin = [
+      ...pinned.querySelectorAll<HTMLButtonElement>('[data-menu-action="unpin"]'),
+    ].find((each) => each.textContent === "Remove from Favorites")!;
     unpin.click();
   });
   await fromMenu("Pixel 7", "Remove from Favorites");
@@ -926,6 +926,77 @@ it("keeps a pin through the phone's own storage, so it is there after a restart"
   after.setScope({ deploymentId: "deployment", userId: "user" });
   expect(after.pinnedItems).toEqual(preferences.pinnedItems);
   expect(after.pinnedItems).toHaveLength(1);
+});
+
+it.each(["Trip budget", "news.example, Work"])(
+  "keeps %s when Add to Favorites is tapped as the saved list becomes readable",
+  async (name) => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    let locked = true;
+    let bytes = "";
+    const file = {
+      exists: true,
+      get size() {
+        return bytes.length;
+      },
+      textSync() {
+        if (locked) throw new Error("File protected");
+        return bytes;
+      },
+      create: vi.fn(),
+      writeSync(value: string) {
+        bytes = value;
+      },
+    };
+    const preferences = new BrowserPreferences(createBrowsingChoiceStorage(file));
+    Object.defineProperty(host, "browserPreferences", { value: preferences });
+    const w = await setup({ host, choice: null });
+    const scope = { deploymentId: "deployment", userId: "user" };
+    preferences.setScope(scope);
+    const trip = (await listed(host)).find((plugin) => plugin.name === "Trip budget")!;
+    const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+    visited(w, [["Work", "https://news.example/story"]]);
+    const saved = [pluginItemKey(trip.id), siteItemKey("https://news.example", work.id)];
+    bytes = JSON.stringify(
+      Object.fromEntries(
+        saved.map((item, i) => ["opensteer.pinned.v1:deployment:user:" + i, item]),
+      ),
+    );
+    await w.render();
+    await waitFor(appsLoaded, "the apps loaded");
+    expect(preferences.pinnedItems).toEqual([]);
+    const menu = tile(name).closest("[data-tile-menu]")!;
+    const add = menu.querySelector<HTMLButtonElement>("[data-menu-action]")!;
+    expect(add.textContent).toBe("Add to Favorites");
+
+    locked = false;
+    await act(async () => add.click());
+    const reopened = new BrowserPreferences(createBrowsingChoiceStorage(file));
+    reopened.setScope(scope);
+    expect(reopened.pinnedItems).toEqual(saved);
+    expect(preferences.pinnedItems).toEqual(saved);
+    expect(tiles(container.querySelector('[data-testid="new-tab-pinned"]')!)).toContain(name);
+  },
+);
+
+it("keeps Add and Remove distinct when a native Favorites menu spans a refresh", async () => {
+  const w = await setup();
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  const pinAction = () =>
+    tile("Trip budget")
+      .closest("[data-tile-menu]")!
+      .querySelector<HTMLButtonElement>("[data-menu-action]")!;
+  const add = pinAction();
+  expect(add.textContent).toBe("Add to Favorites");
+  const addId = add.dataset.menuAction;
+  const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
+  await act(async () => {
+    w.host.browserPreferences.pinnedItems = [pluginItemKey(trip.id)];
+  });
+  const remove = pinAction();
+  expect(remove.textContent).toBe("Remove from Favorites");
+  expect(remove.dataset.menuAction).not.toBe(addId);
 });
 
 it.each([

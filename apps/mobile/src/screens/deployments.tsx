@@ -655,10 +655,12 @@ export function DeploymentsScreen(): ReactNode {
             cloud: cloudIds.has(row.deploymentId),
             running: row.status === "connected",
           },
+          client,
+          deploymentId: row.deploymentId,
         },
-        () => {
+        (...review) => {
           setFailure(null);
-          void client.signOut(row.deploymentId).catch((error: unknown) => {
+          void client.signOut(row.deploymentId, ...review).catch((error: unknown) => {
             setFailure(failedLine(error, `Couldn't sign out of ${row.name}.`));
           });
         },

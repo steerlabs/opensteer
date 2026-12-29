@@ -222,3 +222,65 @@ it("explains a new copy until its first send", () => {
   expect(forkNotice({ ...thread, runQueued: true })).toBeNull();
   expect(forkNotice({ ...thread, latestRunStatus: "completed" })).toBeNull();
 });
+
+it("lets an edit run while a fork is still waiting", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  const firstFork = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+  vi.mocked(task.host.dispatch).mockReturnValueOnce(firstFork.promise as never);
+  try {
+    act(() => {
+      task.row().fork!("msg_2", true);
+    });
+    task.row().edit(message);
+    await task.confirm();
+    expect(task.sent()).toEqual([
+      expect.objectContaining({
+        type: "thread.rewind",
+        threadId: "thr_a",
+        messageId: "msg_1",
+        expectedRevision: "4",
+      }),
+    ]);
+    expect(task.log).toEqual(["thr_a restored Earlier words"]);
+  } finally {
+    await act(async () => {
+      firstFork.resolve({ type: "thread.fork", threadId: "thr_copy" });
+    });
+  }
+});
+
+it("forks another message while one waits, without asking twice for the same reply", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  vi.spyOn(task.host, "getSnapshot").mockReturnValue({
+    ...task.host.getSnapshot(),
+    replyFoldersAvailable: true,
+  });
+  const first = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+  const second = Promise.withResolvers<{ type: "thread.fork"; threadId: string }>();
+  vi.mocked(task.host.dispatch)
+    .mockReturnValueOnce(first.promise as never)
+    .mockReturnValueOnce(second.promise as never);
+  try {
+    act(() => {
+      task.row().fork!("msg_2", true);
+    });
+    act(() => {
+      task.row().fork!("msg_2", true);
+    });
+    expect(task.host.dispatch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      task.row().fork!("msg_3", true);
+    });
+    expect(task.host.dispatch).toHaveBeenCalledTimes(2);
+    expect(task.host.dispatch).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ type: "thread.fork", threadId: "thr_a", messageId: "msg_3" }),
+    );
+  } finally {
+    await act(async () => {
+      first.resolve({ type: "thread.fork", threadId: "thr_copy_1" });
+      second.resolve({ type: "thread.fork", threadId: "thr_copy_2" });
+    });
+  }
+});

@@ -1,5 +1,9 @@
 import { expect, test, vi } from "vitest";
-import { BrowserPreferences } from "@opensteer/client/host";
+import {
+  BrowserPreferences,
+  clearBrowserPreferences,
+  startPagePinLimit,
+} from "@opensteer/client/host";
 import { createBrowsingChoiceStorage } from "./browsing-choice-storage.js";
 
 const prior = "opensteer.browse-with.v2:prior";
@@ -312,5 +316,187 @@ test.each(["showSearchSuggestions", "suggestsManager"] as const)(
     expect(after[choice]).toBe(true);
     locked = false;
     expect(after[choice]).toBe(false);
+  },
+);
+
+const pin = "opensteer.pinned.v1:dep:alice:";
+const trip = "plugin:trip";
+const maps = "plugin:maps";
+const notes = "plugin:notes";
+const otherHome = { "opensteer.pinned.v1:dep2:alice:0": "plugin:mail" };
+const otherPerson = { "opensteer.pinned.v1:dep:bob:0": "plugin:files" };
+
+function choicesFile(saved: Record<string, string>) {
+  return {
+    saved,
+    exists: true,
+    locked: false,
+    get size() {
+      return JSON.stringify(this.saved).length;
+    },
+    textSync() {
+      if (this.locked) throw new Error("File protected");
+      return JSON.stringify(this.saved);
+    },
+    create: vi.fn(),
+    writeSync(text: string) {
+      this.saved = JSON.parse(text);
+    },
+  };
+}
+
+function preferencesFor(file: ReturnType<typeof choicesFile>) {
+  const preferences = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  preferences.setScope({ deploymentId: "dep", userId: "alice" });
+  return preferences;
+}
+
+test.each(["only", "except"])(
+  "sign-out commits one complete choice file for the %s scope",
+  (kind) => {
+    const file = choicesFile({
+      ...otherHome,
+      [pin + 0]: trip,
+      [pin + 1]: maps,
+      'opensteer.search-suggestions.v1:["dep","alice"]': "false",
+      "opensteer.browse-with.v2:dep:alice": '{"kind":"guest"}',
+      "opensteer.new-tab-place.v1:dep:alice": "apps",
+    });
+    const writes = vi.spyOn(file, "writeSync");
+    const storage = createBrowsingChoiceStorage(file);
+    clearBrowserPreferences(
+      storage,
+      kind === "only" ? { only: "dep" } : { except: new Set(["dep2"]) },
+    );
+    // Reopening immediately after the first replacement sees the complete sign-out.
+    expect(JSON.parse(writes.mock.calls[0]![0])).toEqual(otherHome);
+    expect(writes).toHaveBeenCalledOnce();
+    expect(file.saved).toEqual(otherHome);
+  },
+);
+
+test("favorites added during a blocked read follow the saved list on the next preference write", () => {
+  const file = choicesFile({ ...otherHome, ...otherPerson, [pin + 0]: trip, [pin + 1]: maps });
+  file.locked = true;
+  const prefs = preferencesFor(file);
+  prefs.togglePinnedItem(notes);
+  prefs.togglePinnedItem("plugin:keep");
+  prefs.togglePinnedItem("plugin:keep");
+  expect(prefs.pinnedItems).toEqual([notes]);
+  file.locked = false;
+  prefs.showSearchSuggestions = false;
+  expect(preferencesFor(file).pinnedItems).toEqual([trip, maps, notes]);
+  expect(prefs.pinnedItems).toEqual([trip, maps, notes]);
+  expect(file.saved).toMatchObject({ ...otherHome, ...otherPerson });
+});
+
+test("favorites after a blocked read keep their order and do not duplicate a saved item", () => {
+  const file = choicesFile({ [pin + 0]: trip, [pin + 1]: maps });
+  file.locked = true;
+  const prefs = preferencesFor(file);
+  prefs.togglePinnedItem(maps);
+  prefs.togglePinnedItem(notes);
+  file.locked = false;
+  expect(prefs.pinnedItems).toEqual([trip, maps, notes]);
+  expect(preferencesFor(file).pinnedItems).toEqual([trip, maps, notes]);
+});
+
+test("a full list stays intact after an addition during a blocked read", () => {
+  const full = Array.from({ length: startPagePinLimit }, (_, i) => "plugin:" + i);
+  const file = choicesFile(Object.fromEntries(full.map((item, i) => [pin + i, item])));
+  file.locked = true;
+  const prefs = preferencesFor(file);
+  prefs.togglePinnedItem(notes);
+  file.locked = false;
+  prefs.showSearchSuggestions = false;
+  expect(preferencesFor(file).pinnedItems).toEqual(full);
+  expect(prefs.pinnedItems).toEqual(full);
+});
+
+test("favorites first read while protected reappear on the next read", () => {
+  const file = choicesFile({ [pin + 0]: trip });
+  file.locked = true;
+  const prefs = preferencesFor(file);
+  const locked = prefs.pinnedItems;
+  expect(prefs.pinnedItems).toBe(locked);
+  file.locked = false;
+  expect(prefs.pinnedItems).toEqual([trip]);
+  expect(prefs.pinnedItems).toBe(prefs.pinnedItems);
+});
+
+test("sign-out clears pending additions with the saved choices in one write", () => {
+  const file = choicesFile({ ...otherHome, [pin + 0]: trip, [pin + 1]: maps });
+  file.locked = true;
+  const prefs = preferencesFor(file);
+  prefs.togglePinnedItem(notes);
+  const writes = vi.spyOn(file, "writeSync");
+  file.locked = false;
+  clearBrowserPreferences(prefs.storage!, { only: "dep" });
+  expect(writes).toHaveBeenCalledOnce();
+  expect(file.saved).toEqual(otherHome);
+});
+
+const setting = 'opensteer.search-suggestions.v1:["dep","alice"]';
+
+function nearlyFullFile() {
+  const saved: Record<string, string> = { [setting]: "false", ...otherHome };
+  // Leave less room than four new app pins, even once the small setting is removed.
+  for (let i = 0; i < 240; i++) {
+    const key = "opensteer.pinned.v1:home" + Math.floor(i / 12) + ":user:" + (i % 12);
+    saved[key] = "site:https://" + i + "." + "a".repeat(205) + ".example";
+  }
+  const file = choicesFile(saved);
+  expect(file.size).toBeLessThan(65_400);
+  const room = 65_400 - file.size;
+  for (const key of Object.keys(saved).slice(2, 2 + Math.ceil(room / 100))) {
+    saved[key] += "b".repeat(Math.min(65_400 - file.size, 100));
+  }
+  expect(file.size).toBe(65_400);
+  return file;
+}
+
+test.each(["at sign-out", "before sign-out"])(
+  "saves the whole sign-out when another Home's waiting additions exceed the limit %s",
+  (when) => {
+    const file = nearlyFullFile();
+    const kept = { ...file.saved };
+    delete kept[setting];
+    file.locked = true;
+    const prefs = preferencesFor(file);
+    prefs.setScope({ deploymentId: "dep2", userId: "alice" });
+    const added = Array.from({ length: 4 }, (_, i) => "plugin:" + i + "z".repeat(55));
+    for (const item of added) prefs.togglePinnedItem(item);
+    file.locked = false;
+    if (when === "before sign-out") void prefs.pinnedItems;
+    const writes = vi.spyOn(file, "writeSync");
+    clearBrowserPreferences(prefs.storage!, { only: "dep" });
+    expect(writes).toHaveBeenCalledOnce();
+    expect(file.saved).toEqual(kept);
+    expect(prefs.pinnedItems).toEqual(["plugin:mail", ...added]);
+
+    // Once space is available, a later save includes the waiting edits.
+    clearBrowserPreferences(prefs.storage!, { only: "home0" });
+    const reopened = preferencesFor(file);
+    reopened.setScope({ deploymentId: "dep2", userId: "alice" });
+    expect(reopened.pinnedItems).toEqual(["plugin:mail", ...added]);
+    expect(file.saved[setting]).toBeUndefined();
+  },
+);
+
+test.each([false, true])(
+  "keeps the saved profile across a restart while space is limited (another Home signs out: %s)",
+  (signOut) => {
+    const file = nearlyFullFile();
+    const work = { kind: "profile", profileId: "work" };
+    file.saved["opensteer.browse-with.v1:dep:alice"] = JSON.stringify(work);
+    expect(file.size).toBeLessThan(65_536);
+    const prefs = preferencesFor(file);
+    prefs.storage!.setItem("opensteer.new-tab-place.v1:dep3:alice", "界".repeat(100));
+    expect(prefs.browserChoice).toEqual(work);
+    if (signOut) {
+      clearBrowserPreferences(prefs.storage!, { only: "dep2" });
+      expect(file.saved["opensteer.pinned.v1:dep2:alice:0"]).toBeUndefined();
+    }
+    expect(preferencesFor(file).browserChoice).toEqual(work);
   },
 );

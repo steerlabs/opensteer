@@ -58,6 +58,8 @@ import { useFocusRescue } from "./workspace/occupant-marks.js";
 import { ComposerShelf, focusLastPiece } from "./composer-shelf/composer-shelf.js";
 import { useComposerShelf } from "./composer-shelf/use-composer-shelf.js";
 import {
+  draftFile,
+  sameDraftFiles,
   useStagedAttachments,
   type AttachmentTarget,
 } from "./attachments/use-staged-attachments.js";
@@ -506,7 +508,7 @@ export function Composer({
     return () => cancelAnimationFrame(frame);
   }, [context, restore, restoreAttachments]);
 
-  const uploadsPending = staged.items.some((item) => item.part === null && item.mention === null);
+  const uploadsPending = staged.items.some((item) => item.status !== "ready");
   const chips = context?.chips ?? [];
   // A place the draft picked up by itself does not make a message on its own.
   const explicitPlaces = chips.some((chip) => !chip.auto);
@@ -625,13 +627,7 @@ export function Composer({
                 quote,
                 workspaceTarget,
                 places: context?.parts(),
-                files: staged.items.map(({ mediaType, name, part, mention, sizeBytes }) => ({
-                  mediaType,
-                  name,
-                  part,
-                  ...(mention ? { mention } : {}),
-                  sizeBytes,
-                })),
+                files: staged.items.map(draftFile),
               },
               current,
             )
@@ -692,8 +688,7 @@ export function Composer({
             (source.places?.length
               ? JSON.stringify(source.places) !== JSON.stringify(places)
               : explicitPlaces) ||
-            JSON.stringify(source.files.map((file) => file.part?.artifactId ?? file.mention)) !==
-              JSON.stringify(carried.map((item) => item.part?.artifactId ?? item.mention)))
+            !sameDraftFiles(source.files, carried.map(draftFile)))
         )
           throw changedTaskDraft();
         sourceEditId = source?.editId;

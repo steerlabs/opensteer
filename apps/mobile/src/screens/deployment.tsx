@@ -129,10 +129,12 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
                 cloud: cloudIds.has(deploymentId),
                 running: currentRow.status === "connected",
               },
+        client,
+        deploymentId,
       },
-      () =>
+      (...review) =>
         run(
-          () => client.signOut(deploymentId),
+          () => client.signOut(deploymentId, ...review),
           "Sign-out didn’t finish. Try again while this computer is reachable.",
         ),
     );

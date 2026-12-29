@@ -368,7 +368,13 @@ function mobileClient(): MobileRoot {
         { whenQuiet, detailBudget: { entries: 64, bytes: 32 * 1024 * 1024 } },
       )
     : null;
+  const browsingChoiceStorage = mockRuntime
+    ? undefined
+    : createBrowsingChoiceStorage(
+        privateFiles.atomicTextFile(`${storageRoot}/browsing-choices.json`),
+      );
   const client: MobileClient = new MobileClient({
+    ...(browsingChoiceStorage ? { browsingChoiceStorage } : {}),
     clearPhoneBrowser(id) {
       clearPhoneBrowser(id);
       const active = client.getSnapshot().selection.deploymentId;
@@ -393,9 +399,7 @@ function mobileClient(): MobileRoot {
     hostPort:
       mockRuntime?.hostPort ??
       createNetworkHostPort({
-        browserPreferencesStorage: createBrowsingChoiceStorage(
-          new File(`${root}${storeName}/browsing-choices.json`),
-        ),
+        browserPreferencesStorage: browsingChoiceStorage!,
         ...(personalStreamCache ? { streamCache: () => personalStreamCache } : {}),
         localRunnerId: (deploymentId) => {
           const enrollment = phoneBrowserPlatform?.getEnrollment();

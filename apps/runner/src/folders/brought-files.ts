@@ -1,6 +1,5 @@
-import { constants } from "node:fs";
+import { constants, createReadStream, type BigIntStats } from "node:fs";
 import {
-  copyFile,
   link,
   lstat,
   mkdir,
@@ -18,6 +17,11 @@ import { noFollowFlag } from "@opensteer/shared/privateFiles";
 /** An upload nobody goes on with is kept this long, and so is the answer to a finished one. */
 const keptMs = 24 * 60 * 60_000;
 const finished = ".done";
+
+/** A name alone cannot distinguish a replacement carrying an older modification time. */
+function receipt(name: string, file: BigIntStats): string {
+  return [name, file.dev, file.ino, file.mtimeNs].join("\0");
+}
 
 export interface BroughtPiece {
   readonly uploadId: string;
@@ -75,19 +79,26 @@ export class BroughtFiles {
     }
     if (received < sizeBytes) return { received, name: null };
     const placed = await place(partial, await folder(), name);
-    await writeFile(partial + finished, placed, { mode: 0o600 });
+    await writeFile(partial + finished, receipt(placed.name, placed.file), { mode: 0o600 });
     await rm(partial, { force: true });
-    return { received, name: placed };
+    return { received, name: placed.name };
   }
 
   /** The name a finished upload got, while its file is where it was put, as it was put there. */
   async #stillThere(marker: string, sizeBytes: number, folder: () => Promise<string>) {
-    const finishedAt = await stat(marker).catch(() => null);
-    if (!finishedAt) return null;
-    const name = await readFile(marker, "utf8");
-    const file = await lstat(join(await folder(), name)).catch(() => null);
-    if (file?.isFile() && file.size === sizeBytes && file.mtimeMs <= finishedAt.mtimeMs)
-      return name;
+    const saved = await readFile(marker, "utf8").catch((error: unknown) => {
+      if (codeOf(error) === "ENOENT") return null;
+      throw error;
+    });
+    if (saved === null) return null;
+    // A filename cannot contain NUL. Receipts from older Runners hold only the name.
+    const separator = saved.indexOf("\0");
+    if (separator > 0) {
+      const name = saved.slice(0, separator);
+      const file = await lstat(join(await folder(), name), { bigint: true }).catch(() => null);
+      if (file?.isFile() && file.size === BigInt(sizeBytes) && saved === receipt(name, file))
+        return name;
+    }
     await rm(marker, { force: true });
     return null;
   }
@@ -124,26 +135,39 @@ async function append(path: string, at: number, bytes: Uint8Array): Promise<void
 }
 
 /** Puts the whole file into the folder as `name`, or `name 2` where one of that name is. */
-async function place(partial: string, folder: string, name: string): Promise<string> {
+async function place(partial: string, folder: string, name: string) {
   const extension = extname(name);
   const stem = basename(name, extension);
+  const original = await lstat(partial, { bigint: true });
   for (let count = 1; ; count++) {
     const chosen = count === 1 ? name : `${stem} ${count}${extension}`;
     const target = join(folder, chosen);
     try {
       await link(partial, target);
-      return chosen;
+      return { name: chosen, file: original };
     } catch (error) {
       if (codeOf(error) === "EEXIST") continue;
     }
-    // Another disk, or one without hard links: a copy, removed again if it cannot be finished.
+    // Another disk, or one without hard links. Read the copy's identity through the handle
+    // that wrote it, even if somebody replaces the name while the copy is finishing.
+    let copy;
     try {
-      await copyFile(partial, target, constants.COPYFILE_EXCL);
-      return chosen;
+      copy = await open(target, "wx");
     } catch (error) {
       if (codeOf(error) === "EEXIST") continue;
-      await rm(target, { force: true });
       throw error;
+    }
+    try {
+      await copy.writeFile(createReadStream(partial));
+      return { name: chosen, file: await copy.stat({ bigint: true }) };
+    } catch (error) {
+      const file = await copy.stat({ bigint: true }).catch(() => null);
+      const current = await lstat(target, { bigint: true }).catch(() => null);
+      if (file && current && file.dev === current.dev && file.ino === current.ino)
+        await rm(target, { force: true }).catch(() => undefined);
+      throw error;
+    } finally {
+      await copy.close();
     }
   }
 }

@@ -1438,7 +1438,8 @@ export async function pauseThreadQueueForStop(
     ? sql`input_queue_paused or not chat and exists (select 1 from thread_inputs waiting
         where waiting.thread_id = threads.id and waiting.policy <> 'report'
           and waiting.state in ('pending', 'claimed')
-          and not exists (select 1 from runs where runs.seed_input_id = waiting.message_id))`
+          and not exists (select 1 from runs where runs.seed_input_id = waiting.message_id
+            and runs.status in (${sql.join([...nonTerminalRunStatuses])})))`
     : sql`input_queue_paused or not chat`;
   await transaction
     .updateTable("threads")

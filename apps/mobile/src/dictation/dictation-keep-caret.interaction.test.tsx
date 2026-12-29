@@ -189,12 +189,18 @@ it("keeps dictated words visible and leaves the caret at their end while the dra
       emit({ type: "ended", reason: "completed", error: null });
     });
     const duringSave = nativeDocument();
+    const sending = speech.finishForSend();
+    const finished = vi.fn();
+    void sending.then(finished);
+    await act(async () => {});
+    expect(finished).not.toHaveBeenCalled();
 
     await act(async () => {
       files.releaseWrite();
       await drafts.flush();
     });
     const afterSave = nativeDocument();
+    await expect(sending).resolves.toEqual({ kind: "committed", text: "Check my calendar" });
 
     expect(afterSave).toMatchObject({
       value: "Check my calendar",

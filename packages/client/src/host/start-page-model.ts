@@ -429,7 +429,7 @@ function completionEntry(
     if (entry.typedCount <= 0) return false;
     const address = displayAddress(entry.url);
     return match === "exact"
-      ? address === normalized
+      ? sameDisplayAddress(address, text)
       : address.length > text.length && address.startsWith(normalized);
   });
   matches.sort((a, b) => b.typedCount - a.typedCount || b.lastVisitAt.localeCompare(a.lastVisitAt));

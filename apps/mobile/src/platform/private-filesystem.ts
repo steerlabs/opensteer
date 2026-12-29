@@ -8,11 +8,15 @@ import type { ListingPrivateFilesystem } from "@opensteer/client/connections";
 export interface DocumentFile {
   readonly exists: boolean;
   readonly uri: string;
+  readonly size: number;
+  textSync(): string;
   bytes(): Promise<Uint8Array>;
   create(options?: { readonly intermediates?: boolean; readonly overwrite?: boolean }): void;
   delete(): void;
   writeSync(content: string | Uint8Array): void;
 }
+
+type AtomicTextFile = Pick<DocumentFile, "exists" | "size" | "textSync" | "create" | "writeSync">;
 
 export interface DocumentDirectory {
   readonly exists: boolean;
@@ -109,7 +113,7 @@ export function isMissingDocument(error: unknown): boolean {
  */
 export function createDocumentPrivateFilesystem(
   filesystem: DocumentFilesystem,
-): ListingPrivateFilesystem {
+): ListingPrivateFilesystem & { atomicTextFile(path: string): AtomicTextFile } {
   const root = filesystem.root.endsWith("/") ? filesystem.root : `${filesystem.root}/`;
   const decodedRoot = fullyDecoded(root);
 
@@ -131,6 +135,7 @@ export function createDocumentPrivateFilesystem(
   };
 
   const parentOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+  const exists = (file: DocumentFile) => file.exists;
 
   const remove = (uri: string): void => {
     const file = filesystem.file(uri);
@@ -157,14 +162,14 @@ export function createDocumentPrivateFilesystem(
    * the interrupted first write of a file that never existed — discarded,
    * because publishing half a document is worse than not creating it.
    */
-  const settle = (uri: string): boolean => {
-    if (filesystem.file(uri).exists) {
+  const settle = (uri: string, available = exists): boolean => {
+    if (available(filesystem.file(uri))) {
       remove(stagedUri(uri));
       remove(supersededUri(uri));
       return true;
     }
-    const committed = filesystem.file(supersededUri(uri)).exists;
-    return finishJournal(uri, committed, committed && filesystem.file(stagedUri(uri)).exists);
+    const committed = available(filesystem.file(supersededUri(uri)));
+    return finishJournal(uri, committed, committed && available(filesystem.file(stagedUri(uri))));
   };
 
   const readBytes = async (file: DocumentFile): Promise<Uint8Array | null> => {
@@ -187,8 +192,53 @@ export function createDocumentPrivateFilesystem(
     return finishJournal(uri, committed, useStaged);
   };
 
+  // A protected file can report exists=false. Only a missing-file error means it is absent.
+  const presentSync = (file: DocumentFile): boolean => {
+    if (file.exists) return true;
+    try {
+      file.textSync();
+      return true;
+    } catch (error) {
+      if (isMissingDocument(error)) return false;
+      throw error;
+    }
+  };
+
+  const writeAtomic = (path: string, content: string | Uint8Array, available = exists) => {
+    const uri = within(path);
+    filesystem.directory(parentOf(uri)).create({ idempotent: true, intermediates: true });
+    // Finish an interrupted write before staging anything over it.
+    settle(uri, available);
+    const staged = filesystem.file(stagedUri(uri));
+    staged.create({ overwrite: true });
+    staged.writeSync(content);
+    if (available(filesystem.file(uri))) filesystem.replace(uri, supersededUri(uri));
+    filesystem.replace(stagedUri(uri), uri);
+    remove(supersededUri(uri));
+  };
+
   return {
     root,
+
+    // Preferences read the size before the text and need to know immediately if a save fails.
+    atomicTextFile(path) {
+      const uri = within(path);
+      const current = () => {
+        settle(uri, presentSync);
+        return filesystem.file(uri);
+      };
+      return {
+        get exists() {
+          return current().exists;
+        },
+        get size() {
+          return current().size;
+        },
+        textSync: () => current().textSync(),
+        create: (options) => current().create(options),
+        writeSync: (content) => writeAtomic(uri, content, presentSync),
+      };
+    },
 
     async directoryEmpty(path): Promise<boolean> {
       const directory = filesystem.directory(within(path));
@@ -248,17 +298,7 @@ export function createDocumentPrivateFilesystem(
     },
 
     async writeFileAtomic(path, content): Promise<void> {
-      const uri = within(path);
-      filesystem.directory(parentOf(uri)).create({ idempotent: true, intermediates: true });
-      // An earlier write that was interrupted is finished before this one
-      // starts, so its committed content cannot be destroyed by staging over it.
-      settle(uri);
-      const staged = filesystem.file(stagedUri(uri));
-      staged.create({ overwrite: true });
-      staged.writeSync(content);
-      if (filesystem.file(uri).exists) filesystem.replace(uri, supersededUri(uri));
-      filesystem.replace(stagedUri(uri), uri);
-      remove(supersededUri(uri));
+      writeAtomic(path, content);
     },
 
     async writeFileExclusive(path, content): Promise<void> {

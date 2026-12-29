@@ -1752,11 +1752,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
   const popUps = usePopUps();
+  const inViewRef = useRef(inView);
+  inViewRef.current = inView;
   const historyActions = useTaskHistory(
     hostClient,
     threadId,
     thread,
-    onOpenThread,
+    (...args) => {
+      if (navigation.isFocused() && inViewRef.current) onOpenThread(...args);
+    },
     popUps.failed,
     (accept) =>
       Alert.alert(rewindQuestion, rewindDescription, [

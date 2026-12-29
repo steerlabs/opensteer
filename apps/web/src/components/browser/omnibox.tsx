@@ -278,6 +278,7 @@ export function useOmnibox(options: {
       ) {
         setRaw(completion);
         setCompletion(null);
+        setAcceptedCompletion(completion);
       }
     },
     onFocus: (event) => {

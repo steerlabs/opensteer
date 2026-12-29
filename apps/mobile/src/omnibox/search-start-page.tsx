@@ -164,14 +164,14 @@ export function SearchStartPage(props: {
     const listed = app === null ? null : (windows.get(app.thingId) ?? null);
     return [
       {
-        id: "pin",
+        id: pinned ? "unpin" : "pin",
         image: pinned ? "star.slash" : "star",
         // The platform menu has no line under an entry to say why it is off, so this stays
         // offered once Favorites is full and says why beside the field instead of doing nothing.
         onPress: () => {
-          if (!pins.canPin(item.key)) return refuse(startPagePinLimitReason);
+          if (!hostClient.browserPreferences.setPinnedItem(item.key, !pinned))
+            return refuse(startPagePinLimitReason);
           dismiss();
-          pins.toggle(item.key);
         },
         title: pinned ? "Remove from Favorites" : "Add to Favorites",
       },

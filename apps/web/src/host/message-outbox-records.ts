@@ -1,6 +1,11 @@
 import { ClientOperationError } from "@opensteer/client/connections";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
-import type { ConsumedDraftRevision, MessageRecordStorage } from "@opensteer/client/host";
+import {
+  createMessageOutboxStorage,
+  type MessageOutboxReview,
+  type ConsumedDraftRevision,
+  type MessageRecordStorage,
+} from "@opensteer/client/host";
 
 export const browserDraftHandoffKey = (key: string): string => `draft-handoff:${key}`;
 
@@ -82,8 +87,42 @@ export async function forgetTaskStartJournals(): Promise<void> {
     .objectStore("scopes")
     .delete(IDBKeyRange.bound("task-start:", "task-start;"));
 }
+const localListeners = new Set<() => void>();
 const localLocks = new KeyedMutationQueue();
 const changeSignal = "opensteer:message-outbox:changed";
+
+/** Removes the reviewed messages and clears live outboxes. */
+export async function forgetBrowserMessageRecords(
+  review?: MessageOutboxReview | null,
+): Promise<void> {
+  if (typeof indexedDB !== "undefined") {
+    try {
+      const storage = createMessageOutboxStorage(browserMessageRecords({ notify: false }));
+      await storage.clear?.({ except: new Set() }, review);
+      const db = await database();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("scopes", "readwrite", { durability: "strict" });
+        const store = tx.objectStore("scopes");
+        store.delete(IDBKeyRange.bound("task-start:", "task-start;"));
+        store.delete(IDBKeyRange.bound("draft-handoff:", "draft-handoff;"));
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("Message storage failed."));
+      });
+    } catch {
+      /* Storage unavailable; still notify live outboxes. */
+    }
+  }
+  for (const listener of localListeners) listener();
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel("opensteer-message-outbox");
+      channel.postMessage("cleared");
+      channel.close();
+    } catch {
+      /* BroadcastChannel unavailable; local listeners were notified. */
+    }
+  }
+}
 
 export function browserMessageRecords({ notify = true } = {}): MessageRecordStorage {
   const locks = globalThis.navigator?.locks;
@@ -141,9 +180,11 @@ export function browserMessageRecords({ notify = true } = {}): MessageRecordStor
         if (event.key === changeSignal || event.key?.startsWith("opensteer:pending-send:"))
           listener();
       };
+      localListeners.add(changed);
       channel?.addEventListener("message", changed);
       window.addEventListener("storage", legacyChanged);
       return () => {
+        localListeners.delete(changed);
         channel?.removeEventListener("message", changed);
         channel?.close();
         window.removeEventListener("storage", legacyChanged);

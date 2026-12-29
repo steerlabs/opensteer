@@ -663,3 +663,35 @@ it("projects pruned firing output with an explicit notice instead of empty outpu
   expect(detail.occurrences[0]?.output).toBe("Opensteer no longer keeps this firing's output.");
   expect(detail.occurrences[1]?.output).toBeNull();
 });
+it("refreshes a queued run's label once a minute passes without a new read", async () => {
+  const f = fixture();
+  const summaries = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers;
+  const summary = summaries.find((s) => s.name === "Morning email summary")!;
+  const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+  let now = Date.parse("2026-11-01T12:00:00.000Z");
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const pending = {
+    ...wire.occurrences[0]!,
+    completedAt: null,
+    contactLostAt: null,
+    createdAt: new Date(now).toISOString(),
+    exitCode: null,
+    status: "pending" as const,
+  };
+  f.get.mockResolvedValue({ ok: true, data: { ...wire, occurrences: [pending] } });
+  const resource = schedulesClient(f.client).detail(summary.id);
+  const stop = resource.subscribe(() => {});
+  try {
+    const initial = await ready(resource.getSnapshot);
+    expect(initial.occurrences[0]?.outcome).toBe("Queued");
+    const sameMinute = resource.getSnapshot();
+    now += 10_000;
+    expect(resource.getSnapshot()).toBe(sameMinute);
+
+    now += 2 * 60_000;
+    expect(resource.getSnapshot().data?.occurrences[0]?.outcome).toBe("Waiting for its computer");
+  } finally {
+    stop();
+    nowSpy.mockRestore();
+  }
+});

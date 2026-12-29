@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  unwrapRpcResult,
+  type HostClient,
+  type MessageOutboxReview,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { useCompanyGated, useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
@@ -169,9 +174,9 @@ export function BrowserAccount({
     [email, portalOrigin],
   );
   if (phase === "leaving") return leaving;
-  const signOut = () => {
+  const signOut = (review: MessageOutboxReview | null) => {
     setPhase("leaving");
-    void endThisBrowsersSession(hostClient).then(
+    void endThisBrowsersSession(hostClient, review).then(
       () => {
         // A browser the website opened leaves through it, which ends its website sign-in too;
         // one at this Opensteer's own address is simply asked to sign in here again.
@@ -189,6 +194,7 @@ export function BrowserAccount({
         {signedIn && (phase === "asking" || phase === "failed") ? (
           <BrowserSignOutDialog
             failed={phase === "failed"}
+            hostClient={hostClient}
             onClose={() => setPhase("idle")}
             onConfirm={signOut}
             where={gated ? null : where}
@@ -200,12 +206,15 @@ export function BrowserAccount({
 }
 
 /** Ends only this browser's session, then forgets what this browser kept for the person. */
-async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
+async function endThisBrowsersSession(
+  hostClient: HostClient,
+  review: MessageOutboxReview | null,
+): Promise<void> {
   unwrapRpcResult(await hostClient.rpc["auth.signOut"]({}));
   forget(accountEmailKey);
   forget(agentsHomeKey);
   rememberSignedOutHere();
-  await clearLocalDraftsAndSetup();
+  await clearLocalDraftsAndSetup(review);
 }
 
 /**

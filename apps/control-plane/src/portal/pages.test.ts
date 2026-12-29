@@ -607,7 +607,7 @@ describe("the page that deletes an account", () => {
     const body = deleteAccountBody({ ...base, cloudComputer: true });
     for (const promise of [
       "Your Cloud Computer is deleted with it.",
-      "If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
       "Save any work you need to another computer first.",
       // The same promise as deleting only the Cloud Computer.
       cloudWords("cloud.delete.billing"),
@@ -638,7 +638,9 @@ describe("the page that deletes an account", () => {
     const body = accountDeletedBody({ cloudComputer: true });
     expect(body).toContain("Your Opensteer account is deleted");
     expect(body).toContain(escapeHtml("Opensteer is finishing your Cloud Computer’s deletion."));
-    expect(body).toContain("This includes any Linux workspace, its files and its workers.");
+    expect(body).toContain(
+      "This includes any Linux workspace (Ubuntu) it had, with its files and extra computers.",
+    );
     expect(body).toContain(escapeHtml(cloudWords("cloud.delete.billing")));
     expect(body).toContain(
       escapeHtml("payment details kept with Stripe for its subscription are deleted"),

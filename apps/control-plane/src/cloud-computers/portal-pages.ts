@@ -346,7 +346,7 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
     : failed
       ? "We couldn’t confirm the state of Linux. It may still be running."
       : sleeping
-        ? "Tasks and automations can wake Linux and incur charges. Keep it stopped to prevent automatic wakeups until you start it again."
+        ? "Tasks and automations can wake Linux, which can cost money. Keep it stopped to prevent automatic wakeups until you start it again."
         : pending
           ? "Check the status again in a moment."
           : (linuxIdleBlockerDetail(workspace) ?? "Opensteer stays online when Linux stops.");
@@ -364,7 +364,7 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
     </form>`;
   const start =
     state === "stopped" || failed
-      ? `<p class="lead">${alwaysOn ? (power ? "Once started, your computer stays on until you shut it down. " : "Once started, Linux stays on until you stop it. ") : ""}Running time can incur charges.</p>${form("start", power?.start ?? "Start Linux")}`
+      ? `<p class="lead">${alwaysOn ? (power ? "Once started, your computer stays on until you shut it down. " : "Once started, Linux stays on until you stop it. ") : ""}Running time can cost money.</p>${form("start", power?.start ?? "Start Linux")}`
       : "";
   let stop = "";
   if (state === "running" || failed || sleeping) {

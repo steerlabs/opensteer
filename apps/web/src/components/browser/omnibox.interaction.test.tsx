@@ -494,101 +494,110 @@ it("freezes rows when pointing at an already-active row that has no fillText", a
   expect(rows().map((row) => row.id)).toEqual(beforeIds);
 });
 
-it.each(["ArrowRight", "End"] as const)(
-  "preserves a mixed-case autocomplete completion destination after %s until the next edit",
-  async (acceptKey) => {
-    const host = new MockHostClient({ latencyMs: 0 });
-    client = host;
-    await host.load();
-    host.browserPreferences.showSearchSuggestions = false;
-    const snapshot = host.getSnapshot();
-    const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
-    const lastVisitAt = new Date().toISOString();
-    vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
-      entries: ["docs", "Docs"].map((path, at) => ({
-        profileId,
-        url: `https://www.example.com/${path}`,
-        title: "Example Docs",
-        typedCount: 2 - at,
-        visitCount: 2 - at,
-        lastVisitAt,
-      })),
-      icons: [],
-    });
-    await host.browserHistory.load(profileId);
-    const index = startPageIndex({ snapshot, places: [] });
-    const choose = vi.fn();
-    function Harness() {
-      const inputRef = useRef<HTMLInputElement>(null);
-      const controller = useOmnibox({
-        hostClient: host,
-        index,
-        choice: { kind: "profile", profileId },
-        inputRef,
-        onChoose: choose,
-        onFocusPage: () => undefined,
-      });
-      return (
-        <>
-          <input {...controller.inputProps} ref={inputRef} />
-          <OmniboxResults controller={controller} hostClient={host} />
-        </>
-      );
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => root?.render(<Harness />));
-    const input = container.querySelector("input")!;
-    await act(async () => input.focus());
+function visit(url: string, typedCount: number, lastVisitAt = "2026-10-18T12:00:00.000Z") {
+  return { url, title: "Example Docs", typedCount, visitCount: typedCount, lastVisitAt };
+}
 
-    // Typing mixed-case prefix "example.com/Do" completes to "example.com/Docs".
+async function addressBar(visits: ReturnType<typeof visit>[]) {
+  const host = new MockHostClient({ latencyMs: 0 });
+  client = host;
+  await host.load();
+  host.browserPreferences.showSearchSuggestions = false;
+  const snapshot = host.getSnapshot();
+  const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
+  vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
+    entries: visits.map((entry) => ({ ...entry, profileId })),
+    icons: [],
+  });
+  await host.browserHistory.load(profileId);
+  const index = startPageIndex({ snapshot, places: [] });
+  const choose = vi.fn();
+  function Harness() {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const controller = useOmnibox({
+      hostClient: host,
+      index,
+      choice: { kind: "profile", profileId },
+      inputRef,
+      onChoose: choose,
+      onFocusPage: () => undefined,
+    });
+    return (
+      <>
+        <input {...controller.inputProps} ref={inputRef} />
+        <OmniboxResults controller={controller} hostClient={host} />
+      </>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root?.render(<Harness />));
+  const input = container.querySelector("input")!;
+  await act(async () => input.focus());
+
+  async function edit(text: string) {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        input,
-        "example.com/Do",
-      );
-      input.setSelectionRange(14, 14);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.setSelectionRange(text.length, text.length);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(input.value).toBe("example.com/Docs");
-
-    // Accepting the completion with ArrowRight or End keeps the historical destination on Enter.
+  }
+  async function press(key: string) {
     await act(async () => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: acceptKey, bubbles: true }));
+      if (key === "click") {
+        input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      } else input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     });
-    expect(input.value).toBe("example.com/Docs");
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(choose).toHaveBeenLastCalledWith(
+  }
+  async function opens(url: string) {
+    await press("Enter");
+    expect(choose).toHaveBeenCalledTimes(1);
+    expect(choose).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: expect.objectContaining({
-          kind: "open-url",
-          url: "https://www.example.com/Docs",
-        }),
+        action: { kind: "open-url", url, target: { identity: { kind: "profile", profileId } } },
       }),
     );
+  }
+  return { input, edit, press, opens };
+}
 
-    // Editing after accepting clears the accepted completion and honors the explicit case-sensitive URL.
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        input,
-        "example.com/Docs2",
-      );
-      input.setSelectionRange(17, 17);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(choose).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        action: expect.objectContaining({
-          kind: "open-url",
-          url: "https://example.com/Docs2",
-        }),
-      }),
-    );
+const docs = "https://example.com/Docs";
+const wwwDocs = "https://www.example.com/Docs";
+const lookalikes = [visit("https://www.example.com/docs", 3), visit(docs, 1), visit(wwwDocs, 2)];
+
+it.each(["ArrowRight", "End", "click", "click reversed"])(
+  "opens the suggested mixed-case address after %s",
+  async (accept) => {
+    const reversed = accept === "click reversed";
+    const bar = await addressBar(reversed ? [...lookalikes].reverse() : lookalikes);
+    await bar.edit("example.com/Do");
+    expect(bar.input.value).toBe("example.com/Docs");
+    await bar.press(reversed ? "click" : accept);
+    expect(bar.input.value).toBe("example.com/Docs");
+    await bar.opens(wwwDocs);
   },
 );
+
+it.each(["www.", "WWW."])("keeps the typed %s host after a caret click", async (prefix) => {
+  const bar = await addressBar([visit("https://www.www.example.com/Docs", 3)]);
+  await bar.edit(prefix + "example.com/Do");
+  expect(bar.input.value).toBe(prefix + "example.com/Docs");
+  await bar.press("click");
+  expect(bar.input.value).toBe(prefix + "example.com/Docs");
+  await bar.opens(wwwDocs);
+});
+
+it.each([
+  ["example.com/Docs2", "https://example.com/Docs2"],
+  ["http://example.com/Docs", "http://example.com/Docs"],
+  ["HTTPS://example.com/Docs", docs],
+])("uses the edit to %s between a caret click and Enter", async (edit, expected) => {
+  const bar = await addressBar(lookalikes);
+  await bar.edit("example.com/Do");
+  await bar.press("click");
+  await bar.edit(edit);
+  await bar.opens(expected);
+});

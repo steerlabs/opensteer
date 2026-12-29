@@ -40,9 +40,9 @@ const attachment = {
   width: null,
 };
 
-function response(body: Buffer | object): IncomingMessage {
+function response(body: Buffer | object, statusCode = 200): IncomingMessage {
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
-  return Object.assign(Readable.from([bytes]), { statusCode: 200 }) as unknown as IncomingMessage;
+  return Object.assign(Readable.from([bytes]), { statusCode }) as unknown as IncomingMessage;
 }
 
 async function fixture(request: HostTransport["request"]) {
@@ -251,5 +251,36 @@ describe("Runner attachment delivery", () => {
       `/v1/runner/attachments/${attachment.id}/content`,
     ]);
     expect(await readdir(join(directory, attachment.id))).toEqual([]);
+  });
+
+  it("skips a failed earlier file that is not required, but still refuses when required or cancelled", async () => {
+    const earlier = { ...attachment, id: createId("attachment"), name: "earlier.txt" };
+    const request = vi.fn<HostTransport["request"]>(async (path) =>
+      path.includes(earlier.id) ? response({}, 404) : response(bytes),
+    );
+    const cache = await fixture(request);
+    const resolved = await cache.prepare(
+      prepare({ complete: true, inventory: [earlier, attachment] }, [attachment.id]),
+    );
+    expect([...resolved.keys()]).toEqual([attachment.id]);
+    expect(await readFile(resolved.get(attachment.id)!.path)).toEqual(bytes);
+
+    await expect(
+      cache.prepare(prepare({ complete: true, inventory: [earlier, attachment] }, [earlier.id])),
+    ).rejects.toMatchObject({ kind: "refused", status: 404 });
+
+    const cancelled = new AbortController();
+    const abortRequest = vi.fn<HostTransport["request"]>(async (_path, init) => {
+      cancelled.abort(new Error("cancelled"));
+      init?.signal?.throwIfAborted();
+      return response(bytes);
+    });
+    const abortCache = await fixture(abortRequest);
+    await expect(
+      abortCache.prepare({
+        ...prepare({ complete: true, inventory: [earlier] }, []),
+        signal: cancelled.signal,
+      }),
+    ).rejects.toThrow("cancelled");
   });
 });

@@ -623,130 +623,186 @@ export class TriggerStore {
         message: "Automation update requires at least one of name, script, or source",
       });
     }
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      input = (
-        await admitTriggerActor(transaction, input.ownerId, input, {
-          triggerId: input.triggerId,
-        })
-      ).input;
-      await lockWatchAnchorPlacementForTrigger(transaction, input.triggerId);
-      const trigger = await lockTriggerForMutation(transaction, input);
-      // Its program would run in the person's Agent home: nothing of it is set, or made to run
-      // again, from such a lineage.
-      if (
-        trigger.originConnectionId !== null &&
-        !(await lineagePersonalContext(transaction, trigger.originConnectionId))
-      )
-        throw noProgramWithoutPersonalContext();
-      await requireTriggerExecutionAuthority(transaction, trigger);
-      if (trigger.status === "archived") throw conflict("Archived automations cannot be changed");
-      if (trigger.currentRevisionId !== input.expectedRevisionId) {
-        throw conflict("Automation revision changed; read it again before updating");
-      }
-      const current = await transaction
-        .selectFrom("triggerRevisions")
-        .selectAll()
-        .select(executableProgram.as("executable"))
-        .where("id", "=", trigger.currentRevisionId)
-        .executeTakeFirstOrThrow();
-      const source = TriggerSourceSchema.parse(input.source ?? current.source);
-      if (source.kind !== trigger.kind) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: "An automation cannot change between schedule, webhook, and watch sources",
-        });
-      }
-      validateSource(source);
-      const nextScript =
-        input.script !== undefined
-          ? AutomationScriptSchema.parse(input.script)
-          : current.script !== null
-            ? AutomationScriptSchema.parse(current.script)
-            : null;
-      if (!nextScript) {
-        throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
-      }
-      const revisionId = createId("triggerRevision");
-      const now = new Date();
-      await transaction
-        .insertInto("triggerRevisions")
-        .values({
-          createdAt: now,
-          createdBy: input.ownerId,
-          createdByThreadId: input.actorThreadId,
-          id: revisionId,
-          ordinal: current.ordinal + 1,
-          script: jsonValue(nextScript),
-          source: jsonValue(source),
-          triggerId: trigger.id,
-        })
-        .execute();
-      // A new source re-arms the clock the way a resume does: an elapsed
-      // one-shot stays elapsed. A repair also skips missed ticks, keeping
-      // a future next run (including a manual reschedule).
-      const rearmed =
-        input.source !== undefined ||
-        (!current.executable && trigger.nextFireAt !== null && trigger.nextFireAt <= now)
-          ? {
-              nextFireAt:
-                trigger.status === "active" && source.kind === "schedule"
-                  ? resumedScheduleFireAt(source.schedule, now)
-                  : null,
-            }
-          : {};
-      const updated = await transaction
-        .updateTable("triggers")
-        .set({
-          ...(input.script !== undefined
-            ? trigger.pauseReason === TRIGGER_SCRIPT_UPDATE_REASON
-              ? { pauseReason: null }
-              : trigger.pauseReason === TRIGGER_WEBHOOK_UPDATE_REASON
-                ? { pauseReason: TRIGGER_WEBHOOK_ADDRESS_REPLACED_REASON }
-                : {}
-            : {}),
-          currentRevisionId: revisionId,
-          ...(input.name === undefined
-            ? {}
-            : {
-                name: outsideName(input.name, 160) || trigger.name,
-              }),
-          ...rearmed,
-          updatedAt: now,
-        })
-        .where("id", "=", trigger.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      // A new script can make a waiting schedule runnable at its existing time,
-      // so any update that leaves one armed re-arms the scheduler.
-      if (updated.kind === "schedule" && updated.status === "active" && updated.nextFireAt)
-        await wakeTriggerSchedules(transaction);
-      if (trigger.kind === "watch") {
-        await stopActiveWatchActivation(transaction, trigger.id, now);
-        if (updated.status === "active") {
-          const anchor = await transaction
-            .selectFrom("threads")
-            .select("environmentId")
-            .where("id", "=", trigger.anchorThreadId)
-            .executeTakeFirstOrThrow();
-          await createWatchActivation(transaction, {
-            anchorThreadId: trigger.anchorThreadId,
-            createdBy: trigger.createdBy,
-            environmentId: anchor.environmentId,
-            revisionId,
-            triggerId: trigger.id,
+    const mayMoveOneShot = input.source?.kind === "schedule" && input.source.schedule.kind === "at";
+    return commitPersonalMutation(
+      this.#database,
+      async (transaction) => {
+        input = (
+          await admitTriggerActor(transaction, input.ownerId, input, {
+            triggerId: input.triggerId,
+          })
+        ).input;
+        const pendingScheduledQuery = transaction
+          .selectFrom("triggerOccurrences")
+          .where("triggerId", "=", input.triggerId)
+          .where("status", "=", "pending")
+          .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
+          .orderBy("id", "asc");
+        const observedPending = mayMoveOneShot
+          ? await pendingScheduledQuery.select("id").forNoKeyUpdate().execute()
+          : [];
+        const heldOccurrences = new Set(observedPending.map(({ id }) => id));
+        await lockWatchAnchorPlacementForTrigger(transaction, input.triggerId);
+        const trigger = await lockTriggerForMutation(transaction, input);
+        // Its program would run in the person's Agent home: nothing of it is set, or made to run
+        // again, from such a lineage.
+        if (
+          trigger.originConnectionId !== null &&
+          !(await lineagePersonalContext(transaction, trigger.originConnectionId))
+        )
+          throw noProgramWithoutPersonalContext();
+        await requireTriggerExecutionAuthority(transaction, trigger);
+        if (trigger.status === "archived") throw conflict("Archived automations cannot be changed");
+        if (trigger.currentRevisionId !== input.expectedRevisionId) {
+          throw conflict("Automation revision changed; read it again before updating");
+        }
+        const current = await transaction
+          .selectFrom("triggerRevisions")
+          .selectAll()
+          .select(executableProgram.as("executable"))
+          .where("id", "=", trigger.currentRevisionId)
+          .executeTakeFirstOrThrow();
+        const currentSource = TriggerSourceSchema.parse(current.source);
+        const source =
+          input.source !== undefined ? TriggerSourceSchema.parse(input.source) : currentSource;
+        if (source.kind !== trigger.kind) {
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "An automation cannot change between schedule, webhook, and watch sources",
           });
         }
-      }
-      const revision = await transaction
-        .selectFrom("triggerRevisions")
-        .selectAll()
-        .where("id", "=", revisionId)
-        .executeTakeFirstOrThrow();
-      return {
-        revision: revisionFromRow(revision),
-        trigger: triggerFromRow(updated),
-      };
-    });
+        validateSource(source);
+        const nextScript =
+          input.script !== undefined
+            ? AutomationScriptSchema.parse(input.script)
+            : current.script !== null
+              ? AutomationScriptSchema.parse(current.script)
+              : null;
+        if (!nextScript) {
+          throw conflict(TRIGGER_SCRIPT_UPDATE_REASON);
+        }
+        const revisionId = createId("triggerRevision");
+        const now = new Date();
+        if (
+          mayMoveOneShot &&
+          currentSource.kind === "schedule" &&
+          currentSource.schedule.kind === "at" &&
+          source.kind === "schedule" &&
+          source.schedule.kind === "at" &&
+          Date.parse(source.schedule.at) !== Date.parse(currentSource.schedule.at) &&
+          resumedScheduleFireAt(source.schedule, now) !== null
+        ) {
+          const pendingScheduled = await pendingScheduledQuery
+            .select(["commandId", "id"])
+            .execute();
+          if (pendingScheduled.some(({ id }) => !heldOccurrences.has(id))) {
+            throw new TriggerOccurrenceSetChanged(
+              "Pending occurrences changed before Trigger fencing",
+            );
+          }
+          if (pendingScheduled.length > 0) {
+            await transaction
+              .selectFrom("commands")
+              .select("id")
+              .where(
+                "id",
+                "in",
+                pendingScheduled.map(({ commandId }) => commandId),
+              )
+              .orderBy("id", "asc")
+              .forNoKeyUpdate()
+              .execute();
+            const canceled = await cancelPendingCommandOccurrences(
+              transaction,
+              pendingScheduled,
+              { code: "canceled_by_reschedule", message: "Moved to a new time." },
+              now,
+              { includeUnsentDispatched: true },
+            );
+            if (canceled.length > 0) await wakeExecutionCommands(transaction);
+          }
+        }
+        await transaction
+          .insertInto("triggerRevisions")
+          .values({
+            createdAt: now,
+            createdBy: input.ownerId,
+            createdByThreadId: input.actorThreadId,
+            id: revisionId,
+            ordinal: current.ordinal + 1,
+            script: jsonValue(nextScript),
+            source: jsonValue(source),
+            triggerId: trigger.id,
+          })
+          .execute();
+        // A new source re-arms the clock the way a resume does: an elapsed
+        // one-shot stays elapsed. A repair also skips missed ticks, keeping
+        // a future next run (including a manual reschedule).
+        const rearmed =
+          input.source !== undefined ||
+          (!current.executable && trigger.nextFireAt !== null && trigger.nextFireAt <= now)
+            ? {
+                nextFireAt:
+                  trigger.status === "active" && source.kind === "schedule"
+                    ? resumedScheduleFireAt(source.schedule, now)
+                    : null,
+              }
+            : {};
+        const updated = await transaction
+          .updateTable("triggers")
+          .set({
+            ...(input.script !== undefined
+              ? trigger.pauseReason === TRIGGER_SCRIPT_UPDATE_REASON
+                ? { pauseReason: null }
+                : trigger.pauseReason === TRIGGER_WEBHOOK_UPDATE_REASON
+                  ? { pauseReason: TRIGGER_WEBHOOK_ADDRESS_REPLACED_REASON }
+                  : {}
+              : {}),
+            currentRevisionId: revisionId,
+            ...(input.name === undefined
+              ? {}
+              : {
+                  name: outsideName(input.name, 160) || trigger.name,
+                }),
+            ...rearmed,
+            updatedAt: now,
+          })
+          .where("id", "=", trigger.id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        // A new script can make a waiting schedule runnable at its existing time,
+        // so any update that leaves one armed re-arms the scheduler.
+        if (updated.kind === "schedule" && updated.status === "active" && updated.nextFireAt)
+          await wakeTriggerSchedules(transaction);
+        if (trigger.kind === "watch") {
+          await stopActiveWatchActivation(transaction, trigger.id, now);
+          if (updated.status === "active") {
+            const anchor = await transaction
+              .selectFrom("threads")
+              .select("environmentId")
+              .where("id", "=", trigger.anchorThreadId)
+              .executeTakeFirstOrThrow();
+            await createWatchActivation(transaction, {
+              anchorThreadId: trigger.anchorThreadId,
+              createdBy: trigger.createdBy,
+              environmentId: anchor.environmentId,
+              revisionId,
+              triggerId: trigger.id,
+            });
+          }
+        }
+        const revision = await transaction
+          .selectFrom("triggerRevisions")
+          .selectAll()
+          .where("id", "=", revisionId)
+          .executeTakeFirstOrThrow();
+        return {
+          revision: revisionFromRow(revision),
+          trigger: triggerFromRow(updated),
+        };
+      },
+      (error) => error instanceof TriggerOccurrenceSetChanged,
+    );
   }
   async setStatus(input: {
     readonly actorThreadId: ThreadId | null;
@@ -1010,36 +1066,11 @@ export class TriggerStore {
                   ? "Automation occurrence was canceled when the automation was archived"
                   : "Automation occurrence was canceled when the automation was paused",
             };
-            for (const row of pending) {
-              const command = await transaction
-                .updateTable("commands")
-                .set({
-                  lastError: jsonValue(cancellation),
-                  status: "failed",
-                  updatedAt: now,
-                })
-                .where("id", "=", row.commandId)
-                .where((eb) =>
-                  eb.or([
-                    eb("status", "=", "pending"),
-                    eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
-                  ]),
-                )
-                .executeTakeFirst();
-              if (command.numUpdatedRows !== 1n) continue;
-              await transaction
-                .updateTable("triggerOccurrences")
-                .set({
-                  completedAt: now,
-                  error: jsonValue(cancellation),
-                  status: "canceled",
-                  updatedAt: now,
-                })
-                .where("id", "=", row.id)
-                .where("status", "=", "pending")
-                .execute();
-              canceledOccurrenceIds.push(row.id);
-            }
+            canceledOccurrenceIds.push(
+              ...(await cancelPendingCommandOccurrences(transaction, pending, cancellation, now, {
+                includeUnsentDispatched: true,
+              })),
+            );
           }
           if (lostPersonalRunning.length > 0) {
             // AA12: A person's own firing whose computer already lost contact settles to
@@ -2561,36 +2592,11 @@ export class TriggerStore {
             canceledOccurrenceIds.push(row.id);
             continue;
           }
-          const command = await transaction
-            .updateTable("commands")
-            .set({
-              lastError: jsonValue(cancellation),
-              status: "failed",
-              updatedAt: now,
-            })
-            .where("id", "=", row.commandId)
-            .where((eb) =>
-              input.stopRunning
-                ? eb.or([
-                    eb("status", "=", "pending"),
-                    eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
-                  ])
-                : eb("status", "=", "pending"),
-            )
-            .executeTakeFirst();
-          if (command.numUpdatedRows !== 1n) continue;
-          await transaction
-            .updateTable("triggerOccurrences")
-            .set({
-              completedAt: now,
-              error: jsonValue(cancellation),
-              status: "canceled",
-              updatedAt: now,
-            })
-            .where("id", "=", row.id)
-            .where("status", "=", "pending")
-            .execute();
-          canceledOccurrenceIds.push(row.id);
+          canceledOccurrenceIds.push(
+            ...(await cancelPendingCommandOccurrences(transaction, [row], cancellation, now, {
+              includeUnsentDispatched: input.stopRunning === true,
+            })),
+          );
         }
         if (canceledOccurrenceIds.length > 0) {
           await wakeExecutionCommands(transaction);
@@ -4122,6 +4128,48 @@ async function enqueueOccurrence(
     occurrence: occurrenceFromRow({ ...row, frameSentAt: null }),
     wasDuplicate: false,
   };
+}
+async function cancelPendingCommandOccurrences(
+  transaction: Transaction<DatabaseSchema>,
+  rows: readonly { readonly commandId: CommandId; readonly id: TriggerOccurrenceId }[],
+  cancellation: { readonly code: string; readonly message: string },
+  now: Date,
+  options: { readonly includeUnsentDispatched: boolean },
+): Promise<TriggerOccurrenceId[]> {
+  const canceledOccurrenceIds: TriggerOccurrenceId[] = [];
+  for (const row of rows) {
+    const command = await transaction
+      .updateTable("commands")
+      .set({
+        lastError: jsonValue(cancellation),
+        status: "failed",
+        updatedAt: now,
+      })
+      .where("id", "=", row.commandId)
+      .where((eb) =>
+        options.includeUnsentDispatched
+          ? eb.or([
+              eb("status", "=", "pending"),
+              eb.and([eb("status", "=", "dispatched"), eb("frameSentAt", "is", null)]),
+            ])
+          : eb("status", "=", "pending"),
+      )
+      .executeTakeFirst();
+    if (command.numUpdatedRows !== 1n) continue;
+    await transaction
+      .updateTable("triggerOccurrences")
+      .set({
+        completedAt: now,
+        error: jsonValue(cancellation),
+        status: "canceled",
+        updatedAt: now,
+      })
+      .where("id", "=", row.id)
+      .where("status", "=", "pending")
+      .execute();
+    canceledOccurrenceIds.push(row.id);
+  }
+  return canceledOccurrenceIds;
 }
 async function pendingScheduleOccurrenceExists(
   transaction: Transaction<DatabaseSchema>,

@@ -183,6 +183,8 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "thread-closed": "This task is closed.",
   "ai-not-on-main-computer":
     "The AI chosen for it isn't on the computer your agents run on now. Edit it and choose another one.",
+  "thread-folder-path":
+    "Edit the task and give the folder’s full path, or choose a folder inside Agent home.",
   "folder-left-in-cloud":
     "The folder chosen for it stayed on your Cloud Computer. Edit it and choose another one.",
   "draft-unverified": "The draft may have changed or been discarded. Edit to recover your message.",

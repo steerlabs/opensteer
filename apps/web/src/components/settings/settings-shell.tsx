@@ -35,7 +35,7 @@ const SettingsSections = lazy(() =>
   import("./settings-sections.js").catch(() => ({ default: SectionUnavailable })),
 );
 
-function SectionUnavailable({ section }: { readonly section: SettingsRouteSection }) {
+export function SectionUnavailable({ section }: { readonly section: SettingsRouteSection }) {
   return (
     <>
       <SectionHeader title={settingsItems[section].label} />

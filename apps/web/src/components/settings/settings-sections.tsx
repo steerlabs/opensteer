@@ -3,7 +3,7 @@ import { Route, Routes } from "react-router";
 import type { HostClient } from "@opensteer/client/host";
 import { settingsItems } from "./copy.js";
 import { SectionHeader, type SettingsView } from "./primitives.js";
-import type { SettingsRouteSection } from "./settings-shell.js";
+import { SectionUnavailable, type SettingsRouteSection } from "./settings-shell.js";
 import { MessagingPage } from "../messaging-page.js";
 import { AccountSection } from "./sections/account.js";
 import { AiEnginesSection } from "./sections/ai-engines.js";
@@ -26,7 +26,11 @@ const ExternalAgentsSection = lazy(() =>
 );
 
 // Nobody without a company loads it, but for a link that names one.
-const CompanySection = lazy(() => import("../company/company-page.js"));
+const CompanySection = lazy(() =>
+  import("../company/company-page.js").catch(() => ({
+    default: () => <SectionUnavailable section="company" />,
+  })),
+);
 
 export default function SettingsSections({
   section,

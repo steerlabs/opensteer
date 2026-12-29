@@ -507,7 +507,7 @@ export interface ComputerUseServiceOptions {
    * What a session opening, closing, or changing what it holds makes stale, and a phone's action
    * count, which its owner watches. A Mac's, Windows' or Linux app's count moves nothing by itself.
    */
-  readonly onSessionsChanged: () => void;
+  readonly onSessionsChanged: (options?: { readonly tabs?: boolean }) => void;
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
    * sessions. It is that person's to know, and to see at once. Acting on in the
@@ -660,7 +660,7 @@ export class ComputerUseService {
   readonly #idleMs: { readonly app: number; readonly display: number };
   readonly #machineOwners: ComputerUseServiceOptions["machineOwners"];
   readonly #now: () => number;
-  readonly #onSessionsChanged: () => void;
+  readonly #onSessionsChanged: ComputerUseServiceOptions["onSessionsChanged"];
   readonly #onAuthorityRevoked: ComputerUseServiceOptions["onAuthorityRevoked"];
   readonly #onSessionEnded: NonNullable<ComputerUseServiceOptions["onSessionEnded"]>;
   readonly #onPresenceChanged: NonNullable<ComputerUseServiceOptions["onPresenceChanged"]>;
@@ -2941,7 +2941,7 @@ export class ComputerUseService {
     const elapsed = now - session.lastActivityNotifiedAt;
     if (elapsed >= this.#activityNotifyIntervalMs) {
       session.lastActivityNotifiedAt = now;
-      this.#onSessionsChanged();
+      this.#onSessionsChanged({ tabs: false });
       return;
     }
     if (session.activityTimer) return;
@@ -2954,7 +2954,7 @@ export class ComputerUseService {
       )
         return;
       session.lastActivityNotifiedAt = this.#now();
-      this.#onSessionsChanged();
+      this.#onSessionsChanged({ tabs: false });
     }, this.#activityNotifyIntervalMs - elapsed);
     session.activityTimer.unref();
   }

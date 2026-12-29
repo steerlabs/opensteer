@@ -155,7 +155,7 @@ describe("Cloud Computer website pages", () => {
     expect(active).toContain("Settings → AI");
     expect(active).toContain("Confirm shutdown");
     expect(active).toContain(words(cloudWords("cloud.personal.delete")));
-    expect(active).not.toContain("If you have a Linux workspace");
+    expect(active).not.toContain("If your Cloud Computer includes a Linux workspace (Ubuntu)");
   });
 
   it("offers sign-in with the price when signed out, and never a checkout form", () => {
@@ -332,7 +332,7 @@ describe("Cloud Computer website pages", () => {
   it("distinguishes idle sleep from a manual stop and warns that shutdown stops workers", () => {
     const asleep = linux("stopped", { autoWake: true });
     expect(asleep).toContain("Linux is sleeping");
-    expect(asleep).toContain("wake Linux and incur charges");
+    expect(asleep).toContain("wake Linux, which can cost money");
     expect(asleep).toContain("Any work held only in memory is lost.");
     expect(asleep).toContain('name="action" value="stop">Keep Linux stopped');
     expect(asleep).toContain('name="action" value="start">Start Linux');
@@ -340,7 +340,7 @@ describe("Cloud Computer website pages", () => {
     expect(stopped).toContain("Linux is stopped");
     expect(stopped).not.toContain("held only in memory");
     expect(stopped).toContain("stays on until you stop it");
-    expect(stopped).toContain("Running time can incur charges.");
+    expect(stopped).toContain("Running time can cost money.");
     expect(stopped).toContain('name="action" value="start"');
     expect(stopped).not.toContain('value="stop"');
     const working = linux("running", {
@@ -353,7 +353,7 @@ describe("Cloud Computer website pages", () => {
         },
       ],
     });
-    expect(working).toContain("stops and erases all running workers");
+    expect(working).toContain("stops and erases all running extra computers");
     expect(working).not.toContain("00000000-0000-4000-8000-000000000008");
     expect(working).toContain('name="action" value="stop">Confirm stop');
   });
@@ -389,7 +389,7 @@ describe("Cloud Computer website pages", () => {
     expect(body).not.toContain('action="/cloud-computer/suspend"');
     // Suspended views omit workspace data even if Linux still has a disk.
     expect(body).toContain(
-      "If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
     expect(body).toContain('action="/cloud-computer/delete"');
   });

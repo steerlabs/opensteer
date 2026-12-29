@@ -81,7 +81,10 @@ vi.mock("./deployment-gate.js", () => ({
 vi.mock("../ui/mobile-client-context.js", () => {
   const snapshot = () => ({ rows: [{ deploymentId: "dep_fixture", name: "Alex's Mac" }] });
   return {
-    useMobileClient: () => ({ signOut: state.signOut }),
+    useMobileClient: () => ({
+      countUnsent: () => ({ messages: 0, drafts: 0 }),
+      signOut: state.signOut,
+    }),
     useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
     useMobileState: snapshot,
   };
@@ -306,7 +309,7 @@ describe("one page for every kind of device", () => {
       if (remove?.kind !== "button") throw new Error("Device removal was not offered");
       await act(async () => remove.onPress());
       expect(state.alert).toHaveBeenCalledOnce();
-      expect(state.alert.mock.calls[0]![1]).not.toContain("incur charges");
+      expect(state.alert.mock.calls[0]![1]).not.toContain("cost money");
 
       const location = host.getSnapshot().environments.find((entry) => entry.runnerId === macBook)!;
       location.managedWorkspace = true;
@@ -314,7 +317,7 @@ describe("one page for every kind of device", () => {
       expect(state.alert).toHaveBeenCalledTimes(2);
       const message = state.alert.mock.calls[1]![1];
       expect(message).toContain("doesn’t stop Linux");
-      expect(message).toContain("incur charges");
+      expect(message).toContain("cost money");
       expect(message).toContain("Settings → Account → Opensteer Cloud Computer");
     });
   });

@@ -480,12 +480,12 @@ export function FirstMessageComposer(props: {
   };
   const finishingSend = useRef(false);
   const submit = (): void => {
-    if (!dictating) {
+    if (finishingSend.current) return;
+    if (!dictating && !speech.saving) {
       if (blocker?.choose === true) chooseThenSend();
       else props.onSend(null);
       return;
     }
-    if (finishingSend.current) return;
     finishingSend.current = true;
     void (async () => {
       try {

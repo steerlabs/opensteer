@@ -81,6 +81,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
   return {
     useMobileClient: () => ({
       accountSignOutRemoves: () => state.removal,
+      countUnsent: () => ({ messages: 0, drafts: 0 }),
       getSnapshot: () => ({ rows: state.rows }),
       refreshDirectory: vi.fn(async () => undefined),
       signInAccount: vi.fn(async () => undefined),

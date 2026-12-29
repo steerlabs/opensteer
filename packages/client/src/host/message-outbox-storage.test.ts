@@ -1,7 +1,7 @@
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { expect, it } from "vitest";
 import { createId } from "@opensteer/core";
-import { createMessageOutboxStorage } from "./message-outbox-storage.js";
+import { createMessageOutboxStorage, messageStorageFingerprint } from "./message-outbox-storage.js";
 import { clientLoginId, clientScopeKey } from "../connections/connection-controller.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
 import type { StoredMessage } from "./message-outbox.js";
@@ -178,4 +178,49 @@ it("finds a waiting or refused message's copies where the device keeps them now"
   // What was read is still the row on disk, so Edit and Delete still find it.
   const refused = rows[0]!;
   expect(await after.replace(scope, refused, { ...refused, phase: "restoring" })).toBe(true);
+});
+
+it("counts unreadable entries and preserves them when a readable neighbour is sent", async () => {
+  const scope = controlledClientSession().connection.getSnapshot().scope!;
+  const broken = { localId: "other", command: { type: "unavailable" }, extra: [1, "keep"] };
+  const reply: StoredMessage = {
+    localId: "reply",
+    command: {
+      type: "thread.sendMessage",
+      threadId: createId("thread"),
+      idempotencyKey: "reply",
+      delivery: "queue",
+      content: [{ type: "text", text: "hello" }],
+    },
+    createdAt: new Date().toISOString(),
+    order: 2,
+    attempted: false,
+    phase: "waiting",
+  };
+  const key = `message-outbox-v1-${messageStorageFingerprint(clientScopeKey(scope)!)}`;
+  let raw = JSON.stringify({ version: 1, scope: clientScopeKey(scope), entries: [broken, reply] });
+  const storage = createMessageOutboxStorage({
+    read: async () => raw,
+    write: async (_, value) => {
+      raw = value;
+    },
+    remove: async () => {
+      raw = "";
+    },
+    keys: async () => [key],
+  });
+  expect.soft(await storage.count!({ only: scope.deploymentId })).toBe(2);
+  expect(await storage.load(scope)).toEqual([reply]);
+  const claim = await storage.claim(
+    scope,
+    reply,
+    crypto.randomUUID(),
+    30000,
+    undefined,
+    () => true,
+  );
+  expect(claim).not.toBeNull();
+  await storage.remove(scope, reply.localId);
+  expect(JSON.parse(raw).entries).toEqual([broken]);
+  expect(await storage.count!({ only: scope.deploymentId })).toBe(1);
 });

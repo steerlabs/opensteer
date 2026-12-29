@@ -142,6 +142,9 @@ class AdapterSession {
   #leftOut: string | null = null;
   #noteChanged = false;
   #ready = false;
+  #reportRetry: ReturnType<typeof setTimeout> | undefined;
+  #reportTail = Promise.resolve();
+  #reportVersion = 0;
   #run: Promise<void> | undefined;
   #sayingNote = false;
   readonly #stop = new AbortController();
@@ -178,6 +181,7 @@ class AdapterSession {
 
   async close(): Promise<void> {
     this.#closed = true;
+    clearTimeout(this.#reportRetry);
     this.#stop.abort();
     for (const eventId of this.#waiting.keys()) this.#stopWaiting(eventId);
     await this.#run;
@@ -316,19 +320,41 @@ class AdapterSession {
     this.#sayingNote = false;
   }
 
-  async #report(
+  /** A quiet connection may have nothing else to tell the Home once it is ready. */
+  #report(
     status: "connecting" | "connected" | "needs-attention",
     detail: string | null,
     reason: ChannelConnectionIssueKind | null,
+    attempt = 0,
   ): Promise<void> {
-    await this.#host
-      .reportConnectionHealth({
-        connectionId: this.#descriptor.connectionId,
-        detail: detail?.trim().slice(0, 500) || null,
-        reason,
-        status,
-      })
-      .catch(() => undefined);
+    clearTimeout(this.#reportRetry);
+    const version = ++this.#reportVersion;
+    // Keep writes in order even when a retry is in flight as the status changes.
+    this.#reportTail = this.#reportTail.then(async () => {
+      if (this.#closed || version !== this.#reportVersion) return;
+      try {
+        await this.#host.reportConnectionHealth({
+          connectionId: this.#descriptor.connectionId,
+          detail: detail?.trim().slice(0, 500) || null,
+          reason,
+          status,
+        });
+      } catch (error) {
+        if (this.#closed || version !== this.#reportVersion) return;
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          typeof error.code === "string" &&
+          ["not_found", "bad_request", "forbidden", "unauthorized"].includes(error.code)
+        )
+          return;
+        this.#reportRetry = setTimeout(() => {
+          void this.#report(status, detail, reason, attempt + 1);
+        }, reconnectDelayMs(attempt));
+        this.#reportRetry.unref();
+      }
+    });
+    return this.#reportTail;
   }
 }
 

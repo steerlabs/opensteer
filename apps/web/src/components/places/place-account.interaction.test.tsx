@@ -93,7 +93,7 @@ it.each([
   expect(question).not.toContain("Nothing on this computer is deleted");
 });
 
-it("warns about possible draft loss even when the app cannot clear its drafts", async () => {
+it("warns about possible draft loss, and leaves none even when the app cannot clear its drafts", async () => {
   const key = composerDraftKey(
     { deploymentId: "studio", userId: "ada" },
     { kind: "task", draftId: "kept" },
@@ -106,9 +106,11 @@ it("warns about possible draft loss even when the app cannot clear its drafts", 
     const { close } = await show();
     const question = text();
     await click("Sign out");
-    expect(close).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(clear).toHaveBeenCalledOnce();
-    expect(composerDrafts.read(key)?.text).toBe("Still here");
+    expect(Object.keys(window.localStorage).some((name) => name.includes("composer-draft"))).toBe(
+      false,
+    );
     expect(question).not.toContain("Signing out clears");
     expect(question).toContain("You may lose unsent drafts and their attachments in this app.");
   } finally {
@@ -226,7 +228,7 @@ it("says the agents pause on the computer they run on, and keeps the confirmatio
   expect(close).not.toHaveBeenCalled();
   expect(confirm).toHaveBeenCalledOnce();
   await act(async () => stop.resolve());
-  expect(close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
 });
 
 it("requires a fresh confirmation if the list of what it leaves changes while the dialog is open", async () => {
@@ -257,7 +259,7 @@ it("stays open and says so when signing out doesn’t finish, then closes once i
   expect(text()).toContain("Signing out didn’t finish");
   expect(close).not.toHaveBeenCalled();
   await click("Sign out");
-  expect(close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
 });
 
 it("dismisses a stale confirmation if the signed-in account changes", async () => {

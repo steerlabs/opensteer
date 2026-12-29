@@ -1,4 +1,6 @@
+import { clearBrowserPreferences } from "@opensteer/client/host";
 import { describe, expect, it } from "vitest";
+import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { fileCheckpointStorage } from "../client/personal-checkpoint-files.js";
 import {
   checkpointRoot,
@@ -50,17 +52,21 @@ class MemoryDocumentFilesystem implements DocumentFilesystem {
       .map((path) => decodeURIComponent(path.slice(uri.length + 1)));
   };
 
+  private contents(uri: string): Uint8Array {
+    if (this.refused(uri)) throw new Error("You don’t have permission to view this file.");
+    const bytes = this.files.get(uri);
+    if (bytes === undefined) throw new Error(`${uri} does not exist.`);
+    return bytes;
+  }
+
   readonly file = (
     uri: string,
   ): DocumentFile & { write(content: string | Uint8Array): void | Promise<void> } => ({
     uri,
     exists: this.files.has(uri) && !this.refused(uri),
-    bytes: async () => {
-      if (this.refused(uri)) throw new Error("You don’t have permission to view this file.");
-      const bytes = this.files.get(uri);
-      if (bytes === undefined) throw new Error(`${uri} does not exist.`);
-      return bytes;
-    },
+    size: this.files.get(uri)?.byteLength ?? 0,
+    textSync: () => text(this.contents(uri)),
+    bytes: async () => this.contents(uri),
     create: (options) => {
       if (this.files.has(uri) && options?.overwrite !== true) {
         throw new Error(`${uri} already exists.`);
@@ -110,6 +116,84 @@ const dieAt = (platform: MemoryDocumentFilesystem, step: string): void => {
     if (current === step) throw new Error("The operating system stopped this app.");
   };
 };
+
+describe("the phone's browsing choices", () => {
+  const path = `${root}opensteer/browsing-choices.json`;
+  const first = "opensteer.pinned.v1:dep:user:0";
+  const second = "opensteer.pinned.v1:dep:user:1";
+  const saved = { [first]: "plugin:trip" };
+  const both = { ...saved, [second]: "plugin:maps" };
+  const choices = (platform: MemoryDocumentFilesystem) =>
+    createBrowsingChoiceStorage(createDocumentPrivateFilesystem(platform).atomicTextFile(path));
+
+  it("clears only the signed-out Home's Favorites after an interrupted replacement", async () => {
+    const { files, platform } = open();
+    const other = { "opensteer.pinned.v1:other:user:0": "plugin:notes" };
+    await files.writeFileAtomic(path, JSON.stringify({ ...saved, ...other }));
+    dieAt(platform, `replace:${path}.new`);
+    const updated = JSON.stringify({ ...both, ...other });
+    await expect(files.writeFileAtomic(path, updated)).rejects.toThrow(/stopped/u);
+    platform.interrupt = () => undefined;
+
+    clearBrowserPreferences(choices(platform), { only: "dep" });
+    expect([...platform.files.keys()]).toEqual([path]);
+    expect(JSON.parse(text(platform.files.get(path)!))).toEqual(other);
+    const reopened = choices(platform);
+    expect(reopened.keys()).toEqual(Object.keys(other));
+    expect(reopened.getItem(first)).toBeNull();
+    expect(reopened.getItem(second)).toBeNull();
+  });
+
+  it("keeps the previous Favorites after an interrupted write and retries on the next edit", () => {
+    const platform = new MemoryDocumentFilesystem();
+    platform.files.set(path, new TextEncoder().encode(JSON.stringify(saved)));
+    const before = choices(platform);
+    platform.interrupt = (step) => {
+      if (!step.startsWith("write:")) return;
+      const partial = JSON.stringify(both).slice(0, 20);
+      platform.files.set(step.slice("write:".length), new TextEncoder().encode(partial));
+      throw new Error("Storage full");
+    };
+    before.setItem(second, "plugin:maps");
+    expect(before.getItem(second)).toBe("plugin:maps");
+    platform.interrupt = () => undefined;
+    expect(choices(platform).getItem(first)).toBe("plugin:trip");
+    expect(choices(platform).getItem(second)).toBeNull();
+    const other = "opensteer.search-suggestions.v1:dep:user";
+    before.setItem(other, "off");
+    expect(JSON.parse(text(platform.files.get(path)!))).toEqual({ ...both, [other]: "off" });
+    expect([...platform.files.keys()]).toEqual([path]);
+  });
+
+  it("keeps edits when the phone cannot create its first file", () => {
+    const platform = new MemoryDocumentFilesystem();
+    const before = choices(platform);
+    dieAt(platform, `create:${path}`);
+    before.setItem(first, "plugin:trip");
+    before.setItem(second, "plugin:maps");
+    expect(platform.files.size).toBe(0);
+    platform.interrupt = () => undefined;
+    expect(before.getItem(second)).toBe("plugin:maps");
+    expect(JSON.parse(text(platform.files.get(path)!))).toEqual(both);
+    expect([...platform.files.keys()]).toEqual([path]);
+  });
+
+  it("settles a replacement after a protected first read", async () => {
+    const { files, platform } = open();
+    await files.writeFileAtomic(path, JSON.stringify(saved));
+    dieAt(platform, `replace:${path}.new`);
+    await expect(files.writeFileAtomic(path, JSON.stringify(both))).rejects.toThrow(/stopped/u);
+    platform.interrupt = () => undefined;
+    platform.refused = (uri) => uri === `${path}.old`;
+    const after = choices(platform);
+    expect(after.getItem(second)).toBeNull();
+    expect(platform.files.has(`${path}.new`)).toBe(true);
+    platform.refused = () => false;
+    expect(after.getItem(second)).toBe("plugin:maps");
+    expect(after.getItem(first)).toBe("plugin:trip");
+    expect([...platform.files.keys()]).toEqual([path]);
+  });
+});
 
 describe("checkpointRoot", () => {
   it("uses the native backup-excluded Application Support URL on iOS", () => {

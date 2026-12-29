@@ -20,6 +20,7 @@ import { AppUpdateAction } from "../app-update.js";
 import { PlaceList, plainStatus } from "./place-list.js";
 import { PlaceUpdate } from "./place-update.js";
 import { UseMyAccountDialog } from "./main-computer-entry.js";
+import { clearLocalDraftsAndSetup } from "./place-account.js";
 import { SignInScreen } from "./sign-in-screens.js";
 import {
   SetupSteps,
@@ -393,7 +394,11 @@ function DesktopWhere({
               </span>
             </div>
             <p className="account-choice__body">Its agents pick up where they left off.</p>
-            <button className="btn" onClick={() => run(() => bridge.signOut())} type="button">
+            <button
+              className="btn"
+              onClick={() => run(() => bridge.signOut().then(() => clearLocalDraftsAndSetup(null)))}
+              type="button"
+            >
               Sign in with it
             </button>
           </section>

@@ -120,7 +120,8 @@ export function useTaskHistory(
   const readScope = () => clientScopeKey(client.connection.getSnapshot().scope);
   const scope = useSyncExternalStore(client.connection.subscribe, readScope, readScope);
   const visit = useMemo(() => ({ client, threadId, scope }), [client, threadId, scope]);
-  const pending = useRef<typeof visit | null>(null);
+  const pendingForks = useRef(new WeakMap<typeof visit, Set<string>>());
+  const pendingEdit = useRef<typeof visit | null>(null);
   const key = JSON.stringify([scope, threadId]) + "\n";
   const waiting = () => [...openingReplies.keys()].some((id) => id.startsWith(key));
   const opening = useFileWakeNotice(
@@ -149,8 +150,11 @@ export function useTaskHistory(
     if (!task) return null;
     const fork = async (messageId: string, reply = false) => {
       const { open, failed } = current.current;
-      if (pending.current === visit || current.current.visit !== visit) return;
-      pending.current = visit;
+      if (current.current.visit !== visit) return;
+      const inFlight = pendingForks.current.get(visit) ?? new Set<string>();
+      if (inFlight.has(messageId)) return;
+      pendingForks.current.set(visit, inFlight);
+      inFlight.add(messageId);
       const withFiles =
         reply &&
         (openingReplies.has(key + messageId) || client.getSnapshot().replyFoldersAvailable);
@@ -169,7 +173,7 @@ export function useTaskHistory(
         const failure = refused(error, "fork this task");
         if (failure && current.current.visit === visit) failed(failure);
       } finally {
-        if (pending.current === visit) pending.current = null;
+        inFlight.delete(messageId);
       }
     };
     function edit(message: MessageEntry) {
@@ -180,8 +184,8 @@ export function useTaskHistory(
         return;
       }
       const rewind = async () => {
-        if (pending.current === visit || current.current.visit !== visit) return;
-        pending.current = visit;
+        if (pendingEdit.current === visit || current.current.visit !== visit) return;
+        pendingEdit.current = visit;
         try {
           const result = await client.dispatch({
             type: "thread.rewind",
@@ -202,7 +206,7 @@ export function useTaskHistory(
           const failure = refused(error, "edit this message");
           if (failure) failed(failure);
         } finally {
-          if (pending.current === visit) pending.current = null;
+          if (pendingEdit.current === visit) pendingEdit.current = null;
         }
       };
       confirmEdit(() => void rewind());

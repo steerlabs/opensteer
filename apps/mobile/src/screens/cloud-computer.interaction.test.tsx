@@ -248,8 +248,8 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(section("linux-workspace")).toBeUndefined();
     expect(section("points")?.rows.map((candidate) => candidate.label)).toEqual([
       "Works while your computer sleeps",
-      "A browser with a steady address",
-      "A snapshot every day",
+      "A browser of its own",
+      "A saved copy every day",
       "Your computer can join it",
     ]);
     // The stores' rules decide whether a phone may show a price; until then it shows none.
@@ -651,7 +651,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
     await press(row("power", "suspend"));
     expect(state.alerts.at(-1)?.title).toBe("Suspend Cloud Computer?");
     expect(state.alerts.at(-1)?.body).toContain("saved files and installed software stay on disk");
-    expect(state.alerts.at(-1)?.body).toContain("Linux sessions end and workers are erased.");
+    expect(state.alerts.at(-1)?.body).toContain(
+      "Its sessions end and its extra computers are erased.",
+    );
     expect(state.alerts.at(-1)?.body).toContain("You can lose unsaved work");
     expect(acted).not.toHaveBeenCalled();
     await act(async () =>
@@ -667,7 +669,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
   it("says the day a computer whose payment failed is deleted", async () => {
     await open("lapsed");
     expect(section("status")?.footer?.text).toMatch(
-      /^Your subscription needs attention\. Unless the payment is fixed, it’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\. If you have a Linux workspace,/u,
+      /^Your subscription needs attention\. Unless the payment is fixed, it’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\),/u,
     );
   });
 
@@ -788,7 +790,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       withoutOffer(async () => {
         await open("lapsed");
         expect(section("status")?.footer?.text).toMatch(
-          /^It’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\. If you have a Linux workspace, its files, installed software and workers are deleted too\.$/u,
+          /^It’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\), its files, installed software and extra computers are deleted too\.$/u,
         );
         expect(shown()).not.toMatch(/payment|subscription|Stripe|billing/iu);
       }));
@@ -837,7 +839,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
         expect(linux("workers").label).toBe("Extra computers for heavy work");
         await press(row("power", "delete"));
         expect(row("delete", "linux", state.sheet).label).toContain(
-          "files and workers will be deleted",
+          "files and extra computers will be deleted",
         );
         expect(shown()).not.toMatch(/checkout|payment|subscription|Stripe|billing|renew/iu);
       }));
@@ -1131,7 +1133,7 @@ describe("Mobile Linux workspace settings", () => {
     expect(linux("stop")).toMatchObject({ disabled: false });
     await press(linux("stop"));
     expect(acted).not.toHaveBeenCalled();
-    expect(state.alerts.at(-1)?.body).toContain("stops and erases all running workers");
+    expect(state.alerts.at(-1)?.body).toContain("stops and erases all running extra computers");
     const prompt = state.alerts.at(-1)!;
     expect(prompt.title).toBe("Stop Linux?");
     expect(prompt.body).toContain("programs and SSH sessions");
@@ -1179,7 +1181,7 @@ describe("Mobile Linux workspace settings", () => {
     expect(linux("always-on")).toMatchObject({
       detail: expect.stringContaining("If Linux stopped after being idle"),
     });
-    expect(linux("always-on")).toMatchObject({ detail: expect.stringContaining("charges") });
+    expect(linux("always-on")).toMatchObject({ detail: expect.stringContaining("cost money") });
     await update({ autoWake: true });
     expect(linux("status")).toMatchObject({
       label: "Linux is sleeping",

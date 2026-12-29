@@ -15,6 +15,7 @@ import {
 } from "./message-outbox.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostClientRequestError } from "./client.js";
+import { presentMessageDelivery } from "../feedback/client-issue.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
 import { startedTaskId, type OutboxCommand } from "./pending-send.js";
 import {
@@ -1454,4 +1455,115 @@ describe("durable outbox interleavings", () => {
       outbox.dispose();
     }
   });
+});
+
+it("loads a start in ~/x beside a reply and keeps its words for editing at send time", async () => {
+  vi.useFakeTimers();
+  const session = controlledClientSession();
+  session.change({ phase: "recovering" });
+  const scope = session.connection.getSnapshot().scope!;
+  const store = storage();
+  const reply: StoredMessage = {
+    localId: "reply",
+    command: command("reply"),
+    createdAt: new Date().toISOString(),
+    order: 2,
+    attempted: false,
+    phase: "waiting",
+  };
+  await store.port.put(scope, reply);
+  const [name, raw] = [...store.records][0]!;
+  const start = {
+    ...reply,
+    localId: "start",
+    order: 1,
+    command: {
+      type: "thread.start",
+      folder: "~/x",
+      idempotencyKey: "start",
+      content: [{ type: "text", text: "keep these words" }],
+    },
+  };
+  const record = JSON.parse(raw);
+  record.entries.unshift(start);
+  store.records.set(name, JSON.stringify(record));
+  expect(await store.port.load(scope)).toEqual([start, reply]);
+  expect(await store.port.count!({ only: scope.deploymentId })).toBe(2);
+  const sent: string[] = [];
+  const restore = vi.fn(async () => "restored" as const);
+  const outbox = createMessageOutbox({
+    session,
+    storage: store.port,
+    drafts: { restore },
+    dispatch: async (cmd) => {
+      sent.push(cmd.idempotencyKey);
+      return { messageId: createId("message"), threadId };
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outbox.getSnapshot().messages.map((row) => row.phase)).toEqual(["waiting", "waiting"]);
+    session.change({ phase: "ready", readyRevision: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(["reply"]);
+    expect(outbox.getSnapshot().messages).toMatchObject([
+      { command: start.command, phase: "rejected", rejection: { reason: "thread-folder-path" } },
+    ]);
+    expect(presentMessageDelivery(outbox.getSnapshot().messages[0]?.rejection)).toContain(
+      "choose a folder inside Agent home",
+    );
+    await outbox.restoreDraft("start");
+    expect(restore).toHaveBeenCalledOnce();
+    expect(await store.port.load(scope)).toEqual([]);
+  } finally {
+    outbox.dispose();
+  }
+});
+
+it("removes only the messages as counted, leaving an edit and a draft being restored", async () => {
+  const scope = controlledClientSession().connection.getSnapshot().scope!;
+  const { port } = storage();
+  const place = { only: scope.deploymentId };
+  const row = (key: string, order: number): StoredMessage => ({
+    localId: key,
+    command: command(key),
+    createdAt: new Date().toISOString(),
+    order,
+    phase: "waiting",
+    attempted: false,
+    localAttachmentUris: [`file:///private/${key}`],
+  });
+  const first = row("first", 1);
+  const next = row("next", 2);
+  const restoring = { ...row("restoring", 3), phase: "restoring" as const };
+  for (const entry of [first, next, restoring]) await port.put(scope, entry);
+  expect(await port.count!(place)).toBe(2);
+  const review = await port.review?.(place);
+  const edited = {
+    ...next,
+    command: { ...command("next"), content: [{ type: "text" as const, text: "new words" }] },
+  };
+  await port.put(scope, edited);
+  expect(await port.clear!(place, review)).toEqual([
+    { scope, command: first.command, localAttachmentUris: first.localAttachmentUris },
+  ]);
+  expect(await port.load(scope)).toEqual([edited, restoring]);
+});
+
+it("leaves waiting messages and their files alone without a review", async () => {
+  const scope = controlledClientSession().connection.getSnapshot().scope!;
+  const { port } = storage();
+  const saved = await port.put(scope, {
+    localId: "reading",
+    command: command("reading"),
+    createdAt: new Date().toISOString(),
+    order: 1,
+    phase: "waiting",
+    attempted: false,
+    localAttachmentUris: ["file:///private/reading"],
+  });
+  const place = { only: scope.deploymentId };
+  expect(await port.count!(place)).toBe(1);
+  expect.soft(await port.clear!(place)).toEqual([]);
+  expect(await port.load(scope)).toEqual([saved]);
 });

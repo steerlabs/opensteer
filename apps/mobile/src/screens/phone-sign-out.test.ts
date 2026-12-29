@@ -55,6 +55,7 @@ function account(
   const order: string[] = [];
   const client = {
     accountSignOutRemoves: vi.fn(() => removal),
+    countUnsent: () => ({ messages: 0, drafts: 0 }),
     getSnapshot: () => ({ rows }),
     signOutAccount: vi.fn(async (options: SignOutOptions = {}) => {
       await options.withdraw?.();

@@ -63,6 +63,7 @@ import {
 } from "../components/places/main-computer-entry.js";
 import { SetupOpening } from "../components/first-run/setup-opening.js";
 import {
+  clearAfterOtherAccount,
   SignOutDialog,
   SignOutProgress,
   SignOutRequestProvider,
@@ -307,10 +308,24 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // The one staleness policy in the app: a snapshot with a revision that is
     // not newer than the one on screen is dropped. Every surface below reads
     // this state, so no section can be shown a snapshot another section refused.
+    const show = (next: DeploymentAccessSnapshot) => {
+      if (!cancelled) setSnapshot((current) => acceptDesktopDeploymentSelection(current, next));
+    };
+    // What another account left here goes first. Until then nothing of this one is shown or opened.
+    let clearing: Promise<void> | null = null;
     const update = (next: DeploymentAccessSnapshot) => {
-      if (!cancelled) {
-        setSnapshot((current) => acceptDesktopDeploymentSelection(current, next));
+      const { account } = next;
+      if (!clearing && account.status === "signed-in" && account.issuer && account.subject) {
+        const cleared = clearAfterOtherAccount(account.issuer, account.subject);
+        if (cleared) {
+          clearing = cleared;
+          void cleared.then(() => {
+            clearing = null;
+          });
+        }
       }
+      if (clearing) void clearing.then(() => show(next));
+      else show(next);
     };
     const unsubscribe = bridge.onDeploymentAccessSnapshotChanged(update);
     void bridge
@@ -745,6 +760,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
               {signingOut && canSignOut ? (
                 <SignOutDialog
                   bridge={bridge}
+                  hostClient={hostClient}
                   mainName={mainName}
                   onClose={() => setSigningOut(false)}
                   onConfirm={() => bridge.signOut()}

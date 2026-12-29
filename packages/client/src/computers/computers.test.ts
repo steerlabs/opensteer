@@ -66,12 +66,12 @@ it("limits Linux removal advice to the exact managed Runner, even after a rename
   const online = deviceRemovalImpact(computer, profiles, [environment]);
   expect(online).toContain("browser profile Work");
   expect(online).toContain("doesn’t stop Linux");
-  expect(online).toContain("incur charges");
+  expect(online).toContain("cost money");
   expect(online).toContain("Settings → Account → Opensteer Cloud Computer");
 
   // Turning off Agents blocks wake and execution but leaves the machine running.
   const disabled = { ...environment, connected: false, can: { executeTasks: false } };
-  expect(deviceRemovalImpact(computer, [], [disabled])).toContain("incur charges");
+  expect(deviceRemovalImpact(computer, [], [disabled])).toContain("cost money");
 
   const ordinary = machine({ name: "Linux workspace" });
   const unchanged =

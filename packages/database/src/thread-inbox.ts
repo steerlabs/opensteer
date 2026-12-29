@@ -5493,7 +5493,11 @@ async function waitingAssignmentReturn(
     .where(({ not, exists, selectFrom }) =>
       not(
         exists(
-          selectFrom("runs").select("id").whereRef("seedInputId", "=", "threadInputs.messageId"),
+          // A Run stopped before it began gave its message back.
+          selectFrom("runs")
+            .select("id")
+            .whereRef("seedInputId", "=", "threadInputs.messageId")
+            .where("status", "in", nonTerminalRunStatuses),
         ),
       ),
     )
