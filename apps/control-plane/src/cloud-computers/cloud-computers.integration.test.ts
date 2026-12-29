@@ -1713,6 +1713,29 @@ integration("Cloud Computer Account service", () => {
     expect(await cloud.fleetEgress.assign(third.id, endpointId)).toEqual({ exitId: endpointId });
   });
 
+  it("calls a computer gone only when its own record says so", async () => {
+    const gone = (id: CloudComputerId) => cloud.check(id, { operation: "orphan" });
+    const { id } = await buy();
+    const desired = (await getDesired(id))!;
+    await bootable(desired);
+    expect((await complete(desired)).statusCode).toBe(200);
+    expect(await gone(id)).toBe(false);
+    await cloud.mutate(id, "delete");
+    expect(await gone(id)).toBe(false);
+    const unknown = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
+    expect(await gone(unknown)).toBe(false);
+
+    const deleted = {
+      phase: "deleted",
+      providerServerId: null,
+      ipv4: null,
+      observedIdentity: null,
+    } as const;
+    expect((await report((await getDesired(id))!, deleted)).statusCode).toBe(200);
+    expect(await gone(id)).toBe(true);
+    expect(await gone(unknown)).toBe(false);
+  });
+
   it("records delete before contacting Stripe and tombstones only after cancellation", async () => {
     const { id, account, order } = await buy();
     await bootable((await getDesired(id))!);
