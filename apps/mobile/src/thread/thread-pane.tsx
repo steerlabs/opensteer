@@ -12,9 +12,13 @@ import {
   useThreadTranscriptSelector,
   type ThreadTranscriptSnapshot,
 } from "@opensteer/client/react";
-import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
+import { draftSendKey, hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
 import { missingWorkAfterRestore } from "@opensteer/client/computers";
-import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
+import {
+  classifyClientFailure,
+  clientScopeKey,
+  isMissingClientResource,
+} from "@opensteer/client/connections";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
@@ -137,7 +141,7 @@ import {
 } from "react-native";
 import { canRespondToRequests } from "@opensteer/client/host";
 import { maxDraftPlaces, type ThreadDraftQuote } from "../client/thread-drafts.js";
-import type { ArtifactContentPart, ContentPart } from "@opensteer/core";
+import type { ArtifactContentPart, ContentPart, MessageView } from "@opensteer/core";
 import { useOpenPlace, useShowTab } from "../tabs/viewer-open.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -1754,6 +1758,40 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const popUps = usePopUps();
   const inViewRef = useRef(inView);
   inViewRef.current = inView;
+  const saveBeforeRewind = useCallback(
+    async (source: MessageView): Promise<boolean> => {
+      if (viewerUserId === null) return false;
+      const scope = hostClient.connection.getSnapshot().scope;
+      if (!scope || scope.deploymentId !== deploymentId || scope.viewerId !== viewerUserId) {
+        return false;
+      }
+      const outbox = hostMessageOutbox(hostClient);
+      const isQueued = (revision: string) => {
+        if (outbox === null) return false;
+        const outboxState = outbox.getSnapshot();
+        if (outboxState.loading || outboxState.issue !== null) return true;
+        const sendKey = draftSendKey(scope, threadId, revision);
+        return outboxState.messages.some((entry) => entry.localId === sendKey);
+      };
+      const kept = await drafts.saveRewind(deploymentId, viewerUserId, threadId, source, {
+        isQueued,
+      });
+      if (!kept) return false;
+      const afterScope = hostClient.connection.getSnapshot().scope;
+      if (
+        !afterScope ||
+        afterScope.deploymentId !== deploymentId ||
+        afterScope.viewerId !== viewerUserId ||
+        clientScopeKey(afterScope) !== clientScopeKey(scope)
+      ) {
+        return false;
+      }
+      setFocusDraft((value) => value + 1);
+      return true;
+    },
+    [deploymentId, drafts, hostClient, threadId, viewerUserId],
+  );
+  const rewindRestore = useMemo(() => ({ saveBeforeRewind }), [saveBeforeRewind]);
   const historyActions = useTaskHistory(
     hostClient,
     threadId,
@@ -1767,7 +1805,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         { text: "Cancel", style: "cancel" },
         { text: rewindAction, onPress: accept },
       ]),
-    (words) => sendAsNew(words, true),
+    rewindRestore,
   );
   const copyNotice = historyActions?.opening ?? (thread ? forkNotice(thread) : null);
   const listHeader = useMemo(

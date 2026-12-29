@@ -155,8 +155,6 @@ export interface AgentActivityPage {
   readonly nextBefore: string | null;
 }
 
-const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-
 /**
  * A day's heading as of `now`: "Today", "Yesterday", or the date. Apart from the history, so the
  * clock moving renames the days and leaves every entry as it was.
@@ -165,7 +163,9 @@ export function agentHistoryDayLabel(day: Pick<AgentHistoryDay, "when">, now: Da
   const named = day.when.toDateString();
   if (named === now.toDateString()) return "Today";
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toDateString();
-  return named === yesterday ? "Yesterday" : formatDate.format(day.when);
+  return named === yesterday
+    ? "Yesterday"
+    : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(day.when);
 }
 
 /** The history from every page of `connections.activity` read so far, grouped by day. */

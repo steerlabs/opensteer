@@ -2640,6 +2640,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         nodeId,
         String(snapshot.revision),
         client.nodeEvents,
+        itemId,
       ).find(({ id }) => id === itemId);
       if (item && expectedRevision !== undefined && expectedRevision !== item.revision)
         return {
@@ -2719,6 +2720,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
                 runId: row.runId,
                 author: row.author,
                 createdAt: row.createdAt,
+                sequence: row.sequence ?? item.position,
                 kind: row.messageKind,
                 content: mockMessageContent(row),
                 published: row.published ?? true,

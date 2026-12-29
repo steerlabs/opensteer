@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { MessageView } from "@opensteer/core";
 import { act, createElement, memo, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -26,7 +27,10 @@ afterEach(() => {
 
 const message = { id: "msg_1" } as MessageEntry;
 
-async function open(initial: { readonly threadId: string; readonly revision: string | undefined }) {
+async function open(
+  initial: { readonly threadId: string; readonly revision: string | undefined },
+  saveBeforeRewind?: (source: MessageView) => Promise<boolean>,
+) {
   const host = new MockHostClient({ latencyMs: 0 });
   client = host;
   await host.load();
@@ -55,10 +59,12 @@ async function open(initial: { readonly threadId: string; readonly revision: str
       (go) => {
         accept = go;
       },
-      async ({ text }) => {
-        log.push(`${threadId} restored ${text}`);
-        return true;
-      },
+      saveBeforeRewind
+        ? { saveBeforeRewind }
+        : async ({ text }) => {
+            log.push(`${threadId} restored ${text}`);
+            return true;
+          },
     );
     return createElement(TaskHistoryContext, { value }, createElement(Row));
   }
@@ -78,6 +84,105 @@ async function open(initial: { readonly threadId: string; readonly revision: str
     },
   };
 }
+
+const selected = {
+  ...message,
+  itemId: "row",
+  itemRevision: "8",
+  edit: { revision: 2, editedAt: "2026-01-01T00:00:00Z" },
+  body: "short preview",
+  previewTruncated: true,
+} as MessageEntry;
+const original = {
+  id: selected.id,
+  threadId: "thr_a",
+  kind: "input",
+  edit: selected.edit,
+  content: [{ type: "text", text: "  All the words after editing in the queue" }],
+};
+const full = {
+  threadId: "thr_a",
+  nodeId: null,
+  truncated: false,
+  item: { kind: "message", id: "row", revision: "8", messageId: selected.id, view: {} },
+  body: { kind: "message", message: original },
+};
+
+it.each([
+  undefined,
+  { ...full, truncated: true },
+  { ...full, body: null },
+  { ...full, body: { kind: "text", text: selected.body } },
+  { ...full, item: { ...full.item, revision: "9" } },
+  { ...full, body: { ...full.body, message: { ...original, id: "different" } } },
+  { ...full, body: { ...full.body, message: { ...original, edit: { revision: 1 } } } },
+])("keeps the chat when the selected full input is unavailable or stale (%#)", async (source) => {
+  const save = vi.fn(async () => true);
+  const task = await open({ threadId: "thr_a", revision: "4" }, save);
+  vi.spyOn(task.host, "readTranscriptItem").mockResolvedValue(source as never);
+  task.row().edit(selected);
+  await task.confirm();
+  expect(save).not.toHaveBeenCalled();
+  expect(task.sent()).toEqual([]);
+  expect(task.log).toHaveLength(1);
+});
+
+it("does not save a stale selection when the task moved during confirmation", async () => {
+  const save = vi.fn(async () => true);
+  const task = await open({ threadId: "thr_a", revision: "4" }, save);
+  vi.spyOn(task.host, "readTranscriptItem").mockResolvedValue(full as never);
+  task.row().edit(selected);
+  task.show({ threadId: "thr_a", revision: "5" });
+  await task.confirm();
+  expect(save).not.toHaveBeenCalled();
+  expect(task.sent()).toEqual([]);
+  expect(task.log).toHaveLength(1);
+});
+
+it.each(["refused", "lost", "saved", "failed", "aborted", "changed", "left"])(
+  "waits for the full input to be saved before one rewind (%s)",
+  async (outcome) => {
+    const pending = Promise.withResolvers<boolean>();
+    const save = vi.fn(() => pending.promise);
+    const task = await open({ threadId: "thr_a", revision: "4" }, save);
+    const read = vi.spyOn(task.host, "readTranscriptItem").mockResolvedValue(full as never);
+    if (outcome === "lost")
+      vi.mocked(task.host.dispatch).mockRejectedValue(new HostTransportError("unreachable"));
+    if (outcome === "refused")
+      vi.mocked(task.host.dispatch).mockRejectedValue(
+        new HostClientRequestError({ code: "conflict", message: "Task moved on", status: 409 }),
+      );
+    task.row().edit(selected);
+    await task.confirm();
+    task.row().edit(selected);
+    await task.confirm();
+    const dispatched = () => vi.mocked(task.host.dispatch).mock.calls.map(([command]) => command);
+    expect(read).toHaveBeenCalledExactlyOnceWith("thr_a", "row");
+    expect(save).toHaveBeenCalledExactlyOnceWith(original);
+    expect(dispatched()).toEqual([]);
+    if (outcome === "changed") task.show({ threadId: "thr_a", revision: "5" });
+    if (outcome === "left") task.show({ threadId: "thr_b", revision: "4" });
+    await act(async () => {
+      if (outcome === "aborted") pending.reject(new Error("Aborted"));
+      else pending.resolve(outcome !== "failed");
+    });
+    const sent = ["saved", "refused", "lost"].includes(outcome);
+    expect(dispatched()).toEqual(
+      sent
+        ? [
+            expect.objectContaining({
+              type: "thread.rewind",
+              messageId: selected.id,
+              threadId: "thr_a",
+              expectedRevision: "4",
+            }),
+          ]
+        : [],
+    );
+    expect(save).toHaveBeenCalledOnce();
+    expect(task.log).toHaveLength(outcome === "saved" || outcome === "left" ? 0 : 1);
+  },
+);
 
 it("edits from the revision on screen when Edit was pressed", async () => {
   const task = await open({ threadId: "thr_a", revision: "4" });

@@ -233,6 +233,523 @@ describe("composer drafts", () => {
     expect(drafts.read(task("a"))?.text).toBe("returned");
   });
 
+  it.each(["normal", "early", "late", "write", "queued", "changed", "replaced"])(
+    "keeps one copy of the full input across a rewind retry (%s)",
+    async (mode) => {
+      const storage = memoryStorage();
+      const key = reply("chat");
+      const reopen = () => createComposerDraftStore(() => storage);
+      const store = reopen();
+      const held = { name: "notes.txt", mediaType: "text/plain", sizeBytes: 3, part: null };
+      const part = {
+        type: "artifact",
+        name: "plan.txt",
+        mediaType: "text/plain",
+        artifactId: "plan",
+      } as const;
+      const phone = {
+        type: "phone",
+        machineId: createId("device"),
+        display: "main",
+        name: "Phone",
+      } as const;
+      const source = {
+        id: createId("message"),
+        content: [{ type: "text" as const, text: "  Original" }, part, phone],
+        quote: {
+          messageId: createId("message"),
+          threadId: createId("thread"),
+          excerpt: "Earlier",
+          author: { kind: "human" as const, displayName: "Guest", principalId: "guest" },
+        },
+      };
+      store.update(key, { text: "Unsent", files: [held] });
+      const receive = vi.fn();
+      store.open(key, receive);
+      const first = transactionalComposerDrafts(store, async (record, edit) => {
+        expect(record).toBe(`draft-handoff:${key}`);
+        if (mode === "early") throw new Error("Aborted");
+        if (mode === "changed") reopen().update(key, { text: "Newer" });
+        if (mode === "write")
+          vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
+            throw new Error("Full");
+          });
+        const receipt = mode === "queued" ? store.read(key)!.revision! : null;
+        expect(edit(receipt)).toBe(receipt);
+        if (mode === "late") throw new Error("Aborted");
+        if (mode === "replaced") reopen().update(key, { text: "Newer" });
+      });
+      expect(await first.saveRewind(key, source).catch(() => false)).toBe(mode === "normal");
+      const received = ["normal", "late", "replaced"].includes(mode);
+      expect(receive).toHaveBeenCalledTimes(received ? 1 : 0);
+      const after = reopen();
+      const newer = mode === "changed" || mode === "replaced";
+      const before = after.read(key);
+      expect(before?.text).toBe(newer ? "Newer" : received ? "Unsent\n\n  Original" : "Unsent");
+      const retry = transactionalComposerDrafts(after, async (_key, edit) => void edit(null));
+      if (mode === "replaced") {
+        // Someone edited the returned copy. Its marker alone can never justify a cut.
+        expect(await retry.saveRewind(key, source)).toBe(false);
+        expect(reopen().read(key)).toEqual(before);
+        return;
+      }
+      expect(await retry.saveRewind(key, source)).toBe(true);
+      expect(await retry.saveRewind(key, source)).toBe(true);
+      expect(reopen().read(key)).toMatchObject({
+        text: (newer ? "Newer" : "Unsent") + "\n\n  Original",
+        files: [{ part }, held],
+        places: [phone],
+        quote: { messageId: source.quote.messageId, excerpt: "Earlier", attribution: "Guest" },
+      });
+    },
+  );
+
+  it("does not replace a draft when storage cannot read it or confirm the write", async () => {
+    const storage = memoryStorage();
+    const key = reply("chat");
+    const store = createComposerDraftStore(() => storage);
+    const source = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "Original" }],
+    };
+    store.update(key, { text: "Keep" });
+    const get = vi.spyOn(storage, "getItem");
+    const drafts = transactionalComposerDrafts(store, async (_key, edit) => {
+      edit(null);
+      get.mockImplementationOnce(() => {
+        throw new Error("Read failed");
+      });
+    });
+    get.mockImplementationOnce(() => {
+      throw new Error("Read failed");
+    });
+    await expect(drafts.saveRewind(key, source)).rejects.toThrow("Read failed");
+    expect(store.durableDraft(key)?.text).toBe("Keep");
+    await expect(drafts.saveRewind(key, source)).rejects.toThrow("Read failed");
+    expect(store.durableDraft(key)?.text).toBe("Keep\n\nOriginal");
+  });
+
+  it("restores a file alone once and leaves a conflicting quote untouched", async () => {
+    const storage = memoryStorage();
+    const key = reply("chat");
+    const store = createComposerDraftStore(() => storage);
+    const drafts = transactionalComposerDrafts(store, async (_key, edit) => void edit(null));
+    const part = {
+      type: "artifact" as const,
+      name: "plan.txt",
+      mediaType: "text/plain",
+      artifactId: "plan",
+    };
+    const fileOnly = { id: createId("message"), content: [part] };
+    expect(await drafts.saveRewind(key, fileOnly)).toBe(true);
+    expect(await drafts.saveRewind(key, fileOnly)).toBe(true);
+    expect(store.durableDraft(key)).toMatchObject({ text: "", files: [{ part }] });
+    store.update(key, { quote: { messageId: "kept", excerpt: "Before", attribution: "Guest" } });
+    const before = storage.getItem(key);
+    expect(
+      await drafts.saveRewind(key, {
+        id: createId("message"),
+        content: [{ type: "text", text: "New quote" }],
+        quote: {
+          messageId: createId("message"),
+          threadId: createId("thread"),
+          excerpt: "New",
+          author: { kind: "human", displayName: "Guest", principalId: "guest" },
+        },
+      }),
+    ).toBe(false);
+    expect(storage.getItem(key)).toBe(before);
+  });
+
+  it("does not let an unsaved window overwrite a newer draft written by another window", async () => {
+    const storage = memoryStorage();
+    let failWrite = false;
+    const flaky: DraftStorage = {
+      getItem: (key) => storage.getItem(key),
+      key: (index) => storage.key(index),
+      get length() {
+        return storage.length;
+      },
+      removeItem: (key) => storage.removeItem(key),
+      setItem: (key, value) => {
+        if (failWrite) throw new DOMException("Full", "QuotaExceededError");
+        storage.setItem(key, value);
+      },
+    };
+    const reopen = () => createComposerDraftStore(() => flaky);
+    const wrap = (store: ReturnType<typeof createComposerDraftStore>) =>
+      transactionalComposerDrafts(store, async (_key, edit) => void edit(null));
+    const key = reply("upload-conflict");
+    const pendingFile = {
+      mediaType: "text/plain",
+      name: "draft.txt",
+      part: null,
+      sizeBytes: 3,
+    };
+    const readyFile = {
+      ...pendingFile,
+      part: {
+        artifactId: "draft-file",
+        mediaType: "text/plain",
+        name: "draft.txt",
+        sizeBytes: 3,
+        type: "artifact" as const,
+      },
+    };
+    const planPart = {
+      artifactId: "plan",
+      mediaType: "text/plain",
+      name: "plan.txt",
+      sizeBytes: 9,
+      type: "artifact" as const,
+    };
+    const other = wrap(reopen());
+    const editing = wrap(reopen());
+    await other.update(key, { text: "Start", files: [pendingFile] });
+    const closeOther = other.open(key);
+    const editId = other.read(key)!.editId!;
+
+    failWrite = true;
+    expect(await other.update(key, { text: "Start typing" }, editId)).toBe(false);
+    failWrite = false;
+    expect(other.read(key)?.text).toBe("Start typing");
+    expect(other.durableDraft(key)?.text).toBe("Start");
+
+    const source = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "  Selected" }, planPart],
+    };
+    expect(await editing.saveRewind(key, source)).toBe(true);
+    const kept = reopen().read(key);
+    expect(kept).toMatchObject({
+      text: "Start\n\n  Selected",
+      rewindMessageIds: [source.id],
+    });
+    expect(kept?.files.map((file) => file.name)).toEqual(["plan.txt", "draft.txt"]);
+
+    const unsavedRevision = other.read(key)!.revision;
+    expect(other.changed(key, other.read(key))).toBe(true);
+    expect(await other.update(key, { files: [readyFile] }, editId)).toBe(false);
+    expect(await other.update(key, { text: "Start typing!" }, editId)).toBe(false);
+    expect(await other.discard(key, unsavedRevision)).toBe("changed");
+    expect(await other.clear(key)).toBe(false);
+    expect(reopen().read(key)).toEqual(kept);
+    closeOther();
+  });
+
+  it("rejects rewind retry when only an unrelated substring or earlier identical paragraph remains", async () => {
+    const storage = memoryStorage();
+    const reopen = () => createComposerDraftStore(() => storage);
+    const wrap = (store = reopen()) =>
+      transactionalComposerDrafts(store, async (_key, edit) => void edit(null));
+    const lateAbort = (store = reopen()) =>
+      transactionalComposerDrafts(store, async (_key, edit) => {
+        edit(null);
+        throw new Error("Aborted");
+      });
+
+    // Unrelated substring in the original draft.
+    const subKey = reply("substring");
+    const subSource = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "proceed" }],
+    };
+    await wrap().update(subKey, { text: "do not proceed" });
+    await expect(lateAbort().saveRewind(subKey, subSource)).rejects.toThrow("Aborted");
+    expect(reopen().read(subKey)?.text).toBe("do not proceed\n\nproceed");
+    await wrap().update(subKey, { text: "do not proceed" });
+    expect(await wrap().saveRewind(subKey, subSource)).toBe(false);
+    expect(reopen().read(subKey)?.text).toBe("do not proceed");
+
+    // Pre-existing identical paragraph before the returned copy was deleted.
+    const dupKey = reply("dup-paragraph");
+    const dupSource = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "proceed" }],
+    };
+    await wrap().update(dupKey, { text: "proceed" });
+    await expect(lateAbort().saveRewind(dupKey, dupSource)).rejects.toThrow("Aborted");
+    expect(reopen().read(dupKey)?.text).toBe("proceed\n\nproceed");
+    await wrap().update(dupKey, { text: "proceed" });
+    expect(await wrap().saveRewind(dupKey, dupSource)).toBe(false);
+    expect(reopen().read(dupKey)?.text).toBe("proceed");
+
+    // Trailing newline in the original draft, multi-paragraph body, and file-only rewinds stay verifiable.
+    const multiKey = reply("multi-paragraph");
+    const multiSource = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "Line one\n\nLine two" }],
+    };
+    await wrap().update(multiKey, { text: "Unsent\n" });
+    expect(await wrap().saveRewind(multiKey, multiSource)).toBe(true);
+    expect(reopen().read(multiKey)?.text).toBe("Unsent\n\n\nLine one\n\nLine two");
+    expect(await wrap().saveRewind(multiKey, multiSource)).toBe(true);
+    await wrap().update(multiKey, { text: "Unsent\n\n\nLine one\n\nLine two!" });
+    expect(await wrap().saveRewind(multiKey, multiSource)).toBe(false);
+
+    const fileKey = reply("file-only-note");
+    const filePart = {
+      type: "artifact" as const,
+      artifactId: "plan",
+      name: "plan.txt",
+      mediaType: "text/plain",
+      sizeBytes: 9,
+    };
+    const fileSource = { id: createId("message"), content: [filePart] };
+    await expect(lateAbort().saveRewind(fileKey, fileSource)).rejects.toThrow("Aborted");
+    await wrap().update(fileKey, { text: "Note for plan" });
+    expect(await wrap().saveRewind(fileKey, fileSource)).toBe(true);
+  });
+
+  it.each([false, true])(
+    "handles remote clear of an open draft (reserved=%s) without duplicating or dropping unsent words",
+    async (reserved) => {
+      const storage = memoryStorage();
+      const reopen = () => createComposerDraftStore(() => storage);
+      const key = reply(`emptied-${String(reserved)}`);
+      const source = {
+        id: createId("message"),
+        content: [{ type: "text" as const, text: "Selected" }],
+      };
+      const base = reopen();
+      const receive = vi.fn();
+      const close = base.open(key, receive);
+      const first = transactionalComposerDrafts(base, async (_key, edit) => {
+        edit(null);
+        throw new Error("Aborted");
+      });
+      const again = transactionalComposerDrafts(base, async (_key, edit) => void edit(null));
+
+      await expect(first.saveRewind(key, source)).rejects.toThrow("Aborted");
+      expect(receive).toHaveBeenCalledTimes(1);
+      const editId = reopen().read(key)!.editId!;
+      expect(reopen().read(key)?.text).toBe("Selected");
+
+      const other = transactionalComposerDrafts(reopen(), async (_key, edit) => void edit(null));
+      const closeOther = other.open(key);
+      if (reserved) expect(await other.reserveEdit(key, editId)).toBe(editId);
+      expect(await other.update(key, { text: "", places: [], quote: null }, editId)).toBe(true);
+      closeOther();
+
+      // Exact unedited retry re-saves once under the same editId without a second delivery.
+      expect(await again.saveRewind(key, source)).toBe(true);
+      expect(receive).toHaveBeenCalledTimes(1);
+      expect(reopen().read(key)).toMatchObject({ text: "Selected", editId });
+      close();
+
+      // Remote clear while this open window holds unsent words blocks rewinding a different message.
+      const unsentKey = reply(`unsent-cleared-${String(reserved)}`);
+      const w1Store = reopen();
+      const w1Receive = vi.fn();
+      const w1 = transactionalComposerDrafts(w1Store, async (_key, edit) => void edit(null));
+      await w1.update(unsentKey, { text: "Unsent" });
+      const closeW1 = w1Store.open(unsentKey, w1Receive);
+      const w2 = transactionalComposerDrafts(reopen(), async (_key, edit) => void edit(null));
+      const unsentEditId = w2.read(unsentKey)!.editId!;
+      if (reserved) expect(await w2.reserveEdit(unsentKey, unsentEditId)).toBe(unsentEditId);
+      expect(await w2.update(unsentKey, { text: "", places: [], quote: null }, unsentEditId)).toBe(
+        true,
+      );
+      expect(await w1.saveRewind(unsentKey, source)).toBe(false);
+      expect(w1Receive).not.toHaveBeenCalled();
+      expect(reopen().read(unsentKey)?.text ?? "").toBe("");
+      closeW1();
+
+      // Same-window empty resets the open editor cleanly so a later rewind succeeds once.
+      const sameStore = reopen();
+      const sameReceive = vi.fn();
+      const sameDrafts = transactionalComposerDrafts(
+        sameStore,
+        async (_key, edit) => void edit(null),
+      );
+      const closeSame = sameStore.open(unsentKey, sameReceive);
+      expect(await sameDrafts.saveRewind(unsentKey, source)).toBe(true);
+      expect(sameReceive).toHaveBeenCalledTimes(1);
+      expect(await sameDrafts.update(unsentKey, { text: "", places: [], quote: null })).toBe(true);
+      expect(await sameDrafts.saveRewind(unsentKey, source)).toBe(true);
+      expect(sameReceive).toHaveBeenCalledTimes(2);
+      expect(reopen().read(unsentKey)?.text).toBe("Selected");
+      closeSame();
+    },
+  );
+
+  it.each([false, true])(
+    "re-saves an attachment-bearing rewind retry after remote clear (reserved=%s) without duplicating",
+    async (reserved) => {
+      const storage = memoryStorage();
+      const reopen = () => createComposerDraftStore(() => storage);
+      const key = reply(`attachment-cleared-${String(reserved)}`);
+      const part = {
+        type: "artifact" as const,
+        artifactId: "plan",
+        name: "plan.txt",
+        mediaType: "text/plain",
+        sizeBytes: 9,
+      };
+      const phone = {
+        type: "phone" as const,
+        machineId: createId("device"),
+        display: "main",
+        name: "Phone",
+      };
+      const source = {
+        id: createId("message"),
+        content: [{ type: "text" as const, text: "Selected" }, part, phone],
+      };
+      const base = reopen();
+      const receive = vi.fn();
+      const close = base.open(key, receive);
+      const first = transactionalComposerDrafts(base, async (_key, edit) => {
+        edit(null);
+        throw new Error("Aborted");
+      });
+      const again = transactionalComposerDrafts(base, async (_key, edit) => void edit(null));
+
+      await expect(first.saveRewind(key, source)).rejects.toThrow("Aborted");
+      expect(receive).toHaveBeenCalledTimes(1);
+      const editId = reopen().read(key)!.editId!;
+
+      const other = transactionalComposerDrafts(reopen(), async (_key, edit) => void edit(null));
+      if (reserved) expect(await other.reserveEdit(key, editId)).toBe(editId);
+      expect(
+        await other.update(key, { text: "", files: [], places: [], quote: null }, editId),
+      ).toBe(true);
+
+      expect(await again.saveRewind(key, source)).toBe(true);
+      expect(receive).toHaveBeenCalledTimes(1);
+      expect(reopen().read(key)).toMatchObject({
+        text: "Selected",
+        editId,
+        files: [{ part }],
+        places: [phone],
+      });
+      close();
+    },
+  );
+
+  it("blocks empty writePick removal after failed removeItem when another window wrote, while clearAll still clears", async () => {
+    const storage = memoryStorage();
+    let failRemove = false;
+    const flaky: DraftStorage = {
+      getItem: (key) => storage.getItem(key),
+      key: (index) => storage.key(index),
+      get length() {
+        return storage.length;
+      },
+      removeItem: (key) => {
+        if (failRemove) throw new DOMException("Denied", "SecurityError");
+        storage.removeItem(key);
+      },
+      setItem: (key, value) => storage.setItem(key, value),
+    };
+    const reopen = () => createComposerDraftStore(() => flaky);
+    const wrap = (store = reopen()) =>
+      transactionalComposerDrafts(store, async (_key, edit) => void edit(null));
+    const key = reply("pick-remove-race");
+    const w1 = wrap();
+    const w2 = wrap();
+    await w1.update(key, { text: "Draft" });
+    failRemove = true;
+    expect(await w1.update(key, { text: "" })).toBe(false);
+    failRemove = false;
+
+    const source = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "Selected" }],
+    };
+    expect(await w2.saveRewind(key, source)).toBe(true);
+    const kept = reopen().read(key);
+    expect(kept?.text).toBe("Draft\n\nSelected");
+
+    expect(await w1.writePick(key, undefined, undefined)).toBe(false);
+    expect(reopen().read(key)).toEqual(kept);
+
+    // Positive controls: sign-out clearAll still removes all drafts, and ordinary pick removal works.
+    await w1.clearAll();
+    expect(reopen().read(key)).toBeNull();
+    const pick = { freshContext: true as const };
+    expect(await w2.writePick(key, pick, undefined)).toBe(true);
+    expect(reopen().read(key)?.pick).toEqual(pick);
+    expect(await w2.writePick(key, undefined, pick)).toBe(true);
+    expect(reopen().read(key)).toBeNull();
+  });
+
+  it("verifies rechecked attachment sizeBytes and preserves rewind markers across merged restores", async () => {
+    const storage = memoryStorage();
+    const reopen = () => createComposerDraftStore(() => storage);
+    const wrap = (store = reopen()) =>
+      transactionalComposerDrafts(store, async (_key, edit) => void edit(null));
+    const lateAbort = (store = reopen()) =>
+      transactionalComposerDrafts(store, async (_key, edit) => {
+        edit(null);
+        throw new Error("Aborted");
+      });
+
+    // Attachment stored without sizeBytes, then populated by recheck before retry.
+    const sizeKey = reply("rechecked-size");
+    const partWithoutSize = {
+      type: "artifact" as const,
+      artifactId: "plan",
+      name: "plan.txt",
+      mediaType: "text/plain",
+    };
+    const sizeSource = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "Check" }, partWithoutSize],
+    };
+    await expect(lateAbort().saveRewind(sizeKey, sizeSource)).rejects.toThrow("Aborted");
+    expect(
+      await wrap().update(sizeKey, {
+        files: [
+          {
+            mediaType: "text/plain",
+            name: "plan.txt",
+            part: { ...partWithoutSize, sizeBytes: 42 },
+            sizeBytes: 42,
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(await wrap().saveRewind(sizeKey, sizeSource)).toBe(true);
+    // Negative control: when source specifies sizeBytes, a mismatched size still fails verification.
+    expect(
+      await wrap().saveRewind(sizeKey, {
+        ...sizeSource,
+        content: [
+          { type: "text" as const, text: "Check" },
+          { ...partWithoutSize, sizeBytes: 9 },
+        ],
+      }),
+    ).toBe(false);
+
+    // Merging a recovered outbox send via restore() keeps rewind markers so retry does not double.
+    const mergeKey = reply("outbox-merge");
+    const mergeSource = {
+      id: createId("message"),
+      content: [{ type: "text" as const, text: "Selected" }],
+    };
+    await expect(lateAbort().saveRewind(mergeKey, mergeSource)).rejects.toThrow("Aborted");
+    const held = reopen().read(mergeKey)!;
+    const above = (text: string) => `Queued words\n\n${text}`;
+    expect(
+      reopen().restore(
+        mergeKey,
+        {
+          text: above(held.text),
+          files: held.files,
+          places: held.places,
+          editId: held.editId,
+          quote: held.quote,
+          updatedAt: Date.now(),
+          recoveredSendKeys: ["queued-1"],
+        },
+        { edit: above },
+      ),
+    ).toBe(true);
+    expect(await wrap().saveRewind(mergeKey, mergeSource)).toBe(true);
+    expect(reopen().read(mergeKey)?.text).toBe("Queued words\n\nSelected");
+  });
+
   it("moves all a draft holds under another's words, once however often it is asked", async () => {
     const storage = memoryStorage();
     const receipts = new Map<string, string>();

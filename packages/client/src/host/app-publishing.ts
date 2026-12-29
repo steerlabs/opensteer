@@ -20,10 +20,10 @@ export interface AppShareView {
   /** Why the Home lets nothing of it run, so it publishes nothing either; a link can still go. */
   readonly refused: string | null;
   /**
-   * The shared link's state: the first version on its way (`starting`), serving (`live`), a new
-   * version on its way while the last one serves (`updating`), or the newest version failed.
+   * A link serving a different version is `pending` until publishing starts (`updating`).
+   * The first publish has no live version yet (`starting`).
    */
-  readonly status: "private" | "starting" | "live" | "updating" | "failed";
+  readonly status: "private" | "starting" | "live" | "pending" | "updating" | "failed";
   /** What went wrong with the active version, while `failed`. */
   readonly failure: { readonly message: string; readonly version: number } | null;
 }
@@ -50,7 +50,7 @@ export function appShareView(
     link: entry?.link ?? null,
     blocker,
     refused: plugin.plugin.refused ?? null,
-    status: shared ? sharedStatus(hosted, failed) : "private",
+    status: shared ? sharedStatus(hosted, failed, plugin.plugin.version) : "private",
     failure:
       shared && failed && !hosted?.operation
         ? { message: failed.message, version: failed.sourceVersion }
@@ -61,14 +61,17 @@ export function appShareView(
 function sharedStatus(
   hosted: AppHostedView | null,
   failed: AppHostedView["failure"],
+  activeVersion: number | null,
 ): AppShareView["status"] {
   if (!hosted) return "starting";
-  const live = hosted.live !== null && hosted.status !== "archived";
+  const live = hosted.status === "archived" ? null : hosted.live;
   // A private check of a newer version never touches what the link serves.
   const publishing = hosted.operation !== null && hosted.releases?.preview?.state !== "checking";
   if (publishing) return live ? "updating" : "starting";
   if (failed) return "failed";
-  return live ? "live" : "starting";
+  if (!live) return "starting";
+  // The link can still serve a different version after an update or a rollback.
+  return activeVersion !== null && live.sourceVersion !== activeVersion ? "pending" : "live";
 }
 
 /** Anyone with the link may open the app; the Home publishes it first when it needs to. */

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostedOpenResult } from "@opensteer/protocol";
-import { HostedBrowserFrame, type HostedFrameHost } from "./hosted-browser-frame.js";
+import { HostClientRequestError } from "./client.js";
+import {
+  HostedBrowserFrame,
+  hostedRetryMessage,
+  type HostedFrameHost,
+  type HostedPhase,
+} from "./hosted-browser-frame.js";
 import { hostedTabId, type HostedBrowserHome } from "./hosted-browser-home.js";
 
 function deferred<T>() {
@@ -33,6 +39,7 @@ function makeHost(overrides: Partial<HostedFrameHost> = {}): HostedFrameHost {
 
 describe("HostedBrowserFrame", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -501,4 +508,755 @@ describe("HostedBrowserFrame", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(abandonedOpen).toHaveBeenCalledOnce();
   });
+
+  const keepingTryingWords = "Can’t reach your browser right now. Opensteer keeps trying.";
+  const sampleTabs = {
+    t: "tabs" as const,
+    active: "tab-1",
+    tabs: [
+      {
+        id: "tab-1",
+        url: "https://example.org/",
+        title: "Example",
+        icon: "",
+        canGoBack: false,
+        canGoForward: false,
+        popup: false,
+        openerId: null,
+        crashed: false,
+        unresponsive: false,
+      },
+    ],
+  };
+
+  function connectFrame(receive: (message: unknown) => void) {
+    receive({ os: "browser", t: "ready", speaks: [1] });
+    receive({ t: "connected", v: 1, caps: {} });
+    receive(sampleTabs);
+  }
+
+  it("recovers automatically when the browser host starts serving 25 seconds after /open answers", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const start = Date.now();
+    let ticket = 0;
+    const phases: HostedPhase[] = [];
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: `https://run.opensteer.test/source/slot-12/browser.html?door=t${++ticket}`,
+    }));
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (Date.now() - start >= 25_000) connectFrame(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+    expect(hostedRetryMessage(phases.at(-1)!)).toBe(keepingTryingWords);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phases.at(-1)).toBe("live");
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers automatically when the browser host comes back 5 minutes later, with bounded growing pauses", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const start = Date.now();
+    let ticket = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const callTimes: number[] = [];
+    const phases: HostedPhase[] = [];
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      callTimes.push(Date.now() - start);
+      try {
+        return {
+          url: `https://run.opensteer.test/source/slot-12/browser.html?door=t${++ticket}`,
+        };
+      } finally {
+        inFlight--;
+      }
+    });
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (Date.now() - start >= 5 * 60_000) connectFrame(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+
+    expect(phases.at(-1)).toBe("live");
+    expect(maxInFlight).toBe(1);
+    // 0 s, 10 s (immediate retry), 25 s (+5 s pause after 20 s timeout), 45 s (+10 s pause),
+    // 70 s (+15 s pause), then +25 s cycle (10 s handshake + 15 s cap) thereafter.
+    expect(callTimes.slice(0, 6)).toEqual([0, 10_000, 25_000, 45_000, 70_000, 95_000]);
+    for (let i = 4; i < callTimes.length; i++) {
+      expect(callTimes[i]! - callTimes[i - 1]!).toBeLessThanOrEqual(25_000);
+      expect(callTimes[i]! - callTimes[i - 1]!).toBeGreaterThanOrEqual(22_000);
+    }
+  });
+
+  it("keeps asking slowly with jitter when the host never answers and keeps the waiting line steady", async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random");
+    const timesA: number[] = [];
+    const timesB: number[] = [];
+    const phasesA: HostedPhase[] = [];
+    const start = Date.now();
+    const openA = vi.fn<HostedBrowserHome["open"]>(async () => {
+      timesA.push(Date.now() - start);
+      return { url: "https://run.opensteer.test/source/slot-12/browser.html?door=a" };
+    });
+    const openB = vi.fn<HostedBrowserHome["open"]>(async () => {
+      timesB.push(Date.now() - start);
+      return { url: "https://run.opensteer.test/source/slot-12/browser.html?door=b" };
+    });
+    const frameA = new HostedBrowserFrame(
+      { browserId: "b-a", watch: false },
+      makeHome(openA),
+      (phase) => phasesA.push(phase),
+      () => {},
+      () => {},
+    );
+    const frameB = new HostedBrowserFrame(
+      { browserId: "b-b", watch: false },
+      makeHome(openB),
+      () => {},
+      () => {},
+      () => {},
+    );
+    frameA.mount(makeHost());
+    frameB.mount(makeHost());
+    random.mockReturnValueOnce(0).mockReturnValueOnce(1).mockReturnValue(0.5);
+    frameA.visibility(true, true, "tab-a");
+    frameB.visibility(true, true, "tab-b");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    // First slow retry after 20 s: 4 000 ms for A (random=0) vs 5 000 ms for B (random=1).
+    expect(timesA[2]).toBe(24_000);
+    expect(timesB[2]).toBe(25_000);
+    expect(timesA.length).toBeGreaterThan(20);
+    expect(phasesA.at(-1)).toBe("retrying");
+    // Once retrying begins, background probes do not flash back to connecting or stopped offline.
+    const firstRetryIndex = phasesA.indexOf("retrying");
+    expect(firstRetryIndex).toBeGreaterThan(0);
+    expect(phasesA.slice(firstRetryIndex).every((phase) => phase === "retrying")).toBe(true);
+  });
+
+  it("stops asking while hidden (between retries or mid-probe) and asks at once when shown again", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    let readyToServe = false;
+    const phases: HostedPhase[] = [];
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=vis",
+    }));
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (readyToServe) connectFrame(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Hidden while waiting on the 5 s timer: zero asks over 10 minutes.
+    frame.visibility(false, false);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Shown again: asks immediately (0 ms), starting probe #3.
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(host.load).toHaveBeenCalledTimes(3);
+
+    // Hidden mid-probe (before 10 s handshake expires): unloads probe and asks nothing.
+    await vi.advanceTimersByTimeAsync(3_000);
+    frame.visibility(false, false);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(open).toHaveBeenCalledTimes(3);
+
+    // Shown again after machine is up: asks immediately and connects.
+    readyToServe = true;
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(phases.at(-1)).toBe("live");
+  });
+
+  it("pauses when the network goes away and asks at once when it comes back", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    let readyToServe = false;
+    const phases: HostedPhase[] = [];
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=net",
+    }));
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (readyToServe) connectFrame(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+    expect(open).toHaveBeenCalledTimes(2);
+
+    frame.network(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Network returning while hidden must wait until the window is shown.
+    frame.visibility(false, false);
+    frame.network(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Shown again while online asks immediately; then offline -> online while visible asks immediately.
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(3);
+    frame.network(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(open).toHaveBeenCalledTimes(3);
+
+    readyToServe = true;
+    frame.network(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(phases.at(-1)).toBe("live");
+  });
+
+  it.each([
+    ["signedOut", async () => ({ signedOut: true as const }), "signedOut", null],
+    ["closed", async () => ({ closed: true as const }), "closed", null],
+    [
+      "not_found",
+      async () => {
+        throw new HostClientRequestError({
+          code: "not_found",
+          message: "Browser unavailable.",
+          status: 404,
+        });
+      },
+      "offline",
+      "Can’t reach your browser.",
+    ],
+    [
+      "no-exit",
+      async () => {
+        throw new HostClientRequestError({
+          code: "runner_offline",
+          reason: "no-exit",
+          message: "No exit available.",
+          status: 409,
+        });
+      },
+      "offline",
+      "Can’t reach your browser.",
+    ],
+    [
+      "incompatible-browser-reply",
+      async () => {
+        throw new HostClientRequestError({
+          code: "runner_offline",
+          reason: "incompatible-browser-reply",
+          message: "Update required.",
+          status: 503,
+        });
+      },
+      "updateRequired",
+      "Check for updates and try again.",
+    ],
+    [
+      "invalid-parent-origin",
+      async () => ({ url: "https://app.opensteer.test/source/slot-12/browser.html?door=bad" }),
+      "offline",
+      "Can’t reach your browser.",
+    ],
+  ] as const)(
+    "stops asking and drops the trying-again wording on a definite refusal (%s)",
+    async (_label, refusal, expectedPhase, expectedWords) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      const phases: HostedPhase[] = [];
+      const open = vi
+        .fn<HostedBrowserHome["open"]>()
+        .mockResolvedValueOnce({
+          url: "https://run.opensteer.test/source/slot-12/browser.html?door=t1",
+        })
+        .mockResolvedValueOnce({
+          url: "https://run.opensteer.test/source/slot-12/browser.html?door=t2",
+        })
+        .mockImplementationOnce(refusal);
+      const frame = new HostedBrowserFrame(
+        { browserId: "b-1", watch: false },
+        makeHome(open),
+        (phase) => phases.push(phase),
+        () => {},
+        () => {},
+      );
+      frame.mount(makeHost());
+      frame.visibility(true, true, "tab-1");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(phases.at(-1)).toBe("retrying");
+      expect(hostedRetryMessage(phases.at(-1)!)).toBe(keepingTryingWords);
+
+      // Slow retry #3 hits the definite refusal.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(open).toHaveBeenCalledTimes(3);
+      expect(phases.at(-1)).toBe(expectedPhase);
+      expect(hostedRetryMessage(phases.at(-1)!)).toBe(expectedWords);
+      expect(hostedRetryMessage(phases.at(-1)!)).not.toBe(keepingTryingWords);
+
+      // Timers, hide/show, and network return must never ask again.
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      frame.visibility(false, false);
+      frame.visibility(true, true, "tab-1");
+      frame.network(false);
+      frame.network(true);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(open).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("stops asking and switches to its own sentence when start_failed arrives during slow retries", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const phases: HostedPhase[] = [];
+    let loads = 0;
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=sf",
+    }));
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (++loads === 3) receive({ os: "browser", t: "start_failed" });
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(25_000);
+
+    expect(phases.at(-1)).toBe("startFailed");
+    expect(hostedRetryMessage(phases.at(-1)!)).toBe("Your browser couldn't start.");
+    expect(open).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    frame.visibility(false, false);
+    frame.visibility(true, true, "tab-1");
+    frame.network(false);
+    frame.network(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
+  it("Try again asks at once while waiting or probing, and joins an in-flight /open without starting a second ticket or retry loop", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const phases: HostedPhase[] = [];
+    const pendingOpen = deferred<HostedOpenResult>();
+    const receivers: ((message: unknown) => void)[] = [];
+    const open = vi
+      .fn<HostedBrowserHome["open"]>()
+      .mockResolvedValueOnce({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=t1",
+      })
+      .mockResolvedValueOnce({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=t2",
+      })
+      // #3: immediate Try again while waiting on the 5 s slow-retry timer
+      .mockResolvedValueOnce({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=t3",
+      })
+      // #4: Try again while probe #3 is mid-handshake (before 10 s deadline)
+      .mockReturnValueOnce(pendingOpen.promise)
+      // #5: later automatic retry after #4 times out
+      .mockResolvedValue({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=t5",
+      });
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        receivers.push(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // (a) Try again while waiting on the slow-retry timer: asks immediately, old timer cancelled.
+    frame.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(host.load).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    // Old 5 s timer must NOT have fired a duplicate /open.
+    expect(open).toHaveBeenCalledTimes(3);
+
+    // (b) Try again while probe #3 is still in its 10 s handshake: unloads probe #3 and asks at once.
+    frame.retry();
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(phases.at(-1)).toBe("opening");
+
+    // (c) Try again (even twice) while /open #4 is still in flight: joins the single in-flight call.
+    frame.retry();
+    frame.retry();
+    expect(open).toHaveBeenCalledTimes(4);
+
+    // Old probe #3's remaining 5 s deadline must not fire anything.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(open).toHaveBeenCalledTimes(4);
+
+    // Resolve the single in-flight /open #4 -> loads cleanly once and connects.
+    pendingOpen.resolve({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=t4",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.load).toHaveBeenCalledTimes(4);
+    expect((host.load as ReturnType<typeof vi.fn>).mock.calls[3]?.[0]).toContain("door=t4");
+    connectFrame(receivers[3]!);
+    expect(phases.at(-1)).toBe("live");
+  });
+
+  it("keeps retrying when ready arrives without connected on the same origin, while read-only watch keeps its own rule", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+
+    // Person frame: ready arrives but connected does not until t = 25 s -> retries on same origin and recovers.
+    const start = Date.now();
+    const personPhases: HostedPhase[] = [];
+    const personOpen = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=same",
+    }));
+    const personHost = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (Date.now() - start >= 15_000) connectFrame(receive);
+        else receive({ os: "browser", t: "ready", speaks: [1] });
+      }),
+    });
+    const person = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(personOpen),
+      (phase) => personPhases.push(phase),
+      () => {},
+      () => {},
+    );
+    person.mount(personHost);
+    person.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(personPhases.at(-1)).toBe("retrying");
+    expect(personOpen).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(personOpen).toHaveBeenCalledTimes(3);
+    expect(personPhases.at(-1)).toBe("live");
+
+    // Read-only watch: stops permanently at offline after two silent deadlines (no slow retries).
+    const watchPhases: HostedPhase[] = [];
+    const watchOpen = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=watch",
+    }));
+    const watch = new HostedBrowserFrame(
+      { browserId: "b-1", watch: true, tabId: hostedTabId("b-1", "tab-1") },
+      makeHome(watchOpen),
+      (phase) => watchPhases.push(phase),
+      () => {},
+      () => {},
+    );
+    watch.mount(makeHost());
+    watch.visibility(true, false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(watchOpen).toHaveBeenCalledTimes(2);
+    expect(watchPhases.at(-1)).toBe("offline");
+  });
+
+  it("does not flicker opening on Watch asleep polls or initial-open retry ticks", async () => {
+    vi.useFakeTimers();
+
+    // (a) Read-only Watch polling { asleep: true } every 1 s must not flash "opening" on each tick.
+    const watchPhases: HostedPhase[] = [];
+    const watchOpen = vi.fn<HostedBrowserHome["open"]>(async () => ({ asleep: true }));
+    const watch = new HostedBrowserFrame(
+      { browserId: "b-1", watch: true, tabId: hostedTabId("b-1", "tab-1") },
+      makeHome(watchOpen),
+      (phase) => watchPhases.push(phase),
+      () => {},
+      () => {},
+    );
+    watch.mount(makeHost());
+    watch.visibility(true, false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(watchOpen.mock.calls.length).toBeGreaterThanOrEqual(5);
+    expect(watchPhases.filter((phase) => phase === "opening")).toHaveLength(1);
+    expect(watchPhases.at(-1)).toBe("sleeping");
+
+    // (b) Initial interactive open retrying after transport-unreachable keeps "retrying" while in flight.
+    const pendingRetry = deferred<HostedOpenResult>();
+    const personPhases: HostedPhase[] = [];
+    const personOpen = vi
+      .fn<HostedBrowserHome["open"]>()
+      .mockRejectedValueOnce(
+        new HostClientRequestError({
+          code: "internal",
+          reason: "transport-unreachable",
+          message: "Offline",
+          status: 500,
+          retryable: true,
+        }),
+      )
+      .mockReturnValueOnce(pendingRetry.promise);
+    const person = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(personOpen),
+      (phase) => personPhases.push(phase),
+      () => {},
+      () => {},
+    );
+    person.mount(makeHost());
+    person.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(personPhases.at(-1)).toBe("retrying");
+    expect(personPhases.filter((phase) => phase === "opening")).toHaveLength(1);
+
+    // Next retry tick starts /open #2: must keep "retrying" instead of flashing "opening".
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(personOpen).toHaveBeenCalledTimes(2);
+    expect(personPhases.at(-1)).toBe("retrying");
+    expect(personPhases.filter((phase) => phase === "opening")).toHaveLength(1);
+    pendingRetry.resolve({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=recovered",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(personPhases.at(-1)).toBe("connecting");
+  });
+
+  it("clears offline state across detach and remount so retries still schedule while online", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    let readyToServe = false;
+    const phases: HostedPhase[] = [];
+    const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+      url: "https://run.opensteer.test/source/slot-12/browser.html?door=remount",
+    }));
+    const hostFactory = () =>
+      makeHost({
+        load: vi.fn((_address, receive) => {
+          if (readyToServe) connectFrame(receive);
+        }),
+      });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    const detach = frame.mount(hostFactory());
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    // Go offline, then unmount (detach).
+    frame.network(false);
+    detach();
+
+    // Remount while back online (no network(true) delivered while detached).
+    frame.mount(hostFactory());
+    frame.visibility(true, true, "tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+    const asksBeforeRetry = open.mock.calls.length;
+
+    readyToServe = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(open).toHaveBeenCalledTimes(asksBeforeRetry + 1);
+    expect(phases.at(-1)).toBe("live");
+  });
+
+  it("keeps a new tab without resume retrying slowly after transient bare runner_offline during slow recovery", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    let readyToServe = false;
+    const phases: HostedPhase[] = [];
+    const open = vi
+      .fn<HostedBrowserHome["open"]>()
+      .mockResolvedValueOnce({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=n1",
+      })
+      .mockResolvedValueOnce({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=n2",
+      })
+      .mockRejectedValueOnce(
+        new HostClientRequestError({
+          code: "runner_offline",
+          message: "Cloud browser unavailable.",
+          status: 503,
+        }),
+      )
+      .mockResolvedValue({
+        url: "https://run.opensteer.test/source/slot-12/browser.html?door=n4",
+      });
+    const host = makeHost({
+      load: vi.fn((_address, receive) => {
+        if (readyToServe) connectFrame(receive);
+      }),
+    });
+    const frame = new HostedBrowserFrame(
+      { browserId: "b-1", watch: false },
+      makeHome(open),
+      (phase) => phases.push(phase),
+      () => {},
+      () => {},
+    );
+    frame.mount(host);
+    // Brand-new tab launch: no resume tabId passed.
+    frame.visibility(true, true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(phases.at(-1)).toBe("retrying");
+
+    // Slow retry #3 hits bare runner_offline (503) during recovery -> stays retrying, does not stop.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(phases.at(-1)).toBe("retrying");
+
+    // Slow retry #4 recovers automatically when the host serves.
+    readyToServe = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(phases.at(-1)).toBe("live");
+  });
+
+  it.each([
+    "startup-timeout",
+    "ready-without-connected",
+    "initial-transport-error",
+    "hidden-then-shown",
+    "offline-then-online",
+    "offline-detach-remount-online",
+  ] as const)(
+    "never leaves retrying shown while visible and online without a follow-up ask (%s)",
+    async (path) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      let currentPhase: HostedPhase = "idle";
+      let openCount = 0;
+      const open = vi.fn<HostedBrowserHome["open"]>(async () => {
+        openCount++;
+        if (path === "initial-transport-error" && openCount === 1) {
+          throw new HostClientRequestError({
+            code: "internal",
+            reason: "transport-unreachable",
+            message: "Offline",
+            status: 500,
+            retryable: true,
+          });
+        }
+        return {
+          url: `https://run.opensteer.test/source/slot-12/browser.html?door=inv${openCount}`,
+        };
+      });
+      const hostFactory = () =>
+        makeHost({
+          load: vi.fn((_address, receive) => {
+            if (path === "ready-without-connected") {
+              receive({ os: "browser", t: "ready", speaks: [1] });
+            }
+          }),
+        });
+      const frame = new HostedBrowserFrame(
+        { browserId: "b-1", watch: false },
+        makeHome(open),
+        (phase) => {
+          currentPhase = phase;
+        },
+        () => {},
+        () => {},
+      );
+      const detach = frame.mount(hostFactory());
+      frame.visibility(true, true, "tab-1");
+
+      if (path === "startup-timeout") {
+        await vi.advanceTimersByTimeAsync(20_000);
+      } else if (path === "ready-without-connected") {
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else if (path === "initial-transport-error") {
+        await vi.advanceTimersByTimeAsync(0);
+      } else if (path === "hidden-then-shown") {
+        await vi.advanceTimersByTimeAsync(20_000);
+        frame.visibility(false, false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        frame.visibility(true, true, "tab-1");
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else if (path === "offline-then-online") {
+        await vi.advanceTimersByTimeAsync(20_000);
+        frame.network(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        frame.network(true);
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else if (path === "offline-detach-remount-online") {
+        await vi.advanceTimersByTimeAsync(0);
+        frame.network(false);
+        detach();
+        frame.mount(hostFactory());
+        frame.visibility(true, true, "tab-1");
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+
+      // Whenever "retrying" stands on screen while visible and online, a real follow-up ask must fire.
+      expect(currentPhase).toBe("retrying");
+      expect(hostedRetryMessage(currentPhase)).toBe(keepingTryingWords);
+      const before = open.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(open.mock.calls.length).toBeGreaterThan(before);
+    },
+  );
 });

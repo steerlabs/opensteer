@@ -202,6 +202,13 @@ function shareStatus(
       return null;
     case "live":
       return { key: "status", kind: "status", tone: "good", label: "Live" };
+    case "pending":
+      return {
+        key: "status",
+        kind: "status",
+        tone: "attention",
+        label: "The link shows a different version",
+      };
     case "updating":
       return {
         key: "status",

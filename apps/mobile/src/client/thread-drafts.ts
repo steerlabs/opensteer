@@ -6,6 +6,7 @@ import {
   draftSendKey,
   storedOutboxCommandSchema,
   matchesOutboxScope,
+  messageAuthorName,
   samePick,
   messageDraftParts,
   messageStorageFingerprint,
@@ -23,6 +24,7 @@ import {
 } from "@opensteer/client/connections";
 import type { PrivateFilesystem } from "@opensteer/client/connections";
 import { withPlace } from "@opensteer/client/composer-shelf";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   CompactionSendChoiceSchema,
   ContentPartSchema,
@@ -32,6 +34,7 @@ import {
   ThreadAccessModeSchema,
   messageTextPartMaxLength,
   type BrowserPageContentPart,
+  type MessageView,
   type PlaceContentPart,
 } from "@opensteer/core";
 import { homeDraftId, managerDraftId, newTaskDraftId } from "../home/home-draft.js";
@@ -123,11 +126,27 @@ function carriedPlaces<Value extends object>(
 // file written before them still parses, and an older release, which refuses
 // fields it does not know, loses the file only once a draft uses one.
 const DraftUserSchema = z.string().min(1).max(200);
+/**
+ * Exact durable proof of a message returned before rewinding the chat. Bound to
+ * the span and parts written, so editing or removing any part invalidates it and
+ * an unrelated substring elsewhere in held text can never stand in for it.
+ */
+const RewindReturnSchema = z.strictObject({
+  messageId: z.string().min(1).max(200),
+  textStart: z.number().int().nonnegative(),
+  textEnd: z.number().int().nonnegative(),
+  bodyHash: z.string().length(64),
+  artifactHashes: z.array(z.string().length(64)).max(maxDraftAttachments),
+  placeHashes: z.array(z.string().length(64)).max(maxDraftPlaces),
+  quoteMessageId: z.string().min(1).max(200).optional(),
+});
+type RewindReturn = z.infer<typeof RewindReturnSchema>;
 const DraftSchema = LegacyDraftSchema.extend({
   workspaceTarget: WorkspaceDraftTargetSchema.optional(),
   revision: z.string().optional(),
   replyScope: z.string().min(1).max(2048).optional(),
   recoveredSendKeys: z.array(z.string().max(255)).max(40).optional(),
+  rewindReturns: z.array(RewindReturnSchema).max(40).optional(),
   page: LegacyBrowserPageSchema.optional(),
   places: DraftPlacesSchema.optional(),
   quote: DraftQuoteSchema.optional(),
@@ -429,6 +448,19 @@ export interface ThreadDraftStore {
     /** The caller's prior strip. When supplied, only its changed keys are written. */
     previous?: readonly DraftAttachment[],
   ): Promise<void>;
+  /**
+   * Durably saves a selected input message into this task's draft and verifies
+   * the complete saved contents on disk before any rewind request leaves the phone.
+   */
+  saveRewind(
+    deploymentId: string,
+    userId: string,
+    threadId: string,
+    source: Pick<MessageView, "id" | "content" | "quote">,
+    options?: {
+      readonly isQueued?: (revision: string) => boolean;
+    },
+  ): Promise<boolean>;
 }
 
 export function createThreadDraftStore(options: {
@@ -556,7 +588,12 @@ export function createThreadDraftStore(options: {
     }
     if (latest === undefined) return stored;
     const base = stored?.userId === latest.userId ? stored : undefined;
-    const fields = { ...draftFields(base), ...patch };
+    const rawFields = { ...draftFields(base), ...patch };
+    const rewindReturns = pruneRewindReturns(rawFields);
+    const fields: DraftFields = {
+      ...rawFields,
+      ...(rewindReturns ? { rewindReturns } : { rewindReturns: undefined }),
+    };
     if (nothingKept(fields)) return undefined;
     if (
       base &&
@@ -582,6 +619,7 @@ export function createThreadDraftStore(options: {
       revision: sameIntent ? threadDraftRevision(base)! : latest.revision,
       ...(sameIntent && base.replyScope ? { replyScope: base.replyScope } : {}),
       ...(base?.recoveredSendKeys ? { recoveredSendKeys: base.recoveredSendKeys } : {}),
+      ...(rewindReturns ? { rewindReturns: [...rewindReturns] } : {}),
       ...(fields.quote ? { quote: fields.quote } : {}),
       ...(fields.pick ? { pick: fields.pick } : {}),
       userId: latest.userId,
@@ -703,15 +741,22 @@ export function createThreadDraftStore(options: {
     userId: string,
     fields: DraftFields,
   ): void => {
-    if (nothingKept(fields)) nextDrafts.delete(entryKey);
+    const rewindReturns = pruneRewindReturns(fields);
+    const { rewindReturns: _droppedReturns, ...restFields } = fields;
+    const nextFields: DraftFields = {
+      ...restFields,
+      ...(rewindReturns ? { rewindReturns } : {}),
+    };
+    if (nothingKept(nextFields)) nextDrafts.delete(entryKey);
     else {
       const before = nextDrafts.get(entryKey);
-      const same = before && draftIntent(draftFields(before)) === draftIntent(fields);
+      const same = before && draftIntent(draftFields(before)) === draftIntent(nextFields);
       const revision = same ? threadDraftRevision(before)! : globalThis.crypto.randomUUID();
       nextDrafts.set(
         DraftKeySchema.parse(entryKey),
         DraftSchema.parse({
-          ...fields,
+          ...restFields,
+          ...(rewindReturns ? { rewindReturns: [...rewindReturns] } : {}),
           revision,
           ...(same && before?.replyScope ? { replyScope: before.replyScope } : {}),
           updatedAt: options.now().toISOString(),
@@ -1234,6 +1279,16 @@ export function createThreadDraftStore(options: {
           return;
         if (current?.quote && quotedMessageId && current.quote.messageId !== quotedMessageId)
           return;
+        const textShift = current?.text.trim() ? parts.body.length + 2 : 0;
+        const rewindReturns = current?.rewindReturns?.map((item) =>
+          item.textStart === item.textEnd
+            ? item
+            : {
+                ...item,
+                textStart: item.textStart + textShift,
+                textEnd: item.textEnd + textShift,
+              },
+        );
         putDraft(nextDrafts, entryKey, scope.viewerId, {
           text,
           attachments,
@@ -1248,6 +1303,7 @@ export function createThreadDraftStore(options: {
                 }
               : undefined),
           recoveredSendKeys,
+          ...(rewindReturns?.length ? { rewindReturns } : {}),
           pick: held?.pick ?? sentPick(command, environmentId),
           workspaceTarget: held?.workspaceTarget,
         });
@@ -1572,6 +1628,185 @@ export function createThreadDraftStore(options: {
         places: places.length === 0 ? undefined : DraftPlacesSchema.parse(places),
       });
     },
+
+    async saveRewind(deploymentId, userId, threadId, source, rewindOptions): Promise<boolean> {
+      try {
+        await store.load();
+      } catch {
+        return false;
+      }
+      if (!ready) return false;
+      const parsed = parseRewindSource(source);
+      if (parsed === null) return false;
+      const entryKey = key(deploymentId, userId, threadId);
+      if (
+        unsaved.has(entryKey) ||
+        unsavedDictation.has(entryKey) ||
+        quoteHolds.has(entryKey) ||
+        pending.has(entryKey)
+      ) {
+        return false;
+      }
+      let accepted = false;
+      try {
+        await mutate((nextDrafts, nextPending) => {
+          accepted = false;
+          if (
+            unsaved.has(entryKey) ||
+            unsavedDictation.has(entryKey) ||
+            quoteHolds.has(entryKey) ||
+            nextPending.has(entryKey)
+          ) {
+            return false;
+          }
+          const held = nextDrafts.get(entryKey);
+          if (held && held.userId !== userId) return false;
+          if (held?.replyScope !== undefined) return false;
+          const heldRevision = threadDraftRevision(held ?? null);
+          if (heldRevision !== null && rewindOptions?.isQueued?.(heldRevision)) return false;
+          if (held?.rewindReturns?.some((entry) => matchesRewindSource(held, entry, parsed))) {
+            accepted = true;
+            return false;
+          }
+          if (held?.quote && parsed.quote && held.quote.messageId !== parsed.quote.messageId) {
+            return false;
+          }
+          const heldText = held?.text ?? "";
+          const text =
+            heldText && parsed.body ? `${heldText}\n\n${parsed.body}` : heldText || parsed.body;
+          if (text.length > maxDraftCharacters) return false;
+          const textStart = parsed.body ? (heldText ? heldText.length + 2 : 0) : heldText.length;
+          const textEnd = textStart + parsed.body.length;
+
+          const heldAttachments = held?.attachments ?? [];
+          const addedAttachments: DraftAttachment[] = [];
+          for (const { attachment: part, hasExplicitSize } of parsed.attachments) {
+            const existing =
+              heldAttachments.find((item) => item.attachmentId === part.attachmentId) ??
+              addedAttachments.find((item) => item.attachmentId === part.attachmentId);
+            if (existing) {
+              if (
+                existing.mediaType !== part.mediaType ||
+                existing.name !== part.name ||
+                (hasExplicitSize && existing.sizeBytes !== part.sizeBytes)
+              ) {
+                return false;
+              }
+            } else {
+              addedAttachments.push(part);
+            }
+          }
+          const attachments = [...addedAttachments, ...heldAttachments];
+          if (attachments.length > maxDraftAttachments) return false;
+
+          const combinedPlaces = parsed.places.reduce<readonly PlaceContentPart[]>(
+            withPlace,
+            held?.places ?? [],
+          );
+          if (combinedPlaces.length > maxDraftPlaces) return false;
+          const combinedPlaceHashes = new Set(combinedPlaces.map(placeHash));
+          const requiredPlaces = [...(held?.places ?? []), ...parsed.places];
+          if (!requiredPlaces.every((part) => combinedPlaceHashes.has(placeHash(part)))) {
+            return false;
+          }
+
+          const newReturn = RewindReturnSchema.parse({
+            messageId: parsed.messageId,
+            textStart,
+            textEnd,
+            bodyHash: parsed.bodyHash,
+            artifactHashes: parsed.artifactHashes,
+            placeHashes: parsed.placeHashes,
+            ...(parsed.quote ? { quoteMessageId: parsed.quote.messageId } : {}),
+          });
+          const rewindReturns = [
+            ...(held?.rewindReturns ?? []).filter((entry) => entry.messageId !== parsed.messageId),
+            newReturn,
+          ].slice(-40);
+
+          putDraft(nextDrafts, entryKey, userId, {
+            ...draftFields(held),
+            text,
+            attachments: attachments.length > 0 ? attachments : undefined,
+            places: combinedPlaces.length > 0 ? [...combinedPlaces] : undefined,
+            quote: held?.quote ?? parsed.quote,
+            rewindReturns,
+          });
+          const written = nextDrafts.get(entryKey);
+          if (
+            !written ||
+            !draftHasContent(written) ||
+            !written.rewindReturns?.some((entry) => matchesRewindSource(written, entry, parsed))
+          ) {
+            throw new Error("Rewind draft could not be verified.");
+          }
+          accepted = true;
+          return undefined;
+        });
+      } catch {
+        return false;
+      }
+      if (!accepted) return false;
+
+      // Drain any edits or transactions already queued so readback inspects the settled file.
+      try {
+        await store.flush();
+      } catch {
+        return false;
+      }
+
+      const stateStillValid = () => {
+        if (
+          unsaved.has(entryKey) ||
+          unsavedDictation.has(entryKey) ||
+          quoteHolds.has(entryKey) ||
+          pending.has(entryKey)
+        ) {
+          return false;
+        }
+        const durable = drafts.get(entryKey);
+        const visible = visibleDraft(entryKey);
+        for (const candidate of [durable, visible]) {
+          if (!candidate || candidate.userId !== userId || candidate.replyScope !== undefined) {
+            return false;
+          }
+          const revision = threadDraftRevision(candidate);
+          if (revision !== null && rewindOptions?.isQueued?.(revision)) return false;
+          if (
+            !candidate.rewindReturns?.some((entry) => matchesRewindSource(candidate, entry, parsed))
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
+      if (!stateStillValid()) return false;
+
+      // Read back the persisted draft file directly and verify the complete contents on disk.
+      try {
+        const stored = await options.privateFiles.readFile(options.filePath, maxDraftFileBytes);
+        if (stored === null) return false;
+        const decoded: unknown = JSON.parse(new TextDecoder().decode(stored));
+        const file = DraftFileSchema.safeParse(decoded);
+        if (!file.success) return false;
+        if (entryKey in file.data.pending) return false;
+        const diskDraft = file.data.drafts[entryKey];
+        if (!diskDraft || diskDraft.userId !== userId || diskDraft.replyScope !== undefined) {
+          return false;
+        }
+        const diskRevision = threadDraftRevision(diskDraft);
+        if (diskRevision !== null && rewindOptions?.isQueued?.(diskRevision)) return false;
+        if (
+          !diskDraft.rewindReturns?.some((entry) => matchesRewindSource(diskDraft, entry, parsed))
+        ) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+
+      return stateStillValid();
+    },
   };
   return store;
 }
@@ -1580,6 +1815,7 @@ export function createThreadDraftStore(options: {
 interface DraftFields {
   readonly workspaceTarget?: ThreadDraft["workspaceTarget"];
   readonly recoveredSendKeys?: readonly string[];
+  readonly rewindReturns?: readonly RewindReturn[] | undefined;
   readonly attachments: ThreadDraft["attachments"] | undefined;
   readonly places?: ThreadDraft["places"] | undefined;
   readonly quote?: ThreadDraft["quote"] | undefined;
@@ -1591,12 +1827,175 @@ function draftFields(draft: ThreadDraft | undefined): DraftFields {
   return {
     workspaceTarget: draft?.workspaceTarget,
     ...(draft?.recoveredSendKeys ? { recoveredSendKeys: draft.recoveredSendKeys } : {}),
+    ...(draft?.rewindReturns?.length ? { rewindReturns: draft.rewindReturns } : {}),
     attachments: draft?.attachments,
     places: draft?.places,
     quote: draft?.quote,
     pick: draft?.pick,
     text: draft?.text ?? "",
   };
+}
+
+interface ParsedRewindSource {
+  readonly messageId: string;
+  readonly body: string;
+  readonly bodyHash: string;
+  readonly attachments: readonly {
+    readonly attachment: DraftAttachment;
+    readonly hasExplicitSize: boolean;
+  }[];
+  readonly artifactHashes: readonly string[];
+  readonly places: readonly PlaceContentPart[];
+  readonly placeHashes: readonly string[];
+  readonly quote: ThreadDraftQuote | undefined;
+}
+
+const emptyBodyHash = messageStorageFingerprint("");
+
+function placeHash(place: PlaceContentPart): string {
+  return messageStorageFingerprint(canonicalJson(PlaceContentPartSchema.parse(place)));
+}
+
+function attachmentHash(item: {
+  readonly attachmentId: string;
+  readonly mediaType: string;
+  readonly name: string;
+  readonly sizeBytes?: number | undefined;
+}): string {
+  return messageStorageFingerprint(
+    JSON.stringify(
+      item.sizeBytes === undefined
+        ? [item.attachmentId, item.mediaType, item.name]
+        : [item.attachmentId, item.mediaType, item.name, item.sizeBytes],
+    ),
+  );
+}
+
+function parseRewindSource(
+  source: Pick<MessageView, "id" | "content" | "quote">,
+): ParsedRewindSource | null {
+  try {
+    const { body, attachments: artifactParts, places } = messageDraftParts(source.content);
+    const parsedAttachments = DraftAttachmentsSchema.parse(
+      artifactParts.map((part) => ({
+        attachmentId: part.artifactId,
+        localUri: null,
+        mediaType: part.mediaType,
+        name: part.name,
+        sizeBytes: part.sizeBytes ?? 0,
+        status: "staged" as const,
+      })),
+    );
+    const attachments = parsedAttachments.map((attachment, index) => ({
+      attachment,
+      hasExplicitSize: artifactParts[index]!.sizeBytes !== undefined,
+    }));
+    const validatedPlaces = DraftPlacesSchema.parse(places);
+    const quote = source.quote
+      ? DraftQuoteSchema.parse({
+          attribution: messageAuthorName(source.quote.author).slice(0, 200) || "Quoted message",
+          excerpt: source.quote.excerpt.slice(0, 400),
+          messageId: source.quote.messageId,
+        })
+      : undefined;
+    if (
+      body.trim() === "" &&
+      attachments.length === 0 &&
+      validatedPlaces.length === 0 &&
+      quote === undefined
+    ) {
+      return null;
+    }
+    return {
+      messageId: source.id,
+      body,
+      bodyHash: messageStorageFingerprint(body),
+      attachments,
+      artifactHashes: attachments.map(({ attachment, hasExplicitSize }) =>
+        attachmentHash({
+          attachmentId: attachment.attachmentId!,
+          mediaType: attachment.mediaType,
+          name: attachment.name,
+          ...(hasExplicitSize ? { sizeBytes: attachment.sizeBytes } : {}),
+        }),
+      ),
+      places: validatedPlaces,
+      placeHashes: validatedPlaces.map(placeHash),
+      quote,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hasExactTextSpan(text: string, start: number, end: number, bodyHash: string): boolean {
+  if (start === end) return bodyHash === emptyBodyHash;
+  if (start > end || end > text.length) return false;
+  const leftOk = start === 0 || text.slice(start - 2, start) === "\n\n";
+  const rightOk = end === text.length || text.slice(end, end + 2) === "\n\n";
+  return leftOk && rightOk && messageStorageFingerprint(text.slice(start, end)) === bodyHash;
+}
+
+function rewindReturnIntact(
+  fields: Pick<DraftFields, "text" | "attachments" | "places" | "quote">,
+  entry: RewindReturn,
+): boolean {
+  if (!hasExactTextSpan(fields.text, entry.textStart, entry.textEnd, entry.bodyHash)) return false;
+  if (entry.artifactHashes.length > 0) {
+    const held = new Set(
+      (fields.attachments ?? []).flatMap((item) =>
+        item.attachmentId === null
+          ? []
+          : [
+              attachmentHash({
+                attachmentId: item.attachmentId,
+                mediaType: item.mediaType,
+                name: item.name,
+                sizeBytes: item.sizeBytes,
+              }),
+              attachmentHash({
+                attachmentId: item.attachmentId,
+                mediaType: item.mediaType,
+                name: item.name,
+              }),
+            ],
+      ),
+    );
+    if (!entry.artifactHashes.every((hash) => held.has(hash))) return false;
+  }
+  if (entry.placeHashes.length > 0) {
+    const held = new Set((fields.places ?? []).map(placeHash));
+    if (!entry.placeHashes.every((hash) => held.has(hash))) return false;
+  }
+  if (entry.quoteMessageId !== undefined && fields.quote?.messageId !== entry.quoteMessageId) {
+    return false;
+  }
+  return true;
+}
+
+function pruneRewindReturns(fields: DraftFields): readonly RewindReturn[] | undefined {
+  const current = fields.rewindReturns;
+  if (!current?.length) return undefined;
+  const kept = current.filter((entry) => rewindReturnIntact(fields, entry));
+  return kept.length > 0 ? kept : undefined;
+}
+
+function matchesRewindSource(
+  draft: ThreadDraft,
+  entry: RewindReturn,
+  parsed: ParsedRewindSource,
+): boolean {
+  return (
+    entry.messageId === parsed.messageId &&
+    entry.bodyHash === parsed.bodyHash &&
+    entry.quoteMessageId === parsed.quote?.messageId &&
+    entry.artifactHashes.length === parsed.artifactHashes.length &&
+    entry.artifactHashes.every((hash, index) => hash === parsed.artifactHashes[index]) &&
+    entry.placeHashes.length === parsed.placeHashes.length &&
+    entry.placeHashes.every((hash, index) => hash === parsed.placeHashes[index]) &&
+    (parsed.body === "" || draft.text.slice(entry.textStart, entry.textEnd) === parsed.body) &&
+    rewindReturnIntact(draftFields(draft), entry)
+  );
 }
 
 function nothingKept(fields: DraftFields): boolean {

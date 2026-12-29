@@ -577,9 +577,7 @@ describe("schedules", () => {
       try {
         await ready(store.list.getSnapshot);
         await ready(resource.getSnapshot);
-        expect(resource.getSnapshot().data?.occurrences[0]?.outcome).toBe(
-          "Finished without a message",
-        );
+        expect(resource.getSnapshot().data?.occurrences[0]?.outcome).toBe("Finished");
         f.get.mockResolvedValue({ ok: true, data: { ...wire, downstreamRuns: [delayed] } });
         // The Run's task is a running shell row, which every client holds.
         const base = f.snapshot().activeTasks;

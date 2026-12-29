@@ -84,12 +84,24 @@ try {
       await check(`${label}: Add a phone shows its code and waits for the phone`, async () => {
         await page.goto(`${web.origin}${devicesPath}`, { timeout: 18_000 });
         await addDevice.waitFor();
-        await page.evaluate(() =>
-          (Reflect.get(window, "opensteerMock") as MockHostClient).seedUnifiedPhones(),
-        );
+        await page.locator(".device-tree__device").first().waitFor();
+        const expectedDevices = await page.evaluate(() => {
+          const shown = document.querySelectorAll(".device-tree__device").length;
+          const more = document.querySelector(".device-tree__more")?.textContent ?? "";
+          const folded = Number(more.match(/\((\d+)\)/u)?.[1] ?? 0);
+          const mock = Reflect.get(window, "opensteerMock") as MockHostClient;
+          const before = mock.getSnapshot().machines.length;
+          mock.seedUnifiedPhones();
+          return shown + folded + (mock.getSnapshot().machines.length - before);
+        });
+        await page.waitForFunction((expected) => {
+          const shown = document.querySelectorAll(".device-tree__device").length;
+          const more = document.querySelector(".device-tree__more")?.textContent ?? "";
+          const folded = Number(more.match(/\((\d+)\)/u)?.[1] ?? 0);
+          return shown + folded >= expected;
+        }, expectedDevices);
         const labPixel = page.getByText("Lab Pixel", { exact: true }).first();
         const moreDevices = page.getByRole("button", { name: /^More devices/u });
-        await labPixel.or(moreDevices).first().waitFor();
         if (!(await labPixel.isVisible())) await moreDevices.click();
         await labPixel.waitFor();
         await shot("devices");

@@ -290,6 +290,15 @@ export class HostedBrowser {
     this.#detached = false;
     this.#parent?.register(this);
     const detach = this.frame.mount(host);
+    let lastNetwork = rawSnapshot(this.#client.getSnapshot()).network;
+    this.frame.network(lastNetwork !== "offline");
+    const syncNetwork = (force = false) => {
+      const network = rawSnapshot(this.#client.getSnapshot()).network;
+      if (network === lastNetwork && !force) return;
+      lastNetwork = network;
+      if (network === "offline") this.frame.network(false);
+      else if (network === "online" || force) this.frame.network(true);
+    };
     const check = () => {
       const snapshot = rawSnapshot(this.#client.getSnapshot());
       const owner = snapshot.user?.id;
@@ -299,10 +308,15 @@ export class HostedBrowser {
       )
         this.signOut();
       else if (owner) this.#owner = owner;
+      syncNetwork();
     };
     const unsubscribe = hostSnapshotStore(this.#client).subscribe(check);
+    const stopLifecycle = this.#client.subscribeLifecycle?.((event) => {
+      if (event === "network") syncNetwork(true);
+    });
     check();
     return () => {
+      stopLifecycle?.();
       unsubscribe();
       this.#parent?.unregister(this);
       detach();

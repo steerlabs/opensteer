@@ -150,11 +150,11 @@ export const cloudComputerCopy = {
     "Opensteer couldn’t add this Cloud Computer to your account. Contact support.",
   "cloud.setup.timeout": "Your Cloud Computer took too long to set up. Contact support.",
   "cloud.setup.opensteerElsewhere":
-    "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+    "Opensteer already runs on another computer of yours and stays there, unchanged. Don’t delete this Cloud Computer if you want to keep its cloud browser and files. Contact support.",
   "cloud.setup.opensteerOnAnotherComputer":
-    "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
+    "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Don’t delete this Cloud Computer if you want to keep its cloud browser and files. Contact support.",
   "cloud.setup.opensteerCancelled":
-    "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
+    "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Don’t delete this Cloud Computer if you want to keep its cloud browser and files. Contact support.",
   "cloud.move.waiting":
     "It’s ready. Opensteer goes on running where it is until you switch, in Devices.",
   /** On the Account's own pages: a released app still promises a move by itself. */

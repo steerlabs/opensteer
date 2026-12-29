@@ -24,6 +24,7 @@ import {
 let receive: (data: unknown) => void;
 const wire = vi.hoisted(() => ({
   failNext: vi.fn(),
+  silent: vi.fn(),
   loseList: vi.fn(),
   history: vi.fn(),
   post: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock(import("./hosted-frame-host.js"), async (importOriginal) => ({
     load: (address, accept) => {
       receive = accept;
       const initial = wire.load(address);
+      if (wire.silent()) return;
       if (wire.failNext()) {
         receive({ os: "browser", t: "start_failed" });
         return;
@@ -1423,4 +1425,64 @@ it("shows the known address in the toolbar at once while the browser is still op
     await expect(created).rejects.toThrow();
   });
   expect(browser.openingUrl).toBeUndefined();
+});
+
+it("keeps trying slowly on web with steady copy and Try again, responds to offline/online, and stops on a definite refusal", async () => {
+  const { page, open } = await hostedWorkspace();
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  try {
+    wire.silent.mockReturnValue(true);
+    await act(async () => receive({ t: "open", reason: "session" }));
+    // Two 10 s silent startup deadlines enter slow retry.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    const panel = () => page.querySelector(".browser-stage .place-state");
+    expect(panel()?.textContent).toBe(
+      "Can’t reach your browser right now. Opensteer keeps trying.Try again",
+    );
+    const countAtRetry = open.mock.calls.length;
+
+    // Going offline pauses automatic retries; coming back online asks immediately.
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(open).toHaveBeenCalledTimes(countAtRetry);
+
+    wire.silent.mockReturnValue(false);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(open).toHaveBeenCalledTimes(countAtRetry + 1);
+    expect(panel()).toBeNull();
+
+    // Definite refusal in the middle switches to its own sentence and stops.
+    wire.silent.mockReturnValue(true);
+    await act(async () => receive({ t: "open", reason: "session" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(panel()?.textContent).toContain(
+      "Can’t reach your browser right now. Opensteer keeps trying.",
+    );
+    open.mockResolvedValueOnce({ ok: true, data: { closed: true } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(panel()?.textContent).toBe("This browser has closed.");
+    expect(panel()?.textContent).not.toContain("Opensteer keeps trying.");
+    const countAfterClosed = open.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(open).toHaveBeenCalledTimes(countAfterClosed);
+  } finally {
+    wire.silent.mockReset();
+    random.mockRestore();
+    vi.useRealTimers();
+  }
 });

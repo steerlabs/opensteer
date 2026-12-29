@@ -163,7 +163,7 @@ export function NativeFrame({
       {load ? (
         <WebView
           key={version}
-          pointerEvents={mismatch ? "none" : "auto"}
+          pointerEvents={mismatch || retryMessage ? "none" : "auto"}
           ref={view}
           source={load.source}
           incognito
@@ -187,8 +187,11 @@ export function NativeFrame({
             }
             load.receive(value);
           }}
-          onError={() => {
-            if (active.current === load) load.receive({ t: "open", reason: "startup" });
+          onError={(event) => {
+            const failedUrl = event?.nativeEvent?.url;
+            if (active.current !== load) return;
+            if (failedUrl && !matches(load, failedUrl)) return;
+            load.receive({ t: "open", reason: "startup" });
           }}
           onContentProcessDidTerminate={load.terminated}
           onRenderProcessGone={load.terminated}
@@ -216,7 +219,9 @@ export function NativeFrame({
                 ? "Sign in to use this browser."
                 : phase === "capacity"
                   ? hostedNoRoom
-                  : (phase === "offline" && missing) || retryMessage || hostedOpeningMessage(phase)}
+                  : ((phase === "offline" || phase === "retrying") && missing) ||
+                    retryMessage ||
+                    hostedOpeningMessage(phase)}
           </AppText>
           {retryMessage ? <Button title="Try again" onPress={() => browser.frame.retry()} /> : null}
         </View>

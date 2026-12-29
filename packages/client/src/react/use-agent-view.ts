@@ -114,6 +114,7 @@ export function useAgentView(
                   ...command,
                   task: {
                     ...task,
+                    title: thread.title.trim() || task.title,
                     stopped: taskStopped(thread),
                     queuedForAgent: thread.queuedForAgent ?? undefined,
                   },

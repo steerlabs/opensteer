@@ -19,6 +19,7 @@ export type HostedPhase =
   | "reconnecting"
   | "sleeping"
   | "capacity"
+  | "retrying"
   | "offline"
   | "updateRequired"
   | "viewerStopped"
@@ -29,6 +30,7 @@ export type HostedPhase =
 
 export function hostedRetryMessage(phase: HostedPhase) {
   if (phase === "updateRequired") return "Check for updates and try again.";
+  if (phase === "retrying") return "Can’t reach your browser right now. Opensteer keeps trying.";
   if (phase === "offline") return "Can’t reach your browser.";
   if (phase === "viewerStopped") return "The browser view keeps stopping.";
   if (phase === "startFailed") return "Your browser couldn't start.";
@@ -102,6 +104,7 @@ const admissionMs = 90_000;
 const heldTicketMs = 45_000;
 const waitingPauseMs = 150;
 const waitingHeldMs = 1_000;
+const slowRetryStepsMs = [5_000, 10_000, 15_000] as const;
 
 /** One visible presentation. A pinned Watch cannot be promoted to an interactive open. */
 export class HostedBrowserFrame {
@@ -146,6 +149,9 @@ export class HostedBrowserFrame {
   #focused = false;
   #terminal = false;
   #needsRetry = false;
+  #slowRetry = false;
+  #slowStep = 0;
+  #networkOffline = false;
   #resume: string | undefined;
   constructor(
     input: HostedOpen,
@@ -276,9 +282,41 @@ export class HostedBrowserFrame {
     this.#host = undefined;
     this.#refreshed = false;
     this.#visible = false;
+    this.#networkOffline = false;
     if (!this.#needsRetry) {
+      this.#slowRetry = false;
+      this.#slowStep = 0;
       this.#reason = "initial";
       if (!this.#terminal) this.#phase("idle");
+    }
+  }
+  network(online: boolean) {
+    if (this.watch || this.#terminal) return;
+    if (!online) {
+      if (this.#networkOffline) return;
+      this.#networkOffline = true;
+      this.clearHeld();
+      this.pauseRetry();
+      if (this.#slowRetry && this.#origin && !this.#connected) {
+        this.unload();
+        this.#reason = "startup";
+      }
+      return;
+    }
+    const wasOffline = this.#networkOffline;
+    this.#networkOffline = false;
+    if (!this.#host || !this.#visible || this.#needsRetry) return;
+    if (wasOffline && this.#slowRetry && this.#origin && !this.#connected) {
+      this.unload();
+      this.#reason = "startup";
+    }
+    if ((wasOffline && (this.#slowRetry || this.#reason)) || this.#retry !== undefined) {
+      this.#slowStep = 0;
+      this.pauseRetry();
+      if (this.#reason && !this.#request) {
+        if (this.#slowRetry && this.#origin && !this.#connected) this.unload();
+        void this.open();
+      }
     }
   }
   visibility(visible: boolean, focused: boolean, resume?: string) {
@@ -288,6 +326,7 @@ export class HostedBrowserFrame {
       this.stopAdmission();
     }
     focused = visible && focused && !this.watch;
+    const shownNow = !this.#visible && visible;
     const changed = this.#visible !== visible || this.#focused !== focused;
     this.#visible = visible;
     this.#focused = focused;
@@ -312,6 +351,9 @@ export class HostedBrowserFrame {
         this.unload();
         this.#reason = "initial";
         this.#refreshed = false;
+      } else if (!this.watch && this.#slowRetry && this.#origin && !this.#connected) {
+        this.unload();
+        this.#reason = "startup";
       }
       return;
     }
@@ -321,7 +363,13 @@ export class HostedBrowserFrame {
       this.startDeadline(this.#remaining);
     if (changed) this.presence();
     // On return, wait for a fresh answer before showing the time estimate.
-    if (this.#reason && !this.#origin && !this.#retry && (this.#request || this.#growing))
+    if (
+      this.#reason &&
+      !this.#origin &&
+      !this.#retry &&
+      !this.#slowRetry &&
+      (this.#request || this.#growing)
+    )
       this.#phase("opening");
     if (!this.watch && this.#heldUrl && !this.#request) {
       const held = this.#heldUrl;
@@ -330,7 +378,10 @@ export class HostedBrowserFrame {
         const request = (this.#request = new AbortController());
         void this.admitUrl(held.url, held.started, request)
           .catch(() => {
-            if (!request.signal.aborted && this.#visible && !this.#terminal) this.again("offline");
+            if (!request.signal.aborted && this.#visible && !this.#terminal) {
+              if (this.#slowRetry) this.retrySlowly();
+              else this.again("retrying");
+            }
           })
           .finally(() => {
             if (this.#request === request) this.#request = undefined;
@@ -338,7 +389,16 @@ export class HostedBrowserFrame {
         return;
       }
     }
-    if (this.#reason && !this.#request && !this.#retry) void this.open();
+    if (this.#slowRetry && shownNow) this.#slowStep = 0;
+    if (
+      this.#reason &&
+      !this.#request &&
+      !this.#retry &&
+      !(!this.watch && this.#networkOffline && this.#reason !== "initial")
+    ) {
+      if (this.#slowRetry && this.#origin && !this.#connected) this.unload();
+      void this.open();
+    }
   }
   /**
    * Starts a single non-retrying admission request ahead of presentation (e.g.,
@@ -397,6 +457,8 @@ export class HostedBrowserFrame {
   signOut(closed = false) {
     if (this.#terminal) return;
     this.#terminal = true;
+    this.#slowRetry = false;
+    this.#slowStep = 0;
     this.stopAdmission();
     this.cancel();
     if (this.#connected) this.#host?.post({ t: "sign-out" });
@@ -404,14 +466,26 @@ export class HostedBrowserFrame {
     this.#phase(closed ? "closed" : "signedOut");
   }
   retry() {
-    if (this.#terminal || this.#request) return;
+    if (this.#terminal) return;
     this.#losses = 0;
     this.#needsRetry = false;
+    this.#slowRetry = false;
+    this.#slowStep = 0;
+    this.#refreshed = false;
     this.stopAdmission();
     this.stopDeadline();
-    this.#refreshed = false;
     this.stopVideo();
+    if (this.#request) {
+      // Join the in-flight request instead of starting a second ticket or retry loop.
+      this.pauseRetry();
+      this.clearHeld();
+      if (!this.#connected && this.#origin) this.unload();
+      this.#reason = "initial";
+      if (this.#visible && !this.#origin) this.#phase("opening");
+      return;
+    }
     this.cancel();
+    if (!this.#connected && this.#origin) this.unload();
     this.#reason = "initial";
     if (this.#visible) void this.open();
   }
@@ -438,6 +512,8 @@ export class HostedBrowserFrame {
   private requireRetry(phase: "viewerStopped" | "startFailed" | "offline" | "updateRequired") {
     this.stopAdmission();
     this.cancel();
+    this.#slowRetry = false;
+    this.#slowStep = 0;
     this.#needsRetry = true;
     this.#reason = undefined;
     this.unload();
@@ -451,12 +527,14 @@ export class HostedBrowserFrame {
     this.stopAdmission();
     this.cancel();
     this.unload();
+    this.#slowRetry = false;
+    this.#slowStep = 0;
     this.#refreshed = false;
     this.#reason = "initial";
     if (this.#losses === 1 && this.#visible) void this.open();
     else this.again("reconnecting", 1000);
   }
-  private async open(speculative = false) {
+  private async open(speculative = false, retrying = false) {
     const initialHost = this.#host;
     if (
       (!speculative && (!initialHost || !this.#visible)) ||
@@ -466,18 +544,22 @@ export class HostedBrowserFrame {
     )
       return;
     if (this.watch && (!initialHost || !this.#resume)) return;
+    const wasSlow = this.#slowRetry;
     // An unsent launch has a total budget. An existing page can outlast a
     // host change. Keep asking while it is visible, with a limit per call.
-    if (!this.watch && !this.#resume && !speculative)
+    if (!this.watch && !this.#resume && !speculative && !this.#slowRetry)
       this.#admission ??= setTimeout(() => this.requireRetry("offline"), admissionMs);
     const request = (this.#request = new AbortController());
     const started = Date.now();
-    if (!speculative && !this.#origin && this.#reason === "initial" && !this.#retry)
+    if (!speculative && !retrying && !this.#origin && this.#reason === "initial" && !this.#retry)
       this.#phase("opening");
     const deadline = setTimeout(() => {
       if (this.#request === request) {
         this.cancel();
-        if (this.#visible && this.#host) this.again("offline");
+        if (this.#visible && this.#host) {
+          if (!this.watch && (this.#slowRetry || wasSlow)) this.retrySlowly();
+          else this.again(this.watch ? "offline" : "retrying");
+        }
       }
     }, minute);
     try {
@@ -496,11 +578,15 @@ export class HostedBrowserFrame {
         return;
       }
       if ("asleep" in answer) {
+        this.#slowRetry = false;
+        this.#slowStep = 0;
         if (this.#visible && host) this.again("sleeping");
         return;
       }
       if ("waiting" in answer) {
         if (!this.#visible || !host) return;
+        this.#slowRetry = false;
+        this.#slowStep = 0;
         if (this.#reason === "initial") this.#reason = "waiting";
         if (answer.waiting === "full") {
           // Room comes when somebody else is done, so this wait has no end of its own.
@@ -520,7 +606,10 @@ export class HostedBrowserFrame {
         return;
       }
       if (Date.now() - started >= minute) {
-        if (this.#visible && host) this.again("offline");
+        if (this.#visible && host) {
+          if (!this.watch && (this.#slowRetry || wasSlow)) this.retrySlowly();
+          else this.again(this.watch ? "offline" : "retrying");
+        }
         return;
       }
       const url = new URL(answer.url);
@@ -534,7 +623,7 @@ export class HostedBrowserFrame {
       )
         throw new Error();
       if (!this.#visible || !host) {
-        if (!this.watch) this.holdUrl(url, started);
+        if (!this.watch && !this.#networkOffline) this.holdUrl(url, started);
         return;
       }
       await this.admitUrl(url, started, request);
@@ -562,8 +651,17 @@ export class HostedBrowserFrame {
             error instanceof HostClientRequestError &&
             error.code === "runner_offline" &&
             !error.reason;
-          if (this.#resume && (hostUnanswered(classifyClientFailure(error)) || resuming)) {
-            this.again("offline");
+          const unanswered = hostUnanswered(classifyClientFailure(error));
+          if ((this.#slowRetry || wasSlow) && (unanswered || resuming)) {
+            this.retrySlowly();
+            return;
+          }
+          if (this.#resume && (unanswered || resuming)) {
+            this.again("retrying");
+            return;
+          }
+          if (this.#reason === "startup" && unanswered) {
+            this.retrySlowly();
             return;
           }
           // A failed probe must not discard a shell still awaiting its first list.
@@ -589,13 +687,17 @@ export class HostedBrowserFrame {
     }
     if (url.origin === this.#origin) {
       if (this.#reason === "startup") {
-        this.stopAdmission();
-        this.#reason = undefined;
-        this.#phase("offline");
+        if (this.watch) {
+          this.stopAdmission();
+          this.#reason = undefined;
+          this.#phase("offline");
+          return;
+        }
+        this.retrySlowly(!this.#ready);
         return;
       }
       if (this.#reason === "unreachable") {
-        this.again("offline");
+        this.again(this.watch ? "offline" : "retrying");
         return;
       }
     }
@@ -623,12 +725,19 @@ export class HostedBrowserFrame {
     }
     if (!this.#visible) {
       permit?.release();
-      if (!this.watch && Date.now() - started < heldTicketMs) this.holdUrl(source, started);
+      if (!this.watch && !this.#networkOffline && Date.now() - started < heldTicketMs)
+        this.holdUrl(source, started);
+      return;
+    }
+    if (!this.watch && this.#slowRetry && this.#networkOffline) {
+      permit?.release();
+      this.scheduleSlowRetry();
       return;
     }
     if (Date.now() - started >= minute) {
       permit?.release();
-      this.again("offline");
+      if (!this.watch && this.#slowRetry) this.retrySlowly();
+      else this.again(this.watch ? "offline" : "retrying");
       return;
     }
     this.clearHeld();
@@ -640,7 +749,7 @@ export class HostedBrowserFrame {
     this.#passkeysAvailable = passkeysAvailable;
     const generation = ++this.#generation;
     this.#origin = url.origin;
-    this.#phase("connecting");
+    if (!this.#slowRetry) this.#phase("connecting");
     this.startDeadline();
     if (request && this.#request === request) this.#request = undefined;
     host.load(
@@ -673,34 +782,70 @@ export class HostedBrowserFrame {
     this.#startup = setTimeout(() => {
       if (this.#generation !== generation) return;
       if (this.#ready && !this.#connected) {
+        if (!this.watch && this.#slowRetry) {
+          this.retrySlowly();
+          return;
+        }
         this.reopen("startup");
         return;
       }
       // The script or the first list after connected never arrived. Discard
-      // this inert frame so a new ticket can work, but only retry once.
+      // this inert frame so a new ticket can work.
       this.unload();
       if (this.#refreshed) {
-        this.stopAdmission();
-        this.#phase("offline");
+        if (this.watch) {
+          this.stopAdmission();
+          this.#phase("offline");
+          return;
+        }
+        this.retrySlowly();
         return;
       }
       this.#refreshed = true;
       this.reopen("startup");
     }, remaining);
   }
+  private slowPauseMs() {
+    const ceiling = slowRetryStepsMs[Math.min(this.#slowStep, slowRetryStepsMs.length - 1)]!;
+    this.#slowStep = Math.min(this.#slowStep + 1, slowRetryStepsMs.length - 1);
+    const sample = Math.min(1, Math.max(0, Math.random()));
+    return Math.round(ceiling * (0.8 + sample * 0.2));
+  }
+  private scheduleSlowRetry() {
+    this.#phase("retrying");
+    if (!this.#visible || this.#terminal || this.#networkOffline) return;
+    clearTimeout(this.#retry);
+    const pause = this.slowPauseMs();
+    this.#retry = setTimeout(() => {
+      this.#retry = undefined;
+      if (this.#origin && !this.#connected) this.unload();
+      void this.open(false, true);
+    }, pause);
+  }
+  private retrySlowly(unload = true) {
+    this.stopAdmission();
+    this.cancel();
+    if (unload) this.unload();
+    this.#slowRetry = true;
+    this.#refreshed = true;
+    this.#reason = "startup";
+    this.scheduleSlowRetry();
+  }
   private again(phase: HostedPhase, pause = this.#pause, grow = true) {
     this.#phase(phase);
-    if (!this.#visible || this.#terminal) return;
+    if (!this.#visible || this.#terminal || (!this.watch && this.#networkOffline)) return;
     if (grow && this.#resume && !this.watch) this.#pause = Math.min(pause * 2, 5000);
     clearTimeout(this.#retry);
     this.#retry = setTimeout(() => {
-      void this.open();
       this.#retry = undefined;
+      void this.open(false, true);
     }, pause);
   }
   private recovered() {
     this.stopAdmission();
     this.cancel();
+    this.#slowRetry = false;
+    this.#slowStep = 0;
     this.#reason = undefined;
     this.#phase("live");
   }
@@ -720,7 +865,10 @@ export class HostedBrowserFrame {
       this.#reset(false);
     }
     this.#phase("reconnecting");
-    if (this.#visible) void this.open();
+    if (this.#visible) {
+      if (!this.watch && reason === "startup" && this.#networkOffline) this.retrySlowly();
+      else void this.open();
+    }
   }
   private receive(message: HostedBrowserEvent) {
     const host = this.#host;
@@ -744,6 +892,10 @@ export class HostedBrowserFrame {
         this.cancel();
         this.unload();
         this.retry();
+        return;
+      }
+      if (!this.watch && message.reason === "startup" && this.#slowRetry) {
+        this.retrySlowly();
         return;
       }
       this.reopen(message.reason);
@@ -863,6 +1015,8 @@ export class HostedBrowserFrame {
     if (message.t === "tabs") {
       this.stopDeadline();
       this.#refreshed = false;
+      this.#slowRetry = false;
+      this.#slowStep = 0;
       this.#active = message.tabs.find(
         (tab) => tab.id === message.active && !tab.popup && !tab.crashed,
       )?.id;

@@ -236,7 +236,7 @@ function ShareStatus({
   readonly retry: (version: number) => void;
   readonly view: AppShareView;
 }) {
-  const startTask = useStartTaskFor(hostClient);
+  const startTask = useStartTaskFor(hostClient, plugin.plugin.id, view.failure?.version);
   if (error)
     return (
       <p className="app-share__status app-share__status--bad" role="alert">
@@ -245,6 +245,12 @@ function ShareStatus({
     );
   const status = choosing === true ? "starting" : choosing === false ? "private" : view.status;
   if (status === "private") return null;
+  if (status === "pending")
+    return (
+      <p className="app-share__status" role="status">
+        The link shows a different version
+      </p>
+    );
   if (status === "live")
     return (
       <p className="app-share__status" role="status">

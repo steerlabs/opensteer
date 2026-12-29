@@ -82,6 +82,18 @@ const questionDraftHandoff = z.object({
   typing: z.boolean(),
 });
 
+function storageKeyFor(key: string): string {
+  return questionDraftPrefix + messageStorageFingerprint(key);
+}
+
+function removeStoredDraft(key: string): void {
+  try {
+    sessionStorage.removeItem(storageKeyFor(key));
+  } catch {
+    // The in-memory draft still works when storage is unavailable or unreadable.
+  }
+}
+
 /** Save edits while the question is open. A reload may not deliver a final page event.
  * Files, sending state and retry keys belong to the page that started them. */
 export function useQuestionDraft(request: RequestView, key: string | null) {
@@ -94,19 +106,18 @@ export function useQuestionDraft(request: RequestView, key: string | null) {
     isQuestionRequest(request);
   useLayoutEffect(() => {
     if (!key || !keep) return;
-    const storageKey = questionDraftPrefix + messageStorageFingerprint(key);
+    const storageKey = storageKeyFor(key);
     try {
       if (session === fresh) {
         const saved = sessionStorage.getItem(storageKey);
         if (saved && !sessions.has(key))
           updateQuestionSession(key, questionDraftHandoff.parse(JSON.parse(saved)));
       } else if (
-        session.sending ||
         session.held ||
         !Object.values(session.drafts).some((draft) => draft.typed || draft.selected.length)
       ) {
         sessionStorage.removeItem(storageKey);
-      } else {
+      } else if (!session.sending) {
         sessionStorage.setItem(storageKey, JSON.stringify(questionDraftHandoff.parse(session)));
       }
     } catch {
@@ -138,25 +149,30 @@ async function respond(
       : mutationIdempotencyKey(`request:${request.id}`);
   updateQuestionSession(sessionKey, {
     failure: null,
-    held: { key, response: signature },
     sending: true,
   });
   const outcome = await runAction(hostClient, {
     ...requestAnswer,
-    execute: () =>
-      hostClient.dispatch({
+    execute: () => {
+      if (sessions.has(sessionKey))
+        updateQuestionSession(sessionKey, { held: { key, response: signature } });
+      removeStoredDraft(sessionKey);
+      return hostClient.dispatch({
         idempotencyKey: key,
         ...requestDecision(request),
         response,
         type: "request.respond",
-      }),
+      });
+    },
   });
   if (outcome.kind === "confirmed") {
     onConfirmed();
+    removeStoredDraft(sessionKey);
     sessions.delete(sessionKey);
     for (const listener of listeners) listener();
     return;
   }
+  if (!sessions.has(sessionKey)) return;
   updateQuestionSession(sessionKey, { failure: outcomeWords(outcome), sending: false });
 }
 

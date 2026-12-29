@@ -4,11 +4,14 @@ import {
   DraftPickSchema,
   keptPick,
   samePick,
+  messageAuthorName,
+  messageDraftParts,
   messageStorageFingerprint,
   WorkspaceDraftTargetSchema,
   type DraftPick,
 } from "@opensteer/client/host";
 import { withPlace } from "@opensteer/client/composer-shelf";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   browserDraftHandoffKey,
   mutateBrowserMessageRecord,
@@ -21,6 +24,7 @@ import {
   PlaceContentPartSchema,
   type ArtifactContentPart,
   type ContentPart,
+  type MessageView,
   type PlaceContentPart,
 } from "@opensteer/core";
 
@@ -65,6 +69,11 @@ const FileSchema = z.object({
  */
 const DraftSchema = z.object({
   files: z.array(FileSchema).catch([]),
+  /** Only the original revision of an app repair can answer another Fix press. */
+  appRepair: z
+    .object({ pluginId: z.string(), version: z.number(), revision: z.string() })
+    .optional()
+    .catch(undefined),
   editId: z.string().optional(),
   editReserved: z.literal(true).optional(),
   revision: z.string().optional(),
@@ -75,6 +84,10 @@ const DraftSchema = z.object({
   quote: QuoteSchema.nullable().catch(null),
   /** Why a send was refused after its composer closed, until the draft is opened. */
   refusal: z.string().optional(),
+  /** Stored with the words so retrying an interrupted edit cannot append them twice. */
+  rewindMessageIds: z.array(z.string()).optional().catch(undefined),
+  /** Minimum intact paragraph copies of each saved rewind's text, checked on retry. */
+  rewindTextCounts: z.record(z.string(), z.number().int().positive()).optional().catch(undefined),
   recoveredSendKeys: z.array(z.string().max(255)).max(40).optional(),
   /** The AI picked for this message. Alone it is kept, but it is nothing written. */
   pick: DraftPickSchema.optional().catch(undefined),
@@ -193,8 +206,10 @@ export function createComposerDraftStore(
 ) {
   /** Drafts storage refused: they last until this window closes. */
   const unsaved = new Map<string, string>();
+  /** Durable revision seen on disk when a draft first became unsaved (`null` = absent, `undefined` = unreadable). */
+  const unsavedBase = new Map<string, string | null | undefined>();
   /** Composers open right now; their rows hold still until they close. */
-  const opened = new Map<string, { count: number; revision: string | undefined }>();
+  const opened = new Map<string, { count: number; draft: ComposerDraft | null }>();
   const receivers = new Map<string, (returned: ReturnedToDraft) => void>();
   const listeners = new Set<() => void>();
   const contentListeners = new Set<() => void>();
@@ -254,19 +269,63 @@ export function createComposerDraftStore(
     return [...found];
   };
 
-  // A text edit and an upload save independently, but they belong to the
-  // same revision. Never merge either into an unseen edit from another tab.
-  const changed = (key: string, draft: ComposerDraft | null): boolean => {
-    const editor = opened.get(key);
-    return !!editor && !!draft && holdsContent(draft) && editor.revision !== draft.revision;
+  const readDurable = (
+    key: string,
+  ): { readonly ok: true; readonly draft: ComposerDraft | null } | { readonly ok: false } => {
+    const store = storage();
+    if (!store) return { ok: false };
+    try {
+      return { ok: true, draft: parse(store.getItem(key)) };
+    } catch {
+      return { ok: false };
+    }
   };
 
-  const remove = (key: string): boolean => {
+  /** Whether storage changed underneath an unsaved copy held in this window. */
+  const unsavedDiverged = (key: string): boolean => {
+    if (!unsaved.has(key)) return false;
+    const durable = readDurable(key);
+    if (!durable.ok) return false;
+    const base = unsavedBase.get(key);
+    const current = durable.draft?.revision ?? null;
+    return base === undefined ? current !== null : current !== base;
+  };
+
+  const recordUnsaved = (key: string, value: string): void => {
+    if (!unsaved.has(key)) {
+      const durable = readDurable(key);
+      unsavedBase.set(key, durable.ok ? (durable.draft?.revision ?? null) : undefined);
+    }
+    unsaved.set(key, value);
+  };
+
+  const syncEditor = (key: string, draft: ComposerDraft | null): void => {
+    const editor = opened.get(key);
+    if (!editor) return;
+    editor.draft = draft !== null && holdsContent(draft) ? draft : null;
+  };
+
+  // A text edit and an upload save independently, but they belong to the
+  // same revision. Never merge either into an unseen edit or clear from another tab.
+  const changed = (key: string, draft: ComposerDraft | null): boolean => {
+    if (unsavedDiverged(key)) return true;
+    const editor = opened.get(key);
+    if (!editor) return false;
+    const draftContent = draft !== null && holdsContent(draft);
+    if (draftContent) return editor.draft?.revision !== draft.revision;
+    return editor.draft !== null;
+  };
+
+  const remove = (key: string, force = false): boolean => {
+    if (!force && unsavedDiverged(key)) return false;
     try {
       const store = storage();
       if (!store) return false;
+      if (!force && unsaved.has(key) && !readDurable(key).ok) return false;
       store.removeItem(key);
       unsaved.delete(key);
+      unsavedBase.delete(key);
+      syncEditor(key, null);
       return true;
     } catch {
       return false;
@@ -280,6 +339,7 @@ export function createComposerDraftStore(
     keepUnsaved = true,
     preserveRevision = false,
   ): boolean => {
+    if (unsavedDiverged(key)) return false;
     const previous = read(key);
     const payload = (value: ComposerDraft) =>
       JSON.stringify([
@@ -306,21 +366,23 @@ export function createComposerDraftStore(
     try {
       const store = storage();
       if (!store) throw new Error("No storage.");
+      if (unsaved.has(key) && !readDurable(key).ok) throw storageUnavailable();
       store.setItem(key, value);
       unsaved.delete(key);
+      unsavedBase.delete(key);
     } catch {
       if (!keepUnsaved) return false;
-      unsaved.set(key, value);
+      recordUnsaved(key, value);
       saved = false;
     }
     // Saving metadata such as the model pick does not bring a remote edit
     // into the composer.
-    const editor = opened.get(key);
-    if (editor && !preserveRevision) editor.revision = revised.revision;
+    if (!preserveRevision) syncEditor(key, revised);
     return saved;
   };
 
   const clear = (key: string, pick?: DraftPick): boolean => {
+    if (unsavedDiverged(key)) return false;
     const recoveredSendKeys = read(key)?.recoveredSendKeys;
     const saved =
       recoveredSendKeys?.length || pick
@@ -364,6 +426,18 @@ export function createComposerDraftStore(
     changed,
     clear,
     durableDraft,
+    // A failed read must not look like an empty composer when replacing the only chat copy.
+    readForRewind(key: string): ComposerDraft | null {
+      const store = storage();
+      if (!store || unsaved.has(key)) throw storageUnavailable();
+      const raw = store.getItem(key);
+      const held = parse(raw);
+      if (raw !== null && !held) throw storageUnavailable();
+      return held;
+    },
+    showsRewind(key: string, messageId: string): boolean {
+      return !!opened.get(key)?.draft?.rewindMessageIds?.includes(messageId);
+    },
     reserveEdit(key: string, expectedEditId?: string): string | null {
       const held = read(key);
       if (expectedEditId !== undefined && held?.editId !== expectedEditId) return null;
@@ -397,7 +471,7 @@ export function createComposerDraftStore(
     },
     /** Forgets every draft on this device; signing out leaves nothing behind. */
     clearAll(): void {
-      for (const key of keys(prefix)) remove(key);
+      for (const key of keys(prefix)) remove(key, true);
       publish();
     },
 
@@ -422,6 +496,20 @@ export function createComposerDraftStore(
       }).length;
     },
 
+    /** Read storage directly: another window's write can precede its sidebar notification. */
+    findSavedTask(
+      scope: ComposerDraftScope,
+      matches: (draft: ComposerDraft) => boolean,
+    ): string | null {
+      const start = `${scopePrefix(scope)}task:`;
+      for (const key of keys(start)) {
+        if (unsaved.has(key)) continue;
+        const draft = read(key);
+        if (draft && matches(draft)) return decodeURIComponent(key.slice(start.length));
+      }
+      return null;
+    },
+
     index(scope: ComposerDraftScope): ComposerDraftIndex {
       const start = scopePrefix(scope);
       const cached = indexes.get(start);
@@ -436,7 +524,11 @@ export function createComposerDraftStore(
      * reach the sidebar, so typing never redraws it; the row catches up on leaving.
      */
     open(key: string, receive?: (returned: ReturnedToDraft) => void): () => void {
-      const editor = opened.get(key) ?? { count: 0, revision: read(key)?.revision };
+      const initial = read(key);
+      const editor = opened.get(key) ?? {
+        count: 0,
+        draft: initial !== null && holdsContent(initial) ? initial : null,
+      };
       editor.count++;
       opened.set(key, editor);
       if (receive) receivers.set(key, receive);
@@ -454,11 +546,44 @@ export function createComposerDraftStore(
      * Lays a draft down. An open composer is handed `returned` to merge into what
      * it holds, or else the whole draft, exactly as it was.
      */
-    restore(key: string, draft: ComposerDraft, returned?: ReturnedToDraft): boolean {
-      const saved = write(key, draft, false, returned === undefined);
-      const editor = opened.get(key);
-      if (saved && editor) editor.revision = read(key)?.revision;
-      if (saved)
+    restore(
+      key: string,
+      draft: ComposerDraft,
+      returned?: ReturnedToDraft,
+      rewindId?: string,
+    ): boolean {
+      const shown = opened.get(key)?.draft ?? null;
+      // A late abort can leave this editor showing the exact return after another window
+      // emptied the shared draft. Re-save that copy without delivering it a second time.
+      const alreadyShown = rewindId && shown?.rewindMessageIds?.includes(rewindId) ? shown : null;
+      if (
+        alreadyShown &&
+        ((draft.editId !== undefined && draft.editId !== alreadyShown.editId) ||
+          alreadyShown.text !== draft.text ||
+          !sameShownFiles(alreadyShown.files, draft.files) ||
+          canonicalJson(alreadyShown.places ?? []) !== canonicalJson(draft.places ?? []) ||
+          alreadyShown.quote?.messageId !== draft.quote?.messageId)
+      )
+        return false;
+      const existing = returned !== undefined && !rewindId ? read(key) : null;
+      const incoming =
+        existing && (existing.rewindMessageIds?.length || existing.rewindTextCounts)
+          ? {
+              ...draft,
+              rewindMessageIds: draft.rewindMessageIds ?? existing.rewindMessageIds,
+              rewindTextCounts: draft.rewindTextCounts ?? existing.rewindTextCounts,
+            }
+          : draft;
+      const saved = write(
+        key,
+        alreadyShown
+          ? { ...incoming, editId: alreadyShown.editId, files: alreadyShown.files }
+          : incoming,
+        false,
+        returned === undefined,
+      );
+      if (saved) syncEditor(key, read(key));
+      if (saved && !alreadyShown)
         receivers.get(key)?.(
           returned ?? {
             edit: () => draft.text,
@@ -538,6 +663,8 @@ export function createComposerDraftStore(
         if (draft.pick || draft.editReserved || draft.recoveredSendKeys?.length) {
           saved = write(key, {
             ...draft,
+            rewindMessageIds: undefined,
+            rewindTextCounts: undefined,
             text: "",
             files: [],
             places: [],
@@ -547,7 +674,17 @@ export function createComposerDraftStore(
           });
         } else {
           saved = remove(key);
-          if (!saved) unsaved.set(key, JSON.stringify(draft));
+          if (!saved) {
+            recordUnsaved(
+              key,
+              JSON.stringify({
+                ...draft,
+                rewindMessageIds: undefined,
+                rewindTextCounts: undefined,
+              }),
+            );
+            syncEditor(key, null);
+          }
         }
         if (!open || refusal !== undefined || (key.includes(":thread:") && heldContent)) publish();
         else if (heldContent) publishContent();
@@ -564,6 +701,65 @@ export function createComposerDraftStore(
 
 function browserStorage(): DraftStorage | null {
   return typeof localStorage === "undefined" ? null : localStorage;
+}
+
+/** Whether a stored part matches a source part, allowing recheck to fill an omitted size. */
+function matchesPart(kept: ContentPart | null, expected: ContentPart): boolean {
+  if (!kept) return false;
+  if (expected.type === "artifact" && kept.type === "artifact") {
+    return (
+      kept.artifactId === expected.artifactId &&
+      kept.mediaType === expected.mediaType &&
+      kept.name === expected.name &&
+      (expected.sizeBytes === undefined || kept.sizeBytes === expected.sizeBytes)
+    );
+  }
+  return canonicalJson(kept) === canonicalJson(expected);
+}
+
+/** Compare draft files independent of schema key order, allowing recheck to fill an omitted size. */
+function sameShownFiles(shown: readonly DraftFile[], incoming: readonly DraftFile[]): boolean {
+  if (shown.length !== incoming.length) return false;
+  return incoming.every((file, index) => {
+    const kept = shown[index]!;
+    if (file.part && kept.part) {
+      return (
+        kept.name === file.name &&
+        kept.mediaType === file.mediaType &&
+        kept.mention === file.mention &&
+        kept.mentionPlace === file.mentionPlace &&
+        matchesPart(kept.part, file.part) &&
+        (file.part.sizeBytes === undefined || kept.sizeBytes === file.sizeBytes)
+      );
+    }
+    return canonicalJson(kept) === canonicalJson(file);
+  });
+}
+
+/** Compare complete, schema-parsed references, including the document seen in a tab. */
+function containsParts(kept: readonly (ContentPart | null)[], parts: readonly ContentPart[]) {
+  return parts.every((expected) => kept.some((part) => matchesPart(part, expected)));
+}
+
+/** Count intact paragraph occurrences separated by blank lines, never substrings inside words. */
+function countTextBlocks(text: string, body: string): number {
+  if (!body) return 1;
+  let count = 0;
+  let from = 0;
+  while (from <= text.length - body.length) {
+    const index = text.indexOf(body, from);
+    if (index === -1) break;
+    const end = index + body.length;
+    const starts = index === 0 || text.slice(index - 2, index) === "\n\n";
+    const ends = end === text.length || text.slice(end, end + 2) === "\n\n";
+    if (starts && ends) {
+      count += 1;
+      from = end + 2;
+    } else {
+      from = index + 1;
+    }
+  }
+  return count;
 }
 
 /** Draft writers hold the same IndexedDB write transaction as the outbox's revision check. */
@@ -607,7 +803,7 @@ export function transactionalComposerDrafts(
     discard: (key: string, revision: string | undefined) =>
       handoff<"discarded" | "queued" | "changed" | "unavailable">(key, (receipt) => {
         const draft = drafts.read(key);
-        if (draft?.revision !== revision) return ["changed", false];
+        if (drafts.changed(key, draft) || draft?.revision !== revision) return ["changed", false];
         if (draft?.revision === receipt) return ["queued", false];
         const cleared = drafts.clear(key);
         return [cleared ? "discarded" : "unavailable", cleared];
@@ -629,6 +825,67 @@ export function transactionalComposerDrafts(
     clearAll: () => transaction((store) => store.clearAll()),
     restore: (...args: Parameters<typeof drafts.restore>) =>
       write((store) => store.restore(...args)),
+    async saveRewind(key: string, source: Pick<MessageView, "id" | "content" | "quote">) {
+      const { body, attachments, places } = messageDraftParts(source.content);
+      const quote = source.quote && {
+        messageId: source.quote.messageId,
+        attribution: messageAuthorName(source.quote.author),
+        excerpt: source.quote.excerpt,
+      };
+      const files = attachments.map((part) => ({
+        part,
+        name: part.name,
+        mediaType: part.mediaType,
+        sizeBytes: part.sizeBytes ?? 0,
+      }));
+      const edit = (held: string) => [held, body].filter(Boolean).join("\n\n");
+      const saved = await handoff<boolean>(key, (receipt) => {
+        const held = drafts.readForRewind(key);
+        if (held?.revision === receipt) return [false, false];
+        const remoteEmpty = !held || !holdsContent(held);
+        if (drafts.changed(key, held) && (!remoteEmpty || !drafts.showsRewind(key, source.id)))
+          return [false, false];
+        if (held?.rewindMessageIds?.includes(source.id)) return [true, false];
+        if (held?.quote && quote && held.quote.messageId !== quote.messageId) return [false, false];
+        const combined = places.reduce<readonly PlaceContentPart[]>(withPlace, held?.places ?? []);
+        // A newer document of the same tab cannot replace the one already in the draft.
+        if (!containsParts(combined, [...(held?.places ?? []), ...places])) return [false, false];
+        const required = body ? countTextBlocks(held?.text ?? "", body) + 1 : undefined;
+        const rewindTextCounts = required
+          ? { ...held?.rewindTextCounts, [source.id]: required }
+          : held?.rewindTextCounts;
+        const draft = {
+          ...held,
+          text: edit(held?.text ?? ""),
+          files: [...files, ...(held?.files ?? [])],
+          places: combined,
+          quote: held?.quote ?? quote ?? null,
+          updatedAt: Date.now(),
+          rewindMessageIds: [...(held?.rewindMessageIds ?? []), source.id],
+          ...(rewindTextCounts ? { rewindTextCounts } : {}),
+        };
+        if (!holdsContent(draft)) return [false, false];
+        return [
+          drafts.restore(key, draft, { edit, files, places, quote: quote ?? null }, source.id),
+          false,
+        ];
+      });
+      if (!saved) return false;
+      // A previous attempt may have saved before an abort or reload. Only the actual
+      // contents still on disk count, never a marker alone or the editor's in-memory copy.
+      const kept = drafts.readForRewind(key);
+      const requiredText = body ? (kept?.rewindTextCounts?.[source.id] ?? 1) : 1;
+      return (
+        !!kept?.rewindMessageIds?.includes(source.id) &&
+        countTextBlocks(kept.text, body) >= requiredText &&
+        containsParts(
+          kept.files.map((file) => file.part),
+          attachments,
+        ) &&
+        containsParts(kept.places ?? [], places) &&
+        (!quote || kept.quote?.messageId === quote.messageId)
+      );
+    },
     handBack: (key: string, returned: ReturnedToDraft, expectedEditId?: string) =>
       handoff(key, (receipt) => [
         drafts.read(key)?.revision !== receipt && drafts.handBack(key, returned, expectedEditId),

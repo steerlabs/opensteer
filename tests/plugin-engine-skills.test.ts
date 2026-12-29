@@ -173,4 +173,5 @@ test("TypeScript examples in active skills typecheck against the apps SDK", () =
   });
 
   expect(formatted).toEqual([]);
-});
+  // oxlint-disable-next-line opensteer/no-unit-test-timeout -- Typechecks repository sources, which can exceed 5s on a busy machine.
+}, 30_000);

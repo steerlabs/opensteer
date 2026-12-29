@@ -781,7 +781,7 @@ describe("One schedule", () => {
     await shown(screen, "Recent runs", "the archived reminder never loaded");
     expect(screen.querySelector('[aria-label="Pause"]')).toBeNull();
     expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
-    expect(screen.textContent).toContain("Finished without a message");
+    expect(button(screen, /Finished$/).textContent).toMatch(/Finished$/);
     expect(screen.textContent).not.toContain("Change time");
     expect(screen.textContent).not.toContain("Each run posts");
     expect(screen.querySelector("main div[aria-label]")?.getAttribute("aria-label")).toBe(

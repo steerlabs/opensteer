@@ -941,32 +941,24 @@ try {
   });
 
   await check("a group made out of sight comes into view", async () => {
-    const fits = (page: Page, name: string, withNext: boolean) =>
-      page.locator(listSelector).evaluate(
-        (list, { name, withNext }) => {
-          const { bottom, top } = list.getBoundingClientRect();
-          const heading = [...list.querySelectorAll(":scope > .side-group")].find(
-            (entry) => entry.querySelector(".side-group__name")?.textContent === name,
-          )!;
-          const rows = withNext ? [heading, heading.nextElementSibling!] : [heading];
-          return {
-            scrolls: list.scrollHeight > list.clientHeight + 100,
-            // A row slides its last 4px in, so that much of its blank edge may be past the list's.
-            shown: rows.every((row) => {
-              const box = row.getBoundingClientRect();
-              return box.top >= top - 4 && box.bottom <= bottom + 4;
-            }),
-          };
-        },
-        { name, withNext },
-      );
-    // Made from the Tasks menu while the list is scrolled to its foot: atop the list, scrolled to.
-    // The taller sidebar header leaves 96px for the list at 560px, so only the heading fits there;
-    // the line under a new group is checked at 600px until the task list shows both at 560px again.
-    for (const [height, withNext] of [
-      [560, false],
-      [600, true],
-    ] as const) {
+    const fits = (page: Page, name: string) =>
+      page.locator(listSelector).evaluate((list, name) => {
+        const { bottom, top } = list.getBoundingClientRect();
+        const heading = [...list.querySelectorAll(":scope > .side-group")].find(
+          (entry) => entry.querySelector(".side-group__name")?.textContent === name,
+        )!;
+        return {
+          scrolls: list.scrollHeight > list.clientHeight + 100,
+          // A row slides its last 4px in, so that much of its blank edge may be past the list's.
+          shown: [heading, heading.nextElementSibling!].every((row) => {
+            const box = row.getBoundingClientRect();
+            return box.top >= top - 4 && box.bottom <= bottom + 4;
+          }),
+        };
+      }, name);
+    // Made from the Tasks menu while the list is scrolled to its foot: atop the list, scrolled to,
+    // with the line under its heading in view at both 560px and 600px.
+    for (const height of [560, 600] as const) {
       const { context, page } = await open({ width: 1440, height });
       try {
         for (const name of ["Sales", "Hiring"]) {
@@ -974,14 +966,14 @@ try {
           await page.getByRole("button", { name: "Show tasks: Active" }).click();
           await page.getByRole("menuitem", { name: "New group…" }).click();
           await nameGroup(page, name);
-          const fit = await fits(page, name, withNext);
+          const fit = await fits(page, name);
           expectThat(
             { fit, height, name },
             fit.scrolls && fit.shown,
             "the new group is out of sight",
           );
         }
-        if (height === 600) await shot(page, "18-made-out-of-sight.png");
+        if (height === 560) await shot(page, "18-made-out-of-sight.png");
       } finally {
         await context.close();
       }

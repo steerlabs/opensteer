@@ -1,7 +1,21 @@
 import { useReportFailure } from "../ui/pop-up.js";
-import { markTaskUnread, remindTask, reminderChoices } from "@opensteer/client/host";
+import {
+  createCustomReminderDraft,
+  customReminderZoneMessage,
+  editCustomReminderDraft,
+  isIndefiniteReminder,
+  markTaskUnread,
+  parseLocalReminderTime,
+  remindTask,
+  reminderChoices,
+  reminderTimeInZone,
+  reminderTimeZone,
+  reminderTimeZoneLabel,
+  resolveCustomReminderDraft,
+  type CustomReminderDraft,
+} from "@opensteer/client/host";
 import { runTerminationUnprovenCode } from "@opensteer/core";
-import { useTaskUsageLimitLabel } from "@opensteer/client/react";
+import { useMinuteClock, useTaskUsageLimitLabel } from "@opensteer/client/react";
 import { Sheet } from "../ui/sheet.js";
 import { TextInput } from "react-native";
 import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
@@ -23,7 +37,7 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import type { ActionOutcome } from "@opensteer/client/actions";
-import { memo, useCallback, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -166,19 +180,186 @@ export interface TaskRowProps {
   readonly time: string | null;
 }
 
+function TaskReminderSheet({
+  onClose,
+  onRemind,
+}: {
+  readonly onClose: () => void;
+  readonly onRemind: (until: string) => void;
+}): ReactNode {
+  const foreground = useAppForeground();
+  useMinuteClock(foreground);
+  const [, setRefreshTick] = useState(0);
+  const [custom, setCustom] = useState<CustomReminderDraft>(() => createCustomReminderDraft());
+  const [past, setPast] = useState(false);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const forceRefresh = () => setRefreshTick((tick) => tick + 1);
+
+  useEffect(() => {
+    if (foreground) setRefreshTick((tick) => tick + 1);
+  }, [foreground]);
+
+  const renderedTimeZone = reminderTimeZone();
+  const renderedZoneRef = useRef(renderedTimeZone);
+  useEffect(() => {
+    renderedZoneRef.current = renderedTimeZone;
+  }, [renderedTimeZone]);
+  const now = new Date();
+  const choices = reminderChoices(now);
+  const previewDate = parseLocalReminderTime(custom.value) ?? now;
+  const liveResolution = custom.value.trim()
+    ? resolveCustomReminderDraft(custom, now, renderedTimeZone)
+    : null;
+  const zoneConflict = liveResolution?.kind === "zone-changed" ? liveResolution : null;
+
+  const pickPreset = (until: string) => {
+    if (!isIndefiniteReminder(until)) {
+      const liveTimeZone = reminderTimeZone();
+      if (liveTimeZone !== renderedTimeZone) {
+        setPresetNotice(
+          `Time zone changed to ${reminderTimeZoneLabel(liveTimeZone)}. Reminder choices updated — choose again.`,
+        );
+        forceRefresh();
+        return;
+      }
+      if (new Date(until).getTime() <= Date.now()) {
+        setPresetNotice("Reminder choices updated — choose again.");
+        forceRefresh();
+        return;
+      }
+    }
+    setPresetNotice(null);
+    onRemind(until);
+  };
+
+  const confirmInstant = (until: string) => {
+    const liveTimeZone = reminderTimeZone();
+    if (liveTimeZone !== renderedTimeZone) {
+      setPresetNotice(null);
+      forceRefresh();
+      return;
+    }
+    if (new Date(until).getTime() <= Date.now()) {
+      setPast(true);
+      forceRefresh();
+      return;
+    }
+    setPast(false);
+    setPresetNotice(null);
+    onRemind(until);
+  };
+
+  const submitCustom = () => {
+    const resolution = resolveCustomReminderDraft(custom, new Date(), reminderTimeZone());
+    if (resolution.kind === "ready") {
+      setPast(false);
+      setPresetNotice(null);
+      onRemind(resolution.until);
+      return;
+    }
+    if (resolution.kind === "zone-changed") {
+      setPast(false);
+      setPresetNotice(null);
+      forceRefresh();
+      return;
+    }
+    setPast(true);
+  };
+
+  return (
+    <Sheet title="Remind me" open onClose={onClose}>
+      {choices.map(({ until, label }) => (
+        <Pressable
+          key={until}
+          accessibilityRole="button"
+          style={{ paddingVertical: space[12] }}
+          onPress={() => pickPreset(until)}
+        >
+          <AppText>{label}</AppText>
+        </Pressable>
+      ))}
+      <AppText role="caption" tone="muted">
+        Time zone: {reminderTimeZoneLabel(renderedTimeZone, previewDate)}
+      </AppText>
+      <TextInput
+        value={custom.value}
+        onChangeText={(value) => {
+          const shownZone = renderedZoneRef.current;
+          setCustom((current) => editCustomReminderDraft(current, value, shownZone));
+          setPast(false);
+          setPresetNotice(null);
+        }}
+        placeholder="YYYY-MM-DD HH:MM"
+        placeholderTextColor={color.muted}
+        style={{ color: color.text, paddingVertical: space[12] }}
+        accessibilityLabel="Custom date and time"
+      />
+      <Pressable accessibilityRole="button" onPress={submitCustom}>
+        <AppText>Set custom reminder</AppText>
+      </Pressable>
+      {zoneConflict ? (
+        <>
+          <ActionLine
+            line={{
+              key: `zone:${zoneConflict.enteredTimeZone}:${zoneConflict.currentTimeZone}:${custom.value}`,
+              text: customReminderZoneMessage(zoneConflict, now),
+              tone: "muted",
+            }}
+          />
+          {zoneConflict.originalUntil && zoneConflict.originalAhead ? (
+            <Pressable
+              accessibilityRole="button"
+              style={{ paddingVertical: space[12] }}
+              onPress={() => confirmInstant(zoneConflict.originalUntil!)}
+            >
+              <AppText>
+                Keep original (
+                {reminderTimeInZone(zoneConflict.originalUntil, zoneConflict.currentTimeZone)})
+              </AppText>
+            </Pressable>
+          ) : null}
+          {zoneConflict.currentUntil && zoneConflict.currentAhead ? (
+            <Pressable
+              accessibilityRole="button"
+              style={{ paddingVertical: space[12] }}
+              onPress={() => confirmInstant(zoneConflict.currentUntil!)}
+            >
+              <AppText>
+                Use {reminderTimeInZone(zoneConflict.currentUntil, zoneConflict.currentTimeZone)}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </>
+      ) : null}
+      {presetNotice ? (
+        <ActionLine
+          line={{
+            key: `preset:${renderedTimeZone}:${presetNotice}`,
+            text: presetNotice,
+            tone: "muted",
+          }}
+        />
+      ) : null}
+      {past ? (
+        <ActionLine
+          line={{ key: "past", text: "Choose a time that is still to come.", tone: "danger" }}
+        />
+      ) : null}
+    </Sheet>
+  );
+}
+
 export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): ReactNode {
   const { row, time, branch } = props;
   const branchColor = branch?.active ? styles.activeBranch : styles.idleBranch;
   const menu = useRef<MenuComponentRef>(null);
   const move = shelfMove(row);
-  const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
-  const [custom, setCustom] = useState("");
-  const [past, setPast] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
   const client = props.hostClient;
   const reportFailure = useReportFailure();
   const change = (action: Promise<unknown>, words: string) => {
-    chooseReminder(null);
+    setReminderOpen(false);
     void action.catch(reportFailure(words));
   };
   // After Mark Done: when it comes back, where it stands, how it looks, and its link.
@@ -192,7 +373,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
             onPress: () =>
               row.snoozedUntil
                 ? change(remindTask(client, row.threadId, null), "wake this task")
-                : chooseReminder(reminderChoices(new Date())),
+                : setReminderOpen(true),
           },
         ]
       : []),
@@ -466,51 +647,11 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           }}
         />
       ) : null}
-      {reminders && client ? (
-        <Sheet
-          title="Remind me"
-          open
-          onClose={() => {
-            chooseReminder(null);
-            setPast(false);
-          }}
-        >
-          {reminders.map(({ until, label }) => (
-            <Pressable
-              key={until}
-              accessibilityRole="button"
-              style={{ paddingVertical: space[12] }}
-              onPress={() => change(remindTask(client, row.threadId, until), "set this reminder")}
-            >
-              <AppText>{label}</AppText>
-            </Pressable>
-          ))}
-          <TextInput
-            value={custom}
-            onChangeText={setCustom}
-            placeholder="YYYY-MM-DD HH:MM"
-            placeholderTextColor={color.muted}
-            style={{ color: color.text, paddingVertical: space[12] }}
-            accessibilityLabel="Custom date and time"
-          />
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              const at = new Date(custom.trim().replace(" ", "T"));
-              const ahead = at > new Date();
-              setPast(!ahead);
-              if (ahead)
-                change(remindTask(client, row.threadId, at.toISOString()), "set this reminder");
-            }}
-          >
-            <AppText>Set custom reminder</AppText>
-          </Pressable>
-          {past ? (
-            <ActionLine
-              line={{ key: "past", text: "Choose a time that is still to come.", tone: "danger" }}
-            />
-          ) : null}
-        </Sheet>
+      {reminderOpen && client ? (
+        <TaskReminderSheet
+          onClose={() => setReminderOpen(false)}
+          onRemind={(until) => change(remindTask(client, row.threadId, until), "set this reminder")}
+        />
       ) : null}
       {props.rowWidth === undefined ? (
         <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}>

@@ -275,6 +275,48 @@ it("says the link is on its way while a server's first version starts, and lets 
   expect(button("Copy link")?.disabled).toBe(false);
 });
 
+it.each([4, 2])(
+  "keeps the link usable before active version %i starts publishing",
+  async (version) => {
+    const { button, commands, section, status } = await shown(
+      "Trip budget",
+      hostedServer({ kind: "static", status: "live", live }, version),
+    );
+    expect(status()).toBe("The link shows a different version");
+    expect(section.querySelector(".app-share__status .spinner")).toBeNull();
+    expect(button("Copy link")?.disabled).toBe(false);
+    expect(commands()).toEqual([]);
+  },
+);
+
+it("ignores a past failure while a different version waits to publish", async () => {
+  const { status } = await shown(
+    "Ferry tracker",
+    hostedServer(
+      { live, failure: { stage: "building", sourceVersion: 4, message: "Build failed", at } },
+      5,
+    ),
+  );
+  expect(status()).toBe("The link shows a different version");
+});
+
+it("keeps the current link live during a private preview", async () => {
+  const { status } = await shown(
+    "Ferry tracker",
+    hostedServer({
+      live,
+      operation: { stage: "checking", sourceVersion: 4, startedAt: at },
+      releases: {
+        current: null,
+        previous: null,
+        hasVolume: false,
+        preview: { operationId: crypto.randomUUID(), sourceVersion: 4, state: "checking" },
+      },
+    }),
+  );
+  expect(status()).toBe("Live");
+});
+
 it("keeps the link live while the latest version publishes", async () => {
   const { status } = await shown(
     "Ferry tracker",

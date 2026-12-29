@@ -15,6 +15,8 @@ import {
   goTo,
   history,
   mount,
+  pageTab,
+  tabSearch,
   root,
   setRoot,
   until,
@@ -166,6 +168,18 @@ describe("what a person has written and not sent", () => {
     expect(reopen).toBeDefined();
     await click(reopen!);
     expect(composerText(field())).toBe("Plan the workshop");
+  });
+
+  it("reveals the conversation when choosing a named draft beside a page", async () => {
+    await mounted("/?draft=repair");
+    await write(field(), "Fix this app");
+    await saved("Fix this app");
+    await act(async () => goTo!(`/${tabSearch(pageTab())}`));
+    await click(element('[aria-label="Hide the conversation"]'));
+    expect(element("#workspace-conversation").hasAttribute("inert")).toBe(true);
+    await click(element('[title="Unsent: Fix this app"]'));
+    expect(element("#workspace-conversation").hasAttribute("inert")).toBe(false);
+    expect(composerText(field())).toBe("Fix this app");
   });
 
   it("opens a new task before the Home has made it, and keeps it open once it has", async () => {

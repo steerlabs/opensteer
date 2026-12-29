@@ -3133,13 +3133,16 @@ integration("Cloud Computer Account service", () => {
       expect(stale.statusCode).toBe(200);
       expect(stale.json()).toEqual({ recorded: true, waiting: true });
 
-      // Once no newer move is open, a report of the last one ends the wait as before, whatever
-      // reason it recorded: what the transfer is now decides.
+      // Once no newer move is open, a cancelled transfer still keeps the Cloud Computer waiting
+      // while the account owns this Opensteer, whatever reason the controller recorded.
       await cancel(second);
       const final = await notHolding(second, "claim-replaced");
       expect(final.statusCode).toBe(200);
-      expect(final.json()).toEqual({ recorded: true });
-      expect((await cloud.show(bought.id, account.id)).adoptsDeploymentId).toBeUndefined();
+      expect(final.json()).toEqual({ recorded: true, waiting: true });
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
     });
 
     it("cancels an open move when Stripe suspends the target Cloud Computer and refuses completion onto a suspended or stale-generation VM", async () => {
@@ -3773,7 +3776,7 @@ integration("Cloud Computer Account service", () => {
         status: "needs_attention",
         reasonCode: "cloud-computer-claim-failed",
         reason:
-          "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+          "Opensteer already runs on another computer of yours and stays there, unchanged. Don’t delete this Cloud Computer if you want to keep its cloud browser and files. Contact support.",
       });
       await expect(accountDeployments(account.id)).resolves.toEqual([
         { id: home, mainComputerKind: null },
@@ -4374,15 +4377,16 @@ integration("Cloud Computer Account service", () => {
         status: "needs_attention",
         reasonCode: "cloud-computer-claim-failed",
         reason:
-          "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
+          "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Don’t delete this Cloud Computer if you want to keep its cloud browser and files. Contact support.",
       });
       expect(view.adoptsDeploymentId).toBeUndefined();
     }
 
-    // 2. Move cancelled while Cloud Computer waits -> status reports cancelled ->
-    //    not-holding moves Cloud Computer to needs_attention with cancellation wording.
+    // 2. Move cancelled while the account still owns Opensteer -> status reports cancelled ->
+    //    not-holding tells the Cloud Computer to keep waiting for the next switch.
     {
-      const { account, bought, oidcAuth, transferId, claim } = await setupWaitingComputer();
+      const { account, macHost, bought, oidcAuth, transferId, claim } =
+        await setupWaitingComputer();
       const tokenSha256 = createHash("sha256").update(claim.completionToken).digest("base64url");
       const cancelResp = await requestAs(account, "DELETE", `/v1/account/transfers/${transferId}`);
       expect(cancelResp.statusCode).toBe(200);
@@ -4403,16 +4407,13 @@ integration("Cloud Computer Account service", () => {
         payload: { transferId, reason: "cancelled" },
       });
       expect(notHoldingResp.statusCode).toBe(200);
-      expect(notHoldingResp.json()).toEqual({ recorded: true });
+      expect(notHoldingResp.json()).toEqual({ recorded: true, waiting: true });
 
       const view = await cloud.show(bought.id, account.id);
       expect(view).toMatchObject({
-        status: "needs_attention",
-        reasonCode: "cloud-computer-claim-failed",
-        reason:
-          "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
       });
-      expect(view.adoptsDeploymentId).toBeUndefined();
     }
   });
 });

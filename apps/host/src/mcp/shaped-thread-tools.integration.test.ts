@@ -3724,7 +3724,7 @@ describeStore("shaped agent task tools", (it) => {
       expectedRevision: secretRev,
       requestId: secretQuestion.request.id,
       resolvedBy: f.userId,
-      response: { kind: "form", answers: { pin: ["9".repeat(1_200)] } },
+      response: { kind: "form", answers: { pin: ["z".repeat(1_200)] } },
     });
     const secretAfter = opensteer_request_list.output.parse(
       productToolOutput(
@@ -3739,7 +3739,8 @@ describeStore("shaped agent task tools", (it) => {
       ),
     );
     expect(secretAfter.requests[0]?.question).toBeUndefined();
-    expect(JSON.stringify(secretAfter)).not.toContain("9999");
+    // No ID can hold a z; four equal digits turn up in one now and then.
+    expect(JSON.stringify(secretAfter)).not.toContain("zzzz");
     expect(secretAfter.window.byteCount).toBe(
       Buffer.byteLength(JSON.stringify(secretAfter.requests), "utf8"),
     );

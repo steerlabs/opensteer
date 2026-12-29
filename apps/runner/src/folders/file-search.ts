@@ -15,6 +15,11 @@ const indexedFolders = 4;
 const maxEntries = 200_000;
 const walkBudgetMs = 5_000;
 const maxResults = 20;
+/** Keeps live checks bounded on slow storage and leaves libuv worker threads free for other I/O. */
+const statBatchSize = 2;
+const statBudgetMs = 2_000;
+const maxStatChecks = 4_000;
+const gitDeletedTimeoutMs = 3_000;
 
 /** Folders of generated files, for a folder Git does not list. */
 const generatedFolders = new Set([
@@ -62,13 +67,36 @@ export class FileSearch {
     signal.throwIfAborted();
     const found: FoundFile[] = [];
     // Git lists a file its working tree no longer has, and a submodule as if it were a file.
-    for (const { path } of ranked(entries, query).slice(0, 5 * maxResults)) {
-      const stats = await lstat(join(root, path)).catch(() => null);
+    // Verify ranked candidates in small fixed batches under a time and check budget so slow
+    // post-cache deletions return verified early hits instead of stalling the picker or libuv pool.
+    const matches = ranked(entries, query);
+    const deadline = Date.now() + statBudgetMs;
+    let truncated = false;
+    for (
+      let offset = 0;
+      offset < matches.length && found.length < maxResults;
+      offset += statBatchSize
+    ) {
+      if (offset > 0 && (offset >= maxStatChecks || Date.now() >= deadline)) {
+        truncated = true;
+        break;
+      }
+      const checked = await Promise.all(
+        matches
+          .slice(offset, offset + statBatchSize)
+          .map(async ({ path }): Promise<FoundFile | null> => {
+            const stats = await lstat(join(root, path)).catch(() => null);
+            return stats ? { kind: stats.isDirectory() ? "directory" : "file", path } : null;
+          }),
+      );
       signal.throwIfAborted();
-      if (stats) found.push({ kind: stats.isDirectory() ? "directory" : "file", path });
-      if (found.length === maxResults) break;
+      for (const file of checked) {
+        if (!file) continue;
+        found.push(file);
+        if (found.length === maxResults) break;
+      }
     }
-    return { entries: found, incomplete };
+    return { entries: found, incomplete: incomplete || truncated };
   }
 
   #index(root: string): Promise<FolderIndex> {
@@ -149,21 +177,32 @@ interface Listing {
 async function gitFiles(root: string): Promise<Listing | null> {
   // A Mac without Git offers to install it when `git` runs, so a folder in no repository never asks.
   if (!(await inRepository(root))) return null;
+  const gitOptions = {
+    cwd: root,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  };
   try {
-    const { stdout } = await run(
-      "git",
-      // The repository's own monitor program never runs because someone typed `@`.
-      ["-c", "core.fsmonitor=false", "ls-files", "-z", "-c", "-o", "--exclude-standard"],
-      {
-        cwd: root,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-        maxBuffer: 64 * 1024 * 1024,
-        timeout: 15_000,
-        windowsHide: true,
-      },
-    );
-    const paths = new Set(stdout.split("\0").filter(Boolean));
+    const [listed, deleted] = await Promise.all([
+      run(
+        "git",
+        // The repository's own monitor program never runs because someone typed `@`.
+        ["-c", "core.fsmonitor=false", "ls-files", "-z", "-c", "-o", "--exclude-standard"],
+        { ...gitOptions, timeout: 15_000 },
+      ),
+      run("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "-d"], {
+        ...gitOptions,
+        timeout: gitDeletedTimeoutMs,
+      }).catch(() => null),
+    ]);
+    const paths = new Set(listed.stdout.split("\0").filter(Boolean));
     if (paths.size === 0) return null;
+    if (deleted) {
+      for (const path of deleted.stdout.split("\0")) {
+        if (path) paths.delete(path);
+      }
+    }
     return {
       entries: [...paths].slice(0, maxEntries).map((path) => ({ kind: "file", path })),
       incomplete: paths.size > maxEntries,

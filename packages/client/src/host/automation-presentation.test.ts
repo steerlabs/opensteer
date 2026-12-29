@@ -111,6 +111,31 @@ describe("placing automations", () => {
     expect(runOutcome(queued as never, null, null, now)).toBe("Queued");
   });
 
+  it.each([false, true])(
+    "leaves a restored reminder uncertain even with a contact loss time (sent: %s)",
+    (sent) => {
+      const restored = {
+        completedAt: at(0, 16, 20),
+        contactLostAt: at(0, 16, 20),
+        createdAt: at(0, 16, 15),
+        error: "Opensteer was restored from a backup. The outcome is unknown.",
+        exitCode: null,
+        sent,
+        source: "schedule",
+        status: "unknown",
+      } as NonNullable<TriggerSummary["latestOccurrence"]>;
+      const reminder = automation({
+        latestOccurrence: restored,
+        nextFireAt: null,
+        source: { kind: "schedule", schedule: { at: restored.createdAt, kind: "at" } },
+      });
+      const [section] = sectionAutomations([reminder], now);
+      expect(section?.id).toBe("attention");
+      expect(section?.items[0]?.problem).toBe("We don’t know whether this reminder ran.");
+      expect(runOutcome(restored as never, null, null, now)).toBe("Outcome unknown");
+    },
+  );
+
   it("places and describes unknown firing outcomes without claiming failure", () => {
     const unknownOccurrence = {
       completedAt: at(0, 16, 20),
@@ -124,7 +149,7 @@ describe("placing automations", () => {
     });
     expect(placeAutomation(once, now)).toEqual({
       group: "attention",
-      problem: "Opensteer lost contact while it was running.",
+      problem: "We don’t know whether this reminder ran.",
     });
     expect(latestRun(unknownOccurrence, now)).toEqual({
       text: "Last run outcome unknown",

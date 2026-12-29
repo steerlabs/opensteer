@@ -179,8 +179,11 @@ export function mockScopedItems(
   nodeId?: string,
   revision = String(snapshot.revision),
   nodeEvents: readonly AgentEventView[] = [],
+  onlyItemId?: string,
 ) {
   const rows = (snapshot.transcripts[threadId] ?? []).flatMap((entry, index): TranscriptItem[] => {
+    // Reading one message should not depend on the rest of the mock transcript parsing.
+    if (!nodeId && onlyItemId !== undefined && entry.id !== onlyItemId) return [];
     if (
       (entry.kind === "reasoning" && entry.state === "streaming") ||
       (entry.kind === "message" && entry.streaming)

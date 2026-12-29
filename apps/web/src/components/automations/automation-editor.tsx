@@ -2,7 +2,7 @@ import { useWorkspaceView } from "../workspace/workspace-view.js";
 import { act, failureWords } from "../use-action.js";
 import { useReturn } from "../use-return.js";
 import { useSettingsOpen } from "../workspace/navigation.js";
-import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useParams } from "react-router";
 import {
   conversationName,
@@ -18,21 +18,22 @@ import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageHeader, PageTopbar } from "../page-header.js";
-import { automationPath } from "../../ui-utils.js";
+import { automationPath, useMinuteClock } from "../../ui-utils.js";
 import { describeRepeating } from "@opensteer/client/host";
 import { AreaLink, useAreaNavigate } from "../workspace/area-link.js";
 import { InlineFailure, Notice } from "../notice.js";
 
 interface Draft {
   anchorThreadId: string;
-  at: string;
+  atAnchor: string;
+  atEdit: { readonly value: string; readonly zone: string } | null;
   expression: string;
   interpreterArgs: readonly string[];
   kind: "schedule" | "webhook" | "watch";
   name: string;
   scheduleKind: "at" | "cron";
   source: string;
-  timezone: string;
+  timezone: string | null;
 }
 
 /**
@@ -131,28 +132,108 @@ function EditorForm({
   readonly stale: boolean;
 }) {
   const { hostClient, snapshot } = useShell();
-  const [initial] = useState<Draft>(() => draftFrom(editing));
-  const [draft, setDraft] = useState<Draft>(initial);
+  useMinuteClock();
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(editing));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeZone = browserTimeZone();
+  const renderedZoneRef = useRef(activeZone);
+  useEffect(() => {
+    renderedZoneRef.current = activeZone;
+  }, [activeZone]);
+  const originalSchedule =
+    editing.revision.source.kind === "schedule" ? editing.revision.source.schedule : null;
+  const originalAt = originalSchedule?.kind === "at" ? originalSchedule.at : null;
+  const effectiveCronZone = (draft.timezone ?? activeZone).trim();
   const cronError =
     draft.kind === "schedule" &&
     draft.scheduleKind === "cron" &&
-    (initial.scheduleKind !== "cron" ||
-      draft.expression.trim() !== initial.expression ||
-      draft.timezone.trim() !== initial.timezone)
+    (originalSchedule?.kind !== "cron" ||
+      draft.expression.trim() !== originalSchedule.expression ||
+      effectiveCronZone !== originalSchedule.timezone)
       ? cronSaveReason(draft.expression.trim())
       : null;
+
   const set = <Key extends keyof Draft>(key: Key, value: Draft[Key]) => {
     onDirty();
-    if (error && error === cronError) setError(null);
-    setDraft((current) => ({ ...current, [key]: value }));
+    if ((error && error === cronError) || key === "scheduleKind") setError(null);
+    setDraft((current) => {
+      if (
+        key === "scheduleKind" &&
+        value === "at" &&
+        current.atEdit === null &&
+        originalAt === null
+      ) {
+        return { ...current, atAnchor: defaultAtIso(), scheduleKind: "at" };
+      }
+      if (key === "scheduleKind" && value === "cron" && current.timezone === null) {
+        return { ...current, scheduleKind: "cron", timezone: renderedZoneRef.current };
+      }
+      return { ...current, [key]: value };
+    });
+  };
+
+  const setAt = (value: string) => {
+    const shownZone = renderedZoneRef.current;
+    onDirty();
+    setError(null);
+    setDraft((current) => {
+      if (value.trim() === "") return { ...current, atEdit: { value, zone: shownZone } };
+      const zone =
+        current.atEdit !== null &&
+        current.atEdit.value.trim() !== "" &&
+        current.atEdit.zone !== shownZone
+          ? current.atEdit.zone
+          : shownZone;
+      return { ...current, atEdit: { value, zone } };
+    });
+  };
+
+  const convertAtToCurrentZone = () => {
+    setError(null);
+    setDraft((current) => {
+      if (!current.atEdit) return current;
+      const targetZone = browserTimeZone();
+      const converted = convertLocalDateTime(current.atEdit.value, current.atEdit.zone, targetZone);
+      if (converted === null) return current;
+      return { ...current, atEdit: { value: converted, zone: targetZone } };
+    });
+  };
+
+  const keepAtInCurrentZone = () => {
+    setError(null);
+    setDraft((current) => {
+      if (!current.atEdit) return current;
+      return { ...current, atEdit: { value: current.atEdit.value, zone: browserTimeZone() } };
+    });
+  };
+
+  const resetAt = () => {
+    if (originalAt === null) return;
+    setError(null);
+    setDraft((current) => ({ ...current, atAnchor: originalAt, atEdit: null }));
   };
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (cronError) {
       setError(cronError);
+      return;
+    }
+    const submitZone = browserTimeZone();
+    if (
+      draft.kind === "schedule" &&
+      draft.scheduleKind === "at" &&
+      draft.atEdit !== null &&
+      draft.atEdit.value.trim() !== "" &&
+      draft.atEdit.zone !== submitZone
+    ) {
+      setError(zoneChangeMessage(draft.atEdit.zone, submitZone));
+      return;
+    }
+    const source = sourceFrom(draft, editing, submitZone);
+    if (source === null) {
+      setError("Choose a date and time.");
       return;
     }
     setPending(true);
@@ -163,9 +244,7 @@ function EditorForm({
         interpreter: interpreterArgs.length > 0 ? interpreterArgs : null,
         text: draft.source,
       };
-      const source = sourceFrom(draft, editing);
-      const sourceUnchanged =
-        JSON.stringify(source) === JSON.stringify(sourceFrom(initial, editing));
+      const sourceUnchanged = sameSource(source, editing.revision.source);
       await act(
         hostClient,
         { label: "save this automation", done: "saved", happened: "this automation was saved" },
@@ -236,7 +315,18 @@ function EditorForm({
             </select>
           </label>
           {draft.kind === "schedule" ? (
-            <ScheduleFields cronError={cronError} draft={draft} set={set} />
+            <ScheduleFields
+              activeZone={activeZone}
+              canResetAt={originalAt !== null}
+              cronError={cronError}
+              draft={draft}
+              onAtChange={setAt}
+              onConvertAt={convertAtToCurrentZone}
+              onKeepAt={keepAtInCurrentZone}
+              onResetAt={resetAt}
+              pending={pending}
+              set={set}
+            />
           ) : draft.kind === "webhook" ? null : (
             <p className="field__hint">
               The script keeps running on the conversation’s computer until paused or stopped.
@@ -326,14 +416,45 @@ function EditorForm({
 }
 
 function ScheduleFields({
+  activeZone,
+  canResetAt,
   cronError,
   draft,
+  onAtChange,
+  onConvertAt,
+  onKeepAt,
+  onResetAt,
+  pending,
   set,
 }: {
+  readonly activeZone: string;
+  readonly canResetAt: boolean;
   readonly cronError: string | null;
   readonly draft: Draft;
+  readonly onAtChange: (value: string) => void;
+  readonly onConvertAt: () => void;
+  readonly onKeepAt: () => void;
+  readonly onResetAt: () => void;
+  readonly pending: boolean;
   readonly set: <Key extends keyof Draft>(key: Key, value: Draft[Key]) => void;
 }) {
+  const atValue = draft.atEdit ? draft.atEdit.value : toLocalDateTime(draft.atAnchor);
+  const mismatchedAt =
+    draft.atEdit !== null && draft.atEdit.value.trim() !== "" && draft.atEdit.zone !== activeZone
+      ? draft.atEdit
+      : null;
+  const activeZoneLabel = timeZoneLabel(activeZone);
+  const fromZoneLabel = mismatchedAt
+    ? distinctZoneLabel(mismatchedAt.zone, activeZone)
+    : activeZoneLabel;
+  const toZoneLabel = mismatchedAt
+    ? distinctZoneLabel(activeZone, mismatchedAt.zone)
+    : activeZoneLabel;
+  const convertedAt = mismatchedAt
+    ? convertLocalDateTime(mismatchedAt.value, mismatchedAt.zone, activeZone)
+    : null;
+  const cronZone = draft.timezone ?? activeZone;
+
   return (
     <>
       <label className="field">
@@ -348,16 +469,58 @@ function ScheduleFields({
         </select>
       </label>
       {draft.scheduleKind === "at" ? (
-        <label className="field">
-          <span className="field__label">Time</span>
-          <input
-            className="text-input"
-            onChange={(event) => set("at", event.target.value)}
-            required
-            type="datetime-local"
-            value={draft.at}
-          />
-        </label>
+        <>
+          <label className="field">
+            <span className="field__label">Time</span>
+            <input
+              className="text-input"
+              onChange={(event) => onAtChange(event.target.value)}
+              required
+              type="datetime-local"
+              value={atValue}
+            />
+            <span className="field__hint">
+              {mismatchedAt
+                ? `Typed in ${fromZoneLabel}; now in ${toZoneLabel}`
+                : `In ${activeZoneLabel}`}
+            </span>
+          </label>
+          {mismatchedAt ? (
+            <Notice live>
+              <span>{zoneChangeMessage(mismatchedAt.zone, activeZone)}</span>
+              <div className="automation-time__actions">
+                {convertedAt !== null ? (
+                  <button
+                    className="btn btn--small btn--ghost"
+                    disabled={pending}
+                    onClick={onConvertAt}
+                    type="button"
+                  >
+                    Convert to {toZoneLabel}
+                  </button>
+                ) : null}
+                <button
+                  className="btn btn--small btn--ghost"
+                  disabled={pending}
+                  onClick={onKeepAt}
+                  type="button"
+                >
+                  Keep as {toZoneLabel}
+                </button>
+                {canResetAt ? (
+                  <button
+                    className="btn btn--small btn--ghost"
+                    disabled={pending}
+                    onClick={onResetAt}
+                    type="button"
+                  >
+                    Reset time
+                  </button>
+                ) : null}
+              </div>
+            </Notice>
+          ) : null}
+        </>
       ) : (
         <>
           <label className="field">
@@ -377,7 +540,7 @@ function ScheduleFields({
                   ? describeRepeating({
                       expression: draft.expression.trim(),
                       kind: "cron",
-                      timezone: draft.timezone.trim() || browserTimeZone(),
+                      timezone: cronZone.trim() || activeZone,
                     })
                   : "Minute, hour, day of month, month and day of week.")}
             </span>
@@ -389,7 +552,7 @@ function ScheduleFields({
               onChange={(event) => set("timezone", event.target.value)}
               required
               spellCheck={false}
-              value={draft.timezone}
+              value={cronZone}
             />
           </label>
         </>
@@ -402,7 +565,11 @@ function conversationLabel(thread: ThreadSummary): string {
   return conversationName(thread.title);
 }
 
-function sourceFrom(draft: Draft, editing: TriggerDetail): TriggerSource {
+function sourceFrom(
+  draft: Draft,
+  editing: TriggerDetail,
+  fallbackTimeZone: string,
+): TriggerSource | null {
   if (draft.kind === "webhook") return { kind: "webhook" };
   if (draft.kind === "watch") return { kind: "watch" };
   // A schedule's payload is not editable here; editing keeps what it carried.
@@ -410,9 +577,11 @@ function sourceFrom(draft: Draft, editing: TriggerDetail): TriggerSource {
     editing.revision.source.kind === "schedule" ? editing.revision.source.schedule : null;
   const payload = previous?.payload === undefined ? {} : { payload: previous.payload };
   if (draft.scheduleKind === "at") {
+    const at = draft.atEdit === null ? draft.atAnchor : parseLocalDateTimeToIso(draft.atEdit.value);
+    if (at === null) return null;
     return {
       kind: "schedule",
-      schedule: { at: new Date(draft.at).toISOString(), kind: "at", ...payload },
+      schedule: { at, kind: "at", ...payload },
     };
   }
   return {
@@ -420,10 +589,26 @@ function sourceFrom(draft: Draft, editing: TriggerDetail): TriggerSource {
     schedule: {
       expression: draft.expression.trim(),
       kind: "cron",
-      timezone: draft.timezone.trim(),
+      timezone: (draft.timezone ?? fallbackTimeZone).trim(),
       ...payload,
     },
   };
+}
+
+function sameSource(left: TriggerSource, right: TriggerSource): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind !== "schedule" || right.kind !== "schedule") return true;
+  if (left.schedule.kind !== right.schedule.kind) return false;
+  if (left.schedule.kind === "at" && right.schedule.kind === "at") {
+    return left.schedule.at === right.schedule.at;
+  }
+  if (left.schedule.kind === "cron" && right.schedule.kind === "cron") {
+    return (
+      left.schedule.expression === right.schedule.expression &&
+      left.schedule.timezone === right.schedule.timezone
+    );
+  }
+  return false;
 }
 
 function draftFrom(detail: TriggerDetail): Draft {
@@ -431,7 +616,8 @@ function draftFrom(detail: TriggerDetail): Draft {
     detail.revision.source.kind === "schedule" ? detail.revision.source.schedule : null;
   return {
     anchorThreadId: detail.trigger.anchorThreadId,
-    at: schedule?.kind === "at" ? toLocalDateTime(schedule.at) : defaultAt(),
+    atAnchor: schedule?.kind === "at" ? schedule.at : defaultAtIso(),
+    atEdit: null,
     expression: schedule?.kind === "cron" ? schedule.expression : "0 9 * * *",
     interpreterArgs: detail.revision.script?.interpreter?.length
       ? [...detail.revision.script.interpreter]
@@ -440,7 +626,7 @@ function draftFrom(detail: TriggerDetail): Draft {
     name: detail.trigger.name,
     scheduleKind: schedule?.kind ?? "cron",
     source: detail.revision.script?.text ?? "",
-    timezone: schedule?.kind === "cron" ? schedule.timezone : browserTimeZone(),
+    timezone: schedule?.kind === "cron" ? schedule.timezone : null,
   };
 }
 
@@ -448,12 +634,154 @@ function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-function defaultAt(): string {
-  return toLocalDateTime(new Date(Date.now() + 60 * 60 * 1_000).toISOString());
+function timeZoneLabel(timeZone: string): string {
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
+        .formatToParts(Date.now())
+        .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
+    );
+  } catch {
+    return timeZone;
+  }
+}
+
+function distinctZoneLabel(timeZone: string, otherZone: string): string {
+  const label = timeZoneLabel(timeZone);
+  return label === timeZoneLabel(otherZone) ? timeZone : label;
+}
+
+function zoneChangeMessage(fromZone: string, toZone: string): string {
+  const from = distinctZoneLabel(fromZone, toZone);
+  const to = distinctZoneLabel(toZone, fromZone);
+  return `Your time zone changed from ${from} to ${to}. Confirm or convert this time before saving.`;
+}
+
+function defaultAtIso(): string {
+  return new Date(Date.now() + 60 * 60 * 1_000).toISOString();
 }
 
 function toLocalDateTime(value: string): string {
   const date = new Date(value);
-  const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-  return shifted.toISOString().slice(0, 16);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function parseLocalDateTimeParts(value: string): {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+  readonly hasSeconds: boolean;
+} | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const hasSeconds = match[6] !== undefined;
+  const second = hasSeconds ? Number(match[6]) : 0;
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return { year, month, day, hour, minute, second, hasSeconds };
+}
+
+function parseLocalDateTimeToIso(value: string): string | null {
+  const parsed = parseLocalDateTimeParts(value);
+  if (!parsed) return null;
+  const date = new Date(
+    parsed.year,
+    parsed.month - 1,
+    parsed.day,
+    parsed.hour,
+    parsed.minute,
+    parsed.second,
+    0,
+  );
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.getFullYear() !== parsed.year ||
+    date.getMonth() !== parsed.month - 1 ||
+    date.getDate() !== parsed.day ||
+    date.getHours() !== parsed.hour ||
+    date.getMinutes() !== parsed.minute ||
+    date.getSeconds() !== parsed.second
+  ) {
+    return null;
+  }
+  return date.toISOString();
+}
+
+function zonedWallAsUtc(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    month: "2-digit",
+    second: "2-digit",
+    timeZone,
+    year: "numeric",
+  }).formatToParts(utcMs);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value ?? Number.NaN);
+  return Date.UTC(
+    pick("year"),
+    pick("month") - 1,
+    pick("day"),
+    pick("hour") % 24,
+    pick("minute"),
+    pick("second"),
+  );
+}
+
+function convertLocalDateTime(value: string, fromZone: string, toZone: string): string | null {
+  const parsed = parseLocalDateTimeParts(value);
+  if (!parsed) return null;
+  const wallUtc = Date.UTC(
+    parsed.year,
+    parsed.month - 1,
+    parsed.day,
+    parsed.hour,
+    parsed.minute,
+    parsed.second,
+  );
+  try {
+    const offset1 = zonedWallAsUtc(wallUtc, fromZone) - wallUtc;
+    const guess1 = wallUtc - offset1;
+    const offset2 = zonedWallAsUtc(guess1, fromZone) - guess1;
+    const utcMs = wallUtc - offset2;
+    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, fromZone) !== wallUtc) return null;
+    const parts = new Intl.DateTimeFormat("en-US", {
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      month: "2-digit",
+      second: "2-digit",
+      timeZone: toZone,
+      year: "numeric",
+    }).formatToParts(utcMs);
+    const pick = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    const hour = pick("hour") === "24" ? "00" : pick("hour");
+    const base = `${pick("year")}-${pick("month")}-${pick("day")}T${hour}:${pick("minute")}`;
+    return parsed.hasSeconds ? `${base}:${pick("second")}` : base;
+  } catch {
+    return null;
+  }
 }
