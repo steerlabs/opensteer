@@ -195,7 +195,17 @@ export function Frame({
         }),
       );
     });
+    const onOnline = () => browser.frame.network(true);
+    const onOffline = () => browser.frame.network(false);
+    if (!browser.frame.watch) {
+      window.addEventListener("online", onOnline);
+      window.addEventListener("offline", onOffline);
+    }
     return () => {
+      if (!browser.frame.watch) {
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("offline", onOffline);
+      }
       window.clearTimeout(timer.current);
       hold.current?.end();
       remove();

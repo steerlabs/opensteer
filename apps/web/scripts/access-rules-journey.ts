@@ -285,10 +285,10 @@ try {
           await button("Limit").waitFor();
           await shot("limit");
           await button("Limit").click();
-          await saved();
           const gmail = root.locator(".rule-row", { hasText: "Gmail" });
           const morePlugins = root.locator(".rule-row", { hasText: /^\d+ plugins/u });
           await unfolded(gmail.or(morePlugins).first());
+          await saved();
           if (!(await gmail.isVisible())) await morePlugins.click();
           await gmail.waitFor();
           await gmail.click();

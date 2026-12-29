@@ -646,6 +646,7 @@ it("warns about a shared server's temporary data in Cloud copy and before switch
   await shareApp(client, pluginId);
   await render(detail(pluginId));
   await until(() => has(undefined, "Copy link"), "the shared page loaded");
+  expect(has(undefined, "Live")).toBe(true);
   const cloud = page().sections.find(({ key }) => key === "hosted")!;
   expect
     .soft(cloud.rows.map(({ label }) => label))
@@ -745,7 +746,8 @@ it("manages one plugin's name, sharing, cloud copy and versions, and offers no a
   expect(row(page(), (candidate) => candidate.label === "Anyone with the link")).toMatchObject({
     selected: true,
   });
-  expect(has(undefined, "Live")).toBe(true);
+  // The app is on version 3 while the link still serves version 2.
+  expect(has(undefined, "The link shows a different version")).toBe(true);
   expect(has(undefined, "Send link")).toBe(true);
 
   await press(undefined, "Restart server");

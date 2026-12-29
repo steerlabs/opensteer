@@ -1,10 +1,16 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   accountCloudComputerCheckoutPath,
   accountCloudComputerPath,
+  accountDeploymentAbandonPath,
   accountTransferClaimPath,
+  accountTransferPath,
   cloudComputerDeleteConfirmation,
   cloudComputerTransferClaimPath,
+  cloudComputerTransferNotHoldingPath,
+  cloudComputerTransferStatusPath,
+  hostLeasePath,
+  hostOffersCloudComputerHeader,
   hostTransferArchivePath,
   hostTransferCompletePath,
   hostTransfersPath,
@@ -22,12 +28,14 @@ import { ControlPlaneStore } from "../database/store.js";
 import {
   bearer,
   completionRequest,
+  endLease,
   insertMacDeployment,
   publishConnectRoute,
   sourceArchive,
   testHost,
   type TestHost,
 } from "../main-computer/main-computer.test-support.js";
+import { readyTransferMilliseconds } from "../main-computer/transfers.js";
 import { recordBrowserGrant } from "./cloud-browser-grant.js";
 import type { ControllerRequest } from "./cloud-browser.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
@@ -632,4 +640,344 @@ for (const snapshotCapacity of [3, undefined])
         reasonCode: "cloud-computer-deletion-pending",
       });
     });
+
+    const lease = async (home: Home) => {
+      const answer = await f.http({
+        method: "POST",
+        url: hostLeasePath,
+        headers: {
+          authorization: bearer(home.credential),
+          [hostOffersCloudComputerHeader]: "1",
+        },
+        payload: {
+          deploymentId: home.host.deploymentId,
+          hostInstanceId: home.host.hostInstanceId,
+          epoch: home.epoch,
+          mainComputer: { kind: "mac", name: "Studio Mac" },
+        },
+      });
+      expect(answer.statusCode, answer.body).toBe(200);
+      return answer.json();
+    };
+
+    it.runIf(snapshotCapacity)(
+      "keeps waiting with its browser after a cancelled return, reissue, and second switch",
+      async () => {
+        const { person, id, home, deploymentId } = await settle(true);
+        const [own] = await browser(id);
+        const mac = await moveToMac(person, home);
+        expect(
+          (await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`)).statusCode,
+        ).toBe(200);
+        expect(await cloud.lease(f.lease, true)).toBe(true);
+        const up = async () => {
+          const computer = (await f.getDesired(id, "google"))!;
+          await f.report(computer, {
+            phase: "provisioning",
+            observedIdentity: null,
+            ...machine(computer),
+          } as never);
+          return { computer, boot: (await f.boot(computer)).json() };
+        };
+        const { boot } = await up();
+        const { clientId, clientSecret } = boot.managedHome.oidc;
+        const basic = "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+        const transferId = await offer(mac, { kind: "cloud-computer", computerId: id });
+        await post(cloudComputerTransferClaimPath(id), basic, { archive: "source" });
+        expect(
+          (await f.requestAs(person, "DELETE", accountTransferPath(transferId))).statusCode,
+        ).toBe(200);
+        expect(
+          await post(cloudComputerTransferNotHoldingPath(id), basic, {
+            transferId,
+            reason: "cancelled",
+          }),
+        ).toEqual({ recorded: true, waiting: true });
+        expect(await row(id)).toMatchObject({
+          adoptDeploymentId: deploymentId,
+          claimError: null,
+        });
+        expect(await cloud.show(id, person.id)).toMatchObject({
+          status: "waiting-for-opensteer",
+          adoptsDeploymentId: deploymentId,
+        });
+        expect((await lease(mac)).waitingCloudComputer).toEqual({
+          computerId: id,
+          name: "Cloud Computer",
+        });
+        expect(await browser(id)).toEqual([own]);
+
+        const resumed = await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`);
+        expect(resumed.statusCode).toBe(200);
+        expect(await row(id)).toMatchObject({ adoptDeploymentId: deploymentId });
+
+        await cloud.mutate(id, "reissue");
+        const next = await up();
+        expect(next.boot.adoptsDeploymentId).toBe(deploymentId);
+        const stranger = testHost(undefined, `https://${next.computer.hostname}`);
+        await expect(
+          cloud.bootComplete(id, {
+            hostname: next.computer.hostname,
+            bootstrapToken: next.computer.bootstrapToken!,
+            identity: {
+              deploymentId: stranger.deploymentId,
+              hostKeyFingerprint: stranger.fingerprint,
+            },
+          } as never),
+        ).rejects.toThrow(/adopts an existing Opensteer|keeps a browser/u);
+        expect(await browser(id)).toEqual([own]);
+
+        const nextOidc = next.boot.managedHome.oidc;
+        const nextBasic =
+          "Basic " +
+          Buffer.from(`${nextOidc.clientId}:${nextOidc.clientSecret}`).toString("base64");
+        const secondTransferId = await offer(mac, { kind: "cloud-computer", computerId: id });
+        const { claim } = (await post(cloudComputerTransferClaimPath(id), nextBasic, {
+          archive: "source",
+        })) as { claim: Parameters<typeof completionRequest>[0] };
+        const back = await finish(
+          secondTransferId,
+          claim,
+          testHost(deploymentId, `https://${next.computer.hostname}`),
+        );
+        expect(back.epoch).toBe(4);
+        expect(await browser(id)).toEqual([own]);
+        expect(await cloud.browsers.placement(deploymentId)).toEqual({ browserId: own!.browser });
+        expect(await open(deploymentId, randomUUID())).toHaveProperty("url");
+        expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+      },
+    );
+
+    for (const outcome of ["timed-out", "claim-replaced", "completed-elsewhere"] as const)
+      it.runIf(snapshotCapacity)(
+        `keeps waiting with its browser when a return transfer ends as ${outcome}`,
+        async () => {
+          const { person, id, home, deploymentId } = await settle(true);
+          const [own] = await browser(id);
+          const mac = await moveToMac(person, home);
+          expect(
+            (await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`))
+              .statusCode,
+          ).toBe(200);
+          expect(await cloud.lease(f.lease, true)).toBe(true);
+          const up = async () => {
+            const computer = (await f.getDesired(id, "google"))!;
+            await f.report(computer, {
+              phase: "provisioning",
+              observedIdentity: null,
+              ...machine(computer),
+            } as never);
+            return { computer, boot: (await f.boot(computer)).json() };
+          };
+          const { boot } = await up();
+          const { clientId, clientSecret } = boot.managedHome.oidc;
+          const basic = "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+          const transferId = await offer(mac, { kind: "cloud-computer", computerId: id });
+          const { claim } = (await post(cloudComputerTransferClaimPath(id), basic, {
+            archive: "source",
+          })) as { claim: Parameters<typeof completionRequest>[0] };
+          const tokenSha256 = createHash("sha256")
+            .update(claim.completionToken)
+            .digest("base64url");
+
+          if (outcome === "timed-out") {
+            f.now = new Date(+f.now + readyTransferMilliseconds + 1_000);
+            await f.transfers.sweep();
+            expect(
+              await post(cloudComputerTransferStatusPath(id), basic, {
+                transferId,
+                completionTokenSha256: tokenSha256,
+              }),
+            ).toEqual({ status: "cancelled" });
+            expect(
+              await post(cloudComputerTransferNotHoldingPath(id), basic, {
+                transferId,
+                reason: "cancelled",
+              }),
+            ).toEqual({ recorded: true, waiting: true });
+          } else {
+            await database
+              .updateTable("deploymentTransfers")
+              .set({
+                claimantHash: createHash("sha256").update("another claimer").digest("base64url"),
+                completionTokenHash: createHash("sha256")
+                  .update("another token")
+                  .digest("base64url"),
+                replacedCompletionTokenHashes: [tokenSha256],
+                ...(outcome === "completed-elsewhere"
+                  ? {
+                      state: "completed",
+                      completedAt: f.now,
+                      completedHostInstanceId: testHost(deploymentId).hostInstanceId,
+                      sealedArchive: null,
+                    }
+                  : {}),
+              })
+              .where("id", "=", transferId)
+              .execute();
+            expect(
+              await post(cloudComputerTransferStatusPath(id), basic, {
+                transferId,
+                completionTokenSha256: tokenSha256,
+              }),
+            ).toEqual({ status: outcome });
+            expect(
+              await post(cloudComputerTransferNotHoldingPath(id), basic, {
+                transferId,
+                reason: outcome,
+              }),
+            ).toEqual({ recorded: true, waiting: true });
+          }
+
+          expect(await row(id)).toMatchObject({
+            adoptDeploymentId: deploymentId,
+            claimError: null,
+          });
+          expect(await cloud.show(id, person.id)).toMatchObject({
+            status: "waiting-for-opensteer",
+            adoptsDeploymentId: deploymentId,
+          });
+          expect(await browser(id)).toEqual([own]);
+
+          await cloud.mutate(id, "reissue");
+          expect(await cloud.lease(f.lease, true)).toBe(true);
+          const next = await up();
+          expect(next.boot.adoptsDeploymentId).toBe(deploymentId);
+          if (outcome === "claim-replaced") {
+            expect(
+              (await f.requestAs(person, "DELETE", accountTransferPath(transferId))).statusCode,
+            ).toBe(200);
+          }
+          expect((await lease(mac)).waitingCloudComputer).toEqual({
+            computerId: id,
+            name: "Cloud Computer",
+          });
+          const nextOidc = next.boot.managedHome.oidc;
+          const nextBasic =
+            "Basic " +
+            Buffer.from(`${nextOidc.clientId}:${nextOidc.clientSecret}`).toString("base64");
+          const secondTransferId = await offer(mac, { kind: "cloud-computer", computerId: id });
+          const { claim: secondClaim } = (await post(
+            cloudComputerTransferClaimPath(id),
+            nextBasic,
+            { archive: "source" },
+          )) as { claim: Parameters<typeof completionRequest>[0] };
+          const back = await finish(
+            secondTransferId,
+            secondClaim,
+            testHost(deploymentId, `https://${next.computer.hostname}`),
+          );
+          expect(back.epoch).toBe(4);
+          expect(await browser(id)).toEqual([own]);
+          expect(await cloud.browsers.placement(deploymentId)).toEqual({
+            browserId: own!.browser,
+          });
+          expect(await open(deploymentId, randomUUID())).toHaveProperty("url");
+          expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+        },
+      );
+
+    it.runIf(snapshotCapacity)(
+      "refuses a different Opensteer at boot while the kept browser's Opensteer still belongs to the account",
+      async () => {
+        const { person, id, home } = await settle(true);
+        const [own] = await browser(id);
+        await moveToMac(person, home);
+        expect(
+          (await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`)).statusCode,
+        ).toBe(200);
+        expect(await cloud.lease(f.lease, true)).toBe(true);
+        await database
+          .updateTable("cloudComputers")
+          .set({ adoptDeploymentId: null })
+          .where("id", "=", id)
+          .execute();
+        const desired = (await f.getDesired(id, "google"))!;
+        await f.report(desired, {
+          phase: "provisioning",
+          observedIdentity: null,
+          ...machine(desired),
+        } as never);
+        expect((await f.boot(desired)).statusCode).toBe(200);
+        const stranger = testHost(undefined, `https://${desired.hostname}`);
+        await expect(
+          cloud.bootComplete(id, {
+            hostname: desired.hostname,
+            bootstrapToken: desired.bootstrapToken!,
+            identity: {
+              deploymentId: stranger.deploymentId,
+              hostKeyFingerprint: stranger.fingerprint,
+            },
+          } as never),
+        ).rejects.toThrow(/keeps a browser/u);
+        expect((await row(id)).deploymentId).toBeNull();
+        expect(await browser(id)).toEqual([own]);
+      },
+    );
+
+    for (const how of ["resume", "restart-subscription"] as const)
+      it.runIf(how === "restart-subscription" || snapshotCapacity)(
+        `lets a waiting computer start fresh and retire its old browser after Start new (${how})`,
+        async () => {
+          const { person, id, home, deploymentId } = await settle(how === "resume");
+          const [own] = await browser(id);
+          await moveToMac(person, home);
+          if (how === "resume") {
+            expect(
+              (await f.requestAs(person, "POST", `${accountCloudComputerPath(id)}/resume`))
+                .statusCode,
+            ).toBe(200);
+          } else {
+            if (!snapshotCapacity) {
+              await cloud.addBackupTarget({
+                endpoint: "https://s3.example.test",
+                bucket: "test-backups",
+                prefix: "third",
+                accessKeyId: "access-c",
+                secretAccessKey: "secret-c",
+              });
+            }
+            await pay(person);
+          }
+          expect(await cloud.lease(f.lease, true)).toBe(true);
+          const waiting = (await f.getDesired(id, "google"))!;
+          await f.report(waiting, {
+            phase: "provisioning",
+            observedIdentity: null,
+            ...machine(waiting),
+          } as never);
+          expect((await f.boot(waiting)).json().adoptsDeploymentId).toBe(deploymentId);
+
+          await endLease(database, deploymentId, f.now);
+          const abandoned = await f.requestAs(
+            person,
+            "POST",
+            accountDeploymentAbandonPath(deploymentId),
+          );
+          expect(abandoned.statusCode, abandoned.body).toBe(200);
+          expect(abandoned.json()).toEqual({ status: "abandoned" });
+
+          const fresh = (await f.getDesired(id, "google"))!;
+          await f.report(fresh, {
+            phase: "provisioning",
+            observedIdentity: null,
+            ...machine(fresh),
+          } as never);
+          const freshBoot = (await f.boot(fresh)).json();
+          expect(freshBoot.adoptsDeploymentId).toBeUndefined();
+          const replacement = testHost(undefined, `https://${fresh.hostname}`);
+          await cloud.bootComplete(id, {
+            hostname: fresh.hostname,
+            bootstrapToken: fresh.bootstrapToken!,
+            identity: {
+              deploymentId: replacement.deploymentId,
+              hostKeyFingerprint: replacement.fingerprint,
+            },
+          } as never);
+          expect((await row(id)).deploymentId).toBe(replacement.deploymentId);
+          expect((await browser(id)).find(({ browser: b }) => b === own!.browser)?.state).toBe(
+            "closing",
+          );
+        },
+      );
   });

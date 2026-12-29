@@ -1273,8 +1273,9 @@ export interface DoneDay {
 
 /** Done rows by the day they were put there, in the reader's own days: Today, This week, Earlier. */
 export function doneDays(rows: readonly TaskRow[], now: number): readonly DoneDay[] {
+  const date = new Date(now);
   const today = startOfDay(now);
-  const week = today - 6 * 24 * 60 * 60 * 1_000;
+  const week = new Date(date.getFullYear(), date.getMonth(), date.getDate() - 6).getTime();
   const days: Record<DoneDay["id"], TaskRow[]> = { today: [], week: [], earlier: [] };
   for (const row of rows) {
     const doneAt = row.doneAt ? Date.parse(row.doneAt) : Number.NaN;

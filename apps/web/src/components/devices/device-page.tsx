@@ -2,7 +2,7 @@ import { AccessEditor } from "../access/editor.js";
 import { DeviceRules } from "../access/device.js";
 import { DeviceExitSwitch } from "../settings/browser-exit.js";
 import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { MachineSummary, PhoneScreenDriverSummary } from "@opensteer/protocol";
 import {
@@ -269,6 +269,7 @@ function DeviceDetail({
   const homeName = snapshot.machines.find(hostsDeployment)?.name ?? deploymentName;
   const location = useLocation();
   const [name, setName] = useState(machine.name);
+  const composingName = useRef(false);
   const [renaming, setRenaming] = useState(false);
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -551,11 +552,23 @@ function DeviceDetail({
                   className="text-input"
                   maxLength={120}
                   onChange={(event) => setName(event.target.value)}
+                  onCompositionStart={() => {
+                    composingName.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composingName.current = false;
+                  }}
                   onKeyDown={(event) => {
+                    // Escape belongs to the IME or the name editor. Keep Settings open either way.
+                    if (event.key === "Escape") event.stopPropagation();
+                    if (
+                      composingName.current ||
+                      event.nativeEvent.isComposing ||
+                      event.keyCode === 229
+                    )
+                      return;
                     if (event.key === "Enter") void saveName();
                     if (event.key === "Escape") {
-                      // Only the name is given up, not Settings around it; nor a name being saved.
-                      event.stopPropagation();
                       if (savingName) return;
                       setName(machine.name);
                       setRenaming(false);
@@ -591,6 +604,7 @@ function DeviceDetail({
                   className="icon-btn computer-header__rename"
                   onClick={() => {
                     setNameError(null);
+                    composingName.current = false;
                     setRenaming(true);
                   }}
                   type="button"

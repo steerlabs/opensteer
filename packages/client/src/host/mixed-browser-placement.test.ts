@@ -616,7 +616,7 @@ it("keeps an offline launch cancellable beyond 90 seconds without sending the ta
   const frame = mount();
   await frame.show();
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(browser.getSnapshot().phase).toBe("offline");
+  expect(browser.getSnapshot().phase).toBe("retrying");
   expect(workspace.launching()).toBe(browser);
   browser.cancel();
   await cancelled;
@@ -637,7 +637,7 @@ it("still bounds the wait for a dispatched create with no answer", async () => {
 });
 
 it.each([false, true])(
-  "replaces a silent frame once after ten visible seconds, preserving watch=%s",
+  "replaces a silent frame after ten visible seconds, preserving watch=%s",
   async (watch) => {
     const { mount, browser, open } = setup();
     const viewer = watch ? browser.watch(browser.id("one")) : browser;
@@ -663,8 +663,13 @@ it.each([false, true])(
     frame.loads[0]!.receive(ready);
     expect(frame.sent).toEqual([]);
     await vi.advanceTimersByTimeAsync(30000);
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(viewer.getSnapshot().phase).toBe("offline");
+    if (watch) {
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(viewer.getSnapshot().phase).toBe("offline");
+    } else {
+      expect(open.mock.calls.length).toBeGreaterThan(2);
+      expect(viewer.getSnapshot().phase).toBe("retrying");
+    }
   },
 );
 
@@ -698,7 +703,7 @@ it("keeps the startup deadline for a person and restores it when a sleeping Watc
   watch.receive(asleep);
   open.mockResolvedValueOnce({ url: door.replace("once", "fresh") });
   await vi.advanceTimersByTimeAsync(20000);
-  expect(browser.getSnapshot().phase).toBe("offline");
+  expect(browser.getSnapshot().phase).toBe("retrying");
   expect(open).toHaveBeenCalledTimes(3);
   expect(watch.loads).toHaveLength(1);
   person.detach();
@@ -2424,4 +2429,172 @@ it("batches a large strip of different icons, and never sends the extension to a
   await vi.advanceTimersByTimeAsync(0);
   expect(hint).toHaveBeenCalled();
   expect(hint.mock.calls.at(-1)?.[0]).not.toHaveProperty("icons");
+});
+
+it("follows HostClient network lifecycle: pauses retries offline and asks at once when network returns", async () => {
+  let onNet: ((state: "online" | "offline") => void) | undefined;
+  let currentNetwork: "online" | "offline" = "online";
+  const client = new MockHostClient({
+    latencyMs: 0,
+    lifecycle: {
+      getSnapshot: () => ({ network: currentNetwork, visibility: "foreground" }),
+      onBackground: () => () => undefined,
+      onForeground: () => () => undefined,
+      onNetworkChange: (listener) => {
+        onNet = (next) => {
+          currentNetwork = next;
+          listener(next, "changed");
+        };
+        return () => undefined;
+      },
+    },
+  });
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const snapshot = client.getSnapshot();
+  vi.spyOn(client, "getSnapshot").mockImplementation(() => ({
+    ...snapshot,
+    network: currentNetwork,
+    session: "authenticated",
+    browserProfiles: [{ id: profileId, homeRunnerId: computerId, name: "Cloud" }],
+    browserPlacements: [
+      {
+        kind: "runner",
+        runnerId: computerId,
+        label: "Cloud",
+        runtimeId: null,
+        available: true,
+        environmentIds: [],
+        hosted: { browserId: "cloud", computerId, profileId },
+      },
+    ],
+  }));
+  const open = vi.fn<HostedBrowserHome["open"]>().mockResolvedValue({ url: door });
+  const workspace = createWorkspaceBrowsers(client, { open, hint: vi.fn() });
+  const browser = workspace.forTab(TabIdSchema.parse("hbt:cloud:one")).hosted!;
+  const loads: { receive: (message: unknown) => void }[] = [];
+  const detach = browser.mount({
+    keys: [],
+    parent: "https://app.example",
+    clear: vi.fn(),
+    post: vi.fn(),
+    load: (_url, receive) => {
+      loads.push({ receive });
+    },
+  });
+  cleanup.push(() => {
+    detach();
+    workspace.signOut();
+    client.dispose();
+  });
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  try {
+    browser.visibility(true, true, browser.id("one"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(browser.getSnapshot().phase).toBe("retrying");
+    expect(open).toHaveBeenCalledTimes(2);
+
+    onNet?.("offline");
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(open).toHaveBeenCalledTimes(2);
+
+    onNet?.("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(3);
+    loads.at(-1)!.receive(ready);
+    loads.at(-1)!.receive(connected);
+    loads.at(-1)!.receive(one);
+    expect(browser.getSnapshot().phase).toBe("live");
+  } finally {
+    random.mockRestore();
+  }
+});
+
+it("clears stale offline state when HostedBrowser unmounts offline and remounts online", async () => {
+  let onNet: ((state: "online" | "offline") => void) | undefined;
+  let currentNetwork: "online" | "offline" = "online";
+  const client = new MockHostClient({
+    latencyMs: 0,
+    lifecycle: {
+      getSnapshot: () => ({ network: currentNetwork, visibility: "foreground" }),
+      onBackground: () => () => undefined,
+      onForeground: () => () => undefined,
+      onNetworkChange: (listener) => {
+        onNet = (next) => {
+          currentNetwork = next;
+          listener(next, "changed");
+        };
+        return () => {
+          onNet = undefined;
+        };
+      },
+    },
+  });
+  const profileId = createId("browserProfile");
+  const computerId = createId("runner");
+  const snapshot = client.getSnapshot();
+  vi.spyOn(client, "getSnapshot").mockImplementation(() => ({
+    ...snapshot,
+    network: currentNetwork,
+    session: "authenticated",
+    browserProfiles: [{ id: profileId, homeRunnerId: computerId, name: "Cloud" }],
+    browserPlacements: [
+      {
+        kind: "runner",
+        runnerId: computerId,
+        label: "Cloud",
+        runtimeId: null,
+        available: true,
+        environmentIds: [],
+        hosted: { browserId: "cloud", computerId, profileId },
+      },
+    ],
+  }));
+  const open = vi.fn<HostedBrowserHome["open"]>().mockResolvedValue({ url: door });
+  const workspace = createWorkspaceBrowsers(client, { open, hint: vi.fn() });
+  const browser = workspace.forTab(TabIdSchema.parse("hbt:cloud:one")).hosted!;
+  const loads: { receive: (message: unknown) => void }[] = [];
+  const mountOnce = () =>
+    browser.mount({
+      keys: [],
+      parent: "https://app.example",
+      clear: vi.fn(),
+      post: vi.fn(),
+      load: (_url, receive) => {
+        loads.push({ receive });
+      },
+    });
+  let detach = mountOnce();
+  cleanup.push(() => {
+    detach();
+    workspace.signOut();
+    client.dispose();
+  });
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  try {
+    browser.visibility(true, true, browser.id("one"));
+    await vi.advanceTimersByTimeAsync(0);
+    // Device goes offline while mounted, then the view unmounts.
+    onNet?.("offline");
+    detach();
+
+    // Network returns while unmounted (no listener receives the transition).
+    currentNetwork = "online";
+
+    // View remounts online: startup slow retries must NOT stay stuck paused offline.
+    detach = mountOnce();
+    browser.visibility(true, true, browser.id("one"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(browser.getSnapshot().phase).toBe("retrying");
+    const asksBeforeRetry = open.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(open).toHaveBeenCalledTimes(asksBeforeRetry + 1);
+    loads.at(-1)!.receive(ready);
+    loads.at(-1)!.receive(connected);
+    loads.at(-1)!.receive(one);
+    expect(browser.getSnapshot().phase).toBe("live");
+  } finally {
+    random.mockRestore();
+  }
 });

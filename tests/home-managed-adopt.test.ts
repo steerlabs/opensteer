@@ -1284,6 +1284,48 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     expect(res.stderr).toContain("waiting for it");
     expect(res.code, res.stderr).toBe(78);
   });
+
+  it("waits after a cancelled transfer reports waiting and completes a later transfer", async () => {
+    const work = makeTempDir("adopt-not-holding-second-move-");
+    const home = join(work, "home");
+    const archiveBytes = Buffer.from("second-transfer-archive");
+    let secondClaim: ReturnType<typeof makeClaim> | undefined;
+    const account = await startFakeAccount(work, {
+      onClaim: (n) =>
+        n === 1
+          ? { status: 200, body: { claim: null } }
+          : { status: 200, body: { claim: secondClaim } },
+      onDownload: () => ({ status: 200, body: archiveBytes }),
+      onTransferStatus: () => ({ status: 200, body: { status: "cancelled" } }),
+      onNotHolding: () => ({ status: 200, body: { recorded: true, waiting: true } }),
+    });
+    secondClaim = makeClaim(account.origin, archiveBytes, {
+      transferId: "dtr_second",
+    });
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(adoptDir, "state.json"),
+      JSON.stringify({ phase: "adopted", transferId: "dtr_cancelled" }),
+      { mode: 0o600 },
+    );
+    const ops = createFakeOpsScript(work, { hostStatuses: ["waiting", "ok"] });
+    const res = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(res.code, res.stderr).toBe(0);
+    expect(account.getNotHoldingRequests()).toBe(1);
+    expect(account.getNotHoldingBodies()).toEqual([
+      { transferId: "dtr_cancelled", reason: "cancelled" },
+    ]);
+    expect(account.getClaimRequests()).toBe(2);
+    expect(account.getDownloadRequests()).toBe(1);
+    const opsLog = readFileSync(ops.logPath, "utf8");
+    expect(opsLog).toContain("reset-attempt");
+    expect(opsLog).toContain("dtr_second 1");
+    expect(JSON.parse(readFileSync(join(adoptDir, "state.json"), "utf8"))).toEqual({
+      phase: "completed",
+      transferId: "dtr_second",
+    });
+  });
 });
 
 const composeAvailable = spawnSync("docker", ["compose", "version"]).status === 0;

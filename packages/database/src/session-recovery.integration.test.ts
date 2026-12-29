@@ -863,7 +863,8 @@ describeStore("Broken provider session recovery", (it) => {
     // The note is written, and the computer still away.
     await key(null);
     await street("Mill Lane");
-    await pin("4711");
+    // A word no ID can hold: four digits turn up in one now and then.
+    await pin("tulip");
     /** The questions whose answer would come as a message of its own now that the Run is over. */
     const comeLater = async () =>
       (await store.requests.listPendingContinuations()).map(
@@ -895,7 +896,7 @@ describeStore("Broken provider session recovery", (it) => {
     expect(anew.inputs).toContain("'Which key' was dismissed without an answer.");
     expect(anew.inputs).toContain("'Which door' was answered: Which door? The left one");
     expect(anew.inputs.match(/'Which address' was/gu)).toHaveLength(1);
-    expect(anew.inputs).not.toContain("4711");
+    expect(anew.inputs).not.toContain("tulip");
     expect(anew.inputs).not.toMatch(/hunter2|'Which colour' was/u);
     const history = JSON.stringify(anew.initialContext?.messages);
     expect(history).toContain("Who is Alex?");

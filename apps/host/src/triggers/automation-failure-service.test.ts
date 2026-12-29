@@ -322,7 +322,103 @@ it("gives every due notice its turn when one notice's write keeps failing", asyn
   }
 });
 
-it("sends the outcome-unknown sentence for started-unknown without wording it as failed (AB2)", async () => {
+it.each([
+  {
+    detail: "Opensteer was restored from a backup. The outcome is unknown.",
+    label: "restored snapshot (same task)",
+    separateTask: false,
+  },
+  {
+    detail: "Opensteer was restored from a backup. The outcome is unknown.",
+    label: "restored snapshot (own task)",
+    separateTask: true,
+  },
+  {
+    detail:
+      "Opensteer moved to another computer while this was in progress. Whether it finished is unknown; something it started may still be running on its old computer.",
+    label: "computer move",
+    separateTask: false,
+  },
+  {
+    detail: "Automation script exited with code 3: outcome unknown (an effect may have happened)",
+    label: "sent script exited with unknown outcome",
+    separateTask: false,
+  },
+  {
+    detail: "Automation script exit status could not be determined.",
+    label: "sent script exit status undetermined",
+    separateTask: false,
+  },
+])(
+  "sends an unknown-outcome notice for started-unknown without claiming start, end, or failure ($label) (AB2)",
+  async ({ detail, separateTask }) => {
+    vi.useFakeTimers();
+    const anchorThreadId = createId("thread");
+    const destinationThreadId = separateTask ? createId("thread") : anchorThreadId;
+    const notice: PendingAutomationFailure = {
+      anchorThreadId,
+      anchorThreadTitle: "Task",
+      attempts: 0,
+      createdBy: createId("user"),
+      detail,
+      destinationThreadId,
+      id: crypto.randomUUID(),
+      reason: "started-unknown",
+      triggerId: createId("trigger"),
+      triggerName: "Deploy webhook",
+    };
+    let delivered = false;
+    const enqueueThreadInput = vi.fn<CommandService["enqueueThreadInput"]>(
+      async () =>
+        ({
+          disposition: "queued",
+          inputId: createId("message"),
+          runId: null,
+        }) as never,
+    );
+    const service = new AutomationFailureService({
+      commands: { enqueueThreadInput },
+      onError: () => undefined,
+      store: {
+        listDue: vi.fn(async () => (delivered ? [] : [notice])),
+        nextDeadline: async () => null,
+        retryLater: vi.fn(async () => undefined),
+        settle: vi.fn(async () => {
+          delivered = true;
+        }),
+      },
+    });
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(enqueueThreadInput).toHaveBeenCalledOnce();
+      const text =
+        enqueueThreadInput.mock.calls[0]?.[0]?.content
+          .map((part) => ("text" in part ? part.text : ""))
+          .join("") ?? "";
+      const [headline] = text.split("\n\nDetail: ");
+      expect(headline).not.toMatch(/\b(ended|finished|started|ran|what it did)\b/iu);
+      expect(headline).toContain("has an unknown outcome");
+      expect(headline).toContain("does not know whether its effect happened");
+      expect(headline).toContain("was not run again");
+      expect(headline).toContain("Check what happened before starting any more work.");
+      if (separateTask) {
+        expect(headline).toContain(
+          `which runs in its own task "Task" (${anchorThreadId}), has an unknown outcome.`,
+        );
+      }
+      expect(headline).not.toContain("still active");
+      expect(headline).not.toContain("started failing");
+      expect(headline).not.toMatch(/\bfailed\b/iu);
+      expect(text).toContain(`\n\nDetail: ${JSON.stringify(detail)}`);
+    } finally {
+      await service.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps exited-with-code wording for final outcome-unknown notices", async () => {
   vi.useFakeTimers();
   const threadId = createId("thread");
   const notice: PendingAutomationFailure = {
@@ -333,9 +429,9 @@ it("sends the outcome-unknown sentence for started-unknown without wording it as
     detail: "Automation script exited with code 3: outcome unknown (an effect may have happened)",
     destinationThreadId: threadId,
     id: crypto.randomUUID(),
-    reason: "started-unknown",
+    reason: "outcome-unknown",
     triggerId: createId("trigger"),
-    triggerName: "Deploy webhook",
+    triggerName: "One-shot deploy",
   };
   let delivered = false;
   const enqueueThreadInput = vi.fn<CommandService["enqueueThreadInput"]>(
@@ -365,10 +461,10 @@ it("sends the outcome-unknown sentence for started-unknown without wording it as
     const text = enqueueThreadInput.mock.calls[0]?.[0]?.content
       .map((part) => ("text" in part ? part.text : ""))
       .join("");
-    expect(text).toContain("ended without saying whether its effect happened");
-    expect(text).toContain("was not run again");
-    expect(text).not.toContain("still active");
-    expect(text).not.toContain("started failing");
+    expect(text).toContain(
+      "ended without saying whether its effect happened during its only scheduled run",
+    );
+    expect(text).toContain('action "run_now"');
   } finally {
     await service.close();
     vi.useRealTimers();

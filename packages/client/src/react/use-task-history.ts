@@ -1,5 +1,5 @@
 import { useFileWakeNotice } from "./use-workspace-wake.js";
-import type { ContentPart } from "@opensteer/core";
+import type { ContentPart, MessageView } from "@opensteer/core";
 import {
   createContext,
   useLayoutEffect,
@@ -133,6 +133,32 @@ function homeAnswers(client: HostClient, scope: string | null, pauseMs: number):
 /** The pauses before an edit whose answer was lost is asked for again, with the same key. */
 const askAgainMs = [100, 500, 2_000];
 
+/** A row may be a clipped preview, even of an input edited while it waited in the queue. */
+async function readRewindSource(client: HostClient, threadId: string, message: MessageEntry) {
+  const itemId = message.itemId ?? message.id;
+  const source = await client.readTranscriptItem(threadId, itemId);
+  if (!source || source.truncated || source.threadId !== threadId || source.nodeId !== null)
+    return null;
+  const { item, body } = source;
+  if (
+    item.kind !== "message" ||
+    item.id !== itemId ||
+    item.messageId !== message.id ||
+    item.view.published === false ||
+    (message.itemRevision !== undefined && item.revision !== message.itemRevision) ||
+    body?.kind !== "message"
+  )
+    return null;
+  const input = body.message;
+  return input.kind === "input" &&
+    input.id === message.id &&
+    input.threadId === threadId &&
+    input.published !== false &&
+    input.edit?.revision === message.edit?.revision
+    ? input
+    : null;
+}
+
 export function useTaskHistory(
   client: HostClient,
   threadId: string,
@@ -145,7 +171,9 @@ export function useTaskHistory(
   /** Forking or editing did not happen, in the words that say why. */
   failed: (failure: FailureWords) => void,
   confirmEdit: (accept: () => void) => void,
-  restore: (words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>,
+  restore:
+    | ((words: { text: string; parts: readonly ContentPart[] }) => Promise<boolean>)
+    | { saveBeforeRewind: (source: MessageView) => Promise<boolean> },
 ) {
   const revision = thread?.revision;
   const from = thread?.forkedFrom;
@@ -228,6 +256,30 @@ export function useTaskHistory(
             expectedRevision: revision,
             idempotencyKey: mutationIdempotencyKey("rewind"),
           };
+          if (typeof restore !== "function") {
+            const source = await readRewindSource(client, threadId, message);
+            if (current.current.visit !== visit) return;
+            if (!source || current.current.revision !== revision) {
+              failed({
+                title: "Couldn’t load the original message.",
+                detail: "Refresh the task and try again.",
+              });
+              return;
+            }
+            const saved = await restore.saveBeforeRewind(source).catch(() => false);
+            if (current.current.visit !== visit) return;
+            if (!saved || current.current.revision !== revision) {
+              failed({
+                title: "The chat hasn’t been edited.",
+                detail: "Check your draft and try again.",
+              });
+              return;
+            }
+            // The draft already holds the message. Never append the reply or repeat the cut.
+            const result = await client.dispatch(command);
+            if (result.type !== "thread.rewind") throw new Error("Unexpected response to edit.");
+            return;
+          }
           // The Home may have cut the chat and only its answer was lost. It gives the words
           // again to the same key, also when the person looks at another task by now.
           const ask = async (attempt = 0): Promise<Awaited<ReturnType<HostClient["dispatch"]>>> => {

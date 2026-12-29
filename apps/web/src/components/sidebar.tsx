@@ -1,5 +1,20 @@
 import { InlineFailure } from "./notice.js";
-import { markTaskUnread, remindTask, reminderChoices, reminderTime } from "@opensteer/client/host";
+import {
+  createCustomReminderDraft,
+  customReminderZoneMessage,
+  editCustomReminderDraft,
+  isIndefiniteReminder,
+  markTaskUnread,
+  parseLocalReminderTime,
+  remindTask,
+  reminderChoices,
+  reminderTime,
+  reminderTimeInZone,
+  reminderTimeZone,
+  reminderTimeZoneLabel,
+  resolveCustomReminderDraft,
+  type CustomReminderDraft,
+} from "@opensteer/client/host";
 import { TaskOriginLine } from "./agent-work.js";
 import { popUpError, popUpOutcome, runAction } from "./use-action.js";
 import { workspaceBrowsers } from "@opensteer/client/host";
@@ -1271,6 +1286,7 @@ export function Sidebar({
                               onClick={() => {
                                 onCloseMobile();
                                 nav.openConversation("/", { draftId });
+                                workspace.dock.show();
                               }}
                               title={`Unsent: ${title}`}
                               type="button"
@@ -1678,6 +1694,192 @@ interface TaskRowItemProps {
   readonly unsent: boolean;
 }
 
+function useReminderRefresh(active: boolean): number {
+  const minute = useMinuteClock(active);
+  const [resumeTick, setResumeTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => setResumeTick((tick) => tick + 1);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [active]);
+  return minute + resumeTick;
+}
+
+function TaskReminderPopover({
+  anchor,
+  at,
+  onClose,
+  onRemind,
+}: {
+  readonly anchor: HTMLElement;
+  readonly at: TaskMenuPoint;
+  readonly onClose: () => void;
+  readonly onRemind: (until: string) => void;
+}) {
+  useReminderRefresh(true);
+  const [, setRefreshTick] = useState(0);
+  const [custom, setCustom] = useState<CustomReminderDraft>(() => createCustomReminderDraft());
+  const [past, setPast] = useState(false);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const forceRefresh = () => setRefreshTick((tick) => tick + 1);
+
+  const renderedTimeZone = reminderTimeZone();
+  const renderedZoneRef = useRef(renderedTimeZone);
+  useEffect(() => {
+    renderedZoneRef.current = renderedTimeZone;
+  }, [renderedTimeZone]);
+  const now = new Date();
+  const choices = reminderChoices(now);
+  const previewDate = parseLocalReminderTime(custom.value) ?? now;
+  const liveResolution = custom.value.trim()
+    ? resolveCustomReminderDraft(custom, now, renderedTimeZone)
+    : null;
+  const zoneConflict = liveResolution?.kind === "zone-changed" ? liveResolution : null;
+
+  const pickPreset = (until: string) => {
+    if (!isIndefiniteReminder(until)) {
+      const liveTimeZone = reminderTimeZone();
+      if (liveTimeZone !== renderedTimeZone) {
+        setPresetNotice(
+          `Time zone changed to ${reminderTimeZoneLabel(liveTimeZone)}. Reminder choices updated — choose again.`,
+        );
+        forceRefresh();
+        return;
+      }
+      if (new Date(until).getTime() <= Date.now()) {
+        setPresetNotice("Reminder choices updated — choose again.");
+        forceRefresh();
+        return;
+      }
+    }
+    setPresetNotice(null);
+    onRemind(until);
+  };
+
+  const confirmInstant = (until: string) => {
+    const liveTimeZone = reminderTimeZone();
+    if (liveTimeZone !== renderedTimeZone) {
+      setPresetNotice(null);
+      forceRefresh();
+      return;
+    }
+    if (new Date(until).getTime() <= Date.now()) {
+      setPast(true);
+      forceRefresh();
+      return;
+    }
+    setPast(false);
+    setPresetNotice(null);
+    onRemind(until);
+  };
+
+  return (
+    <Popover
+      anchor={anchor}
+      at={at}
+      returnFocusTo={at.trigger ?? null}
+      label="Remind me"
+      onClose={onClose}
+    >
+      {choices.map(({ until, label }) => (
+        <button
+          key={until}
+          className="picker__row"
+          type="button"
+          role="menuitem"
+          onClick={() => pickPreset(until)}
+        >
+          {label}
+        </button>
+      ))}
+      <div className="picker__info">
+        Time zone: {reminderTimeZoneLabel(renderedTimeZone, previewDate)}
+      </div>
+      <form
+        className="picker__row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const formValue = String(new FormData(event.currentTarget).get("date") ?? "");
+          const draft =
+            formValue && formValue !== custom.value
+              ? editCustomReminderDraft(custom, formValue, renderedZoneRef.current)
+              : custom;
+          const resolution = resolveCustomReminderDraft(draft, new Date(), reminderTimeZone());
+          if (resolution.kind === "ready") {
+            setPast(false);
+            setPresetNotice(null);
+            onRemind(resolution.until);
+            return;
+          }
+          if (resolution.kind === "zone-changed") {
+            if (draft !== custom) setCustom(draft);
+            setPast(false);
+            setPresetNotice(null);
+            forceRefresh();
+            return;
+          }
+          setPast(true);
+        }}
+      >
+        <input
+          aria-label="Custom date and time"
+          name="date"
+          required
+          type="datetime-local"
+          value={custom.value}
+          onChange={(event) => {
+            const nextValue = event.currentTarget.value;
+            const shownZone = renderedZoneRef.current;
+            setCustom((current) => editCustomReminderDraft(current, nextValue, shownZone));
+            setPast(false);
+            setPresetNotice(null);
+          }}
+        />
+        <button type="submit">Set</button>
+      </form>
+      {zoneConflict ? (
+        <>
+          <div className="picker__info" role="status">
+            {customReminderZoneMessage(zoneConflict, now)}
+          </div>
+          {zoneConflict.originalUntil && zoneConflict.originalAhead ? (
+            <button
+              className="picker__row"
+              type="button"
+              onClick={() => confirmInstant(zoneConflict.originalUntil!)}
+            >
+              Keep original (
+              {reminderTimeInZone(zoneConflict.originalUntil, zoneConflict.currentTimeZone)})
+            </button>
+          ) : null}
+          {zoneConflict.currentUntil && zoneConflict.currentAhead ? (
+            <button
+              className="picker__row"
+              type="button"
+              onClick={() => confirmInstant(zoneConflict.currentUntil!)}
+            >
+              Use {reminderTimeInZone(zoneConflict.currentUntil, zoneConflict.currentTimeZone)}
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      <InlineFailure>
+        {presetNotice ?? (past ? "Choose a time that is still to come." : null)}
+      </InlineFailure>
+    </Popover>
+  );
+}
+
 const TaskRowItem = memo(function TaskRowItem({
   announce,
   arranging,
@@ -1707,12 +1909,11 @@ const TaskRowItem = memo(function TaskRowItem({
   const [changingIcon, setChangingIcon] = useState(false);
   const [namingGroup, setNamingGroup] = useState(false);
   const [menuAt, setMenuAt] = useState<TaskMenuPoint | null>(null);
-  const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
-  const [past, setPast] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const popUps = usePopUps();
   const change = (action: Promise<unknown>, words: string) => {
     setMenuAt(null);
-    chooseReminder(null);
+    setReminderOpen(false);
     void action.catch(popUpError(popUps, words));
   };
 
@@ -1722,6 +1923,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const limit = useTaskUsageLimitLabel(row);
   const { chat, tone } = row;
   const work = limit ?? (row.failureCode === runTerminationUnprovenCode ? row.line : row.workLine);
+  useReminderRefresh(Boolean(row.snoozedUntil && !isIndefiniteReminder(row.snoozedUntil)));
   const reminder = row.snoozedUntil ? reminderTime(row.snoozedUntil) : null;
   const settled = chat && (tone === "idle" || tone === "finished");
   // Open, a task reads like the conversation beside it.
@@ -1866,46 +2068,18 @@ const TaskRowItem = memo(function TaskRowItem({
           onName={(name) => onNewGroup(name, threadId)}
         />
       ) : null}
-      {menuAt && reminders && mainRef.current ? (
-        <Popover
+      {menuAt && reminderOpen && mainRef.current ? (
+        <TaskReminderPopover
           anchor={mainRef.current}
           at={menuAt}
-          returnFocusTo={menuAt.trigger ?? null}
-          label="Remind me"
           onClose={() => {
             setMenuAt(null);
-            chooseReminder(null);
+            setReminderOpen(false);
           }}
-        >
-          {reminders.map(({ until, label }) => (
-            <button
-              key={until}
-              className="picker__row"
-              type="button"
-              role="menuitem"
-              onClick={() => change(remindTask(hostClient, threadId, until), "set this reminder")}
-            >
-              {label}
-            </button>
-          ))}
-          <form
-            className="picker__row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const at = new Date(String(new FormData(event.currentTarget).get("date")));
-              const ahead = at > new Date();
-              setPast(!ahead);
-              if (ahead)
-                change(remindTask(hostClient, threadId, at.toISOString()), "set this reminder");
-            }}
-          >
-            <input aria-label="Custom date and time" name="date" required type="datetime-local" />
-            <button type="submit">Set</button>
-          </form>
-          <InlineFailure>{past ? "Choose a time that is still to come." : null}</InlineFailure>
-        </Popover>
+          onRemind={(until) => change(remindTask(hostClient, threadId, until), "set this reminder")}
+        />
       ) : null}
-      {menuAt && mainRef.current && !reminders ? (
+      {menuAt && mainRef.current && !reminderOpen ? (
         <Popover
           anchor={mainRef.current}
           at={menuAt}
@@ -1922,7 +2096,7 @@ const TaskRowItem = memo(function TaskRowItem({
               onClick={() =>
                 row.snoozedUntil
                   ? change(remindTask(hostClient, threadId, null), "wake this task")
-                  : (setPast(false), chooseReminder(reminderChoices(new Date())))
+                  : setReminderOpen(true)
               }
             >
               {row.snoozedUntil ? "Wake now" : "Remind me…"}

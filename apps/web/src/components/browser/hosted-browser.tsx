@@ -254,7 +254,7 @@ export function HostedBrowserView({
   const retryMessage = hostedRetryMessage(state.phase);
   // Selecting a sleeping page opens it at once, so a browser that is not there fails to open first.
   const failure =
-    missing.words && (missing.erased || state.phase === "offline")
+    missing.words && (missing.erased || state.phase === "offline" || state.phase === "retrying")
       ? missing.words
       : state.phase === "signedOut"
         ? "Sign in to use this browser."

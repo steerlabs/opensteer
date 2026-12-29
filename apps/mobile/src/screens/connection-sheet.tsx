@@ -144,10 +144,6 @@ function useConnectionStates(
   return useSyncExternalStore(subscribe, read, read);
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-const dayMs = 24 * 60 * 60 * 1000;
-
 /** "Last connected 9:41 · over the internet": the time today, else the day; the route when known. */
 export function connectionMeta(
   state: Pick<ClientConnectionState, "lastConnectedAt" | "route">,
@@ -157,14 +153,16 @@ export function connectionMeta(
   if (state.lastConnectedAt !== null) {
     const at = new Date(state.lastConnectedAt);
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
     const day = new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
     const when =
       day === today
-        ? clock.format(at)
-        : day === today - dayMs
+        ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(at)
+        : day === yesterday
           ? "yesterday"
-          : today - day < 7 * dayMs
-            ? weekday.format(at)
+          : day > weekAgo
+            ? new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(at)
             : at.toLocaleDateString(undefined, { day: "numeric", month: "short" });
     parts.push(`Last connected ${when}`);
   }

@@ -7,6 +7,7 @@ import {
   hostedBrowserHome,
   workspaceBrowsers,
   tabSuccessor,
+  type HostedBrowserHome,
 } from "@opensteer/client/host";
 import { frontTabCases } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -936,3 +937,134 @@ it.each(["partial", "finished"])(
     }
   },
 );
+
+it("keeps trying on phone after a refused WebView load, respects backgrounding and strict same-origin, and stops on a refusal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  native.foreground = true;
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const origin = "https://frame.example";
+  let ticket = 0;
+  const open = vi.fn<HostedBrowserHome["open"]>(async () => ({
+    url: `${origin}/source/slot-12/?ticket=${++ticket}`,
+  }));
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", profileId: createId("browserProfile"), computerId: createId("runner") },
+    { open, hint: vi.fn() },
+  );
+  const render = () =>
+    act(async () => {
+      root.render(<NativeFrame browser={browser} tabId={browser.id("one")} focused shown />);
+    });
+  try {
+    await render();
+    expect(open).toHaveBeenCalledOnce();
+
+    // Another origin stays strictly refused on navigation, messages and errors.
+    expect(
+      native.props?.onShouldStartLoadWithRequest?.({
+        url: "https://other.example/browser.html",
+      } as never),
+    ).toBe(false);
+    await act(async () => {
+      native.props?.onError?.({
+        nativeEvent: { url: "https://other.example/browser.html" },
+      } as never);
+    });
+    expect(open).toHaveBeenCalledOnce();
+
+    // A refused load on the browser's own origin must NOT stop it for good.
+    await act(async () => {
+      native.props?.onError?.({
+        nativeEvent: { url: `${origin}/source/slot-12/browser.html` },
+      } as never);
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(browser.getSnapshot().phase).toBe("retrying");
+    expect(element.textContent).toBe(
+      "Can’t reach your browser right now. Opensteer keeps trying.Try again",
+    );
+
+    // Phone in pocket (background): zero asks until brought back to foreground.
+    native.foreground = false;
+    await render();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Back in foreground: asks at once and recovers when the host serves.
+    native.foreground = true;
+    await render();
+    expect(open).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      native.props?.onMessage?.({
+        nativeEvent: {
+          url: `${origin}/source/slot-12/browser.html`,
+          data: JSON.stringify({ os: "browser", t: "ready", speaks: [1] }),
+        },
+      } as WebViewMessageEvent);
+      native.props?.onMessage?.({
+        nativeEvent: {
+          url: `${origin}/source/slot-12/browser.html`,
+          data: JSON.stringify({ t: "connected", v: 1, caps: {} }),
+        },
+      } as WebViewMessageEvent);
+      native.props?.onMessage?.({
+        nativeEvent: {
+          url: `${origin}/source/slot-12/browser.html`,
+          data: JSON.stringify({
+            t: "tabs",
+            active: "one",
+            tabs: [
+              {
+                id: "one",
+                title: "Page",
+                icon: "",
+                url: "https://example.org/",
+                canGoBack: false,
+                canGoForward: false,
+                openerId: null,
+                popup: false,
+                crashed: false,
+                unresponsive: false,
+              },
+            ],
+          }),
+        },
+      } as WebViewMessageEvent);
+    });
+    expect(browser.getSnapshot().phase).toBe("live");
+
+    // A definite refusal in the middle switches off trying-again copy and stops.
+    await act(async () => {
+      native.props?.onError?.({
+        nativeEvent: { url: `${origin}/source/slot-12/browser.html` },
+      } as never);
+    });
+    expect(browser.getSnapshot().phase).toBe("retrying");
+    open.mockResolvedValueOnce({ closed: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(browser.getSnapshot().phase).toBe("closed");
+    expect(element.textContent).toBe("This browser has closed.");
+    expect(element.textContent).not.toContain("Opensteer keeps trying.");
+    const countAfterClosed = open.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(open).toHaveBeenCalledTimes(countAfterClosed);
+  } finally {
+    native.foreground = true;
+    act(() => root.unmount());
+    client.dispose();
+    random.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

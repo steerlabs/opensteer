@@ -141,7 +141,7 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
           : summary.latestOccurrence.error &&
               /computer was removed/iu.test(summary.latestOccurrence.error)
             ? "Its computer was removed while it was running."
-            : "Opensteer lost contact while it was running.",
+            : "We don’t know whether this reminder ran.",
       );
     case "canceled":
       return attention(
@@ -255,15 +255,21 @@ export function startOfDay(time: number): number {
   return day.getTime();
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-const monthDay = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
-const monthDayYear = new Intl.DateTimeFormat(undefined, {
+// Intl captures the default zone at construction. A tab can outlive a change of zone,
+// so resolve it when formatting, just as startOfDay does for the relative day.
+function localFormatter(options: Intl.DateTimeFormatOptions) {
+  return (time: number) => new Intl.DateTimeFormat(undefined, options).format(time);
+}
+
+const clock = localFormatter({ hour: "numeric", minute: "2-digit" });
+const weekday = localFormatter({ weekday: "short" });
+const monthDay = localFormatter({ day: "numeric", month: "short" });
+const monthDayYear = localFormatter({
   day: "numeric",
   month: "short",
   year: "numeric",
 });
-const fullDate = new Intl.DateTimeFormat(undefined, {
+const fullDate = localFormatter({
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
@@ -281,21 +287,21 @@ const fullDate = new Intl.DateTimeFormat(undefined, {
 export function formatMoment(iso: string, now: number, midSentence = false): string {
   const time = Date.parse(iso);
   const days = Math.round((startOfDay(time) - startOfDay(now)) / dayMilliseconds);
-  const at = clock.format(time);
+  const at = clock(time);
   const relative =
     days === 0 ? "Today" : days === 1 ? "Tomorrow" : days === -1 ? "Yesterday" : null;
   if (relative) return `${midSentence ? relative.toLowerCase() : relative}, ${at}`;
-  if (Math.abs(days) < 7) return `${weekday.format(time)}, ${at}`;
+  if (Math.abs(days) < 7) return `${weekday(time)}, ${at}`;
   const date =
     new Date(time).getFullYear() === new Date(now).getFullYear()
-      ? monthDay.format(time)
-      : monthDayYear.format(time);
+      ? monthDay(time)
+      : monthDayYear(time);
   return `${date}, ${at}`;
 }
 
 /** The unambiguous moment, for a title attribute or a detail line. */
 export function formatFullMoment(iso: string): string {
-  return fullDate.format(Date.parse(iso));
+  return fullDate(Date.parse(iso));
 }
 
 /** How long until a moment within the next day: "in 12 min", "in 2 h 14 min". */
@@ -318,16 +324,16 @@ export function formatNextRun(
   now: number,
 ): { readonly day: string; readonly time: string } {
   const time = Date.parse(iso);
-  const at = clock.format(time);
+  const at = clock(time);
   const days = Math.round((startOfDay(time) - startOfDay(now)) / dayMilliseconds);
   if (days <= 0) return { day: formatCountdown(iso, now) ?? "Today", time: at };
   if (days === 1) return { day: "Tomorrow", time: at };
-  if (days < 7) return { day: weekday.format(time), time: at };
+  if (days < 7) return { day: weekday(time), time: at };
   return {
     day:
       new Date(time).getFullYear() === new Date(now).getFullYear()
-        ? monthDay.format(time)
-        : monthDayYear.format(time),
+        ? monthDay(time)
+        : monthDayYear(time),
     time: at,
   };
 }
@@ -338,7 +344,6 @@ export function describeCadence(source: TriggerSource, machine: string | null): 
   return source.schedule.kind === "cron" ? describeRepeating(source.schedule) : "Once";
 }
 
-const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const viewerUses24Hours =
   new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === false;
 
@@ -378,6 +383,7 @@ export function describeRepeating(
     // cannot put into words is still shown exactly as written.
     words = `On the schedule ${schedule.expression}`;
   }
+  const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const zone = timeZoneName(schedule.timezone);
   const description = zone === timeZoneName(viewerTimeZone) ? words : `${words} (${zone})`;
   return view === "detail" && shortCronFields(schedule.expression)
@@ -517,7 +523,7 @@ export function runOutcome(
     case "unknown":
       return `Outcome unknown${exit}`;
     case "succeeded":
-      if (replyIn === null) return "Finished without a message";
+      if (replyIn === null) return "Finished";
       switch (replyStatus) {
         case "completed":
           return `Opensteer replied in ${replyIn}`;

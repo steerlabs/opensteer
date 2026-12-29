@@ -214,18 +214,17 @@ function calendarDay(at: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-const monthDay = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
-
 /** What Messages centres over a pause: the day, in the fewest words that name it. */
 export function conversationTimeLabel(at: number, now: number): string {
   const clock = formatClockTime(new Date(at).toISOString());
   const days = Math.round((calendarDay(now) - calendarDay(at)) / (24 * 60 * 60_000));
   if (days <= 0) return `Today ${clock}`;
   if (days === 1) return `Yesterday ${clock}`;
-  // Noon is the same day in the time zone these formats began in, should the person have left it.
-  const noon = calendarDay(at) + 12 * 60 * 60_000;
-  return `${(days < 7 ? weekday : monthDay).format(noon)} ${clock}`;
+  const day = new Intl.DateTimeFormat(
+    undefined,
+    days < 7 ? { weekday: "long" } : { day: "numeric", month: "short" },
+  );
+  return `${day.format(at)} ${clock}`;
 }
 
 /** Where each row stands, one to one with `groups`. */

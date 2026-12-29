@@ -1,7 +1,9 @@
 import { useWorkspaceView } from "../workspace/workspace-view.js";
-import { act as owned, failureWords } from "../use-action.js";
+import { act as owned, failureWords, Refusal } from "../use-action.js";
+import { classifyClientFailure } from "@opensteer/client/connections";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useCallback, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { TriggerRevisionId } from "@opensteer/core";
 import { useSchedule } from "@opensteer/client/react";
 import { useParams } from "react-router";
 import {
@@ -148,11 +150,28 @@ function AutomationView({
   const elapsed = reminderTimePassed(summary.source, now);
   const [pending, setPending] = useState(false);
   const [changingTime, setChangingTime] = useState(false);
+  const [timeConflicted, setTimeConflicted] = useState(false);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
   const [secretsUnreadableDetected, setSecretsUnreadableDetected] = useState(false);
   const archiveRef = useRef<HTMLButtonElement | null>(null);
+  const changeTimeSessionRef = useRef(0);
+  const changingTimeRef = useRef(false);
+  const changeTimeInFlightRef = useRef(false);
   const conversation = conversationPath(trigger.anchorThreadId);
   const conversationTitle = conversationName(detail.anchorThreadTitle);
+
+  const setChangingTimeOpen = useCallback((open: boolean) => {
+    changeTimeSessionRef.current += 1;
+    changingTimeRef.current = open;
+    setChangingTime(open);
+    setTimeConflicted(false);
+  }, []);
+
+  useEffect(() => {
+    if (changingTime && !changeTimeInFlightRef.current && (archived || onceAt === null)) {
+      setChangingTimeOpen(false);
+    }
+  }, [archived, changingTime, onceAt, setChangingTimeOpen]);
 
   const refresh = useCallback(async () => {
     await schedulesClient(client).detail(trigger.id).refresh();
@@ -222,25 +241,76 @@ function AutomationView({
       return `Archived “${trigger.name}”`;
     });
 
-  const changeTime = (at: string) =>
-    act(async () => {
-      if (!schedule || schedule.kind !== "at") return null;
-      const saved = await client.dispatch({
-        idempotencyKey: mutationIdempotencyKey(`trigger-update:${trigger.id}`),
-        input: {
-          expectedRevisionId: detail.revision.id,
-          source: { kind: "schedule", schedule: { ...schedule, at } },
-        },
-        triggerId: trigger.id,
-        type: "trigger.update",
-      });
-      await refresh();
-      setChangingTime(false);
-      if (saved.type === "trigger.update" && saved.trigger.status === "paused") {
-        return "Time saved. Choose Resume to turn the reminder back on.";
+  const changeTime = (at: string, expectedRevisionId: TriggerRevisionId) => {
+    if (changeTimeInFlightRef.current) return;
+    const session = changeTimeSessionRef.current;
+    const isCurrentSession = () =>
+      changeTimeSessionRef.current === session && changingTimeRef.current;
+    changeTimeInFlightRef.current = true;
+    void act(async () => {
+      try {
+        if (!schedule || schedule.kind !== "at") return null;
+        let saved;
+        try {
+          saved = await client.dispatch({
+            idempotencyKey: mutationIdempotencyKey(`trigger-update:${trigger.id}`),
+            input: {
+              expectedRevisionId,
+              source: { kind: "schedule", schedule: { ...schedule, at } },
+            },
+            triggerId: trigger.id,
+            type: "trigger.update",
+          });
+        } catch (error) {
+          if (classifyClientFailure(error).code === "conflict") {
+            if (isCurrentSession()) setTimeConflicted(true);
+            await refresh().catch(() => undefined);
+            if (!isCurrentSession()) return null;
+            const latest = schedulesClient(client).detail(trigger.id).getSnapshot()
+              .data?.definition;
+            if (latest?.trigger.status === "archived") {
+              setChangingTimeOpen(false);
+              throw new Refusal("This reminder was archived.", true);
+            }
+            if (latest && reminderNeedsRepair(latest)) {
+              setChangingTimeOpen(false);
+              throw new Refusal("This reminder needs repair before its time can be changed.", true);
+            }
+            if (
+              latest &&
+              (latest.revision.source.kind !== "schedule" ||
+                latest.revision.source.schedule.kind !== "at")
+            ) {
+              setChangingTimeOpen(false);
+              throw new Refusal(
+                "This reminder changed and can no longer be rescheduled here.",
+                true,
+              );
+            }
+            if (latest && latest.revision.id !== expectedRevisionId) {
+              throw new Refusal(
+                "This reminder changed. Cancel and reopen Change time to see the latest time.",
+                true,
+              );
+            }
+            throw new Refusal(
+              "This reminder changed elsewhere. Wait for it to refresh, then Cancel and reopen Change time.",
+              true,
+            );
+          }
+          throw error;
+        }
+        await refresh();
+        if (isCurrentSession()) setChangingTimeOpen(false);
+        if (saved.type === "trigger.update" && saved.trigger.status === "paused") {
+          return "Time saved. Choose Resume to turn the reminder back on.";
+        }
+        return `Moved to ${formatMoment(at, Date.now(), true)}`;
+      } finally {
+        changeTimeInFlightRef.current = false;
       }
-      return `Moved to ${formatMoment(at, Date.now(), true)}`;
     });
+  };
 
   const canResume = trigger.status === "paused" && !elapsed && !needsRepair;
   const pauseNotice = automationPauseNotice(summary);
@@ -276,7 +346,7 @@ function AutomationView({
               aria-expanded={changingTime}
               className={`btn btn--small${problem ? " btn--primary" : ""}`}
               disabled={pending}
-              onClick={() => setChangingTime(!changingTime)}
+              onClick={() => setChangingTimeOpen(!changingTime)}
               type="button"
             >
               <Icon name="clock" /> Change time
@@ -352,13 +422,16 @@ function AutomationView({
         </div>
       )}
 
-      {changingTime && onceAt !== null ? (
+      {changingTime && !archived && onceAt !== null ? (
         <ChangeTimeForm
+          conflicted={timeConflicted}
           current={onceAt}
           now={now}
-          onCancel={() => setChangingTime(false)}
-          onSave={(at) => void changeTime(at)}
+          onCancel={() => setChangingTimeOpen(false)}
+          onRefresh={() => void refresh().catch(() => undefined)}
+          onSave={(at, revisionId) => changeTime(at, revisionId)}
           pending={pending}
+          revisionId={detail.revision.id}
         />
       ) : null}
 
@@ -638,36 +711,118 @@ function State({ text, tone }: { readonly text: string; readonly tone: Tone }) {
 
 /** The new time for a one-time automation, chosen in the reader's own clock. */
 function ChangeTimeForm({
+  conflicted,
   current,
   now,
   onCancel,
+  onRefresh,
   onSave,
   pending,
+  revisionId,
 }: {
+  readonly conflicted: boolean;
   readonly current: string;
   readonly now: number;
   readonly onCancel: () => void;
-  readonly onSave: (at: string) => void;
+  readonly onRefresh: () => void;
+  readonly onSave: (at: string, expectedRevisionId: TriggerRevisionId) => void;
   readonly pending: boolean;
+  readonly revisionId: TriggerRevisionId;
 }) {
-  const [value, setValue] = useState(() =>
-    toLocalInput(Date.parse(current) > now ? Date.parse(current) : nextHour(now)),
+  const [expectedRevisionId] = useState(revisionId);
+  const [initialInstant] = useState(() => {
+    const parsed = Date.parse(current);
+    return Number.isFinite(parsed) && parsed > now
+      ? current
+      : new Date(nextHour(now)).toISOString();
+  });
+  const [edited, setEdited] = useState<{ readonly value: string; readonly zone: string } | null>(
+    null,
   );
   const [invalid, setInvalid] = useState<string | null>(null);
+  const activeZone = currentTimeZone();
+  const renderedZoneRef = useRef(activeZone);
+  useEffect(() => {
+    renderedZoneRef.current = activeZone;
+  }, [activeZone]);
+
+  const stale = revisionId !== expectedRevisionId;
+
+  const value = edited ? edited.value : toLocalInput(Date.parse(initialInstant));
+  const zoneChanged = edited !== null && edited.value.trim() !== "" && edited.zone !== activeZone;
+  const activeZoneLabel = timeZoneLabel(activeZone);
+  const fromZoneLabel = zoneChanged ? distinctZoneLabel(edited.zone, activeZone) : activeZoneLabel;
+  const toZoneLabel = zoneChanged ? distinctZoneLabel(activeZone, edited.zone) : activeZoneLabel;
+  const converted = zoneChanged
+    ? convertLocalDateTime(edited.value, edited.zone, activeZone)
+    : null;
+
+  const convertToCurrentZone = () => {
+    if (!edited) return;
+    const targetZone = currentTimeZone();
+    const nextValue = convertLocalDateTime(edited.value, edited.zone, targetZone);
+    if (nextValue === null) return;
+    setEdited({ value: nextValue, zone: targetZone });
+    setInvalid(null);
+  };
+
+  const keepInCurrentZone = () => {
+    if (!edited) return;
+    setEdited({ value: edited.value, zone: currentTimeZone() });
+    setInvalid(null);
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const at = new Date(value);
-    if (!Number.isFinite(at.getTime())) {
+    if (pending) return;
+    const submitZone = currentTimeZone();
+    if (edited !== null) {
+      if (edited.value.trim() === "") {
+        setInvalid("Choose a date and time.");
+        return;
+      }
+      if (edited.zone !== submitZone) {
+        setInvalid(zoneChangeMessage(edited.zone, submitZone));
+        return;
+      }
+    }
+    const atIso = edited === null ? initialInstant : parseLocalDateTimeToIso(edited.value);
+    const atMs = atIso === null ? Number.NaN : Date.parse(atIso);
+    if (!Number.isFinite(atMs) || atIso === null) {
       setInvalid("Choose a date and time.");
       return;
     }
-    if (at.getTime() <= Date.now()) {
+    if (atMs <= Date.now()) {
       setInvalid("Choose a time that hasn’t passed yet.");
       return;
     }
     setInvalid(null);
-    onSave(at.toISOString());
+    onSave(atIso, expectedRevisionId);
   };
+
+  const zoneActions = zoneChanged ? (
+    <div className="automation-time__actions">
+      {converted !== null ? (
+        <button
+          className="btn btn--small btn--ghost"
+          disabled={pending}
+          onClick={convertToCurrentZone}
+          type="button"
+        >
+          Convert to {toZoneLabel}
+        </button>
+      ) : null}
+      <button
+        className="btn btn--small btn--ghost"
+        disabled={pending}
+        onClick={keepInCurrentZone}
+        type="button"
+      >
+        Keep as {toZoneLabel}
+      </button>
+    </div>
+  ) : null;
+
   return (
     // The picker greys out the past; the form says why a past time is refused
     // in its own words rather than the browser's.
@@ -679,11 +834,28 @@ function ChangeTimeForm({
           aria-invalid={invalid !== null}
           className="text-input"
           min={toLocalInput(now)}
-          onChange={(event) => setValue(event.currentTarget.value)}
+          onChange={(event) => {
+            const nextValue = event.currentTarget.value;
+            const shownZone = renderedZoneRef.current;
+            setEdited((current) => {
+              if (nextValue.trim() === "") return { value: nextValue, zone: shownZone };
+              const zone =
+                current !== null && current.value.trim() !== "" && current.zone !== shownZone
+                  ? current.zone
+                  : shownZone;
+              return { value: nextValue, zone };
+            });
+            setInvalid(null);
+          }}
           required
           type="datetime-local"
           value={value}
         />
+        <span className="field__hint">
+          {zoneChanged
+            ? `Typed in ${fromZoneLabel}; now in ${toZoneLabel}`
+            : `In ${activeZoneLabel}`}
+        </span>
       </label>
       <div className="automation-time__actions">
         <button className="btn btn--small btn--ghost" onClick={onCancel} type="button">
@@ -693,7 +865,35 @@ function ChangeTimeForm({
           {pending ? "Saving…" : "Save time"}
         </button>
       </div>
-      {invalid ? <InlineFailure>{invalid}</InlineFailure> : null}
+      {(stale || conflicted) && !pending ? (
+        <Notice live>
+          {stale ? (
+            "This reminder changed. Cancel and reopen Change time to see the latest time."
+          ) : (
+            <>
+              <span>
+                This reminder changed elsewhere, and the latest time hasn’t loaded yet. Wait for it
+                to refresh, then Cancel and reopen Change time.
+              </span>
+              <button className="btn btn--small btn--ghost" onClick={onRefresh} type="button">
+                Refresh
+              </button>
+            </>
+          )}
+        </Notice>
+      ) : null}
+      {zoneChanged && !invalid ? (
+        <Notice live>
+          <span>{zoneChangeMessage(edited.zone, activeZone)}</span>
+          {zoneActions}
+        </Notice>
+      ) : null}
+      {invalid ? (
+        <InlineFailure>
+          <span>{invalid}</span>
+          {zoneActions}
+        </InlineFailure>
+      ) : null}
     </form>
   );
 }
@@ -709,6 +909,151 @@ function toLocalInput(time: number): string {
   const date = new Date(time);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function currentTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+function timeZoneLabel(timeZone: string): string {
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
+        .formatToParts(Date.now())
+        .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
+    );
+  } catch {
+    return timeZone;
+  }
+}
+
+function distinctZoneLabel(timeZone: string, otherZone: string): string {
+  const label = timeZoneLabel(timeZone);
+  return label === timeZoneLabel(otherZone) ? timeZone : label;
+}
+
+function zoneChangeMessage(fromZone: string, toZone: string): string {
+  const from = distinctZoneLabel(fromZone, toZone);
+  const to = distinctZoneLabel(toZone, fromZone);
+  return `Your time zone changed from ${from} to ${to}. Confirm or convert this time before saving.`;
+}
+
+function parseLocalDateTimeParts(value: string): {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+  readonly hasSeconds: boolean;
+} | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const hasSeconds = match[6] !== undefined;
+  const second = hasSeconds ? Number(match[6]) : 0;
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return { year, month, day, hour, minute, second, hasSeconds };
+}
+
+function parseLocalDateTimeToIso(value: string): string | null {
+  const parsed = parseLocalDateTimeParts(value);
+  if (!parsed) return null;
+  const date = new Date(
+    parsed.year,
+    parsed.month - 1,
+    parsed.day,
+    parsed.hour,
+    parsed.minute,
+    parsed.second,
+    0,
+  );
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.getFullYear() !== parsed.year ||
+    date.getMonth() !== parsed.month - 1 ||
+    date.getDate() !== parsed.day ||
+    date.getHours() !== parsed.hour ||
+    date.getMinutes() !== parsed.minute ||
+    date.getSeconds() !== parsed.second
+  ) {
+    return null;
+  }
+  return date.toISOString();
+}
+
+function zonedWallAsUtc(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    month: "2-digit",
+    second: "2-digit",
+    timeZone,
+    year: "numeric",
+  }).formatToParts(utcMs);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value ?? Number.NaN);
+  return Date.UTC(
+    pick("year"),
+    pick("month") - 1,
+    pick("day"),
+    pick("hour") % 24,
+    pick("minute"),
+    pick("second"),
+  );
+}
+
+function convertLocalDateTime(value: string, fromZone: string, toZone: string): string | null {
+  const parsed = parseLocalDateTimeParts(value);
+  if (!parsed) return null;
+  const wallUtc = Date.UTC(
+    parsed.year,
+    parsed.month - 1,
+    parsed.day,
+    parsed.hour,
+    parsed.minute,
+    parsed.second,
+  );
+  try {
+    const offset1 = zonedWallAsUtc(wallUtc, fromZone) - wallUtc;
+    const guess1 = wallUtc - offset1;
+    const offset2 = zonedWallAsUtc(guess1, fromZone) - guess1;
+    const utcMs = wallUtc - offset2;
+    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, fromZone) !== wallUtc) return null;
+    const parts = new Intl.DateTimeFormat("en-US", {
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      month: "2-digit",
+      second: "2-digit",
+      timeZone: toZone,
+      year: "numeric",
+    }).formatToParts(utcMs);
+    const pick = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    const hour = pick("hour") === "24" ? "00" : pick("hour");
+    const base = `${pick("year")}-${pick("month")}-${pick("day")}T${hour}:${pick("minute")}`;
+    return parsed.hasSeconds ? `${base}:${pick("second")}` : base;
+  } catch {
+    return null;
+  }
 }
 
 /**

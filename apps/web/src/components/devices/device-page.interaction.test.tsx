@@ -81,6 +81,51 @@ const removable = (source: MockHostClient) =>
 const askRemoval = () =>
   act(async () => document.querySelector<HTMLElement>(".device-remove .btn--danger")!.click());
 
+it.each(["Enter", "Escape"])("leaves %s to the IME while renaming a device", async (key) => {
+  await mount((source) => deviceRoute(removable(source)[0]!));
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>(".computer-header__rename")!.click(),
+  );
+  const name = document.querySelector<HTMLInputElement>('[aria-label="Device name"]')!;
+  const type = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, value);
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const press = async (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
+    await act(async () => void name.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(name.isConnected).toBe(true);
+    expect(name.value).toBe("研究");
+  };
+
+  await type("研究");
+  await press({ isComposing: true });
+  await act(async () => void name.dispatchEvent(new Event("compositionstart", { bubbles: true })));
+  await press({});
+  await act(async () => void name.dispatchEvent(new Event("compositionend", { bubbles: true })));
+  // Safari can end composition before the candidate's keydown.
+  await press({ keyCode: 229 });
+
+  await type("研究室");
+  await act(
+    async () => void name.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })),
+  );
+  expect(name.isConnected).toBe(false);
+  expect(document.querySelector(".device-page")).not.toBeNull();
+  if (key === "Enter") {
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "machine.rename", name: "研究室" }),
+    );
+  } else {
+    expect(dispatch).not.toHaveBeenCalled();
+  }
+});
+
 it("says beside the name that it was refused, and saves one at a time", async () => {
   await mount((source) => deviceRoute(removable(source)[0]!));
   const saving = Promise.withResolvers<never>();

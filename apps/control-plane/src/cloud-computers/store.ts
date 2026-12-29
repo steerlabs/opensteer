@@ -2076,6 +2076,27 @@ export class CloudComputerStore {
 
   async bootComplete(id: CloudComputerId, input: CloudComputerBootCompleteRequest): Promise<void> {
     await this.#db.transaction().execute(async (tx) => {
+      // Lock any live browser's Opensteer before locking the Cloud Computer (`databaseLockOrder`).
+      const browserDeployments = (
+        await tx
+          .selectFrom("cloudComputerBrowsers")
+          .select("deploymentId")
+          .distinct()
+          .where("computerId", "=", id)
+          .where("state", "in", ["first", "open"])
+          .where("deploymentId", "!=", input.identity.deploymentId)
+          .orderBy("deploymentId", "asc")
+          .execute()
+      ).map((entry) => entry.deploymentId);
+      const liveBrowserDeployments = browserDeployments.length
+        ? await tx
+            .selectFrom("deployments")
+            .select(["id", "ownerAccountId"])
+            .where("id", "in", browserDeployments as never)
+            .orderBy("id", "asc")
+            .forShare()
+            .execute()
+        : [];
       const row = await tx
         .selectFrom("cloudComputers")
         .selectAll()
@@ -2105,6 +2126,35 @@ export class CloudComputerStore {
             reason: "main-computer-target-unavailable",
           },
         );
+      // A computer that still keeps a browser for an Opensteer this account owns cannot take on a
+      // different Opensteer at boot (writing another id would retire that browser).
+      const keptBrowsers = await tx
+        .selectFrom("cloudComputerBrowsers")
+        .select("deploymentId")
+        .distinct()
+        .where("computerId", "=", id)
+        .where("state", "in", ["first", "open"])
+        .where("deploymentId", "!=", input.identity.deploymentId)
+        .execute();
+      if (keptBrowsers.length > 0) {
+        const checked = new Set(browserDeployments);
+        if (keptBrowsers.some((entry) => !checked.has(entry.deploymentId)))
+          throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+        const liveOwners = new Map(
+          liveBrowserDeployments.map((entry) => [entry.id as string, entry.ownerAccountId]),
+        );
+        if (
+          row.accountId !== null &&
+          keptBrowsers.some((entry) => liveOwners.get(entry.deploymentId) === row.accountId)
+        )
+          throw new ControlPlaneError(
+            "conflict",
+            "This Cloud Computer keeps a browser for another Opensteer",
+            {
+              reason: "main-computer-target-unavailable",
+            },
+          );
+      }
       // A new Home makes an Opensteer of its own. One that names somebody else's is refused before
       // its word is written down.
       await requireDeploymentAddress(tx, input.identity.deploymentId, row.accountId);
@@ -2776,14 +2826,14 @@ export class CloudComputerStore {
       .executeTakeFirst();
     const lockDeploymentId = candidate?.adoptDeploymentId ?? provenDeployment(candidate) ?? null;
     return this.#db.transaction().execute(async (tx) => {
-      if (lockDeploymentId) {
-        await tx
-          .selectFrom("deployments")
-          .select("id")
-          .where("id", "=", lockDeploymentId as never)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-      }
+      const deployment = lockDeploymentId
+        ? await tx
+            .selectFrom("deployments")
+            .select(["id", "ownerAccountId"])
+            .where("id", "=", lockDeploymentId as never)
+            .forNoKeyUpdate()
+            .executeTakeFirst()
+        : undefined;
       const transfer = lockDeploymentId
         ? await tx
             .selectFrom("deploymentTransfers")
@@ -2869,6 +2919,28 @@ export class CloudComputerStore {
           "conflict",
           "This Cloud Computer's transfer state does not match the reported reason",
         );
+      }
+      // While this account still owns the Opensteer, a cancelled or expired move keeps the
+      // computer waiting for the next switch. A computer that also holds a live browser for that
+      // Opensteer stays waiting after a replaced move too, so its browser stays with it.
+      const accountStillOwnsAdopted =
+        deployment !== undefined &&
+        verified.row.accountId !== null &&
+        deployment.ownerAccountId === verified.row.accountId;
+      if (accountStillOwnsAdopted) {
+        if (transfer.state === "cancelled") {
+          return { recorded: true as const, waiting: true as const };
+        }
+        const keepsAdoptedBrowser = await tx
+          .selectFrom("cloudComputerBrowsers")
+          .select("browser")
+          .where("computerId", "=", id)
+          .where("deploymentId", "=", verified.row.adoptDeploymentId)
+          .where("state", "in", ["first", "open"])
+          .executeTakeFirst();
+        if (keepsAdoptedBrowser) {
+          return { recorded: true as const, waiting: true as const };
+        }
       }
       const now = this.#now();
       await tx

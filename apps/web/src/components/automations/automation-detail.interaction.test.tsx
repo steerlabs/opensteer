@@ -6,13 +6,22 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { TRIGGER_SCRIPT_UPDATE_REASON } from "@opensteer/triggers/models";
-import { schedulesClient, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import {
+  HostClientRequestError,
+  schedulesClient,
+  unwrapRpcResult,
+  type HostClient,
+} from "@opensteer/client/host";
 import { SettingsLayerContext } from "../workspace/navigation.js";
 import { AutomationDetailPage } from "./automation-detail.js";
 import { AutomationsPage } from "./automations-page.js";
 import { AutomationEditorPage } from "./automation-editor.js";
 
-const harness = vi.hoisted(() => ({ client: null as unknown as HostClient, done: vi.fn() }));
+const harness = vi.hoisted(() => ({
+  client: null as unknown as HostClient,
+  done: vi.fn(),
+  failed: vi.fn(),
+}));
 let back!: () => void;
 let openSettings!: (open: boolean) => void;
 function UnderSettings({ children }: { readonly children: ReactNode }) {
@@ -34,7 +43,9 @@ vi.mock(import("../workspace/workspace-context.js"), async (original) => ({
   useWorkspace: () => ({ nav: { openConversation: vi.fn() } }) as never,
 }));
 vi.mock("../start-task.js", () => ({ useStartTask: () => vi.fn() }));
-vi.mock("../pop-up.js", () => ({ usePopUps: () => ({ done: harness.done, failed: vi.fn() }) }));
+vi.mock("../pop-up.js", () => ({
+  usePopUps: () => ({ done: harness.done, failed: harness.failed }),
+}));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let client: MockHostClient;
@@ -42,6 +53,7 @@ afterEach(() => {
   act(() => root?.unmount());
   client?.dispose();
   harness.done.mockClear();
+  harness.failed.mockClear();
   document.body.replaceChildren();
 });
 async function mount(kind: "cron" | "at" | "overdue" | "watch" = "cron") {
@@ -262,6 +274,470 @@ async function pausedAutomation(kind: "cron" | "at") {
   return { node, trigger };
 }
 
+it("keeps the opening revision in Change time until the reminder is reopened", async () => {
+  const { node, trigger } = await mount("at");
+  const read = async () =>
+    unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const field = () => node.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+  const choose = async (time: string) => {
+    const input = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, time);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const first = await read();
+  const draft = "2099-06-12T11:00";
+  const other = "2099-06-12T13:00";
+  const at = new Date(other).toISOString();
+  await act(async () => button(node, "Change time").click());
+  await choose(draft);
+
+  // Another device saves while the field is open. When refreshes under the draft.
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "move-reminder-elsewhere",
+      input: {
+        expectedRevisionId: first.revision.id,
+        source: { kind: "schedule", schedule: { kind: "at", at } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(at);
+  expect(field()?.value).toBe(draft);
+  const newer = await read();
+  const dispatch = vi.spyOn(client, "dispatch");
+  await act(async () => button(node, "Save time").click());
+  await expect(dispatch.mock.results[0]!.value).rejects.toMatchObject({ code: "conflict" });
+  expect((await read()).revision.id).toBe(newer.revision.id);
+  expect(harness.done).not.toHaveBeenCalled();
+  expect(field()?.value).toBe(draft);
+  expect(node.textContent).toContain("Cancel and reopen Change time");
+
+  await act(async () => button(node, "Cancel").click());
+  expect(field()).toBeNull();
+  await act(async () => button(node, "Change time").click());
+  expect(field()?.value).toBe(other);
+  expect(node.textContent).not.toContain("Cancel and reopen Change time");
+  await choose(draft);
+  await act(async () => button(node, "Save time").click());
+  await vi.waitFor(() => expect(field()).toBeNull());
+  expect((await read()).trigger.nextFireAt).toBe(new Date(draft).toISOString());
+  expect(harness.done).toHaveBeenCalledWith(expect.stringMatching(/^Moved to /));
+});
+
+it("refreshes and explains recovery when Change time conflicts before a redraw", async () => {
+  const { node, trigger } = await mount("at");
+  const get = client.rpc["triggers.get"];
+  const read = async () => unwrapRpcResult(await get({ triggerId: trigger.id }));
+  const click = async (name: string) => act(async () => button(node, name).click());
+  const field = () => node.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+  const choose = async (time: string) => {
+    const input = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, time);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  // Part 1: conflict arrives before any refresh; Save fetches current detail and keeps draft.
+  const firstResult = await get({ triggerId: trigger.id });
+  const first = unwrapRpcResult(firstResult);
+  let frozenResponse: Awaited<ReturnType<typeof get>> | null = null;
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(client.rpc, {
+      get(target, key) {
+        if (frozenResponse !== null && key === "triggers.get") return async () => frozenResponse;
+        return Reflect.get(target, key);
+      },
+    }),
+  });
+
+  await click("Change time");
+  await choose("2099-06-12T11:00");
+  frozenResponse = firstResult;
+  const remoteOne = new Date("2099-06-12T13:00").toISOString();
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "move-before-refresh-1",
+      input: {
+        expectedRevisionId: first.revision.id,
+        source: { kind: "schedule", schedule: { kind: "at", at: remoteOne } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(
+    first.trigger.nextFireAt,
+  );
+  // Now the server read is live again, but the page still displays the pre-change detail.
+  frozenResponse = null;
+  const dispatch = vi.spyOn(client, "dispatch");
+  await click("Save time");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ expectedRevisionId: first.revision.id }),
+    }),
+  );
+  await expect(dispatch.mock.results[0]!.value).rejects.toMatchObject({ code: "conflict" });
+  expect(field()?.value).toBe("2099-06-12T11:00");
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(remoteOne);
+  expect(node.textContent).toContain("Cancel and reopen Change time");
+  expect(harness.done).not.toHaveBeenCalled();
+
+  // Toggling Change time closes and resets opening state so reopening shows 13:00.
+  await click("Change time");
+  expect(field()).toBeNull();
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T13:00");
+  expect(node.textContent).not.toContain("Cancel and reopen Change time");
+
+  // Part 2: triggers.get stays stale during conflict; guidance accounts for waiting to refresh.
+  const secondResult = await get({ triggerId: trigger.id });
+  const second = unwrapRpcResult(secondResult);
+  frozenResponse = secondResult;
+
+  await choose("2099-06-12T15:00");
+  const remoteTwo = new Date("2099-06-12T16:00").toISOString();
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "move-before-refresh-2",
+      input: {
+        expectedRevisionId: second.revision.id,
+        source: { kind: "schedule", schedule: { kind: "at", at: remoteTwo } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+  const third = await read();
+  harness.failed.mockClear();
+  dispatch.mockClear();
+
+  await click("Save time");
+  await expect(dispatch.mock.results[0]!.value).rejects.toMatchObject({ code: "conflict" });
+  expect(field()?.value).toBe("2099-06-12T15:00");
+  expect(node.textContent).toContain("Wait for it to refresh");
+  expect(node.textContent).toContain("Cancel and reopen Change time");
+  expect(JSON.stringify(harness.failed.mock.calls)).toContain("Cancel and reopen Change time");
+
+  // Repeat Save while still stale conflicts again without overwriting remoteTwo.
+  await click("Save time");
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  await expect(dispatch.mock.results[1]!.value).rejects.toMatchObject({ code: "conflict" });
+  expect((await read()).revision.id).toBe(third.revision.id);
+  expect(field()?.value).toBe("2099-06-12T15:00");
+
+  // Unfreeze and refresh -> When updates to 16:00, Cancel and reopen loads 16:00, Save succeeds.
+  frozenResponse = null;
+  await click("Refresh");
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(remoteTwo);
+  expect(field()?.value).toBe("2099-06-12T15:00");
+  expect(node.textContent).toContain("Cancel and reopen Change time");
+
+  await click("Cancel");
+  expect(field()).toBeNull();
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T16:00");
+  await choose("2099-06-12T17:00");
+  await click("Save time");
+  await vi.waitFor(() => expect(field()).toBeNull());
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ expectedRevisionId: third.revision.id }),
+    }),
+  );
+  expect((await read()).trigger.nextFireAt).toBe(new Date("2099-06-12T17:00").toISOString());
+  expect(harness.done).toHaveBeenCalledTimes(1);
+});
+
+it("does not warn or double-dispatch when Change time redraws while saving", async () => {
+  const { node, trigger } = await mount("at");
+  const click = async (name: string) => act(async () => button(node, name).click());
+  await click("Change time");
+  const input = node.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "2099-06-12T11:00",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const hold = Promise.withResolvers<void>();
+  const rawDispatch = client.dispatch.bind(client);
+  const spy = vi.spyOn(client, "dispatch").mockImplementation((async (command: never) => {
+    const result = await rawDispatch(command);
+    await schedulesClient(client).detail(trigger.id).refresh();
+    await hold.promise;
+    return result;
+  }) as never);
+  await click("Save time");
+  expect(button(node, "Saving…").disabled).toBe(true);
+  await click("Saving…");
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(node.textContent).not.toContain("Cancel and reopen");
+  expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(
+    new Date(input.value).toISOString(),
+  );
+  await act(async () => hold.resolve());
+  expect(node.querySelector('input[type="datetime-local"]')).toBeNull();
+  expect(harness.done).toHaveBeenCalledTimes(1);
+});
+
+it("prevents overlapping submits via Enter and ignores late conflict or success after Cancel and reopen", async () => {
+  const { node, trigger } = await mount("at");
+  const get = client.rpc["triggers.get"];
+  const click = async (name: string) => act(async () => button(node, name).click());
+  const field = () => node.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+  const choose = async (time: string) => {
+    const input = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, time);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  let frozenResponse: Awaited<ReturnType<typeof get>> | null = null;
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(client.rpc, {
+      get(target, key) {
+        if (frozenResponse !== null && key === "triggers.get") return async () => frozenResponse;
+        return Reflect.get(target, key);
+      },
+    }),
+  });
+
+  // Path A: pressing Enter (submitting the form) while a save is pending must not double-dispatch.
+  const rawDispatch = client.dispatch.bind(client);
+  let gate: PromiseWithResolvers<void> | null = null;
+  const spy = vi.spyOn(client, "dispatch").mockImplementation((async (command: never) => {
+    const currentGate = gate;
+    if (currentGate) await currentGate.promise;
+    return rawDispatch(command);
+  }) as never);
+
+  await click("Change time");
+  await choose("2099-06-12T11:00");
+  gate = Promise.withResolvers<void>();
+  await click("Save time");
+  expect(spy).toHaveBeenCalledTimes(1);
+  // Enter inside the datetime-local input dispatches a form submit event even while Save is disabled.
+  await act(async () => {
+    node
+      .querySelector("form.automation-time")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(spy).toHaveBeenCalledTimes(1);
+  const firstGate = gate;
+  gate = null;
+  await act(async () => firstGate.resolve());
+  await vi.waitFor(() => expect(field()).toBeNull());
+  expect(harness.done).toHaveBeenCalledTimes(1);
+  expect(harness.failed).not.toHaveBeenCalled();
+
+  // Reopening after success has no latched conflict banner.
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T11:00");
+  expect(node.textContent).not.toContain("changed elsewhere");
+  expect(button(node, "Refresh")).toBeUndefined();
+
+  // Path B: Cancel while a conflicting save is in flight must not latch conflict onto the next open.
+  const beforeConflict = await get({ triggerId: trigger.id });
+  const revBeforeConflict = unwrapRpcResult(beforeConflict).revision.id;
+  await choose("2099-06-12T12:00");
+  frozenResponse = beforeConflict;
+  const remoteAt = new Date("2099-06-12T13:00").toISOString();
+  await act(async () => {
+    await rawDispatch({
+      idempotencyKey: "remote-before-cancel",
+      input: {
+        expectedRevisionId: revBeforeConflict,
+        source: { kind: "schedule", schedule: { kind: "at", at: remoteAt } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+
+  gate = Promise.withResolvers<void>();
+  harness.failed.mockClear();
+  await click("Save time");
+  await click("Cancel");
+  expect(field()).toBeNull();
+  frozenResponse = null;
+  const secondGate = gate;
+  gate = null;
+  await act(async () => secondGate.resolve());
+  await vi.waitFor(() =>
+    expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(remoteAt),
+  );
+  expect(JSON.stringify(harness.failed.mock.calls)).not.toContain("Cancel and reopen");
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T13:00");
+  expect(node.textContent).not.toContain("changed elsewhere");
+  expect(node.textContent).not.toContain("Cancel and reopen");
+  expect(button(node, "Refresh")).toBeUndefined();
+
+  // Path C: Cancel while a succeeding save is in flight keeps the form closed and reopens cleanly.
+  await choose("2099-06-12T14:00");
+  gate = Promise.withResolvers<void>();
+  await click("Save time");
+  await click("Cancel");
+  expect(field()).toBeNull();
+  expect(button(node, "Change time").disabled).toBe(true);
+  const thirdGate = gate;
+  gate = null;
+  await act(async () => thirdGate.resolve());
+  await vi.waitFor(() =>
+    expect(node.querySelector(".automation-facts time")?.getAttribute("datetime")).toBe(
+      new Date("2099-06-12T14:00").toISOString(),
+    ),
+  );
+  expect(field()).toBeNull();
+  expect(button(node, "Change time").disabled).toBe(false);
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T14:00");
+  expect(node.textContent).not.toContain("changed elsewhere");
+  expect(node.textContent).not.toContain("Cancel and reopen");
+});
+
+it("handles pre-refresh conflict on cron switch, needsRepair, and archive without latching open", async () => {
+  const { node, trigger } = await mount("at");
+  const get = client.rpc["triggers.get"];
+  const click = async (name: string) => act(async () => button(node, name).click());
+  const field = () => node.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+  const choose = async (time: string) => {
+    const input = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, time);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  let overrideGet: (() => Promise<Awaited<ReturnType<typeof get>>>) | null = null;
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(client.rpc, {
+      get(target, key) {
+        if (overrideGet !== null && key === "triggers.get") return overrideGet;
+        return Reflect.get(target, key);
+      },
+    }),
+  });
+
+  // Part A: another device switches the reminder from one-shot (at) to repeating (cron).
+  const firstResult = await get({ triggerId: trigger.id });
+  const first = unwrapRpcResult(firstResult);
+  await click("Change time");
+  await choose("2099-06-12T11:00");
+  overrideGet = async () => firstResult;
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "switch-at-to-cron",
+      input: {
+        expectedRevisionId: first.revision.id,
+        source: {
+          kind: "schedule",
+          schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+  });
+  overrideGet = null;
+  harness.failed.mockClear();
+  await click("Save time");
+  expect(field()).toBeNull();
+  expect(button(node, "Change time")).toBeUndefined();
+  expect(harness.failed).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(harness.failed.mock.calls)).not.toContain("Cancel and reopen");
+  expect(JSON.stringify(harness.failed.mock.calls)).toContain("no longer be rescheduled");
+
+  // Switching back to one-shot later must NOT pop ChangeTimeForm open unprompted.
+  const cronDetail = unwrapRpcResult(await get({ triggerId: trigger.id }));
+  const backAt = new Date("2099-06-12T16:00").toISOString();
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "switch-cron-back-to-at",
+      input: {
+        expectedRevisionId: cronDetail.revision.id,
+        source: { kind: "schedule", schedule: { at: backAt, kind: "at" } },
+      },
+      triggerId: trigger.id,
+      type: "trigger.update",
+    });
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(button(node, "Change time")).toBeDefined();
+  expect(field()).toBeNull();
+  await click("Change time");
+  expect(field()?.value).toBe("2099-06-12T16:00");
+  expect(node.textContent).not.toContain("changed elsewhere");
+  expect(node.textContent).not.toContain("Cancel and reopen");
+
+  // Part B: pre-refresh conflict when the reminder now needs script repair (script: null).
+  const validDetail = unwrapRpcResult(await get({ triggerId: trigger.id }));
+  overrideGet = async () => ({
+    ok: true,
+    data: {
+      ...validDetail,
+      revision: { ...validDetail.revision, script: null },
+      trigger: {
+        ...validDetail.trigger,
+        nextFireAt: null,
+        pauseReason: TRIGGER_SCRIPT_UPDATE_REASON,
+        status: "paused",
+      },
+    },
+  });
+  const conflictSpy = vi.spyOn(client, "dispatch").mockRejectedValueOnce(
+    new HostClientRequestError({
+      code: "conflict",
+      message: TRIGGER_SCRIPT_UPDATE_REASON,
+      status: 409,
+    }),
+  );
+  harness.failed.mockClear();
+  await click("Save time");
+  expect(conflictSpy).toHaveBeenCalledTimes(1);
+  expect(field()).toBeNull();
+  expect(button(node, "Change time")).toBeUndefined();
+  expect(harness.failed).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(harness.failed.mock.calls)).not.toContain("Cancel and reopen");
+  expect(JSON.stringify(harness.failed.mock.calls)).toContain("needs repair");
+  conflictSpy.mockRestore();
+
+  // Restoring a valid script later must NOT pop ChangeTimeForm open unprompted.
+  overrideGet = null;
+  await act(async () => {
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(button(node, "Change time")).toBeDefined();
+  expect(field()).toBeNull();
+
+  // Part C: pre-refresh conflict when archived elsewhere closes cleanly with archive wording.
+  const preArchiveResult = await get({ triggerId: trigger.id });
+  await click("Change time");
+  overrideGet = async () => preArchiveResult;
+  await act(async () => {
+    await client.dispatch({
+      idempotencyKey: "archive-elsewhere",
+      status: "archived",
+      triggerId: trigger.id,
+      type: "trigger.status.set",
+    });
+  });
+  overrideGet = null;
+  harness.failed.mockClear();
+  await click("Save time");
+  expect(field()).toBeNull();
+  expect(harness.failed).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(harness.failed.mock.calls)).toContain("archived");
+  expect(JSON.stringify(harness.failed.mock.calls)).not.toContain("Cancel and reopen");
+});
+
 it("saves a new reminder time without resuming it", async () => {
   const { node, trigger } = await pausedAutomation("at");
   const dispatch = vi.spyOn(client, "dispatch");
@@ -480,6 +956,32 @@ it.each([
   expect(harness.done).not.toHaveBeenCalledWith("Queued");
 });
 
+it.each([
+  { kind: "silent", stdout: "" },
+  { kind: "direct message", stdout: JSON.stringify({ messageId: "m1", link: "Message" }) },
+])("reports a successful schedule without guessing delivery ($kind)", async ({ stdout }) => {
+  const { node, trigger } = await mount();
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const run = detail.occurrences[0]!;
+  expect(run.event.source.kind).toBe("schedule");
+  expect(run.status).toBe("succeeded");
+  Object.defineProperty(client.rpc, "triggers.get", {
+    value: async () => ({
+      ok: true,
+      data: {
+        ...detail,
+        downstreamRuns: [],
+        occurrences: [{ ...run, stdout, result: null }],
+      },
+    }),
+  });
+  await act(async () => {
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  expect(node.querySelector(".automation-run__output pre")?.textContent ?? "").toBe(stdout);
+  expect(node.querySelector(".automation-run__outcome")?.textContent).toBe("Finished");
+});
+
 it("reports a queued run while the computer has yet to start it", async () => {
   const { node, trigger } = await mount();
   await act(async () => button(node, "Run now").click());
@@ -641,7 +1143,7 @@ it.each(["at", "overdue"] as const)(
     await act(async () => {
       await schedulesClient(client).detail(trigger.id).refresh();
     });
-    expect(node.textContent).toContain("Finished without a message");
+    expect(node.querySelector(".automation-run__outcome")?.textContent).toBe("Finished");
     expect(node.querySelector(".page__description")?.textContent).toMatch(/archived/i);
   },
 );
