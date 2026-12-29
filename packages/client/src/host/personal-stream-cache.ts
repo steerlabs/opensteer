@@ -160,9 +160,10 @@ export function raiseCheckpointFence(
  * storage cannot land a write between a clear and its fence.
  */
 export interface CheckpointStorage {
-  list(): Promise<
-    readonly { readonly key: string; readonly savedAt: number; readonly bytes: number }[]
-  >;
+  /** With the shell hint, storage may omit non-shell entries. */
+  list(
+    hint?: "shell",
+  ): Promise<readonly { readonly key: string; readonly savedAt: number; readonly bytes: number }[]>;
   read(key: string): Promise<string | null>;
   fences(): Promise<CheckpointFences>;
   /** Writes only while `checkpointFence(fences, guard)` is still `guard.fence`; says whether. */
@@ -226,6 +227,16 @@ export function checkpointKeyDeployment(key: string): string | null {
 
 export function checkpointKeyViewer(key: string): Viewer | null {
   return parseKey(key);
+}
+
+export function checkpointKeyIsDetail(key: string): boolean {
+  const parsed = parseKey(key);
+  return (
+    parsed !== null &&
+    parsed.threadId !== null &&
+    parsed.scopeKey !== "shell" &&
+    parsed.scopeKey !== "tabs"
+  );
 }
 
 function parseKey(key: string): Key | null {
@@ -314,11 +325,11 @@ export function createPersonalStreamCache(
     );
     return done;
   };
-  const keys = async (removeStale = false) => {
-    const listed = await storage.list();
+  const keys = async (mode?: "shell" | "prune") => {
+    const listed = await storage.list(mode === "shell" ? "shell" : undefined);
     const parsed = listed.map((entry) => ({ ...entry, parsed: parseKey(entry.key) }));
     // Another format is never migrated: it is removed the first time it is seen.
-    if (removeStale) {
+    if (mode === "prune") {
       const stale = parsed.filter(({ parsed }) => parsed?.format !== personalCacheFormat);
       if (stale.length) await storage.remove(stale.map(({ key }) => key));
     }
@@ -337,7 +348,7 @@ export function createPersonalStreamCache(
             return Boolean(parsed && parsed.format === personalCacheFormat && match(parsed));
           });
         } else {
-          const doomed = (await keys(true)).filter(match).map(({ key }) => key);
+          const doomed = (await keys("prune")).filter(match).map(({ key }) => key);
           if (doomed.length) await storage.remove(doomed);
         }
       } finally {
@@ -372,7 +383,7 @@ export function createPersonalStreamCache(
   };
   const evict = async (writtenKey: string) => {
     // A filesystem clock may give successive writes the same millisecond.
-    const held = (await keys(true)).sort(
+    const held = (await keys("prune")).sort(
       (a, b) =>
         b.savedAt - a.savedAt || Number(b.key === writtenKey) - Number(a.key === writtenKey),
     );
@@ -416,7 +427,7 @@ export function createPersonalStreamCache(
           )
         )
           return null;
-        const newest = (await keys())
+        const newest = (await keys("shell"))
           .filter(
             (entry) =>
               entry.scopeKey === "shell" &&
