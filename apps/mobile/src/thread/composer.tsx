@@ -27,6 +27,7 @@ import {
   useHostSelector,
   useMainComputerAway,
   useModelName,
+  useHeldTouch,
   useResumeDelay,
   useTaskExecution,
 } from "@opensteer/client/react";
@@ -71,6 +72,7 @@ import {
 import { space } from "../theme.js";
 import { enter } from "../ui/motion.js";
 import { useReduceMotion } from "../ui/reduce-motion.js";
+import { useTouchKey } from "../ui/arrival-guard.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
@@ -431,9 +433,19 @@ export const Composer = memo(function Composer(props: {
   const resting = room.compact && !view.expanded;
   // While dictating, Send is in the dictation bar and Stop keeps its place here.
   const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
-  const delayResume = useResumeDelay(
-    showStop || view.action === "stop" ? "stop" : view.action === "resume" ? "resume" : undefined,
-  );
+  const ending = stopping || props.runStopping;
+  const [touched, touches] = useHeldTouch();
+  const actionKey = useTouchKey(view.action === "resume" ? "resume" : undefined, touched);
+  const delayResume =
+    useResumeDelay(
+      showStop || view.action === "stop" || ending
+        ? "stop"
+        : view.action === "resume"
+          ? "resume"
+          : undefined,
+      undefined,
+      touched,
+    ) || ending;
   // A narrow reply lane gives up the microphone before Stop or Send.
   const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
   const canSend = view.canSend || (dictating && !disabled && !sending && staged.settled);
@@ -925,7 +937,7 @@ export const Composer = memo(function Composer(props: {
                 ? {}
                 : {
                     action: (
-                      <View style={{ flexDirection: "row" }}>
+                      <View {...touches} style={{ flexDirection: "row" }}>
                         {showMic ? (
                           <DictationMic
                             controller={speech.controller}
@@ -954,6 +966,7 @@ export const Composer = memo(function Composer(props: {
                               />
                             ) : view.action === "stop" ? (
                               <ComposerAction
+                                key={actionKey}
                                 busy={stopping || props.runStopping}
                                 disabled={stopping || props.runStopping || away !== null}
                                 kind="stop"
@@ -962,7 +975,7 @@ export const Composer = memo(function Composer(props: {
                               />
                             ) : view.action === "resume" ? (
                               <ComposerAction
-                                key="resume"
+                                key={actionKey}
                                 busy={resumeAction.running}
                                 disabled={delayResume || disabled || away !== null}
                                 kind="resume"

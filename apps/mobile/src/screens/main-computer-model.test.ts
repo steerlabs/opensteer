@@ -1,4 +1,8 @@
-import { mockMainComputerStatus } from "@opensteer/client/mock";
+import {
+  MockCloudComputerAccount,
+  mockCloudComputerDeploymentId,
+  mockMainComputerStatus,
+} from "@opensteer/client/mock";
 import { describe, expect, it, vi } from "vitest";
 import { exportSection, mainComputerRows, runAgentsHereSection } from "./main-computer-model.js";
 import type { NativeSettingsRow } from "./native-settings-page.types.js";
@@ -33,6 +37,29 @@ describe("the phone's main computer rows", () => {
         }),
       ),
     ).toEqual(["Studio Mac", "Cloud Computer · Copying your files"]);
+  });
+
+  it("shows why a move is unavailable without offering to start it", async () => {
+    const result = await new MockCloudComputerAccount("waiting").read();
+    if (!result.ok) throw new Error("Missing test computer");
+    const reason =
+      "Bringing an Opensteer into the cloud isn't open yet. Taking yours home to your Mac is.";
+    const list = mainComputerRows({
+      status: status("ok"),
+      computer,
+      live: true,
+      onSwitch: vi.fn(),
+      onStop: vi.fn(),
+      account: {
+        deploymentId: mockCloudComputerDeploymentId,
+        computers: result.data.computers.map((one) => ({
+          ...one,
+          status: "needs_attention" as const,
+          reason,
+        })),
+      },
+    });
+    expect(list.slice(1)).toMatchObject([{ acts: "Switch", disabled: true, detail: reason }]);
   });
 
   it("has one row for the other computer, with Switch from the first moment", () => {
@@ -171,7 +198,9 @@ describe("the phone's Export", () => {
   it("says what Export is and sends it to a computer, with nothing about backups", () => {
     const section = exportSection();
     expect(section.title).toBe("Export");
-    expect(section.rows.map((row) => row.label)).toEqual(["Download everything in your Opensteer"]);
+    expect(section.rows.map((row) => row.label)).toEqual([
+      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+    ]);
     expect(section.footer).toEqual({ text: "Export from a computer" });
     expect(JSON.stringify(section)).not.toMatch(/back(ed)? ?up/iu);
   });

@@ -19,6 +19,8 @@ import {
 } from "@opensteer/control-plane-protocol/main-computer";
 import type { DeploymentId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { includedFor, type IncludedSettings } from "../cloud-computers/included-ai.js";
+import { cloudArrivalRefusal } from "../cloud-computers/arrivals.js";
 import { hashCredential } from "../auth/credentials.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -132,21 +134,41 @@ export type LeaseTransferLookup = (
   epoch: number,
 ) => Promise<TransferView | null>;
 
+/** Makers whose plan can't be signed in to on Cloud Computers made since `from`. */
+interface AiPlansOff {
+  readonly makers: readonly string[];
+  readonly from: Date;
+}
+
 export class MainComputerLeaseStore {
   readonly #database: Kysely<ControlPlaneDatabaseSchema>;
   readonly #now: () => Date;
+  readonly #arrivalsFrom: Date | undefined;
   readonly #openTransfer: LeaseTransferLookup;
+  readonly #previewFrom: Date | undefined;
+  readonly #includedAi: IncludedSettings | undefined;
+  readonly #aiPlansOff: AiPlansOff | undefined;
 
   constructor(
     database: Kysely<ControlPlaneDatabaseSchema>,
     options: {
       readonly now?: () => Date;
+      readonly arrivalsFrom?: Date | undefined;
       readonly openTransfer?: LeaseTransferLookup;
+      readonly previewFrom?: Date | undefined;
+      readonly includedAi?: IncludedSettings | undefined;
+      readonly aiPlansOff?: AiPlansOff | undefined;
     } = {},
   ) {
     this.#database = database;
     this.#now = options.now ?? (() => new Date());
+    this.#arrivalsFrom = options.arrivalsFrom;
     this.#openTransfer = options.openTransfer ?? (async () => null);
+    this.#previewFrom =
+      options.previewFrom ??
+      (options.includedAi && new Date(options.includedAi.from.toISOString().slice(0, 10)));
+    this.#includedAi = options.includedAi;
+    this.#aiPlansOff = options.aiPlansOff;
   }
 
   /**
@@ -159,9 +181,12 @@ export class MainComputerLeaseStore {
     authorization: string | undefined,
     requestInput: HostLeaseRequest,
     /** What the Home said beside its request (`hostOffersCloudComputerHeader`). */
-    said: { readonly offersCloudComputer: boolean; readonly copiesAhead?: boolean } = {
-      offersCloudComputer: false,
-    },
+    said: {
+      readonly offersCloudComputer: boolean;
+      readonly copiesAhead?: boolean;
+      readonly readsAiPlans?: boolean;
+      readonly readsIncludedAi?: boolean;
+    } = { offersCloudComputer: false },
   ): Promise<HostLeaseResponse> {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
@@ -271,7 +296,25 @@ export class MainComputerLeaseStore {
               deployment.ownerAccountId,
               deployment.id,
               said.copiesAhead,
+              this.#arrivalsFrom,
             )
+          : undefined;
+      const includedAi =
+        said.readsIncludedAi && request.mainComputer.kind === "cloud-computer" && this.#previewFrom
+          ? await includedFor(
+              transaction,
+              deployment.id,
+              deployment.ownerAccountId,
+              this.#previewFrom,
+              this.#includedAi,
+              now,
+              request.workReady === true,
+            )
+          : undefined;
+      const off = said.readsAiPlans ? this.#aiPlansOff : undefined;
+      const aiPlansOff =
+        off && (await onCloudComputerSince(transaction, deployment.id, off.from))
+          ? off.makers
           : undefined;
       return HostLeaseResponseSchema.parse({
         status: "current",
@@ -280,6 +323,8 @@ export class MainComputerLeaseStore {
         leaseGeneration: granted.mainComputerLeaseGeneration,
         transfer,
         ...(waitingCloudComputer ? { waitingCloudComputer } : {}),
+        ...(aiPlansOff ? { aiPlansOff } : {}),
+        ...(includedAi ? { includedAi } : {}),
       });
     });
   }
@@ -371,15 +416,33 @@ export function flippedLease(now: Date) {
  * Home that offers it to the person; only they start a move.
  * `oidcClientId` is set once the VM finishes its boot registration and can poll `transfer/claim`.
  */
+/** Whether this Opensteer runs on a Cloud Computer that was made since that day. */
+async function onCloudComputerSince(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  deploymentId: DeploymentId,
+  from: Date,
+): Promise<boolean> {
+  const row = await transaction
+    .selectFrom("cloudComputers")
+    .select("id")
+    .where("deploymentId", "=", deploymentId)
+    .where("leftAt", "is", null)
+    .where("createdAt", ">=", from)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 async function waitingCloudComputerFor(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   accountId: ControlPlaneDatabaseSchema["deployments"]["ownerAccountId"],
   deploymentId: DeploymentId,
   copiesAhead = false,
+  arrivalsFrom?: Date,
 ): Promise<WaitingCloudComputer | undefined> {
   const row = await transaction
     .selectFrom("cloudComputers")
-    .select(["id", "stripeCheckoutId"])
+    .select(["id", "stripeCheckoutId", "createdAt", "accountId"])
     .where("accountId", "=", accountId)
     .where("adoptDeploymentId", "=", deploymentId)
     .where("state", "=", "active")
@@ -391,7 +454,7 @@ async function waitingCloudComputerFor(
     .orderBy("createdAt", "desc")
     .limit(1)
     .executeTakeFirst();
-  if (!row) return undefined;
+  if (!row || (await cloudArrivalRefusal(transaction, arrivalsFrom, row))) return undefined;
   const waiting = { computerId: row.id, name: "Cloud Computer" };
   if (!copiesAhead) return waiting;
 

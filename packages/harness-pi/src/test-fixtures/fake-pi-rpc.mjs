@@ -995,8 +995,14 @@ async function runTurn(prompt) {
     process.exit(7);
   }
 
+  const providerError = scenario.startsWith("provider-error:")
+    ? scenario.slice("provider-error:".length)
+    : null;
   const failing =
-    scenario === "limit-error" || scenario === "auth-error" || scenario === "plain-error";
+    providerError !== null ||
+    scenario === "limit-error" ||
+    scenario === "auth-error" ||
+    scenario === "plain-error";
   send({
     message: {
       api: "openai-completions",
@@ -1008,11 +1014,12 @@ async function runTurn(prompt) {
       ...(failing
         ? {
             errorMessage:
-              scenario === "limit-error"
+              providerError ??
+              (scenario === "limit-error"
                 ? '429 {"error":{"type":"GoUsageLimitError","message":"Monthly usage limit reached"}}'
                 : scenario === "auth-error"
                   ? '401 {"type":"error","error":{"type":"authentication_error","message":"API key is invalid."}}'
-                  : "503 service unavailable",
+                  : "503 service unavailable"),
           }
         : {}),
       timestamp: 2,

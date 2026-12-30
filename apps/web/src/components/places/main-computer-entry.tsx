@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { cantOpenWords, mainComputerWords } from "@opensteer/client/computers";
+import { useCloudComputerStore } from "@opensteer/client/react";
+import { cloudComputerAccountFor } from "../settings/sections/cloud-computer.js";
 import {
   desktopRefusalStands,
   type DeploymentAccessSnapshot,
@@ -17,6 +19,14 @@ import { useStandingPopUp } from "../pop-up.js";
 import { SignInScreen } from "./sign-in-screens.js";
 import { addThisMacWish, forgetAddThisMac, rememberAddThisMac } from "./add-this-mac.js";
 import { notUsedHereTitle } from "./desktop-first-screen-words.js";
+import {
+  applyStartNewDialogRead,
+  applyStartNewWindowList,
+  initialStartNewReadState,
+  resolveStartNewList,
+  startNewDialogFacts,
+  startNewDialogState,
+} from "./start-new-facts.js";
 import { useSwitchHere } from "./switch-here.js";
 
 /**
@@ -502,8 +512,49 @@ function StartNewDialog({
 }) {
   const titleId = useId();
   const { error, pending, run, setError } = useRun();
-  const cloud = offer.computerKind === "cloud-computer";
-  const name = cloud ? "your Cloud Computer" : offer.computerName;
+  const account = cloudComputerAccountFor(bridge);
+  const store = useCloudComputerStore(account);
+  const { deploymentId, computerKind } = offer;
+  const [readState, setReadState] = useState(() => initialStartNewReadState(account !== null));
+  useEffect(() => {
+    if (!account) {
+      setReadState(initialStartNewReadState(false));
+      return;
+    }
+    setReadState(initialStartNewReadState(true));
+    const target = { deploymentId, computerKind };
+    let current = true;
+    const unsubscribe = store?.subscribeToLists((computers, newer) => {
+      if (current)
+        setReadState((previous) => applyStartNewWindowList(previous, target, computers, newer));
+    });
+    void account.read().then(
+      (result) => {
+        if (current)
+          setReadState((previous) =>
+            applyStartNewDialogRead(
+              previous,
+              target,
+              result.ok ? { kind: "ready", computers: result.data.computers } : { kind: "failed" },
+            ),
+          );
+      },
+      () => {
+        if (current)
+          setReadState((previous) => applyStartNewDialogRead(previous, target, { kind: "failed" }));
+      },
+    );
+    return () => {
+      current = false;
+      unsubscribe?.();
+    };
+  }, [account, store, deploymentId, computerKind]);
+  const state = startNewDialogState(
+    { deploymentId, computerKind },
+    resolveStartNewList(readState),
+    readState.trackedComputerId,
+  );
+  const { confirmDisabled, facts } = startNewDialogFacts(state, offer.computerName);
   return (
     <Dialog
       footer={
@@ -519,7 +570,7 @@ function StartNewDialog({
           </button>
           <button
             className="btn btn--destructive"
-            disabled={pending || !bridge.startNewHere}
+            disabled={pending || !bridge.startNewHere || confirmDisabled}
             onClick={() =>
               run(async () => {
                 const result = await bridge.startNewHere!({ deploymentId: offer.deploymentId });
@@ -539,25 +590,7 @@ function StartNewDialog({
       question={{ icon: "trash", tone: "danger" }}
       title={<span id={titleId}>Start a new, empty Opensteer here?</span>}
     >
-      <DialogFacts
-        facts={[
-          {
-            danger: true,
-            icon: "trash",
-            text: `The Opensteer on ${name} is deleted from your account, with its tasks, automations and files.`,
-          },
-          {
-            icon: "download",
-            text: `To keep a copy, export it on ${name} first, if you still can.`,
-          },
-          {
-            icon: "folder",
-            text: cloud
-              ? "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings."
-              : `Its files stay on ${name}’s disk, but Opensteer won’t show them anymore.`,
-          },
-        ]}
-      />
+      <DialogFacts facts={facts} />
       <ErrorNotice message={error} />
     </Dialog>
   );

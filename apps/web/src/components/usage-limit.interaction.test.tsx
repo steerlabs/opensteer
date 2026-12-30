@@ -179,7 +179,9 @@ it("offers Resume wherever it is offered once the limit has reset", async () => 
   await openLimited(new Date(Date.now() - 1_000).toISOString());
   expect(words(".turn-notice__title")).toMatch(/ · Limit reset /u);
   expect(action("Resume now")).toBeDefined();
-  expect(words(".queued")).toContain("Held. Send a message or press Resume to go on.");
+  expect(words(".queued")).toContain(
+    "Held. Press Resume to go on. What waits here goes first, before a new message.",
+  );
   expect(document.querySelector('[aria-label="Resume"]')).not.toBeNull();
   expect(words(`${row} .side-task__work`)).toBe("Ready to resume");
 

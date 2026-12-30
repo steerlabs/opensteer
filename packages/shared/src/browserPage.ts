@@ -432,6 +432,16 @@ transition:background-color var(--fast) var(--ease-out),border-color var(--fast)
 .field:focus-within{outline:2px solid var(--ember);outline-offset:2px}
 .field select{height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;outline:none}
 .field input{flex:1;width:0;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;outline:none}
+.field--text{align-items:stretch}
+.field textarea{flex:1;min-width:0;padding:12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;line-height:1.5;resize:vertical;outline:none}
+.first-task{display:grid;gap:8px}
+.agreement{display:grid;gap:14px;color:var(--text-soft);font-size:15px;line-height:1.55}
+.agreement strong{color:var(--text);font-weight:600}
+.agreement__say{color:var(--text);font-size:15px;line-height:1.55}
+.quiet-btn{min-height:var(--touch-target);padding:0;border:0;background:transparent;color:var(--muted);font-size:13px;cursor:pointer}
+.quiet-btn:hover{color:var(--text-soft);text-decoration:underline;text-underline-offset:3px}
+.idea{display:grid;gap:2px;width:100%;padding:12px 14px;border:1px solid var(--rim-plate);border-radius:var(--radius-sm);background:var(--sheen) var(--fill-plate);color:var(--text);text-align:left;cursor:pointer}
+.idea:hover{background-color:var(--fill-plate-hover)}
 .fold > summary{display:inline-flex;align-items:center;gap:6px;min-height:var(--touch-target);color:var(--muted);font-size:13px;cursor:pointer;list-style:none}
 .fold > summary::-webkit-details-marker{display:none}
 .fold > summary:hover{color:var(--text-soft)}

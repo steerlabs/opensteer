@@ -326,6 +326,8 @@ class AdoptionController:
         self.archive_part_path = self.adopt_dir / "archive.sealed.part"
         # The Home's files a move brought before its archive (managed-adopt.sh's arrived_dir).
         self.arrived_dir = self.home_dir / "boot" / "arrived"
+        # Opensteer's own tables, made ready for a move (managed-adopt.sh's tables_dir).
+        self.tables_dir = self.home_dir / "boot" / "tables"
         # Where managed-adopt.sh puts the Host user's copies of the data key and completion token
         # while the adopt tool runs; removed after every adopt, on resume and on completion.
         self.run_copies_dir = self.adopt_dir / "run"
@@ -1047,6 +1049,7 @@ class AdoptionController:
                 log("Adopted Host is healthy and confirmed as the main computer.")
                 self._clear_attempt_secrets_and_archive()
                 shutil.rmtree(self.arrived_dir, ignore_errors=True)
+                shutil.rmtree(self.tables_dir, ignore_errors=True)
                 self._save_state("completed", transfer_id)
                 return None
             if status == "down":
@@ -1106,6 +1109,7 @@ class AdoptionController:
             if phase == "completed":
                 self._clear_attempt_secrets_and_archive()
                 shutil.rmtree(self.arrived_dir, ignore_errors=True)
+                shutil.rmtree(self.tables_dir, ignore_errors=True)
                 return EXIT_OK
 
             if phase == "not_holding":

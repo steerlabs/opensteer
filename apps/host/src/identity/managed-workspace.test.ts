@@ -11,7 +11,9 @@ import {
 } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { workspaceStartsAnewHeader } from "@opensteer/control-plane-protocol";
+import { workspaceReturnLabel } from "@opensteer/protocol";
 import { runnerEnrollmentIssuance } from "../agents/runner-authenticator.js";
+import { returnHint } from "../threads/thread-service.js";
 import { managedWorkspaceComputer, managedWorkspaceWake } from "./managed-workspace.js";
 
 const authority = {
@@ -178,16 +180,73 @@ it("measures the wake from the first acceptance, including a later cold start", 
   expect(wake).toMatchObject({
     quiet: true,
     reason: "waking",
-    expectedAt: new Date(Date.now() + 15000).toISOString(),
+    expectedAt: new Date(Date.now() + 60_000).toISOString(),
   });
   await vi.advanceTimersByTimeAsync(5000);
   expect((await read())?.quiet).toBeUndefined();
   computer.waking(connection, true);
   expect(await read()).toMatchObject({ reason: "starting", expiresAt: wake?.expiresAt });
-  await vi.advanceTimersByTimeAsync(240_000);
+  await vi.advanceTimersByTimeAsync(355_000);
   computer.waking(connection, true);
   expect(await read()).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("says of a wake that takes long that it goes on, for as long as one can take", async () => {
+  const { changed, computer, database, owner, row, fingerprint } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const told = async () => {
+    const notice = (await computer.identify(database, owner))?.workspaceReturn;
+    return notice && { hint: returnHint(notice), label: workspaceReturnLabel(notice) };
+  };
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  computer.waking({ runnerId: row.runnerId, connectionGeneration: 7 }, false);
+  const [soon, latest] = [at(60_000), at(360_000)];
+  await vi.advanceTimersByTimeAsync(44_000);
+  expect(await told()).toEqual({
+    hint: `Waking, usually under a minute. Expected back around ${soon}.`,
+    label: "Waking, usually under a minute",
+  });
+  // Every page hears of it when that minute is over, and reads what is true then.
+  changed.mockClear();
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(changed).toHaveBeenCalledOnce();
+  const late = {
+    hint: `Still waking, can take 5 min. Expected back around ${latest}.`,
+    label: "Still waking, can take 5 min",
+  };
+  expect(await told()).toEqual(late);
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  expect(await told()).toEqual(late);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await told()).toBeUndefined();
+  expect(changed).toHaveBeenCalledTimes(2);
+});
+
+it("hides a slow wake estimate on an Account notice without extending its deadline", async () => {
+  const { computer, database, owner, row, fingerprint, signal, fetch, changed, refused } =
+    linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const read = async () => (await computer.identify(database, owner))?.workspaceReturn;
+  const connection = { runnerId: row.runnerId, connectionGeneration: 7 };
+  computer.waking(connection, false);
+  const expiresAt = (await read())?.expiresAt;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(workspaceReturnLabel((await read())!)).toBe("Still waking, can take 5 min");
+  changed.mockClear();
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  fetch.mockResolvedValueOnce(
+    Response.json({ error: { code: "unavailable", message } }, { status: 503 }),
+  );
+  await expect(computer.request(owner, environmentId, signal.signal)).rejects.toMatchObject({
+    reason: "workspace-wake-notice",
+    message,
+  });
+  expect(changed).toHaveBeenCalledOnce();
+  expect(await read()).toBeUndefined();
+  expect(refused).not.toHaveBeenCalled();
+  computer.waking(connection, false);
+  expect(await read()).toMatchObject({ reason: "waking", expiresAt });
 });
 
 it("a refused wake clears the expected return of a machine manually stopped in the meantime", async () => {
@@ -197,6 +256,39 @@ it("a refused wake clears the expected return of a machine manually stopped in t
   fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
   await expect(computer.request(owner, environmentId, signal.signal)).rejects.toThrow();
   expect((await computer.identify(database, owner))?.workspaceReturn).toBeUndefined();
+});
+
+it("passes the Account’s wake notice to the person and keeps waiting work eligible", async () => {
+  const { computer, row, owner, fingerprint, signal, fetch, refused } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  const reply = () => Response.json({ error: { code: "unavailable", message } }, { status: 503 });
+  fetch.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+  await expect(computer.request(owner, environmentId, signal.signal)).rejects.toMatchObject({
+    code: "runner_offline",
+    reason: "workspace-wake-notice",
+    message,
+  });
+  expect(await computer.wakeWatch(environmentId, signal.signal, async () => owner)).toBe(30_000);
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it("keeps the generic wake response for an unreadable or unrelated reply", async () => {
+  const { computer, row, owner, fingerprint, signal, fetch } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  for (const response of [
+    new Response("Gateway unavailable", { status: 503 }),
+    Response.json({ error: { code: "conflict", message: "Other failure." } }, { status: 503 }),
+    Response.json({ error: { code: "unavailable", message: "Other failure." } }, { status: 500 }),
+    Response.json({ error: { code: "unavailable", message: "x".repeat(1025) } }, { status: 503 }),
+  ]) {
+    fetch.mockResolvedValueOnce(response);
+    await expect(computer.request(owner, environmentId, signal.signal)).rejects.toMatchObject({
+      code: "runner_offline",
+      reason: undefined,
+      message: expect.stringContaining("Couldn’t confirm a wake request"),
+    });
+  }
 });
 
 it("only offers the approved enrollment and sends a single wake on the owner's request", async () => {

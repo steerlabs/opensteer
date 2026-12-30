@@ -27,6 +27,9 @@ export async function fenceRestoredHome(
     readonly now: Date;
   },
 ): Promise<{
+  readonly deploymentId: DeploymentId;
+  readonly accountId: string;
+  readonly cloudComputerId: CloudComputerId;
   readonly epoch: number;
   readonly hostCredential: string;
   /** When the credential fenced here was made: a snapshot from before it does not hold it. */
@@ -44,7 +47,13 @@ export async function fenceRestoredHome(
     .executeTakeFirst();
   const deployment = await tx
     .selectFrom("deployments")
-    .select(["epoch", "activeHostInstanceId", "mainComputerKind", "mainComputerSignedOutAt"])
+    .select([
+      "epoch",
+      "activeHostInstanceId",
+      "mainComputerKind",
+      "mainComputerSignedOutAt",
+      "ownerAccountId",
+    ])
     .where("id", "=", deploymentId)
     .where("lifecycle", "=", "active")
     .forNoKeyUpdate()
@@ -76,14 +85,19 @@ export async function fenceRestoredHome(
     .executeTakeFirst();
   const computer = await tx
     .selectFrom("cloudComputers")
-    .select("id")
+    .select(["id", "accountId"])
     .where("id", "=", computerId)
     .where(provenToRun(deploymentId))
     .where("deletionRequestedAt", "is", null)
     .where("tombstonedAt", "is", null)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (deployment?.mainComputerKind !== "cloud-computer" || !credential || !computer)
+  if (
+    deployment?.mainComputerKind !== "cloud-computer" ||
+    !credential ||
+    !computer ||
+    computer.accountId !== deployment.ownerAccountId
+  )
     throw new ControlPlaneError("not_found", "This Cloud Computer runs no such Opensteer");
   // The fence starts a new lease. It never signs in a Home its owner signed out.
   if (deployment.mainComputerSignedOutAt !== null)
@@ -148,5 +162,12 @@ export async function fenceRestoredHome(
       supersededAt: now,
     })
     .execute();
-  return { epoch, hostCredential, previousCredentialRotatedAt: credential.rotatedAt };
+  return {
+    accountId: deployment.ownerAccountId,
+    cloudComputerId: computerId,
+    deploymentId,
+    epoch,
+    hostCredential,
+    previousCredentialRotatedAt: credential.rotatedAt,
+  };
 }

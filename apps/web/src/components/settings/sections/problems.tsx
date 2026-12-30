@@ -1,3 +1,4 @@
+import { diskSupport } from "@opensteer/control-plane-protocol";
 import { useState } from "react";
 import { harnessCatalogEntry } from "@opensteer/core";
 import type { useProblemReport } from "@opensteer/client/react";
@@ -13,7 +14,7 @@ const operationWords = {
 } as const;
 
 /** A problem's fields, said plainly; each is an enum or a number from the one table. */
-export function problemDetail(problem: Problem): string {
+export function problemDetail(problem: Problem, cloud = false): string {
   const { fields } = problem;
   const parts: string[] = [];
   if (fields.engine)
@@ -28,7 +29,9 @@ export function problemDetail(problem: Problem): string {
   if (fields.updateTarget)
     parts.push(fields.updateTarget === "desktop" ? "The desktop app" : "This Opensteer");
   if (problem.count > 1) parts.push(`${problem.count} times`);
-  parts.push(problemText(problem).next);
+  parts.push(
+    cloud && problem.code === "disk.nearly_full" ? diskSupport : problemText(problem).next,
+  );
   return parts.join(" · ");
 }
 
@@ -81,7 +84,12 @@ export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof usePr
   const [showing, setShowing] = useState(false);
   const view = read.data;
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
-  const { problems, reporting, body, workspaceDisk } = view;
+  const { reporting, body } = view;
+  const cloud = reporting.destination === "operator";
+  const problems = read.diskStale
+    ? view.problems.filter((p) => p.code !== "disk.nearly_full")
+    : view.problems;
+  const workspaceDisk = read.diskStale ? undefined : view.workspaceDisk;
   const count = problems.length + (workspaceDisk ? 1 : 0);
   return (
     <SettingsDisclosure
@@ -89,7 +97,7 @@ export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof usePr
       title="Diagnostics"
       icon="activity"
       status={
-        count === 0 ? (
+        count === 0 && read.diskStale ? null : count === 0 ? (
           <>
             <span aria-hidden className="status-dot status-dot--ok" />
             No problems
@@ -103,11 +111,11 @@ export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof usePr
       <SettingsError message={read.error} />
       {workspaceDisk && (
         <SettingsRow
-          title="Your Ubuntu disk is almost full."
+          title={read.ubuntuHelp ? "Ubuntu's disk" : "Your Ubuntu disk is almost full."}
           detail={
             <>
-              {Math.floor(workspaceDisk.freeBytes / 1024 ** 2).toLocaleString()} MiB free. Ask an
-              agent to show what you can clear.
+              {read.ubuntuHelp ??
+                `${Math.floor(workspaceDisk.freeBytes / 1024 ** 2).toLocaleString()} MiB free. Ask an agent to show what you can clear.`}
               {workspaceDisk.folders.map(({ name, bytes }, index) => (
                 <span key={index}>
                   <br />
@@ -120,9 +128,13 @@ export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof usePr
       )}
       {problems.map((problem) => (
         <SettingsRow
-          detail={problemDetail(problem)}
+          detail={problemDetail(problem, cloud)}
           key={`${problem.code} ${JSON.stringify(problem.fields)}`}
-          title={problemText(problem).words}
+          title={
+            cloud && problem.code === "disk.nearly_full"
+              ? "Opensteer's disk"
+              : problemText(problem).words
+          }
         />
       ))}
       {reporting.destination === "none" || body === null ? (

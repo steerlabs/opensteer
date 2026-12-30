@@ -10,9 +10,10 @@ import {
   workersTitle,
   workersView,
 } from "@opensteer/client/computers";
-import type {
-  LinuxWorkspace,
-  LinuxWorkspaceChangeRequest,
+import {
+  updateRestartNotice,
+  type LinuxWorkspace,
+  type LinuxWorkspaceChangeRequest,
 } from "@opensteer/control-plane-protocol";
 import { Alert } from "react-native";
 import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
@@ -23,13 +24,16 @@ export function linuxWorkspaceSection(
   pending: boolean,
   submit: (request: LinuxWorkspaceChangeRequest) => void,
   personalLinux = false,
+  given = false,
+  homeSilent = false,
 ): NativeSettingsSection {
   const { state, device, revision, alwaysOn, activeWorkers } = workspace;
-  const power = personalLinux ? personalComputerPower(workspace) : null;
+  const power = personalLinux ? personalComputerPower(workspace, !pending && !homeSilent) : null;
   const setup = state === "available";
   const running = state === "running";
   const failed = state === "failed";
-  const sleeping = state === "stopped" && workspace.autoWake;
+  const resting = workspace.trafficToday?.rest;
+  const sleeping = !resting && state === "stopped" && workspace.autoWake;
   const transitioning = state === "starting" || state === "stopping";
   const waiting = pending || transitioning;
   const change = (value: LinuxWorkspaceChangeRequest["change"]) => {
@@ -38,23 +42,25 @@ export function linuxWorkspaceSection(
     if (pending || (transitioning && !revoke)) return;
     submit({ revision, change: value });
   };
+  const status = resting
+    ? null
+    : (power?.detail ??
+      (sleeping
+        ? linuxWakeDetail(workspace)
+        : state === "stopped"
+          ? "Start Linux to run tasks again."
+          : failed
+            ? "We couldn’t confirm the state of Linux. It may still be running. You can start or stop it here."
+            : setup
+              ? "Install Linux apps and run agents in your projects with your laptop closed."
+              : "Opensteer stays online when Linux stops."));
   const rows: NativeSettingsRow[] = [
     {
       key: "status",
       kind: "status",
       tone: power?.tone ?? (running ? "good" : failed ? "attention" : "neutral"),
       label: power?.label ?? (sleeping ? "Linux is sleeping" : linuxWorkspaceTitles[state]),
-      detail:
-        power?.detail ??
-        (sleeping
-          ? linuxWakeDetail(workspace)
-          : state === "stopped"
-            ? "Your apps and files are saved. Start Linux to run tasks again."
-            : failed
-              ? "We couldn’t confirm the state of Linux. It may still be running. You can start or stop it here."
-              : setup
-                ? "Install Linux apps and run agents in your projects with your laptop closed."
-                : "Opensteer stays online when Linux stops."),
+      detail: [status, !personalLinux && workspace.trafficNotice].filter(Boolean).join("\n"),
     },
   ];
 
@@ -195,7 +201,7 @@ export function linuxWorkspaceSection(
   // a higher daily limit are not offered here.
   const size = sizeView(workspace, !phoneShowsCloudComputerPrice);
   if (size) {
-    const { keep, keepLabel, restart } = size;
+    const { keep, keepLabel } = size;
     rows.push({
       key: "size",
       kind: "text",
@@ -210,27 +216,31 @@ export function linuxWorkspaceSection(
         disabled: waiting,
         onPress: () => change(keep),
       });
-    if (restart)
-      rows.push({
-        key: "resize",
-        kind: "button",
-        label: "Restart now",
-        disabled: waiting,
-        onPress: () => {
-          if (waiting) return;
-          Alert.alert(
-            "Restart now?",
-            `${size.detail} ${restartDetail} Opensteer on your Mac or PC lists what runs there now.`,
-            [
-              { text: "Cancel", style: "cancel" },
-              { text: "Restart now", style: "destructive", onPress: () => change(restart) },
-            ],
-          );
-        },
-      });
+  }
+  const update = updateRestartNotice(workspace);
+  if (update) rows.push({ key: "update", kind: "text", role: "note", label: update });
+  if (size?.restart) {
+    const { restart } = size;
+    rows.push({
+      key: "resize",
+      kind: "button",
+      label: "Restart now",
+      disabled: waiting,
+      onPress: () => {
+        if (waiting) return;
+        Alert.alert(
+          "Restart now?",
+          `${size.detail} ${restartDetail} Opensteer on your Mac or PC lists what runs there now.`,
+          [
+            { text: "Cancel", style: "cancel" },
+            { text: "Restart now", style: "destructive", onPress: () => change(restart) },
+          ],
+        );
+      },
+    });
   }
 
-  const workers = workersView(workspace);
+  const workers = workersView(workspace, given ? "given" : "linux");
   if (workers) {
     const flip = () => {
       if (workers.change) change(workers.change);
@@ -243,7 +253,13 @@ export function linuxWorkspaceSection(
       disabled: pending || !workers.change,
       // The phone can't change the limit, so it says what can.
       detail: workers.day
-        ? `${workers.detail} You can change the daily limit in Opensteer on your Mac or PC.`
+        ? [
+            workers.detail,
+            workspace.workerDayMostUsd && workers.day.detail,
+            "You can change the daily limit in Opensteer on your Mac or PC.",
+          ]
+            .filter(Boolean)
+            .join(" ")
         : workers.detail,
       onChange: (value) => {
         if (value === workers.on) return;
@@ -256,7 +272,7 @@ export function linuxWorkspaceSection(
       },
     });
   }
-  if (state === "stopped" || failed) {
+  if (!resting && (state === "stopped" || failed)) {
     rows.push({
       key: "start",
       kind: "button",
@@ -290,7 +306,7 @@ export function linuxWorkspaceSection(
           power?.question ?? "Stop Linux?",
           [
             power?.warning ??
-              "Save your work first. This closes programs and SSH sessions. Your saved files will be there when you start Linux again. Opensteer tasks will wait for you to start Linux.",
+              "Save your work first. This closes programs and SSH sessions. You can lose unsaved work. Opensteer tasks will wait for you to start Linux.",
             ...(activeWorkers ? [cloudWords("cloud.linux.stopWorkers")] : []),
           ].join("\n\n"),
           [

@@ -72,7 +72,7 @@ import { newestMessageWindow } from "./message-window.js";
 import {
   assertSendEligible,
   executionEnvironmentAdmitted,
-  companyWorkHeld,
+  homeWorkHeld,
 } from "./resource-access.js";
 import {
   assertActiveExecutionBinding as assertActiveExecutionBindingInStore,
@@ -1369,8 +1369,8 @@ export async function getThreadNamingInput(database: Kysely<DatabaseSchema>, thr
     .selectFrom("threads")
     .selectAll()
     .where("id", "=", threadId)
-    // It asks a model, which may be the company's; `reconcile` names what waited afterwards.
-    .where((eb) => eb.not(companyWorkHeld()))
+    // Naming sends text to a model. A lease renewal or unseal wakes the waiting titles.
+    .where((eb) => eb.not(homeWorkHeld()))
     .executeTakeFirst();
   if (!thread || thread.status === "archived") return null;
   const run = await database
@@ -1451,7 +1451,7 @@ export async function listThreadNamingCandidates(
       eb.or([eb("titleSource", "=", "provisional"), eb("iconSource", "=", "provisional")]),
     )
     .where("status", "!=", "archived")
-    .where((eb) => eb.not(companyWorkHeld()))
+    .where((eb) => eb.not(homeWorkHeld()))
     .where("id", "in", database.selectFrom("runs").select("threadId"))
     .$if(after !== undefined, (query) => query.where("id", ">", after!))
     .orderBy("id", "asc")

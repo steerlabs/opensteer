@@ -70,6 +70,57 @@ beforeEach(() => {
 });
 
 describe("Account workspace extension", () => {
+  describe("personal Linux in preview", () => {
+    const preview = {
+      from: "2026-01-01",
+      freeUntil: "2026-02-01",
+      extraUsdADay: 1,
+      contact: "preview@example.test",
+    };
+    const linux = { personalLinux: true as const };
+    function launch(
+      settings: Partial<NonNullable<ControlPlaneConfig["cloudComputers"]>>,
+      workspace?: WorkspaceProvider,
+    ) {
+      const account = { ...config, cloudComputers: { ...config.cloudComputers!, ...settings } };
+      return startControlPlane(account, {
+        connectProvider: new MemoryConnectProvider(),
+        ...workspaceDependencies(account, workspace ? "1" : undefined, async () => ({
+          apiVersion: 1,
+          open: async () => workspace,
+        })),
+      });
+    }
+
+    it.each([
+      ["no extension", undefined],
+      ["a provider without account stops", provider],
+    ] as const)("refuses startup with %s before authentication", async (_, workspace) => {
+      const result = launch({ ...linux, preview }, workspace);
+      await expect(result).rejects.toBeInstanceOf(WorkspaceExtensionError);
+      await expect(result).rejects.toThrow(
+        "Personal Linux in preview requires setAccountStopped in the Account workspace extension. Install a version that provides it.",
+      );
+      expect(startup.auth).not.toHaveBeenCalled();
+      expect(startup.store).not.toHaveBeenCalled();
+      expect(startup.database.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("accepts the stop capability without requesting a stop", async () => {
+      const setAccountStopped = vi.fn(async () => {});
+      await expect(
+        launch({ ...linux, preview }, { ...provider, register() {}, setAccountStopped }),
+      ).rejects.toBe(startup.reachedStore);
+      expect(startup.store.mock.calls[0]![1].workspaces?.setAccountStopped).toBeTypeOf("function");
+      expect(setAccountStopped).not.toHaveBeenCalled();
+    });
+
+    it("keeps the capability optional without preview or without personal Linux", async () => {
+      await expect(launch(linux, provider)).rejects.toBe(startup.reachedStore);
+      await expect(launch({ preview }, provider)).rejects.toBe(startup.reachedStore);
+    });
+  });
+
   it("leaves an unconfigured Account alone, with or without Cloud Computers", async () => {
     const load = vi.fn(async () => {
       throw new Error("No extension is installed");
@@ -160,10 +211,12 @@ describe("Account workspace extension", () => {
     const names = Object.keys({
       arrivePersonalLinux: true,
       browserController: true,
+      browserSourceOwner: true,
       change: true,
       checkPersonalLinuxCapacity: true,
       machine: true,
       secondBrowserController: true,
+      setAccountStopped: true,
       setupPersonalLinux: true,
       sshWake: true,
       verifyPermit: true,

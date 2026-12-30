@@ -102,6 +102,33 @@ integration("following the public list of releases", () => {
     expect(requireProof).toHaveBeenCalledOnce();
   });
 
+  it("knows a release that can run a browser beside the Home by the two images it names for it", async () => {
+    publish("1.2.9");
+    await look();
+    expect(await currentHomeRelease(database, following)).not.toHaveProperty("ownBrowser");
+    const ownBrowser = {
+      "browser-runtime": image("browser-runtime", "1.2.10"),
+      "browser-egress": image("browser-egress", "1.2.10"),
+    };
+    const list = listOf("1.2.10");
+    publish("1.2.10", { ...list, home: { ...list.home, ownBrowser } });
+    // Named, but nobody can fetch them yet.
+    expect(await look()).toMatchObject({
+      state: "refused",
+      why: expect.stringContaining("browser"),
+    });
+    expect(await given()).toBe("1.2.9");
+    for (const name of Object.keys(ownBrowser))
+      answers[`https://ghcr.io/v2/steerlabs/opensteer-home-${name}/manifests/${digest("a")}`] =
+        "{}";
+    expect(await look()).toMatchObject({ version: "1.2.10", state: "named" });
+    expect(await currentHomeRelease(database, following)).toMatchObject({
+      version: "1.2.10",
+      ownBrowser: true,
+      images: ownBrowser,
+    });
+  });
+
   it("rejects a signed desktop list with the same version", async () => {
     publish("1.2.10", { ...listOf("1.2.10"), tag: "v1.2.10-insider" });
     expect(await look()).toMatchObject({ state: "refused" });

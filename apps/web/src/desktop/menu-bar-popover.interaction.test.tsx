@@ -311,7 +311,7 @@ describe("Stop everything", () => {
       expect(value.stop).toHaveBeenCalledOnce();
       expect(value.resume).not.toHaveBeenCalled();
       expect(resume).not.toBe(stop);
-      act(() => void vi.advanceTimersByTime(599));
+      act(() => void vi.advanceTimersByTime(1_499));
       expect(resume.disabled).toBe(true);
       act(() => void vi.advanceTimersByTime(1));
       expect(resume.disabled).toBe(false);

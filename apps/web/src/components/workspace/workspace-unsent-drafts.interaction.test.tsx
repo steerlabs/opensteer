@@ -361,7 +361,9 @@ describe("what a person has written and not sent", () => {
     ]);
     expect(document.body.textContent).toContain("notes.txt");
     expect(document.body.textContent).toContain("budget.csv");
-    expect(document.body.textContent).toContain("This file has to be added again.");
+    expect(document.body.textContent).toContain(
+      "This file didn't finish. Remove it and add it again.",
+    );
     await click([...held.querySelectorAll("button")].find((b) => b.textContent === press)!);
     await until("The refused task never went", () => {
       expect(document.querySelector(".tasks-home__starts")).toBeNull();
@@ -631,7 +633,9 @@ describe("what a person has written and not sent", () => {
     await remount(`/${search()}`);
 
     expect(composerText(field())).toBe("With a file");
-    expect(document.body.textContent).toContain("added again");
+    expect(document.body.textContent).toContain(
+      "This file didn't finish. Remove it and add it again.",
+    );
     expect(document.querySelector(".composer__send")?.hasAttribute("disabled")).toBe(true);
   });
 

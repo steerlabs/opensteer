@@ -273,6 +273,34 @@ describe("resolveBrowserChoice (3-rule model)", () => {
     });
   });
 
+  it.each([
+    ["Web", null],
+    ["a phone without a local browser", phoneRunner],
+  ] as const)(
+    "defaults %s to Personal on the Cloud Browser unless Guest was chosen",
+    (_, runnerId) => {
+      const snapshot = makeSnapshot({
+        machines: [
+          makeMachine(mainRunner, mainDeviceId, "Cloud Computer", {
+            allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
+            modules: {},
+          }),
+          makeMachine(secondRunner, secondDeviceId, "Cloud Browser", { kind: "unknown" }),
+        ],
+        browserProfiles: [{ id: personalId, name: "Personal", homeRunnerId: secondRunner }],
+        browserProfileHomes: [secondRunner],
+        browserPlacements: [makePlacement(secondRunner, "Cloud Browser")],
+      });
+      const here = { runnerId, local: false };
+      expect(resolveBrowserChoice({ snapshot, here, preference: null })).toEqual({
+        identity: { kind: "profile", profileId: personalId },
+      });
+      expect(resolveBrowserChoice({ snapshot, here, preference: { kind: "guest" } })).toEqual({
+        identity: { kind: "guest" },
+      });
+    },
+  );
+
   it("defaults plain Web (no local browser) to Main's online person profile", () => {
     const snapshot = makeSnapshot();
     expect(

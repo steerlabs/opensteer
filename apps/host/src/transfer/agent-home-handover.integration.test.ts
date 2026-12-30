@@ -403,10 +403,9 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     const last = await readFile(written, "utf8");
     await writeFile(written, "not yet\n");
     const before = hosts.at(-1)!.runtime.store.database;
-    await sql`create table if not exists went_ahead (id text primary key, text text)`.execute(
-      before,
-    );
-    await sql`insert into went_ahead values ('changed', 'before'), (${`${transferId} removed`}, 'before')
+    // Rows of a table nothing else here writes.
+    await sql`insert into auth_rate_limits (id, key, count, last_request)
+      values ('changed', 'before', 0, 0), (${`${transferId} removed`}, ${transferId}, 0, 0)
       on conflict (id) do nothing`.execute(before);
     await state.writeChange({ ...offer, step: "copying" });
     const deployment = await hosts
@@ -450,9 +449,12 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       timeout: 20_000,
       interval: 50,
     });
-    await sql`insert into went_ahead values (${`${transferId} new`}, 'new')`.execute(database);
-    await sql`update went_ahead set text = ${transferId} where id = 'changed'`.execute(database);
-    await sql`delete from went_ahead where id = ${`${transferId} removed`}`.execute(database);
+    await sql`insert into auth_rate_limits (id, key, count, last_request)
+      values (${`${transferId} new`}, ${`new ${transferId}`}, 0, 0)`.execute(database);
+    await sql`delete from auth_rate_limits where id = ${`${transferId} removed`}`.execute(database);
+    await sql`update auth_rate_limits set key = ${transferId} where id = 'changed'`.execute(
+      database,
+    );
     // Somebody goes on writing: that comes with the last look, after the seal.
     await writeFile(written, last);
     await writeFile(join(source.dataDirectory, "attachments", "note.txt"), "attached\n");
@@ -498,11 +500,14 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       expect(adopted.manifest.database.looks?.last).toBeGreaterThanOrEqual(1);
       const here = createDatabase({ connectionString: target.databaseUrl, maxConnections: 1 });
       try {
-        const { rows } = await sql<{ id: string; text: string }>`select id, text from went_ahead
+        const { rows } = await sql<{
+          id: string;
+          text: string;
+        }>`select id, key as text from auth_rate_limits
           where id = 'changed' or id like ${`${transferId}%`} order by id`.execute(here);
         expect(rows).toEqual([
           { id: "changed", text: transferId },
-          { id: `${transferId} new`, text: "new" },
+          { id: `${transferId} new`, text: `new ${transferId}` },
         ]);
       } finally {
         await here.destroy();

@@ -176,6 +176,11 @@ integration("Opensteer Account host", () => {
         expect(authorization.origin).toBe("https://appleid.apple.com");
         expect(authorization.searchParams.get("client_id")).toBe("com.opensteer.account");
         expect(authorization.searchParams.get("response_mode")).toBe("form_post");
+        expect(authorization.searchParams.get("scope")?.split(" ").sort()).toEqual([
+          "email",
+          "name",
+        ]);
+        expect(authorization.searchParams.has("include_granted_scopes")).toBe(false);
       } finally {
         await enabled.close();
       }
@@ -429,6 +434,24 @@ integration("Opensteer Account host", () => {
     expect(served.rawPayload.subarray(0, 4).toString("latin1")).toBe("wOF2");
     const unknown = await server.inject({ method: "GET", url: "/fonts/sans-0.woff2" });
     expect(unknown.statusCode).toBe(404);
+  });
+
+  it.each([
+    ["an empty body", "application/json", "", 400],
+    ["half a body", "application/json", '{"a":', 400],
+    ["a kind of body nobody reads", "application/x-nothing", "a", 415],
+    ["too large a body", "application/json", JSON.stringify("a".repeat(2_000_000)), 413],
+  ] as const)("tells the sender of %s that the request is wrong", async (_, type, body, status) => {
+    const response = await server.inject({
+      method: "DELETE",
+      url: "/v1/account",
+      headers: { "content-type": type },
+      payload: body,
+    });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual({
+      error: { code: "bad_request", message: "Request is invalid" },
+    });
   });
 
   it("forwards sign-out cookies and redirects to the front door", async () => {

@@ -13,6 +13,7 @@ import type {
 import { TranscriptFileController, type HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { ReferenceStore } from "@opensteer/client/references";
+import { pageWithoutScripts, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { Markdown } from "../markdown.js";
 import { PopUpProvider } from "../pop-up.js";
 import type { WorkspaceNavigation } from "../workspace/navigation.js";
@@ -216,6 +217,36 @@ it("opens unloaded targets at their parent, keeps the gone visibly gone, and ret
   expect(showLauncher).not.toHaveBeenCalled();
 });
 
+it("hides the page and code toggle for download-only HTML", async () => {
+  const files = new TranscriptFileController({
+    rpc: {
+      openFile: async () => ({
+        status: "ok",
+        resource: { kind: "home", key: "report.html", revision: "1" },
+        name: "report.html",
+        sizeBytes: 30,
+        mediaType: "text/html",
+        preview: { kind: "download" },
+      }),
+      readFile: () => Promise.reject(new Error("unused")),
+    },
+  });
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client, files);
+  const held = { ...client.getSnapshot(), transcriptMediaAvailable: true };
+  vi.spyOn(client, "getSnapshot").mockReturnValue(held);
+  Object.defineProperty(client, "transcriptFiles", { value: files });
+  const { container } = mountPersonal(
+    client,
+    createId("thread"),
+    <Markdown text="Saved [report.html](/home/opensteer/report.html)." />,
+  );
+  await act(async () => chip(container, "report.html").click());
+  const viewer = document.querySelector(".file-viewer");
+  expect(viewer?.textContent).toContain("Download");
+  expect(viewer?.textContent).not.toMatch(/Show code|Show page/u);
+});
+
 it("says that a file waits for its computer to wake, and opens it once it is there", async () => {
   const threadId = createId("thread");
   const client = new MockHostClient({ latencyMs: 0 });
@@ -352,4 +383,256 @@ it("opens a file at its line, and says when a file isn't available", async () =>
     { timeout: 1000 },
   );
   expect(document.querySelector(".file-viewer .file-line--target")).toBeNull();
+});
+
+it("keeps commands as inline code and shows the whole written text on spaced file chips", async () => {
+  const threadId = createId("thread");
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  const openFile = vi.fn(async () => ({ status: "unavailable" as const }));
+  const files = new TranscriptFileController({
+    rpc: { openFile, readFile: () => Promise.reject(new Error("unused")) },
+  });
+  clients.push(files);
+  Object.defineProperty(client, "transcriptFiles", { value: files });
+  const reply = [
+    "Run `git diff src/main.ts`, `git diff -- src/main.ts`, `node server.js`, `cat README.md`, `npm test src/foo.test.ts`, and `./scripts/run.sh out.txt`.",
+    'Open `Week 3/summary.mp3`, "my draft.pdf", `/Users/me/My Notes/draft.md:12`, [the weekly notes](Week%204/notes.md), [corrected caption](Week%204/notes.md), /home/opensteer/packing.html, and [Summary](/home/agent/reading/summary.mp3).',
+  ].join("\n\n");
+  const { container } = mountPersonal(client, threadId, <Markdown text={reply} />);
+
+  const codes = [...container.querySelectorAll("code")].map((node) => node.textContent);
+  const labels = [...container.querySelectorAll<HTMLElement>(".ref-chip")].map(
+    (node) => node.textContent,
+  );
+  expect({ codes, labels }).toEqual({
+    codes: [
+      "git diff src/main.ts",
+      "git diff -- src/main.ts",
+      "node server.js",
+      "cat README.md",
+      "npm test src/foo.test.ts",
+      "./scripts/run.sh out.txt",
+    ],
+    labels: [
+      "Week 3/summary.mp3",
+      "my draft.pdf",
+      "/Users/me/My Notes/draft.md:12",
+      "the weekly notes",
+      "corrected caption",
+      "packing.html",
+      "summary.mp3",
+    ],
+  });
+  const fullPathChip = chip(container, "/Users/me/My Notes/draft.md");
+  expect(fullPathChip.querySelector(".ref-chip__title")?.textContent).toBe(
+    "/Users/me/My Notes/draft.md",
+  );
+  expect(fullPathChip.querySelector(".ref-chip__position")?.textContent).toBe(":12");
+
+  await act(async () => chip(container, "Week 3/summary.mp3").click());
+  expect(openFile).toHaveBeenCalledWith(
+    { threadId, source: { kind: "path", path: "Week 3/summary.mp3" } },
+    expect.anything(),
+  );
+});
+
+it("opens a web page an agent made as a page, with its code one press away", async () => {
+  /** What the Home gives a page: an address that runs out, so a later one differs. */
+  const served = (source: string) => ({
+    status: "ok" as const,
+    width: null,
+    height: null,
+    revision: "r1",
+    expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    url: "/media/token/packing.html",
+    source,
+    mediaType: visualMediaType,
+  });
+  const show = async (
+    snapshot: { agentImagesAvailable: boolean },
+    position = "",
+    text = "<h1>Pack</h1>",
+    pageLinks: { addresses: string[]; more: number } | undefined = undefined,
+    truncated = false,
+  ) => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    clients.push(client);
+    const held = { ...client.getSnapshot(), transcriptMediaAvailable: true, ...snapshot };
+    vi.spyOn(client, "getSnapshot").mockReturnValue(held);
+    const minted = vi
+      .spyOn(client.assetUrls, "imageResult")
+      .mockResolvedValue(served("about:blank#packing"));
+    const files = new TranscriptFileController({
+      rpc: {
+        openFile: async () => ({
+          status: "ok",
+          resource: { kind: "home", key: "packing.html", revision: "r1" },
+          name: "packing.html",
+          sizeBytes: 13,
+          mediaType: "text/html",
+          preview: { kind: "text", text, truncated, pageLinks },
+        }),
+        readFile: () => Promise.reject(new Error("unused")),
+      },
+    });
+    clients.push(files);
+    Object.defineProperty(client, "transcriptFiles", { value: files });
+    const { container } = mountPersonal(
+      client,
+      createId("thread"),
+      // As an agent that wasn't told, or forgot, leaves it.
+      <Markdown
+        text={`Saved to /home/opensteer/packing.html${position}, open it in any browser.`}
+      />,
+    );
+    await act(async () => chip(container, "packing.html").click());
+    await act(async () => scrollIntoView());
+    const viewer = [...document.querySelectorAll<HTMLElement>(".file-viewer")].at(-1)!;
+    return { minted, viewer };
+  };
+  const press = (viewer: HTMLElement, name: string) =>
+    act(async () =>
+      [...viewer.querySelectorAll("button")].find((one) => one.textContent === name)!.click(),
+    );
+
+  const { minted, viewer } = await show({ agentImagesAvailable: true });
+  expect(viewer.querySelector("iframe")?.getAttribute("src")).toBe("about:blank#packing");
+  expect(viewer.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(viewer.querySelector('[aria-label^="Expand"]')).toBeNull();
+  expect(viewer.textContent).not.toContain("<h1>");
+  expect(viewer.textContent).not.toContain(pageWithoutScripts);
+  expect(minted).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    { kind: "path", path: "/home/opensteer/packing.html" },
+    "media",
+    expect.anything(),
+  );
+  expect(viewer.textContent).toContain("Links don't open in here.");
+  expect(viewer.textContent).not.toContain("Show links");
+  const { viewer: empty } = await show({ agentImagesAvailable: true }, "", undefined, {
+    addresses: [],
+    more: 0,
+  });
+  await press(empty, "Show links");
+  expect(empty.textContent).toContain("No web links found.");
+  await press(viewer, "Show code");
+  expect(viewer.textContent).not.toContain("Links don't open in here.");
+  expect(viewer.textContent).toContain("<h1>Pack</h1>");
+  expect(viewer.querySelector("iframe")).toBeNull();
+  // Shown again, the page is a new frame: it waits to be seen, then takes the address of now.
+  minted.mockResolvedValue(served("about:blank#later"));
+  await press(viewer, "Show page");
+  await act(async () => scrollIntoView());
+  expect(viewer.querySelector("iframe")?.getAttribute("src")).toBe("about:blank#later");
+  expect(viewer.textContent).not.toContain("<h1>");
+
+  const { viewer: linked, minted: linkMedia } = await show(
+    { agentImagesAvailable: true },
+    "",
+    '<a href="https://news.example/story?a=1&amp;b=2">https://label.example</a>',
+    { addresses: ["https://news.example/story?a=1&b=2"], more: 214 },
+    true,
+  );
+  const address = "https://news.example/story?a=1&b=2";
+  const frame = linked.querySelector("iframe");
+  const requests = linkMedia.mock.calls.length;
+  expect(linked.textContent).not.toContain(address);
+  await press(linked, "Show links");
+  expect(linked.textContent).toContain(address);
+  expect(linked.textContent).toContain("and 214 more");
+  expect(linked.textContent).toContain("from the first part of this page");
+  expect(linked.textContent).not.toContain("label.example");
+  expect(linked.querySelector("a")).toBeNull();
+  expect(linked.querySelector("iframe")).toBe(frame);
+  expect(linkMedia).toHaveBeenCalledTimes(requests);
+  await press(linked, "Hide links");
+  expect(linked.textContent).not.toContain(address);
+
+  // One written to do more says why it only stands there.
+  const { viewer: still } = await show(
+    { agentImagesAvailable: true },
+    "",
+    "<h1>Pack</h1><script>run()</script>",
+  );
+  expect(still.textContent).toContain(pageWithoutScripts);
+  await press(still, "Show code");
+  expect(still.textContent).not.toContain(pageWithoutScripts);
+
+  // A link to a line of it means the code, and so does a Home that serves no pages.
+  for (const { viewer: code } of [
+    await show({ agentImagesAvailable: true }, ":1"),
+    await show({ agentImagesAvailable: false }),
+  ]) {
+    expect(code.textContent).toContain("<h1>Pack</h1>");
+    expect(code.querySelector("iframe")).toBeNull();
+  }
+});
+
+it("keeps a changed page apart from the earlier file's code and links until reload", async () => {
+  let revision = "first";
+  const openFile = async (): Promise<TranscriptFileOpen> => {
+    const address = `https://example.org/${revision}`;
+    const text = `<a href="${address}">${revision}</a>`;
+    return {
+      status: "ok",
+      resource: { kind: "home", key: "report.html", revision },
+      name: "report.html",
+      sizeBytes: text.length,
+      mediaType: "text/html",
+      preview: {
+        kind: "text",
+        text,
+        truncated: false,
+        pageLinks: { addresses: [address], more: 0 },
+      },
+    };
+  };
+
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  vi.spyOn(client, "getSnapshot").mockReturnValue({
+    ...client.getSnapshot(),
+    agentImagesAvailable: true,
+    transcriptMediaAvailable: true,
+  });
+  vi.spyOn(client.transcriptFiles, "open").mockImplementation(openFile);
+  vi.spyOn(client.assetUrls, "imageResult").mockImplementation(async () => ({
+    status: "ok" as const,
+    width: null,
+    height: null,
+    revision,
+    expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    url: "/media/token/report.html",
+    source: `about:blank#${revision}`,
+    mediaType: visualMediaType,
+  }));
+  const { container } = mountPersonal(
+    client,
+    createId("thread"),
+    <Markdown text="Saved to /home/opensteer/report.html" />,
+  );
+  await act(async () => chip(container, "report.html").click());
+  const viewer = document.querySelector<HTMLElement>(".file-viewer")!;
+  const press = (name: string) =>
+    act(async () =>
+      [...viewer.querySelectorAll("button")].find((one) => one.textContent === name)!.click(),
+    );
+  await act(async () => scrollIntoView());
+  expect(viewer.querySelector("iframe")?.getAttribute("src")).toBe("about:blank#first");
+  await press("Show code");
+  expect(viewer.textContent).toContain(">first</a>");
+  revision = "second";
+  await press("Show page");
+  await act(async () => scrollIntoView());
+  expect(viewer.querySelector("iframe")).toBeNull();
+  expect(viewer.textContent).not.toContain("Show links");
+  await press("Reload report.html");
+  await act(async () => scrollIntoView());
+  expect(viewer.querySelector("iframe")?.getAttribute("src")).toBe("about:blank#second");
+  await press("Show links");
+  expect(viewer.textContent).toContain("https://example.org/second");
+  await press("Show code");
+  expect(viewer.textContent).toContain(">second</a>");
 });

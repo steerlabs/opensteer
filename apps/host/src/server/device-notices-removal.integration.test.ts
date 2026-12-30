@@ -14,6 +14,7 @@ import { testRunnerDescriptor } from "@opensteer/database/test-support/store";
 import { hashRunnerEnrollmentToken, runnerPublicKeyFingerprint } from "@opensteer/runner-auth";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commandRefusedWords } from "../commands/requests.js";
 import {
   startPrivateMachineHost,
   type MachineAccessHost,
@@ -619,4 +620,161 @@ it("cleans up Chrome site grants, approvals, policies, notices on device removal
       "Your agents run on this computer, so it can’t be removed.",
     );
   }
+});
+
+async function enrollHomeBrowser() {
+  const keys = generateKeyPairSync("ed25519");
+  const runnerId = createId("runner");
+  const deviceId = DeviceIdSchema.parse(runnerId);
+  const tokenHash = hashRunnerEnrollmentToken(`own-browser-${runnerId}`);
+  await host.store.createRunnerEnrollment({
+    allowedModules: ["browser"],
+    createdBy: host.ownerId,
+    expiresAt: new Date(Date.now() + 60_000),
+    homeBrowser: true,
+    id: `ren_${randomUUID()}`,
+    idempotencyKey: `own-browser:${runnerId}`,
+    name: "Cloud Browser",
+    requestFingerprint: tokenHash,
+    runnerKind: "local",
+    tokenHash,
+  });
+  await host.store.enrollRunnerConnection({
+    descriptor: {
+      ...testRunnerDescriptor({
+        runnerId,
+        runnerKind: "local",
+        name: "Cloud Browser",
+        environmentId: createId("environment"),
+      }),
+      modules: { browser: { runtimeId: "browser-main", wireVersion: 2 } },
+    },
+    enrollmentTokenHash: tokenHash,
+    publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+    publicKeyFingerprint: runnerPublicKeyFingerprint(keys.publicKey),
+  });
+  const profile = await host.store.createBrowserProfile({
+    ownerId: host.ownerId,
+    name: "Cloud Profile",
+    idempotencyKey: `own-browser-profile:${runnerId}`,
+    homeRunnerId: runnerId,
+  });
+  return { runnerId, deviceId, profile };
+}
+
+it("refuses removing the Home’s own browser via UI detail and RPC", async () => {
+  const own = await enrollHomeBrowser();
+  const otherMac = await enrollMac("Alex's MacBook");
+  const otherMacDeviceId = DeviceIdSchema.parse(otherMac.runnerId);
+
+  // UI detail marks the Home's own browser non-revocable and another Mac revocable.
+  const detail = await host.api["resources.detail.get"]({ kind: "machine" });
+  if (!detail.ok || detail.data.data.kind !== "machine") throw new Error("Missing machines");
+  expect(detail.data.data.machines.find((m) => m.id === own.runnerId)?.revocable).toBe(false);
+  expect(detail.data.data.machines.find((m) => m.id === otherMac.runnerId)?.revocable).toBe(true);
+
+  const expectedMessage = "Your agents run on this computer, so it can’t be removed.";
+
+  // Direct RPC commands.dispatch is refused with the same sentence as the main computer.
+  const rpcRefusal = await host.api["commands.dispatch"]({
+    type: "machine.revoke",
+    idempotencyKey: `remove-own-rpc:${own.runnerId}`,
+    machineId: own.deviceId,
+  });
+  expect(rpcRefusal.ok).toBe(false);
+  if (!rpcRefusal.ok) {
+    expect(rpcRefusal.error.code).toBe("forbidden");
+    expect(rpcRefusal.error.message).toBe(expectedMessage);
+  }
+
+  // The Home's own browser, its device, and its browser profile remain intact.
+  const runnerRow = await host.store.database
+    .selectFrom("runners")
+    .select("revokedAt")
+    .where("id", "=", own.runnerId)
+    .executeTakeFirstOrThrow();
+  expect(runnerRow.revokedAt).toBeNull();
+  const deviceRow = await host.store.database
+    .selectFrom("devices")
+    .select("removedAt")
+    .where("id", "=", own.deviceId)
+    .executeTakeFirstOrThrow();
+  expect(deviceRow.removedAt).toBeNull();
+  const profileRow = await host.store.database
+    .selectFrom("browserProfiles")
+    .select("archivedAt")
+    .where("id", "=", own.profile.id)
+    .executeTakeFirstOrThrow();
+  expect(profileRow.archivedAt).toBeNull();
+
+  // Another computer remains removable via machine.revoke.
+  await testRpcData(
+    host.origin,
+    "commands.dispatch",
+    {
+      type: "machine.revoke",
+      idempotencyKey: `remove-other-mac:${otherMac.runnerId}`,
+      machineId: otherMacDeviceId,
+    },
+    { headers: host.ownerHeaders },
+  );
+  const removedMac = await host.store.database
+    .selectFrom("runners")
+    .select("revokedAt")
+    .where("id", "=", otherMac.runnerId)
+    .executeTakeFirstOrThrow();
+  expect(removedMac.revokedAt).not.toBeNull();
+});
+
+it("refuses removing the Home’s own browser via approved opensteer_command", async () => {
+  const own = await enrollHomeBrowser();
+  const agent = await connectAgent(host, { scope: "everything" });
+  try {
+    const proposed = await agent.call("opensteer_command", {
+      command: { type: "machine.revoke", machineId: own.deviceId },
+      onPending: "return",
+    });
+    expect(proposed.isError).not.toBe(true);
+    const requestId = RequestIdSchema.parse(proposed.structuredContent?.requestId);
+    const expectedRevision = (await host.store.requests.revision(requestId))!;
+    const approved = await host.api["commands.dispatch"]({
+      type: "request.command.approve",
+      idempotencyKey: `approve-remove-own:${requestId}`,
+      requestId,
+      expectedRevision,
+    });
+    expect(approved.ok).toBe(true);
+    if (approved.ok) {
+      expect(approved.data).toMatchObject({
+        type: "request.command.approve",
+        outcome: {
+          status: "failed",
+          code: "forbidden",
+          // The proposer reads the Home's words only.
+          message: commandRefusedWords,
+        },
+      });
+    }
+  } finally {
+    await agent.close();
+  }
+
+  const runnerRow = await host.store.database
+    .selectFrom("runners")
+    .select("revokedAt")
+    .where("id", "=", own.runnerId)
+    .executeTakeFirstOrThrow();
+  expect(runnerRow.revokedAt).toBeNull();
+  const deviceRow = await host.store.database
+    .selectFrom("devices")
+    .select("removedAt")
+    .where("id", "=", own.deviceId)
+    .executeTakeFirstOrThrow();
+  expect(deviceRow.removedAt).toBeNull();
+  const profileRow = await host.store.database
+    .selectFrom("browserProfiles")
+    .select("archivedAt")
+    .where("id", "=", own.profile.id)
+    .executeTakeFirstOrThrow();
+  expect(profileRow.archivedAt).toBeNull();
 });

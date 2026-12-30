@@ -9,6 +9,7 @@ import {
   deviceWords,
   mainComputerChangeCommand,
   mainComputerWords,
+  mainDeviceStatus,
   runAgentsHere,
   serverHomeFacts,
   setKeepAwake,
@@ -143,6 +144,7 @@ function DevicePage(props: {
   });
   const homeKind = home.kind.kind;
   const machines = useHostSelector(props.hostClient, selectMachines);
+  const environments = useHostSelector(props.hostClient, selectEnvironments);
   useHostSelector(props.hostClient, selectMainComputer);
   const machinesLoaded = useHostSelector(props.hostClient, selectMachinesLoaded);
   const profiles = useHostSelector(props.hostClient, selectProfiles);
@@ -669,6 +671,18 @@ function DevicePage(props: {
     }
     if (homeKind === "cloud" && home.computer !== null) {
       const status = cloudComputerDetail(home.computer).status;
+      // Account notices remain available when the Home can no longer report presence.
+      const accountOnly = !live && (home.computer.status !== "ready" || home.computer.silent);
+      const main =
+        home.kind.personalComputer && !accountOnly
+          ? mainDeviceStatus(machine, { home: home.kind, environments })
+          : null;
+      const label = main?.status ?? status.label;
+      const reason = label === status.label ? status.reason : null;
+      const detail = reason ? `${label} · ${reason}` : label;
+      const attention = main
+        ? live && (main.tone === "attention" || main.tone === "asleep")
+        : status.tone === "attention";
       return [
         {
           key: "home-cloud",
@@ -678,10 +692,10 @@ function DevicePage(props: {
               key: "cloud-status",
               kind: "button",
               label: cloudWords("cloud.title"),
-              detail: status.reason ? `${status.label} · ${status.reason}` : status.label,
+              detail: main && !live ? "" : detail,
               symbol: "cloud",
               opens: true,
-              ...(status.tone === "attention" ? { tone: "attention" as const } : {}),
+              ...(attention ? { tone: "attention" as const } : {}),
               onPress: () => navigation.navigate("CloudComputer"),
             },
           ],
@@ -924,6 +938,7 @@ interface DeviceChange {
 }
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectEnvironments = (snapshot: HostSnapshot) => snapshot.environments;
 const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 

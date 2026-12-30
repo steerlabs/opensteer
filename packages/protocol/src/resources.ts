@@ -132,7 +132,12 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     exit: BrowserExitViewSchema.optional(),
   }),
   z.object({ kind: z.literal("browser-home"), homes: BrowserProfileHomesViewSchema }),
-  z.object({ kind: z.literal("browser-availability"), available: z.boolean() }),
+  z.object({
+    kind: z.literal("browser-availability"),
+    available: z.boolean(),
+    /** The Home is waiting for its own browser's first placement, even before enrollment. */
+    ownBrowserStarting: z.literal(true).optional(),
+  }),
   z.object({ kind: z.enum(pluginChangeResources) }),
   z.object({ kind: z.literal("plugin-engine"), engine: PluginEngineStateViewSchema }),
 ]);

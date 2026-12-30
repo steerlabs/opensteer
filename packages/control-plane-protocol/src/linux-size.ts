@@ -5,7 +5,15 @@ type Change = LinuxWorkspaceChangeRequest["change"];
 
 export const growthTitle = "May grow big";
 export const restartDetail =
-  "It takes one to two minutes. Files stay. Tasks at work go on by themselves afterwards, and programs do not.";
+  "It takes one to two minutes. Tasks at work go on by themselves afterwards, and programs do not.";
+
+export function updateRestartNotice({ state, restartNeeded, alwaysOn }: LinuxWorkspace) {
+  if (state !== "running" || !restartNeeded) return null;
+  const when = alwaysOn
+    ? "It takes effect the next time you shut down and start this computer."
+    : "It happens by itself when this computer is idle.";
+  return `An update needs a restart. ${when} Programs left open will close.`;
+}
 
 const name = ({ memoryGiB, processors }: Size) => `${memoryGiB} GB, ${processors} processors`;
 

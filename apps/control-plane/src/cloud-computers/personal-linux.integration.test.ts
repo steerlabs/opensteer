@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   accountCloudComputerCheckoutPath,
   accountCloudComputerWorkspacePath,
+  cloudComputerReleaseFeedPath,
   CloudComputerSnapshotBootSchema,
   GoogleComputeDiskRefSchema,
   GoogleComputeServerRefSchema,
@@ -25,6 +26,9 @@ import {
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { cloudComputerHealthPath } from "@opensteer/protocol/problems";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { issueCloudBrowser } from "./cloud-browser.js";
+import { findHomeRelease } from "./home-releases.js";
+import { runCloudComputerOperator } from "./operator.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import {
   insertMacDeployment,
@@ -104,6 +108,8 @@ integration("a small Home and a personal Linux main computer", () => {
     const boot = CloudComputerSnapshotBootSchema.parse((await f.boot(computer)).json());
     expect((await f.complete(computer)).statusCode).toBe(200);
     const home = f.fakeHome({ hostname: computer.hostname, boot });
+    // The setting is off: the answer is what it always was.
+    expect(boot.managedHome).not.toHaveProperty("ownBrowser");
     const { clientId, clientSecret } = boot.managedHome.oidc;
     const authorization = "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64");
     // The controller never asks the Home: Account tells it that this one booted, and as whom.
@@ -596,5 +602,203 @@ integration("a small Home and a personal Linux main computer", () => {
       expect(await state()).toBe("cancelled");
       expect((await move.copy()).statusCode).toBe(409);
     });
+  });
+});
+
+integration("a computer that runs its own browser", () => {
+  const f = cloudComputerFixture({
+    snapshotCapacity: 8,
+    personalLinux: true,
+    ownBrowser: true,
+    workspaces: {
+      checkPersonalLinuxCapacity: async () => true,
+      setupPersonalLinux: async () => true,
+      change: async () => {},
+      views: async () => new Map(),
+      wake: async () => {},
+      verifyPermit: async () => true,
+      // The Account has a browser service all the same: for everybody who has a browser there.
+      browserController: async () => ({}),
+    },
+  });
+  const known = { ...f.config.release, ownBrowser: true as const };
+  const { ownBrowser: _ownBrowser, ...older } = known;
+  beforeEach(() => {
+    Object.assign(f.config, {
+      release: known,
+      ownBrowser: true,
+      restoreRead: undefined,
+      serverType: "e2-standard-2",
+    });
+  });
+  const standing = async () =>
+    ((await runCloudComputerOperator(f.cloud, ["home-releases"])) as { ownBrowser?: string })
+      .ownBrowser;
+
+  /** Boots a computer that was just bought. Its Home can then claim it. */
+  async function boot(before?: (id: Awaited<ReturnType<typeof f.buy>>["id"]) => Promise<void>) {
+    await f.cloud.checkOffer();
+    const { id } = await f.buy();
+    await before?.(id);
+    const computer = (await f.getDesired(id, "google"))!;
+    const providerServerRef = GoogleComputeServerRefSchema.parse(
+      `pcc-home-${id.slice(3)}-g${computer.generation}/7`,
+    );
+    const seen = {
+      phase: "provisioning",
+      observedIdentity: null,
+      providerServerId: null,
+      providerServerRef,
+      ipv4: null,
+    } as const;
+    expect((await f.report(computer, seen)).json()).toEqual({ recorded: true });
+    const ask = async () =>
+      CloudComputerSnapshotBootSchema.parse((await f.boot(computer)).json()).managedHome;
+    const answer = CloudComputerSnapshotBootSchema.parse((await f.boot(computer)).json());
+    const { managedHome } = answer;
+    return {
+      id,
+      managedHome,
+      ask,
+      /** Which browsers the browser service has for it once it is claimed. */
+      async claim() {
+        expect((await f.complete(computer)).statusCode).toBe(200);
+        const home = f.fakeHome({ hostname: computer.hostname, boot: answer });
+        expect(await home.claim()).toBe(true);
+        const browsers = await f.database
+          .selectFrom("cloudComputerBrowsers")
+          .select("state")
+          .where("computerId", "=", id)
+          .execute();
+        return browsers.map(({ state }) => state);
+      },
+      async feed() {
+        const { clientId, clientSecret } = managedHome.oidc;
+        const response = await f.http({
+          method: "GET",
+          url: cloudComputerReleaseFeedPath(id),
+          headers: {
+            authorization: "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64"),
+          },
+        });
+        return response.statusCode === 200
+          ? (response.json() as { release: { version: string } }).release.version
+          : response.statusCode;
+      },
+    };
+  }
+  const placement = () => f.cloud.browsers.placement(f.identity.deploymentId);
+
+  it("is told so at its boot, and gets none at the browser service that nobody could open", async () => {
+    const { claim, id, managedHome } = await boot();
+    expect(managedHome).toMatchObject({ personalLinux: true, ownBrowser: true });
+    // The apps hear it too, which say what a switch leaves behind.
+    expect(await f.cloud.show(id)).toMatchObject({ ownBrowser: true });
+    expect(await claim()).toEqual([]);
+    expect(await placement()).toBeNull();
+    expect(await standing()).toBeUndefined();
+  });
+
+  it("changes nothing for one that has a browser at the browser service already", async () => {
+    const { managedHome, claim } = await boot((id) =>
+      f.database.transaction().execute((tx) => issueCloudBrowser(tx, id, f.identity.deploymentId)),
+    );
+    expect(managedHome).not.toHaveProperty("ownBrowser");
+    expect(await claim()).toEqual(["first"]);
+    expect(await placement()).toMatchObject({ browserId: expect.any(String) });
+  });
+
+  it("gets its browser at the browser service while the release it is given cannot run one, and the operator hears it", async () => {
+    Object.assign(f.config, { release: older });
+    const { managedHome, claim } = await boot();
+    expect(managedHome).not.toHaveProperty("ownBrowser");
+    expect(await claim()).toEqual(["first"]);
+    expect(await standing()).toBe(
+      "Home 1.2.3 cannot run a browser of its own. New Cloud Computers get one at the hosted browser service, as before.",
+    );
+    // Without the setting there is nothing to say.
+    Object.assign(f.config, { ownBrowser: undefined });
+    expect(await standing()).toBeUndefined();
+  });
+
+  it.each(["e2-standard-2", "n2d-standard-2", "n2-standard-2"])(
+    "runs its own browser on %s at first boot",
+    async (serverType) => {
+      const { managedHome, claim } = await boot(async (id) => {
+        await f.database
+          .updateTable("cloudComputers")
+          .set({ serverType })
+          .where("id", "=", id)
+          .execute();
+      });
+      expect(managedHome.ownBrowser).toBe(true);
+      expect(await claim()).toEqual([]);
+    },
+  );
+
+  it.each(["e2-medium", "default", "other-standard-2"])(
+    "uses the browser service on %s even when selected for new computers",
+    async (serverType) => {
+      f.config.serverType = serverType;
+      const { managedHome, claim } = await boot();
+      expect(managedHome).not.toHaveProperty("ownBrowser");
+      expect(await claim()).toEqual(["first"]);
+    },
+  );
+
+  it.each(["own", "hosted"] as const)(
+    "ends with exactly one browser when everything changes between the boot and the claim (%s)",
+    async (first) => {
+      const off = { release: older, ownBrowser: undefined };
+      const on = { release: known, ownBrowser: true };
+      Object.assign(f.config, first === "own" ? on : off);
+      const { ask, claim, managedHome } = await boot();
+      Object.assign(f.config, first === "own" ? off : on);
+      // The Home may ask again: it hears the same.
+      expect(await ask()).toEqual(managedHome);
+      expect("ownBrowser" in managedHome).toBe(first === "own");
+      expect(await claim()).toEqual(first === "own" ? [] : ["first"]);
+    },
+  );
+
+  it("is never given a release that would lose its browser", async () => {
+    const { claim, feed } = await boot();
+    await claim();
+    const restoreRead = {
+      database: "0002_read",
+      postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}`,
+    };
+    Object.assign(f.config, { restoreRead });
+    const name = async (version: string, release: object) => {
+      await f.database
+        .insertInto("homeReleases")
+        .values({
+          version,
+          release: JSON.stringify({ ...release, version, restore: restoreRead }),
+          sourceSha: "c".repeat(40),
+          state: "named",
+          why: null,
+          lookedAt: f.now,
+          namedAt: f.now,
+        })
+        .execute();
+    };
+    const given = async (ownBrowser: boolean) =>
+      (await findHomeRelease(f.database, f.config, { ownBrowser }))?.version;
+    await name("1.2.8", known);
+    await name("1.2.9", older);
+    expect(await given(false)).toBe("1.2.9");
+    expect(await given(true)).toBe("1.2.8");
+    expect(await feed()).toBe("1.2.8");
+    expect(await standing()).toBe(
+      "Home 1.2.9 cannot run a browser of its own. New Cloud Computers get one at the hosted browser service, as before. The 1 that run their own are given 1.2.8 instead.",
+    );
+    // No release can: its Home keeps what it runs, and nothing makes it anew without a browser.
+    await f.cloud.holdHomeRelease("1.2.8", "a bad one");
+    Object.assign(f.config, { release: older, ownBrowser: undefined });
+    expect(await given(false)).toBe("1.2.9");
+    expect(await given(true)).toBeUndefined();
+    expect(await feed()).toBe(503);
+    expect(await standing()).toContain("none of them can be made anew");
   });
 });

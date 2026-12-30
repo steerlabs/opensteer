@@ -3,12 +3,14 @@ import type { AgentHomeSettingsState } from "@opensteer/database";
 import {
   createId,
   ModelSelectionSchema,
+  unreadFreeModelLine,
   type HarnessInstanceId,
   type ResolvedModelCandidate,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
 import { describe, expect, it, vi } from "vitest";
+import { homeAiPolicy } from "./included-ai.js";
 import { ThreadNaming, namingCandidates } from "./thread-naming.js";
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), refresh: vi.fn() }));
@@ -89,6 +91,162 @@ const sentModels = (runners: ReturnType<typeof fixture>["runners"]) =>
   );
 
 describe("Host naming jobs", () => {
+  it.each(["guest", "paid", "mac", "self-hosted"])(
+    "uses the right title model after a late lease on %s",
+    async (kind) => {
+      const f = fixture();
+      const linux = kind === "guest" || kind === "paid";
+      const ai = homeAiPolicy(f.input.environmentId, linux, kind === "guest" ? "guest" : undefined);
+      const free = ModelSelectionSchema.parse({
+        providerId: "opencode",
+        modelId: "hy4.1-flash-free",
+        options: {},
+      });
+      f.input.modelSelection = free;
+      mocks.resolve.mockReturnValue([
+        {
+          ...f.fallback,
+          runModelSelection: free,
+          storedModelSelection: free,
+          account: { catalog: { models: [free] } },
+        },
+      ]);
+      const naming = new ThreadNaming({ ...f.naming.dependencies, includedPolicy: ai.policyFor });
+      // A known guest stays restricted even with a stale, unfiltered catalog in hand.
+      // An unknown Home waits for its lease at getThreadNamingInput.
+      if (kind === "guest") {
+        await naming.reconcile();
+        expect(sentModels(f.runners)).toEqual([]);
+        ai.receive("unreadable");
+        await naming.reconcile();
+        expect(sentModels(f.runners)).toEqual([]);
+      }
+      if (kind !== "self-hosted") ai.receive(kind === "guest" ? "key-only" : undefined);
+      await naming.reconcile();
+      expect(sentModels(f.runners)).toEqual(kind === "guest" ? [] : [free.modelId]);
+      await naming.stop();
+    },
+  );
+
+  it("keeps ranked title accounts for a personal Linux Home after restart", async () => {
+    const f = fixture();
+    const ai = homeAiPolicy(f.input.environmentId, true, "personal");
+    const naming = new ThreadNaming({ ...f.naming.dependencies, includedPolicy: ai.policyFor });
+    await naming.request(f.threadId);
+    expect(sentModels(f.runners)).toEqual(["a"]);
+    await naming.stop();
+  });
+
+  it.each(["active", "ended"])(
+    "names a personal-key task on its own account with included AI %s",
+    async (state) => {
+      const f = fixture();
+      const personal = ModelSelectionSchema.parse({
+        providerId: "anthropic",
+        modelId: "claude-haiku-5-5",
+        options: {},
+      });
+      f.input.modelSelection = personal;
+      mocks.resolve.mockReturnValue([
+        ...f.ranked,
+        {
+          ...f.fallback,
+          runModelSelection: personal,
+          storedModelSelection: personal,
+        },
+      ]);
+      f.store.getHarnessInstance.mockImplementation(async () => ({
+        enabled: true,
+        providedBy: null,
+        removedAt: null,
+        runtimeRevision: 1,
+        driverKind: "pi",
+        config: {},
+      }));
+      const naming = new ThreadNaming({
+        ...f.naming.dependencies,
+        includedPolicy: () =>
+          state === "ended" ? { ended: true } : { grant: "fixture", expires: Date.now() + 60_000 },
+      });
+      await naming.request(f.threadId);
+      expect(f.runners.backgroundText).toHaveBeenCalledOnce();
+      expect(f.runners.backgroundText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          harnessInstanceId: f.input.harnessInstanceId,
+          modelSelection: personal,
+        }),
+        expect.any(AbortSignal),
+      );
+      expect(f.store.applyGeneratedThreadName).toHaveBeenCalledOnce();
+      await naming.stop();
+    },
+  );
+
+  it("keeps the provisional title for a catalog-only free model on a guest computer", async () => {
+    const f = fixture();
+    const free = ModelSelectionSchema.parse({
+      providerId: "opencode",
+      modelId: "unknown",
+      options: {},
+    });
+    f.input.modelSelection = free;
+    mocks.resolve.mockReturnValue([
+      {
+        ...f.fallback,
+        runModelSelection: free,
+        storedModelSelection: free,
+        account: { catalog: { models: [{ ...free, description: unreadFreeModelLine }] } },
+      },
+    ]);
+    f.store.getHarnessInstance.mockImplementation(async () => ({
+      enabled: true,
+      providedBy: null,
+      removedAt: null,
+      runtimeRevision: 1,
+      driverKind: "opencode",
+      config: {},
+    }));
+    const naming = new ThreadNaming({
+      ...f.naming.dependencies,
+      includedPolicy: () => ({ ended: true }),
+    });
+    await naming.request(f.threadId);
+    expect(f.runners.backgroundText).not.toHaveBeenCalled();
+    expect(f.store.applyGeneratedThreadName).not.toHaveBeenCalled();
+    await naming.stop();
+  });
+
+  it("leaves the provisional title when included AI ends, even with other accounts ready", async () => {
+    const f = fixture();
+    f.input.modelSelection = ModelSelectionSchema.parse({
+      providerId: "opensteer-included",
+      modelId: "claude-haiku-5-5",
+      options: {},
+    });
+    mocks.resolve.mockReturnValue([
+      ...f.ranked,
+      {
+        ...f.fallback,
+        runModelSelection: f.input.modelSelection,
+        storedModelSelection: f.input.modelSelection,
+      },
+    ]);
+    f.store.getHarnessInstance.mockImplementation(async () => ({
+      enabled: true,
+      providedBy: null,
+      removedAt: null,
+      runtimeRevision: 1,
+      driverKind: "pi",
+      config: { includedAi: true },
+    }));
+    const naming = new ThreadNaming({
+      ...f.naming.dependencies,
+      includedPolicy: () => ({ ended: true }),
+    });
+    await naming.request(f.threadId);
+    expect(f.runners.backgroundText).not.toHaveBeenCalled();
+    expect(f.store.applyGeneratedThreadName).not.toHaveBeenCalled();
+  });
   it("caps other ranked attempts at three while preserving order and keeping the task's own model in place", () => {
     const f = fixture();
     expect(namingCandidates([...f.ranked, f.fallback])).toEqual([

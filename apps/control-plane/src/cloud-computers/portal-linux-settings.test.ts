@@ -66,6 +66,37 @@ describe("size and extra computers on the website", () => {
     ]);
   });
 
+  it("explains the daily limit beside the permitted amounts or the switch", () => {
+    const limited = { workerDayMostUsd: 10 };
+    const html = settings(limited);
+    expect(html).toContain("At the limit nothing new starts");
+    expect(html).toContain('<option value="10" selected>');
+    expect(html).not.toContain('<option value="20"');
+    const given = settings(limited, "given");
+    expect(given).toContain("There is a daily limit.");
+    expect(given).not.toMatch(/At most a day|\$|<select/u);
+    expect(settings()).toContain("At the limit nothing stops.");
+  });
+
+  it("shows a pending update beside the existing restart choice without adding a form", () => {
+    const pending = { restartNeeded: true as const };
+    const notice = "An update needs a restart.";
+    const same = settings(pending);
+    expect(same).toContain(notice);
+    expect(same).not.toContain("Restart now");
+    expect(requests(same)).toEqual(requests(settings()));
+    const size = { ...workspace.size!, next: ordinary };
+    const next = settings({ size, ...pending }, "given");
+    expect(next.split(notice)).toHaveLength(2);
+    expect(next.indexOf(notice)).toBeLessThan(next.indexOf("Restart now"));
+    expect(requests(next)).toEqual(requests(settings({ size }, "given")));
+    expect(settings({ size })).not.toContain(notice);
+    expect(settings({ size, ...pending, state: "stopped" })).not.toContain(notice);
+    const continuous = settings({ ...pending, alwaysOn: true });
+    expect(continuous).toContain(notice);
+    expect(continuous).not.toContain("idle");
+  });
+
   it("says what a restart ends before its button, and offers to stay as it is", () => {
     const html = settings({
       size: { now: small, next: ordinary, big: ordinary, larger: large, mayGrowBig: true },
@@ -75,6 +106,7 @@ describe("size and extra computers on the website", () => {
     const [, inside] = confirm.exec(html)!;
     expect(inside).toContain("32 GB, 8 processors, about $0.43 an hour");
     expect(inside).toContain("Tasks at work go on by themselves afterwards, and programs do not.");
+    expect(inside).not.toContain("Files stay.");
     expect(requests(inside!)).toEqual([{ kind: "resize" }]);
     expect(requests(html.replace(confirm, "")).slice(0, 2)).toEqual([
       { kind: "keep-size" },

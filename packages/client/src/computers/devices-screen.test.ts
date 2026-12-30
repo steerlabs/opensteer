@@ -1,6 +1,10 @@
 import { CloudComputerIdSchema, type CloudComputerView } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
+import {
+  MachineSummarySchema,
+  workspaceReturnLabel,
+  type MachineSummary,
+} from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import type { ClientIssue } from "../feedback/client-issue.js";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
@@ -220,6 +224,141 @@ describe("the Devices screen", () => {
     expect(screen({ kind: "cloud", from: "account" }, []).main).toMatchObject({
       name: "Cloud Computer",
       summary: "On",
+    });
+  });
+
+  it("shows a sleeping Ubuntu on its main card, computer row and Settings footer", () => {
+    const cloud = kindOf({ homeKind: "cloud-computer" });
+    const machines = [{ ...home, status: "offline" as const, lastSeenAt: null }];
+    const environments = [
+      { kind: "main", connected: false, can: { executeTasks: true, wakeWorkspace: true } },
+    ] as const;
+    const view = screen(cloud, machines, { environments });
+    const footer = agentsRunOn({
+      machines,
+      home: cloud,
+      hostedHere: false,
+      hereId: null,
+      environments,
+      now,
+    });
+    expect(view.main).toMatchObject({ summary: "Cloud Computer · Asleep", tone: "asleep" });
+    for (const row of [view.computers[0], footer])
+      expect(row).toMatchObject({ status: "Asleep", tone: "asleep" });
+  });
+
+  it("uses the main workspace's return notice while it starts or wakes", () => {
+    const cloud = kindOf({ homeKind: "cloud-computer" });
+    const machines = [{ ...home, status: "offline" as const, asleepSince: home.lastSeenAt }];
+    const can = { executeTasks: true, wakeWorkspace: true } as const;
+    const main = { kind: "main", connected: false, can } as const;
+    for (const reason of ["starting", "waking"] as const) {
+      const workspaceReturn = {
+        reason,
+        expectedAt: "2026-11-20T12:02:00.000Z",
+        expiresAt: "2026-11-20T12:05:00.000Z",
+      };
+      const label = workspaceReturnLabel(workspaceReturn);
+      const environments = [{ ...main, workspaceReturn }];
+      const view = screen(cloud, machines, { environments });
+      expect(view.main).toMatchObject({ detail: label, tone: "waiting" });
+      const footer = agentsRunOn({
+        machines,
+        home: cloud,
+        hostedHere: false,
+        hereId: null,
+        environments,
+        now,
+      });
+      for (const row of [view.computers[0], footer])
+        expect(row).toMatchObject({ status: label, tone: "waiting" });
+      expect(
+        screen(cloud, machines, {
+          environments: [{ ...main, workspaceReturn: { ...workspaceReturn, quiet: true } }],
+        }).main.detail,
+      ).toBe("Connecting…");
+      expect(screen(cloud, [home], { environments }).main.detail).toBe("On");
+    }
+  });
+
+  it.each([
+    ["preparing", "Setting up"],
+    ["waiting-for-opensteer", "Waiting for Opensteer"],
+  ] as const)("marks %s as waiting while the device is offline", (status, detail) => {
+    const computer = cloudView({ personalLinux: true, status });
+    const cloud = kindOf({ account: { computers: [computer] } });
+    expect(screen(cloud, [{ ...home, status: "offline" }]).main).toMatchObject({
+      detail,
+      tone: "waiting",
+    });
+  });
+
+  it("distinguishes the Account's sleeping computer from one stopped by hand or expected awake", () => {
+    const linux = { revision: 1, alwaysOn: false, keys: [], activeWorkers: 0, workerLimit: 0 };
+    const machines = [{ ...home, status: "offline" as const, lastSeenAt: null }];
+    const wake = {
+      kind: "main",
+      connected: false,
+      can: { executeTasks: true, wakeWorkspace: true },
+    } as const;
+    const manualWake = { ...wake, can: { ...wake.can, executeTasks: false } };
+    const running = { ...linux, state: "running", device: "offline" } as const;
+    for (const [workspace, environments, status, tone] of [
+      [{ ...linux, state: "stopped", autoWake: true }, [], "Asleep", "asleep"],
+      [
+        {
+          ...linux,
+          state: "stopped",
+          autoWake: true,
+          trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+        },
+        [wake],
+        "Stopped",
+        "offline",
+      ],
+      [{ ...linux, state: "stopped" }, [wake], "Stopped", "offline"],
+      [{ ...linux, state: "starting" }, [wake], "Starting your Cloud Computer", "waiting"],
+      [running, [manualWake], "Not responding", "offline"],
+      [running, [wake], "Asleep", "asleep"],
+    ] as const) {
+      const computer = cloudView({ personalLinux: true, workspace: { ...workspace, keys: [] } });
+      const cloud = kindOf({ account: { computers: [computer] } });
+      const view = screen(cloud, machines, { environments });
+      expect(view.main).toMatchObject({ detail: status, tone });
+      const footer = agentsRunOn({
+        machines,
+        home: cloud,
+        hostedHere: false,
+        hereId: null,
+        environments,
+        now,
+      });
+      for (const row of [view.computers[0], footer]) expect(row).toMatchObject({ status, tone });
+    }
+    const cloud = kindOf({ homeKind: "cloud-computer" });
+    const outage = { detail: "Not responding", tone: "offline" };
+    // A manual wake offer also exists after an unexpected disconnection.
+    expect(screen(cloud, machines, { environments: [manualWake] }).main).toMatchObject(outage);
+    expect(
+      screen(cloud, [{ ...machines[0]!, asleepSince: now.toISOString() }], {
+        environments: [manualWake],
+      }).main.tone,
+    ).toBe("asleep");
+    expect(
+      screen(cloud, machines, { environments: [{ ...wake, kind: "local" }] }).main,
+    ).toMatchObject(outage);
+    expect(
+      screen(cloud, machines, { environments: [{ ...wake, connected: true }] }).main,
+    ).toMatchObject(outage);
+    expect(
+      screen(cloud, machines, {
+        environments: [wake],
+        notice: { code: "connection", reason: "unreachable", target: "computer" },
+      }).main,
+    ).toMatchObject(outage);
+    expect(screen(kindOf({}), machines, { environments: [wake] }).main).toMatchObject({
+      detail: "Asleep",
+      tone: "offline",
     });
   });
 
@@ -699,7 +838,7 @@ describe("where the agents run", () => {
     });
   });
 
-  it("calls a Cloud Computer on or not responding, never asleep, and never this computer", () => {
+  it("calls a Cloud Computer On or Not responding unless it sleeps", () => {
     const cloud = kindOf({ homeKind: "cloud-computer" });
     expect(where({ name: "Main computer" }, { home: cloud, hostedHere: true })).toMatchObject({
       name: "Cloud Computer",
@@ -707,16 +846,13 @@ describe("where the agents run", () => {
       status: "On",
       symbol: "cloud",
     });
-    const away = where(
-      { status: "offline", asleepSince: "2026-11-20T11:00:00.000Z" },
-      { home: cloud },
-    );
+    const away = where({ status: "offline" }, { home: cloud });
     expect(away).toMatchObject({ status: "Not responding", tone: "offline" });
     expect(away?.status).not.toMatch(/asleep/iu);
     // Its own computer sleeps while its Opensteer stays on, and can wake it.
-    expect(where({ status: "offline" }, { home: cloud, wakeable: true })?.status).toMatch(
-      /^Asleep/u,
-    );
+    expect(
+      where({ status: "offline", asleepSince: "2026-11-20T11:00:00.000Z" }, { home: cloud }),
+    ).toMatchObject({ status: "Asleep · seen 1h", tone: "asleep" });
   });
 
   it("says what the pill says the moment the computer stops answering, before the list catches up", () => {

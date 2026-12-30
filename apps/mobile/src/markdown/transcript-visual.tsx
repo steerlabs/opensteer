@@ -46,6 +46,8 @@ interface TranscriptVisualProps {
   readonly title: string;
   /** Fills the surface it is on, scrolling inside, rather than standing at its page's height. */
   readonly fill?: boolean;
+  /** A file's code and links describe only this revision, even if the frame loads later. */
+  readonly revision?: string;
 }
 
 /**
@@ -63,7 +65,7 @@ function Visual(props: TranscriptVisualProps & { readonly identity: string }): R
   const [height, setHeight] = useState(() => heights.get(identity) ?? VISUAL_DEFAULT_HEIGHT);
   const [link, setLink] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const visual = useVisualPage(source);
+  const visual = useVisualPage(source, props.revision);
   if (visual.broken) return <Unavailable title={title} visual={visual} />;
   const closeLink = () => setLink(null);
   return (
@@ -222,11 +224,12 @@ interface Page {
  * reload the page and lose whatever the person did in it, so only a page that failed, or whose
  * process died, takes the latest.
  */
-function useVisualPage(source: FileSource) {
+function useVisualPage(source: FileSource, revision?: string) {
   const visible = useContext(ReferenceVisibility);
   const asset = useAssetImage(source, "media", { enabled: visible });
   const mistyped = asset.image !== null && asset.image.mediaType !== visualMediaType;
-  const latest = mistyped ? null : (asset.image?.source ?? null);
+  const stale = revision !== undefined && asset.image?.revision !== revision;
+  const latest = mistyped || stale ? null : (asset.image?.source ?? null);
   const [pinned, setPinned] = useState<Page | null>(null);
   // One load can fail in several ways at once; only the first asks the Host again.
   const failedLoad = useRef<number | null>(null);

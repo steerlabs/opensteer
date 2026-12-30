@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { supportEmail } from "@opensteer/control-plane-protocol";
 
 import { emptyExecutionPreferences } from "@opensteer/core";
 import { rpcSuccess } from "@opensteer/protocol";
@@ -47,7 +48,12 @@ const problems: Problem[] = [
   },
 ];
 
-async function mount(destination: ProblemReporting["destination"], full = false) {
+async function mount(
+  destination: ProblemReporting["destination"],
+  full = false,
+  homeLow = false,
+  freeBytes = 0,
+) {
   const hostClient = new MockHostClient({ latencyMs: 0 });
   hostClient.setProblems(problems, destination);
   if (full) {
@@ -57,8 +63,10 @@ async function mount(destination: ProblemReporting["destination"], full = false)
         "problems.get": async () =>
           rpcSuccess({
             ...view,
-            problems: [],
-            workspaceDisk: { freeBytes: 0, folders: [{ name: "my project", bytes: 2 ** 30 }] },
+            problems: homeLow
+              ? [{ ...problems[0]!, code: "disk.nearly_full", fields: { disk: "over-95" } }]
+              : [],
+            workspaceDisk: { freeBytes, folders: [{ name: "my project", bytes: 2 ** 30 }] },
           }),
       },
     });
@@ -144,12 +152,54 @@ describe("Settings → Problems", () => {
     }
   });
 
+  it("keeps the Home and Ubuntu advice separate in cloud Diagnostics", async () => {
+    const { container } = await mount("operator", true, true);
+    expect(text(container)).toContain("Ubuntu's disk");
+    expect(text(container)).toContain("Opensteer's disk");
+    expect(text(container)).toContain("More than 95% full");
+    expect(text(container)).toContain(`Write to us: ${supportEmail}.`);
+    expect(text(container)).not.toContain("Remove files you do not need from Agent home");
+  });
+
+  it("keeps a zero through a Diagnostics poll and hides it after failure and during the retry", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { container, hostClient } = await mount("operator", true);
+      expect(text(container)).toContain("disk is full");
+      let fail!: () => void;
+      vi.spyOn(hostClient.rpc, "problems.get").mockImplementation(
+        () =>
+          new Promise<never>((_, reject) => {
+            fail = () => reject(new Error("Unavailable"));
+          }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(text(container)).toContain("disk is full");
+      await act(async () => {
+        fail();
+      });
+      expect(text(container)).not.toMatch(/disk is full|my project|No problems/iu);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(text(container)).not.toMatch(/disk is full|my project|No problems/iu);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("updates an open Diagnostics view after the next Ubuntu sample", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const { container, hostClient } = await mount("operator", true);
       const view = unwrapRpcResult(await hostClient.rpc["problems.get"]({}));
       expect(text(container)).toContain("~/my project");
+      expect(text(container)).toContain(
+        `This computer's disk is full, so new work may not start. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`,
+      );
+      expect(text(container)).not.toMatch(/nothing new can start|try again/iu);
       vi.spyOn(hostClient.rpc, "problems.get").mockResolvedValue(
         rpcSuccess({ ...view, workspaceDisk: undefined }),
       );
@@ -158,9 +208,32 @@ describe("Settings → Problems", () => {
       });
       expect(text(container)).toContain("No problems");
       expect(text(container)).not.toContain("~/my project");
+      expect(text(container)).not.toContain("disk is full");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([1, 4096, 1024 ** 2 - 1])(
+    "shows help without rounding %i free bytes down to zero",
+    async (freeBytes) => {
+      const { container } = await mount("operator", true, false, freeBytes);
+      expect(text(container)).toContain("Less than 1 MiB free");
+      expect(text(container)).toContain(supportEmail);
+      expect(text(container)).not.toMatch(/0 MiB free|disk is full/iu);
+    },
+  );
+
+  it("keeps a whole MiB in the ordinary low-space advice", async () => {
+    const { container } = await mount("operator", true, false, 1024 ** 2);
+    expect(text(container)).toContain("1 MiB free. Ask an agent");
+    expect(text(container)).not.toContain("Less than");
+  });
+
+  it("keeps the local workspace advice when it is not a Cloud Computer", async () => {
+    const { container } = await mount("none", true);
+    expect(text(container)).toContain("Ask an agent to show what you can clear.");
+    expect(text(container)).not.toContain("Write to us");
   });
 
   it("shows the Ubuntu warning and folder names separately from what is sent", async () => {

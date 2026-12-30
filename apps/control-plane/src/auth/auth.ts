@@ -19,7 +19,7 @@ import {
   type NativeOAuthApplication,
 } from "@opensteer/core";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
 import type { Kysely, Transaction } from "kysely";
@@ -92,6 +92,27 @@ function accountSessionCookieName(publicOrigin: URL): string {
   return publicOrigin.protocol === "https:" ? "__Host-opensteer.account" : "opensteer.account";
 }
 
+const signInScopes = ["openid", "email", "profile"];
+
+// Keep the provider identity. Apple's refresh token is used for Account deletion.
+function signInAccount(account: {
+  providerId?: string | undefined;
+  scope?: string | null | undefined;
+}) {
+  const granted = account.scope?.split(/[\s,]+/u);
+  return {
+    data: {
+      idToken: undefined,
+      accessToken: undefined,
+      accessTokenExpiresAt: undefined,
+      ...(account.providerId === "apple"
+        ? {}
+        : { refreshToken: undefined, refreshTokenExpiresAt: undefined }),
+      scope: signInScopes.filter((scope) => granted?.includes(scope)).join(",") || undefined,
+    },
+  };
+}
+
 export function createControlPlaneAuth(
   database: Kysely<ControlPlaneDatabaseSchema>,
   config: ControlPlaneAuthConfig,
@@ -118,9 +139,6 @@ export function createControlPlaneAuth(
       readonly companyId?: string | null;
     } | null;
   };
-  // The provider's ID token names the person and is needed only while they sign in. Better Auth
-  // seals the other tokens and would keep this one as it came.
-  const withoutIdToken = { data: { idToken: undefined } };
   const auth = betterAuth({
     account: {
       // Account records can predate their first Google or Apple sign-in, so a provider links its
@@ -174,6 +192,18 @@ export function createControlPlaneAuth(
     // Without it a failed sign-in goes to the Account's root, and from there to the website.
     onAPIError: { errorURL: new URL(signInFailedPath, config.publicOrigin).toString() },
     database: databaseOption,
+    hooks: {
+      before: createAuthMiddleware(async (context) => {
+        if (
+          context.path === "/sign-in/social" &&
+          (context.body?.provider === "google" || context.body?.provider === "apple")
+        ) {
+          context.body.scopes = [];
+          context.body.additionalParams = undefined;
+          context.body.loginHint = undefined;
+        }
+      }),
+    },
     databaseHooks: {
       account: {
         create: {
@@ -188,10 +218,10 @@ export function createControlPlaneAuth(
                 code: companySignInErrors.companyAccount,
                 message: "This Account signs in with its company",
               });
-            return withoutIdToken;
+            return signInAccount(account);
           },
         },
-        update: { before: async () => withoutIdToken },
+        update: { before: async (account) => signInAccount(account) },
       },
       session: {
         create: {
@@ -232,7 +262,11 @@ export function createControlPlaneAuth(
       "/change-email",
       "/change-password",
       "/delete-user",
+      "/account-info",
+      "/get-access-token",
+      "/list-accounts",
       "/link-social",
+      "/refresh-token",
       "/reset-password",
       "/request-password-reset",
       "/set-password",
@@ -380,6 +414,9 @@ export function createControlPlaneAuth(
             google: {
               clientId: config.googleClientId,
               clientSecret: config.googleClientSecret,
+              disableDefaultScope: true,
+              scope: signInScopes,
+              includeGrantedScopes: false,
               // Account selection preserves explicit interaction;
               // the Opensteer authorization server remains the freshness
               // authority for prompt=login.
@@ -663,6 +700,7 @@ async function requireSignIn(
       "grant.authTime",
     ])
     .where("account.id", "=", accountId)
+    .where("account.cloudStopped", "=", false)
     .orderBy("grant.createdAt", "desc")
     .limit(1)
     .executeTakeFirst();

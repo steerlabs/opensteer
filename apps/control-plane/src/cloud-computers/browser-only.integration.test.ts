@@ -100,6 +100,21 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     expect(await person.open()).toEqual({ url: page });
     return person;
   }
+  it("keeps an earlier browser stop across a whole Account stop", async () => {
+    const person = await resident();
+    const { id } = person.account;
+    await only("stop", person.address);
+    await operator("stop", id);
+    await operator("stop", id);
+    await expect(only("resume", person.address)).rejects.toMatchObject(conflict);
+    await operator("unstop", id);
+    await operator("unstop", id);
+    expect(await cloud.browserOnly.isStopped(id)).toBe(true);
+    expect(await person.row()).toMatchObject({ operatorSuspension: "stopped", state: "suspended" });
+    await only("resume", person.address);
+    expect(await person.row()).toMatchObject({ state: "active" });
+  });
+
   const browsersOf = async (person: Guest) =>
     db
       .selectFrom("cloudComputerBrowsers")
@@ -192,9 +207,14 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
       settings: { places: 0, browsersEach: 1, days: 56, terms: null, paused: false, taken: 0 },
       in: [],
       endingSoon: [],
+      asOf: f.now,
+      giftDates: [],
+      giftsToTakeBack: [],
+      giftsToDelete: [],
       stopped: [],
       invited: [],
       waiting: [],
+      waitingForComputer: [],
       deleting: [],
       stillRunning: [],
     });
@@ -582,6 +602,10 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     expect(await place(second, "computer")).toMatchObject({ number: 2 });
     expect(await place(second, "browser")).toMatchObject({ number: 1 });
     expect(await place(first, "browser")).toBeNull();
+    expect(await only("list")).toMatchObject({
+      waiting: [{ address: second.address }],
+      waitingForComputer: [{ address: first.address }, { address: second.address }],
+    });
     await door.line(first.account.id, "computer", false);
     expect(await place(first, "computer")).toBeNull();
     // It only ever falls.
@@ -602,7 +626,10 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
       expect(await place(second, of), of).toBeNull();
       expect(await place(third, of), of).toMatchObject({ number: 1 });
     }
-    expect(await only("list")).toMatchObject({ waiting: [{ address: third.address }] });
+    expect(await only("list")).toMatchObject({
+      waiting: [{ address: third.address }],
+      waitingForComputer: [{ address: third.address }],
+    });
     // Nor when they give it back: they have left, and get a new turn when they ask again.
     f.now = new Date(+f.now + 1000);
     await cloud.mutate(got, "delete");
@@ -620,8 +647,104 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     // Waiting for a computer is no invitation to a browser.
     expect(await only("list")).toMatchObject({
       waiting: [{ address: third.address }, { address: second.address }],
+      waitingForComputer: [{ address: third.address }, { address: second.address }],
       invited: [],
     });
+  });
+
+  it("reads tied computer places in the same order people see on the page", async () => {
+    const door = cloud.browserOnly;
+    const people = [await f.createAccount(), await f.createAccount()].sort((a, b) =>
+      a.id < b.id ? -1 : 1,
+    );
+    const since = f.now;
+    for (const person of [...people].reverse()) await door.line(person.id, "computer", true);
+    f.now = new Date(+since + day);
+    await door.line(people[0]!.id, "computer", true);
+    const rows = () => db.selectFrom("admissions").selectAll().orderBy("email").execute();
+    const before = await rows();
+    const waitingForComputer = people.map((person) => ({ address: address(person), since }));
+    expect(await only("list")).toMatchObject({ waitingForComputer, waiting: [] });
+    expect(await only("list")).toMatchObject({ waitingForComputer, waiting: [] });
+    expect(await rows()).toEqual(before);
+    for (const [index, person] of people.entries())
+      expect(await door.place(person.id, "computer")).toEqual({ number: index + 1, since });
+    // The page names the current address. A change of address leaves their turn alone.
+    const first = db.updateTable("users").where("id", "=", people[0]!.id);
+    await first.set({ email: "new@example.test" }).execute();
+    expect(await only("list")).toMatchObject({
+      waitingForComputer: [{ address: "new@example.test" }, { address: address(people[1]!) }],
+    });
+    await first.set({ emailVerified: false }).execute();
+    expect(await only("list")).toMatchObject({
+      waitingForComputer: [{ address: null }, { address: address(people[1]!) }],
+    });
+  });
+
+  it("keeps a place in line for 200 days and removes it as soon as the person leaves", async () => {
+    const door = cloud.browserOnly;
+    const first = await f.createAccount();
+    const second = await f.createAccount();
+    await door.line(first.id, "computer", true);
+    f.now = new Date(+f.now + 1000);
+    await door.line(second.id, "computer", true);
+    const place = { number: 2, since: f.now };
+    expect(await door.place(second.id, "computer")).toEqual(place);
+    const invitedAt = f.now;
+    // The first person also had an invitation that ended while they waited.
+    await db
+      .updateTable("admissions")
+      .set({ invitedAt: f.now, invitedUntil: new Date(+f.now + day) })
+      .where("accountId", "=", first.id)
+      .execute();
+    expect(await only("list")).toMatchObject({
+      waitingForComputer: [{ address: address(second), since: place.since }],
+    });
+    f.now = new Date(+f.now + 200 * day);
+    await billing();
+    expect(await only("list")).toMatchObject({
+      waitingForComputer: [
+        { address: address(first), invitedAt },
+        { address: address(second), invitedAt: null },
+      ],
+    });
+    expect(await door.place(first.id, "computer")).toMatchObject({ number: 1 });
+    expect(await door.place(second.id, "computer")).toEqual(place);
+    await door.line(second.id, "computer", false);
+    expect(await door.place(second.id, "computer")).toBeNull();
+    expect(await db.selectFrom("admissions").select("accountId").execute()).toEqual([
+      { accountId: first.id },
+    ]);
+    await db.deleteFrom("users").where("id", "=", first.id).execute();
+    expect(await db.selectFrom("admissions").select("accountId").execute()).toEqual([]);
+  });
+
+  it("counts thirty days from an unused computer invitation's end", async () => {
+    const expired = await f.createAccount();
+    const stopped = await f.createAccount();
+    const agreed = await f.createAccount();
+    const until = new Date(+f.now + 14 * day);
+    for (const person of [expired, stopped, agreed])
+      await db
+        .insertInto("admissions")
+        .values({
+          email: address(person),
+          what: "computer",
+          accountId: person.id,
+          invitedAt: f.now,
+          invitedUntil: until,
+          agreedTo: person === agreed ? terms : null,
+        })
+        .execute();
+    await only("stop", stopped.id);
+    const records = async () =>
+      (await db.selectFrom("admissions").select("accountId").execute()).map((row) => row.accountId);
+    f.now = new Date(+until + 30 * day);
+    await billing();
+    expect(await records()).toHaveLength(3);
+    f.now = new Date(+f.now + 1);
+    await billing();
+    expect((await records()).sort()).toEqual([stopped.id, agreed.id].sort());
   });
 
   it("stops one person at once and for good, and gives everything back", async () => {
@@ -1058,8 +1181,9 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     await only("stop", "never@gmail.com");
     const day56 = (await person.ask("GET", "access")).endsAt;
     expect(Math.round((Date.parse(day56) - +f.now) / day)).toBe(56);
-    await only("until", person.address, "2027-01-05");
-    const endsAt = new Date("2027-01-05T00:00:00Z");
+    const endsAt = new Date(+f.now + 7 * day);
+    endsAt.setUTCHours(0, 0, 0, 0);
+    await only("until", person.address, endsAt.toISOString().slice(0, 10));
     expect(await only("list")).toEqual({
       settings: { places: 100, browsersEach: 1, days: 56, terms, paused: false, taken: 2 },
       in: [
@@ -1075,7 +1199,11 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
         },
         expect.objectContaining({ address: bad.address, state: "off" }),
       ],
-      endingSoon: +endsAt - +f.now <= 14 * day ? [{ address: person.address, endsAt }] : [],
+      endingSoon: [{ what: "browser", address: person.address, endsAt }],
+      asOf: f.now,
+      giftDates: [],
+      giftsToTakeBack: [],
+      giftsToDelete: [],
       stopped: [
         { address: bad.address, since: expect.any(Date) },
         { address: "never@gmail.com", since: expect.any(Date) },
@@ -1085,6 +1213,7 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
         { address: "never@gmail.com", until: expect.any(Date) },
       ],
       waiting: [],
+      waitingForComputer: [],
       deleting: [],
       stillRunning: [
         {

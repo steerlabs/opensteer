@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 
-import { cantOpenWords } from "@opensteer/client/computers";
+import { cantOpenWords, CloudComputerClient } from "@opensteer/client/computers";
+import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
 import {
   MockCloudComputerAccount,
   mockCloudComputerAddress,
+  mockCloudComputerId,
   mockMainComputerStatus,
   mockCloudComputerDeploymentId,
   type MockCloudComputerScene,
@@ -745,6 +747,34 @@ describe("the front door", () => {
       expect(app.container.textContent).not.toContain("Please try again later.");
       expect(app.bridge.refreshDirectory).toHaveBeenCalledOnce();
       expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("opens the computer page for an ended gift on a new Mac", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "lapsed" });
+    try {
+      const read = await new MockCloudComputerAccount("lapsed").read();
+      if (!read.ok) throw new Error("Expected a lapsed computer");
+      app.bridge.cloudComputerRead.mockResolvedValue({
+        ok: true,
+        data: {
+          ...read.data,
+          computers: read.data.computers.map((view) => ({
+            ...view,
+            given: true as const,
+            reason: "Opensteer ended this Cloud Computer.",
+          })),
+        },
+      });
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(app.container.textContent).toContain("Opensteer ended this Cloud Computer.");
+      expect(app.container.textContent).not.toMatch(/Manage billing|payment|subscription/iu);
+      await act(async () => app.button("Open the Opensteer website").click());
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledWith({
+        url: "https://app.opensteer.example/cloud-computer",
+      });
     } finally {
       await app.close();
     }
@@ -2323,7 +2353,649 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
-  it("says a Cloud Computer and its subscription stay when a new Opensteer starts here", async () => {
+  const browserLoss =
+    "If you start new and later switch to your Cloud Computer, the browser on it is deleted, with its sign-ins.";
+
+  it.each(["left", "given", "waiting", "recovered", "changed", "late"] as const)(
+    "warns before replacing a Mac only for a Cloud Computer it left (%s)",
+    async (kind) => {
+      const old = cloudRow("offline");
+      const read = await new MockCloudComputerAccount(
+        kind === "waiting" ? "waiting" : "lapsed",
+        old.id,
+      ).read();
+      if (!read.ok) throw new Error("Expected the Cloud Computer list");
+      const listed = Promise.withResolvers<void>();
+      let first = true;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [old],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: old.id,
+              computerName: "Studio Mac",
+              computerKind: "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            if (first) {
+              first = false;
+              if (kind === "recovered")
+                return { ok: false, failure: { kind: "unavailable", message: "Unavailable" } };
+              if (kind === "changed") return { ok: true, data: { ...read.data, computers: [] } };
+            } else if (kind === "late") {
+              throw new Error("The dialog read failed before the window answered");
+            }
+            await listed.promise;
+            return {
+              ok: true,
+              data: {
+                ...read.data,
+                computers: read.data.computers.map((view) =>
+                  kind === "waiting"
+                    ? view
+                    : {
+                        ...view,
+                        left: true as const,
+                        ...(kind === "given" ? { given: true as const } : {}),
+                      },
+                ),
+              },
+            };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        await act(async () => mac.button("Can’t wake it?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (kind === "late") {
+          expect(mac.text()).not.toContain(browserLoss);
+        } else {
+          expect.soft(mac.button("Delete and start new").disabled).toBe(true);
+          expect.soft(mac.text()).toContain("Checking Cloud Computer settings…");
+        }
+        await act(async () => listed.resolve());
+        const dialog = document.querySelector('[role="dialog"]');
+        expect(dialog?.textContent?.includes(browserLoss)).toBe(
+          kind !== "given" && kind !== "waiting" && kind !== "late",
+        );
+        if (kind === "waiting") {
+          expect(dialog?.textContent).toContain(
+            "Your Cloud Computer isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+          );
+          expect(dialog?.textContent).toContain(
+            "Any browser and sign-ins on your Cloud Computer will be deleted.",
+          );
+          expect(dialog?.textContent).not.toContain("sets it up as your new");
+          expect(dialog?.textContent).not.toContain("files on it outside Opensteer");
+        }
+        if (kind === "late") {
+          expect(dialog?.textContent).toContain("couldn’t check");
+          expect(dialog?.textContent).toContain("could delete its browser and sign-ins");
+        }
+        expect(mac.button("Delete and start new").disabled).toBe(false);
+        expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+      } finally {
+        listed.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  const endedComputer = (deploymentId: DeploymentAccessDeployment["id"]) =>
+    ({
+      id: mockCloudComputerId,
+      deploymentId,
+      egress: "assigned",
+      status: "suspended",
+      reason: "Your subscription ended.",
+      reasonCode: "cloud-computer-billing-problem",
+      canResubscribe: true,
+      lapseDeletesAt: "2027-01-27T00:00:00.000Z",
+    }) as const;
+
+  const deletionNotice =
+    "This Cloud Computer is already marked for deletion. Starting new won’t change that.";
+  const deletingComputer = (deploymentId: DeploymentAccessDeployment["id"], started: boolean) =>
+    ({
+      id: mockCloudComputerId,
+      deploymentId,
+      egress: "assigned",
+      status: "needs_attention",
+      reason: started
+        ? "Cloud Computer deletion is in progress."
+        : "Deletion is waiting for Stripe cancellation.",
+      reasonCode: "cloud-computer-deletion-pending",
+      deletion: {
+        requestedAt: "2026-12-28T00:00:10.000Z",
+        startedAt: started ? "2026-12-28T00:00:11.000Z" : null,
+        computerDestroyedAt: null,
+        backupsUnreadableAt: null,
+        storedBackupDataRemovedAt: null,
+      },
+    }) as const;
+
+  it.each([
+    ["failed", "before", "active"],
+    ["failed", "after", "active"],
+    ["failed", "before", "ended"],
+    ["failed", "after", "ended"],
+    ["active", "before", "ended"],
+    ["active", "after", "ended"],
+    ["ended", "before", "active"],
+    ["ended", "after", "active"],
+    ["ended", "before", "requested"],
+    ["ended", "after", "requested"],
+    ["ended", "before", "deleting"],
+    ["ended", "after", "deleting"],
+    ["failed", "before", "requested"],
+    ["failed", "after", "deleting"],
+    ["active", "before", "deleting"],
+    ["active", "after", "requested"],
+  ])(
+    "updates billing when the %s Start new answer arrives %s the later poll (%s)",
+    async (answer, order, state) => {
+      const deleting = state === "requested" || state === "deleting";
+      const cloud = cloudRow("offline");
+      const read = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!read.ok) throw new Error("Expected a ready computer");
+      const ended = {
+        ok: true as const,
+        data: { ...read.data, computers: [endedComputer(cloud.id)] },
+      };
+      const check = Promise.withResolvers<void>();
+      let reads = 0;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            if (++reads === 2) {
+              await check.promise;
+              if (answer === "active") return read;
+              if (answer === "ended") return ended;
+              return { ok: false, failure: { kind: "unavailable", message: "Unavailable" } };
+            }
+            if (reads === 3 && state === "ended") return ended;
+            if (reads === 3 && deleting)
+              return {
+                ok: true,
+                data: {
+                  ...read.data,
+                  computers: [deletingComputer(cloud.id, state === "deleting")],
+                },
+              };
+            return {
+              ok: true,
+              data: {
+                ...read.data,
+                computers: read.data.computers.map((view) => ({ ...view, silent: true as const })),
+              },
+            };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        expect(reads).toBe(2);
+        expect(mac.button("Delete and start new").disabled).toBe(true);
+        if (order === "before") {
+          await act(async () => check.resolve());
+          expect(mac.text().includes("couldn’t check billing")).toBe(answer === "failed");
+          expect(mac.text().includes(browserLoss)).toBe(answer !== "failed");
+          expect(mac.text().includes("subscription goes on")).toBe(answer === "active");
+          expect(mac.text().includes("Your subscription ended.")).toBe(answer === "ended");
+        }
+        await act(async () => vi.advanceTimersByTimeAsync(30_000));
+        expect(reads).toBe(3);
+        if (order === "after") {
+          expect(mac.button("Delete and start new").disabled).toBe(true);
+          await act(async () => check.resolve());
+        }
+        expect.soft(mac.text().includes("subscription goes on")).toBe(state === "active");
+        expect.soft(mac.text().includes(deletionNotice)).toBe(deleting);
+        expect.soft(mac.text().includes(browserLoss)).toBe(!deleting);
+        expect(mac.text()).not.toContain("couldn’t check billing");
+        expect(mac.text().includes("Your subscription ended.")).toBe(state === "ended");
+        expect(mac.button("Delete and start new").disabled).toBe(false);
+        expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+      } finally {
+        check.resolve();
+        vi.useRealTimers();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each(["before", "after"])(
+    "keeps billing unknown if a Settings action fails %s the Start new read",
+    async (order) => {
+      const cloud = cloudRow("offline");
+      const previous = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!previous.ok) throw new Error("Expected a ready computer");
+      const check = Promise.withResolvers<void>();
+      const action = Promise.withResolvers<void>();
+      const failure = {
+        ok: false,
+        failure: { kind: "unavailable", message: "Unavailable" },
+      } as const;
+      let reads = 0;
+      // Drive the same window client as Settings, even after the away screen takes over.
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "Cloud Computer",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            if (++reads !== 2) return previous;
+            await check.promise;
+            return failure;
+          },
+          cloudComputerAct: async () => {
+            await action.promise;
+            return failure;
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        let work: Promise<boolean>;
+        await act(async () => {
+          work = store.act({
+            id: mockCloudComputerId,
+            action: "workspace",
+            request: { revision: 1, change: { kind: "start" } },
+          });
+        });
+        expect(store.getSnapshot().pending).toBe("workspace");
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (order === "after") await act(async () => check.resolve());
+        await act(async () => {
+          action.resolve();
+          expect(await work).toBe(false);
+        });
+        if (order === "before") await act(async () => check.resolve());
+        expect(reads).toBe(2);
+        expect(mac.text()).toContain("couldn’t check billing");
+        expect(mac.text()).not.toContain("subscription goes on");
+        expect(mac.text()).not.toContain(browserLoss);
+        // A real list read can legitimately return the very same array.
+        await act(async () => store.refresh());
+        expect(reads).toBe(3);
+        expect(mac.text()).toContain(browserLoss);
+        expect(mac.text()).toContain("subscription goes on");
+        expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+      } finally {
+        started.mockRestore();
+        action.resolve();
+        check.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each(["paid", "ended", "given", "own browser", "unavailable", "requested", "deleting"])(
+    "describes the %s Cloud Computer when starting new",
+    async (kind) => {
+      const cloud = cloudRow("offline");
+      const read = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!read.ok) throw new Error("Expected a ready computer");
+      const initial = Promise.withResolvers<void>();
+      let first = true;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            // An older window read may still be on the way when the dialog checks billing.
+            if (kind === "ended" && first) {
+              first = false;
+              await initial.promise;
+              return read;
+            }
+            if (kind === "requested" || kind === "deleting")
+              return {
+                ok: true,
+                data: {
+                  ...read.data,
+                  computers: [deletingComputer(cloud.id, kind === "deleting")],
+                },
+              };
+            return kind === "unavailable"
+              ? { ok: false, failure: { kind: "unavailable", message: "Unavailable" } }
+              : {
+                  ok: true,
+                  data: {
+                    ...read.data,
+                    computers:
+                      kind === "ended"
+                        ? [endedComputer(cloud.id)]
+                        : read.data.computers.map((view) => ({
+                            ...view,
+                            deploymentId: cloud.id,
+                            ...(kind === "given" ? { given: true as const } : {}),
+                            ...(kind === "own browser" ? { ownBrowser: true as const } : {}),
+                          })),
+                  },
+                };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      // A Cloud Computer never sleeps: it isn't responding, and its help says what does help.
+      expect(mac.text()).toContain("Your Cloud Computer isn’t responding");
+      expect(mac.text()).not.toContain("Can’t wake it?");
+      await act(async () => mac.button("Still not working?").click());
+      expect.soft(mac.text()).toContain("We haven’t checked your latest files yet.");
+      await act(async () => mac.button("Start new on this computer…").click());
+      expect(mac.text()).toContain(
+        "The Opensteer on your Cloud Computer is deleted from your account, with its tasks, automations and files.",
+      );
+      const dialog = document.querySelector('[role="dialog"]');
+      expect
+        .soft(dialog?.textContent?.includes(browserLoss))
+        .toBe(kind === "paid" || kind === "ended");
+      if (kind === "ended") {
+        expect(dialog?.textContent).toContain("Your subscription ended.");
+        await act(async () => initial.resolve());
+        expect.soft(dialog?.textContent).not.toContain("subscription goes on");
+        expect
+          .soft(dialog?.textContent)
+          .toContain(
+            "Your subscription ended. Starting new won’t restart it or delete the Cloud Computer itself.",
+          );
+      } else if (kind === "requested" || kind === "deleting") {
+        expect.soft(dialog?.textContent).not.toMatch(/subscription|isn’t deleted/iu);
+        expect.soft(dialog?.textContent).toContain(deletionNotice);
+      } else if (kind === "paid" || kind === "own browser") {
+        expect(mac.text()).toContain(
+          "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+        );
+      } else if (kind === "unavailable") {
+        expect(mac.text()).not.toContain("isn’t deleted");
+        expect(mac.text()).not.toMatch(/subscription|nothing to pay/iu);
+        expect(mac.text()).toContain(
+          "We couldn’t check billing or whether this Cloud Computer is deleted.",
+        );
+        expect(mac.text()).toContain("could be deleted");
+      } else {
+        expect(mac.text()).toContain("The Cloud Computer itself isn’t deleted.");
+        expect(mac.text()).not.toMatch(/subscription|nothing to pay/iu);
+      }
+      expect(mac.text()).not.toContain("disk");
+      expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+      await mac.close();
+    },
+  );
+
+  it.each(["vm-destroyed", "already-deleted", "empty-list"] as const)(
+    "reader hole 1: Cloud static %s never claims isn’t deleted or couldn’t check billing",
+    async (kind) => {
+      const cloud = cloudRow("offline");
+      const base = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!base.ok) throw new Error("Expected a ready computer");
+      const computers =
+        kind === "empty-list"
+          ? []
+          : kind === "already-deleted"
+            ? [
+                {
+                  id: mockCloudComputerId,
+                  egress: "unavailable" as const,
+                  status: "deleted" as const,
+                },
+              ]
+            : [
+                {
+                  id: mockCloudComputerId,
+                  egress: "unavailable" as const,
+                  status: "needs_attention" as const,
+                  reason: "Cloud Computer deletion is in progress.",
+                  reasonCode: "cloud-computer-deletion-pending" as const,
+                  deletion: {
+                    requestedAt: "2026-12-28T00:00:10.000Z",
+                    startedAt: "2026-12-28T00:00:11.000Z",
+                    computerDestroyedAt: "2026-12-28T00:01:00.000Z",
+                    backupsUnreadableAt: null,
+                    storedBackupDataRemovedAt: null,
+                  },
+                },
+              ];
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => ({ ok: true, data: { ...base.data, computers } }),
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).not.toContain("isn’t deleted");
+        expect(text).not.toContain("couldn’t check");
+        expect(text).not.toContain(browserLoss);
+        expect(text).toContain(
+          kind === "vm-destroyed"
+            ? deletionNotice
+            : kind === "already-deleted"
+              ? "This Cloud Computer is already deleted."
+              : "No Cloud Computer is on your account.",
+        );
+      } finally {
+        await mac.close();
+      }
+    },
+  );
+
+  it.each([
+    ["vm-destroyed", "before"],
+    ["vm-destroyed", "after"],
+    ["already-deleted", "before"],
+    ["already-deleted", "after"],
+    ["left", "before"],
+    ["left", "after"],
+  ] as const)(
+    "reader hole 1: Cloud follows the computer by id to %s when deploymentId clears (%s)",
+    async (next, order) => {
+      const cloud = cloudRow("offline");
+      const base = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!base.ok) throw new Error("Expected a ready computer");
+      const nextComputers =
+        next === "already-deleted"
+          ? [
+              {
+                id: mockCloudComputerId,
+                egress: "unavailable" as const,
+                status: "deleted" as const,
+              },
+            ]
+          : next === "left"
+            ? [
+                {
+                  id: mockCloudComputerId,
+                  egress: "assigned" as const,
+                  status: "suspended" as const,
+                  reason: "Opensteer moved to another computer.",
+                  reasonCode: "cloud-computer-billing-problem" as const,
+                  left: true as const,
+                },
+              ]
+            : [
+                {
+                  id: mockCloudComputerId,
+                  egress: "unavailable" as const,
+                  status: "needs_attention" as const,
+                  reason: "Cloud Computer deletion is in progress.",
+                  reasonCode: "cloud-computer-deletion-pending" as const,
+                  deletion: {
+                    requestedAt: "2026-12-28T00:00:10.000Z",
+                    startedAt: "2026-12-28T00:00:11.000Z",
+                    computerDestroyedAt: "2026-12-28T00:01:00.000Z",
+                    backupsUnreadableAt: null,
+                    storedBackupDataRemovedAt: null,
+                  },
+                },
+              ];
+      const dialogGate = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 2) {
+              await dialogGate.promise;
+              return base;
+            }
+            if (reads === 3) return { ok: true, data: { ...base.data, computers: nextComputers } };
+            return base;
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (order === "before") await act(async () => dialogGate.resolve());
+        await act(async () => store.refresh());
+        if (order === "after") await act(async () => dialogGate.resolve());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).not.toContain("subscription goes on");
+        expect(text.includes(browserLoss)).toBe(next === "left");
+        expect(text).toContain(
+          next === "vm-destroyed"
+            ? deletionNotice
+            : next === "already-deleted"
+              ? "This Cloud Computer is already deleted."
+              : "Your subscription ended. Starting new won’t restart it or delete the Cloud Computer itself.",
+        );
+      } finally {
+        started.mockRestore();
+        dialogGate.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it("reader hole 2: Mac warns that checking failed and a Cloud Computer browser could go when Account does not answer", async () => {
+    const old = cloudRow("offline");
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [old],
+        mainComputer: standing({
+          startNew: {
+            deploymentId: old.id,
+            computerName: "Studio Mac",
+            computerKind: "mac",
+            lastSeenAt: "2026-12-01T12:00:00.000Z",
+          },
+        }),
+      }),
+      {
+        cloudComputerRead: async () => ({
+          ok: false,
+          failure: { kind: "unavailable", message: "Unavailable" },
+        }),
+        cloudComputerAct: async () => {
+          throw new Error("Unexpected action");
+        },
+      },
+    );
+    try {
+      await act(async () => mac.button("Can’t wake it?").click());
+      await act(async () => mac.button("Start new on this computer…").click());
+      const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(text).toContain(
+        "We couldn’t check whether you have a Cloud Computer. Check Cloud Computer settings before you continue.",
+      );
+      expect(text).toContain(
+        "If you have a Cloud Computer, starting new could delete its browser and sign-ins.",
+      );
+      expect(text).not.toContain("isn’t deleted");
+      expect(mac.button("Delete and start new").disabled).toBe(false);
+    } finally {
+      await mac.close();
+    }
+  });
+
+  it("reader hole 3: Cloud never claims isn’t deleted and warns browser could go when Account does not answer", async () => {
     const cloud = cloudRow("offline");
     const mac = await app(
       snapshot({
@@ -2338,22 +3010,583 @@ describe("the main computer's entry screens", () => {
           },
         }),
       }),
+      {
+        cloudComputerRead: async () => ({
+          ok: false,
+          failure: { kind: "unavailable", message: "Unavailable" },
+        }),
+        cloudComputerAct: async () => {
+          throw new Error("Unexpected action");
+        },
+      },
     );
-    // A Cloud Computer never sleeps: it isn't responding, and its help says what does help.
-    expect(mac.text()).toContain("Your Cloud Computer isn’t responding");
-    expect(mac.text()).not.toContain("Can’t wake it?");
-    await act(async () => mac.button("Still not working?").click());
-    await act(async () => mac.button("Start new on this computer…").click());
-    expect(mac.text()).toContain(
-      "The Opensteer on your Cloud Computer is deleted from your account, with its tasks, automations and files.",
-    );
-    expect(mac.text()).toContain(
-      "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
-    );
-    expect(mac.text()).not.toContain("disk");
-    expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
-    await mac.close();
+    try {
+      await act(async () => mac.button("Still not working?").click());
+      await act(async () => mac.button("Start new on this computer…").click());
+      const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(text).not.toContain("isn’t deleted");
+      expect(text).toContain(
+        "We couldn’t check billing or whether this Cloud Computer is deleted. Check Cloud Computer settings before you continue.",
+      );
+      expect(text).toContain(
+        "If you start new and later switch to your Cloud Computer, its browser and sign-ins could be deleted.",
+      );
+      expect(mac.button("Delete and start new").disabled).toBe(false);
+    } finally {
+      await mac.close();
+    }
   });
+
+  it.each(["waiting-for-opensteer", "preparing", "own-browser", "given"] as const)(
+    "reader hole 4: Mac warns about a waiting Cloud Computer (%s)",
+    async (kind) => {
+      const old = cloudRow("offline");
+      const base = await new MockCloudComputerAccount("waiting", old.id).read();
+      if (!base.ok) throw new Error("Expected a waiting computer");
+      const computers =
+        kind === "preparing"
+          ? [
+              {
+                id: mockCloudComputerId,
+                egress: "pending" as const,
+                status: "preparing" as const,
+                adoptsDeploymentId: old.id,
+              },
+            ]
+          : base.data.computers.map((view) => ({
+              ...view,
+              ...(kind === "own-browser" ? { ownBrowser: true as const } : {}),
+              ...(kind === "given" ? { given: true as const } : {}),
+            }));
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [old],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: old.id,
+              computerName: "Studio Mac",
+              computerKind: "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => ({ ok: true, data: { ...base.data, computers } }),
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        await act(async () => mac.button("Can’t wake it?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).toContain(
+          kind === "given"
+            ? "Your Cloud Computer isn’t deleted."
+            : "Your Cloud Computer isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+        );
+        expect(text).not.toContain("sets it up as your new");
+        expect(text).not.toContain("files on it outside Opensteer");
+        expect(text.includes("subscription goes on")).toBe(kind !== "given");
+        expect(
+          text.includes("Any browser and sign-ins on your Cloud Computer will be deleted."),
+        ).toBe(kind === "waiting-for-opensteer" || kind === "preparing");
+        expect(text).not.toContain(browserLoss);
+      } finally {
+        await mac.close();
+      }
+    },
+  );
+
+  it.each([
+    ["ended-to-given", "before"],
+    ["ended-to-given", "after"],
+    ["given-to-paid", "before"],
+    ["given-to-paid", "after"],
+  ] as const)(
+    "reader hole 5: Cloud updates %s transition cleanly (%s)",
+    async (transition, order) => {
+      const cloud = cloudRow("offline");
+      const base = await new MockCloudComputerAccount("ready", cloud.id).read();
+      if (!base.ok) throw new Error("Expected a ready computer");
+      const paidView = base.data.computers[0]!;
+      const givenView = { ...paidView, given: true as const };
+      const firstComputers =
+        transition === "ended-to-given" ? [endedComputer(cloud.id)] : [givenView];
+      const nextComputers = transition === "ended-to-given" ? [givenView] : [paidView];
+      const dialogGate = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 2) {
+              await dialogGate.promise;
+              return { ok: true, data: { ...base.data, computers: firstComputers } };
+            }
+            if (reads === 3) return { ok: true, data: { ...base.data, computers: nextComputers } };
+            return { ok: true, data: { ...base.data, computers: firstComputers } };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (order === "before") await act(async () => dialogGate.resolve());
+        await act(async () => store.refresh());
+        if (order === "after") await act(async () => dialogGate.resolve());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        if (transition === "ended-to-given") {
+          expect(text).toContain("The Cloud Computer itself isn’t deleted.");
+          expect(text).not.toContain("subscription goes on");
+          expect(text).not.toContain("Your subscription ended.");
+          expect(text).not.toContain(browserLoss);
+        } else {
+          expect(text).toContain(
+            "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+          );
+          expect(text).toContain(browserLoss);
+        }
+      } finally {
+        started.mockRestore();
+        dialogGate.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each([
+    ["mac-left-to-deleted", "before"],
+    ["mac-left-to-deleted", "after"],
+    ["mac-empty-to-left", "before"],
+    ["mac-empty-to-left", "after"],
+    ["mac-empty-to-waiting", "before"],
+    ["mac-empty-to-waiting", "after"],
+    ["cloud-empty-to-paid", "before"],
+    ["cloud-empty-to-paid", "after"],
+  ] as const)(
+    "reader hole 6: applies newer window poll after a succeeded dialog read (%s, %s)",
+    async (scenario, order) => {
+      const target = cloudRow("offline");
+      const readyBase = await new MockCloudComputerAccount("ready", target.id).read();
+      const lapsedBase = await new MockCloudComputerAccount("lapsed", target.id).read();
+      const waitingBase = await new MockCloudComputerAccount("waiting", target.id).read();
+      if (!readyBase.ok || !lapsedBase.ok || !waitingBase.ok)
+        throw new Error("Expected mock Cloud Computer lists");
+      const isCloud = scenario.startsWith("cloud-");
+      const leftList = lapsedBase.data.computers.map((view) => ({ ...view, left: true as const }));
+      const firstComputers = scenario === "mac-left-to-deleted" ? leftList : [];
+      const nextComputers =
+        scenario === "mac-left-to-deleted"
+          ? [
+              {
+                id: mockCloudComputerId,
+                egress: "unavailable" as const,
+                status: "deleted" as const,
+              },
+            ]
+          : scenario === "mac-empty-to-left"
+            ? leftList
+            : scenario === "mac-empty-to-waiting"
+              ? waitingBase.data.computers
+              : readyBase.data.computers;
+      const dialogGate = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [target],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: target.id,
+              computerName: isCloud ? "k7q2" : "Studio Mac",
+              computerKind: isCloud ? "cloud-computer" : "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 2) {
+              await dialogGate.promise;
+              return { ok: true, data: { ...readyBase.data, computers: firstComputers } };
+            }
+            if (reads === 3)
+              return { ok: true, data: { ...readyBase.data, computers: nextComputers } };
+            return { ok: true, data: { ...readyBase.data, computers: firstComputers } };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () =>
+          mac.button(isCloud ? "Still not working?" : "Can’t wake it?").click(),
+        );
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (order === "before") await act(async () => dialogGate.resolve());
+        await act(async () => store.refresh());
+        if (order === "after") await act(async () => dialogGate.resolve());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        if (scenario === "mac-left-to-deleted") {
+          expect(text).not.toContain(browserLoss);
+        } else if (scenario === "mac-empty-to-left") {
+          expect(text).toContain(browserLoss);
+        } else if (scenario === "mac-empty-to-waiting") {
+          expect(text).toContain(
+            "Your Cloud Computer isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+          );
+          expect(text).toContain(
+            "Any browser and sign-ins on your Cloud Computer will be deleted.",
+          );
+          expect(text).not.toContain("sets it up as your new");
+          expect(text).not.toContain("files on it outside Opensteer");
+        } else {
+          expect(text).toContain("subscription goes on");
+          expect(text).toContain(browserLoss);
+          expect(text).not.toContain("couldn’t check");
+        }
+      } finally {
+        started.mockRestore();
+        dialogGate.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each(["cloud", "mac"] as const)(
+    "reader hole 7: failed dialog read ignores a stale pre-dialog window poll (%s)",
+    async (kind) => {
+      const target = cloudRow("offline");
+      const readyBase = await new MockCloudComputerAccount("ready", target.id).read();
+      const lapsedBase = await new MockCloudComputerAccount("lapsed", target.id).read();
+      if (!readyBase.ok || !lapsedBase.ok) throw new Error("Expected mock Cloud Computer lists");
+      const staleComputers =
+        kind === "cloud"
+          ? readyBase.data.computers
+          : lapsedBase.data.computers.map((view) => ({ ...view, left: true as const }));
+      const preDialogPoll = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [target],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: target.id,
+              computerName: kind === "cloud" ? "k7q2" : "Studio Mac",
+              computerKind: kind === "cloud" ? "cloud-computer" : "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 1) {
+              await preDialogPoll.promise;
+              return { ok: true, data: { ...readyBase.data, computers: staleComputers } };
+            }
+            if (reads === 2) {
+              return { ok: false, failure: { kind: "unavailable", message: "Unavailable" } };
+            }
+            return { ok: true, data: { ...readyBase.data, computers: staleComputers } };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () =>
+          mac.button(kind === "cloud" ? "Still not working?" : "Can’t wake it?").click(),
+        );
+        await act(async () => mac.button("Start new on this computer…").click());
+        // Pre-dialog in-flight poll resolves with newer === false: must be ignored!
+        await act(async () => preDialogPoll.resolve());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).toContain("couldn’t check");
+        expect(text).not.toContain("isn’t deleted");
+        expect(text).not.toContain("subscription goes on");
+        expect(text).not.toContain(browserLoss);
+        expect(text).toContain("could");
+        // A genuinely newer poll (started after subscribe) DOES update the dialog.
+        await act(async () => store.refresh());
+        const updated = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(updated).toContain(browserLoss);
+        expect(updated).not.toContain("couldn’t check");
+      } finally {
+        started.mockRestore();
+        preDialogPoll.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each([
+    ["waiting", "before", "deleted-first"],
+    ["waiting", "after", "deleted-first"],
+    ["waiting", "before", "live-first"],
+    ["waiting", "after", "live-first"],
+    ["unmatched", "before", "deleted-first"],
+    ["unmatched", "after", "deleted-first"],
+    ["unmatched", "before", "live-first"],
+    ["unmatched", "after", "live-first"],
+  ] as const)(
+    "reader round 2 sure 1: deleted tracked Cloud Computer never hides a live second computer (%s, %s, %s)",
+    async (secondKind, order, listOrder) => {
+      const cloud = cloudRow("offline");
+      const otherDeployment = createId("deployment");
+      const secondId = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-0000000000c2");
+      const readyBase = await new MockCloudComputerAccount("ready", cloud.id).read();
+      const waitingBase = await new MockCloudComputerAccount("waiting", cloud.id).read();
+      if (!readyBase.ok || !waitingBase.ok) throw new Error("Expected mock Cloud Computer lists");
+      const deletedFirst = {
+        id: mockCloudComputerId,
+        egress: "unavailable" as const,
+        status: "deleted" as const,
+      };
+      const liveSecond =
+        secondKind === "waiting"
+          ? { ...waitingBase.data.computers[0]!, id: secondId }
+          : { ...readyBase.data.computers[0]!, id: secondId, deploymentId: otherDeployment };
+      const nextComputers =
+        listOrder === "deleted-first" ? [deletedFirst, liveSecond] : [liveSecond, deletedFirst];
+      const dialogGate = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [cloud],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: cloud.id,
+              computerName: "k7q2",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 2) {
+              await dialogGate.promise;
+              return readyBase;
+            }
+            if (reads === 3)
+              return { ok: true, data: { ...readyBase.data, computers: nextComputers } };
+            return readyBase;
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () => mac.button("Still not working?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (order === "before") await act(async () => dialogGate.resolve());
+        await act(async () => store.refresh());
+        if (order === "after") await act(async () => dialogGate.resolve());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).not.toContain("This Cloud Computer is already deleted.");
+        if (secondKind === "waiting") {
+          expect(text).toContain(
+            "Your Cloud Computer isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+          );
+          expect(text).toContain(
+            "Any browser and sign-ins on your Cloud Computer will be deleted.",
+          );
+        } else {
+          expect(text).not.toContain("isn’t deleted");
+          expect(text).toContain(
+            "couldn’t check billing or whether this Cloud Computer is deleted",
+          );
+          expect(text).toContain("could be deleted");
+        }
+      } finally {
+        started.mockRestore();
+        dialogGate.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each([
+    ["static-cancelled-return", "before"],
+    ["deleted-tracked-with-unmatched-live", "before"],
+    ["deleted-tracked-with-unmatched-live", "after"],
+  ] as const)(
+    "reader round 2 sure 2: unmatched live Cloud Computer on Mac warns unavailable instead of silence (%s, %s)",
+    async (scenario, order) => {
+      const old = cloudRow("offline");
+      const secondId = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-0000000000c2");
+      const lapsedBase = await new MockCloudComputerAccount("lapsed", old.id).read();
+      if (!lapsedBase.ok) throw new Error("Expected mock Cloud Computer list");
+      const leftList = lapsedBase.data.computers.map((view) => ({ ...view, left: true as const }));
+      const unmatchedLive = {
+        id: scenario === "static-cancelled-return" ? mockCloudComputerId : secondId,
+        egress: "assigned" as const,
+        status: "needs_attention" as const,
+        reason: "Opensteer didn’t finish moving here.",
+      };
+      const firstComputers = scenario === "static-cancelled-return" ? [unmatchedLive] : leftList;
+      const nextComputers = [
+        { id: mockCloudComputerId, egress: "unavailable" as const, status: "deleted" as const },
+        unmatchedLive,
+      ];
+      const dialogGate = Promise.withResolvers<void>();
+      const started = vi.spyOn(CloudComputerClient.prototype, "start");
+      let reads = 0;
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [old],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: old.id,
+              computerName: "Studio Mac",
+              computerKind: "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => {
+            reads++;
+            if (reads === 2) {
+              await dialogGate.promise;
+              return { ok: true, data: { ...lapsedBase.data, computers: firstComputers } };
+            }
+            if (reads === 3)
+              return { ok: true, data: { ...lapsedBase.data, computers: nextComputers } };
+            return { ok: true, data: { ...lapsedBase.data, computers: firstComputers } };
+          },
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        const store = started.mock.contexts[0];
+        if (!(store instanceof CloudComputerClient)) throw new Error("Expected the window client");
+        await act(async () => mac.button("Can’t wake it?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        if (scenario === "static-cancelled-return") {
+          await act(async () => dialogGate.resolve());
+        } else {
+          if (order === "before") await act(async () => dialogGate.resolve());
+          await act(async () => store.refresh());
+          if (order === "after") await act(async () => dialogGate.resolve());
+        }
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).toContain(
+          "We couldn’t check whether you have a Cloud Computer. Check Cloud Computer settings before you continue.",
+        );
+        expect(text).toContain(
+          "If you have a Cloud Computer, starting new could delete its browser and sign-ins.",
+        );
+      } finally {
+        started.mockRestore();
+        dialogGate.resolve();
+        await mac.close();
+      }
+    },
+  );
+
+  it.each(["owner-suspended", "canceled", "own-browser", "given"] as const)(
+    "reader round 2 likely 6: suspended waiting Cloud Computer warns browser goes on turn-on or switch (%s)",
+    async (kind) => {
+      const old = cloudRow("offline");
+      const base = await new MockCloudComputerAccount("waiting", old.id).read();
+      if (!base.ok) throw new Error("Expected a waiting computer");
+      const suspendedWaiting = {
+        id: mockCloudComputerId,
+        egress: "assigned" as const,
+        status: "suspended" as const,
+        adoptsDeploymentId: old.id,
+        reason: kind === "canceled" ? "Your subscription ended." : "Suspended by you.",
+        reasonCode:
+          kind === "canceled"
+            ? ("cloud-computer-billing-problem" as const)
+            : ("cloud-computer-owner-suspended" as const),
+        ...(kind === "canceled" ? { canResubscribe: true as const } : {}),
+        ...(kind === "own-browser" ? { ownBrowser: true as const } : {}),
+        ...(kind === "given" ? { given: true as const } : {}),
+      };
+      const mac = await app(
+        snapshot({
+          account: ada as never,
+          deployments: [old],
+          mainComputer: standing({
+            startNew: {
+              deploymentId: old.id,
+              computerName: "Studio Mac",
+              computerKind: "mac",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+            },
+          }),
+        }),
+        {
+          cloudComputerRead: async () => ({
+            ok: true,
+            data: { ...base.data, computers: [suspendedWaiting] },
+          }),
+          cloudComputerAct: async () => {
+            throw new Error("Unexpected action");
+          },
+        },
+      );
+      try {
+        await act(async () => mac.button("Can’t wake it?").click());
+        await act(async () => mac.button("Start new on this computer…").click());
+        const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+        expect(text).not.toContain(browserLoss);
+        expect(
+          text.includes(
+            "Any browser and sign-ins on your Cloud Computer will be deleted if you turn it back on or switch to it.",
+          ),
+        ).toBe(kind === "owner-suspended" || kind === "canceled");
+        expect(text.includes("subscription goes on")).toBe(
+          kind === "owner-suspended" || kind === "own-browser",
+        );
+      } finally {
+        await mac.close();
+      }
+    },
+  );
 
   it("says why the account's one Opensteer can't open, by what it runs on, even with no row to show", async () => {
     // Its computer never set up a way in from elsewhere: no row, and no sleep advice either.

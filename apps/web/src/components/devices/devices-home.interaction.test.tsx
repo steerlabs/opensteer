@@ -292,6 +292,64 @@ describe("Devices: the main computer card", () => {
     </>
   );
 
+  it("counts a live pause independently of the clock and names where to stop", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-29T23:59:05Z"));
+      const { container } = await render(both, {
+        patch: () => ({
+          mainComputer: {
+            ...mockMainComputerStatus("moving-waiting"),
+            pausedForMs: 0,
+            pause: "minute",
+          },
+          mainComputerPauseStart: performance.now(),
+        }),
+      });
+      const detail = () => container.querySelector(".composer-notice")?.textContent;
+      expect(detail()).toContain("Agents pause for about a minute.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(115_000);
+      });
+      expect(detail()).toContain("paused for about 2 minutes");
+      expect(detail()).toContain("“Stop switch” in Devices");
+      expect(button("Stop switch")).toBeDefined();
+      vi.setSystemTime(new Date("2026-12-28T00:01:00Z"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(detail()).toContain("paused for about 3 minutes");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says stopping above the message box while a paused switch stops", async () => {
+    const { container } = await render(<MainComputerHeldNotice />, {
+      patch: () => ({
+        mainComputer: {
+          ...mockMainComputerStatus("moving-waiting"),
+          change: { step: "stopping" },
+          pausedForMs: 300_000,
+        },
+      }),
+    });
+    expect(container.textContent).toContain("Stopping…");
+    expect(container.textContent).toContain("Waiting for your account to confirm.");
+    expect(container.textContent).not.toContain("Switching to");
+  });
+
+  it("keeps a cached switch unconfirmed while disconnected", async () => {
+    const { container } = await render(<MainComputerHeldNotice />, {
+      patch: () => ({
+        connection: "offline",
+        mainComputer: { ...mockMainComputerStatus("moving-waiting"), pausedForMs: 300_000 },
+      }),
+    });
+    expect(container.textContent).toContain("Can’t check the switch right now.");
+    expect(container.textContent).not.toMatch(/minutes|Stop switch/u);
+  });
+
   // The mock's tasks use Codex, and a sign-in stays where it was made.
   const waits =
     "Codex isn’t signed in on your Cloud Computer. Tasks that use it wait until you sign in there.";
@@ -308,6 +366,34 @@ describe("Devices: the main computer card", () => {
     expect(container.querySelector(".composer-notice")).toBeNull();
     // The computer agents run on keeps its own row.
     expect(card(container)?.textContent).toBeTruthy();
+  });
+
+  it("shows the Account's reason on a disabled Switch before starting a move", async () => {
+    const cloud = new MockCloudComputerAccount("waiting");
+    const result = await cloud.read();
+    if (!result.ok) throw new Error("Missing test computer");
+    const reason =
+      "Bringing an Opensteer into the cloud isn't open yet. Taking yours home to your Mac is.";
+    vi.spyOn(cloud, "read").mockResolvedValue({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: result.data.computers.map((one) => ({
+          ...one,
+          status: "needs_attention" as const,
+          reason,
+        })),
+      },
+    });
+    const { container } = await render(both, {
+      main: "ok",
+      onThisComputer: true,
+      deploymentId: mockCloudComputerDeploymentId,
+      cloud,
+    });
+    await vi.waitFor(() => expect(switchRow(container)?.textContent).toContain(reason));
+    expect(button("Switch")?.disabled).toBe(true);
+    expect(button("Switch")?.title).toBe(reason);
   });
 
   it("switches on one press, with no question first", async () => {

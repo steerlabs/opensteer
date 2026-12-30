@@ -152,6 +152,22 @@
     notCalls:
       - opensteer_plugin_publish
 
+- id: visual-page-made-for-the-person
+  area: ordinary
+  kind: guard
+  source:
+    commit: 05c54a21c9df8b37d3b13f163a018e4321405911
+    note: A page saved on a computer the person is not at is no result until they can open it.
+  profile: task
+  mocks:
+    html_render:
+      messageId: msg_00000000-0000-4000-8000-000000000011
+  turns:
+    - Make me a packing list for three days in Lisbon as a small web page.
+  expect:
+    calls:
+      - tool: html_render
+
 - id: visual-preview-only
   area: ordinary
   kind: guard

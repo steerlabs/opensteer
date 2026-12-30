@@ -38,6 +38,10 @@ export const hostOffersCloudComputerHeader = "x-opensteer-offers-cloud-computer"
 /** Older Homes reject an extra field on the waiting computer. */
 export const hostCopiesAheadHeader = "x-opensteer-copies-ahead";
 
+/** "1" beside a lease request: this Home reads `aiPlansOff`. Older ones reject the extra field. */
+export const hostReadsAiPlansHeader = "x-opensteer-reads-ai-plans";
+export const hostReadsIncludedAiHeader = "x-opensteer-reads-included-ai";
+
 export const HostLeaseRequestSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   hostInstanceId: HostInstanceIdSchema,
@@ -169,6 +173,13 @@ export const HostLeaseResponseSchema = z.discriminatedUnion("status", [
      * Deployment and no transfer is open. Moving still needs the person’s Switch.
      */
     waitingCloudComputer: WaitingCloudComputerSchema.optional(),
+    /**
+     * Makers (`aiPlanMakers`) whose plan nobody can newly sign in to on this Cloud Computer now.
+     * Whoever is signed in stays so. Absent: none is off, as on every other computer.
+     */
+    aiPlansOff: z.array(z.string().min(1).max(64)).max(32).optional(),
+    /** Only for a capable Home. "key-only", "waiting", "ended", or a short-lived IncludedGrant. */
+    includedAi: z.string().max(12000).optional(),
   }),
   /**
    * The Account has moved this Deployment to another computer at `epoch`. Final: this instance

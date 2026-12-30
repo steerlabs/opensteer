@@ -26,14 +26,16 @@ import {
   ServedCopy,
   dumpDatabase,
   postgresConnection,
-  restoreDatabase,
+  type RoomLeftOptions,
 } from "@opensteer/deployment-archive";
 import type { DeploymentId } from "@opensteer/core";
 import { sql } from "kysely";
 import { Client } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { localCopy } from "../main-computer/move-copies.js";
+import { openDump, openOwnDump, restoreRows } from "./archived-rows.js";
 import { DatabaseAhead, restoreDatabaseAhead, type DatabaseLooksSent } from "./database-ahead.js";
+import { readDumpHere } from "./dump-reader.js";
 import { postgresTools } from "./postgres-tools.test-support.js";
 
 // Each test saves a whole Home's database and reads it in, some three times: on a slow or busy
@@ -116,6 +118,22 @@ async function setup() {
   const target = connect(targetUrl);
   await target.query("drop schema public cascade; create schema public");
 
+  let finish = async () => undefined as void;
+  /** Takes a dump's rows into tables made as the source's are now. */
+  const restore = async (dump: string) => {
+    const tables = join(work, `${randomUUID()}.tables`);
+    await dumpDatabase({
+      binDirectory,
+      connection: postgresConnection(fixture.databaseUrl),
+      output: createWriteStream(tables),
+      definitionsOnly: true,
+    });
+    const theirs = await openDump(readDumpHere(binDirectory, dump));
+    const ours = await openOwnDump(binDirectory, tables);
+    finish = await restoreRows({ databaseUrl: targetUrl, theirs, ours, disk: work });
+    return theirs;
+  };
+
   const looks = await DatabaseLooks.open(fixture.databaseUrl);
   closing.push(() => looks.close());
   const first = async () => {
@@ -128,11 +146,8 @@ async function setup() {
         snapshot,
       }),
     );
-    await restoreDatabase({
-      binDirectory,
-      connection: postgresConnection(targetUrl),
-      dump,
-    });
+    await restore(dump);
+    await finish();
     await target.query(`create function no_insert() returns trigger language plpgsql as
         $$ begin raise exception 'a copied row runs no trigger'; end $$`);
     await target.query("create trigger never before insert on made execute function no_insert()");
@@ -180,16 +195,24 @@ async function setup() {
     return started;
   };
   const looksFolder = DatabaseAhead.tree(folder);
-  const readIn = (sent: DatabaseLooksSent | null, key = archive.dataKey) =>
-    restoreDatabaseAhead(
+  const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "opensteer-looks-dump-")));
+  closing.push(() => rm(elsewhere, { recursive: true, force: true }));
+  const readIn = (
+    sent: DatabaseLooksSent | null,
+    key = archive.dataKey,
+    free?: RoomLeftOptions["free"],
+  ) => {
+    // The dump lies on another disk than the database, as on a Cloud Computer it may.
+    const dump = join(elsewhere, `${randomUUID()}.dump`);
+    return restoreDatabaseAhead(
       { folder: looksFolder, sent: sent!, archive: { ...archive, dataKey: key } },
-      {
-        binDirectory,
-        connection: postgresConnection(targetUrl),
-        dump: join(work, `${randomUUID()}.dump`),
-      },
+      dump,
+      work,
+      () => restore(dump),
       targetUrl,
-    );
+      free,
+    ).then(() => finish());
+  };
   return {
     ahead,
     archive,
@@ -368,6 +391,78 @@ it("puts a look in place whole or not at all", async () => {
   expect(await contents(target)).toEqual(before);
 });
 
+it("reads a row by the source's own columns, wherever they stand here", async () => {
+  const { first, looks, source, target, targetUrl } = await setup();
+  await first();
+  await source.query("insert into made (part, name, tags) values (80, 'moved', array['a'])");
+  const lines: string[] = [];
+  await looks.next(async (line) => void lines.push(line));
+  const order = await target.query<{ name: string }>(
+    `select attname::text as name from pg_attribute where attrelid = 'made'::regclass
+      and attnum > 0 and not attisdropped order by attnum`,
+  );
+  const sent = new Map([["public made", order.map(({ name }) => name)]]);
+  // The same columns, two of a kind in each other's place, and one that the source had not.
+  await target.query(`alter table made rename column slot to was_slot;
+    alter table made add column slot int unique deferrable;
+    update made set slot = was_slot; alter table made drop column was_slot;
+    alter table made add column only_here text default 'here'`);
+  // The other tables stand here as they do there.
+  const columns = new Map(
+    (
+      await target.query<{ name: string; columns: string[] }>(
+        `select n.nspname || ' ' || c.relname as name, array(select a.attname::text
+            from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+            order by a.attnum) as columns
+          from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r'
+            and n.nspname not in ('pg_catalog', 'information_schema')`,
+      )
+    ).map((table) => [table.name, sent.get(table.name) ?? table.columns] as const),
+  );
+  await applyDatabaseLook(targetUrl, lines, columns);
+  const values = `select part, name, loud, number::text, slot, place, tags from made order by part, name`;
+  expect(await target.query(values)).toEqual(await source.query(values));
+  expect(await target.query("select only_here from made where part = 80")).toEqual([
+    { onlyHere: "here" },
+  ]);
+});
+
+it("writes only into the tables and counters that are here", async () => {
+  const { first, looks, target, targetUrl } = await setup();
+  await first();
+  const lines: string[] = [];
+  await looks.next(async (line) => void lines.push(line));
+  const end = JSON.parse(lines.at(-1)!) as { counters: unknown[] };
+  const before = await contents(target);
+  const last = lines.at(-1)!;
+  for (const wrong of [
+    [JSON.stringify({ insert: "public.others", rows: [] }), last],
+    [JSON.stringify({ remove: "public.others", keys: [] }), last],
+    [JSON.stringify({ ...end, counters: [["public.others", "1", true]] })],
+  ])
+    await expect(applyDatabaseLook(targetUrl, wrong)).rejects.toThrow(DatabaseChangedShapeError);
+  const crowded = { insert: "public.made", rows: Array.from({ length: 10_001 }, () => "()") };
+  for (const wrong of [
+    [JSON.stringify(crowded), last],
+    [JSON.stringify({ insert: "public.made", rows: [1] }), last],
+    // Rows that no count comes after.
+    [last, JSON.stringify({ remove: "public.made", keys: [] })],
+  ])
+    await expect(applyDatabaseLook(targetUrl, wrong)).rejects.toThrow();
+  // A table the last line is silent about.
+  const silent = JSON.parse(last) as { rows: Record<string, string> };
+  delete silent.rows["public.made"];
+  const everyTable = new Map(
+    Object.keys((JSON.parse(last) as typeof silent).rows).map(
+      (name) => [name.replaceAll('"', "").replace(".", " "), []] as const,
+    ),
+  );
+  await expect(applyDatabaseLook(targetUrl, [JSON.stringify(silent)], everyTable)).rejects.toThrow(
+    "says nothing of public made",
+  );
+  expect(await contents(target)).toEqual(before);
+});
+
 it("begins anew when the tables themselves change, and says which has no key", async () => {
   const { databaseUrl, first, looks, source } = await setup();
   await first();
@@ -457,6 +552,28 @@ it("travels as files, and begins anew after a restart or when the tables change"
   await readIn(sent);
   await same();
   expect(problems).toEqual([]);
+});
+
+it("looks at the disk the database is on, whatever room the dump's own has", async () => {
+  const { ahead, readIn, settled, source, target, work } = await setup();
+  const started = ahead();
+  await settled();
+  await started.look(null);
+  await source.query(`insert into made (part, name, more)
+    select 90, n::text, to_jsonb(repeat(md5(n::text), 1000)) from generate_series(1, 100) n`);
+  const sent = await started.sent("seal");
+  const asked = new Set<string>();
+  const left = (full: string) => async (folder: string) => {
+    asked.add(folder);
+    return {
+      bytes: folder === full ? 0 : Number.POSITIVE_INFINITY,
+      entries: Number.POSITIVE_INFINITY,
+    };
+  };
+  await expect(readIn(sent, undefined, left(work))).rejects.toThrow("too little room");
+  expect(asked).toContain(work);
+  await target.query("drop schema public cascade; create schema public");
+  await readIn(sent, undefined, left("/nowhere"));
 });
 
 it("follows a table that was emptied, and refuses what a look at the tables can't see", async () => {

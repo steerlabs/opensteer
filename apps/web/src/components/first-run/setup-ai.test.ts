@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { EnvironmentSummary, ThreadPlacementOption } from "@opensteer/client/host";
-import { setupAiRows } from "./setup-ai.js";
+import {
+  cloudAiLead,
+  cloudAiSignIn,
+  noPlanSignsIn,
+  type EnvironmentSummary,
+  type ThreadPlacementOption,
+} from "@opensteer/client/host";
+import { aiPlanMakers, planSignInOff } from "@opensteer/core";
+import { setupAiRows, setupPlans } from "./setup-ai.js";
 
 function placement(overrides: Partial<ThreadPlacementOption>): ThreadPlacementOption {
   return {
@@ -122,6 +129,62 @@ describe("setup AI rows", () => {
     // computer no longer has; ChatGPT's and Gemini's engines are not here.
     expect(rows).toEqual([]);
     expect(more).toEqual([]);
+  });
+
+  it("leaves out a plan that is off, however it would be offered, and nobody who is signed in", () => {
+    const codex = (available_: boolean) =>
+      placement({
+        available: available_,
+        availability: available_ ? "configured" : "authentication-required",
+        driverKind: "codex",
+        harnessInstanceId: "hin_codex",
+        setupMethods: [{ kind: "device-code", methodId: "codex-subscription" }] as never,
+        sourceId: "openai",
+      });
+    const drivers = [available("codex", "openai"), available("antigravity", "google")];
+    const shown = (placements: Parameters<typeof setupAiRows>[0]) =>
+      setupAiRows(placements, [
+        { ...environment(drivers), aiPlansOff: ["chatgpt"] } as EnvironmentSummary,
+      ]).rows.map((row) => (row.kind === "ready" ? `${row.name}:ready` : row.key));
+    expect(shown([codex(false)])).toEqual(["plan:gemini"]);
+    expect(shown([])).toEqual(["plan:gemini"]);
+    expect(shown([codex(true)])).toEqual(["ChatGPT:ready", "plan:gemini"]);
+    // The page asks for a sign-in while there is one to ask for, and says what works once not.
+    expect(cloudAiLead({ aiPlansOff: ["chatgpt"] })).toBe(cloudAiSignIn);
+    expect(cloudAiLead({})).toBe(cloudAiSignIn);
+    expect(cloudAiLead({ aiPlansOff: aiPlanMakers })).toBe(planSignInOff);
+    expect(setupPlans.every(({ id }) => (aiPlanMakers as readonly string[]).includes(id))).toBe(
+      true,
+    );
+  });
+
+  it("offers Claude and ChatGPT plans with no restriction when aiPlansOff is absent", () => {
+    const cloudEnvironment = environment([
+      available("claude", "anthropic"),
+      available("codex", "openai"),
+    ]);
+    const claudeAccount = placement({
+      available: false,
+      availability: "authentication-required",
+      driverKind: "claude",
+      harnessInstanceId: "hin_claude",
+      setupMethods: [{ kind: "browser-code", methodId: "claude-subscription" }] as never,
+      sourceId: "anthropic",
+    });
+    const codexAccount = placement({
+      available: false,
+      availability: "authentication-required",
+      driverKind: "codex",
+      harnessInstanceId: "hin_codex",
+      setupMethods: [{ kind: "device-code", methodId: "codex-subscription" }] as never,
+      sourceId: "openai",
+    });
+    expect(noPlanSignsIn(cloudEnvironment)).toBe(false);
+    expect(cloudAiLead(cloudEnvironment)).toBe(cloudAiSignIn);
+    expect(cloudAiLead(cloudEnvironment)).not.toBe(planSignInOff);
+    expect(cloudAiLead(cloudEnvironment)).not.toMatch(/isn’t available|monthly|API key/iu);
+    const { rows } = setupAiRows([claudeAccount, codexAccount], [cloudEnvironment]);
+    expect(rows.map((row) => row.key)).toEqual(["plan:claude", "plan:chatgpt"]);
   });
 
   it("says why an account of a plan cannot run here, and never waits on it", () => {

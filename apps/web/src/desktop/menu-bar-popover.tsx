@@ -96,7 +96,9 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
     };
   }, [bridge, showStatus]);
   const phase = status?.stop.phase ?? "running";
-  const delayResume = useResumeDelay(phase === "stopped" ? "resume" : "stop");
+  const delayResume = useResumeDelay(
+    status ? (phase === "stopped" ? "resume" : "stop") : undefined,
+  );
   const stopProblem = status?.stop.problem ?? stopFailure;
   const problemLine = stopProblem ? (
     <p className="menu-bar__failure" role="alert">

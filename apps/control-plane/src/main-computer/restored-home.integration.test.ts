@@ -47,14 +47,19 @@ integration("a Cloud Computer's Home restored from a snapshot", () => {
         .execute((tx) =>
           fenceRestoredHome(tx, { computerId: id, deploymentId: host.deploymentId, now: f.now }),
         );
-    return { credential, deploymentId: host.deploymentId, fence, id, mayWork, renew };
+    return { account, credential, deploymentId: host.deploymentId, fence, id, mayWork, renew };
   }
 
   it("gives a lease only to the machine that got the new credential", async () => {
-    const { credential, deploymentId, fence, renew } = await home();
+    const { account, credential, deploymentId, fence, id, renew } = await home();
     expect(await renew(credential, 1)).toMatchObject({ status: "current", epoch: 1 });
     const restored = await fence();
-    expect(restored.epoch).toBe(2);
+    expect(restored).toMatchObject({
+      accountId: account.id,
+      cloudComputerId: id,
+      deploymentId,
+      epoch: 2,
+    });
     expect(restored.previousCredentialRotatedAt).toBeInstanceOf(Date);
     // The old machine, and the restored one started without the handoff: the same disk, the same
     // answer. Neither may act.
@@ -108,6 +113,18 @@ integration("a Cloud Computer's Home restored from a snapshot", () => {
     expect(await renew(credential, 1)).toEqual({ status: "superseded", epoch: 3 });
     expect(await renew(lost.hostCredential, 2)).toEqual({ status: "superseded", epoch: 3 });
     expect(await renew(next.hostCredential, 3)).toMatchObject({ status: "current" });
+  });
+
+  it("leaves the credential alone if the listed Account differs from the computer's", async () => {
+    const one = await home();
+    const other = await f.createAccount();
+    await database
+      .updateTable("cloudComputers")
+      .set({ accountId: other.id })
+      .where("id", "=", one.id)
+      .execute();
+    await expect(one.fence()).rejects.toMatchObject({ code: "not_found" });
+    expect(await one.renew(one.credential, 1)).toMatchObject({ status: "current", epoch: 1 });
   });
 
   it("refuses a Home its owner signed out", async () => {

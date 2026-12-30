@@ -80,6 +80,7 @@ export const PiHarnessConfigSchema = z.preprocess(
     "startupTimeoutMs",
   ]),
   CompatibleEndpointConfigSchema.extend({
+    includedAi: z.literal(true).optional(),
     /** Optional GitHub Enterprise Server host for GitHub Copilot accounts. */
     enterpriseDomain: z
       .string()

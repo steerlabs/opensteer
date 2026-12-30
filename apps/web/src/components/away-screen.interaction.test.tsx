@@ -120,6 +120,7 @@ describe("the away screen", () => {
     expect(document.querySelector(".away-art__badge")).toBeNull();
     expect(query("Can’t wake it?")).toBeUndefined();
     await act(async () => button("Still not working?").click());
+    expect(text()).toContain("We haven’t checked your latest files yet.");
     expect(text()).toContain("If this keeps happening, contact support from opensteer.com/help.");
   });
 });

@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:cry
 import {
   ControlPlaneAccountIdSchema,
   PersonalHostAccountAuthoritySchema,
+  personalHostAccessRouteSigningBytes,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import type { HostTransferArchiveRequest } from "@opensteer/control-plane-protocol/main-computer";
@@ -166,6 +167,7 @@ export async function publishConnectRoute(
   deploymentId: DeploymentId,
   origin = `https://${deploymentId.toLowerCase().replace(/[^a-z0-9]/gu, "-")}.connect.main-computer.test.invalid`,
   at = new Date(),
+  signingKey?: KeyObject,
 ): Promise<string> {
   const { authorityEnvelope } = await database
     .selectFrom("deployments")
@@ -173,16 +175,19 @@ export async function publishConnectRoute(
     .where("id", "=", deploymentId)
     .executeTakeFirstOrThrow();
   const { document, publicKey } = HostDiscoveryEnvelopeSchema.parse(authorityEnvelope);
+  const route = {
+    authority: document,
+    documentVersion: 2,
+    purpose: "opensteer-personal-access-route",
+    route: { kind: "connect", origin, generation: 1 },
+  } as const;
   const accessRoute = {
-    document: {
-      authority: document,
-      documentVersion: 2,
-      purpose: "opensteer-personal-access-route",
-      route: { kind: "connect", origin, generation: 1 },
-    },
+    document: route,
     publicKey,
     schemaVersion: 1,
-    signature: "A".repeat(86),
+    signature: signingKey
+      ? sign(null, personalHostAccessRouteSigningBytes(route), signingKey).toString("base64url")
+      : "A".repeat(86),
   };
   await database
     .updateTable("deploymentConnect")

@@ -13,6 +13,10 @@ import {
   withGeneratedImageReplies,
   withStoredImages,
 } from "@opensteer/harness";
+import {
+  cloudComputerDiskWasFull,
+  cloudComputerDiskFullCode,
+} from "@opensteer/control-plane-protocol";
 import type { RunFileExecution } from "@opensteer/protocol";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
@@ -52,7 +56,7 @@ import {
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "../workers/shared-computer-notice.js";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -6015,6 +6019,17 @@ export class RunnerRuntime {
         active.journalError ??
         (consumptionError instanceof RunJournalError ? consumptionError : undefined);
       const cause = error instanceof RunPreparationError ? error.cause : error;
+      const disk =
+        !journalError &&
+        !consumptionError &&
+        !active.abort.signal.aborted &&
+        this.#extraComputers &&
+        error instanceof RunPreparationError &&
+        cause instanceof Error &&
+        "code" in cause &&
+        cause.code === "ENOSPC"
+          ? await cloudDiskFailure(process.env.PCC_PRIVATE_DIR ?? this.#privateStateDirectory)
+          : undefined;
       terminal = journalError
         ? failureEvent(this.#safeRunError(active, journalError), "runner_journal_error")
         : consumptionError
@@ -6022,7 +6037,7 @@ export class RunnerRuntime {
           : active.abort.signal.aborted
             ? { data: { status: "interrupted" }, type: "run.interrupted" }
             : failureEvent(
-                this.#safeRunError(active, error),
+                disk?.message ?? this.#safeRunError(active, error),
                 cause instanceof OpensteerError && cause.reason === "previous-stop-unconfirmed"
                   ? runTerminationUnprovenCode
                   : // Refusals, broken native sessions, and usage limits reach the Home
@@ -6033,8 +6048,8 @@ export class RunnerRuntime {
                         cause.code === harnessSessionBrokenFailureCode ||
                         cause.code === harnessUsageLimitFailureCode)
                     ? cause.code
-                    : "runner_execution_error",
-                undefined,
+                    : (disk?.code ?? "runner_execution_error"),
+                disk?.message,
                 cause instanceof OpensteerError ? cause.retryable : false,
               );
     } finally {
@@ -7773,6 +7788,18 @@ function engineKilledBySignal(scope: string): boolean {
   return killedSupervisedProcesses().some(
     (killed) => killed.environment[executionScopeVariable] === scope,
   );
+}
+
+async function cloudDiskFailure(directory: string) {
+  // ENOSPC can also mean no free file entries or too little room for one write.
+  const disk = await fsPromises.statfs(directory).catch(() => undefined);
+  if (disk?.bavail === 0)
+    return { code: cloudComputerDiskFullCode, message: cloudComputerDiskWasFull };
+  const message =
+    disk && disk.files > 0 && disk.ffree === 0 && disk.bavail > 0
+      ? "There was space on the disk, but no room for new file names."
+      : "There wasn't enough space for this task.";
+  return { code: "runner_execution_error", message };
 }
 
 function failureEvent(

@@ -599,6 +599,74 @@ describe("References on a phone", () => {
     expect(linking.openURL).not.toHaveBeenCalled();
   });
 
+  it("opens a recording in the task that linked it", async () => {
+    const owner = await host();
+    selection(deploymentId, owner);
+    const path = "/home/agent/reading/summary.mp3";
+    const container = draw(
+      <PersonalReferenceProvider client={owner} deploymentId={deploymentId} threadId={storage}>
+        <Markdown text={`[Summary](${path})`} />
+        <Destination />
+      </PersonalReferenceProvider>,
+    );
+    await act(async () => chip(container, "summary.mp3").click());
+    await until(() =>
+      expect(shown(container)).toBe(
+        `FileViewer ${JSON.stringify({ deploymentId, threadId: storage, source: { kind: "path", path } })}`,
+      ),
+    );
+    expect(linking.openURL).not.toHaveBeenCalled();
+  });
+
+  it("keeps commands as inline code and shows the whole written text on spaced file chips", async () => {
+    const owner = await host();
+    selection(deploymentId, owner);
+    const reply = [
+      "Run `git diff src/main.ts`, `git diff -- src/main.ts`, `node server.js`, `cat README.md`, `npm test src/foo.test.ts`, and `./scripts/run.sh out.txt`.",
+      'Open `Week 3/summary.mp3`, "my draft.pdf", `/Users/me/My Notes/draft.md:12`, [the weekly notes](Week%204/notes.md), [corrected caption](Week%204/notes.md), /home/opensteer/packing.html, and [Summary](/home/agent/reading/summary.mp3).',
+    ].join("\n\n");
+    const container = draw(
+      <PersonalReferenceProvider client={owner} deploymentId={deploymentId} threadId={storage}>
+        <Markdown text={reply} />
+        <Destination />
+      </PersonalReferenceProvider>,
+    );
+
+    const codes = [...container.querySelectorAll("code")].map((node) => node.textContent);
+    const labels = [...container.querySelectorAll<HTMLElement>('[data-role="link"]')].map((node) =>
+      node.getAttribute("aria-label"),
+    );
+    expect({ codes, labels }).toEqual({
+      codes: [
+        "git diff src/main.ts",
+        "git diff -- src/main.ts",
+        "node server.js",
+        "cat README.md",
+        "npm test src/foo.test.ts",
+        "./scripts/run.sh out.txt",
+      ],
+      labels: [
+        "Week 3/summary.mp3",
+        "my draft.pdf",
+        "/Users/me/My Notes/draft.md:12",
+        "the weekly notes",
+        "corrected caption",
+        "packing.html",
+        "summary.mp3",
+      ],
+    });
+    expect(chip(container, "corrected caption").dataset["pill"]).toBe("true");
+    expect(chip(container, "corrected caption").dataset["pillIcon"]).toBeTruthy();
+
+    await act(async () => chip(container, "Week 3/summary.mp3").click());
+    await until(() =>
+      expect(shown(container)).toBe(
+        `FileViewer ${JSON.stringify({ deploymentId, threadId: storage, source: { kind: "path", path: "Week 3/summary.mp3" } })}`,
+      ),
+    );
+    expect(linking.openURL).not.toHaveBeenCalled();
+  });
+
   it("opens a tab a link names only while the person's list has it", async () => {
     const owner = await host();
     selection(deploymentId, owner);

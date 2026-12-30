@@ -3,6 +3,7 @@ import { createContext, useEffect, useMemo, useState, useSyncExternalStore } fro
 import type { UsageLimitRecoveryPolicy } from "@opensteer/core";
 import { clientIssue, presentClientIssue } from "../feedback/client-issue.js";
 import type { HostClient } from "../host/client.js";
+import { noPlanSignsIn } from "../host/setup-ai.js";
 import type { TaskRow } from "../host/task-list.js";
 import {
   CHATGPT_USAGE_URL,
@@ -93,6 +94,8 @@ export function useUsageLimitSteps(input: {
 }) {
   const { client, copy, limit, open, threadId } = input;
   const { model, signIn, switchAccount } = limit;
+  const [waitingFor, setWaitingFor] = useState<string | null>(null);
+  const waiting = waitingFor === model.runId;
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -111,13 +114,15 @@ export function useUsageLimitSteps(input: {
   const take = async (kind: UsageLimitAction["kind"]) => {
     if (busy) return;
     setError(null);
-    if (kind === "resume") {
+    if (kind === "wait") {
+      setWaitingFor(model.runId);
+    } else if (kind === "resume") {
       const { resetAt, runId, scheduled } = model;
       if (client && threadId !== null && resetAt !== null)
         await change("change auto-resume", () =>
           client.setThreadLimitRecovery({ threadId, runId, resetAt, autoResume: !scheduled }),
         );
-    } else if (kind === "sign-in") {
+    } else if (kind === "sign-in" || kind === "add-key") {
       signIn();
     } else if (kind === "switch-account") {
       if (switchAccount) await change("switch accounts", switchAccount.run);
@@ -134,14 +139,25 @@ export function useUsageLimitSteps(input: {
   return {
     actions: usageLimitActions(model, {
       canRespond: limit.canRespond && client !== null,
+      plansBlocked:
+        !!model.included &&
+        client
+          ?.getSnapshot()
+          .environments.some((env) => env.managedWorkspace && noPlanSignsIn(env)) === true,
       copied,
       switchTo: switchAccount?.title ?? null,
-    }).map((action) => ({
-      ...action,
-      disabled: action.kind === "switch-account" && switchAccount?.disabled === true,
-    })),
+    })
+      .filter((action) => !waiting || action.kind !== "wait")
+      .map((action) => ({
+        ...action,
+        disabled: action.kind === "switch-account" && switchAccount?.disabled === true,
+      })),
     busy,
-    detail: copied ? usageLimitRequestCopied : model.detail,
+    detail: waiting
+      ? "Your task is paused. Send another message after Thursday at 18:00 UTC to continue."
+      : copied
+        ? usageLimitRequestCopied
+        : model.detail,
     error,
     take,
   };

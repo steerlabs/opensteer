@@ -386,6 +386,7 @@ export function AppShell({
   // The remembered place reopens once per viewer for the shell's life: setup
   // unmounts the workspace's keys, and coming back from it is not a launch.
   const placeRestored = useRef<string | null>(null);
+  const [entryPath] = useState(location.pathname);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const mobileNavigation = useMediaQuery(drawerQuery);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
@@ -1385,7 +1386,11 @@ export function AppShell({
                 onShowShortcuts={openShortcuts}
               />
               {fullWindow ? null : (
-                <WorkspacePlaceAddress hostClient={hostClient} restored={placeRestored} />
+                <WorkspacePlaceAddress
+                  entryPath={entryPath}
+                  hostClient={hostClient}
+                  restored={placeRestored}
+                />
               )}
             </TabCloserProvider>
           </AppIconProvider>
@@ -1498,14 +1503,17 @@ function WorkspaceKeys({
 
 /** Restores the place and keeps its address current while the workspace is shown. */
 function WorkspacePlaceAddress({
+  entryPath,
   hostClient,
   restored,
 }: {
+  readonly entryPath: string;
   readonly hostClient: HostClient;
   /** The viewer whose remembered place has been reopened, kept by the shell. */
   readonly restored: React.RefObject<string | null>;
 }) {
   usePlaceSuccession(hostClient);
+  const { phone } = useWorkspace();
   const navigate = useNavigate();
   const { key, pathname, search } = useLocation();
   const known = useHostSelector(hostClient, selectBrowsersKnown);
@@ -1528,6 +1536,9 @@ function WorkspacePlaceAddress({
       new URLSearchParams(opened.search).has("panel")
     )
       return;
+    // On a phone a place would cover the linked conversation. A task reached
+    // from Home while the tabs load still gets Home's normal restoration.
+    if (phone && opened.pathname === entryPath && taskAt(entryPath) !== null) return;
     const scope = { deploymentId, userId };
     if (rememberedTalk(scope)) return;
     const remembered = rememberedPlace(scope);
@@ -1543,7 +1554,7 @@ function WorkspacePlaceAddress({
       params.set("panel", "browser");
       void navigate({ pathname: opened.pathname, search: `?${params}` }, { replace: true });
     }
-  }, [deploymentId, hostClient, known, navigate, userId]);
+  }, [deploymentId, entryPath, hostClient, known, navigate, phone, userId]);
   useEffect(() => {
     // A redirect owns its own address change; nothing else rewrites it meanwhile.
     if (canonicalized.current === key || pathname === "/live") return;

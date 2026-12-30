@@ -1231,6 +1231,61 @@ function plainArchiveInput(dump: string, spool: string) {
   };
 }
 
+it.each([
+  ["an earlier version wrote as one list", (lines: string[]) => `[${lines.join(",")}]`],
+  ["a power cut left without its end", (lines: string[]) => `${lines.join("\n")}\n{"kind":"fi`],
+] as const)(
+  "goes on after a journal that %s",
+  async (_journal, written) => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-journal-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source } = await seedSource(bin, "change");
+      const home = source.config.personal!.agentHome;
+      await mkdir(join(home, "many", "deep"), { recursive: true });
+      for (let at = 0; at < 30; at += 1)
+        await writeFile(join(home, "many", at % 2 ? "deep" : "", `${at}`), `${at}\n`);
+      await symlink("many/deep", join(home, "short"));
+      const archivePath = join(scratch, "home.osarchive");
+      const { manifest } = await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: home,
+      });
+      const target = await emptyDatabase();
+      const destination = await computer("journal", target.url, bin);
+      // Everything is in its place already when this one fails.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), {
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(/not one of the owner's computers/u);
+      const journal = join(
+        destination.config.dataDirectory,
+        `.adoption-${manifest.archiveId}`,
+        "placed.json",
+      );
+      const lines = (await readFile(journal, "utf8")).split("\n").filter((line) => line !== "");
+      expect(lines.length).toBeGreaterThan(30);
+      await writeFile(journal, written(lines), { mode: 0o600 });
+      // One had been written down and was not placed yet.
+      const moved = destination.config.personal!.agentHome;
+      await rm(join(moved, "many", "deep", "7"));
+      await adoptDeployment(destination.config, sealedFile(archivePath), {});
+      for (let at = 0; at < 30; at += 1)
+        expect(await readFile(join(moved, "many", at % 2 ? "deep" : "", `${at}`), "utf8")).toBe(
+          `${at}\n`,
+        );
+      expect(await readlink(join(moved, "short"))).toBe("many/deep");
+      expect((await readdir(moved)).some((name) => name.startsWith(".adopting-"))).toBe(false);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
 it("refuses an archive a newer Opensteer made, writing nothing", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-newer-")));
   try {

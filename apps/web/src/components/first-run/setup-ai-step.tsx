@@ -9,9 +9,10 @@ import { SetupTelemetryControl } from "../settings/sections/desktop-telemetry.js
 import {
   companyRefuses,
   executionSelectionForPlacement,
-  cloudAiSignIn,
+  cloudAiLead,
   lastExecutionSelection,
   mutationIdempotencyKey,
+  noPlanSignsIn,
   placementForSelection,
   resolveExecutionSelection,
   type ExecutionSelection,
@@ -292,7 +293,7 @@ export function SetupAiStep({
           : refused
             ? null
             : main?.managedWorkspace
-              ? cloudAiSignIn
+              ? cloudAiLead(main)
               : "Sign in to one you already pay for."
       }
       footer={
@@ -364,6 +365,11 @@ export function SetupAiStep({
               />
             ) : null}
           </div>
+          {main && noPlanSignsIn(main) ? (
+            <p className="setup-frame__note">
+              <Link to="/settings/ai">Add an API key in Settings</Link>
+            </p>
+          ) : null}
           {offline && main?.managedWorkspace ? (
             <CloudAiAway className="setup-frame__note" client={hostClient} environment={main} />
           ) : offline ? (

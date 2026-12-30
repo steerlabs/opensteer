@@ -43,7 +43,8 @@ import {
 } from "@opensteer/deployment-authority";
 import { sql } from "kysely";
 import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ControlPlaneError } from "../server/errors.js";
 import {
   controlPlaneAuthPath,
   createAccountDocumentSigner,
@@ -1224,6 +1225,48 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     await database.deleteFrom("authSessions").where("id", "=", browser.id).execute();
     expect(await ended()).toEqual([opened, unknown]);
     expect(await database.selectFrom("accountHostBrowserGrants").selectAll().execute()).toEqual([]);
+  });
+
+  it("grants no way in, to any app or page, while something comes before it", async () => {
+    const { host, route } = await routedHost();
+    const mayOpen = vi.fn(async () => {
+      throw new ControlPlaneError("conflict", "Agree first");
+    });
+    const held = new PersonalRemoteAccountService({
+      auth,
+      database,
+      issuer,
+      mayOpen,
+      operationCipher: new PersonalAccountLinkOperationCipher(
+        Buffer.alloc(32, 11).toString("base64url"),
+      ),
+    });
+    const context = await auth.$context;
+    const browser = await context.internalAdapter.createSession(ownerA);
+    const ask = (
+      via: PersonalRemoteAccountService,
+      clientSurface: "browser" | "desktop" | "native",
+    ) =>
+      via.issueSessionGrant(
+        ownerA,
+        host.authority.deploymentId,
+        {
+          clientSurface,
+          expectedAuthority: host.authority,
+          expectedRoute: route,
+          targetKind: "personal-connect",
+          ...(clientSurface === "browser"
+            ? { portalOrigin: "https://portal.personal.test.invalid" }
+            : {}),
+        },
+        undefined,
+        clientSurface === "browser" ? browser.id : undefined,
+      );
+    for (const surface of ["browser", "desktop", "native"] as const) {
+      await expect(ask(held, surface)).rejects.toMatchObject({ message: "Agree first" });
+      expect(mayOpen).toHaveBeenLastCalledWith(ownerA, host.authority.deploymentId);
+      await expect(ask(service, surface)).resolves.toHaveProperty("grant");
+    }
   });
 
   it("issues a short grant only for the exact current signed Connect route", async () => {

@@ -3,6 +3,8 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
   harnessUsageLimitFailureCode,
   idleTaskWork,
+  includedAiModel,
+  includedAiProvider,
   ModelSelectionSchema,
   ProviderContinuationIdentitySchema,
   RunIdSchema,
@@ -366,6 +368,46 @@ describe("usageLimitActions", () => {
     usageLimitActions(model!, { ...reader, ...given }).map(
       ({ label, primary }) => `${label}${primary ? " (primary)" : ""}`,
     );
+
+  it.each(["INCLUDED_AI_LIMIT", "INCLUDED_AI_ENDED"])(
+    "keeps the ordinary recovery actions when another provider says %s",
+    (message) => {
+      const model = limited({ run: failedRun({ message }, { harnessInstanceId: "harness-work" }) });
+      expect(model?.included).toBeUndefined();
+      expect(labels(model)).toEqual(["Resume at reset (primary)", "Manage usage"]);
+    },
+  );
+
+  it("keeps waiting optional and never switches to a personal payer automatically", () => {
+    const included = (message: string, account = true) =>
+      limited({
+        thread: {
+          modelSelection: ModelSelectionSchema.parse({
+            providerId: includedAiProvider,
+            modelId: includedAiModel,
+            options: {},
+          }),
+        },
+        run: failedRun(
+          { message, providerCode: null },
+          account ? { harnessInstanceId: "harness-work" } : {},
+        ),
+        resetAt: null,
+      });
+    expect(included("INCLUDED_AI_LIMIT", false)?.included).toBeUndefined();
+    const model = included("INCLUDED_AI_LIMIT")!;
+    expect(model.detail).toContain("Thursday at 18:00 UTC");
+    expect(labels(model, { switchTo: "Other" })).toEqual([
+      "Wait (primary)",
+      "Sign in with your plan",
+      "Add a key",
+    ]);
+    expect(labels(model, { canRespond: false })).toEqual([]);
+    expect(labels(model, { plansBlocked: true })).toEqual(["Wait (primary)", "Add a key"]);
+    const ended = included("INCLUDED_AI_ENDED");
+    expect(labels(ended)).toEqual(["Sign in with your plan (primary)", "Add a key"]);
+    expect(labels(ended, { plansBlocked: true })).toEqual(["Add a key (primary)"]);
+  });
   const workspaceRun = failedRun({ providerCode: CHATGPT_WORKSPACE_USAGE_LIMIT_CODE });
 
   it("leads with going on, and steps back once that is settled", () => {

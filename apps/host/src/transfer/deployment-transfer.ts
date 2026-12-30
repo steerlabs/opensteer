@@ -7,9 +7,7 @@ import {
   mkdtemp,
   open,
   readdir,
-  readFile,
   readlink,
-  rename,
   rm,
   rmdir,
   unlink,
@@ -24,12 +22,14 @@ import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/c
 import {
   archiveCopyRoots,
   agentHomePlace,
+  appendLines,
   archiveTreeRoots,
   dumpDatabase,
   makeLink,
+  linesIn,
   packArchive,
   postgresConnection,
-  restoreDatabase,
+  RoomLeft,
   unpackArchive,
   verificationKeySet,
   type ArchiveId,
@@ -87,21 +87,18 @@ import {
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
 import { arrivedHostCopy, type ArrivedHostCopy } from "./arrived-copies.js";
+import { DumpDoor, readingDump } from "./dump-reader.js";
 import { restoreDatabaseAhead, type DatabaseLooksSent } from "./database-ahead.js";
+import {
+  DeploymentArchiveNeedsUpdateError,
+  makeNewestTables,
+  ownTablesFile,
+  preparedTables,
+  restoreArchivedDatabase,
+  type RestoredDatabase,
+} from "./own-tables.js";
 
-/**
- * The archive needs a newer Opensteer than this one: its database was migrated further, or made
- * by a newer PostgreSQL. What the person reads: "Update Opensteer on this computer".
- */
-export class DeploymentArchiveNeedsUpdateError extends OpensteerError {
-  constructor(detail: string) {
-    super({
-      code: "conflict",
-      reason: "update-required",
-      message: `Update Opensteer on this computer. ${detail}`,
-    });
-  }
-}
+export { DeploymentArchiveNeedsUpdateError };
 
 function treeDirectories(config: HostConfig, agentHome: string) {
   return archivedTreeDirectories(config.dataDirectory, agentHome);
@@ -418,6 +415,13 @@ export interface DeploymentAdoptOptions {
   readonly credentialKeyOut?: string;
   /** Where the move's copies brought this Home's own files (`receiveHostCopy`), if they came first. */
   readonly arrived?: string;
+  /** Where our own tables were made ready for a move (`prepareOwnTables`), if they were. */
+  readonly tables?: string;
+  /**
+   * A folder this computer shares with whoever reads the archive's database for it (`serveDump`): the
+   * dump lies there alone. Without one this program reads it itself.
+   */
+  readonly reading?: string;
   /**
    * Pending transfer completion for an account-managed move: stored durably so the target
    * Host completes the transfer at the Account before starting any work. Never logged.
@@ -482,9 +486,11 @@ function adoptionWorkDirectory(dataDirectory: string, archiveId: string): string
  *
  * Where the trust comes from: a sealed archive opens only with the data key the Opensteer account
  * service made for it and hands to this computer, so its contents were written by a Home that
- * held that key. Everything is staged while the archive is read, and nothing reaches
- * `pg_restore`, the trees or the key file until the archive authenticated to its end. A plain
+ * held that key. Everything is staged while the archive is read, and nothing reaches the
+ * database, the trees or the key file until the archive authenticated to its end. A plain
  * archive proves nothing; adopting one is an operator's own word, said by naming it unauthenticated.
+ *
+ * Files are placed as files, and the database's rows go into tables made here (`own-tables.ts`).
  */
 export async function adoptDeployment(
   config: HostConfig,
@@ -525,7 +531,13 @@ export async function adoptDeployment(
       }
     | undefined;
   let authority: DeploymentAuthorityLease | undefined;
+  /** Our own tables, ready or being made while the archive is read. */
+  let ready: ReturnType<typeof preparedTables> | undefined;
+  let door: DumpDoor | undefined;
+  const dumpIn = (work: string) =>
+    options.reading ? join(options.reading, readingDump) : join(work, "database.dump");
   try {
+    if (options.reading) door = await DumpDoor.open(options.reading);
     // The lock a Host takes to start, held on its own connection from the first check until the
     // adoption completes: no Host migrates or starts this database while it is being adopted.
     authority = await acquireDeploymentAuthorityLease(database);
@@ -613,13 +625,23 @@ export async function adoptDeployment(
           // Clear only our own leftover private staging; placed files stay verified in place so
           // adoption never deletes recursively outside staging.
           await clearPrivateStaging(work, Object.values(trees));
-          const placed = indexPlaced(await readPlaced(work));
+          const placed = await readPlaced(work);
           for (const root of archiveTreeRoots)
             await verifyTargetTree(directories[root], manifest.archiveId, placed);
           await verifyTargetKey(keyPath, placed);
           cleanup = own;
           await mkdir(work, { recursive: true, mode: 0o700 });
         }
+        // Most Homes that move are of this same version: their tables are made meanwhile.
+        ready = (async () => {
+          const made =
+            options.tables && (await preparedTables(options.tables).catch(() => undefined));
+          if (made) return made;
+          return manifest.database.latestMigration === [...known].at(-1)
+            ? makeNewestTables({ binDirectory, databaseUrl: config.databaseUrl }, work)
+            : undefined;
+        })();
+        ready.catch(() => undefined);
         for (const root of arrived ? archiveCopyRoots.host : archiveTreeRoots) {
           const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
           if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
@@ -627,7 +649,7 @@ export async function adoptDeployment(
           if (arrived) await arrived.copyTree(root, trees[root]);
           else if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
         }
-        return { databaseDumpPath: join(work, "database.dump"), trees };
+        return { databaseDumpPath: dumpIn(work), trees };
       },
       // Keep staging roots and nested directories writable while moving children out; archived
       // modes are applied deepest-first to the destination once adoption completes.
@@ -636,7 +658,7 @@ export async function adoptDeployment(
     // The whole archive is proved: verify every target folder and key against our placement
     // journal and the authenticated staging trees before touching the database or placing anything.
     const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
-    const placed = indexPlaced(await readPlaced(work));
+    const placed = await readPlaced(work);
     const verifiedTrees = new Map<ArchiveTreeRoot, VerifiedTree>();
     const roots = arrived ? archiveCopyRoots.host : archiveTreeRoots;
     for (const root of roots) {
@@ -648,10 +670,21 @@ export async function adoptDeployment(
     const compressions = await sql<{ lz4: boolean }>`
       select 'lz4' = any(enumvals) as lz4 from pg_settings where name = 'default_toast_compression'
     `.execute(database);
+    const dump = dumpIn(work);
     const restore = {
       binDirectory,
-      connection: postgresConnection(config.databaseUrl),
-      dump: join(work, "database.dump"),
+      databaseUrl: config.databaseUrl,
+      dump,
+      folder: work,
+      ...(ready ? { ready } : {}),
+      ...(door ? { read: door.read } : {}),
+      ...(manifest.database.latestMigration === [...known].at(-1)
+        ? {
+            startOver: async () => {
+              await beginDeploymentAdoption(database, manifest.archiveId);
+            },
+          }
+        : {}),
       // The Host builds it once it runs. A migration still to come may expect it.
       withoutIndexes:
         manifest.database.latestMigration === [...known].at(-1)
@@ -660,22 +693,34 @@ export async function adoptDeployment(
       lz4: compressions.rows[0]?.lz4 === true,
     };
     const { looks } = manifest.database;
-    if (looks === undefined) await restoreDatabase(restore);
-    else {
-      if (!arrived || !("sealed" in archive))
-        throw new Error("Only a move's sealed archive opens the database that came before it");
-      const { archiveId, deploymentId } = manifest;
-      await restoreDatabaseAhead(
-        {
-          folder: arrived.database,
-          sent: looks,
-          archive: { archiveId, deploymentId, dataKey: archive.dataKey.toString("base64") },
-        },
-        restore,
-        config.databaseUrl,
-      );
+    let restored: RestoredDatabase | undefined;
+    const takeIn = async () => (restored = await restoreArchivedDatabase(restore));
+    try {
+      if (looks === undefined) await takeIn();
+      else {
+        if (!arrived || !("sealed" in archive))
+          throw new Error("Only a move's sealed archive opens the database that came before it");
+        const { archiveId, deploymentId } = manifest;
+        await restoreDatabaseAhead(
+          {
+            folder: arrived.database,
+            sent: looks,
+            archive: { archiveId, deploymentId, dataKey: archive.dataKey.toString("base64") },
+          },
+          dump,
+          work,
+          takeIn,
+          config.databaseUrl,
+        );
+      }
+      await restored?.finish();
+      await restored?.check();
+    } catch (error) {
+      // Nothing half taken in stays: only the mark that this archive's adoption didn't finish.
+      await beginDeploymentAdoption(database, manifest.archiveId).catch(() => undefined);
+      throw error;
     }
-    await rm(restore.dump);
+    await rm(dump);
     for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
@@ -702,11 +747,11 @@ export async function adoptDeployment(
     // The keys every Host here will verify with: the restored predecessors' and the source's
     // own, each an Ed25519 public key, each once, within the bound, or the adoption stops here.
     const restoredKeys = await deploymentPredecessorVerificationKeys(database);
-    const restored = new Set(restoredKeys.map((key) => key.spki));
+    const restoredSpkis = new Set(restoredKeys.map((key) => key.spki));
     const verificationKeys = verificationKeySet([
       ...restoredKeys,
       ...manifest.source.verificationKeys,
-    ]).filter((key) => !restored.has(key.spki));
+    ]).filter((key) => !restoredSpkis.has(key.spki));
     // Written before the adoption counts as done: the Home then knows its Agent home came by itself.
     if (manifest.copied) await recordAgentHomeArrival(dataDirectory, manifest.archiveId);
     const origin = config.canonicalOrigin.origin;
@@ -752,6 +797,10 @@ export async function adoptDeployment(
     await rmdir(work).catch(() => undefined);
     return { manifest, adoption };
   } finally {
+    await door?.close();
+    if (options.reading) await rm(join(options.reading, readingDump), { force: true });
+    // It writes beside what is cleared here.
+    await ready?.catch(() => undefined);
     if (cleanup) {
       // Recursive deletion is strictly confined to our own private `.adopting-<archiveId>` staging
       // directories. Any created ancestor directories are removed only when empty via rmdir, and
@@ -770,7 +819,7 @@ export async function adoptDeployment(
 const journalName = "placed.json";
 
 /**
- * What an adoption put on this computer, journaled before it is placed: every directory created,
+ * What an adoption put on this computer, journaled before it is placed, a line for each: every directory created,
  * every regular file by its device, inode and SHA-256 content digest, every link by where it
  * points, and the credential key file by its digest. A retry verifies already-placed entries
  * against this journal and continues idempotently without deleting anything outside private
@@ -806,7 +855,8 @@ type PlacedEntry = z.infer<typeof PlacedEntrySchema>;
 
 interface PlacedIndex {
   readonly dirs: ReadonlySet<string>;
-  readonly files: ReadonlyMap<string, Extract<PlacedEntry, { kind: "file" }>>;
+  /** What each file is (`fileIs`). */
+  readonly files: ReadonlyMap<string, string>;
   readonly links: ReadonlyMap<string, string>;
   readonly keys: ReadonlyMap<string, Extract<PlacedEntry, { kind: "key" }>>;
 }
@@ -817,24 +867,9 @@ interface VerifiedTree {
   readonly files: ReadonlySet<string>;
 }
 
-function entryKey(entry: PlacedEntry): string {
-  if (entry.kind === "key") return `key\0${entry.file}`;
-  return `${entry.kind}\0${entry.tree}\0${entry.path}`;
-}
-
-function indexPlaced(entries: readonly PlacedEntry[]): PlacedIndex {
-  const dirs = new Set<string>();
-  const files = new Map<string, Extract<PlacedEntry, { kind: "file" }>>();
-  const links = new Map<string, string>();
-  const keys = new Map<string, Extract<PlacedEntry, { kind: "key" }>>();
-  for (const entry of entries) {
-    if (entry.kind === "dir") dirs.add(`${entry.tree}\0${entry.path}`);
-    else if (entry.kind === "file") files.set(`${entry.tree}\0${entry.path}`, entry);
-    else if (entry.kind === "link") links.set(`${entry.tree}\0${entry.path}`, entry.target);
-    else keys.set(entry.file, entry);
-  }
-  return { dirs, files, links, keys };
-}
+/** One file and no other, in few letters: there may be a million of them. */
+const fileIs = (file: { readonly dev: string; readonly ino: string; readonly sha256: string }) =>
+  `${file.dev} ${file.ino} ${file.sha256}`;
 
 async function fileIdentityAndDigest(
   path: string,
@@ -919,6 +954,7 @@ async function clearPrivateStaging(work: string, treeStaging: readonly string[])
   }
   await rm(join(work, "database.dump"), { force: true });
   await rm(join(work, "database.dump.list"), { force: true });
+  await rm(join(work, ownTablesFile), { force: true });
   await rm(join(work, `${journalName}.next`), { force: true });
 }
 
@@ -985,13 +1021,7 @@ async function verifyTargetTree(
         const recorded = placed.files.get(`${target}\0${relPath}`);
         if (!recorded) throw notOurs(fullPath);
         const actual = await fileIdentityAndDigest(fullPath);
-        if (
-          !actual ||
-          actual.dev !== recorded.dev ||
-          actual.ino !== recorded.ino ||
-          actual.sha256 !== recorded.sha256
-        )
-          throw notOurs(fullPath);
+        if (!actual || fileIs(actual) !== recorded) throw notOurs(fullPath);
         if (staging) {
           const stagedStat = await lstat(join(staging, ...relPath.split("/"))).catch(
             (error: NodeJS.ErrnoException) => {
@@ -1058,111 +1088,102 @@ async function placeTree(
   staging: string,
   verified: VerifiedTree,
 ): Promise<void> {
-  const dirsToCreate: string[] = [];
-  const filesToPlace: {
-    readonly relPath: string;
-    readonly source: string;
-    readonly destination: string;
-  }[] = [];
-  const linksToPlace: {
-    readonly source: string;
-    readonly destination: string;
-    readonly target: string;
-  }[] = [];
-  const filesAlreadyPresent: string[] = [];
-  const journalEntries: PlacedEntry[] = [];
-
-  const plan = async (directory: string, prefix: string): Promise<void> => {
-    for (const name of await readdir(directory)) {
-      const relPath = prefix === "" ? name : `${prefix}/${name}`;
-      const source = join(directory, name);
-      const destination = join(target, ...relPath.split("/"));
-      const entryStat = await lstat(source);
-      if (entryStat.isDirectory()) {
-        if (!verified.dirs.has(relPath)) {
-          dirsToCreate.push(destination);
-          journalEntries.push({ kind: "dir", tree: target, path: relPath });
-        }
-        await plan(source, relPath);
+  const room = new RoomLeft();
+  const at = (tree: string, path: string) => join(tree, ...path.split("/"));
+  /** Folders whose entries have to be on disk before this counts as done. */
+  const touched = new Set<string>();
+  let next: PlacedEntry[] = [];
+  /** Writes down what comes next, and then puts it there. */
+  const placeNext = async () => {
+    const entries = next;
+    next = [];
+    if (entries.length === 0) return;
+    await recordPlaced(work, entries, room);
+    for (const entry of entries) {
+      if (entry.kind === "key") continue;
+      const destination = at(target, entry.path);
+      if (entry.kind === "dir") {
+        await createDirectoryNoReplace(destination);
         continue;
       }
-      if (entryStat.isFile()) {
-        if (verified.files.has(relPath)) {
-          filesAlreadyPresent.push(source);
-          continue;
-        }
-        const info = await fileIdentityAndDigest(source);
-        if (!info) throw new Error(`Staged entry ${source} is not a regular file`);
-        journalEntries.push({ kind: "file", tree: target, path: relPath, ...info });
-        filesToPlace.push({ relPath, source, destination });
-        continue;
-      }
-      if (entryStat.isSymbolicLink()) {
-        if (verified.files.has(relPath)) {
-          filesAlreadyPresent.push(source);
-          continue;
-        }
-        const points = await readlink(source);
-        journalEntries.push({ kind: "link", tree: target, path: relPath, target: points });
-        linksToPlace.push({ source, destination, target: points });
-      }
+      const source = at(staging, entry.path);
+      if (entry.kind === "file") await placeFileNoReplace(source, destination);
+      else await placeLinkNoReplace(source, destination, entry.target, target);
+      touched.add(dirname(destination));
     }
   };
-
-  await plan(staging, "");
-  if (journalEntries.length > 0) await recordPlaced(work, journalEntries);
-  for (const dir of dirsToCreate) {
-    await createDirectoryNoReplace(dir);
-  }
-  const touchedDirs = new Set<string>();
-  for (const { source, destination } of filesToPlace) {
-    await placeFileNoReplace(source, destination);
-    touchedDirs.add(dirname(destination));
-  }
+  const links: PlacedEntry[] = [];
+  // A folder before what is in it, a few thousand entries at a time: there may be a million files.
+  const walk = async (directory: string, prefix: string): Promise<void> => {
+    for (const name of await readdir(directory)) {
+      const path = prefix === "" ? name : `${prefix}/${name}`;
+      const source = join(directory, name);
+      const entryStat = await lstat(source);
+      if (entryStat.isDirectory()) {
+        if (!verified.dirs.has(path)) next.push({ kind: "dir", tree: target, path });
+        if (next.length >= placedAtOnce) await placeNext();
+        await walk(source, path);
+        continue;
+      }
+      if (verified.files.has(path)) {
+        await unlink(source);
+        continue;
+      }
+      if (entryStat.isSymbolicLink())
+        links.push({ kind: "link", tree: target, path, target: await readlink(source) });
+      else {
+        const info = await fileIdentityAndDigest(source);
+        if (!info) throw new Error(`Staged entry ${source} is not a regular file`);
+        next.push({ kind: "file", tree: target, path, ...info });
+      }
+      if (next.length >= placedAtOnce) await placeNext();
+    }
+  };
+  await walk(staging, "");
+  await placeNext();
   // Links last: nothing here is ever placed through one.
-  for (const { source, destination, target: leadsTo } of linksToPlace) {
-    await placeLinkNoReplace(source, destination, leadsTo, target);
-    touchedDirs.add(dirname(destination));
-  }
-  for (const source of filesAlreadyPresent) {
-    await unlink(source);
-  }
-  for (const dir of touchedDirs) {
-    await syncDirectory(dir);
-  }
+  next = links;
+  await placeNext();
+  for (const directory of touched) await syncDirectory(directory);
 }
+const placedAtOnce = 5_000;
 
 /** Adds entries to the journal before this adoption puts them anywhere, so a retry verifies them. */
-async function recordPlaced(work: string, entries: readonly PlacedEntry[]): Promise<void> {
-  const journal = join(work, journalName);
-  const merged = new Map<string, PlacedEntry>();
-  for (const existing of await readPlaced(work)) merged.set(entryKey(existing), existing);
-  for (const entry of entries) merged.set(entryKey(entry), entry);
-  const next = `${journal}.next`;
-  await rm(next, { force: true });
-  const handle = await open(
-    next,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
-    0o600,
-  );
-  try {
-    await handle.writeFile(JSON.stringify([...merged.values()]));
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await rename(next, journal);
-  await syncDirectory(work);
+async function recordPlaced(
+  work: string,
+  entries: readonly PlacedEntry[],
+  room = new RoomLeft(),
+): Promise<void> {
+  await appendLines(join(work, journalName), jsonOf(entries), (bytes) => room.take(bytes, work));
 }
 
-async function readPlaced(work: string): Promise<PlacedEntry[]> {
-  const text = await readFile(join(work, journalName), "utf8").catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return "[]";
-      throw error;
-    },
-  );
-  return z.array(PlacedEntrySchema).parse(JSON.parse(text));
+function* jsonOf(entries: Iterable<PlacedEntry>): Generator<string> {
+  for (const entry of entries) yield JSON.stringify(entry);
+}
+
+/** Of an entry that is there twice the last one counts: what a try that broke off didn't place. */
+async function readPlaced(work: string): Promise<PlacedIndex> {
+  const dirs = new Set<string>();
+  const files = new Map<string, string>();
+  const links = new Map<string, string>();
+  const keys = new Map<string, Extract<PlacedEntry, { kind: "key" }>>();
+  for await (const { line } of linesIn(join(work, journalName))) {
+    if (line === "") continue;
+    let read: unknown;
+    try {
+      read = JSON.parse(line);
+    } catch {
+      // A power cut left half a line. Nothing of what it was written with had been placed.
+      continue;
+    }
+    // An earlier version wrote all of them as one list.
+    for (const entry of z.array(PlacedEntrySchema).parse(Array.isArray(read) ? read : [read]))
+      if (entry.kind === "dir") dirs.add(`${entry.tree}\0${entry.path}`);
+      else if (entry.kind === "file") files.set(`${entry.tree}\0${entry.path}`, fileIs(entry));
+      else if (entry.kind === "link") links.set(`${entry.tree}\0${entry.path}`, entry.target);
+      else keys.set(entry.file, entry);
+  }
+  return { dirs, files, links, keys };
 }
 
 /**

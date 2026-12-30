@@ -66,7 +66,8 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
     (.generation | type == "number" and . >= 1 and . == floor) and
     (.oidc.clientId | type == "string" and test("^occ_[0-9a-f-]{36}$")) and
     (.oidc.clientSecret | type == "string" and test("^ocs_[A-Za-z0-9_-]{43}$")) and
-    (.personalLinux == null or .personalLinux == true))) and
+    (.personalLinux == null or .personalLinux == true) and
+    (.ownBrowser == null or (.ownBrowser == true and .personalLinux == true)))) and
   (.accountOrigin | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")) and
   (.portalOrigin == null or (.portalOrigin | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?\\z"))) and
   (.appHostSuffix == null or (.appHostSuffix |

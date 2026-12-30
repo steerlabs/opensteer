@@ -1,3 +1,5 @@
+import { forgetFirstTask } from "./sign-in-stands.js";
+
 /**
  * The person signed this browser out of this Opensteer. Until they choose to sign in again, the
  * app never starts the Opensteer account sign-in by itself: the account is still signed in to
@@ -7,6 +9,7 @@
 const key = "opensteer.signed-out-here";
 
 export function rememberSignedOutHere(): void {
+  forgetFirstTask();
   try {
     window.localStorage.setItem(key, "1");
   } catch {

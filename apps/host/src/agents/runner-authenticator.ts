@@ -28,6 +28,9 @@ import {
 import { runnerIdentityRevokedMessage, type RunnerIdentity } from "@opensteer/orchestration";
 import {
   advertisedRunnerModules,
+  heardDescriptor,
+  homeBrowserEnrollmentPrefix,
+  lendsOnlyItsBrowser,
   runnerDescriptorProfileRefusal,
   DisplayDataTicketClaimsSchema,
   displayDataTicketTtlMs,
@@ -187,6 +190,7 @@ export class RunnerAuthenticator {
     | "authenticateRunnerConnection"
     | "company"
     | "createRunnerEnrollment"
+    | "ensureHomeBrowserEnrollment"
     | "enrollRunnerConnection"
     | "runnerForAuthentication"
   >;
@@ -206,6 +210,7 @@ export class RunnerAuthenticator {
       | "authenticateRunnerConnection"
       | "company"
       | "createRunnerEnrollment"
+      | "ensureHomeBrowserEnrollment"
       | "enrollRunnerConnection"
       | "runnerForAuthentication"
     >;
@@ -381,6 +386,39 @@ export class RunnerAuthenticator {
   }
 
   /**
+   * The browser that runs beside a Cloud Computer's Home, from the token configured for both: a
+   * device of the owner's that lends its browser and can do nothing else (`homeBrowserGrant`).
+   * Answers whether it has come in already.
+   */
+  async ensureConfiguredBrowserEnrollment(input: {
+    readonly ownerId: UserId;
+    readonly token: string;
+  }): Promise<{ readonly living: boolean }> {
+    const lifetimeSeconds = 7 * 24 * 60 * 60;
+    this.#assertConfiguredToken({ lifetimeSeconds, token: input.token });
+    const tokenHash = hashRunnerEnrollmentToken(input.token);
+    const idempotencyKey = `${homeBrowserEnrollmentPrefix}${tokenHash}`;
+    return this.#store.ensureHomeBrowserEnrollment({
+      // The person bought it for their agents too; every switch stays theirs in Devices.
+      initialAccess: {
+        use: true,
+        browser: true,
+        apps: false,
+        files: false,
+        commands: false,
+        agents: false,
+      },
+      createdBy: input.ownerId,
+      expiresAt: new Date(this.#now() + lifetimeSeconds * 1_000),
+      id: `ren_${randomUUID()}`,
+      idempotencyKey,
+      name: "Cloud Browser",
+      requestFingerprint: configuredEnrollmentFingerprint({ idempotencyKey, token: input.token }),
+      tokenHash,
+    });
+  }
+
+  /**
    * A networked Home's colocated Main Runner, from the token its operator
    * configured beside the Host: the grant `/v1/local-bootstrap` gives a
    * desktop. A restart with the same token replays it; a different token is
@@ -531,7 +569,11 @@ export class RunnerAuthenticator {
   }
 
   /** Authenticate the raw JSON before a domain reader can strip or normalize anything. */
-  async verifyProof(challenge: RunnerChallenge, wireProof: RunnerWireProof): Promise<RunnerProof> {
+  async verifyProof(
+    challenge: RunnerChallenge,
+    wireProof: RunnerWireProof,
+    remote = false,
+  ): Promise<RunnerProof> {
     const proof = RunnerWireProofSchema.parse(wireProof);
     this.#checkProofFormat(challenge, proof);
     if (proof.challengeId !== challenge.challengeId) throw authenticationFailed();
@@ -540,7 +582,7 @@ export class RunnerAuthenticator {
         !verifyRunnerEnrollmentSignature(proof.publicKeyPem, { ...proof, challenge }, this.#now())
       )
         throw authenticationFailed();
-    } else await this.#verifyEnrolledProof(challenge, proof);
+    } else await this.#verifyEnrolledProof(challenge, proof, remote);
     const descriptor = RunnerDescriptorSchema.parse(proof.descriptor);
     if (descriptor.modules.agents && !descriptor.capabilities.includes(runEventsCapability))
       throw new OpensteerError({
@@ -563,30 +605,38 @@ export class RunnerAuthenticator {
       });
   }
 
+  /**
+   * `remote`: the proof did not come straight from a program on this Home's own computer. The Home's
+   * own browser is only taken from there, so its key and its token are worth nothing elsewhere.
+   */
   async authenticate(
     challenge: RunnerChallenge,
     wireProof: RunnerWireProof,
+    remote = false,
   ): Promise<RunnerIdentity> {
-    const proof = await this.verifyProof(challenge, wireProof);
+    const proof = await this.verifyProof(challenge, wireProof, remote);
     // It keeps its place, asks again by itself and is let in when the limit goes.
     const refused = runnerRefused(this.#store.company.policy, proof.descriptor.runnerKind);
     if (refused) throw notAllowedByCompany(refused);
     const record =
-      proof.type === "runner.enroll" ? await this.#enroll(proof) : await this.#authenticate(proof);
+      proof.type === "runner.enroll"
+        ? await this.#enroll(proof, remote)
+        : await this.#authenticate(proof);
     if (record.ephemeral)
       this.#temporaryRunnerAdmitted?.(record.runnerId, record.connectionGeneration);
+    const descriptor = heardDescriptor(proof.descriptor, record.allowedModules);
     const fence = {
-      bootId: proof.descriptor.bootId,
+      bootId: descriptor.bootId,
       connectionGeneration: record.connectionGeneration,
       connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
       connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
-      runnerId: proof.descriptor.runnerId,
+      runnerId: descriptor.runnerId,
     };
     return {
-      ...proof.descriptor,
+      ...descriptor,
       ...fence,
       allowedModules: record.allowedModules,
-      environmentIds: runnerEnvironmentIds(proof.descriptor),
+      environmentIds: runnerEnvironmentIds(descriptor),
       fence,
       // Carried out of the admission transaction rather than read again here:
       // the point of the fence is the generation that transaction saw.
@@ -594,9 +644,12 @@ export class RunnerAuthenticator {
     };
   }
 
-  /** Proves an existing identity without admitting it or consuming an enrollment. */
+  /**
+   * Proves an existing identity without admitting it or consuming an enrollment. The Home's own
+   * browser is updated with the Home: nothing it says makes it a phone, or a computer to update.
+   */
   async authenticateUpdateRefusal(challenge: RunnerChallenge, proof: RunnerUpdateProof) {
-    const runner = await this.#verifyEnrolledProof(challenge, proof);
+    const runner = await this.#verifyEnrolledProof(challenge, proof, true);
     return { runnerId: runner.runnerId, connectionGeneration: runner.connectionGeneration };
   }
 
@@ -770,7 +823,7 @@ export class RunnerAuthenticator {
    * Admits an auxiliary socket. The ticket alone is a bearer value, so the
    * holder also signs this socket's fresh challenge together with the ticket's
    * digest using the Runner's own key — and the nonce is burned, so the same
-   * ticket cannot open a second stream.
+   * ticket cannot open a second stream. `remote` is as in `authenticate`.
    */
   async verifyAuxiliary(
     challenge: RunnerAuxiliaryChallenge,
@@ -782,6 +835,7 @@ export class RunnerAuthenticator {
       readonly signature: string;
       readonly ticket: string;
     },
+    remote = false,
   ): Promise<RunnerAuxiliaryTicketClaims> {
     if (proof.challengeId !== challenge.challengeId || proof.module !== challenge.module) {
       throw authenticationFailed();
@@ -798,6 +852,7 @@ export class RunnerAuthenticator {
     if (
       !runner ||
       runner.revokedAt ||
+      (remote && lendsOnlyItsBrowser(runner.allowedModules)) ||
       runner.connectionGeneration !== claims.connectionGeneration ||
       !runner.allowedModules.includes(claims.module)
     ) {
@@ -881,7 +936,7 @@ export class RunnerAuthenticator {
     burned.set(nonce, Date.parse(expiresAt));
   }
 
-  async #enroll(proof: Extract<RunnerProof, { readonly type: "runner.enroll" }>) {
+  async #enroll(proof: Extract<RunnerProof, { readonly type: "runner.enroll" }>, remote: boolean) {
     const publicKey = normalizeRunnerEd25519PublicKey(proof.publicKeyPem);
     const enrollmentTokenHash = hashRunnerEnrollmentToken(proof.credential.enrollmentToken);
     const connection = await this.#store.enrollRunnerConnection({
@@ -889,6 +944,7 @@ export class RunnerAuthenticator {
       enrollmentTokenHash,
       publicKeyFingerprint: runnerPublicKeyFingerprint(publicKey),
       publicKeyPem: canonicalRunnerPublicKeyPem(publicKey),
+      ...(remote ? { remote } : {}),
     });
     return connection;
   }
@@ -920,11 +976,19 @@ export class RunnerAuthenticator {
     return this.#store.authenticateRunnerConnection(proof.descriptor);
   }
 
-  async #verifyEnrolledProof(challenge: RunnerChallenge, proof: RunnerUpdateProof) {
+  /** `remote` is as in `authenticate`. */
+  async #verifyEnrolledProof(
+    challenge: RunnerChallenge,
+    proof: RunnerUpdateProof,
+    remote: boolean,
+  ) {
     this.#checkProofFormat(challenge, proof);
     if (proof.challengeId !== challenge.challengeId) throw authenticationFailed();
     const identity = z.object({ runnerId: RunnerIdSchema }).parse(proof.descriptor);
     const runner = await this.#store.runnerForAuthentication(identity.runnerId);
+    // First, so that nobody elsewhere hears whether this key was ever ended.
+    if (runner && remote && lendsOnlyItsBrowser(runner.allowedModules))
+      throw authenticationFailed();
     if (runner?.revokedAt) throw runnerIdentityRevoked();
     if (!runner) throw authenticationFailed();
     const publicKey = normalizeRunnerEd25519PublicKey(runner.publicKeyPem);

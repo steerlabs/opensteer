@@ -50,6 +50,10 @@ export const HostBootstrapEnvironmentSchema = z.object({
   status: HostEnvironmentStatusSchema,
   /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
   managedWorkspace: z.literal(true).optional(),
+  /** Makers (`aiPlanMakers`) whose plan nobody can newly sign in to on this computer now. */
+  aiPlansOff: z.array(z.string()).max(32).optional(),
+  /** Where to direct a person with no AI yet. The Home enforces its lease separately. */
+  ownKeyOnly: z.literal(true).optional(),
   /** Why this computer is expected back. Display only, never permission to send work. */
   workspaceReturn: WorkspaceReturnSchema.optional(),
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */

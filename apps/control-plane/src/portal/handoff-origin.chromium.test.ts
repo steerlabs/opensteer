@@ -9,7 +9,7 @@ import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { secureBrowserResponse } from "./browser-http.js";
 import { directoryDeployment, personalDeployment } from "./deployments.test-support.js";
-import { openingBody, sendBrowserPage } from "./pages.js";
+import { firstTaskKey, openingBody, sendBrowserPage } from "./pages.js";
 import { createPortalRouter } from "./portal.js";
 
 /**
@@ -171,6 +171,26 @@ describe("the website's handoff names the website to the computer", () => {
       ]);
       await page.goBack({ waitUntil: "load" });
       await page.waitForTimeout(500);
+      expect(received).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  it("carries a first task to the computer's address where only the browser reads it", async () => {
+    received.length = 0;
+    const context = await signedIn();
+    try {
+      const page = await context.newPage();
+      await page.goto(`https://${portal}:${String(port)}/elsewhere`);
+      await page.evaluate(
+        ([key, text]) => sessionStorage.setItem(key!, text!),
+        [firstTaskKey(accountId), "News & weather"],
+      );
+      await page.goto(`https://${portal}:${String(port)}/`);
+      await page.waitForURL(
+        `https://${connect}:${String(port)}/v1/auth/session-exchange#job=News%20%26%20weather`,
+      );
       expect(received).toHaveLength(1);
     } finally {
       await context.close();

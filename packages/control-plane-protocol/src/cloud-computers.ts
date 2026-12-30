@@ -370,6 +370,8 @@ export const CloudComputerManagedHomeSchema = z.strictObject({
   }),
   /** Its agents run on the owner's own Linux computer, so this Home starts no Runner. */
   personalLinux: z.literal(true).optional(),
+  /** This Home runs its own browser beside it, and has none at the hosted browser service. */
+  ownBrowser: z.literal(true).optional(),
 });
 export type CloudComputerManagedHome = z.infer<typeof CloudComputerManagedHomeSchema>;
 
@@ -571,6 +573,17 @@ export const LinuxWorkspaceSchema = z.object({
   state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
   alwaysOn: z.boolean(),
   autoWake: z.literal(true).optional(),
+  restartNeeded: z.literal(true).optional().catch(undefined),
+  trafficNotice: z.string().min(1).optional().catch(undefined),
+  trafficToday: z
+    .object({
+      gb: z.number().nonnegative(),
+      limitGb: z.number().positive(),
+      until: z.iso.datetime(),
+      rest: z.enum(["person", "home", "project"]).optional(),
+    })
+    .optional()
+    .catch(undefined),
   // It slept, and its memory is lost or cannot be woken: it starts without what was open.
   startsAnew: z.literal(true).optional(),
   sshDelayed: z.literal(true).optional(),
@@ -626,6 +639,7 @@ export const LinuxWorkspaceSchema = z.object({
   workersTodayUsd: z.number().nonnegative().optional(),
   /** No further extra computer starts once the day would cost more than about this. */
   workerDayUsd: z.number().int().positive().optional().catch(undefined),
+  workerDayMostUsd: z.number().int().positive().optional().catch(undefined),
   // Owners can still revoke access when the provider ceiling drops to zero.
   workerAccess: z
     .object({
@@ -655,6 +669,8 @@ const cloudComputerViewFields = {
   /** An operator gave it: there is nothing to pay. */
   given: z.literal(true).optional(),
   personalLinux: z.literal(true).optional(),
+  /** Its Home runs its own browser, which ends when Opensteer moves off it. */
+  ownBrowser: z.literal(true).optional(),
   id: CloudComputerIdSchema,
   egress: z.enum(["pending", "assigned", "unavailable"]),
   deploymentId: DeploymentIdSchema.optional(),

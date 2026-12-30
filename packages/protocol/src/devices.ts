@@ -10,7 +10,47 @@ import {
   sameStringSet,
   type DeviceKind,
 } from "@opensteer/core";
+import type { RunnerDescriptor } from "./runner.js";
 import type { RunnerDevice, RunnerModuleName } from "./runner-identity.js";
+
+/**
+ * What a Home's own browser holds, and all it can do there: lend that browser. The grant is the
+ * mark. No task, shell, file, app or message goes through a device that has it.
+ */
+export const homeBrowserGrant: readonly RunnerModuleName[] = ["browser"];
+
+/** The enrollments the Home makes for that browser; the rest of the key names the token. */
+export const homeBrowserEnrollmentPrefix = "deployment-own-browser:";
+
+/** Whether this device is only a browser. */
+export function lendsOnlyItsBrowser(allowedModules: readonly RunnerModuleName[]): boolean {
+  return sameStringSet(allowedModules, homeBrowserGrant);
+}
+
+/**
+ * What the Home hears of what a device says about itself when it connects. Of one that is only a
+ * browser: which one it is, and its browser. Not what computer it would be, what it could do beside
+ * that or how that computer is doing, whatever is added to these words later. Its modules are held
+ * against its grant before this.
+ */
+export function heardDescriptor(
+  descriptor: RunnerDescriptor,
+  allowedModules: readonly RunnerModuleName[],
+): RunnerDescriptor {
+  if (!lendsOnlyItsBrowser(allowedModules)) return descriptor;
+  const { bootId, modules, name, runnerId, runnerKind, runtimeVersion } = descriptor;
+  // No passkeys: a request for one opens the person's own passkey window, on this browser's word.
+  const { passkeys: _passkeys, ...browser } = modules.browser ?? {};
+  return {
+    bootId,
+    capabilities: [],
+    modules: modules.browser ? { browser: browser as typeof modules.browser } : {},
+    name,
+    runnerId,
+    runnerKind,
+    runtimeVersion,
+  };
+}
 
 /**
  * What a device is, from what it reports about itself: the one rule the Home's device list and

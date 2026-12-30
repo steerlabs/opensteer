@@ -7,7 +7,7 @@ import { publishThreadSummary } from "./thread-status.js";
 import { itemView } from "./personal-sync-store.js";
 import { transcriptIdentity, transcriptPreview } from "./transcript-store.js";
 import { findPersonalSettings } from "./personal-settings-store.js";
-import { lockBrowserHomeRunner } from "./browser-home-store.js";
+import { lockBrowserHomeRunner, ownBrowserRunner } from "./browser-home-store.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -188,6 +188,8 @@ export async function seedPersonalBrowserProfile(
   database: Kysely<DatabaseSchema>,
   name: string,
   onInserted?: (ownerId: UserId) => Promise<void>,
+  /** Its place is the browser beside the Home, not the main computer. */
+  besideHome = false,
 ): Promise<"settled" | "waiting"> {
   // Before initial setup there may be no mutation state to lock yet. Re-read the
   // actual owner and computer inside the fence in case the Home moved meanwhile.
@@ -204,18 +206,34 @@ export async function seedPersonalBrowserProfile(
     if (!settings) return "waiting" as const;
     const { ownerId, agentHome } = settings;
     let homeRunnerId: RunnerId;
+    const place = besideHome ? await ownBrowserRunner(tx, ownerId) : agentHome.computerId;
+    if (!place) return "waiting" as const;
+    // After a move it can come in before the Home's new main computer, whose arrival wakes this.
+    if (
+      besideHome &&
+      !(await tx
+        .selectFrom("runners")
+        .select("id")
+        .where("kind", "=", "main")
+        .where("ownerKind", "=", "deployment")
+        .where("revokedAt", "is", null)
+        .executeTakeFirst(databaseOperationOptions()))
+    )
+      return "waiting" as const;
     try {
-      homeRunnerId = await lockBrowserHomeRunner(tx, ownerId, agentHome.computerId);
+      homeRunnerId = await lockBrowserHomeRunner(tx, ownerId, place);
     } catch (error) {
       if (error instanceof OpensteerError && error.code === "forbidden") return "waiting" as const;
       throw error;
     }
     await lockOwnerProfiles(tx, ownerId);
-    // An archived profile is the durable record that the person already had one.
+    // An archived profile is the durable record that the person already had one: in this very
+    // browser, where it stands beside the Home. After a move there is a new one with nothing in it.
     const { existed } = await tx
       .selectNoFrom(
         sql<boolean>`exists (
           select 1 from browser_profiles where owner_id = ${ownerId} and purpose = 'person'
+            and (not ${besideHome}::boolean or home_runner_id = ${homeRunnerId})
         )`.as("existed"),
       )
       .executeTakeFirstOrThrow(databaseOperationOptions());

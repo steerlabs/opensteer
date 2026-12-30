@@ -44,6 +44,7 @@ import {
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
 import { answersOnLoopback, browserAppScope } from "../cloud-computers/browser-app.js";
+import { cloudComputerAgreePortalPath } from "../cloud-computers/portal-pages.js";
 import {
   companyCallbackPath,
   companySignInErrors,
@@ -499,6 +500,37 @@ export async function createControlPlaneServer(
     const clientId = candidates.find((client) => client?.startsWith("occ_"));
     if (clientId && candidates.some((candidate) => candidate && candidate !== clientId))
       throw new ControlPlaneError("bad_request", "Conflicting OAuth client identities");
+    if (clientId && dependencies.cloudComputers) {
+      const unagreed = await dependencies.cloudComputers.store.unagreed("oidcClientId", clientId);
+      if (unagreed) {
+        if (authorize) {
+          const current = await dependencies.auth.api.getSession({
+            headers: toWebHeaders(request.headers),
+          });
+          if (current?.user?.id) {
+            void reply.header("cache-control", "no-store");
+            const standing = await dependencies.cloudComputers.store.beforeStart(
+              unagreed.accountId,
+            );
+            if (current.user.id === unagreed.accountId && standing?.id === unagreed.id)
+              return reply.redirect(
+                new URL(cloudComputerAgreePortalPath, dependencies.portalOrigin).toString(),
+                303,
+              );
+            throw new ControlPlaneError(
+              "conflict",
+              "Open the Opensteer website first and agree to a few points before you start.",
+            );
+          }
+        } else {
+          void reply.header("cache-control", "no-store");
+          throw new ControlPlaneError(
+            "conflict",
+            "Open the Opensteer website first and agree to a few points before you start.",
+          );
+        }
+      }
+    }
     const response = await issue();
     void reply.header("cache-control", "no-store");
     return sendWebResponse(reply, response);
@@ -1333,6 +1365,17 @@ function normalizeHttpError(error: unknown): {
       status: error.status,
     };
   }
+  // Fastify refuses a body it can't read before any route sees it. That is the sender's to mend.
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    String(error.code).startsWith("FST_ERR_CTP_") &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number" &&
+    error.statusCode >= 400 &&
+    error.statusCode < 500
+  )
+    return { code: "bad_request", message: "Request is invalid", status: error.statusCode };
   return { code: "internal", message: "Internal server error", status: 500 };
 }
 

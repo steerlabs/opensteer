@@ -28,10 +28,12 @@ import {
   type FilePutInput,
   type FileSearchInput,
 } from "@opensteer/protocol";
+import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { sql } from "kysely";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
+import { pageCsp } from "../visuals/page.js";
 import { AttachmentService } from "../attachments/attachment-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
 import { HostOutputImageStore } from "./host-output-images.js";
@@ -827,6 +829,155 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
       await f.files.open({ threadId: away.thread.id, source: remoteFile }, f.actor),
     ).toMatchObject({ status: "ok", preview: { kind: "text", text: "remote note" } });
   } finally {
+    await f.close();
+  }
+});
+
+it("lists web addresses from the HTML preview in page order", async () => {
+  const f = await fixture();
+  try {
+    const open = async (html: string, name = "sources.html") => {
+      const path = join(f.homePath, name);
+      await writeFile(path, html);
+      return f.files.open({ threadId: f.task.threadId, source: { kind: "path", path } }, f.actor);
+    };
+    const read = vi.spyOn(f.access, "read");
+    const result = await open(
+      [
+        '<a href="../first?q=one&amp;x=two">https://label.example</a>',
+        "<p>Links don't open in here. Show links https://words.example</p>",
+        '<!-- <a href="https://comment.example"> -->',
+        "<script>const word = '<a href=\"https://script.example\">'</script>",
+        '<template><a href="https://template.example"></a></template>',
+        '<a href="javascript:void(0)">script</a><a href="mailto:reader">mail</a>',
+        '<a href="data:text/plain,hello">data</a><a href="file:///tmp/local">file</a>',
+        '<a href="https://reader@other.example/">other</a>',
+        '<A HREF="//bücher.example/é">Book</A>',
+        "<area href=http://example.org:80/a/../b>",
+        '<a href="../first?q=one&amp;x=two">again</a>',
+        '<base href="https://news.example/issue/">',
+        '<base href="https://other.example/">',
+        '<svg><a xlink:href="story#news">story</a></svg>',
+      ].join(""),
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      preview: {
+        pageLinks: {
+          addresses: [
+            "https://news.example/first?q=one&x=two",
+            "https://xn--bcher-kva.example/%C3%A9",
+            "http://example.org/b",
+            "https://news.example/issue/story#news",
+          ],
+          more: 0,
+        },
+      },
+    });
+    expect(await open('<a href="relative">One</a><a href="#here">Two</a>')).toMatchObject({
+      preview: { pageLinks: { addresses: [], more: 0 } },
+    });
+    expect(await open('<a href="https://example.org">Text</a>', "notes.txt")).not.toHaveProperty(
+      "preview.pageLinks",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+it("limits web addresses to the preview and shows only whole ones", async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.homePath, "sources.html");
+    const links = Array.from(
+      { length: 10_000 },
+      (_, i) => `<a href="https://a.example/${i}">item</a>`,
+    );
+    await writeFile(
+      path,
+      [
+        `<a href="https://long.example/${"a".repeat(5000)}">long</a>`,
+        ...links,
+        " ".repeat(1_600_000),
+        '<a href="https://later.example">Later</a>',
+      ].join(""),
+    );
+    const result = await f.files.open(
+      { threadId: f.task.threadId, source: { kind: "path", path } },
+      f.actor,
+    );
+    expect(result).toMatchObject({
+      preview: {
+        truncated: true,
+        pageLinks: {
+          addresses: Array.from({ length: 50 }, (_, i) => `https://a.example/${i}`),
+          more: 9950,
+          tooLong: true,
+        },
+      },
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+it("opens an agent's web page from its path as a page that runs nothing", async () => {
+  const f = await fixture();
+  const app = (await import("fastify")).default({ routerOptions: { maxParamLength: 8192 } });
+  try {
+    installHostHttpBoundary(app);
+    f.assets.register(app);
+    const mint = async (name: string, variant: "media" | "original" = "media") => {
+      const { assets } = await f.assets.urls(
+        {
+          threadId: f.task.threadId,
+          assets: [{ source: { kind: "path", path: join(f.homePath, name) }, variant }],
+        },
+        f.actor,
+      );
+      return assets[0]!;
+    };
+    // Longer than one read of a file, and with bytes a careless read would cut in two.
+    const words = "é".repeat(400_000);
+    await writeFile(
+      join(f.homePath, "packing.html"),
+      `<title>Pack</title><script>run()</script><p id="end">${words}</p>`,
+    );
+    const asset = await mint("packing.html");
+    if (asset.status !== "ok") throw Error("Missing page");
+    expect(asset.mediaType).toBe(visualMediaType);
+    const served = await app.inject(asset.url);
+    expect(served.statusCode).toBe(200);
+    expect(served.headers["content-type"]).toBe("text/html; charset=utf-8");
+    expect(served.headers["content-security-policy"]).toBe(`${pageCsp}; frame-ancestors 'self'`);
+    expect(served.headers["x-dns-prefetch-control"]).toBe("off");
+    expect(served.headers["cache-control"]).toBe("private, no-store");
+    expect(served.body).toContain('sandbox="" srcdoc="');
+    expect(served.body).toContain(words);
+    expect(served.body).not.toContain("run()");
+    // Never a slice of it, never as a picture's or a download's address.
+    const slice = await app.inject({ url: asset.url, headers: { range: "bytes=5-90" } });
+    expect([slice.statusCode, slice.body === served.body]).toEqual([200, true]);
+    expect((await mint("packing.html", "original")).status).toBe("unavailable");
+    // Another version of it, one that is too large, and any other file of words.
+    await writeFile(join(f.homePath, "packing.html"), "<p>Changed</p>");
+    expect((await app.inject(asset.url)).statusCode).toBe(404);
+    await writeFile(join(f.homePath, "large.html"), " ".repeat(2 * 1024 * 1024 + 1));
+    await writeFile(join(f.homePath, "notes.txt"), "<p>Words</p>");
+    for (const name of ["large.html", "notes.txt"])
+      expect((await mint(name)).status, name).toBe("unavailable");
+    // An app of before still gets its code.
+    expect(
+      await f.files.open(
+        {
+          threadId: f.task.threadId,
+          source: { kind: "path", path: join(f.homePath, "packing.html") },
+        },
+        f.actor,
+      ),
+    ).toMatchObject({ status: "ok", mediaType: "text/html", preview: { kind: "text" } });
+  } finally {
+    await app.close();
     await f.close();
   }
 });

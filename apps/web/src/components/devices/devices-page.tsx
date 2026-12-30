@@ -32,7 +32,7 @@ import {
   MainComputerPausedStatus,
   MainComputerSwitchRow,
 } from "./main-computer-card.js";
-import { useHomeKind } from "./home-facts.js";
+import { useMainComputerFacts } from "./home-facts.js";
 import { KeptServices } from "./kept-services.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { unsentSignOutLines } from "@opensteer/client/host";
@@ -52,7 +52,7 @@ export function DevicesSection() {
   const unsentLine = unsentSignOutLines("in this app", unsent.messages, unsent.drafts, unsent).join(
     " ",
   );
-  const home = useHomeKind();
+  const facts = useMainComputerFacts();
   const paused = mainComputerPaused(snapshot.mainComputer);
   const popUps = usePopUps();
   const hereId = useHereId();
@@ -82,7 +82,7 @@ export function DevicesSection() {
     machines: snapshot.machines,
     sessions: sessions.data?.sessions ?? [],
     hereId,
-    home,
+    ...facts,
     deploymentName: homeName,
   });
   const roster = useConnectedAgentRoster(hostClient);
@@ -165,7 +165,8 @@ export function DevicesSection() {
               browser={browser}
               roster={roster}
               machines={machines}
-              cloud={home.kind === "cloud"}
+              cloud={facts.home.kind === "cloud"}
+              main={view.main}
             />
           )}
           {stayed ? (

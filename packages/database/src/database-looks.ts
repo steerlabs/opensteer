@@ -1,4 +1,5 @@
-import { Client, type QueryResultRow } from "pg";
+import { Client, escapeIdentifier, type QueryResultRow } from "pg";
+import { z } from "zod";
 
 /**
  * A database copied to another computer while it is in use, and afterwards only what changed, look
@@ -26,23 +27,36 @@ export class DatabaseChangedShapeError extends Error {
 
 interface Table {
   readonly name: string;
+  /** `schema table`, without quotes. */
+  readonly place: string;
+  /** Every column, made by the table itself or not, without quotes: a whole row's order. */
+  readonly whole: readonly string[];
   readonly key: readonly string[];
   readonly keyTypes: readonly string[];
   readonly columns: readonly string[];
+  /** The columns the table makes itself, without quotes. */
+  readonly generated: readonly string[];
 }
-
-/** One line of a look. All that goes is taken away before anything is put in place. */
-type LookLine =
-  | { readonly remove: string; readonly keys: readonly string[] }
-  | { readonly insert: string; readonly rows: readonly string[] }
-  | {
-      readonly counters: readonly (readonly [string, string, boolean])[];
-      /** How many rows each table has, to compare. */
-      readonly rows: Readonly<Record<string, string>>;
-    };
 
 const rowsAtOnce = 200;
 const keysAtOnce = 10_000;
+/** Rows go on a line until it is about this long; one that is longer goes alone. */
+const lineLength = 4 * 1024 * 1024;
+
+const count = z.string().regex(/^\d{1,18}$/u);
+/** No line has more: one statement's work, so that whoever reads the lines can end it between two. */
+const values = z.array(z.string()).max(keysAtOnce);
+/** One line of a look. All that goes is taken away before anything is put in place. */
+const LookLineSchema = z.union([
+  z.strictObject({ remove: z.string(), keys: values }),
+  z.strictObject({ insert: z.string(), rows: values }),
+  z.strictObject({
+    counters: z.array(z.tuple([z.string(), z.string().regex(/^-?\d{1,19}$/u), z.boolean()])),
+    /** How many rows each table has, to compare. */
+    rows: z.record(z.string(), count),
+  }),
+]);
+type LookLine = z.infer<typeof LookLineSchema>;
 
 const ownTables = `c.relkind = 'r' and c.relpersistence <> 't'
   and n.nspname not in ('pg_catalog', 'information_schema')`;
@@ -50,10 +64,15 @@ const ownTables = `c.relkind = 'r' and c.relpersistence <> 't'
 /** Every table with the columns a row is written by, and its primary key. Names come quoted. */
 async function readTables(client: Client): Promise<readonly Table[]> {
   const { rows } = await client.query<Table & QueryResultRow>(`
-    select c.oid::regclass::text as name,
+    select c.oid::regclass::text as name, n.nspname || ' ' || c.relname as place,
+      array(select a.attname::text from pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped order by a.attnum) as whole,
       array(select quote_ident(a.attname) from pg_attribute a
         where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
         order by a.attnum) as columns,
+      array(select a.attname::text from pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated <> ''
+      ) as generated,
       array(select quote_ident(a.attname) from pg_index i, unnest(i.indkey) with ordinality k(attnum, n)
         join pg_attribute a on a.attnum = k.attnum
         where i.indrelid = c.oid and i.indisprimary and a.attrelid = c.oid order by k.n) as key,
@@ -235,14 +254,14 @@ export class DatabaseLooks {
           `jsonb_build_array(${key.map((column) => `${row}.${column}::text`).join(", ")})::text`;
         const went = `from ${seen} s where not exists (select from ${name} t where ${same})`;
         const left = await this.#each(`select ${keyOf("s")} as value ${went}`, keysAtOnce, (keys) =>
-          say({ remove: name, keys }),
+          say({ remove: name, keys: [...keys] }),
         );
         if (left > 0) await client.query(`delete ${went}`);
         gone += left;
         const rewritten = await this.#each(
           `select ${keyOf("t")} as value from ${name} t where ${isNew}`,
           keysAtOnce,
-          (keys) => say({ remove: name, keys }),
+          (keys) => say({ remove: name, keys: [...keys] }),
         );
         if (rewritten === 0) continue;
         await client.query(
@@ -256,11 +275,24 @@ export class DatabaseLooks {
         await this.#each(
           `select t::text as value from ${name} t where ${isNew}`,
           rowsAtOnce,
-          (rows) => say({ insert: name, rows }),
+          async (rows) => {
+            let line: string[] = [];
+            let length = 0;
+            for (const value of rows) {
+              if (line.length > 0 && length + value.length > lineLength) {
+                await say({ insert: name, rows: line });
+                line = [];
+                length = 0;
+              }
+              line.push(value);
+              length += value.length;
+            }
+            await say({ insert: name, rows: line });
+          },
         );
       if (last)
         await say({
-          counters: await readCounters(client),
+          counters: (await readCounters(client)).map(([...counter]) => counter),
           rows: await countRows(client, first.tables),
         });
     });
@@ -308,25 +340,62 @@ export class DatabaseLooks {
   }
 }
 
-/** Puts one look in place, or several in their order: all of it or nothing. */
+/**
+ * Puts one look in place, or several in their order: all of it or nothing. A row travels whole, its
+ * values in the order of the source's columns: `sent` has them by table (`schema table`), where the
+ * tables here were not made by the same steps.
+ */
 export async function applyDatabaseLook(
   connectionString: string,
   lines: AsyncIterable<string> | Iterable<string>,
+  sent?: ReadonlyMap<string, readonly string[]>,
 ): Promise<void> {
   const client = await connected(connectionString);
   try {
     const tables = new Map((await readTables(client)).map((table) => [table.name, table]));
     const known = (name: string) => {
       const table = tables.get(name);
-      if (!table) throw new DatabaseChangedShapeError();
+      if (!table || (sent && !sent.has(table.place))) throw new DatabaseChangedShapeError();
       return table;
     };
     await client.query("begin");
     // The source's own triggers and references held there when the rows were written.
     await client.query("set local session_replication_role = replica");
     let end: Extract<LookLine, { counters: unknown }> | undefined;
+    const rowTypes = new Map<
+      string,
+      { readonly type: string; readonly columns: readonly string[] }
+    >();
+    /** What a whole row of the source is read as, and the columns it is written by. */
+    const readAs = async (table: Table) => {
+      const { columns, name, place, whole } = table;
+      const read = rowTypes.get(name);
+      if (read) return read;
+      const order = sent?.get(place) ?? whole;
+      let as = { type: name, columns };
+      if (order.length !== whole.length || order.some((column, at) => column !== whole[at])) {
+        const quoted = order.map((column) => {
+          if (!whole.includes(column)) throw new DatabaseChangedShapeError();
+          return escapeIdentifier(column);
+        });
+        const type = `pg_temp.sent_${rowTypes.size}`;
+        await client.query(
+          `create temp table ${type.slice("pg_temp.".length)} on commit drop
+           as select ${quoted.join(", ")} from ${name} with no data`,
+        );
+        const generated = new Set(table.generated);
+        as = {
+          type,
+          columns: order.filter((column) => !generated.has(column)).map(escapeIdentifier),
+        };
+      }
+      rowTypes.set(name, as);
+      return as;
+    };
     for await (const text of lines) {
-      const line = JSON.parse(text) as LookLine;
+      const line = LookLineSchema.parse(JSON.parse(text));
+      // What comes after an end is not counted by it.
+      end = undefined;
       if ("remove" in line) {
         const { key, keyTypes, name } = known(line.remove);
         await client.query(
@@ -337,22 +406,30 @@ export async function applyDatabaseLook(
           [line.keys],
         );
       } else if ("insert" in line) {
-        const { columns, name } = known(line.insert);
+        const table = known(line.insert);
+        const { name } = table;
+        const { columns, type } = await readAs(table);
         await client.query(
           `insert into ${name} (${columns.join(", ")}) overriding system value
            select ${columns.map((column) => `(whole).${column}`).join(", ")}
-           from (select value::${name} as whole from unnest($1::text[]) value offset 0) given`,
+           from (select value::${type} as whole from unnest($1::text[]) value offset 0) given`,
           [line.rows],
         );
       } else end = line;
     }
     if (!end) throw new Error("The last look at the database has no end");
     // A row that was missed would be gone for good, and nobody would know.
-    const counted = await countRows(client, Object.keys(end.rows).map(known));
+    const said = Object.keys(end.rows).map(known);
+    const saidOf = new Set(said.map(({ place }) => place));
+    for (const place of sent?.keys() ?? [])
+      if (!saidOf.has(place)) throw new Error(`The last look says nothing of ${place}`);
+    const counted = await countRows(client, said);
     for (const [name, rows] of Object.entries(end.rows))
       if (counted[name] !== rows)
         throw new Error(`${name} has ${counted[name]} rows after this look, not ${rows}`);
     const { counters } = end;
+    const own = new Set((await readCounters(client)).map(([name]) => name));
+    if (!counters.every(([name]) => own.has(name))) throw new DatabaseChangedShapeError();
     // Last: unlike all else, a counter that was set stays set when the transaction fails.
     await client.query(
       `select setval(c.name::regclass, c.value::bigint, c.called)

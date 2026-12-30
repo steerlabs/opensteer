@@ -66,6 +66,7 @@ import {
   workspaceDiskCapability,
   type WorkspaceDisk,
   RunnerCommandSchema,
+  lendsOnlyItsBrowser,
   sameRunnerConnectionFence,
   type HostToRunnerMessage,
   type RunnerAuxiliaryFrameFence,
@@ -123,6 +124,33 @@ interface CatalogSlotWaiter {
   highPriority: boolean;
   readonly grant: () => void;
   readonly reject: (error: unknown) => void;
+}
+
+/**
+ * Whether a device that is only a browser may say this: that it is here, whether its browser works,
+ * and its request for the browser's own stream. What a grant refuses by module is refused already;
+ * this refuses the rest of what a computer says beside its modules, whatever is added to it later.
+ */
+function browserMaySay(message: RunnerOperationalMessage): boolean {
+  switch (message.type) {
+    case "runner.auxiliary.ticket-request":
+      return message.module === "browser";
+    case "runner.modules.report":
+      return true;
+    case "runner.heartbeat":
+      return (
+        message.activeRunIds.length === 0 &&
+        message.activeTriggerOccurrenceIds.length === 0 &&
+        message.activeWatchActivationIds.length === 0 &&
+        // How its computer is doing is not its to say.
+        message.machine === undefined &&
+        message.workspaceDisk === undefined
+      );
+    case "runner.executions.attach":
+      return message.executions.length === 0 && !message.firings?.length;
+    default:
+      return false;
+  }
 }
 
 /** The close reason that travels with it, so a log says why without a lookup. */
@@ -3524,6 +3552,7 @@ export class RunnerRegistry {
         message: "Runner is not registered",
       });
     this.#assertFence(connection, connectionFenceOf(message));
+    this.#assertMaySay(connection, message);
     connection.lastSeenAt = this.#now();
     switch (message.type) {
       case "runner.skills.report":
@@ -4236,12 +4265,23 @@ export class RunnerRegistry {
     const connection = this.#byPeer.get(peer.id);
     if (!connection)
       throw new OpensteerError({ code: "forbidden", message: "Runner is not registered" });
-    for (const message of messages) this.#assertFence(connection, connectionFenceOf(message));
+    for (const message of messages) {
+      this.#assertFence(connection, connectionFenceOf(message));
+      this.#assertMaySay(connection, message);
+    }
     connection.lastSeenAt = this.#now();
     await this.#handleEvents(
       connection,
       messages.map(({ event }) => event),
     );
+  }
+
+  #assertMaySay(connection: RunnerConnection, message: RunnerOperationalMessage): void {
+    if (lendsOnlyItsBrowser(connection.identity.allowedModules) && !browserMaySay(message))
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "This device only lends its browser",
+      });
   }
 
   async #handleEvents(

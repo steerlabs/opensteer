@@ -157,6 +157,9 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  /** Makers whose plan nobody can newly sign in to there now (`SetupPlan.id`). */
+  aiPlansOff?: readonly string[] | undefined;
+  ownKeyOnly?: true | undefined;
   workspaceReturn?: WorkspaceReturn | undefined;
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew?: true | undefined;
@@ -1067,6 +1070,7 @@ export interface HostSnapshot {
   unreadableResources?: readonly import("@opensteer/protocol/resources").PersonalResourceKind[];
   runQueue: RunQueueEntry[];
   browserAvailable: boolean;
+  ownBrowserStarting?: true | undefined;
   browserPlacements: BrowserPlacementSummary[];
   /** Personal status stays separate from the profile catalog shared with other surfaces. */
   browserSignInCopies?: readonly import("@opensteer/protocol/browser-sources").SignInCopyStatus[];
@@ -1105,6 +1109,8 @@ export interface HostSnapshot {
    * arrives, and from a Home the Opensteer account does not manage.
    */
   mainComputer?: import("@opensteer/protocol/personal-sync").MainComputerStatus | undefined;
+  /** Steady-clock start (`performance.now()`) of the current pause, reckoned when received live. */
+  mainComputerPauseStart?: number | undefined;
   environments: EnvironmentSummary[];
   /**
    * What this person chose last, as the Host remembers it for them in this
@@ -1916,6 +1922,7 @@ export const resourceBackedFields = {
   browserExit: ["browser-placement"],
   browserProfileHomes: ["browser-home"],
   browserAvailable: ["browser-availability"],
+  ownBrowserStarting: ["browser-availability"],
 } as const satisfies Partial<
   Record<
     keyof HostSnapshot,

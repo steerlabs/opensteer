@@ -90,6 +90,11 @@ export interface LeaseKeeperOptions {
    * renewal (5-minute worst case; no separate push channel), and when the Mac app nudges renewal.
    */
   readonly onWaitingCloudComputer?: (computer: WaitingCloudComputer | null) => void;
+  /** Apply the included-AI lease policy before a lease can release waiting commands. */
+  readonly beforeAiLease?: (lease: string | undefined) => Promise<void>;
+  readonly onIncludedAi?: (lease: string | undefined) => void;
+  /** The makers whose plan nobody can newly sign in to here, with every `current` answer. */
+  readonly onAiPlansOff?: (plans: readonly string[]) => void;
   readonly onError?: (error: unknown) => void;
   /** How long boot waits for the first renewal before it decides from what it has. */
   readonly bootTimeoutMs?: number;
@@ -135,6 +140,11 @@ export class MainComputerLeaseKeeper {
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** When the lease this process was granted runs out; null with none, or once it is over. */
   #leaseEnd: Moment | null = null;
+  /** Which AI policy installation `#leaseEnd` owns; incremented before each `beforeAiLease`. */
+  #aiTurn = 0;
+  #leaseAiTurn = 0;
+  /** Losing a grant never gives a guest the free models back. Keep no credential here. */
+  #aiWithoutLease: "key-only" | "waiting" | "ended" | undefined;
   /** The write that ends the lease in the database too: here until it is made, or a new grant is. */
   #ending: (() => Promise<void>) | null = null;
   /** When to ask the Account again; null while it is being asked, and once it never will be. */
@@ -289,6 +299,8 @@ export class MainComputerLeaseKeeper {
       if (this.#closed) return;
       await this.#apply(answer, epoch, generation, sent);
       next = await this.#nextRenewal();
+      if (answer.status === "current" && answer.includedAi === "waiting")
+        next = Math.min(next, 10_000);
       // The owner resumed work, or a move began, while this answer was on its way: say so now.
       if (workReady !== (await this.#workReady())) next = 0;
       this.#retry.succeeded();
@@ -344,7 +356,9 @@ export class MainComputerLeaseKeeper {
     // Over from here on, also while the Account is being asked and however often the write fails:
     // the database counts by a clock that may be set back.
     if (this.#leaseEnd && this.#until(this.#leaseEnd) <= 0) {
+      const expiredTurn = this.#leaseAiTurn;
       this.#leaseEnd = null;
+      this.#dropGrant(expiredTurn);
       this.#ending = () => this.#options.state.endLease();
     }
     if (this.#ending) this.#recordEnd().catch((error: unknown) => this.#options.onError?.(error));
@@ -481,28 +495,72 @@ export class MainComputerLeaseKeeper {
       if (this.#until(end) <= 0) throw new Error("The lease ran out before it could be used");
     };
     inTime();
-    const workWaited = await this.#exclusive(async () => {
-      // Not recorded once Sign out released the lease, or the keeper closed/superseded, while this renewal was in flight.
-      if (this.#released || this.#closed || this.#superseded) return null;
-      const row = await this.#options.state.recordLeaseRenewed({
-        leaseUntil: new Date(end.wall),
-        renewedAt: new Date(sent.wall),
+    const withoutLease =
+      answer.includedAi === undefined
+        ? undefined
+        : answer.includedAi === "key-only" || answer.includedAi === "waiting"
+          ? answer.includedAi
+          : "ended";
+    const hasGrant =
+      answer.includedAi !== undefined &&
+      answer.includedAi !== "key-only" &&
+      answer.includedAi !== "waiting" &&
+      answer.includedAi !== "ended";
+    let preparedTurn: number | undefined;
+    let workWaited: boolean | null;
+    try {
+      workWaited = await this.#exclusive(async () => {
+        // Not recorded once Sign out released the lease, or the keeper closed/superseded, while this renewal was in flight.
+        if (this.#released || this.#closed || this.#superseded) return null;
+        if (this.#options.beforeAiLease) {
+          const turn = ++this.#aiTurn;
+          this.#aiWithoutLease = withoutLease;
+          preparedTurn = turn;
+          await this.#options.beforeAiLease(answer.includedAi);
+          if (this.#released || this.#closed || this.#superseded) return null;
+          inTime();
+        }
+        const row = await this.#options.state.recordLeaseRenewed({
+          leaseUntil: new Date(end.wall),
+          renewedAt: new Date(sent.wall),
+        });
+        // Released while it was recorded: the write that ends it comes next.
+        if (!row || this.#released || this.#closed) return null;
+        const previous = this.#leaseEnd;
+        this.#leaseEnd = end;
+        if (preparedTurn !== undefined) this.#leaseAiTurn = preparedTurn;
+        this.#ending = null;
+        // Read only now: whatever looked for work after the last lease ran out saw it held.
+        if (previous !== null && this.#until(previous) > 0) return false;
+        // A sealed Home is still held; unsealing it lets go what waited.
+        return mainComputerStanding(row, new Date(this.#clock.wall())) === "ok";
       });
-      // Released while it was recorded: the write that ends it comes next.
-      if (!row || this.#released || this.#closed) return null;
-      const previous = this.#leaseEnd;
-      this.#leaseEnd = end;
-      this.#ending = null;
-      // Read only now: whatever looked for work after the last lease ran out saw it held.
-      if (previous !== null && this.#until(previous) > 0) return false;
-      // A sealed Home is still held; unsealing it lets go what waited.
-      return mainComputerStanding(row, new Date(this.#clock.wall())) === "ok";
-    });
-    if (workWaited === null) return;
-    inTime();
+      if (workWaited === null) {
+        if (preparedTurn !== undefined) this.#dropGrant(preparedTurn);
+        return;
+      }
+      inTime();
+    } catch (error) {
+      if (preparedTurn !== undefined) {
+        const keepPrepared =
+          hasGrant &&
+          !this.#released &&
+          !this.#closed &&
+          !this.#superseded &&
+          this.#until(end) > 0 &&
+          this.#leaseEnd !== null &&
+          this.#until(this.#leaseEnd) > 0;
+        if (keepPrepared) this.#leaseAiTurn = preparedTurn;
+        else this.#dropGrant(preparedTurn);
+      }
+      throw error;
+    }
+    this.#aiWithoutLease = withoutLease;
+    this.#options.onIncludedAi?.(answer.includedAi);
     if (workWaited) this.#options.onWorkMayStart?.();
     this.#options.onTransfer?.(answer.transfer, new Date(sent.wall));
     this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer ?? null);
+    this.#options.onAiPlansOff?.(answer.aiPlansOff ?? []);
   }
 
   /** The lease ends here, durably, and the apps say Opensteer is paused. */
@@ -511,9 +569,17 @@ export class MainComputerLeaseKeeper {
     return this.#end(() => this.#options.state.recordPaused({ at, leaseTaken }));
   }
 
+  // Only an actual current answer may say "no restriction". A pause before the first
+  // reply must leave the Home's startup policy in force.
+  #dropGrant(turn?: number) {
+    if (turn !== undefined && turn !== this.#aiTurn) return;
+    if (this.#aiWithoutLease !== undefined) this.#options.onIncludedAi?.(this.#aiWithoutLease);
+  }
+
   /** Ends the lease now; a write that fails is made again until it is. */
   async #end(write: () => Promise<void>): Promise<void> {
     this.#leaseEnd = null;
+    this.#dropGrant();
     this.#ending = write;
     try {
       await this.#recordEnd();

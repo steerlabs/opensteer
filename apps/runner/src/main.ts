@@ -740,6 +740,7 @@ async function startAgentsRunner(input: {
         {
           nodeExecutable: config.nodeExecutable,
           runtimeCacheDirectory: resolve(config.dataDirectory, "runtime-cache"),
+          cloudComputer: isLinuxWorkspace(config, applicationConfig),
         },
         logger,
         { versionCache: startupCache, pcc: isLinuxWorkspace(config, applicationConfig) },

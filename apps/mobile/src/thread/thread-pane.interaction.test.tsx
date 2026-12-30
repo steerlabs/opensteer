@@ -45,6 +45,8 @@ import {
   BrowserPageContentPartSchema,
   createId,
   idleTaskWork,
+  includedAiModel,
+  includedAiProvider,
   RunIdSchema,
   TabIdSchema,
   PlaceEnteredEventViewSchema,
@@ -382,6 +384,8 @@ vi.mock("react-native", async () => {
         }) => void;
         readonly style?: unknown;
         readonly onTouchStart?: () => void;
+        readonly onTouchEnd?: () => void;
+        readonly onTouchCancel?: () => void;
         readonly ref?: Ref<HTMLDivElement>;
         readonly testID?: string;
       },
@@ -393,6 +397,8 @@ vi.mock("react-native", async () => {
           ref={props.ref}
           aria-label={props.accessibilityLabel}
           onTouchStart={props.onTouchStart}
+          onTouchEnd={props.onTouchEnd}
+          onTouchCancel={props.onTouchCancel}
           data-margin-top={marginTopOf(props.style)}
           data-style={props.testID === undefined ? undefined : JSON.stringify(flatten(props.style))}
           data-testid={props.testID}
@@ -5519,58 +5525,125 @@ describe("a task", () => {
     expect(text(container)).toContain("What would you like to do?");
   });
 
-  it("holds queued work through a second Stop tap until a deliberate Resume", async () => {
-    const task = taskAtWork();
-    const waiting = said("Include the card fees", null);
-    const host = fakeHost(
-      snapshotFor({
-        entries: [...task.entries, waiting],
-        run: { id: task.runId, status: "running" },
-        queue: [waitingInput(waiting, workId)],
-        threadId: workId,
-      }),
-    );
-    const { container } = await mount(host, workId);
-    const first = button(container, "Stop the task");
-    await press(container, "Stop the task");
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    host.move(
-      snapshotFor({
+  it.each([false, true])(
+    "holds queued work until a deliberate Resume (finger on Stop: %s)",
+    async (held) => {
+      const task = taskAtWork();
+      const waiting = said("Include the card fees", null);
+      const host = fakeHost(
+        snapshotFor({
+          entries: [...task.entries, waiting],
+          run: { id: task.runId, status: "running" },
+          queue: [waitingInput(waiting, workId)],
+          threadId: workId,
+        }),
+      );
+      const { container } = await mount(host, workId);
+      const first = button(container, "Stop the task");
+      await press(container, "Stop the task");
+      if (held)
+        await act(async () => {
+          first.dispatchEvent(new Event("touchstart", { bubbles: true }));
+        });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      host.move(
+        snapshotFor({
+          entries: [
+            ...task.entries.map((entry) =>
+              entry.kind === "run" ? { ...entry, status: "interrupted" as const } : entry,
+            ),
+            waiting,
+          ],
+          paused: true,
+          queue: [waitingInput(waiting, workId)],
+          run: null,
+          threadId: workId,
+        }),
+      );
+      try {
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        const next = button(container, "Resume");
+        await act(async () => next.click());
+        expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
+        expect(host.resumeThreadInputQueue).not.toHaveBeenCalled();
+        if (!held) expect(next).not.toBe(first);
+        await act(async () => vi.advanceTimersByTimeAsync(1_499));
+        expect(next.disabled).toBe(true);
+        await act(async () => {
+          if (!held) next.dispatchEvent(new Event("touchstart", { bubbles: true }));
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(next.disabled).toBe(true);
+        await act(async () => {
+          (held ? first : next).dispatchEvent(
+            new Event(held ? "touchcancel" : "touchend", { bubbles: true }),
+          );
+          next.click();
+        });
+        expect(host.resumeThreadInputQueue).not.toHaveBeenCalled();
+        expect(button(container, "Resume").disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const queued = container.querySelector('[aria-label="Queued messages"]');
+      expect(queued?.textContent).toContain(
+        "Held. Press Resume to go on. What waits here goes first, before a new message.",
+      );
+      expect(queued?.textContent).toContain("Held");
+      // Resume is the composer's own circle, as Stop was while the task worked.
+      expect(container.querySelector('[aria-label="Resume"]')?.getAttribute("data-kind")).toBe(
+        "resume",
+      );
+      await press(container, "Resume");
+      expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId, undefined);
+    },
+  );
+
+  it.each(["INCLUDED_AI_LIMIT", "INCLUDED_AI_ENDED"])(
+    "opens the AI settings that accept keys from %s on this computer",
+    async (message) => {
+      const harnessInstanceId = createId("harnessInstance");
+      const runId = createId("run");
+      const snapshot = snapshotFor({
         entries: [
-          ...task.entries.map((entry) =>
-            entry.kind === "run" ? { ...entry, status: "interrupted" as const } : entry,
-          ),
-          waiting,
+          said("Reconcile August", runId),
+          ran(runId, {
+            harnessInstanceId,
+            status: "failed",
+            endedAt: at,
+            error: { code: "harness_usage_limit", message, retryable: false },
+          }),
         ],
-        paused: true,
-        queue: [waitingInput(waiting, workId)],
         run: null,
         threadId: workId,
-      }),
-    );
-    try {
-      await act(async () => vi.advanceTimersByTimeAsync(0));
-      const next = button(container, "Resume");
-      await act(async () => next.click());
-      expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
-      expect(host.resumeThreadInputQueue).not.toHaveBeenCalled();
-      expect(next).not.toBe(first);
-      await act(async () => vi.advanceTimersByTimeAsync(600));
-      expect(next.disabled).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-
-    const queued = container.querySelector('[aria-label="Queued messages"]');
-    expect(queued?.textContent).toContain("Held. Send a message or tap Resume to go on.");
-    expect(queued?.textContent).toContain("Held");
-    // Resume is the composer's own circle, as Stop was while the task worked.
-    expect(container.querySelector('[aria-label="Resume"]')?.getAttribute("data-kind")).toBe(
-      "resume",
-    );
-    await press(container, "Resume");
-    expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId, undefined);
-  });
+      });
+      const host = fakeHost({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === workId
+            ? {
+                ...thread,
+                harnessInstanceId,
+                status: "failed" as const,
+                modelSelection: ModelSelectionSchema.parse({
+                  providerId: includedAiProvider,
+                  modelId: includedAiModel,
+                  options: {},
+                }),
+                failureCode: "harness_usage_limit",
+                latestRunCompletedAt: at,
+                usageLimitResetAt: null,
+              }
+            : thread,
+        ),
+      });
+      const { container } = await mount(host, workId);
+      expect(hasButton(container, "Wait")).toBe(message === "INCLUDED_AI_LIMIT");
+      await press(container, "Add a key");
+      expect(harness.navigate).toHaveBeenCalledExactlyOnceWith("SettingsAI", { deploymentId });
+    },
+  );
 
   it("waits out a usage limit in the turn it stopped, and offers Resume once it has reset", async () => {
     const runId = createId("run");
@@ -5624,7 +5697,9 @@ describe("a task", () => {
 
     await act(async () => host.move(limited(new Date(Date.now() - 1_000).toISOString())));
     expect(hasButton(container, "Resume now")).toBe(true);
-    expect(queued()).toContain("Held. Send a message or tap Resume to go on.");
+    expect(queued()).toContain(
+      "Held. Press Resume to go on. What waits here goes first, before a new message.",
+    );
     expect(container.querySelector('[aria-label="Resume"]')).not.toBeNull();
   });
 });
@@ -7391,14 +7466,82 @@ it("says nothing of the main computer while it is there, and its offline status 
     `Waking ${environment.name}. This starts once it connects.`,
   );
   expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
-  // After 20 seconds it says that this is long.
+  // After a minute it says that this is long, and not of a wake that is as long as most.
+  await act(async () => vi.advanceTimersByTimeAsync(45_000));
   expect(container.textContent).not.toContain("longer than usual");
-  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
   expect(container.textContent).toContain("once it connects. This is taking longer than usual.");
   vi.useRealTimers();
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);
+});
+
+it("shows the Account notice when opening a task and while its reply waits", async () => {
+  const initial = snapshotFor({
+    entries: [said("Check the receipts", null)],
+    run: null,
+    threadId: workId,
+  });
+  const id = initial.threads.find((thread) => thread.id === workId)!.environmentId;
+  const asleep: TranscriptFixtureSnapshot = {
+    ...initial,
+    loadedResources: ["environment", "harness", "harness-catalog"],
+    environments: initial.environments.map((env) =>
+      env.id === id
+        ? {
+            ...env,
+            can: { executeTasks: true, wakeWorkspace: true },
+            connected: false,
+            managedWorkspace: true,
+            status: "disconnected",
+          }
+        : env,
+    ),
+  };
+  const host = fakeHost(asleep);
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  const reset = "your time (2027-01-08 00:00 UTC).";
+  const wake = vi.fn(async () => ({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", message },
+  }));
+  Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
+    configurable: true,
+    value: wake,
+  });
+  const { container } = await mount(host, workId, { header: true });
+  await settle();
+  expect(wake).toHaveBeenCalledOnce();
+  expect(occurrences(container, reset)).toBe(1);
+  expect(container.querySelector("header")?.textContent).not.toMatch(/asleep|waking/iu);
+  await type(container, "Message", "Check the dates");
+  const run = {
+    createdAt: at,
+    id: "run_1",
+    runOrdinal: 1,
+    threadId: workId,
+    status: "queued",
+  } as const;
+  const queued: TranscriptFixtureSnapshot = {
+    ...asleep,
+    runQueue: [run],
+    threads: asleep.threads.map((thread) =>
+      thread.id === workId ? { ...thread, status: "running" } : thread,
+    ),
+  };
+  host.move(queued);
+  await settle();
+  expect(occurrences(container, reset)).toBe(1);
+  expect(text(container)).not.toContain("This starts once it connects.");
+  expect(text(container)).toContain("Queued.");
+  host.move({ ...queued, runQueue: [{ ...run, startHoldReason: "previous-stop-unconfirmed" }] });
+  await settle();
+  expect(text(container)).toContain("couldn’t confirm the last Run stopped");
+  expect(occurrences(container, reset)).toBe(1);
+  host.move(initial);
+  await settle();
+  expect(text(container)).not.toContain(reset);
 });
 
 it("opens a linked task once when it arrives after the screen", async () => {

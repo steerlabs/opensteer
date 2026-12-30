@@ -125,6 +125,11 @@ it("describes work beyond the turn only when the run can arrange it", () => {
     expect(plan.instructions).toContain("Pending or declined Requests grant nothing");
     expect(plan.instructions).toContain("webhook secrets");
   }
+  // However they got it, a person can open what was made for them.
+  for (const plan of [personal, shared, restricted])
+    expect(plan.instructions).toContain("link a file you made for them as [name](/full/path)");
+  expect(personal.instructions).toContain("show it here with html_render");
+  for (const plan of [shared, restricted]) expect(plan.instructions).not.toContain("html_render");
   for (const tool of ["html_preview", "html_render"]) {
     expect(personal.tools).toContain(tool);
     expect(shared.tools).not.toContain(tool);

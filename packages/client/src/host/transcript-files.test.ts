@@ -218,7 +218,7 @@ it("says that the computer of a task wakes only while it sleeps", () => {
   const can = { executeTasks: true, wakeWorkspace: true };
   expect(named({ can })).toBe("Waking Ubuntu.");
   expect(named({ can, startsAnew: true })).toBe(
-    "Ubuntu starts anew this time. Your files are there, programs that were open are not.",
+    "Ubuntu starts anew this time. Programs that were open have closed.",
   );
   expect(named({ can, connected: true })).toBeNull();
   expect(named({ can: { executeTasks: true } })).toBeNull();

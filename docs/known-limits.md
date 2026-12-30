@@ -42,15 +42,16 @@ computer when you choose **Continue on** in the task. If you choose it while the
 computer is off, such an automation can run on both until that computer is back. A
 script that needs the previous computer fails on the new one.
 The previous Mac stays connected as a device. Moving off a Cloud Computer turns it
-off and ends its subscription. Its browser and its Linux disk are kept for 30 days,
-in case you move back, and are then deleted.
+off and ends any subscription for it. You may lose its browser and the sign-ins
+saved there.
 
 **Start new on this Mac** creates an empty Home. Your previous tasks, automations
 and files do not transfer, and the account loses access to the previous Home.
 
 If your Account offers a [Linux workspace](linux-workspace.md), its programs and
-files live on a separate disk. Moving off a Cloud Computer keeps that disk for 30
-days. Deleting the Cloud Computer deletes that disk too.
+files live on a separate disk. When you move off a Cloud Computer, we keep that
+disk for at least 30 days. After that we can delete it. If you delete the Cloud
+Computer yourself, you also delete that disk.
 
 An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
 shell and the Cloud Browser, and cannot control desktop apps on it.

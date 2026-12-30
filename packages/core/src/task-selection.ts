@@ -1,4 +1,5 @@
 import { chosenOn, isPersonsChoice, type ModelDefault } from "./execution-preferences.js";
+import { includedAiModel, includedAiProvider } from "./included-ai.js";
 import { isFreeModel } from "./free-models.js";
 import {
   catalogDefaultModel,
@@ -278,6 +279,39 @@ export function newWorkChoice(input: {
   const set = picked ? null : selectionForDefaultModel(input);
   if (set) return { blocked: null, selection: set };
   const before = chosenOn(input.history, environmentId);
+  // A missing payer must not fall through to the most recent or first available account.
+  if (!picked && defaultModel?.driverKind === "pi") {
+    const wanted = defaultModel.modelSelection;
+    const included = wanted.providerId === includedAiProvider;
+    const otherPayer =
+      wanted.providerId === "anthropic" &&
+      wanted.modelId === includedAiModel &&
+      (there.some((option) => option.modelSelection.providerId === includedAiProvider) ||
+        before.some((option) => option.modelSelection.providerId === includedAiProvider));
+    if (included || otherPayer) {
+      const prior = before.find(
+        ({ modelSelection }) =>
+          modelSelection.providerId === wanted.providerId &&
+          modelSelection.modelId === wanted.modelId,
+      );
+      const account = there.find(
+        (option) =>
+          option.driverKind === "pi" && option.modelSelection.providerId === wanted.providerId,
+      );
+      return {
+        selection: null,
+        blocked:
+          prior ??
+          (account
+            ? {
+                environmentId,
+                harnessInstanceId: account.harnessInstanceId,
+                modelSelection: wanted,
+              }
+            : null),
+      };
+    }
+  }
   const waits = ({ harnessInstanceId, modelSelection }: TaskSelection) =>
     defaultModel?.modelSelection.modelId === modelSelection.modelId &&
     defaultModel.modelSelection.providerId === modelSelection.providerId &&

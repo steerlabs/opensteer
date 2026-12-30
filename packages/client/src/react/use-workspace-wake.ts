@@ -8,8 +8,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { localTrafficReset } from "../computers/cloud-computer-copy.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
+import { workspaceWakeNoticeText } from "../host/failure-text.js";
 import type { ThreadStartWait } from "../host/thread-activity.js";
 import {
   wakesForTask,
@@ -59,6 +61,11 @@ export function useDraftComputer<Choice extends { readonly environmentId: string
   };
 }
 
+function wakeNotice(error: { code: string; reason?: string | undefined; message: string }) {
+  const notice = workspaceWakeNoticeText(error);
+  return notice ? localTrafficReset(notice) : undefined;
+}
+
 const askAgainMs = 30_000;
 const wakeTimeoutMs = 180_000;
 
@@ -78,13 +85,15 @@ export function useWakeForPerson(
   const sleep = useMemo(() => ({ client, environmentId }), [client, environmentId]);
   type Request = { sleep: typeof sleep; at: number };
   const asked = useRef<Request | null>(null);
-  const [accepted, setAccepted] = useState<Request | null>(null);
+  const pending = useRef<Request | null>(null);
+  const [answer, setAnswer] = useState<(Request & { notice?: string }) | null>(null);
+  const current = answer?.sleep === sleep ? answer : null;
   // Bring back the manual wake action if the computer never connects. Never retry on a timer.
   useEffect(() => {
-    if (accepted?.sleep !== sleep) return;
-    const timer = setTimeout(() => setAccepted(null), wakeTimeoutMs);
+    if (!current || current.notice) return;
+    const timer = setTimeout(() => setAnswer(null), wakeTimeoutMs);
     return () => clearTimeout(timer);
-  }, [accepted, sleep]);
+  }, [current]);
   const wake = useCallback(() => {
     const { client, environmentId } = sleep;
     if (!client || !environmentId) return;
@@ -92,12 +101,15 @@ export function useWakeForPerson(
     if (asked.current?.sleep === sleep && at - asked.current.at < askAgainMs) return;
     const request = { sleep, at };
     asked.current = request;
+    pending.current = request;
     // Sending wakes it as well: a request lost here only loses the head start.
     void client.rpc["machines.wakeWorkspace"]({
       environmentId: EnvironmentIdSchema.parse(environmentId),
     })
       .then((result) => {
-        if (asked.current === request) setAccepted(result.ok ? request : null);
+        if (pending.current !== request) return;
+        const notice = !result.ok && wakeNotice(result.error);
+        setAnswer(result.ok ? request : notice ? { ...request, notice } : null);
       })
       .catch(() => undefined);
   }, [sleep]);
@@ -109,15 +121,27 @@ export function useWakeForPerson(
   useEffect(() => {
     if (opens) opened();
   }, [opens]);
-  return { wakeComputer: wake, waking: accepted?.sleep === sleep };
+  return {
+    wakeComputer: wake,
+    waking: Boolean(current && !current.notice),
+    notice: current?.notice,
+    // A manual retry replaces this answer and any reply still in flight. Keep the typing cooldown.
+    supersede: () => {
+      pending.current = null;
+      setAnswer(null);
+    },
+  };
 }
 
-/** A wake takes 10 to 15 seconds, and hardly ever more than this. */
-const slowWakeMs = 20_000;
+/** A wake was measured at 44 seconds. Past this it is one of the long ones. */
+const slowWakeMs = 60_000;
 
 /** What a waiting task says in place of "Starting", and that a wake takes long once it does. */
-export function useThreadStartHold(wait: ThreadStartWait | null): string | null {
-  const waking = wait?.kind === "computer-waking";
+export function useThreadStartHold(
+  wait: ThreadStartWait | null,
+  wakeNotice?: string,
+): string | null {
+  const waking = !wakeNotice && wait?.kind === "computer-waking";
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!waking) return;
@@ -127,6 +151,8 @@ export function useThreadStartHold(wait: ThreadStartWait | null): string | null 
       setSlow(false);
     };
   }, [waking]);
+  if (wakeNotice && (wait?.kind === "computer-waking" || wait?.kind === "computer-starting"))
+    return "Queued.";
   return wait && (waking && slow ? `${wait.label} This is taking longer than usual.` : wait.label);
 }
 
@@ -159,6 +185,7 @@ interface WakeAttempt {
   readonly scope: string;
   readonly target: string;
   readonly phase: "waiting" | "stopped" | "failed" | "timeout";
+  readonly notice?: string | undefined;
 }
 
 interface WakeNotice {
@@ -214,13 +241,13 @@ export function useWorkspaceWake(
       (!available && (!computer.online || !computer.canExecuteTasks || computer.agentsStopped)));
   // The picker can show a fallback while the draft still belongs elsewhere.
   // Opening or editing that draft must respect the same choice as Send.
-  const { wakeComputer, waking } = useWakeForPerson(
+  const { wakeComputer, waking, notice, supersede } = useWakeForPerson(
     client,
     draft && scope && !replaced && !unavailable && current?.phase !== "stopped" ? computer : null,
     draft?.opens,
   );
-  // A newly accepted wake supersedes a failed manual attempt for the same draft.
-  const active = current !== null && (available || replaced) && !waking;
+  // A fresh answer to typing supersedes a failed manual attempt for the same draft.
+  const active = current !== null && (available || replaced) && !waking && !notice;
 
   useEffect(() => {
     if (!active) {
@@ -277,7 +304,9 @@ export function useWorkspaceWake(
         ? `Your Cloud Computer was shut down. ${workspaceSettings} Choose Start computer.`
         : `Linux was stopped manually. ${workspaceSettings} Choose Start Linux.`,
     };
-  if (computer.returning !== undefined)
+  // The wake reply can arrive before the Home withdraws its previous estimate.
+  const accountNotice = notice ?? current?.notice;
+  if (computer.returning !== undefined && !accountNotice)
     return { sends, waking: true, message: computer.returning || null };
   if (current?.phase === "waiting" || (!current && sends && waking))
     return {
@@ -297,17 +326,22 @@ export function useWorkspaceWake(
     // It may have gone to sleep after it was picked. Keep the exact computer
     // with the draft even when there was no wake option on the initial pick.
     if (draft && !draft.target) draft.select(target);
+    supersede();
     const pending: WakeAttempt = { client, scope, target, phase: "waiting" };
     request.current = pending;
     setAttempt(pending);
-    const finish = (phase: "stopped" | "failed") =>
-      setAttempt((value) => (value === pending ? { ...pending, phase } : value));
+    const finish = (phase: "stopped" | "failed", notice?: string) =>
+      setAttempt((value) => (value === pending ? { ...pending, phase, notice } : value));
     void (async () => {
       try {
         const result = await client.rpc["machines.wakeWorkspace"]({
           environmentId: EnvironmentIdSchema.parse(target),
         });
-        if (!result.ok) finish(result.error.reason === "workspace-stopped" ? "stopped" : "failed");
+        if (!result.ok)
+          finish(
+            result.error.reason === "workspace-stopped" ? "stopped" : "failed",
+            wakeNotice(result.error),
+          );
       } catch {
         finish("failed");
       } finally {
@@ -315,6 +349,13 @@ export function useWorkspaceWake(
       }
     })();
   };
+  if (accountNotice)
+    return {
+      sends,
+      ...(sends ? { onWrite: wakeComputer } : {}),
+      message: accountNotice,
+      action: { label: "Try again", run: wake },
+    };
   const failure =
     current?.phase === "timeout"
       ? `${personal ? "Your Cloud Computer" : "Linux"} hasn't connected. ${workspaceSettings} `
@@ -328,9 +369,13 @@ export function useWorkspaceWake(
     ...(sends && !current ? { resting: true as const } : {}),
     message:
       failure +
-      (sends
-        ? `${name} is asleep. Using the message box wakes it, which can cost money.`
-        : `${name} is offline. Waking it can cost money.`),
+      (personal
+        ? sends
+          ? `${name} is asleep. It wakes when you use the message box.`
+          : `${name} is offline.`
+        : sends
+          ? `${name} is asleep. Using the message box wakes it, which can cost money.`
+          : `${name} is offline. Waking it can cost money.`),
     action: { label: current ? "Try again" : personal ? "Wake computer" : "Wake Linux", run: wake },
   };
 }

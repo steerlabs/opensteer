@@ -231,11 +231,96 @@ describe("composer connection transitions", () => {
           );
         });
       await enter(false);
-      act(() => void vi.advanceTimersByTime(600));
+      act(() => void vi.advanceTimersByTime(1_499));
+      expect(next.disabled).toBe(true);
+      act(() => void vi.advanceTimersByTime(1));
       await enter(true);
+      expect(next.disabled).toBe(true);
       expect(resume).not.toHaveBeenCalled();
+      act(() => {
+        composerField(node).dispatchEvent(
+          new KeyboardEvent("keyup", { key: "Enter", bubbles: true }),
+        );
+      });
+      act(() => void vi.advanceTimersByTime(0));
+      expect(next.disabled).toBe(false);
       await enter(false);
       expect(resume).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["mouse", "touch"])(
+    "waits for the %s press to end when Stop settles over a slow connection",
+    async (pointerType) => {
+      const node = document.body.appendChild(document.createElement("div"));
+      root = createRoot(node);
+      const resume = vi.fn(async () => undefined);
+      const props = { onSend: vi.fn(), onStop: vi.fn(), onResume: resume, placeholder: "Reply…" };
+      act(() => root.render(<Composer {...props} running />));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const stop = node.querySelector<HTMLButtonElement>(".composer__stop")!;
+        expect(stop.disabled).toBe(false);
+        act(() => root.render(<Composer {...props} stopping />));
+        const next = node.querySelector<HTMLButtonElement>(".composer__resume")!;
+        act(() => void vi.advanceTimersByTime(3_000));
+        expect(next.disabled).toBe(true);
+        act(() => root.render(<Composer {...props} />));
+        act(() => void vi.advanceTimersByTime(1_499));
+        expect(next.disabled).toBe(true);
+        const press = (type: string) =>
+          next.dispatchEvent(new PointerEvent(type, { pointerType, pointerId: 2, bubbles: true }));
+        act(() => {
+          press("pointerdown");
+          vi.advanceTimersByTime(1);
+        });
+        expect(next.disabled).toBe(true);
+        act(() => {
+          press("pointerup");
+          next.click();
+        });
+        expect(resume).not.toHaveBeenCalled();
+        // A tap's click can come a little after the finger is up.
+        if (pointerType === "touch") {
+          act(() => void vi.advanceTimersByTime(299));
+          expect(next.disabled).toBe(true);
+        }
+        act(() => void vi.advanceTimersByTime(pointerType === "touch" ? 1 : 0));
+        expect(next.disabled).toBe(false);
+        await act(async () => next.click());
+        expect(resume).toHaveBeenCalledOnce();
+        act(() => root.render(<Composer {...props} running />));
+        expect(node.querySelector<HTMLButtonElement>(".composer__stop")!.disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("waits for a press on Stop even when the control changes under a finger", async () => {
+    const node = document.body.appendChild(document.createElement("div"));
+    root = createRoot(node);
+    const props = { onSend: vi.fn(), onStop: vi.fn(), onResume: vi.fn(), placeholder: "Reply…" };
+    act(() => root.render(<Composer {...props} running />));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pointer = { pointerType: "touch", pointerId: 7, bubbles: true };
+      const first = node.querySelector<HTMLButtonElement>(".composer__stop")!;
+      act(() => {
+        first.dispatchEvent(new PointerEvent("pointerdown", pointer));
+        root.render(<Composer {...props} />);
+      });
+      const next = node.querySelector<HTMLButtonElement>(".composer__resume")!;
+      act(() => void vi.advanceTimersByTime(1_500));
+      expect(next.disabled).toBe(true);
+      act(() => {
+        document.dispatchEvent(new PointerEvent("pointercancel", pointer));
+      });
+      act(() => void vi.advanceTimersByTime(0));
+      expect(next.disabled).toBe(false);
+      expect(props.onResume).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

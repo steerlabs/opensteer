@@ -331,6 +331,13 @@ integration("Company sign-in", () => {
         );
         const back = await browser.open(provider.signIn(authorize, ada));
         const { access_token: token } = await tokens(browser, app, back);
+        const credentials = () =>
+          sql`
+          select 1 from auth_accounts where provider_id = 'company.acme'
+            and (id_token is not null or access_token is not null or access_token_expires_at is not null
+              or refresh_token is not null or refresh_token_expires_at is not null)
+        `.execute(database);
+        expect((await credentials()).rows).toHaveLength(0);
         // Nobody asks the Account about companies.
         expect((await ask("/v1/account/company", token)).statusCode).toBe(404);
         expect(await rows()).toMatchObject({
@@ -349,6 +356,7 @@ integration("Company sign-in", () => {
         const renamed = { ...ada, email: "Ada.King@acme.example" };
         const again = await companyTokens(browse(), provider, renamed);
         expect(subject(again.access_token)).toBe(subject(token));
+        expect((await credentials()).rows).toHaveLength(0);
         expect((await rows()).users).toMatchObject([
           { email: "ada.king@acme.example", emailVerified: true, companyId: "company.acme" },
         ]);

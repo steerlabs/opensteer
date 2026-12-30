@@ -31,7 +31,11 @@ export {
 } from "./implementation/runtime.ts";
 export { pluginEngineDatabase } from "./implementation/storage-migrations.ts";
 export { StorageMigrationFailed } from "./implementation/storage-migration-error.ts";
-export { makePluginEngineStorage, type PluginEngineDatabase } from "./implementation/storage.ts";
+export {
+  makePluginEngineStorage,
+  pluginEngineStorageVersions,
+  type PluginEngineDatabase,
+} from "./implementation/storage.ts";
 
 /** Optional Web Crypto adapter; callers retain signing-key custody. */
 export { aesGcmCredentials } from "./implementation/credentials.ts";

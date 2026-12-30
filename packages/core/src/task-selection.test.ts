@@ -112,6 +112,35 @@ describe("newWorkChoice", () => {
     return [chosen?.harnessInstanceId, chosen?.modelSelection.modelId];
   };
 
+  it("never spends on another Pi account for the same Haiku default, even after expiry", () => {
+    const id = "claude-haiku-5-5";
+    const ours = ModelSelectionSchema.parse({ ...selection(id), providerId: "opensteer-included" });
+    const theirs = placement("personal", [id], { driverKind: "pi", defaultAccount: true });
+    const included = placement("included", [id], {
+      driverKind: "pi",
+      modelSelection: ours,
+      models: theirs.models.map((model) => ({ ...model, providerId: ours.providerId })),
+    });
+    const choose = (
+      modelSelection: typeof ours,
+      placements: TaskPlacement[],
+      picked?: TaskPlacement,
+    ) =>
+      newWorkChoice({
+        defaultModel: ModelDefaultSchema.parse({ driverKind: "pi", modelSelection }),
+        environmentId: "mac",
+        placements,
+        history: [],
+        freeModels: false,
+        picked,
+      });
+    expect(choose(ours, [theirs, included]).selection?.harnessInstanceId).toBe("included");
+    expect(choose(ours, [theirs, { ...included, available: false }]).selection).toBeNull();
+    expect(choose(ours, [theirs]).selection).toBeNull();
+    expect(choose(selection(id), [included]).selection).toBeNull();
+    expect(choose(ours, [theirs], theirs).selection?.harnessInstanceId).toBe("personal");
+  });
+
   it("starts on the model set for new tasks before the one used last", () => {
     expect(start(undefined)).toEqual(["a", "claude-haiku-5"]);
     expect(start(wanted("claude-opus-6"))).toEqual(["a", "claude-opus-6"]);

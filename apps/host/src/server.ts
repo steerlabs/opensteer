@@ -1,3 +1,8 @@
+import {
+  includedProfile,
+  managesIncluded,
+  type Policy as IncludedPolicy,
+} from "./agents/included-ai.js";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -84,6 +89,7 @@ import type { DeviceDriverManagementPort } from "./administration/device-driver-
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
 import {
   anonymousClientAddress,
+  fromThisComputer,
   installClientAddress,
   installTrustedProxy,
 } from "./identity/anonymous-client-address.js";
@@ -207,6 +213,8 @@ import {
   type HarnessInstanceId,
   type HarnessInstanceStateKind,
   type RunnerId,
+  planSignInIsOff,
+  planSignInOff,
 } from "@opensteer/core";
 import {
   machineIsManagedBy,
@@ -538,6 +546,10 @@ export interface HostServerDependencies {
   >;
   /** The main computer is about to take over what followed it (`FollowingWork.takingOver`). */
   readonly takingOver?: () => boolean;
+  readonly includedPolicy?: (id: string) => IncludedPolicy;
+  readonly aiCatalogPending?: (id?: string) => boolean;
+  /** Makers whose plan nobody can newly sign in to on this Home's Cloud Computer now. */
+  readonly aiPlansOff?: () => readonly string[];
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
    * Opensteer account's main computer (development, `deploy/home`).
@@ -642,6 +654,7 @@ export interface HostServerDependencies {
   readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly authenticator: HostAuthenticator;
   readonly browser: BrowserService;
+  readonly ownBrowserDoor?: { readonly starting: boolean };
   readonly tabs: TabService;
   readonly tabPreviews?: TabPreviewService;
   readonly toolActivity: AgentToolActivityStore;
@@ -1562,7 +1575,15 @@ export async function createHostServer(
     use?: "sign-in" | "refresh",
   ): Promise<Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>> => {
     const environment = await admitHarnessManagement(userId, params.environmentId);
-    return await managedHarnessAuthenticationTarget(dependencies.store, params, environment, use);
+    const target = await managedHarnessAuthenticationTarget(
+      dependencies.store,
+      params,
+      environment,
+      use,
+    );
+    if (includedProfile(target.harness.config))
+      throw new OpensteerError({ code: "conflict", message: "Opensteer manages this AI." });
+    return target;
   };
 
   /** Registered only for an exact-loopback Host. Source development may read
@@ -2599,6 +2620,8 @@ export async function createHostServer(
         return { type: command.type, wasDuplicate: result.wasDuplicate };
       }
       case "harness.create": {
+        if (includedProfile(command.config))
+          throw new OpensteerError({ code: "bad_request", message: "Opensteer manages this AI." });
         const environment = await admitHarnessManagement(userId, command.environmentId);
         const runner = dependencies.runners.identityForEnvironment(environment.id);
         if (!runner) {
@@ -2814,6 +2837,11 @@ export async function createHostServer(
         if (!current || current.environmentId !== environment.id) {
           throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
         }
+        if (
+          includedProfile(current.config) &&
+          managesIncluded(dependencies.includedPolicy?.(environment.id))
+        )
+          throw new OpensteerError({ code: "conflict", message: "Opensteer manages this AI." });
         await admitAmbientDestructiveAction(userId, environment.id, current.stateKind);
         if (!dependencies.runners.identityForEnvironment(environment.id)) {
           throw new OpensteerError({
@@ -3502,7 +3530,15 @@ export async function createHostServer(
           ...(command.connectionSlot ? { connectionSlot: command.connectionSlot } : {}),
           methodId: command.methodId,
         };
-        await assertSetupMethodAvailable(dependencies.store, target, selection);
+        const method = await assertSetupMethodAvailable(dependencies.store, target, selection);
+        // The one place a person's AI sign-in starts, whichever app asked for it.
+        if (
+          method &&
+          planSignInIsOff(dependencies.aiPlansOff?.() ?? [], target.harness, method) &&
+          (await dependencies.managedWorkspace?.identify(dependencies.store.database, userId))
+            ?.environmentId === target.environment.id
+        )
+          throw new OpensteerError({ code: "conflict", message: planSignInOff });
         const envelope = await harnessAuthenticationCoordinator.ensure(
           target,
           AbortSignal.timeout(30_000),
@@ -4271,6 +4307,7 @@ export async function createHostServer(
           await dependencies.store.recordRunnerUpdateRequired(identity);
         },
         request.headers["user-agent"],
+        !fromThisComputer(request),
       );
     },
   );
@@ -4316,6 +4353,7 @@ export async function createHostServer(
         authenticator: dependencies.runnerAuthenticator,
         messagingRelay: dependencies.channels.relay,
         releaseChallenge,
+        remote: !fromThisComputer(request),
         runners: dependencies.runners,
         shellControl: dependencies.shellControl,
         socket,
@@ -4718,6 +4756,8 @@ export function attachRunnerSocket(
     readonly reason: "agent-phone-outdated" | "runner-outdated";
   }) => Promise<void>,
   userAgent?: string,
+  /** See `RunnerAuthenticator.authenticate`. */
+  remote = false,
 ): void {
   installWebSocketLiveness(socket);
   const peer = jsonPeer(socket, `runner-peer:${randomUUID()}`);
@@ -4880,7 +4920,7 @@ export function attachRunnerSocket(
           return refuseRunnerAdmission(socket, peer, error);
         };
         const identity = await authenticator
-          .authenticate(challenge, message)
+          .authenticate(challenge, message, remote)
           .catch(async (error: unknown) => {
             if (error instanceof z.ZodError && androidPhoneProofSchema.safeParse(frame).success)
               return refuse(
@@ -5152,6 +5192,8 @@ export function attachRunnerAuxiliarySocket(options: {
   readonly messagingRelay: MessagingRelayHub;
   readonly module: RunnerAuxiliaryModule;
   readonly releaseChallenge: () => void;
+  /** As for the primary connection: whether it came from anywhere but this computer. */
+  readonly remote: boolean;
   readonly runners: RunnerRegistry;
   readonly shellControl: ShellControlStreamHandler;
   readonly socket: WebSocket;
@@ -5288,7 +5330,7 @@ export function attachRunnerAuxiliarySocket(options: {
       if (!stream) {
         const proof = RunnerAuxiliaryAuthenticateSchema.parse(parsed);
         const claims = await options.authenticator
-          .verifyAuxiliary(challenge, proof)
+          .verifyAuxiliary(challenge, proof, options.remote)
           .catch(async (error: unknown) => {
             if (!(error instanceof OpensteerError)) throw error;
             outcome(false, error.reason ?? "authentication-failed");
@@ -5845,13 +5887,13 @@ async function managedHarnessAuthenticationTarget(
  *
  * `methodId` names one advertised method when the caller chose one. A
  * submission carries a code rather than a choice, and still has to land on a
- * profile that advertises setup at all.
+ * profile that advertises setup at all. Answers the method that was named.
  */
 async function assertSetupMethodAvailable(
   store: OpensteerStore,
   target: Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>,
   selection: { readonly connectionSlot?: string; readonly methodId?: string } = {},
-): Promise<void> {
+) {
   const catalog = await store.getHarnessCatalog(target.environment.id, target.harness.id);
   const slotMethods =
     catalog?.setupMethods.filter(
@@ -5871,6 +5913,7 @@ async function assertSetupMethodAvailable(
       message: "This AI engine did not report an available remote authentication action",
     });
   }
+  return slotMethods.find((method) => method.methodId === selection.methodId);
 }
 
 /**

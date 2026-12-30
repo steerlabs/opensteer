@@ -1240,6 +1240,18 @@ describe("networked Personal Home", () => {
     ).toThrow();
     expect(config.mainComputer).toBe("cloud-computer");
 
+    // The browser beside it enrolls with a token of its own, from a file, on no other Home.
+    const browserToken = "own-browser-enrollment".padEnd(48, "b");
+    expect(config).not.toHaveProperty("initialBrowserRunnerEnrollmentToken");
+    const own = { OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN: browserToken };
+    expect(parseHostConfig({ ...primary, ...own }).initialBrowserRunnerEnrollmentToken).toBe(
+      browserToken,
+    );
+    expect(() => parseHostConfig({ ...home, ...own })).toThrow(/only for a Cloud Computer's Home/u);
+    expect(() => parseHostConfig({ ...primary, ...own, OPENSTEER_MODE: "production" })).toThrow(
+      /OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN must be delivered as .*_FILE/u,
+    );
+
     // It links to the Account that booted it, for push and the hosted OAuth broker.
     expect(config.personalAccountIssuer).toEqual(new URL("https://accounts.example.com"));
     const directory = mkdtempSync(join(tmpdir(), "opensteer-config-managed-"));

@@ -200,6 +200,30 @@ it("shows a Cloud Computer Home its status, and never the Cloud Computer offer",
   });
 });
 
+it.each([
+  ["suspended", "Suspended · Review the Account."],
+  ["needs_attention", "Needs attention · Review the Account."],
+  ["ready", ""],
+] as const)(
+  "preserves Account facts for %s when the Home stops answering",
+  async (status, detail) => {
+    const computer = {
+      id: "cc_00000000-0000-4000-8000-000000000002",
+      egress: "assigned",
+      personalLinux: true,
+      status,
+      reason: "Review the Account.",
+    } as CloudComputerView;
+    state.home = { kind: { ...fact("cloud"), personalComputer: computer }, computer };
+    await open(homeMac, async (host) => {
+      await act(async () => host.connection.stop());
+      const row = rows().find(({ key }) => key === "cloud-status");
+      expect(row).toMatchObject({ detail });
+      if (status === "needs_attention") expect(row).toMatchObject({ tone: "attention" });
+    });
+  },
+);
+
 it("resets exceptions on the main computer and keeps its sessions and management", async () => {
   state.home = { kind: fact("mac"), computer: null };
   await open(homeMac, async (host) => {

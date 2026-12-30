@@ -1731,7 +1731,11 @@ integration("Cloud Computer Account service", () => {
       ipv4: null,
       observedIdentity: null,
     } as const;
-    expect((await report((await getDesired(id))!, deleted)).statusCode).toBe(200);
+    const deleting = (await getDesired(id))!;
+    expect(deleting.state).toBe("deleted");
+    const result = await report(deleting, deleted);
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ recorded: true });
     expect(await gone(id)).toBe(true);
     expect(await gone(unknown)).toBe(false);
   });

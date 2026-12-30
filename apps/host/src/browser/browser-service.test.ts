@@ -5611,6 +5611,60 @@ describe("BrowserService", () => {
     expect(await guestOn([main, laptop], false)).toMatchObject({ runnerId: main.runnerId });
   });
 
+  it("opens a person's and an agent's pages in the browser beside a Cloud Computer's Home, with their Mac there too", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      targetedStreaming: true,
+    });
+    const ownerId = createId("user");
+    const [main, laptop, own] = [testRunner({}), testRunner({}), testRunner({ agents: false })];
+    const setup = (runners: TestBrowserRunner[]) => {
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = main.runnerId;
+      repository.ownBrowserId = own.runnerId;
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners,
+        personal: true,
+        cloudComputer: true,
+      });
+      return { repository, service };
+    };
+    const { repository, service } = setup([laptop, own]);
+    const guest = (placement?: { kind: "runner"; runnerId: RunnerId }) =>
+      service.openTab(ownerId, {
+        type: "browser.tab.open",
+        identity: { kind: "guest" },
+        idempotencyKey: `guest-${placement?.runnerId ?? "any"}`,
+        ...(placement ? { placement } : {}),
+      });
+    expect((await guest()).session.placement).toMatchObject({ runnerId: own.runnerId });
+    // The Mac stays there for whoever names it.
+    expect(
+      (await guest({ kind: "runner", runnerId: laptop.runnerId })).session.placement,
+    ).toMatchObject({ runnerId: laptop.runnerId });
+    await expect(
+      service.openAgentSession({ agentBindingId: "run:own", ownerId, fresh: true }),
+    ).resolves.toMatchObject({ session: { placement: { runnerId: own.runnerId } } });
+    // Two computers and no word of which: a new profile is made in the Home's own browser.
+    const write = vi.spyOn(repository, "createBrowserProfile");
+    await service.createProfile({ ownerId, name: "Personal", idempotencyKey: "personal" });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ homeRunnerId: own.runnerId }));
+    // While it starts again, a page opens on the Mac.
+    expect(
+      (
+        await setup([laptop]).service.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity: { kind: "guest" },
+          idempotencyKey: "guest-while-away",
+        })
+      ).session.placement,
+    ).toMatchObject({ runnerId: laptop.runnerId });
+  });
+
   it("opens a person's Guest and unhomed profile pages on their Mac even when a Cloud Computer has a cloud browser", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
@@ -6580,6 +6634,8 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     };
   }
   mainRunnerId: RunnerId | undefined;
+  /** The browser beside a Cloud Computer's Home. Every other runner is a whole computer. */
+  ownBrowserId: RunnerId | undefined;
   rememberedPlacement: RunnerId | null = null;
   async listEligibleBrowserRunners(): ReturnType<
     BrowserSessionRepository["listEligibleBrowserRunners"]
@@ -6590,7 +6646,10 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
       kind: id === this.mainRunnerId ? ("main" as const) : ("local" as const),
       ownerKind: "user" as const,
       ownerUserId: null,
-      allowedModules: ["browser" as const],
+      allowedModules:
+        id === this.ownBrowserId
+          ? ["browser" as const]
+          : (["agents", "browser", "integrations", "messaging", "shell"] as const),
     }));
   }
   readonly tabOpens = new Map<string, import("@opensteer/protocol").BrowserTabOpenBinding>();

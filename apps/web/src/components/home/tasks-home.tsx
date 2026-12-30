@@ -18,6 +18,7 @@ export function TasksHome({
   sheet = null,
   starters,
   startersHidden = false,
+  title = "What do you want to get done?",
 }: {
   readonly composer: ReactNode;
   /** Whoever the first words go to, when they start a chat: the page is that chat, still empty. */
@@ -38,6 +39,7 @@ export function TasksHome({
   readonly starters: readonly TaskStarter[];
   /** The draft holds something of the person's own: no starters, and the held ones come back. */
   readonly startersHidden?: boolean;
+  readonly title?: string;
 }) {
   const innerRef = useRef<HTMLDivElement>(null);
   const [focusedInside, setFocusedInside] = useState(false);
@@ -79,7 +81,7 @@ export function TasksHome({
                 <p className="hero__subtitle tasks-home__note">{contact.note}</p>
               </>
             ) : (
-              <h1 className="hero__title">What do you want to get done?</h1>
+              <h1 className="hero__title">{title}</h1>
             )}
             {firstRun && needsAccount ? (
               <p className="hero__subtitle">

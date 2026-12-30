@@ -212,10 +212,11 @@ export const Markdown = memo(function Markdown(props: {
     () =>
       createMarkdownPreparer({
         allowInternalLinks,
+        barePaths: profile === "assistant",
         hasTranscriptImages,
         streaming,
       }),
-    [allowInternalLinks, hasTranscriptImages, streaming],
+    [allowInternalLinks, hasTranscriptImages, profile, streaming],
   );
   const prepared = useMemo(() => prepare(props.text), [prepare, props.text]);
 

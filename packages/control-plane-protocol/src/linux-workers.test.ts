@@ -31,7 +31,7 @@ it("says what it cost today and what turning it off now would lose", () => {
   const busy = { ...workspace, activeWorkers: 3, workersTodayUsd: 0.418 };
   expect(workersView(busy)).toMatchObject({
     detail: expect.stringContaining("3 at work now. Today: $0.42."),
-    warning: expect.stringContaining("results of those commands are lost"),
+    warning: "The commands running there now stop. You lose their results.",
   });
   expect(workersView({ ...workspace, workersTodayUsd: 0.004 })?.detail).toContain(
     "Today: less than $0.01.",
@@ -59,4 +59,22 @@ it("can always be turned off, and on only while the computer runs and has them",
   });
   expect(workersView({ ...off, workerLimit: 0 })).toBeUndefined();
   expect(workersView({ ...workspace, workerAccess: undefined })).toBeUndefined();
+});
+
+it("offers the current daily amount and choices through the Account maximum", () => {
+  const limited = { ...workspace, workerDayUsd: 3, workerDayMostUsd: 7 };
+  expect(workersView(limited)?.day).toMatchObject({ usd: 3, choices: [3, 5, 7] });
+  expect(workersView({ ...limited, workerDayUsd: 10 })?.day).toMatchObject({
+    usd: 7,
+    choices: [5, 7],
+  });
+  expect(workersView({ ...limited, workerDayMostUsd: 3 })?.day?.choices).toEqual([3]);
+  const given = workersView({ ...limited, workersTodayUsd: 1.2 }, "given");
+  expect(given?.day).toBeUndefined();
+  expect(given?.detail).toBe(
+    "There is a daily limit. At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.",
+  );
+  expect(workersView({ ...off, workerDayMostUsd: 7 }, "given")?.detail).not.toContain(
+    "daily limit",
+  );
 });

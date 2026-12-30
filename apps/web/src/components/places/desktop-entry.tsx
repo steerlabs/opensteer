@@ -241,6 +241,7 @@ function DesktopWhere({
     const preparing = screen.kind === "preparing";
     const ready = computer.address !== null;
     const busy = cloud.pending !== null;
+    const manageBilling = computer.lapse && !computer.given;
     const description = preparing
       ? cloudWords("cloud.preparing.footer")
       : ready
@@ -288,10 +289,10 @@ function DesktopWhere({
             ) : portalOrigin && (computer.lapse || computer.status.tone === "attention") ? (
               <button
                 className="btn btn--primary"
-                onClick={() => openWebsite(computer.lapse ? "billing" : "home")}
+                onClick={() => openWebsite(manageBilling ? "billing" : "home")}
                 type="button"
               >
-                {cloudWords(computer.lapse ? "cloud.plan.manage" : "cloud.account.openWebsite")}
+                {cloudWords(manageBilling ? "cloud.plan.manage" : "cloud.account.openWebsite")}
               </button>
             ) : null}
           </>

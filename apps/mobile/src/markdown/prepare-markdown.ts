@@ -1,6 +1,8 @@
 import { classifyHref } from "@opensteer/core";
+import { barePaths, inlineCodePath, mayNamePath } from "@opensteer/shared/barePaths";
 import { hideIncompleteLinkTail } from "@opensteer/shared/markdown";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";
+import { markdownLink } from "@opensteer/shared/markdownLinks";
 import { markdownSourceTree, type Nodes } from "@opensteer/shared/markdownParser";
 import type { PhrasingContent } from "mdast";
 
@@ -16,6 +18,8 @@ export interface PreparedMarkdown {
 
 export interface PrepareMarkdownOptions {
   readonly allowInternalLinks: boolean;
+  /** An agent's words: a file's whole path in them opens as if it were linked. */
+  readonly barePaths?: boolean;
   readonly hasTranscriptImages: boolean;
   readonly streaming: boolean;
 }
@@ -130,7 +134,12 @@ export function createMarkdownPreparer(options: PrepareMarkdownOptions) {
     const source = options.streaming ? hideIncompleteLinkTail(text) : text;
     // The original renderer only collects GFM bare links if one of these markers
     // occurs somewhere in the document, even in a different paragraph.
-    if (!source.includes("[") && !source.includes("!") && !source.includes("<"))
+    if (
+      !source.includes("[") &&
+      !source.includes("!") &&
+      !source.includes("<") &&
+      !namesPath(source, options)
+    )
       return { links: [], markdown: source };
     if (!options.streaming || source.includes("]:")) return prepareSource(source, options);
     if (!source.startsWith(prefix)) {
@@ -145,6 +154,9 @@ export function createMarkdownPreparer(options: PrepareMarkdownOptions) {
     return append(previous, tail);
   };
 }
+
+const namesPath = (source: string, options: PrepareMarkdownOptions) =>
+  options.allowInternalLinks && options.barePaths === true && mayNamePath(source);
 
 function append(before: PreparedMarkdown, after: PreparedMarkdown): PreparedMarkdown {
   if (!before.markdown && !before.links.length) return after;
@@ -161,7 +173,10 @@ function prepareSource(
 ): PreparedMarkdown {
   // Inline destinations, definitions, angle autolinks and GFM URL/email literals.
   // Array indexes, non-null assertions and generic types need no JavaScript AST.
-  if (!/\][(:]|<[a-z][a-z\d+.-]*:|@|https?:\/\/|www\./iu.test(source)) {
+  if (
+    !/\][(:]|<[a-z][a-z\d+.-]*:|@|https?:\/\/|www\./iu.test(source) &&
+    !namesPath(source, options)
+  ) {
     return { links: [], markdown: source };
   }
 
@@ -179,7 +194,30 @@ function prepareSource(
     insideLink: boolean,
     inContainer: boolean,
   ): void => {
-    if (node.type === "code" || node.type === "inlineCode" || node.type === "html") return;
+    if (node.type === "code" || node.type === "html") return;
+
+    if (node.type === "text" || node.type === "inlineCode") {
+      const span = spanOf(node);
+      if (insideLink || span === null || !options.barePaths || !options.allowInternalLinks) return;
+      const written = source.slice(span.start, span.end);
+      const code = node.type === "inlineCode";
+      // Words with an escape in them stand elsewhere in the source than here.
+      if (!code && written !== node.value) return;
+      const paths = code ? [inlineCodePath(node.value)] : barePaths(node.value);
+      for (const path of paths) {
+        if (!path || (code && /[\r\n]/u.test(written))) continue;
+        // While words still arrive, the last one may be half a name.
+        if (!code && options.streaming && span.start + path.end === source.length) continue;
+        const label = node.value.slice(path.start, path.end);
+        links.push({ label, url: path.href });
+        edits.push({
+          start: code ? span.start : span.start + path.start,
+          end: code ? span.end : span.start + path.end,
+          replacement: markdownLink(label, path.href),
+        });
+      }
+      return;
+    }
 
     if (node.type === "definition") {
       const span = spanOf(node);

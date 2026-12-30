@@ -21,6 +21,24 @@ export {
   type CloudComputerCopyId,
 } from "@opensteer/control-plane-protocol";
 
+/** Wake replies and suspension reasons carry only the Account's sentence. */
+export function localTrafficReset(notice: string, locale?: string, until?: string): string {
+  return notice.replace(
+    /\buntil (\d{4}-\d{2}-\d{2}) 00:00 UTC(?=[.,](?:\s|$)|$)/u,
+    (original, day: string) => {
+      const midnight = `${day}T00:00:00.000Z`;
+      const reset = new Date(until ?? midnight);
+      // Keep the original if the date is invalid or the two Account fields disagree.
+      if (!Number.isFinite(reset.getTime()) || reset.toISOString() !== midnight) return original;
+      const local = new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(reset);
+      return `until ${local} your time (${day} 00:00 UTC)`;
+    },
+  );
+}
+
 export const linuxWorkspaceTitles = {
   available: "Set up Linux",
   starting: "Starting Linux…",
@@ -46,24 +64,27 @@ export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = fa
   const { state, device, alwaysOn, autoWake, idleMinutes, idleCheckAt, activeWorkers } = workspace;
   const subject = personal ? "Your computer" : "Linux";
   const target = personal ? "your computer" : "Linux";
+  // The plan of a personal computer has its running time in it.
+  const cost = personal ? "" : " Running time can cost money.";
   const blocker = linuxIdleBlockerDetail(workspace, personal);
   if (blocker) return blocker;
+  if (workspace.trafficToday?.rest) return "Keeps it awake even when nobody uses it.";
   if (state === "failed")
     return personal
       ? "Confirm the power state before changing this setting."
       : "Start or stop Linux before changing this setting.";
   if (alwaysOn) {
     return state === "stopped"
-      ? `After you start ${target}, it stays on until you stop it. Running time can cost money.`
-      : `${subject} stays on until you stop it. Running time can cost money.`;
+      ? `After you start ${target}, it stays on until you stop it.${cost}`
+      : `${subject} stays on until you stop it.${cost}`;
   }
   if (state === "stopped" && autoWake)
-    return `Turning this on starts ${target} now and keeps your services running. Running time can cost money.`;
+    return `Turning this on starts ${target} now and keeps your services running.${cost}`;
   // An idle SSH-only workspace can start from this switch, even though only
   // a linked device advertises automatic wake for admitted tasks.
   if (state === "stopped")
     return personal
-      ? "Start your computer when you’re ready. Running time can cost money."
+      ? "Start your computer when you’re ready."
       : "If Linux stopped after being idle, turning this on starts it now. If you stopped it yourself, start it when you’re ready. Running time can cost money.";
   if (state === "running" && device === "offline")
     return personal

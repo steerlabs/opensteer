@@ -540,6 +540,8 @@ export const MainComputerStatusSchema = z.object({
    * Stop sends back. Absent without one, and from older Homes.
    */
   startedAt: z.iso.datetime().optional(),
+  /** How long work has been paused here, measured by the Home. Absent from older Homes. */
+  pausedForMs: z.int().nonnegative().optional().catch(undefined),
   /**
    * How long agents pause in a switch, by the size of what is packed then: about a minute, or a few
    * minutes. Absent once it moved, and from older Homes.

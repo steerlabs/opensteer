@@ -139,8 +139,8 @@ export function NotificationsRow() {
   const detail = {
     denied: "Blocked. Allow them in your browser’s site settings.",
     desktop: "Managed in System Settings",
-    granted: "On",
-    prompt: "Replies and requests for you",
+    granted: "On, while Opensteer is open in this browser",
+    prompt: "Replies and requests, while Opensteer is open in this browser",
     unsupported: "Not available here",
   }[availability];
   return (

@@ -1,6 +1,7 @@
 export * from "./manifest.js";
 export {
   ArchiveFormatError,
+  EntryCount,
   packArchive,
   packTree,
   unpackArchive,
@@ -16,7 +17,9 @@ export {
   type ArchiveWriteInput,
   type ArchiveWriteReport,
 } from "./container.js";
+export { appendLines, linesIn } from "./lines.js";
 export { makeLink } from "./links.js";
+export { DiskTooFullError, RoomLeft, type DiskRoom, type RoomLeftOptions } from "./room.js";
 export {
   SealedArchiveError,
   defaultSealedChunkBytes,
@@ -28,7 +31,11 @@ export {
   PostgresToolError,
   dumpDatabase,
   postgresConnection,
-  restoreDatabase,
+  readDump,
+  restoreOwnDefinitions,
+  textOf,
+  type DumpPart,
+  type ReadProgress,
   type PostgresConnection,
 } from "./postgres-tools.js";
 export {

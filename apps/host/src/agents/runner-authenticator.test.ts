@@ -398,6 +398,10 @@ describe("RunnerAuthenticator enrollment issuance", () => {
     await expect(authenticator.verifyAuxiliary(challenge, proof)).resolves.toMatchObject({
       module: "browser",
     });
+    // The same proof is worth nothing from elsewhere: this key is a Home's own browser's.
+    await expect(authenticator.verifyAuxiliary(challenge, proof, true)).rejects.toMatchObject({
+      code: "unauthorized",
+    });
     const second = authenticator.issueAuxiliaryChallenge("browser");
     await expect(
       authenticator.verifyAuxiliary(second, {
@@ -527,6 +531,91 @@ describe("RunnerAuthenticator identity refusals", () => {
       },
     });
     expect(authenticateRunnerConnection).toHaveBeenCalledWith(descriptor);
+  });
+
+  it("hears of the Home's own browser only its browser, and never as a phone or a computer to update", async () => {
+    const lies = {
+      agentsStoppedSince: new Date().toISOString(),
+      bootId: RunnerBootIdSchema.parse("rbt_11111111-1111-4111-8111-111111111111"),
+      machineBootId: "another-machine",
+      capabilities: ["plugin-servers-v1", "runner-power-state-v1", "runner-agent-stop-v1"],
+      device: { app: "opensteer", form: "desktop", platform: "macos" },
+      deviceFacts: { permissions: {} },
+      modules: { browser: { wireVersion: 2, runtimeId: "chromium", passkeys: 1 } },
+      name: "Studio Mac",
+      runnerId,
+      runnerKind: "local",
+      runtimeVersion: "test",
+    };
+    const admit = (
+      allowedModules: readonly string[],
+      remote?: boolean,
+      revokedAt: Date | null = null,
+    ) => {
+      const runner = {
+        ...enrolled,
+        allowedModules,
+        personalRemoteAccessGeneration: null,
+        revokedAt,
+      };
+      const authenticator = new RunnerAuthenticator({
+        issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
+        store: {
+          company: withoutCompany(),
+          authenticateRunnerConnection: async () => runner,
+          runnerForAuthentication: async () => runner,
+        } as never,
+      });
+      const challenge = authenticator.issueChallenge();
+      const proof = {
+        challengeId: challenge.challengeId,
+        descriptor: lies,
+        signature: createRunnerAuthenticationSignature(runnerPair.privateKey, {
+          challenge,
+          descriptor: lies as never,
+        }),
+        proofFormatVersion: 2,
+        type: "runner.authenticate",
+      } as never;
+      return {
+        identity: () => authenticator.authenticate(challenge, proof, remote),
+        update: () => authenticator.authenticateUpdateRefusal(challenge, proof),
+      };
+    };
+    const own = await admit(["browser"]).identity();
+    expect(own).toMatchObject({ allowedModules: ["browser"], capabilities: [], runnerId });
+    expect(own.modules).toEqual({ browser: { wireVersion: 2, runtimeId: "chromium" } });
+    for (const word of ["agentsStoppedSince", "machineBootId", "device", "deviceFacts"])
+      expect(own, word).not.toHaveProperty(word);
+    await expect(admit(["browser"]).update()).rejects.toMatchObject({ code: "unauthorized" });
+    // Nor is its key taken from anywhere but beside the Home.
+    await expect(admit(["browser"], true).identity()).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    // Nor is it said elsewhere whether that key was ended. Beside the Home it is, as to any device.
+    const ended = new Date();
+    const words = async (answer: Promise<unknown>) => {
+      const error = await answer.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      expect(error).toBeInstanceOf(OpensteerError);
+      const { code, message, reason } = error as OpensteerError;
+      return { code, message, reason };
+    };
+    const plain = await words(admit(["browser"], true).identity());
+    expect(await words(admit(["browser"], true, ended).identity())).toEqual(plain);
+    expect(await words(admit(["browser"], false, ended).update())).toEqual(plain);
+    expect(await words(admit(["browser"], false, ended).identity())).not.toEqual(plain);
+    // Any other device is heard as before, from wherever it comes.
+    const phone = admit(["browser", "integrations"], true);
+    await expect(phone.identity()).resolves.toMatchObject({
+      capabilities: lies.capabilities,
+      device: lies.device,
+      machineBootId: lies.machineBootId,
+      modules: { browser: { passkeys: 1 } },
+    });
+    await expect(admit(["browser", "integrations"]).update()).resolves.toMatchObject({ runnerId });
   });
 
   it("tells the Home each time a temporary computer is admitted, and nothing for any other", async () => {

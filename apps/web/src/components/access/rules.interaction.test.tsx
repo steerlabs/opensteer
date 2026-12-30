@@ -359,6 +359,33 @@ async function unfold(what: "plugins" | "devices") {
   await act(async () => folded()!.click());
 }
 
+it("keeps the offline label in an agent's permissions editor", async () => {
+  await start();
+  const snapshot = client.getSnapshot();
+  const main = snapshot.machines.find((row) => row.kind === "home")!;
+  vi.spyOn(client, "getSnapshot").mockReturnValue({
+    ...snapshot,
+    machines: [{ ...main, status: "offline", asleepSince: new Date().toISOString() }],
+  });
+  await mount(
+    <AgentRules
+      client={client}
+      appearance="consent"
+      browser={{ homes: null, defaultHome: null, profiles: [] }}
+      draft={draftFromGrant({ scope: "selected", tasks: false, resources: [] })}
+      onChange={vi.fn()}
+      disabled={false}
+      mode="full-access"
+      onMode={vi.fn()}
+    />,
+  );
+  const row = () => document.querySelector(`[data-device-id="${main.id}"]`);
+  await vi.waitFor(() =>
+    expect(row()?.querySelector(".device-tree__offline")?.textContent).toContain("Offline"),
+  );
+  expect(row()?.querySelector(".devices-row__status")).toBeNull();
+});
+
 it("preserves an existing Auto until the person picks a new mode", async () => {
   await start();
   function Connected() {

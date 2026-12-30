@@ -46,6 +46,21 @@ export interface WorkspaceExtensionV1 {
 /** Optional compute extension. The Account authenticates the owner and locks
  * their current Home before a change. No VM operation runs inside that lock. */
 export interface WorkspaceProvider {
+  /** Persist the account stop under the Home lock. Stop Linux and all extra
+   * machines asynchronously, deny new work until released. Repeatable, no VM I/O here. */
+  setAccountStopped?(
+    tx: Transaction<ControlPlaneDatabaseSchema>,
+    id: CloudComputerId,
+    stopped: boolean,
+  ): Promise<void>;
+  /** Immutable ownership from the source browser service's copy record. */
+  browserSourceOwner?(browser: string): Promise<
+    | {
+        readonly accountId: string;
+        readonly deploymentId: string;
+      }
+    | undefined
+  >;
   deviceExit?: true;
   browserController?: import("./cloud-browser.js").BrowserControllerPort;
   /** The browser service of people without a Cloud Computer. Left out while there is none, or it

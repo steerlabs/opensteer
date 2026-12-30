@@ -1,4 +1,11 @@
 import { DeviceIdSchema } from "@opensteer/core";
+import {
+  cloudComputerDiskFullCode,
+  cloudComputerDiskWasFull,
+  supportEmail,
+} from "@opensteer/control-plane-protocol";
+import { PopUpProvider } from "./pop-up.js";
+import * as clipboard from "@opensteer/shared/clipboard";
 // @vitest-environment happy-dom
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 
@@ -183,6 +190,61 @@ function status(container: HTMLElement): HTMLElement {
 }
 
 describe("AgentTranscript work", () => {
+  it("copies the disk support address on desktop and explains a blocked copy", async () => {
+    const openExternalUrl = vi.fn();
+    vi.stubGlobal("opensteerDesktop", { openExternalUrl });
+    const copy = vi
+      .spyOn(clipboard, "copyText")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    try {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const show = (message: string) =>
+        act(() =>
+          root.render(
+            <MemoryRouter>
+              <PopUpProvider>
+                <AgentTranscript
+                  entries={[
+                    {
+                      ...run,
+                      status: "failed",
+                      error: {
+                        code: cloudComputerDiskFullCode,
+                        message,
+                        ownerMessage: message,
+                        retryable: false,
+                      },
+                    },
+                  ]}
+                />
+              </PopUpProvider>
+            </MemoryRouter>,
+          ),
+        );
+      show("Write to somebody@example.test.");
+      expect(button(container, "Copy support address")).toBeUndefined();
+      show(cloudComputerDiskWasFull);
+      expect(container.querySelector('a[href^="mailto:"]')).toBeNull();
+      const action = button(container, "Copy support address");
+      expect(action).toBeDefined();
+      expect(copy).not.toHaveBeenCalled();
+      await act(async () => action!.click());
+      expect(copy).toHaveBeenCalledWith(supportEmail);
+      expect(document.body.textContent).toContain("Support address copied");
+      await act(async () => action!.click());
+      expect(document.body.textContent).toContain("Copy was blocked");
+      expect(container.textContent).toContain(supportEmail);
+      expect(openExternalUrl).not.toHaveBeenCalled();
+    } finally {
+      copy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers one Fork from here beside Copy only for a finished reply", async () => {
     const fork = vi.fn();
     const source = { title: "Race results", messageId: "answer", open: vi.fn() };

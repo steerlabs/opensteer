@@ -44,7 +44,7 @@ it("keeps only the remaining delay when another row takes the same spot", () => 
     expect(show("resume").disabled).toBe(false);
     snapshot.mockReturnValue(original);
     expect(show("resume").disabled).toBe(true);
-    act(() => void vi.advanceTimersByTime(399));
+    act(() => void vi.advanceTimersByTime(1_299));
     expect(resume.disabled).toBe(true);
     act(() => void vi.advanceTimersByTime(1));
     expect(resume.disabled).toBe(false);
@@ -72,13 +72,48 @@ it("keeps the original local delay for an unscoped control", () => {
     expect(show("stop").disabled).toBe(false);
     const next = show("resume");
     expect(next.disabled).toBe(true);
-    act(() => void vi.advanceTimersByTime(600));
+    act(() => void vi.advanceTimersByTime(1_500));
     expect(next.disabled).toBe(false);
     show("stop");
     act(() => root.render(null));
     expect(show("resume").disabled).toBe(false);
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("waits for a press to end when the stopped agent changes rows", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const client = new MockHostClient({ latencyMs: 0 });
+  const slot = document.createElement("div");
+  const root = createRoot(slot);
+  const agent = { client, connectionId: "one" };
+  try {
+    act(() => root.render(createElement(Button, { action: "stop", agent })));
+    const pointer = { pointerType: "touch", pointerId: 7, bubbles: true };
+    act(() => {
+      document.dispatchEvent(new PointerEvent("pointerdown", pointer));
+    });
+    act(() => root.render(null));
+    act(() => void vi.advanceTimersByTime(200));
+    act(() => root.render(createElement(Button, { action: "resume", agent })));
+    const resume = slot.querySelector("button")!;
+    expect(resume.disabled).toBe(true);
+    act(() => void vi.advanceTimersByTime(1_300));
+    expect(resume.disabled).toBe(true);
+    act(() => {
+      document.dispatchEvent(new PointerEvent("pointerup", pointer));
+    });
+    act(() => void vi.advanceTimersByTime(299));
+    expect(resume.disabled).toBe(true);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(resume.disabled).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }

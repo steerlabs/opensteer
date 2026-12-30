@@ -55,7 +55,6 @@ export interface CantOpenText {
   readonly help: { readonly label: string; readonly tips: readonly string[] };
 }
 
-const safe = "Your tasks and files are safe.";
 const support = "If this keeps happening, contact support from opensteer.com/help.";
 
 /**
@@ -65,7 +64,7 @@ const support = "If this keeps happening, contact support from opensteer.com/hel
 const backInAMoment = {
   detail: "It’ll be back in a moment.",
   waiting: "Sends when Opensteer is back",
-  help: { label: "Still not working?", tips: [safe, support] },
+  help: { label: "Still not working?", tips: [support] },
 } as const;
 export const leavingText = {
   updating: { title: "Opensteer is updating", ...backInAMoment },
@@ -152,7 +151,10 @@ export function cantOpenText(
         title: "Your Cloud Computer isn’t responding",
         detail: "It may be restarting. Try again in a minute.",
         waiting: "Sends when your Cloud Computer responds",
-        help: { label: "Still not working?", tips: [safe, support] },
+        help: {
+          label: "Still not working?",
+          tips: ["We haven’t checked your latest files yet.", support],
+        },
       };
     case "cloud-stopped":
       return {
@@ -161,7 +163,7 @@ export function cantOpenText(
         detail:
           input.cloudReason || "Its page in your account says why, and how to start it again.",
         waiting: "Sends when your Cloud Computer is on again",
-        help: { label: "Still not working?", tips: [safe, support] },
+        help: { label: "Still not working?", tips: [support] },
       };
   }
 }

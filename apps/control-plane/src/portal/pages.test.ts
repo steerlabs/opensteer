@@ -4,6 +4,7 @@ import {
   type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import { escapeHtml } from "@opensteer/shared/browserPage";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   accountBody,
@@ -14,6 +15,7 @@ import {
   chooseBody,
   consentBody,
   deleteAccountBody,
+  firstTaskKey,
   installBody,
   openingBody,
   opensteerStatus,
@@ -390,6 +392,36 @@ describe("opening Opensteer", () => {
     expect(page).toContain('document.getElementById("open").remove()');
   });
 
+  it("takes a first task written meanwhile along behind the address, once and not on the way back", () => {
+    const key = firstTaskKey("acct_1");
+    const page = openingBody({
+      action: "https://connect-1.example.test/v1/auth/session-exchange",
+      again: "/deployments/dep_1/connect",
+      firstTaskKey: key,
+      grant: "g",
+      name: "Cloud",
+      nonce: "n0",
+    });
+    const script = /<script nonce="n0">([\s\S]*)<\/script>/u.exec(page)![1]!;
+    const open = (kept: Map<string, string>, type: string) => {
+      const form = { action: "https://home.test/x", remove: () => {}, submit: () => {} };
+      runInNewContext(script, {
+        addEventListener: () => {},
+        document: { getElementById: () => form },
+        performance: { getEntriesByType: () => [{ type }] },
+        sessionStorage: {
+          getItem: (name: string) => kept.get(name) ?? null,
+          removeItem: (name: string) => kept.delete(name),
+        },
+      });
+      return form.action;
+    };
+    const kept = new Map([[key, "News & weather"]]);
+    expect(open(kept, "back_forward")).toBe("https://home.test/x");
+    expect(open(kept, "navigate")).toBe("https://home.test/x#job=News%20%26%20weather");
+    expect(open(kept, "navigate")).toBe("https://home.test/x");
+  });
+
   it("says why it can't open and what fixes it, in the apps' words", () => {
     const cant = (
       reason: Parameters<typeof cantOpenBody>[0]["reason"],
@@ -434,9 +466,12 @@ describe("opening Opensteer", () => {
     expect(server).not.toMatch(/asleep|wake|sign in with/iu);
     const cloud = cant("not-responding", null, "cloud");
     expect(cloud).toContain("Your Cloud Computer isn’t responding");
+    expect(cloud).toContain("We haven’t checked your latest files yet.");
     expect(cloud).toContain("If this keeps happening, contact support from opensteer.com/help.");
     expect(cloud).not.toContain("asleep");
     const stopped = cant("cloud-stopped", "/cloud-computer", "cloud", "The last payment failed.");
+    expect(stopped).not.toContain("Your tasks and files are safe.");
+    expect(stopped).toContain("If this keeps happening, contact support from opensteer.com/help.");
     expect(stopped).toContain(
       "Your Cloud Computer is stopped | The last payment failed. | Go to Cloud Computer",
     );
@@ -603,6 +638,19 @@ describe("the page that deletes an account", () => {
     );
   });
 
+  it("describes a given computer separately when deleting the entire account", () => {
+    for (const body of [
+      deleteAccountBody({ ...base, cloudComputer: true, given: true }),
+      accountDeletedBody({ cloudComputer: true, given: true }),
+    ]) {
+      expect(body).toContain("We delete your Cloud Computer, its disks and their copies.");
+      expect(body).toContain("This takes a while.");
+      expect(body).not.toMatch(
+        /Stripe|subscription|three days|account stays|refund|workers|Linux workspace|backup/iu,
+      );
+    }
+  });
+
   it("says before confirming what deleting its Cloud Computer with it promises", () => {
     const body = deleteAccountBody({ ...base, cloudComputer: true });
     for (const promise of [
@@ -611,13 +659,15 @@ describe("the page that deletes an account", () => {
       "Save any work you need to another computer first.",
       // The same promise as deleting only the Cloud Computer.
       cloudWords("cloud.delete.billing"),
-      "Opensteer deletes the computer and its disk",
-      "Copies are gone for good within three days.",
-      "deletes the payment details kept with Stripe for its subscription",
+      "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+      "We ask Stripe to delete the customer record when no other subscription needs it.",
       "Stripe keeps its own records of past payments.",
       "Your account itself is deleted at once.",
     ])
       expect(body).toContain(escapeHtml(promise));
+    expect(body).not.toMatch(
+      /three days|Opensteer deletes the computer|and its backups|payment details kept with Stripe/iu,
+    );
     expect(cloudWords("cloud.delete.body")).toContain(cloudWords("cloud.delete.billing"));
     expect(body).toContain('<form id="delete-account" method="post" action="/account/delete">');
     expect(body).toContain('href="/account">Keep account</a>');
@@ -632,6 +682,14 @@ describe("the page that deletes an account", () => {
     const body = words(deleteAccountBody({ ...base, computers: ["Sam’s Mac mini"] }));
     expect(body).toContain("Sam’s Mac mini keeps Opensteer, with its files and tasks.");
     expect(body).toContain("Your phone and browsers can no longer reach it.");
+    expect(body).toContain(
+      "It’s removed from your account, and any move to another computer in progress is deleted.",
+    );
+    expect(body).not.toMatch(/backup/iu);
+    const two = words(deleteAccountBody({ ...base, computers: ["Sam’s Mac mini", "Work Mac"] }));
+    expect(two).toContain(
+      "They’re removed from your account, and any move to another computer in progress is deleted.",
+    );
   });
 
   it("says once the account is deleted that its Cloud Computer's deletion is being finished", () => {
@@ -643,8 +701,14 @@ describe("the page that deletes an account", () => {
     );
     expect(body).toContain(escapeHtml(cloudWords("cloud.delete.billing")));
     expect(body).toContain(
-      escapeHtml("payment details kept with Stripe for its subscription are deleted"),
+      escapeHtml("We delete your Cloud Computer, its disks and their copies. This takes a while."),
     );
+    expect(body).toContain(
+      escapeHtml(
+        "We ask Stripe to delete the customer record when no other subscription needs it. Stripe keeps its own records of past payments.",
+      ),
+    );
+    expect(body).not.toMatch(/three days|its disk, its backups|payment details kept with Stripe/iu);
     // Without a Cloud Computer the pages say nothing about one.
     expect(accountDeletedBody()).not.toContain("Cloud Computer");
     expect(deleteAccountBody(base)).not.toContain("Cloud Computer");

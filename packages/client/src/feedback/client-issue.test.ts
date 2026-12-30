@@ -684,7 +684,7 @@ describe("the main computer while it is asleep", () => {
         help: {
           label: "Still not working?",
           tips: [
-            "Your tasks and files are safe.",
+            "We haven’t checked your latest files yet.",
             "If this keeps happening, contact support from opensteer.com/help.",
           ],
         },
@@ -706,7 +706,10 @@ describe("the main computer while it is asleep", () => {
       const issue = { code: "connection", reason } as const;
       const words = { title, detail: "It’ll be back in a moment." };
       for (const home of ["cloud", "server", "computer"] as const) {
-        expect(mainComputerAwayFor({ ...state, issue }, { home })).toMatchObject(words);
+        expect(mainComputerAwayFor({ ...state, issue }, { home })).toMatchObject({
+          ...words,
+          help: { tips: ["If this keeps happening, contact support from opensteer.com/help."] },
+        });
         expect(presentClientIssue({ ...issue, home })).toEqual({ ...words, action: null });
       }
       expect(

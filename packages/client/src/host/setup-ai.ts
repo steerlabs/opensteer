@@ -1,4 +1,4 @@
-import { harnessCatalogEntry } from "@opensteer/core";
+import { aiPlanMakers, harnessCatalogEntry, planSignInOff } from "@opensteer/core";
 import type { HarnessSetupMethod } from "@opensteer/protocol";
 import type { EnvironmentSummary } from "./client.js";
 import { addAccountComplete } from "./ai-accounts.js";
@@ -8,6 +8,13 @@ import type { ThreadPlacementOption } from "./thread-placement.js";
 
 export const cloudAiSignIn =
   "Sign in once on your Cloud Computer. You can use these AI accounts for tasks there from any of your devices.";
+/** Above the choices there: what to do, or that no plan can be signed in to and what works. */
+export const cloudAiLead = (environment: Pick<EnvironmentSummary, "aiPlansOff">): string =>
+  noPlanSignsIn(environment) ? planSignInOff : cloudAiSignIn;
+/** Whether nobody can sign in there with a plan of any maker's: a key is all that is left. */
+export function noPlanSignsIn({ aiPlansOff }: Pick<EnvironmentSummary, "aiPlansOff">): boolean {
+  return aiPlansOff !== undefined && aiPlanMakers.every((maker) => aiPlansOff.includes(maker));
+}
 export const cloudAiAsleep = "Your Cloud Computer is asleep. Wake it to sign in to an AI.";
 export const cloudAiOffline =
   "Your Cloud Computer is offline. In the desktop or mobile app, open Settings → Account → Cloud Computer to check startup or start Linux.";
@@ -174,6 +181,8 @@ export function setupAiRows(
     // Every plan is an account of the person's own.
     if (options?.refused) return null;
     if (ready.some((placement) => matches(candidate, placement))) return null;
+    // Left out like any plan with no way in here, so what stays reads as the whole list.
+    if (main?.aiPlansOff?.includes(candidate.id)) return null;
     const offered = runnable(candidate, main);
     const action = planAction(offered, local, main, options);
     return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: offered } : null;

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { supportEmail } from "@opensteer/control-plane-protocol";
 import type { WebViewProps } from "react-native-webview";
 import { AccessibilityInfo, Linking } from "react-native";
 import {
@@ -67,6 +68,7 @@ const appWebView = vi.hoisted(() => ({
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true));
 const stack = vi.hoisted(() => ({ sheet: false }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copied }));
+const openSettings = vi.hoisted(() => vi.fn());
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => !stack.sheet,
   useRoute: () => ({ key: "thread" }),
@@ -78,7 +80,7 @@ vi.mock("@react-navigation/native", () => ({
         { key: "sheet", name: "RunningNow" },
       ],
     }),
-  useNavigation: () => ({ navigate: vi.fn() }),
+  useNavigation: () => ({ navigate: openSettings }),
 }));
 vi.mock("react-native-webview", () => ({
   WebView: (
@@ -855,6 +857,83 @@ describe("native transcript prose", () => {
         expect(offered(container)).toEqual([]);
       }
     });
+  });
+
+  it("keeps the address in a past disk failure and links to settings only for the current cloud failure", async () => {
+    const endedAt = "2026-08-16T10:01:00.000Z";
+    const message = `The computer's disk was full when this ran. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`;
+    const code = "cloud_computer_disk_full";
+    const client = new MockHostClient({ latencyMs: 0 });
+    const base = client.getSnapshot();
+    const thread = base.threads[0]!;
+    const snapshot = (
+      homeKind: "mac" | "cloud-computer",
+      latestRunCompletedAt: string | null = endedAt,
+    ) => ({
+      ...base,
+      identityConfig: { ...base.identityConfig!, homeKind },
+      threads: [
+        { ...thread, latestRunCompletedAt, latestRunStatus: "failed" as const, failureCode: code },
+      ],
+    });
+    const state = vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot("cloud-computer"));
+    const screen = setup();
+    const { container } = screen;
+    const show = (reason: string, text: string, target = screen) =>
+      target.render(
+        [
+          {
+            ...run,
+            endedAt,
+            status: "failed",
+            error: { code: reason, message: text, ownerMessage: text, retryable: false },
+          },
+        ],
+        {},
+        true,
+        (row) => (
+          <TranscriptHostClientContext value={client}>
+            <TaskScopeContext
+              value={{
+                focused: true,
+                hostClient: client,
+                threadId: thread.id,
+                onOpenSubagent: () => undefined,
+                onViewWork: () => undefined,
+              }}
+            >
+              {row}
+            </TaskScopeContext>
+          </TranscriptHostClientContext>
+        ),
+      );
+    show("runner_execution_error", "This computer's disk is full. Free some space on it.");
+    expect(container.textContent).toContain("Free some space on it.");
+    expect(container.textContent).not.toContain("Email support");
+    show(code, "Write to somebody@example.test.");
+    expect(container.textContent).not.toContain("Email support");
+    show(code, message);
+    expect(container.textContent).toContain(message);
+    expect(container.textContent).not.toMatch(/disk is full|try again|sending again/iu);
+    await act(async () => press(container, "Email support"));
+    expect(Linking.openURL).toHaveBeenLastCalledWith(`mailto:${supportEmail}`);
+    await act(async () => press(container, "Cloud Computer settings"));
+    expect(openSettings).toHaveBeenCalledWith("CloudComputer");
+    vi.mocked(Linking.openURL).mockRejectedValueOnce(new Error("No mail app"));
+    await act(async () => press(container, "Email support"));
+    expect(container.textContent).toContain("Copy the address above to write to us.");
+    for (const current of [
+      snapshot("mac"),
+      snapshot("cloud-computer", "2026-08-16T10:06:00.000Z"),
+    ]) {
+      state.mockReturnValue(current);
+      const history = setup();
+      show(code, message, history);
+      expect(history.container.textContent).toContain("disk was full");
+      expect(history.container.textContent).toContain("Email support");
+      expect(history.container.textContent).not.toContain("Cloud Computer settings");
+    }
+    client.dispose();
   });
 
   it("says stopping could not be confirmed instead of failed when termination is unproven", () => {

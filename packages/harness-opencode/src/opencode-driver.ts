@@ -142,6 +142,12 @@ export interface OpencodeHarnessDependencies {
   readonly fetchModels?: typeof fetch;
   /** Where model server apps keep their own settings; the Runner's home by default. */
   readonly modelServerHome?: string;
+  /**
+   * OpenCode asks once which search service may have what its agent searches for, and stops for a
+   * minute at each search until somebody answers. Where nobody may be there, the answer is none:
+   * the agent reads the web itself. Whoever chose a service before is never asked, and keeps it.
+   */
+  readonly declineWebSearch?: boolean;
 }
 
 export class OpencodeHarnessDriver implements HarnessDriver {

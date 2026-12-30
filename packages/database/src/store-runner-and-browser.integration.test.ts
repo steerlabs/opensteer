@@ -1,7 +1,7 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 
-import { createId, type ThreadId, type UserId } from "@opensteer/core";
+import { createId, DeviceIdSchema, type ThreadId, type UserId } from "@opensteer/core";
 import {
   browserSessionMaxThreads,
   browserUsageRunBatchSize,
@@ -12,9 +12,12 @@ import {
   type RunnerDescriptor,
   type RunnerModuleName,
 } from "@opensteer/protocol";
+import { createDeviceLeaveSignature } from "@opensteer/runner-auth";
 import { sql, type Transaction } from "kysely";
 import { firstUser } from "./deployment-store.js";
 import { personalDeploymentOwner } from "./machine-store.js";
+import { livingHomeBrowsers, personalComputerGrant, revokeRunner } from "./runner-store.js";
+import { threadPathLinks } from "./store-primitives.js";
 import type { DatabaseSchema } from "./schema.js";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { describe, expect, vi } from "vitest";
@@ -2032,6 +2035,247 @@ describeStore("PostgreSQL store", (it) => {
         }),
       ).resolves.toMatchObject({
         allowedModules: ["agents", "browser"],
+      });
+    });
+
+    it("issues the Home's own browser a grant for its browser and nothing else, only at the Home's word", async ({
+      storeFixture,
+    }) => {
+      const { database, enablePersonalRemoteAccess, store } = storeFixture;
+      await personalDeployment(storeFixture);
+      await enablePersonalRemoteAccess();
+      const ownerId = await store.createUser("Alex");
+      const tokenHash = `sha256:${createHash("sha256").update("home-browser").digest("base64url")}`;
+      const issue = (
+        allowedModules: readonly RunnerModuleName[],
+        homeBrowser: boolean,
+        suffix: string,
+      ) =>
+        store.createRunnerEnrollment({
+          allowedModules,
+          createdBy: ownerId,
+          expiresAt: new Date(Date.now() + 60_000),
+          id: `ren_${randomUUID()}`,
+          idempotencyKey: `home-browser-${suffix}`,
+          name: "Cloud Browser",
+          requestFingerprint: `sha256:home-browser-${suffix}`,
+          runnerKind: "local",
+          tokenHash: suffix === "own" ? tokenHash : `sha256:${suffix}`,
+          ...(homeBrowser ? { homeBrowser: true as const } : {}),
+        });
+      await expect(issue(["browser"], false, "unasked")).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      for (const wider of [
+        ["browser", "shell"],
+        ["agents", "browser", "integrations", "messaging", "shell"],
+      ] as const)
+        await expect(issue(wider, true, `wider-${wider.length}`)).rejects.toMatchObject({
+          code: "forbidden",
+          message: "A Home's own browser holds nothing but its browser",
+        });
+      await expect(issue(["browser"], true, "own")).resolves.toMatchObject({
+        allowedModules: ["browser"],
+      });
+
+      const runnerId = createId("runner");
+      const keys = generateKeyPairSync("ed25519");
+      const browser: RunnerDescriptor["modules"] = {
+        browser: { runtimeId: "browser-main", wireVersion: 2 },
+      };
+      const descriptor = (modules: RunnerDescriptor["modules"]): RunnerDescriptor => ({
+        ...testRunnerDescriptor({
+          environmentId: createId("environment"),
+          modules: reachOnlyModules,
+          name: "Cloud Browser",
+          runnerId,
+          runnerKind: "local",
+        }),
+        modules,
+      });
+      const redeem = (modules: RunnerDescriptor["modules"]) =>
+        store.enrollRunnerConnection({
+          descriptor: descriptor(modules),
+          enrollmentTokenHash: tokenHash,
+          publicKeyFingerprint: fingerprint(keys.publicKey),
+          publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+        });
+      // With the token in hand it still cannot join as a computer.
+      await expect(redeem({ ...reachOnlyModules, ...browser })).rejects.toMatchObject({
+        code: "forbidden",
+        message: "Runner enrollment does not allow the shell module",
+      });
+      await expect(redeem(browser)).resolves.toMatchObject({ allowedModules: ["browser"] });
+      // Nor become one later with its key.
+      await expect(
+        store.authenticateRunnerConnection(descriptor({ ...reachOnlyModules, ...browser })),
+      ).rejects.toMatchObject({
+        code: "forbidden",
+        message: "Runner enrollment does not allow the shell module",
+      });
+      await expect(store.authenticateRunnerConnection(descriptor(browser))).resolves.toMatchObject({
+        allowedModules: ["browser"],
+        environmentIds: [],
+      });
+      const kept = async () => ({
+        runner: await database
+          .selectFrom("runners")
+          .select(["capabilities", "device", "machineBootId"])
+          .where("id", "=", runnerId)
+          .executeTakeFirstOrThrow(),
+        device: await database
+          .selectFrom("devices")
+          .select(["kind", "platform", "facts"])
+          .where("id", "=", DeviceIdSchema.parse(runnerId))
+          .executeTakeFirstOrThrow(),
+      });
+      const before = await kept();
+      expect(before.runner).toEqual({ capabilities: [], device: null, machineBootId: null });
+      // Whatever computer it says it is, nothing of that is written down.
+      await store.authenticateRunnerConnection({
+        ...descriptor(browser),
+        capabilities: ["filesystem"],
+        device: { app: "opensteer", form: "desktop", platform: "macos" },
+        machineBootId: "another-machine",
+      } as RunnerDescriptor);
+      expect(await kept()).toEqual(before);
+      // And it cannot sign itself out, with the same key still good.
+      const deployment = await database
+        .selectFrom("deployments")
+        .select("id")
+        .executeTakeFirstOrThrow();
+      const context = {
+        deploymentId: deployment.id,
+        runnerId,
+        issuedAt: new Date().toISOString(),
+      };
+      await expect(
+        store.verifyDeviceLeave({
+          ...context,
+          signature: createDeviceLeaveSignature(keys.privateKey, context),
+        }),
+      ).rejects.toMatchObject({ code: "forbidden", message: "Device leave refused" });
+    });
+
+    it("refuses removing the Home’s own browser while another computer is removable", async ({
+      storeFixture,
+    }) => {
+      const { createRunFixture, enablePersonalRemoteAccess, store, database } = storeFixture;
+      const { userId: ownerId } = await createRunFixture("home-browser-protected");
+      await enablePersonalRemoteAccess();
+      const tokenHash = "sha256:home-browser-protected";
+      await store.createRunnerEnrollment({
+        allowedModules: ["browser"],
+        createdBy: ownerId,
+        expiresAt: new Date(Date.now() + 60_000),
+        homeBrowser: true,
+        id: `ren_${randomUUID()}`,
+        idempotencyKey: "home-browser-protected",
+        name: "Cloud Browser",
+        requestFingerprint: "sha256:home-browser-protected",
+        runnerKind: "local",
+        tokenHash,
+      });
+
+      const runnerId = createId("runner");
+      const keys = generateKeyPairSync("ed25519");
+      const browserModules: RunnerDescriptor["modules"] = {
+        browser: { runtimeId: "browser-main", wireVersion: 2 },
+      };
+      const ownDescriptor: RunnerDescriptor = {
+        ...testRunnerDescriptor({
+          environmentId: createId("environment"),
+          modules: reachOnlyModules,
+          name: "Cloud Browser",
+          runnerId,
+          runnerKind: "local",
+        }),
+        modules: browserModules,
+      };
+      await store.enrollRunnerConnection({
+        descriptor: ownDescriptor,
+        enrollmentTokenHash: tokenHash,
+        publicKeyFingerprint: fingerprint(keys.publicKey),
+        publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+      });
+      const profile = await store.createBrowserProfile({
+        ownerId,
+        name: "Work",
+        idempotencyKey: "home-browser-protected-profile",
+        homeRunnerId: runnerId,
+      });
+
+      const laptopId = createId("runner");
+      await enrollTestRunner(store, {
+        allowedModules: personalComputerGrant,
+        createdBy: ownerId,
+        environmentId: createId("environment"),
+        modules: reachOnlyModules,
+        name: "Personal laptop",
+        runnerId: laptopId,
+        runnerKind: "local",
+        tokenSuffix: "personal-laptop-still-removable",
+      });
+
+      const refusal = {
+        code: "forbidden",
+        message: "Your agents run on this computer, so it can’t be removed.",
+      };
+      await expect(store.revokeRunner(runnerId, ownerId)).rejects.toMatchObject(refusal);
+      await expect(
+        store.removeDevice(DeviceIdSchema.parse(runnerId), ownerId),
+      ).rejects.toMatchObject(refusal);
+
+      const runnerRow = await database
+        .selectFrom("runners")
+        .select("revokedAt")
+        .where("id", "=", runnerId)
+        .executeTakeFirstOrThrow();
+      expect(runnerRow.revokedAt).toBeNull();
+      const deviceRow = await database
+        .selectFrom("devices")
+        .select("removedAt")
+        .where("id", "=", DeviceIdSchema.parse(runnerId))
+        .executeTakeFirstOrThrow();
+      expect(deviceRow.removedAt).toBeNull();
+      const profileRow = await database
+        .selectFrom("browserProfiles")
+        .select("archivedAt")
+        .where("id", "=", profile.id)
+        .executeTakeFirstOrThrow();
+      expect(profileRow.archivedAt).toBeNull();
+      expect((await livingHomeBrowsers(database).execute()).map((row) => row.id)).toEqual([
+        runnerId,
+      ]);
+      await expect(store.authenticateRunnerConnection(ownDescriptor)).resolves.toMatchObject({
+        runnerId,
+        allowedModules: ["browser"],
+      });
+
+      // Another personal computer remains removable through the ordinary path.
+      await expect(
+        store.removeDevice(DeviceIdSchema.parse(laptopId), ownerId),
+      ).resolves.toMatchObject({
+        revokedRunnerIds: [laptopId],
+      });
+
+      // Internal retirement (when a Home leaves a computer) succeeds, and subsequent
+      // cleanup of the already-retired browser remains idempotent.
+      await expect(
+        revokeRunner(database, threadPathLinks, runnerId, ownerId, {
+          allowDeployment: true,
+          allowDeploymentBrowserRetirement: true,
+        }),
+      ).resolves.toMatchObject({
+        revokedRunnerIds: [runnerId],
+      });
+      await expect(store.revokeRunner(runnerId, ownerId)).resolves.toMatchObject({
+        revokedRunnerIds: [runnerId],
+      });
+      await expect(
+        store.removeDevice(DeviceIdSchema.parse(runnerId), ownerId),
+      ).resolves.toMatchObject({
+        revokedRunnerIds: [runnerId],
       });
     });
 

@@ -21,6 +21,8 @@ import {
 } from "./deployment-transfer.js";
 import { homeMigrationNames } from "../runtime/home-migrations.js";
 import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
+import { serveDump } from "./dump-reader.js";
+import { prepareOwnTables } from "./own-tables.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer migration-names
@@ -29,11 +31,13 @@ const usage = `Usage, with the Host's own configuration in the environment:
       | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
         --connect-generation <n>]
   deployment-transfer receive --into <folder> [--agent-home <dir>]
+  deployment-transfer prepare --into <folder>
+  deployment-transfer read-dump --from <folder>
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
-      [--arrived <folder>] [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
+      [--arrived <folder>] [--tables <folder>] [--reading <folder>] [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
        --from-epoch <n>]
 
 restored readies a database that came back from a backup, before its Host starts; a Cloud
@@ -44,6 +48,11 @@ receive brings the Home's own files of a move into a folder here while the perso
 old computer. It reads the offer of the move's copies as JSON from stdin, and goes on where it stopped
 when it is run again. adopt then takes them from there: --arrived. With --agent-home it brings Agent
 home too, beside that folder, where the main computer's Runner puts it in place after adopt.
+prepare makes the tables of this Opensteer ready in a folder of this version's own, while a move's
+files still travel: adopt then has them at once, with --tables. The rows of an archive's database go
+into them.
+read-dump reads the archive's database for an adopt that names the same folder with --reading. It needs
+that folder alone, read-only, and answers until it is ended. A Cloud Computer's adopt always has one.
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders, and takes only an archive written after its Home
 was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
@@ -240,6 +249,35 @@ export async function deploymentTransferMain(
       ? receiveCopies(into, agentHome, offer, stop.signal)
       : receiveHostCopy(into, offer, stop.signal, (await homeMigrationNames()).at(-1));
   }
+  if (command === "prepare") {
+    const { into } = parseArgs({
+      args: rest,
+      options: { into: { type: "string" } },
+      strict: true,
+    }).values;
+    const { databaseUrl, postgresBinDirectory } = parseHostConfig(environment);
+    if (!into || !postgresBinDirectory) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    await prepareOwnTables({ binDirectory: postgresBinDirectory, databaseUrl }, into);
+    return 0;
+  }
+  if (command === "read-dump") {
+    const { from } = parseArgs({
+      args: rest,
+      options: { from: { type: "string" } },
+      strict: true,
+    }).values;
+    // The one thing it is told, and no secret: where the image has its programs.
+    const binDirectory = environment.OPENSTEER_POSTGRES_BIN_DIR;
+    if (!from || !binDirectory) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    await serveDump(binDirectory, from);
+    return 0;
+  }
   const { values } = parseArgs({
     args: rest,
     options: {
@@ -254,6 +292,8 @@ export async function deploymentTransferMain(
       "completion-token-file": { type: "string" },
       "from-epoch": { type: "string" },
       arrived: { type: "string" },
+      tables: { type: "string" },
+      reading: { type: "string" },
       "data-key-file": { type: "string" },
       "unauthenticated-plain-archive": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
@@ -289,6 +329,10 @@ export async function deploymentTransferMain(
     Boolean(values["data-key-file"]) === values["unauthenticated-plain-archive"]
   ) {
     process.stderr.write(`${usage}\n`);
+    return 2;
+  }
+  if (config.managedHome && !values.reading) {
+    process.stderr.write("A Cloud Computer's adopt needs --reading, and its reader beside it.\n");
     return 2;
   }
   const hasTransferId = values["transfer-id"] !== undefined;
@@ -334,6 +378,8 @@ export async function deploymentTransferMain(
           : {}),
         ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
         ...(values.arrived ? { arrived: values.arrived } : {}),
+        ...(values.tables ? { tables: values.tables } : {}),
+        ...(values.reading ? { reading: values.reading } : {}),
         ...(values["credential-key-out"] ? { credentialKeyOut: values["credential-key-out"] } : {}),
         ...(completion ? { completion } : {}),
       },

@@ -19,7 +19,7 @@ import {
   deviceRules,
   savedThingEdit,
 } from "./device-access-compiler.js";
-import type { StoredDevicePolicy } from "@opensteer/protocol";
+import { homeBrowserEnrollmentPrefix, type StoredDevicePolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { deleteAgentAccessNotices } from "./agent-access-notices.js";
@@ -42,7 +42,12 @@ import {
   restoredRunNoteKey,
   type RestoredHome,
 } from "./run-recovery.js";
-import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
+import {
+  livingHomeBrowsers,
+  managedWorkspaceEnrollmentPrefix,
+  revokeRunner,
+} from "./runner-store.js";
+import { removeRunnerTabs } from "./tab-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   jsonValue,
@@ -989,6 +994,11 @@ export async function holdAfterRestore(
       // Only the colocated Main shares the restored disk. A separate
       // Ubuntu needs a new permit even though the deployment owns it.
       .$if(!personalLinux, (q) => q.where("kind", "!=", "main"))
+      // The browser beside a Cloud Computer's Home shares that disk too, and nobody could ever sign
+      // in on it. The Host takes its key from this computer alone.
+      .$if(personalLinux, (q) =>
+        q.where((eb) => eb("id", "not in", livingHomeBrowsers(tx).clearOrderBy())),
+      )
       .where((eb) =>
         eb.or([
           ...(personalLinux ? [eb("kind", "=", "main")] : []),
@@ -1383,9 +1393,10 @@ async function settleChatDeliveries(
 }
 
 /**
- * The services the Deployment ran beside its Host on the old computer (its messaging service)
- * are that computer's: each is removed as Remove removes a computer, and the Host here enrolls
- * its own under the same configured key (`rebindMainComputer` retires the old enrollments).
+ * The services the Deployment ran beside its Host on the old computer (its messaging service, and
+ * the browser of a Cloud Computer that has its own) are that computer's: each is removed as Remove
+ * removes a computer, and the Host here enrolls its own (`rebindMainComputer` retires the old
+ * enrollments). What was signed in to in that browser stays behind with it.
  */
 async function retireDeploymentServices(
   database: Kysely<DatabaseSchema>,
@@ -1402,6 +1413,9 @@ async function retireDeploymentServices(
     .where("runners.revokedAt", "is", null)
     .orderBy("runners.id")
     .execute();
+  const browsers = await livingHomeBrowsers(database).execute();
+  const browserIds = new Set(browsers.map(({ id }) => id));
+  services.push(...browsers);
   if (services.length === 0) return;
   const owner = await database
     .selectFrom("personalSettings")
@@ -1414,11 +1428,17 @@ async function retireDeploymentServices(
   if (!ownerId)
     throw new OpensteerError({
       code: "conflict",
-      message: "The archive has a messaging service but no owner to remove it for",
+      message: "The archive has a service of its old computer but no owner to remove it for",
     });
+  // Its open pages close with it. The browser beside the new Home opens none of them.
+  for (const { id } of browsers)
+    await step((transaction) => removeRunnerTabs(transaction, ownerId, id));
   for (const { id } of services)
     await step((transaction) =>
-      revokeRunner(transaction, input.links, id, ownerId, { allowDeployment: true }),
+      revokeRunner(transaction, input.links, id, ownerId, {
+        allowDeployment: true,
+        ...(browserIds.has(id) ? { allowDeploymentBrowserRetirement: true } : {}),
+      }),
     );
 }
 
@@ -1593,7 +1613,14 @@ async function rebindMainComputer(
   const grants = await transaction
     .selectFrom("runnerEnrollments")
     .select(["id", "consumedAt"])
-    .where((eb) => eb.or([eb("createdBy", "is", null), eb("runnerKind", "=", "main")]))
+    .where((eb) =>
+      eb.or([
+        eb("createdBy", "is", null),
+        eb("runnerKind", "=", "main"),
+        // The browser beside the old Home is a service of that computer, though it is the owner's.
+        eb("idempotencyKey", "like", `${homeBrowserEnrollmentPrefix}%`),
+      ]),
+    )
     .orderBy("id")
     // FOR UPDATE: Deletes every unused grant, retires the rest.
     .forUpdate()

@@ -124,7 +124,7 @@ interface State {
 const noItems: readonly StagedAttachment[] = [];
 const noState: State = { items: noItems, notice: null };
 const fallbackMediaType = "application/octet-stream";
-const addAgain = "This file has to be added again.";
+const addAgain = "This file didn't finish. Remove it and add it again.";
 
 /** A relative link belongs to one task or to one folder on one computer. */
 function mentionPlace(place: FileSearchPlace | null): string | undefined {

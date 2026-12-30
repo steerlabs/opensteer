@@ -378,36 +378,38 @@ describe("ModelPicker", () => {
     expect(html).not.toContain("Choose AI");
   });
 
-  it.each(["", "Restarting, about 2 min", "Updating, about 2 min", "Waking, about 15 sec"])(
-    "keeps the choice calm during a managed interruption '%s'",
-    (returning) => {
-      const off = {
-        ...codexWork,
-        models: [],
-        availability: "disconnected" as const,
-        available: false,
-        returning,
-      };
-      const blocked = {
-        environmentId: off.environmentId,
-        harnessInstanceId: off.harnessInstanceId,
-        modelSelection: selectionForModel(gptOnCodex),
-      };
-      const html = renderToStaticMarkup(
-        <ModelPicker
-          blocked={blocked}
-          history={[]}
-          placements={[off]}
-          onSelect={vi.fn()}
-          selection={null}
-        />,
-      );
-      expect(html).toContain("gpt-5.6-sol");
-      expect(html).not.toMatch(/Offline|Unavailable|is-unavailable/u);
-      if (returning) expect(html).toContain(returning);
-      else expect(html).not.toContain("exec-summary");
-    },
-  );
+  it.each([
+    "",
+    "Restarting, about 2 min",
+    "Updating, about 2 min",
+    "Waking, usually under a minute",
+  ])("keeps the choice calm during a managed interruption '%s'", (returning) => {
+    const off = {
+      ...codexWork,
+      models: [],
+      availability: "disconnected" as const,
+      available: false,
+      returning,
+    };
+    const blocked = {
+      environmentId: off.environmentId,
+      harnessInstanceId: off.harnessInstanceId,
+      modelSelection: selectionForModel(gptOnCodex),
+    };
+    const html = renderToStaticMarkup(
+      <ModelPicker
+        blocked={blocked}
+        history={[]}
+        placements={[off]}
+        onSelect={vi.fn()}
+        selection={null}
+      />,
+    );
+    expect(html).toContain("gpt-5.6-sol");
+    expect(html).not.toMatch(/Offline|Unavailable|is-unavailable/u);
+    if (returning) expect(html).toContain(returning);
+    else expect(html).not.toContain("exec-summary");
+  });
 
   it("renders a calm pending pill instead of red unavailable during startup, probing, or unloaded resources", () => {
     const blocked = {

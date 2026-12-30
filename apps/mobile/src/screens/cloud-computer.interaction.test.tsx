@@ -4,13 +4,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { homeKindWords } from "@opensteer/client/computers";
 import { CloudComputerSessionProvider, useCloudComputerSession } from "@opensteer/client/react";
-import type { LinuxWorkspace } from "@opensteer/control-plane-protocol";
+import {
+  LinuxWorkspaceSchema,
+  supportEmail,
+  type LinuxWorkspace,
+} from "@opensteer/control-plane-protocol";
+import { rpcSuccess } from "@opensteer/protocol";
 import type {
   DesktopCloudComputerActResult,
   DesktopCloudComputerReadResult,
 } from "@opensteer/protocol/desktop";
 import {
   MockCloudComputerAccount,
+  MockHostClient,
   mockCloudComputerAddress,
   mockCloudComputerDeploymentId,
   mockCloudComputerId,
@@ -45,16 +51,18 @@ const state = vi.hoisted(() => ({
   foreground: true,
   appState: null as ((state: string) => void) | null,
   client: null as unknown,
+  host: null as MockHostClient | null,
   owner: "owner" as string | null,
   selected: null as string | null,
   rows: [] as { deploymentId: string; origin: string; kindLabel?: string }[],
   navigate: vi.fn(),
   goBack: vi.fn(),
   reset: vi.fn(),
-  copy: vi.fn(async () => undefined),
+  copy: vi.fn(async (_text: string) => true),
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   Alert: {
     alert: (title: string, body: string, buttons: readonly AlertButton[]) =>
       state.alerts.push({ title, body, buttons }),
@@ -70,6 +78,7 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => state.focused,
   useNavigation: () => ({
     navigate: state.navigate,
     goBack: state.goBack,
@@ -87,12 +96,15 @@ vi.mock("../navigation-ref.js", () => ({
   holdForCloudSettings: () => () => {},
   openCloudSettings: (deploymentId: string, page: string) => state.navigate(page, { deploymentId }),
 }));
-vi.mock("../ui/copy-mark.js", () => ({ useCopy: () => ({ copied: false, copy: state.copy }) }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: state.copy }));
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => state.foreground }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => state.client,
   useMobileState: () => ({
     rows: state.rows,
-    selection: { deploymentId: state.selected },
+    selection: { deploymentId: state.selected, hostClient: state.host },
     account: {
       account: {
         status: state.owner ? "signed-in" : "signed-out",
@@ -133,6 +145,8 @@ afterEach(() => {
   state.foreground = true;
   state.owner = "owner";
   state.selected = null;
+  state.host?.dispose();
+  state.host = null;
   state.rows = [];
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -199,7 +213,11 @@ async function press(target: NativeSettingsRow) {
   await act(async () => target.onPress());
 }
 
-async function openWorkspace(overrides: Partial<LinuxWorkspace> = {}, personalLinux = false) {
+async function openWorkspace(
+  overrides: Partial<LinuxWorkspace> = {},
+  personalLinux = false,
+  given = false,
+) {
   const account = new MockCloudComputerAccount("ready");
   const result = await account.read();
   if (!result.ok) throw new Error("Missing Cloud Computer fixture");
@@ -219,6 +237,7 @@ async function openWorkspace(overrides: Partial<LinuxWorkspace> = {}, personalLi
     ...ready,
     workspace,
     ...(personalLinux ? { personalLinux: true as const } : {}),
+    ...(given ? { given: true as const } : {}),
   });
   account.read = async () => ({
     ok: true,
@@ -243,13 +262,135 @@ async function confirm(text: string) {
 }
 
 describe("Opensteer Cloud Computer on the phone", () => {
+  it("keeps the last good reading during a poll but hides it after failure until recovery", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const host = new MockHostClient({ latencyMs: 0 });
+      state.host = host;
+      const sample = rpcSuccess({
+        reporting: { destination: "operator" },
+        problems: [],
+        body: null,
+        workspaceDisk: { freeBytes: 0, folders: [] },
+      });
+      const read = vi.fn(async () => sample);
+      Object.assign(host, { rpc: { "problems.get": read } });
+      await openWorkspace({}, true);
+      state.selected = cloudDeployment;
+      await act(async () => root!.render(<CloudComputerScreen />));
+      const lead = () => section("lead")?.footer?.text;
+      expect(lead()).toContain("disk is full");
+      const copy = section("lead")?.footer?.link;
+      expect(copy?.label).toBe("Copy support address");
+      expect(state.copy).not.toHaveBeenCalled();
+      state.copy.mockResolvedValueOnce(false);
+      await act(async () => copy!.onPress());
+      expect(state.alerts.at(-1)).toMatchObject({
+        title: "Copy unavailable",
+        body: "You can find the support address in the disk warning.",
+      });
+      expect(lead()).toContain(supportEmail);
+      await act(async () => copy!.onPress());
+      expect(state.copy.mock.calls).toEqual([[supportEmail], [supportEmail]]);
+      let fail!: () => void;
+      read.mockImplementationOnce(
+        () =>
+          new Promise<never>((_, reject) => {
+            fail = () => reject(new Error("Unavailable"));
+          }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(lead()).toContain("disk is full");
+      await act(async () => {
+        fail();
+      });
+      expect(lead()).not.toContain("disk is full");
+      expect(section("lead")?.footer?.link).toBeFalsy();
+      let finish!: () => void;
+      read.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(sample);
+          }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(lead()).not.toContain("disk is full");
+      await act(async () => {
+        finish();
+      });
+      expect(lead()).toContain("disk is full");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      0,
+      `This computer's disk is full, so new work may not start. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`,
+    ],
+    [4096, "Less than 1 MiB free"],
+    [
+      1024 ** 2,
+      "Ubuntu's disk is almost full. Ask your agent to show you large files before you decide what to remove.",
+    ],
+    [
+      undefined,
+      `Opensteer's disk is low on space. Write to us: ${supportEmail}. We answer as soon as we can.`,
+    ],
+  ] as const)(
+    "shows disk help only for the selected Cloud Computer (%s free)",
+    async (freeBytes, expected) => {
+      const host = new MockHostClient({ latencyMs: 0 });
+      state.host = host;
+      const read = vi.fn(async () =>
+        rpcSuccess({
+          reporting: { destination: "operator" },
+          problems: [],
+          body: JSON.stringify({
+            schema: 1,
+            home: "cloud-computer",
+            version: "0.2.287",
+            disk: "85-95",
+          }),
+          ...(freeBytes !== undefined && {
+            workspaceDisk: { freeBytes, folders: [{ name: "private folder", bytes: 300 }] },
+          }),
+        }),
+      );
+      Object.assign(host, { rpc: { "problems.get": read } });
+      await openWorkspace({}, true);
+      expect(read).not.toHaveBeenCalled();
+      state.selected = cloudDeployment;
+      await act(async () => root!.render(<CloudComputerScreen />));
+      await vi.waitFor(() => expect(section("lead")?.footer?.text).toContain(expected));
+      if (freeBytes !== undefined)
+        expect(section("lead")?.footer?.text).toContain("\n\nOpensteer's disk");
+      expect(section("lead")?.footer?.text).toContain(
+        `Opensteer's disk is low on space. Write to us: ${supportEmail}. We answer as soon as we can.`,
+      );
+      if (freeBytes === undefined)
+        expect(section("lead")?.footer?.text).not.toMatch(/ask your agent|Agent home/iu);
+      expect(section("lead")?.footer?.text).not.toMatch(/private folder|try again/iu);
+      expect(section("lead")?.footer?.link?.label).toBe("Copy support address");
+      state.selected = null;
+      await act(async () => root!.render(<CloudComputerScreen />));
+      expect(section("lead")?.footer?.text).not.toContain(expected);
+      expect(section("lead")?.footer?.link).toBeFalsy();
+    },
+  );
+
   it("says what it is, what changes, and the website to set it up on, with no price and no purchase button", async () => {
     await open("none");
     expect(section("linux-workspace")).toBeUndefined();
     expect(section("points")?.rows.map((candidate) => candidate.label)).toEqual([
       "Works while your computer sleeps",
       "A browser of its own",
-      "A saved copy every day",
+      "A saved copy of each disk",
       "Your computer can join it",
     ]);
     // The stores' rules decide whether a phone may show a price; until then it shows none.
@@ -259,6 +400,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
       candidate.footer?.text,
     ]);
     expect(shown.join(" ")).not.toContain("$");
+    expect(shown).toContain("Your agents can use websites there while your computer is off.");
     expect(shown.join(" ")).toContain(
       "Only those that work with files on your computer need it awake.",
     );
@@ -355,6 +497,46 @@ describe("Opensteer Cloud Computer on the phone", () => {
     });
   });
 
+  it("says tasks wait for a computer that has gone offline", async () => {
+    await openWorkspace({ device: "offline" }, true);
+    expect(linux("status")).toMatchObject({
+      label: "Reconnecting",
+      detail: "Tasks wait until your computer answers again.",
+    });
+  });
+
+  it("explains a restart while a personal computer can be shut down and started", async () => {
+    const { act: change } = await openWorkspace(
+      { state: "failed", device: "offline", workerLimit: 0 },
+      true,
+    );
+    expect(linux("status")).toMatchObject({
+      label: "Needs attention",
+      detail:
+        "Your computer isn’t answering. Choose Shut down, wait until it says Stopped (this can take a few minutes), then start it again. What’s running on it ends, and the last few seconds of saving can be missing. If that doesn’t help, write to us at tim@opensteer.com.",
+    });
+    expect(linux("stop")).toMatchObject({ label: "Shut down", disabled: false });
+    expect(linux("start")).toMatchObject({ label: "Start computer", disabled: false });
+    expect(section("status")?.footer?.text ?? "").not.toContain("at night");
+    const reply = Promise.withResolvers<DesktopCloudComputerActResult>();
+    change.mockImplementationOnce(() => reply.promise);
+    await press(linux("start"));
+    expect(linux("stop")).toMatchObject({ disabled: true });
+    expect(JSON.stringify(linux("status"))).not.toContain("Choose Shut down");
+    await act(async () =>
+      reply.resolve({ ok: false, failure: { kind: "refused", message: "Unavailable" } }),
+    );
+  });
+
+  it("offers help when a personal computer needs attention", async () => {
+    await openWorkspace({ state: "failed", device: "offline", activeWorkers: 1 }, true);
+    expect(linux("status")).toMatchObject({
+      label: "Needs attention",
+      detail:
+        "Your computer isn’t answering. If it isn’t back in a few minutes, write to us at tim@opensteer.com. We answer as soon as we can; at night that can be the next morning.",
+    });
+  });
+
   it("requires confirmation before discarding sleeping work on a personal computer", async () => {
     const { act: change } = await openWorkspace(
       { state: "stopped", autoWake: true, device: "offline" },
@@ -400,6 +582,29 @@ describe("Opensteer Cloud Computer on the phone", () => {
     await confirm("Retry setup");
     expect(change).not.toHaveBeenCalled();
     expect(state.alerts.at(-1)?.title).toBe("Computer changed");
+  });
+
+  it("omits the hosted IP when the computer runs its own browser", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Missing Cloud Computer fixture");
+    account.read = async () => ({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: [
+          {
+            ...result.data.computers[0]!,
+            personalLinux: true,
+            ownBrowser: true,
+            egress: "pending",
+          },
+        ],
+      },
+    });
+    await open("ready", { account });
+    expect(section("status")?.rows.map((item) => item.key)).not.toContain("ip");
+    expect(row("status", "region")).toMatchObject({ detail: "Council Bluffs, Iowa" });
   });
 
   it("is ready: opens the Home and its Connected agents through the existing open-a-Home path", async () => {
@@ -650,9 +855,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
     const { act: acted } = await open("ready");
     await press(row("power", "suspend"));
     expect(state.alerts.at(-1)?.title).toBe("Suspend Cloud Computer?");
-    expect(state.alerts.at(-1)?.body).toContain("saved files and installed software stay on disk");
+    expect(state.alerts.at(-1)?.body).not.toContain("stay on disk");
     expect(state.alerts.at(-1)?.body).toContain(
-      "Its sessions end and its extra computers are erased.",
+      "its sessions end and its extra computers are erased.",
     );
     expect(state.alerts.at(-1)?.body).toContain("You can lose unsaved work");
     expect(acted).not.toHaveBeenCalled();
@@ -669,7 +874,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
   it("says the day a computer whose payment failed is deleted", async () => {
     await open("lapsed");
     expect(section("status")?.footer?.text).toMatch(
-      /^Your subscription needs attention\. Unless the payment is fixed, it’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\),/u,
+      /^Your subscription needs attention\. Unless the payment is fixed, we can delete the computer, its disks and their copies from .*2027\. This takes a while\. You can’t count on getting anything back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\),/u,
     );
   });
 
@@ -697,7 +902,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
     });
     await vi.waitFor(() =>
       expect(section("deleted")?.footer?.text).toBe(
-        "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+        "Your Cloud Computer was deleted. Removing its disks and their copies takes a while.",
       ),
     );
   });
@@ -772,6 +977,71 @@ describe("Opensteer Cloud Computer on the phone", () => {
         .filter(Boolean)
         .join(" ");
 
+    const trafficNotice =
+      "This computer has used up today's 30 GB of traffic, up and down together, so it rests until 2027-01-08 00:00 UTC.";
+    const localReset = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date("2027-01-08T00:00:00Z"));
+    const localNotice = trafficNotice.replace(
+      "2027-01-08 00:00 UTC",
+      `${localReset} your time (2027-01-08 00:00 UTC)`,
+    );
+
+    it("keeps Start unavailable until the daily hold clears on return", () =>
+      withoutOffer(async () => {
+        const stopped = {
+          state: "stopped",
+          alwaysOn: false,
+          keys: [],
+          revision: 12,
+          activeWorkers: 0,
+          workerLimit: 4,
+        };
+        const held = LinuxWorkspaceSchema.parse({
+          ...stopped,
+          trafficNotice,
+          trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+        });
+        const { update, act: acted } = await openWorkspace(held, true, true);
+        expect.soft(shown()).toContain(localNotice);
+        expect.soft(linuxKeys()).not.toContain("start");
+        expect(acted).not.toHaveBeenCalled();
+        await update({ trafficToday: undefined, trafficNotice: undefined, revision: 13 });
+        expect(shown()).not.toContain("2027-01-08 00:00 UTC");
+        expect(linux("start").label).toBe("Start computer");
+        await press(linux("start"));
+        expect(acted).toHaveBeenCalledExactlyOnceWith({
+          action: "workspace",
+          id: mockCloudComputerId,
+          request: { revision: 13, change: { kind: "start" } },
+        });
+      }));
+
+    it("shows the account's refusal on Start and lets the person try after the reset", () =>
+      withoutOffer(async () => {
+        const { update, act: acted } = await openWorkspace({ state: "stopped" }, true, true);
+        acted.mockResolvedValueOnce({
+          ok: false,
+          failure: { kind: "refused", message: trafficNotice },
+        });
+        await press(linux("start"));
+        expect(section("linux-workspace")?.footer).toMatchObject({
+          text: localNotice,
+          tone: "danger",
+        });
+        expect(acted).toHaveBeenCalledOnce();
+        await update({ revision: 13 });
+        await press(linux("start"));
+        expect(acted).toHaveBeenCalledTimes(2);
+        expect(acted).toHaveBeenLastCalledWith({
+          action: "workspace",
+          id: mockCloudComputerId,
+          request: { revision: 13, change: { kind: "start" } },
+        });
+        expect(shown()).not.toContain("2027-01-08 00:00 UTC");
+      }));
+
     it("shows an existing one's status and power with no billing website or renewal", () =>
       withoutOffer(async () => {
         await open("ready");
@@ -786,11 +1056,57 @@ describe("Opensteer Cloud Computer on the phone", () => {
         expect(shown()).not.toMatch(/billing|Renews|cloud-computer\/billing/u);
       }));
 
+    it("keeps the date and the removal steps on an ended gift", () =>
+      withoutOffer(async () => {
+        const account = new MockCloudComputerAccount("lapsed");
+        const read = await account.read();
+        if (!read.ok) throw new Error("Expected a lapsed computer");
+        account.read = async () => ({
+          ok: true,
+          data: {
+            ...read.data,
+            computers: read.data.computers.map((view) => ({
+              ...view,
+              given: true as const,
+              reason: "Opensteer ended this Cloud Computer.",
+            })),
+          },
+        });
+        await open("lapsed", { account });
+        expect(shown()).toContain("Opensteer ended this Cloud Computer.");
+        expect(shown()).toMatch(/It’s kept until .*2027 at 00:00 UTC\. After that, we can delete/u);
+        expect(shown()).not.toMatch(/payment|refund|subscription|billing/iu);
+      }));
+
     it("keeps a lapsed one's deletion day and what is lost, with nothing about payment", () =>
       withoutOffer(async () => {
         await open("lapsed");
         expect(section("status")?.footer?.text).toMatch(
-          /^It’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\), its files, installed software and extra computers are deleted too\.$/u,
+          /^We can delete the computer, its disks and their copies from .*2027\. This takes a while\. You can’t count on getting anything back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\), its files, installed software and extra computers are deleted too\.$/u,
+        );
+        expect(shown()).not.toMatch(/payment|subscription|Stripe|billing/iu);
+        act(() => root?.unmount());
+        const account = new MockCloudComputerAccount("lapsed");
+        const real = account.read.bind(account);
+        account.read = async () => {
+          const read = await real();
+          return read.ok
+            ? {
+                ...read,
+                data: {
+                  ...read.data,
+                  computers: read.data.computers.map((view) => ({
+                    ...view,
+                    left: true as const,
+                    reason: "Opensteer moved to another computer.",
+                  })),
+                },
+              }
+            : read;
+        };
+        await open("lapsed", { account });
+        expect(section("status")?.footer?.text).toMatch(
+          /^Opensteer moved to another computer\. It’s kept until .*2027\. After that, we can delete the computer, its disks and their copies\. This takes a while\. You can’t count on getting anything back\. If your Cloud Computer includes a Linux workspace \(Ubuntu\), its files, installed software and extra computers are deleted too\.$/u,
         );
         expect(shown()).not.toMatch(/payment|subscription|Stripe|billing/iu);
       }));
@@ -823,7 +1139,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
       };
       // Where the Cloud Computer is offered, the shared words stay.
       await open("ready", { account: pending() });
-      expect(section("status")?.footer?.text).toBe("Deleting. This can take a few minutes.");
+      expect(section("status")?.footer?.text).toBe(
+        "Deleting. Your computer and its disks go first. Some copies are removed by hand within a few days.",
+      );
       act(() => root?.unmount());
       await withoutOffer(async () => {
         await open("ready", { account: pending() });
@@ -857,21 +1175,77 @@ describe("Opensteer Cloud Computer on the phone", () => {
         expect(shown()).not.toMatch(/payment|checkout/iu);
       }));
 
+    it("shows the workspace and deletion of a given computer", () =>
+      withoutOffer(async () => {
+        await openWorkspace(
+          {
+            activeWorkers: 0,
+            workerLimit: 0,
+            workerDayMostUsd: 5,
+            workerAccess: { revision: 1, limit: 0 },
+          },
+          true,
+          true,
+        );
+        expect(linuxKeys()).not.toContain("workers");
+        expect(shown()).not.toContain("Extra computers for heavy work");
+        expect(section("plan")).toBeUndefined();
+        await press(row("power", "delete"));
+        expect(shown()).toContain(
+          "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+        );
+        expect(shown()).toContain("Your Opensteer account stays.");
+        expect(shown()).not.toMatch(/Stripe|subscription|refund|three days|billing|renews/iu);
+      }));
+
+    it("remembers that the deleted computer was given when the list is empty", () =>
+      withoutOffer(async () => {
+        const account = new MockCloudComputerAccount("ready");
+        const read = await account.read.bind(account);
+        account.read = async () => {
+          const result = await read();
+          if (!result.ok) return result;
+          return {
+            ...result,
+            data: {
+              ...result.data,
+              computers: result.data.computers.map((computer) => ({
+                ...computer,
+                given: true as const,
+              })),
+            },
+          };
+        };
+        await open("ready", { account });
+        await press(row("power", "delete"));
+        const word = row("delete", "word", state.sheet);
+        if (word.kind !== "input") throw new Error("Expected confirmation");
+        await act(async () => word.onChange("delete"));
+        await press(row("delete", "confirm", state.sheet));
+        await vi.waitFor(() =>
+          expect(section("deleted")?.footer?.text).toContain("Your Opensteer account stays."),
+        );
+        expect(section("deleted")?.footer?.text).toContain(
+          "Removing its disks and their copies takes a while.",
+        );
+        expect(shown()).not.toMatch(/three days|Stripe|billing/iu);
+      }));
+
     it("deletes with no payment words, then says only that it's gone, with Done", () =>
       withoutOffer(async () => {
         await open("ready");
         await press(row("power", "delete"));
         expect(section("delete", state.sheet)?.footer?.text).toBe(
-          "Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. Copies are gone for good within three days. This can’t be undone.",
+          "We delete your Cloud Computer, its disks and their copies. This takes a while. This can’t be undone.",
         );
-        expect(shown()).not.toMatch(/Stripe|subscription|refund/u);
+        expect(shown()).not.toMatch(/Stripe|subscription|refund|three days/u);
         const word = row("delete", "word", state.sheet);
         if (word.kind !== "input") throw new Error("not an input");
         await act(async () => word.onChange("delete"));
         await press(row("delete", "confirm", state.sheet));
         await vi.waitFor(() =>
           expect(section("deleted")?.footer?.text).toBe(
-            "Your Cloud Computer was deleted. Copies are gone for good within three days.",
+            "Your Cloud Computer was deleted. Removing its disks and their copies takes a while.",
           ),
         );
         expect(state.page!.sections.map((candidate) => candidate.key)).toEqual(["deleted"]);
@@ -932,7 +1306,7 @@ describe("Mobile Linux workspace settings", () => {
       workerAccess: { revision: 4, limit: 3 },
     });
     await flip(false);
-    expect(state.alerts.at(-1)?.body).toContain("results of those commands are lost");
+    expect(state.alerts.at(-1)?.body).toContain("You lose their results.");
     expect(acted).not.toHaveBeenCalled();
     // An answer to an old question does nothing.
     await update({ workerAccess: { revision: 5, limit: 3 } });
@@ -944,6 +1318,30 @@ describe("Mobile Linux workspace settings", () => {
     expect(acted).toHaveBeenCalledExactlyOnceWith(
       asked({ kind: "stop-workers", accessRevision: 5 }),
     );
+  });
+
+  it("keeps an update note beside Restart now only while the computer needs it", async () => {
+    const now = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    const big = { memoryGiB: 32, processors: 8, usdPerHour: 0.43 };
+    const size = { now, big, mayGrowBig: false };
+    const { act: acted, update } = await openWorkspace({ size, restartNeeded: true }, true, true);
+    expect(linux("update")).toMatchObject({
+      kind: "text",
+      role: "note",
+      label: expect.stringContaining("An update needs a restart."),
+    });
+    expect(linux("update").label).toContain("idle");
+    expect(linuxKeys()).not.toContain("resize");
+    await update({ size: { ...size, next: big }, alwaysOn: true });
+    expect(linuxKeys()!.indexOf("update")).toBe(linuxKeys()!.indexOf("resize") - 1);
+    expect(linux("update").label).not.toMatch(/idle|website|\$|https?:/u);
+    expect(linux("resize").label).toBe("Restart now");
+    await update({ restartNeeded: undefined });
+    expect(linuxKeys()).not.toContain("update");
+    expect(linuxKeys()).toContain("resize");
+    await update({ restartNeeded: true, state: "stopped" });
+    expect(linuxKeys()).not.toContain("update");
+    expect(acted).not.toHaveBeenCalled();
   });
 
   it("shows the size without a price, and restarts into another one only after asking", async () => {
@@ -1137,6 +1535,7 @@ describe("Mobile Linux workspace settings", () => {
     const prompt = state.alerts.at(-1)!;
     expect(prompt.title).toBe("Stop Linux?");
     expect(prompt.body).toContain("programs and SSH sessions");
+    expect(prompt.body).toContain("You can lose unsaved work.");
     expect(prompt.body).toContain("tasks will wait");
     expect(prompt.buttons.at(-1)?.style).toBe("destructive");
     await confirm("Stop Linux");
@@ -1175,9 +1574,58 @@ describe("Mobile Linux workspace settings", () => {
     expect(acted).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps costs off a given computer when no daily ceiling is reported", async () => {
+    await openWorkspace(
+      {
+        workerAccess: { revision: 1, limit: 2 },
+        workersTodayUsd: 0.418,
+        workerDayUsd: 10,
+      },
+      true,
+      true,
+    );
+    expect(linux("workers").label).toBe("Extra computers for heavy work");
+    expect(JSON.stringify(linux("workers"))).not.toMatch(/\$|change the daily limit/iu);
+  });
+
+  it("keeps the notice with the computer and the daily limit by the switch", async () => {
+    const trafficNotice = "This computer rests until 2027-01-08 00:00 UTC.";
+    const { update } = await openWorkspace(
+      {
+        state: "stopped",
+        trafficNotice,
+        trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+        workerAccess: { revision: 1, limit: 4 },
+        workerDayMostUsd: 5,
+        workerDayUsd: 5,
+        workersTodayUsd: 2,
+      },
+      true,
+      true,
+    );
+    expect(row("status", "status").label).toBe("Stopped");
+    expect(row("status", "traffic").label).toContain("your time (2027-01-08 00:00 UTC).");
+    expect(linux("status")).not.toMatchObject({
+      detail: expect.stringContaining("2027-01-08 00:00 UTC"),
+    });
+    expect(linuxKeys()).not.toContain("start");
+    expect(linux("workers")).toMatchObject({
+      detail:
+        "There is a daily limit. At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.",
+    });
+    expect(JSON.stringify(linux("always-on"))).not.toContain("Start your computer");
+    await update({ trafficToday: undefined, trafficNotice: undefined });
+    expect(linux("start").label).toBe("Start computer");
+    const warning = "This computer has used 15.2 of today's 30 GB of traffic.";
+    await update({ state: "running", device: "online", trafficNotice: warning });
+    expect(row("status", "traffic").label).toBe(warning);
+    expect(linuxKeys()).toContain("stop");
+  });
+
   it("distinguishes sleep from a manual stop, follows transitions and retries a failed start", async () => {
     const { update, act: acted } = await openWorkspace({ state: "stopped" });
     expect(linux("status").label).toBe("Linux is stopped");
+    expect(linux("status")).toMatchObject({ detail: "Start Linux to run tasks again." });
     expect(linux("always-on")).toMatchObject({
       detail: expect.stringContaining("If Linux stopped after being idle"),
     });

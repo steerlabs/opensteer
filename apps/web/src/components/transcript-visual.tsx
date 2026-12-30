@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. See THIRD_PARTY_NOTICES.md.
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useAssetImage } from "@opensteer/client/react";
-import type { AttachmentId } from "@opensteer/core";
+import type { FileSource } from "@opensteer/protocol";
 import { BoundedCache } from "@opensteer/shared/boundedCache";
 import { VISUAL_DEFAULT_HEIGHT, visualEvent } from "@opensteer/shared/transcriptMedia";
 import { handleModalKeyDown } from "./dialog.js";
@@ -24,12 +24,19 @@ const settleMs = 150;
  * the window in place: its frame never moves in the document, so what the reader did in it stays.
  */
 export function TranscriptVisual({
-  attachmentId,
+  fill = false,
+  revision,
+  source,
   title,
 }: {
-  readonly attachmentId: AttachmentId;
+  /** A page from a file: it runs nothing, so it cannot say its height. It fills its place. */
+  readonly fill?: boolean;
+  /** A file's code and links describe only this revision, even if the frame loads later. */
+  readonly revision?: string;
+  readonly source: FileSource;
   readonly title: string;
 }) {
+  const identity = JSON.stringify(source);
   const box = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -39,11 +46,12 @@ export function TranscriptVisual({
   const titleId = useId();
 
   const near = useNearViewport(box);
-  const media = useAssetImage({ kind: "attachment", attachmentId }, "media", { enabled: near });
+  const media = useAssetImage(source, "media", { enabled: near });
   // Once a page has reported in, its address is held: a renewed one would reload it and lose
   // what the reader did there.
   const [held, setHeld] = useState<string | null>(null);
-  const src = held ?? media.image?.source ?? null;
+  const stale = revision !== undefined && media.image?.revision !== revision;
+  const src = held ?? (stale ? null : (media.image?.source ?? null));
   const [attempt, setAttempt] = useState(0);
   const [silentSrc, setSilentSrc] = useState<string | null>(null);
   const failed = held === null && (media.failed || (src !== null && src === silentSrc));
@@ -65,9 +73,7 @@ export function TranscriptVisual({
     }, reportGraceMs);
   };
 
-  const [height, setHeight] = useState(
-    () => knownHeights.peek(attachmentId) ?? VISUAL_DEFAULT_HEIGHT,
-  );
+  const [height, setHeight] = useState(() => knownHeights.peek(identity) ?? VISUAL_DEFAULT_HEIGHT);
   // The conversation keeps the visual's place, at its old height, while it is open over it.
   const [place, setPlace] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -79,8 +85,8 @@ export function TranscriptVisual({
     return () => clearTimeout(timer);
   }, [expanded, place]);
   useEffect(() => {
-    if (place === null) knownHeights.set(attachmentId, height);
-  }, [attachmentId, height, place]);
+    if (place === null) knownHeights.set(identity, height);
+  }, [identity, height, place]);
   useLayoutEffect(() => {
     if (!open) return;
     // The top layer, which no scroller or transform clips. Taking the attribute away leaves it.
@@ -129,7 +135,9 @@ export function TranscriptVisual({
             ? "Update Opensteer on the computer holding this file."
             : media.offline
               ? "Computer offline."
-              : "This visual didn't load."}
+              : fill
+                ? "This page didn't load."
+                : "This visual didn't load."}
         </span>
         <button
           aria-label={`Reload ${title}`}
@@ -143,8 +151,14 @@ export function TranscriptVisual({
       </div>
     );
   return (
-    <div className="transcript-visual" ref={box}>
-      <div className="transcript-visual__frame" style={{ height: place ?? height }}>
+    <div
+      className={fill ? "transcript-visual transcript-visual--fill" : "transcript-visual"}
+      ref={box}
+    >
+      <div
+        className="transcript-visual__frame"
+        style={fill ? undefined : { height: place ?? height }}
+      >
         {src === null ? (
           <span className="visually-hidden" role="status">
             Loading {title}…
@@ -203,7 +217,7 @@ export function TranscriptVisual({
                   onLoad={awaitReport}
                   ref={frame}
                   referrerPolicy="no-referrer"
-                  sandbox="allow-scripts allow-forms"
+                  sandbox={fill ? "allow-scripts" : "allow-scripts allow-forms"}
                   src={src}
                   style={open ? { height } : undefined}
                   title={title}
@@ -248,7 +262,7 @@ export function TranscriptVisual({
           </div>
         )}
       </div>
-      {src === null ? null : (
+      {fill || src === null ? null : (
         <div className="transcript-visual__marks">
           <button
             aria-label={`Expand ${title}`}

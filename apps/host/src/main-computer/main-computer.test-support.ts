@@ -167,6 +167,8 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   leaseSeconds = 3_600;
   transfer: TransferView | null = null;
   waitingCloudComputer: WaitingCloudComputer | undefined;
+  aiPlansOff: string[] | undefined;
+  includedAi: string | undefined;
   readonly leases: HostLeaseRequest[] = [];
   readonly releases: { readonly request: HostLeaseReleaseRequest; readonly timeoutMs?: number }[] =
     [];
@@ -212,6 +214,8 @@ export class FakeMainComputerAccount implements MainComputerAccount {
       leaseGeneration: this.generation,
       transfer: this.transfer,
       ...(this.waitingCloudComputer ? { waitingCloudComputer: this.waitingCloudComputer } : {}),
+      ...(this.aiPlansOff ? { aiPlansOff: this.aiPlansOff } : {}),
+      ...(this.includedAi ? { includedAi: this.includedAi } : {}),
     };
   }
   async releaseLease(

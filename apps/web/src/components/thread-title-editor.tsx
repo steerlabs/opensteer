@@ -10,7 +10,8 @@ export function ThreadTitleEditor(props: {
   readonly threadId: string;
   readonly title: string;
 }) {
-  const [value, setValue] = useState(props.title);
+  const [openingTitle] = useState(props.title);
+  const [value, setValue] = useState(openingTitle);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -22,7 +23,7 @@ export function ThreadTitleEditor(props: {
   const save = async () => {
     if (saving) return;
     const title = value.trim();
-    if (!title || title === props.title) {
+    if (!title || title === openingTitle.trim() || title === props.title) {
       props.onClose();
       return;
     }

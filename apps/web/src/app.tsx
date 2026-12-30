@@ -35,7 +35,7 @@ import { setupPath } from "./components/workspace/navigation.js";
 import { PopUpProvider } from "./components/pop-up.js";
 import { outcomeWords, runAction } from "./components/use-action.js";
 import { sessionEndedHere, shouldAutoStartOidc } from "./account/auto-oidc.js";
-import { agentSignInTarget, leaveToSignIn } from "./account/sign-in-stands.js";
+import { agentSignInTarget, forgetFirstTask, leaveToSignIn } from "./account/sign-in-stands.js";
 import {
   forgetSignedOutHere,
   rememberSignedOutHere,
@@ -219,7 +219,14 @@ function AppScreens({
   const endedHere = sessionEndedHere(wasSignedIn.current, snapshot.session);
   useEffect(() => {
     if (endedHere) rememberSignedOutHere();
-  }, [endedHere]);
+    else if (
+      !desktopBridge &&
+      snapshot.session === "authentication-required" &&
+      (!websiteSignInOrigin(snapshot.identityConfig) ||
+        snapshot.identityConfig?.localPasswordEnabled)
+    )
+      forgetFirstTask();
+  }, [endedHere, desktopBridge, snapshot.session, snapshot.identityConfig]);
   // The agent's page owns this choice, including whether the website can sign in by itself.
   const launchAgent =
     snapshot.session === "authentication-required" &&

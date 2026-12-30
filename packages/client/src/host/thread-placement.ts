@@ -293,7 +293,7 @@ export function wakingWords({
   startsAnew,
 }: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
   return startsAnew
-    ? `${name} starts anew this time. Your files are there, programs that were open are not.`
+    ? `${name} starts anew this time. Programs that were open have closed.`
     : `Waking ${name}.`;
 }
 

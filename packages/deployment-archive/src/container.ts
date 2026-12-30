@@ -23,6 +23,7 @@ import {
   type CopiedTreeRoot,
 } from "./manifest.js";
 import { makeLink } from "./links.js";
+import { RoomLeft, type RoomLeftOptions } from "./room.js";
 import { openArchive, type SealedArchiveHeader } from "./sealing.js";
 
 const block = 512;
@@ -32,6 +33,100 @@ const inMemoryFileBytes = 4 * 1024 * 1024;
 const maximumManifestBytes = 64 * 1024;
 const maximumPaxBytes = 64 * 1024;
 const maximumPathLength = 4_096;
+/** As many entries as any one tree or part may have. Each takes room besides (`RoomLeft`). */
+const maximumEntries = 5_000_000;
+/** Of an archive that brings its trees itself: each file's name is read again if it is interrupted. */
+const maximumArchiveEntries = 1_500_000;
+/** So much of names is kept in memory at once: half of what a Cloud Computer's Host may use at least. */
+const maximumRememberedBytes = 256 * 1024 * 1024;
+/** What a name takes beside its letters, with its place in a set or a list. */
+const nameBytes = 128;
+
+/** Counts what an archive brings, as it comes, and the names of it that are kept until all is read. */
+export class EntryCount {
+  #entries = 0;
+  #remembered = 0;
+  #files = 0;
+  readonly #most: number;
+  readonly #bytes: number;
+
+  constructor(most = maximumEntries, bytes = maximumRememberedBytes) {
+    this.#most = most;
+    this.#bytes = bytes;
+  }
+
+  /** One more entry. */
+  entry(): void {
+    this.#entries += 1;
+    if (this.#entries > this.#most) throw tooMany();
+  }
+
+  /** These names are kept. */
+  remember(...names: readonly string[]): void {
+    for (const name of names) this.#remembered += bytesOf(name);
+    if (this.#remembered > this.#bytes) throw tooMany();
+  }
+
+  /** A file of this name is put in its place later, and written down for it (`placed.json`). */
+  file(name: string): void {
+    this.#files += bytesOf(name);
+    if (this.#files > 2 * this.#bytes) throw tooMany();
+  }
+}
+
+/** One letter beyond ASCII can make every one of a name take two bytes. */
+const bytesOf = (name: string) => nameBytes + name.length * (/\P{ASCII}/u.test(name) ? 2 : 1);
+
+const tooMany = () => new ArchiveFormatError("The archive has too many files and folders");
+
+/**
+ * The folders' own modes, set once all is in place. There may be many: each is kept as its path and
+ * no more, and taken apart when somebody asks for it.
+ */
+export class FolderModes {
+  readonly #folders = new Map<
+    string,
+    { readonly root: ArchiveTreeRoot; readonly mode: number; readonly depth: number }
+  >();
+
+  /** The name it is kept under. */
+  static key(root: string, segments: readonly string[]): string {
+    return `${root}/${segments.join("/")}`;
+  }
+
+  has(key: string): boolean {
+    return this.#folders.has(key);
+  }
+
+  set(root: ArchiveTreeRoot, segments: readonly string[], mode: number): void {
+    this.#folders.set(FolderModes.key(root, segments), { root, mode, depth: segments.length });
+  }
+
+  /** Deepest first, so a read-only folder comes after all in it. */
+  list(): ArchiveDirectoryMode[] {
+    return [...this.#folders]
+      .sort(([, a], [, b]) => b.depth - a.depth)
+      .map(([key, { root, mode }]) => ({
+        root,
+        mode,
+        get segments() {
+          const relative = key.slice(root.length + 1);
+          return relative === "" ? [] : relative.split("/");
+        },
+      }));
+  }
+}
+
+/** What is known of a tree or an archive while it is unpacked. */
+interface Unpacking {
+  /** Every folder this unpack made. */
+  readonly created: Set<string>;
+  readonly modes: FolderModes;
+  readonly links: ArchivedLinks;
+  readonly count: EntryCount;
+  readonly room: RoomLeft;
+}
+
 /** The one tree that carries links: what a person's folder holds, no folder of the Home's own. */
 export const linkedTree: ArchiveTreeRoot = "agent-home";
 
@@ -231,15 +326,22 @@ export async function unpackTree(
   stagingDirectory: string,
 ): Promise<UnpackedTree> {
   const reader = new BlockReader(buffers(source));
-  const created = new Set<string>();
-  const directoryModes = new Map<string, ArchiveDirectoryMode>();
-  const links = new ArchivedLinks();
+  const count = new EntryCount();
+  const unpacking: Unpacking = {
+    created: new Set(),
+    modes: new FolderModes(),
+    links: new ArchivedLinks(count),
+    count,
+    room: new RoomLeft(),
+  };
+  const { created, links, modes, room } = unpacking;
   let files = 0;
   let bytes = 0;
   let started = false;
   for (;;) {
     const next = await readEntry(reader);
     if (next === null) break;
+    count.entry();
     const placed = { name: root, root: stagingDirectory, segments: treeSegments(next.path, root) };
     if (!started) {
       if (placed.segments.length !== 0 || next.type !== "Directory")
@@ -248,10 +350,10 @@ export async function unpackTree(
     } else if (placed.segments.length === 0)
       throw new ArchiveFormatError(`${next.path} repeats its root`);
     if (next.type === "Directory") {
-      await createDirectory(placed, next.mode, created, directoryModes);
+      await createDirectory(placed, next.mode, unpacking);
       continue;
     }
-    await ensureParents(placed.root, placed.segments, created);
+    await ensureParents(placed.root, placed.segments, unpacking);
     if (next.type === "SymbolicLink") {
       links.add(next, placed);
       continue;
@@ -260,6 +362,7 @@ export async function unpackTree(
       join(placed.root, ...placed.segments),
       next.mode,
       reader.body(next.size).chunks,
+      room,
     );
     await reader.skip(padding(next.size).byteLength);
     files += 1;
@@ -268,18 +371,17 @@ export async function unpackTree(
   if (!started) throw new ArchiveFormatError(`The ${root} tree is empty`);
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError(`The ${root} tree continues past its end marker`);
-  await links.place();
+  await links.place(room);
   for (const directory of created) await syncDirectory(directory);
   await syncDirectory(dirname(stagingDirectory));
-  const ordered = [...directoryModes.entries()].sort(
-    ([, a], [, b]) => b.segments.length - a.segments.length,
-  );
+  const directoryModes = modes.list();
   return {
     files,
     bytes,
-    directoryModes: ordered.map(([, entry]) => entry),
+    directoryModes,
     applyDirectoryModes: async () => {
-      for (const [directory, { mode }] of ordered) await setPrivateDirectoryMode(directory, mode);
+      for (const { mode, segments } of directoryModes)
+        await setPrivateDirectoryMode(join(stagingDirectory, ...segments), mode);
     },
   };
 }
@@ -881,6 +983,10 @@ export interface UnpackArchiveOptions {
    * read-only roots and nested directories remain writable until placement finishes.
    */
   readonly applyDirectoryModes?: boolean;
+  /** For tests: what the disk of a folder has left, and how often it is asked. */
+  readonly room?: RoomLeftOptions;
+  /** For tests: so many bytes of names may be remembered. */
+  readonly rememberedBytes?: number;
 }
 
 export interface UnpackedArchive {
@@ -939,6 +1045,8 @@ export async function unpackArchive(
           throw new ArchiveFormatError("The sealed archive's header does not match its manifest");
         return onManifest(manifest);
       },
+      new RoomLeft(options?.room),
+      new EntryCount(maximumArchiveEntries, options?.rememberedBytes),
     );
     await flowing;
     if (options?.applyDirectoryModes ?? true) await applyDirectoryModes();
@@ -952,15 +1060,22 @@ export async function unpackArchive(
 async function unpackEntries(
   reader: BlockReader,
   onManifest: (manifest: ArchiveManifest) => Promise<ArchiveStaging>,
+  room: RoomLeft,
+  count: EntryCount,
 ): Promise<UnpackedArchive & { readonly applyDirectoryModes: () => Promise<void> }> {
   let stage: "manifest" | "database" | "trees" | "end" = "manifest";
   let manifest: ArchiveManifest | undefined;
   let staging: ArchiveStaging | undefined;
   let credentialKey: Buffer | undefined;
   const seenTrees = new Set<ArchiveTreeRoot>();
-  const created = new Set<string>();
-  const directoryModes = new Map<string, ArchiveDirectoryMode>();
-  const links = new ArchivedLinks();
+  const unpacking: Unpacking = {
+    created: new Set(),
+    modes: new FolderModes(),
+    links: new ArchivedLinks(count),
+    count,
+    room,
+  };
+  const { created, links, modes } = unpacking;
   for (;;) {
     const next = await readEntry(reader);
     if (next === null) break;
@@ -986,7 +1101,7 @@ async function unpackEntries(
     if (stage === "database") {
       if (path !== archiveDatabaseEntry || type !== "File")
         throw new ArchiveFormatError("The archive's database does not follow its manifest");
-      await writeExclusive(staging!.databaseDumpPath, 0o600, reader.body(size).chunks);
+      await writeExclusive(staging!.databaseDumpPath, 0o600, reader.body(size).chunks, room);
       await reader.skip(padding(size).byteLength);
       stage = "trees";
       continue;
@@ -1002,6 +1117,7 @@ async function unpackEntries(
       stage = "end";
       continue;
     }
+    count.entry();
     const placed = placeTreeEntry(path, staging!.trees);
     if (!manifest!.trees.includes(placed.name))
       throw new ArchiveFormatError(`${path} is in a tree the manifest does not list`);
@@ -1013,16 +1129,18 @@ async function unpackEntries(
       throw new ArchiveFormatError(`${path} comes before its tree's root`);
     if (type === "Directory") {
       if (size !== 0) throw new ArchiveFormatError(`${path} is not a valid directory`);
-      await createDirectory(placed, mode, created, directoryModes);
+      await createDirectory(placed, mode, unpacking);
       continue;
     }
     if (placed.segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
-    await ensureParents(placed.root, placed.segments, created);
+    await ensureParents(placed.root, placed.segments, unpacking);
     if (type === "SymbolicLink") {
       links.add(next, placed);
       continue;
     }
-    await writeExclusive(join(placed.root, ...placed.segments), mode, reader.body(size).chunks);
+    const file = join(placed.root, ...placed.segments);
+    count.file(file);
+    await writeExclusive(file, mode, reader.body(size).chunks, room);
     await reader.skip(padding(size).byteLength);
   }
   if (!manifest || stage !== "end" || !credentialKey)
@@ -1030,26 +1148,17 @@ async function unpackEntries(
   // Nothing may follow the end marker, not even a further gzip member.
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError("The archive continues past its end marker");
-  await links.place();
+  await links.place(room);
   // Every file was synced as it was written; each directory holds its entries durably too.
   for (const directory of created) await syncDirectory(directory);
   await syncDirectory(dirname(staging!.databaseDumpPath));
   for (const tree of Object.values(staging!.trees)) await syncDirectory(dirname(tree));
-  const orderedDirectoryModes = [...directoryModes.entries()].sort(
-    ([, a], [, b]) => b.segments.length - a.segments.length,
-  );
+  const directoryModes = modes.list();
   const applyDirectoryModes = async () => {
-    // Deepest-first so a read-only parent never blocks setting permissions on its children.
-    for (const [directory, { mode }] of orderedDirectoryModes) {
-      await setPrivateDirectoryMode(directory, mode);
-    }
+    for (const { mode, root, segments } of directoryModes)
+      await setPrivateDirectoryMode(join(staging!.trees[root], ...segments), mode);
   };
-  return {
-    manifest,
-    credentialKey,
-    directoryModes: orderedDirectoryModes.map(([, entry]) => entry),
-    applyDirectoryModes,
-  };
+  return { manifest, credentialKey, directoryModes, applyDirectoryModes };
 }
 
 function placeTreeEntry(
@@ -1078,23 +1187,23 @@ async function createDirectory(
     readonly segments: readonly string[];
   },
   mode: number,
-  created: Set<string>,
-  directoryModes: Map<string, ArchiveDirectoryMode>,
+  unpacking: Unpacking,
 ): Promise<void> {
-  if (placed.segments.length > 0) await ensureParents(placed.root, placed.segments, created);
+  const { count, created, modes, room } = unpacking;
+  if (placed.segments.length > 0) await ensureParents(placed.root, placed.segments, unpacking);
   const path = join(placed.root, ...placed.segments);
+  await room.takeEntry(dirname(path));
   try {
     // Created owner-writable while unpacking; the archived mode is applied deepest-first at the end.
     await mkdir(path, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !created.has(path)) throw error;
   }
+  if (!created.has(path)) count.remember(path);
   created.add(path);
-  directoryModes.set(path, {
-    root: placed.name,
-    segments: [...placed.segments],
-    mode: mode & 0o777,
-  });
+  const key = FolderModes.key(placed.name, placed.segments);
+  if (!modes.has(key)) count.remember(key);
+  modes.set(placed.name, placed.segments, mode & 0o777);
 }
 
 /**
@@ -1110,6 +1219,11 @@ class ArchivedLinks {
     readonly target: string;
     readonly root: string;
   }[] = [];
+  readonly #count: EntryCount;
+
+  constructor(count: EntryCount) {
+    this.#count = count;
+  }
 
   add(
     entry: TarEntry,
@@ -1121,20 +1235,24 @@ class ArchivedLinks {
   ): void {
     if (placed.name !== linkedTree || placed.segments.length === 0)
       throw new ArchiveFormatError(`${entry.path} is a link, which only Agent home carries`);
+    const path = join(placed.root, ...placed.segments);
+    this.#count.remember(path, entry.path, entry.linkpath!);
     this.#links.push({
-      path: join(placed.root, ...placed.segments),
+      path,
       name: entry.path,
       target: entry.linkpath!,
       root: placed.root,
     });
   }
 
-  async place(): Promise<void> {
-    for (const { path, name, target, root } of this.#links)
+  async place(room: RoomLeft): Promise<void> {
+    for (const { path, name, target, root } of this.#links) {
+      await room.takeEntry(root);
       await makeLink(target, path, root).catch((error: unknown) => {
         if (errnoCode(error) !== "EEXIST") throw error;
         throw new ArchiveFormatError(`${name} is more than one entry`);
       });
+    }
   }
 }
 
@@ -1142,13 +1260,15 @@ class ArchivedLinks {
 async function ensureParents(
   root: string,
   segments: readonly string[],
-  created: Set<string>,
+  { count, created, room }: Unpacking,
 ): Promise<void> {
   if (!created.has(root)) throw new ArchiveFormatError("An entry comes before its tree's root");
   let current = root;
   for (const segment of segments.slice(0, -1)) {
     current = join(current, segment);
     if (created.has(current)) continue;
+    await room.takeEntry(root);
+    count.remember(current);
     await mkdir(current, { mode: 0o700 });
     created.add(current);
   }
@@ -1158,14 +1278,19 @@ async function writeExclusive(
   path: string,
   mode: number,
   body: AsyncIterable<Buffer>,
+  room: RoomLeft,
 ): Promise<void> {
+  await room.takeEntry(dirname(path));
   const handle = await open(
     path,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
     0o600,
   );
   try {
-    for await (const chunk of body) await writeAll(handle, chunk);
+    for await (const chunk of body) {
+      await room.take(chunk.byteLength, dirname(path));
+      await writeAll(handle, chunk);
+    }
     await setPrivateHandleMode(handle, mode & 0o777);
     await handle.sync();
   } finally {

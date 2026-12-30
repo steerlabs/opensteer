@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createPublicHttpsFetch } from "@opensteer/access/host";
 import {
   CloudComputerIdSchema,
+  ControlPlaneErrorResponseSchema,
   managedWorkspaceCheckPath,
   managedWorkspaceWakePath,
   managedWorkspaceStatusPath,
@@ -109,11 +110,18 @@ function workspaceTransport(options: WakeOptions) {
       },
       body: JSON.stringify(body.data),
     });
-    await response.body?.cancel();
+    let notice: string | undefined;
+    if (path === managedWorkspaceWakePath && response.status === 503) {
+      const reply = ControlPlaneErrorResponseSchema.safeParse(
+        await readBoundedJson(response, { maximumBytes: 1024, signal }).catch(() => undefined),
+      );
+      if (reply.success && reply.data.error.code === "unavailable")
+        notice = reply.data.error.message;
+    } else await response.body?.cancel();
     // The pinned transport only accepts manual redirects. Never follow a
     // redirect or treat a move to another origin as an accepted wake.
     if (response.status >= 300 && response.status < 400) throw new Error("Account redirected");
-    return response;
+    return { status: response.status, headers: response.headers, notice };
   };
 }
 
@@ -130,7 +138,7 @@ function wakeTransport(
     if (response.status === 204) options.waking?.(response.headers.has(workspaceStartsAnewHeader));
     if (response.status === 204 && response.headers.has(workspaceStartsAnewHeader))
       options.startsAnew?.();
-    return response.status;
+    return response;
   };
 }
 
@@ -154,7 +162,10 @@ async function askToWake(
   key: string,
   signal: AbortSignal,
 ): Promise<WakeAnswer | undefined> {
-  const status = await send(key, signal).catch(() => "lost" as const);
+  const status = await send(key, signal).then(
+    (response) => response?.status,
+    () => "lost" as const,
+  );
   if (signal.aborted || status === undefined) return undefined;
   if (status === 204) return "accepted";
   return status !== "lost" && refusesWake(status) ? "refused" : "unconfirmed";
@@ -284,6 +295,9 @@ function workspaceEnrollments(database: Database, mainEnvironment?: EnvironmentI
 // The observed cold restarts took about two minutes. Give a slow one that long again.
 const expiryMs = 4 * 60_000;
 const quietMs = 5_000;
+// One that sleeps was back after 44 seconds. After a long rest it can take five minutes.
+const wakeMs = 60_000;
+const wakeExpiryMs = 6 * 60_000;
 
 export function managedWorkspaceComputer(
   options: WakeOptions & {
@@ -306,15 +320,15 @@ export function managedWorkspaceComputer(
 ) {
   const transport = wakeTransport(options);
   const send: typeof transport = async (key, signal) => {
-    const status = await transport(key, signal);
-    if (status !== undefined && refusesWake(status)) {
+    const response = await transport(key, signal);
+    if (response && refusesWake(response.status)) {
       if (departures.size) {
         departures.clear();
         options.changed?.();
       }
       options.refused();
     }
-    return status;
+    return response;
   };
   const { runners, mayWake = () => true } = options;
 
@@ -387,9 +401,21 @@ export function managedWorkspaceComputer(
         code: "conflict",
         message: "Check this computer’s connection and access before trying again.",
       });
-    const status = await send(row.idempotencyKey, signal).catch(() => undefined);
-    if (status === 204) return;
-    if (status === 409)
+    const stop = departures.get(row.runnerId);
+    const response = await send(row.idempotencyKey, signal).catch(() => undefined);
+    // A notice supersedes an old wake estimate, without stopping work or moving the deadline.
+    if (
+      response?.notice &&
+      stop?.generation === row.generation &&
+      stop === departures.get(row.runnerId) &&
+      (stop.reason === "waking" || stop.reason === "starting") &&
+      !stop.hidden
+    ) {
+      stop.hidden = true;
+      options.changed?.();
+    }
+    if (response?.status === 204) return;
+    if (response?.status === 409)
       throw new OpensteerError({
         code: "conflict",
         reason: "workspace-stopped",
@@ -397,7 +423,10 @@ export function managedWorkspaceComputer(
       });
     throw new OpensteerError({
       code: "runner_offline",
-      message: "Couldn’t confirm a wake request. Check Linux in Cloud Computer settings.",
+      ...(response?.notice ? { reason: "workspace-wake-notice" } : {}),
+      message:
+        response?.notice ??
+        "Couldn’t confirm a wake request. Check Linux in Cloud Computer settings.",
     });
   }
 
@@ -410,25 +439,26 @@ export function managedWorkspaceComputer(
     since: number;
     reason: Exclude<WorkspaceReturn["reason"], "checking">;
     confirmed?: boolean;
+    hidden?: boolean;
   };
   const departures = new Map<RunnerId, Departure>();
   const ending = new AbortController();
   function expectBack({ runnerId, connectionGeneration }: Connection, reason: Departure["reason"]) {
     const prior = departures.get(runnerId);
     // Repeated wake requests must never move the estimate or the deadline.
-    if (prior && prior.generation >= connectionGeneration) {
-      if (
-        prior.generation === connectionGeneration &&
-        prior.reason === "waking" &&
-        reason === "starting"
-      )
-        prior.reason = reason;
+    if (prior && prior.generation > connectionGeneration) return;
+    if (prior?.generation === connectionGeneration) {
+      if (prior.reason === "waking" && reason === "starting") prior.reason = reason;
+      if (prior.hidden && (reason === "waking" || reason === "starting")) {
+        prior.hidden = false;
+        options.changed?.();
+      }
       return;
     }
     const stop: Departure = { generation: connectionGeneration, reason, since: Date.now() };
     if (reason === "waking" || reason === "starting") stop.confirmed = true;
     departures.set(runnerId, stop);
-    for (const ms of [quietMs, expiryMs]) {
+    for (const ms of stop.confirmed ? [quietMs, wakeMs, wakeExpiryMs] : [quietMs, expiryMs]) {
       setTimeout(() => {
         if (departures.get(runnerId) !== stop) return;
         // An accepted wake can be repeated every 30 seconds. Keep its original
@@ -443,13 +473,17 @@ export function managedWorkspaceComputer(
     row: NonNullable<Awaited<ReturnType<typeof target>>>,
   ): WorkspaceReturn | undefined {
     const stop = departures.get(row.runnerId);
-    if (
-      !row.canWake ||
-      !stop ||
-      stop.generation !== row.generation ||
-      Date.now() >= stop.since + expiryMs
-    )
-      return;
+    if (!row.canWake || !stop || stop.hidden || stop.generation !== row.generation) return;
+    const wakes = stop.reason === "waking" || stop.reason === "starting";
+    const expires = stop.since + (wakes ? wakeExpiryMs : expiryMs);
+    if (Date.now() >= expires) return;
+    // A wake that is late may take until the end: `workspaceReturnLabel` says so of equal times.
+    const expected =
+      stop.reason !== "waking"
+        ? stop.since + 120_000
+        : Date.now() < stop.since + wakeMs
+          ? stop.since + wakeMs
+          : expires;
     if (stop.confirmed === undefined) {
       stop.confirmed = false;
       const signal = AbortSignal.any([ending.signal, AbortSignal.timeout(quietMs)]);
@@ -465,10 +499,8 @@ export function managedWorkspaceComputer(
     }
     return {
       reason: stop.confirmed ? stop.reason : "checking",
-      expectedAt: new Date(
-        stop.since + (stop.reason === "waking" ? 15_000 : 120_000),
-      ).toISOString(),
-      expiresAt: new Date(stop.since + expiryMs).toISOString(),
+      expectedAt: new Date(expected).toISOString(),
+      expiresAt: new Date(expires).toISOString(),
       ...(!stop.confirmed || Date.now() < stop.since + quietMs ? { quiet: true as const } : {}),
     };
   }

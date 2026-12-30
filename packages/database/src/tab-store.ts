@@ -36,6 +36,7 @@ import {
   type BrowserSessionId,
   type DeviceId,
   type PageBinding,
+  type RunnerId,
   type TabArrangement,
   type TabGroupId,
   type TabId,
@@ -56,9 +57,12 @@ import { createHash } from "node:crypto";
 import {
   expressionBuilder,
   sql,
+  type Expression,
+  type ExpressionBuilder,
   type Kysely,
   type RawBuilder,
   type Selectable,
+  type SqlBool,
   type Transaction,
 } from "kysely";
 import { z } from "zod";
@@ -2303,12 +2307,37 @@ export async function removeProfileTabs(
   ownerId: UserId,
   profileId: BrowserProfileId,
 ): Promise<TabId[]> {
+  return removeTabs(tx, ownerId, (eb) => eb("profileId", "=", profileId));
+}
+
+/** Every tab on this Runner's own device, a Guest's too: nothing can open one of them again. */
+export async function removeRunnerTabs(
+  tx: TabTransaction,
+  ownerId: UserId,
+  runnerId: RunnerId,
+): Promise<TabId[]> {
+  return removeTabs(tx, ownerId, (eb) =>
+    eb("computerId", "in", (eb) =>
+      eb
+        .selectFrom("deviceDrivers")
+        .select("deviceId")
+        .where("runnerId", "=", runnerId)
+        .where("role", "=", "self"),
+    ),
+  );
+}
+
+async function removeTabs(
+  tx: TabTransaction,
+  ownerId: UserId,
+  which: (eb: ExpressionBuilder<DatabaseSchema, "personalTabs">) => Expression<SqlBool>,
+): Promise<TabId[]> {
   return commitPersonalMutation(tx, async (tx, mutation) => {
     const matched = await tx
       .selectFrom("personalTabs")
       .select("id")
       .where("ownerId", "=", ownerId)
-      .where("profileId", "=", profileId)
+      .where(which)
       .orderBy("id")
       .execute(databaseOperationOptions());
     if (!matched.length) return [];
@@ -2326,7 +2355,7 @@ export async function removeProfileTabs(
       .where("ownerId", "=", ownerId)
       .where((eb) => eb.or([eb("closedAt", "is", null), eb("id", "in", ids)]))
       .orderBy("id")
-      // FOR UPDATE: The profile's tabs are deleted below; lock keys in deterministic order.
+      // FOR UPDATE: These tabs are deleted below; lock keys in deterministic order.
       .forUpdate()
       .execute(databaseOperationOptions());
     await tx

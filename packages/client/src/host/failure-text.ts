@@ -74,3 +74,24 @@ export function homeIssueText(
   const text = (issue?.message ?? "").replace(/\s+/gu, " ").trim().slice(0, 300);
   return text === "" ? fallback : text;
 }
+
+/**
+ * The Account's wake notice relayed by a Home (`machines.wakeWorkspace` with
+ * `code: "runner_offline"` and `reason: "workspace-wake-notice"`): the Account wrote it as a
+ * sentence for the person (for example, a daily traffic rest window), and the Home passed it
+ * through only on that exact code and reason. Anything else — any other error code, a missing or
+ * different reason, a non-host provenance, or empty text — returns `undefined` so the screen shows
+ * its own sentence.
+ */
+export function workspaceWakeNoticeText(error: unknown): string | undefined {
+  if (
+    !isRecord(error) ||
+    error.code !== "runner_offline" ||
+    error.reason !== "workspace-wake-notice" ||
+    typeof error.message !== "string"
+  )
+    return undefined;
+  if (error.provenance !== undefined && error.provenance !== "host") return undefined;
+  const text = error.message.replace(/\s+/gu, " ").trim().slice(0, 300);
+  return text === "" ? undefined : text;
+}

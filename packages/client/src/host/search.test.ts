@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { matchSearch, rankSearch, searchQuery, searchText, type SearchMatch } from "./search.js";
+import { threadSearchFields } from "./thread-list-model.js";
 
 /** One item's fields, the first its name, each with its weight. */
 function match(
@@ -46,6 +47,30 @@ describe("search matching", () => {
     expect(match("が", ["がっこう", 1])).not.toBeNull();
     expect(match("か", ["がっこう", 1])).toBeNull();
     expect(match("한국", ["한국 여행", 1])).not.toBeNull();
+  });
+
+  it("finds a task by a copied or retyped group name with separate kana voicing marks", () => {
+    const group = "ガイド".normalize("NFD");
+    const task = { title: "Café à Tokyo", harnessLabel: "", runnerLabel: "" };
+    const fields = threadSearchFields(task, null, group);
+    const find = (query: string) =>
+      rankSearch([fields], (entry) => matchSearch(entry, searchQuery(query)));
+
+    expect(fields[2]?.text.source).toBe(group);
+    for (const query of [group, "ガイド"]) {
+      expect(find(query)[0]?.match.hint).toEqual({
+        field: 2,
+        ranges: [{ start: 0, end: group.length }],
+      });
+    }
+    expect(find("カ")).toEqual([]);
+  });
+
+  it("lights the original kana and later words after accents and astral characters", () => {
+    const text = "Café 🚀 ガイドマップ Tokyo".normalize("NFD");
+    expect(lit(text, match("ドマッ", [text, 1]))).toEqual(["ドマッ".normalize("NFD")]);
+    expect(lit(text, match("プ tokyo", [text, 1]))).toEqual(["プ".normalize("NFD"), "Tokyo"]);
+    expect(match("フ", [text, 1])).toBeNull();
   });
 
   it("finds words by their start: after punctuation, at camelCase and digits, and in CJK text", () => {

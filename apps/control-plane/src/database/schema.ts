@@ -64,6 +64,8 @@ export type JsonStringArray = ColumnType<readonly string[], string, string>;
 export type JsonValue = ColumnType<unknown, unknown, unknown>;
 
 export interface UserTable {
+  cloudStopped: Generated<boolean>;
+  cloudStopOwned: Generated<boolean>;
   id: ControlPlaneAccountId;
   displayName: string;
   email: string;
@@ -640,7 +642,14 @@ export interface ControlPlaneDatabaseSchema {
   companies: CompanyTable;
   companyDomains: CompanyDomainTable;
   companyAllowances: CompanyAllowanceTable;
+  cloudComputerArrivals: { accountId: ControlPlaneAccountId };
   cloudComputers: CloudComputerTable;
+  cloudComputerOperatorActions: {
+    actor: string;
+    action: string;
+    actedAt: Generated<Date>;
+    reason: string;
+  };
   cloudComputerBackupTargets: CloudComputerBackupTargetTable;
   cloudComputerBackupNamespaces: CloudComputerBackupNamespaceTable;
   cloudComputerCheckouts: CloudComputerCheckoutTable;

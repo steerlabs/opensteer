@@ -1,14 +1,18 @@
 import {
   cantOpenText,
+  supportEmail,
   type CantOpenReason,
   type CantOpenText,
   type CloudComputerView,
   type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import { clientDisplayName } from "../feedback/client-issue.js";
+import { localTrafficReset } from "./cloud-computer-copy.js";
 import { DeviceIdSchema, resolveHostHomeKind } from "@opensteer/core";
 import type { HostSnapshot } from "../host/client.js";
+import { canRespondToRequests } from "../host/host-connection.js";
 import { hostsDeployment } from "./computers.js";
+import { lendsOnlyItsBrowser } from "@opensteer/protocol";
 import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
@@ -19,11 +23,13 @@ import { mutationIdempotencyKey } from "../host/rpc-result.js";
 export const mainComputerCopy = {
   label: "Your agents run on",
   "export.title": "Export",
-  "export.detail": "Download everything in your Opensteer",
+  "export.detail":
+    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
   "export.action": "Download",
   "export.running": "Preparing…",
   "export.phone": "Export from a computer",
-  "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
+  "deletion.exportFirst":
+    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device. Deleting can’t be undone.",
   "switch.cloud": "Cloud Computer",
   "switch.action": "Switch",
   "switch.stop": "Stop switch",
@@ -41,6 +47,9 @@ export const mainComputerCopy = {
     "{engines} aren’t signed in on {computer}. Tasks that use them wait until you sign in there.",
   "switch.now": "Switching · Agents paused",
   "switch.stopping": "Stopping…",
+  "switch.stoppingDetail": "Waiting for your account to confirm.",
+  "switch.title": "Computer switch",
+  "switch.cantCheck": "Can’t check the switch right now.",
   "switch.full": "Couldn’t switch. Free up space on {computer}.",
   "switch.failed": "Couldn’t switch. Everything is still on {computer}.",
   "switch.silent":
@@ -55,6 +64,9 @@ export const mainComputerCopy = {
   "switch.paused": "Agents are paused.",
   "switch.pause.minute": "{agents} pause for about a minute.",
   "switch.pause.minutes": "{agents} pause for a few minutes.",
+  "switch.pause.long":
+    "Agents on the original computer have been paused for about {minutes} minutes. This is taking longer than usual. The switch keeps your saved work.",
+  "switch.pause.stop": "Choose “{stop}” in Devices to resume there if your account confirms.",
   "switch.done": "Your agents run on {computer} now.",
   "switch.here": "Run your agents here",
   "switch.asleep": "Wake it to switch",
@@ -62,14 +74,23 @@ export const mainComputerCopy = {
   "switch.update": "Update Opensteer on it to switch",
   "switch.leavesCloud": "Switch to {computer}?",
   "switch.leavesCloudDetail":
-    "Your task history moves to {computer}. {pause}{off}. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
-  "switch.leavesGivenCloudDetail":
-    "Your task history moves to {computer}. {pause}{off}. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",
+    "Your task history moves to {computer}. {pause}{off}. Its subscription ends, and unused time isn’t refunded. {stays} You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+  "switch.leavesGivenCloudDetail": `Your task history moves to {computer}. {pause}{off}. {stays} Write to us at ${supportEmail} before you switch: at the moment you may not be able to come back to it. What stays there can be deleted after 30 days.`,
+  "switch.leavesUnknownCloudDetail":
+    "Your task history moves to {computer}. {pause}{off}. {stays} We couldn’t check billing. If you were given this Cloud Computer, you may not be able to come back to it. Check Cloud Computer settings before you switch.",
+  "switch.stays":
+    "Its browser with your sign-ins, and files outside your agents’ folder, stay there.",
+  // A browser of the computer's own ends with the switch: nothing brings its sign-ins back.
+  "switch.staysOwnBrowser":
+    "Sites you signed in to in its browser stay behind. You sign in again on the new one. Files outside your agents’ folder stay there.",
+  "switch.toOwnBrowser":
+    "Sites you signed in to in the browser on {computer} stay behind. You sign in again on the new one.",
   "switch.cloudOff": "Your Cloud Computer turns off",
   "switch.cloudOffEnds": "Your Cloud Computer turns off, and programs still running on {them} end",
   "switch.cloudOffEndsKept":
     "Your Cloud Computer turns off, even with {setting} on, and programs still running on {them} end",
   "starting.title": "Starting your Cloud Computer.",
+  "starting.detail": "Your agents begin as soon as it’s ready.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
   "continue.detailFolder":
@@ -204,6 +225,8 @@ export interface MainComputerSwitchView {
   readonly line: string | null;
   /** Agents rest: it happens now. */
   readonly now: boolean;
+  /** The Account has explained why a new switch cannot start. */
+  readonly blocked?: true;
   /** What Switch switches to; null once it was pressed. */
   readonly target: Extract<MainComputerTarget, { kind: "cloud-computer" }> | null;
   /**
@@ -214,6 +237,10 @@ export interface MainComputerSwitchView {
   readonly stops: { readonly copying: boolean; readonly startedAt?: string | undefined } | null;
 }
 
+/** Whether this Opensteer's own computer runs its own browser, which ends when Opensteer leaves. */
+const hasOwnBrowser = (machines: HostSnapshot["machines"]) =>
+  machines.some(({ allowedModules }) => lendsOnlyItsBrowser(allowedModules));
+
 /** "a minute", "20 minutes", "an hour", "2 hours" */
 function spokenTime(minutes: number): string {
   if (minutes < 60) return minutes === 1 ? "a minute" : `${minutes} minutes`;
@@ -223,12 +250,19 @@ function spokenTime(minutes: number): string {
 
 /**
  * `computer` is the name of the one the agents run on now. `signIns` is which AI isn't signed
- * in on the other one (`signInsAfterSwitch`), said for as long as Switch can be pressed.
+ * in on the other one (`signInsAfterSwitch`), said for as long as Switch can be pressed; so is that
+ * sites need signing in again, where this Opensteer runs on a computer with its own browser
+ * (`machines`), or the Account says (`computers`) that the other one has.
  */
 export function mainComputerSwitch(
   status: MainComputerStatus | null | undefined,
   computer: string,
   signIns?: string | null,
+  account?: {
+    readonly deploymentId?: string | null | undefined;
+    readonly computers: readonly CloudComputerView[] | undefined;
+    readonly machines?: HostSnapshot["machines"] | undefined;
+  },
 ): MainComputerSwitchView | null {
   if (!status || (status.state !== "ok" && status.state !== "moving")) return null;
   const { change, startedAt, target, waitingCloudComputer: waiting } = status;
@@ -259,16 +293,40 @@ export function mainComputerSwitch(
       stops: change && !stopping ? { copying: false, startedAt } : null,
     };
   }
+  // The Account may have withdrawn an offer since the Home's last lease. An
+  // already admitted move (including files going ahead) keeps its controls.
+  if (account?.deploymentId && !startedAt && waiting?.copied === undefined) {
+    const destination = account.computers?.find(
+      (one) =>
+        one.adoptsDeploymentId === account.deploymentId &&
+        (!waiting || one.id === waiting.computerId),
+    );
+    if (destination?.status === "needs_attention" && !destination.reasonCode)
+      return {
+        name: mainComputerWords("switch.cloud"),
+        cloud: true,
+        line: destination.reason,
+        blocked: true,
+        now: false,
+        target: null,
+        stops: null,
+      };
+  }
   if (!waiting) return null;
   const { computerId } = waiting;
   const copying = waiting.copied !== undefined && waiting.copied < 1;
   const stayed = mainComputerStayedLine(status, computer);
+  const sites =
+    (hasOwnBrowser(account?.machines ?? []) ||
+      account?.computers?.some(({ id, ownBrowser }) => ownBrowser && id === computerId)) &&
+    mainComputerWords("switch.toOwnBrowser", { computer });
+  const again = [signIns, sites].filter(Boolean).join(" ");
   const line =
     stayed ?? (copying && mainComputerWords(`switch.${waiting.waitingFor ?? "copying"}`));
   return {
     name: mainComputerWords("switch.cloud"),
     cloud: true,
-    line: [line, signIns].filter(Boolean).join(stayed ? " " : " · ") || null,
+    line: [line, again].filter(Boolean).join(stayed ? " " : " · ") || null,
     now: false,
     target: { kind: "cloud-computer", computerId },
     stops: copying ? { copying, startedAt } : null,
@@ -308,26 +366,66 @@ export function mainComputerStopCommand({
 const pauseWords = ({ pause }: MainComputerStatus, agents: string) =>
   pause ? mainComputerWords(`switch.pause.${pause}`, { agents }) : null;
 
+function switchPauseDetail(
+  status: MainComputerStatus,
+  pauseStart: number | undefined,
+  now: number,
+): string {
+  // The switch itself may have been copying for hours while agents could still work.
+  const elapsed =
+    status.pausedForMs !== undefined && pauseStart !== undefined ? now - pauseStart : undefined;
+  if (elapsed === undefined || !Number.isFinite(elapsed) || elapsed <= 90_000)
+    return pauseWords(status, "Agents") ?? mainComputerWords("switch.paused");
+
+  const minutes = Math.round(elapsed / 60_000);
+  const waited = mainComputerWords("switch.pause.long", { minutes });
+  const stops = mainComputerSwitch(status, "")?.stops;
+  if (!stops) return waited;
+  const stop = mainComputerStopLabel(stops);
+  return `${waited} ${mainComputerWords("switch.pause.stop", { stop })}`;
+}
+
 /** The one line above every message box while agents can't work, and for no other time. */
 export function mainComputerNotice(
   snapshot: Pick<
     HostSnapshot,
-    "environments" | "identityConfig" | "loadedResources" | "machines" | "mainComputer"
+    | "connection"
+    | "environments"
+    | "identityConfig"
+    | "loadedResources"
+    | "machines"
+    | "mainComputer"
+    | "mainComputerPauseStart"
+    | "network"
+    | "session"
   >,
+  now = performance.now(),
+  options?: { readonly live?: boolean },
 ): MainComputerPausedView | null {
   const status = snapshot.mainComputer;
-  if (status?.state === "moving")
+  if (status?.state === "moving") {
+    if (options?.live === false || !canRespondToRequests(snapshot))
+      return {
+        title: mainComputerWords("switch.title"),
+        detail: mainComputerWords("switch.cantCheck"),
+      };
+    if (status.change?.step === "stopping")
+      return {
+        title: mainComputerWords("switch.stopping"),
+        detail: mainComputerWords("switch.stoppingDetail"),
+      };
     return {
       title: mainComputerWords("switch.resting", { target: mainComputerTargetName(status.target) }),
-      detail: pauseWords(status, "Agents") ?? mainComputerWords("switch.paused"),
+      detail: switchPauseDetail(status, snapshot.mainComputerPauseStart, now),
     };
+  }
   const paused = mainComputerPaused(status);
   if (paused) return paused;
   const arriving = snapshot.environments.some(
     ({ filesArriving, managedWorkspace }) => filesArriving && managedWorkspace,
   );
   return cloudComputerStarting(snapshot) || arriving
-    ? { title: mainComputerWords("starting.title"), detail: mainComputerWords("switch.paused") }
+    ? { title: mainComputerWords("starting.title"), detail: mainComputerWords("starting.detail") }
     : null;
 }
 
@@ -426,11 +524,18 @@ export function runAgentsHere(
         ? {
             title: mainComputerWords("switch.leavesCloud", { computer: machine.name }),
             detail: mainComputerWords(
-              cloud?.given ? "switch.leavesGivenCloudDetail" : "switch.leavesCloudDetail",
+              !cloud
+                ? "switch.leavesUnknownCloudDetail"
+                : cloud.given
+                  ? "switch.leavesGivenCloudDetail"
+                  : "switch.leavesCloudDetail",
               {
                 computer: machine.name,
                 pause: pause ? `${pause} ` : "",
                 off: cloudTurnsOff(cloud),
+                stays: mainComputerWords(
+                  hasOwnBrowser(snapshot.machines) ? "switch.staysOwnBrowser" : "switch.stays",
+                ),
               },
             ),
           }
@@ -474,11 +579,14 @@ const guessedCantOpen = {
 export function cantOpenWords(
   name: string | null | undefined,
   known: CantOpenFacts,
+  locale?: string,
 ): CantOpenText & { readonly cantOpen: CantOpenReason } {
   const cantOpen = cantOpenReason(known);
   return {
     ...cantOpenText(cantOpen, known.kind, {
-      cloudReason: known.cloudReason,
+      cloudReason: known.cloudReason
+        ? localTrafficReset(known.cloudReason, locale)
+        : known.cloudReason,
       name: { start: clientDisplayName(name, "computer", true), within: clientDisplayName(name) },
     }),
     cantOpen,

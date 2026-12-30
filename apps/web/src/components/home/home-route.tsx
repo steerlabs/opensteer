@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { isAbsoluteThreadFolder, newThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   assertMessageLogin,
@@ -9,11 +9,13 @@ import {
   localRow,
   managerStart,
   managerWords,
+  noPlanSignsIn,
   placementForSelection,
   quietReturn,
   startHeldBack,
   startUnderWay,
   writtenForChat,
+  type HostSnapshot,
   type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
@@ -25,6 +27,7 @@ import {
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
+import { firstTaskBelongsHere } from "../../account/sign-in-stands.js";
 import { useShell } from "../app-shell.js";
 import {
   composerDraftKeyFor,
@@ -42,7 +45,14 @@ import { ExecutionControls, useModelPickerActions } from "../execution-controls.
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
-import { cloudComputerStarting, mainComputerNotice } from "@opensteer/client/computers";
+import {
+  cloudComputerStarting,
+  cloudFirstMinutes,
+  cloudFirstStarters,
+  firstTaskIn,
+  mainComputerNotice,
+  runsOnCloudComputer,
+} from "@opensteer/client/computers";
 import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
@@ -60,7 +70,25 @@ import { TasksHome } from "./tasks-home.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 import { ComposerNoticeArea, ComposerNotice } from "../composer-notices.js";
 
-type ComposerSuggestion = { readonly key: number; readonly text: string; readonly home?: boolean };
+type ComposerSuggestion = {
+  readonly key: number;
+  readonly text: string;
+  readonly home?: boolean;
+  /** Written on the website: the address holds it until the draft does. */
+  readonly website?: boolean;
+};
+
+/**
+ * What came of putting a suggestion into the draft. `own-words`: something is written there, or
+ * these words are already. `added`: it stands below what is written.
+ */
+type Applied = "filled" | "added" | "own-words" | "failed";
+
+/** What the website's words are put below, once. */
+const endsWithWords = (draft: string, words: string) =>
+  `\n\n${draft.trimEnd()}`.endsWith(`\n\n${words.trimEnd()}`);
+const below = (draft: string, words: string) =>
+  draft.trim() ? `${draft.trimEnd()}\n\n${words}` : words;
 
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
@@ -154,10 +182,31 @@ interface HomeDraftProps {
   readonly sheet: ReturnType<typeof useHomeSheet>;
 }
 
+/** The prompt and the composer follow the same computer, including a pick made before sign-in. */
+function useHomeExecution({ draftKey, folder, manager }: HomeDraftProps) {
+  const shell = useShell();
+  const { phase, scope } = useClientConnection(shell.hostClient.connection);
+  const scopeKey = clientScopeKey(scope);
+  const draft = draftKey ? composerDrafts.read(draftKey) : null;
+  const pick = useDraftPick(draftKey);
+  const agentHome = shell.snapshot.personalSettings?.agentHome ?? null;
+  const choice = useNewTaskExecution(shell, pick, folder ? null : agentHome, {
+    scope: scopeKey,
+    target: draft?.workspaceTarget,
+    // A manager works in Agent home.
+    main: manager || (folder !== null && !isAbsoluteThreadFolder(folder)),
+  });
+  const ownKeyOnly = shell.snapshot.environments.find(
+    (env) => env.id === choice.execution.environmentId && env.ownKeyOnly,
+  );
+  return { choice, ownKeyOnly, phase, pick, scopeKey };
+}
+
 function HomeDraft(props: HomeDraftProps) {
   const { hostClient, snapshot } = useShell();
   const navigate = useNavigate();
   const { draftKey, held, manager, sheet } = props;
+  const homeExecution = useHomeExecution(props);
   const title = manager ? managerWords.name : "New task";
   const mark = manager ? <NewContactMark name={title} /> : <NewTaskMark />;
   const { state } = useLocation();
@@ -177,11 +226,47 @@ function HomeDraft(props: HomeDraftProps) {
   });
   const { starters, dismiss } = useHomeSuggestions(hostClient);
   const asked = useHomeAsks(hostClient).length > 0;
-  const firstRun = useHostSelector(
-    hostClient,
-    (state) =>
-      state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0,
+  const firstRun = useHostSelector(hostClient, hasNoTasks);
+  // A new Cloud Computer's first screen: one question and something to start with. What the plugin
+  // suggests, setting Opensteer up first of all, waits until the first task is there.
+  // Null until it is known: this page comes with the tasks, and what computer it is on after them.
+  const firstHere = useHostSelector(hostClient, (state) => {
+    // Read first: what nobody reads is never fetched.
+    const onCloud = runsOnCloudComputer(state);
+    return state.tasks === null || !state.loadedResources.includes("identity")
+      ? null
+      : hasNoTasks(state) && !manager && onCloud;
+  });
+  const firstOnCloud = firstHere === true;
+  // What they wrote on the website meanwhile goes into the first task's draft, below what is
+  // there, for them to send. The address keeps it until the draft is saved, so a reload loses
+  // nothing. Anywhere else a link must not write here by itself: it is shown, and they add it or
+  // close it.
+  const { hash, pathname, search } = useLocation();
+  const written = firstTaskIn(hash);
+  const [offered, setOffered] = useState<{ text: string; failed: boolean } | null>(null);
+  // Once added, the link is only a fallback for a reload. A later edit may save it.
+  const [inDraft, setInDraft] = useState<string | null>(null);
+  const waitingForSave = useSyncExternalStore(
+    composerDrafts.subscribeContent,
+    () => inDraft !== null && draftKey !== null && composerDrafts.isUnsaved(draftKey),
   );
+  const dropWritten = () => void navigate({ pathname, search }, { replace: true, state });
+  const addWritten = (text: string) =>
+    setSuggestion((current) => ({ key: (current?.key ?? 0) + 1, text, website: true }));
+  const takeWritten = useEffectEvent(() => {
+    if (written === null) setInDraft(null);
+    else if (!draftKey) return;
+    else if (!written || !firstTaskBelongsHere(draftKey)) dropWritten();
+    else if (written === inDraft) {
+      if (!waitingForSave) dropWritten();
+    } else if (firstHere === null) return;
+    else if (firstOnCloud) addWritten(written);
+    else setOffered({ text: written, failed: false });
+  });
+  useEffect(() => {
+    takeWritten();
+  }, [written, firstHere, inDraft, waitingForSave, draftKey]);
   return (
     <TasksHome
       composer={
@@ -189,11 +274,33 @@ function HomeDraft(props: HomeDraftProps) {
           <HomeAsks />
           <MainComputerHeldNotice />
           <CompanyHeldNotice />
+          {written && offered?.text === written ? (
+            <ComposerNotice
+              about="unsaved"
+              action={{ label: "Add to message", run: () => addWritten(written) }}
+              detail={
+                offered.failed
+                  ? "It couldn’t be added. It stays in this page’s address: load the page again to retry."
+                  : `“${written.length > 140 ? `${written.slice(0, 140).trimEnd()}…` : written}” Add it only if you wrote it.`
+              }
+              onClose={dropWritten}
+              title="This link brought a draft."
+            />
+          ) : null}
           <NewTaskComposer
             {...props}
-            onSuggestionApplied={(key) =>
-              setSuggestion((current) => (current?.key === key ? null : current))
-            }
+            homeExecution={homeExecution}
+            onSuggestionApplied={(key, applied) => {
+              if (suggestion?.key === key && suggestion.website) {
+                if (applied === "failed") setOffered({ text: suggestion.text, failed: true });
+                else {
+                  setOffered(null);
+                  if (draftKey && composerDrafts.isUnsaved(draftKey)) setInDraft(suggestion.text);
+                  else dropWritten();
+                }
+              }
+              setSuggestion((current) => (current?.key === key ? null : current));
+            }}
             suggestion={suggestion}
             waits={held === "sending" && hasDraftContent}
           />
@@ -221,11 +328,12 @@ function HomeDraft(props: HomeDraftProps) {
       needsAccount={
         snapshot.loadedResources.includes("harness") &&
         snapshot.harnesses.length === 0 &&
+        !homeExecution.ownKeyOnly &&
         companyRefuses(snapshot.company, "accounts") === null &&
         !cloudComputerStarting(snapshot)
       }
       onConnectAccount={() => void navigate("/settings/ai")}
-      onDismiss={dismiss}
+      onDismiss={firstOnCloud ? undefined : dismiss}
       onSuggestion={(starter) => {
         setSuggestion((current) => ({
           key: (current?.key ?? 0) + 1,
@@ -234,11 +342,15 @@ function HomeDraft(props: HomeDraftProps) {
         }));
       }}
       sheet={sheet ? (sheet.open ? "open" : "closed") : null}
-      starters={starters}
+      starters={firstOnCloud ? cloudFirstStarters : starters}
       startersHidden={hasDraftContent || manager}
+      {...(firstOnCloud ? { title: cloudFirstMinutes.title } : {})}
     />
   );
 }
+
+const hasNoTasks = (state: Pick<HostSnapshot, "activeTasks" | "tasks">) =>
+  state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0;
 
 /** `ready` once it can be sent, or why it can't. */
 function placeholderFor(
@@ -256,6 +368,7 @@ function placeholderFor(
 }
 
 function NewTaskComposer({
+  homeExecution,
   draftKey,
   folder,
   group,
@@ -265,7 +378,8 @@ function NewTaskComposer({
   suggestion,
   waits,
 }: HomeDraftProps & {
-  readonly onSuggestionApplied: (key: number) => void;
+  readonly homeExecution: ReturnType<typeof useHomeExecution>;
+  readonly onSuggestionApplied: (key: number, applied: Applied) => void;
   readonly suggestion: ComposerSuggestion | null;
   /** The first message is on its way, and this one goes to the chat it makes. */
   readonly waits: boolean;
@@ -276,17 +390,13 @@ function NewTaskComposer({
   const groups = useHostSelector(hostClient, (state) => state.taskGroups);
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
-  const { phase, scope } = useClientConnection(hostClient.connection);
-  const scopeKey = clientScopeKey(scope);
+  const { phase, scopeKey, pick, choice, ownKeyOnly } = homeExecution;
   const outbox = hostMessageOutbox(hostClient);
   const starts = useTaskStarts(outbox);
-  const draft = draftKey ? composerDrafts.read(draftKey) : null;
-  const pick = useDraftPick(draftKey);
   const [editorVersion, setEditorVersion] = useState(0);
   const context = useComposerContext({ auto: true, draftKey, hostClient });
   const placeContext = useMemo(() => ({ context, hostClient }), [context, hostClient]);
   const canCreate = snapshot.can?.createTasks === true;
-  const agentHome = snapshot.personalSettings?.agentHome ?? null;
   const {
     // Named in the line under the composer, not among its settings.
     controls: { computer, ...settings },
@@ -295,18 +405,17 @@ function NewTaskComposer({
     chosenEnvironmentId,
     target,
     releaseWorkspace,
-  } = useNewTaskExecution(shell, pick, folder ? null : agentHome, {
-    scope: scopeKey,
-    target: draft?.workspaceTarget,
-    // A manager works in Agent home.
-    main: manager || (folder !== null && !isAbsoluteThreadFolder(folder)),
-  });
+  } = choice;
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selection,
   } = execution;
+  const needsOwnAi =
+    !selection && !environmentPlacements.some((placement) => placement.available)
+      ? ownKeyOnly
+      : undefined;
   const activeComputer = execution.computers.selected;
   const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
     opens: "new",
@@ -339,15 +448,20 @@ function NewTaskComposer({
           ...(workPlace ? { place: workPlace } : {}),
         }
       : null;
-  const finishSuggestion = useEffectEvent((suggestion: ComposerSuggestion, applied: boolean) => {
-    onSuggestionApplied(suggestion.key);
-    if (!applied) return;
+  const finishSuggestion = useEffectEvent((suggestion: ComposerSuggestion, applied: Applied) => {
+    onSuggestionApplied(suggestion.key, applied);
+    if (applied === "own-words" || applied === "failed") return;
+    // The open editor took it in below what it holds.
+    if (applied === "added") {
+      inputRef.current?.focus();
+      return;
+    }
     if (suggestion.home) {
       const homeComputer = execution.computers.options.find((computer) => computer.home);
       if (homeComputer && activeEnvironmentId !== homeComputer.environmentId)
         pickComputer(homeComputer.environmentId);
     }
-    // The editor reads its initial text on mount. Reload it after saving the suggestion.
+    // The editor reads its initial text on mount, including a draft held in memory.
     setEditorVersion((version) => version + 1);
     inputRef.current?.focus();
   });
@@ -355,18 +469,25 @@ function NewTaskComposer({
   useEffect(() => {
     if (!suggestion || !draftKey) return;
     let active = true;
-    const finish = (applied: boolean) => {
+    const finish = (applied: Applied) => {
       if (active) finishSuggestion(suggestion, applied);
     };
     void composerDrafts
-      .transaction((store) => {
-        if (!active) return false;
+      .transaction((store): Applied => {
+        if (!active) return "failed";
         const draft = store.read(draftKey);
-        if (draft && holdsContent(draft)) return false;
-        store.update(draftKey, { text: suggestion.text });
-        return true;
+        const { text } = suggestion;
+        // Another window may have sent the draft or saved these words since this editor opened.
+        if (store.changed(draftKey, draft)) return "failed";
+        if (draft && holdsContent(draft)) {
+          if (!suggestion.website || endsWithWords(draft.text, text)) return "own-words";
+          store.handBack(draftKey, { edit: (held) => below(held, text), showUnsaved: true });
+          return "added";
+        }
+        store.update(draftKey, { text });
+        return "filled";
       })
-      .then(finish, () => finish(false));
+      .then(finish, () => finish("failed"));
     return () => {
       active = false;
     };
@@ -530,15 +651,23 @@ function NewTaskComposer({
           draftKey={draftKey}
           workspaceTarget={target}
           footerExtras={
-            <ExecutionControls
-              {...settings}
-              {...pickerActions}
-              placements={
-                mainComputerNotice(snapshot)
-                  ? settings.placements.map(quietReturn)
-                  : settings.placements
-              }
-            />
+            needsOwnAi ? (
+              <Link className="tasks-home__link" to="/settings/ai">
+                {noPlanSignsIn(needsOwnAi)
+                  ? "Add an API key"
+                  : "Sign in with your plan or add an API key"}
+              </Link>
+            ) : (
+              <ExecutionControls
+                {...settings}
+                {...pickerActions}
+                placements={
+                  mainComputerNotice(snapshot)
+                    ? settings.placements.map(quietReturn)
+                    : settings.placements
+                }
+              />
+            )
           }
           inputRef={inputRef}
           key={editorVersion}
@@ -573,16 +702,18 @@ function NewTaskComposer({
           onWrite={wake?.onWrite}
           placeContext={placeContext}
           placeholder={
-            wake
-              ? manager
-                ? managerWords.placeholder
-                : "Write a task…"
-              : placeholderFor(
-                  execution,
-                  canCreate,
-                  manager ? managerWords.placeholder : "Ask Opensteer to…",
-                  shell.executionResourcesLoaded !== false,
-                )
+            needsOwnAi
+              ? "Write a task. It stays here as a draft until you send it."
+              : wake
+                ? manager
+                  ? managerWords.placeholder
+                  : "Write a task…"
+                : placeholderFor(
+                    execution,
+                    canCreate,
+                    manager ? managerWords.placeholder : "Ask Opensteer to…",
+                    shell.executionResourcesLoaded !== false,
+                  )
           }
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={

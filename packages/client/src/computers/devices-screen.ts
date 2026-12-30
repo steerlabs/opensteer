@@ -1,10 +1,11 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { AuthSessionSummary, HostRuntimeHomeKind } from "@opensteer/core";
-import type { MachineSummary } from "@opensteer/protocol";
+import { workspaceReturnLabel, type MachineSummary } from "@opensteer/protocol";
+import type { EnvironmentSummary } from "../host/client.js";
 import { accessCopy } from "../access/copy.js";
 import { phoneHasApp, phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
-import { cloudSuggestionAllowed } from "./cloud-computer.js";
-import { cloudWords } from "./cloud-computer-copy.js";
+import { cloudComputerDetail, cloudSuggestionAllowed } from "./cloud-computer.js";
+import { cloudWords, personalLinuxStatus } from "./cloud-computer-copy.js";
 import type { ClientIssue } from "../feedback/client-issue.js";
 import {
   computerPresence,
@@ -33,6 +34,8 @@ export type HomeKind = "this-mac" | "mac" | "server" | "cloud";
 
 export interface HomeKindFact {
   readonly kind: HomeKind;
+  /** Only where the Account's Ubuntu is the main computer of this deployment. */
+  readonly personalComputer?: CloudComputerView;
   /** Which fact decided it, for tests and the report; never shown. */
   readonly from: "account" | "home" | "exposure" | "this-device";
 }
@@ -63,7 +66,7 @@ export function cloudComputerEntryDetail(kind: HomeKind): string {
   return cloudWords(cloudEntryDetails[kind]);
 }
 
-/** A Mac sleeps; a server and a Cloud Computer don't, so their rows never say it does. */
+/** A Mac can offer a Cloud Computer. On a Cloud Computer, the row leads to its status. */
 const cloudEntryDetails = {
   "this-mac": "cloud.entry.detail",
   mac: "cloud.entry.detail",
@@ -84,8 +87,13 @@ export function homeKind(input: {
 }): HomeKindFact {
   if (input.deploymentId !== null && input.account !== null) {
     const id = input.deploymentId;
-    if (input.account.computers.some((view) => view.deploymentId === id))
-      return { kind: "cloud", from: "account" };
+    const computer = input.account.computers.find((view) => view.deploymentId === id);
+    if (computer)
+      return {
+        kind: "cloud",
+        from: "account",
+        ...(computer.personalLinux ? { personalComputer: computer } : {}),
+      };
   }
   // The Home's own word, when it gave one.
   if (input.homeKind)
@@ -172,10 +180,10 @@ export function deviceScreenRow(
   options: {
     readonly thisDevice: boolean;
     readonly now: Date;
-    readonly main?: boolean;
+    readonly main?: DeviceStatus;
   },
 ): DeviceScreenRow {
-  const { status, tone } = deviceRowStatus(machine, options.now);
+  const { status, tone } = options.main ?? deviceRowStatus(machine, options.now);
   const preset = deviceChoice(machine);
   // A screen is never lent by its phone's choice: it asks until it is set itself. On a phone that is
   // only its screen, "Full access" would say what is not so; No access still holds.
@@ -186,7 +194,7 @@ export function deviceScreenRow(
     title: machine.name,
     temporary: isTemporaryComputer(machine),
     thisDevice: options.thisDevice,
-    main: options.main ?? false,
+    main: options.main !== undefined,
     detail: (tone === "online" || preset === "none") && choice ? `${status} · ${choice}` : status,
     status,
     choice,
@@ -199,10 +207,9 @@ function isScreenOnly(machine: MachineSummary): boolean {
   return Boolean(machine.phoneDisplay) && !phoneHasApp(machine);
 }
 
-function deviceRowStatus(
-  machine: MachineSummary,
-  now: Date,
-): { readonly status: string; readonly tone: DeviceRowTone } {
+type DeviceStatus = Pick<DeviceScreenRow, "status" | "tone">;
+
+function deviceIssue(machine: MachineSummary, now: Date): DeviceStatus | null {
   // The Home lets it in no more, however it is itself.
   if (machine.refused) return { status: machine.refused, tone: "offline" };
   if (
@@ -220,6 +227,12 @@ function deviceRowStatus(
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return { status: stopped, tone: "waiting" };
+  return null;
+}
+
+function deviceRowStatus(machine: MachineSummary, now: Date): DeviceStatus {
+  const issue = deviceIssue(machine, now);
+  if (issue) return issue;
   // "Awake", or "On" for a server, as the footer says it.
   const status = computerStatus(machine, now);
   // A phone of only its screen is as its screen is; one with the app is as the phone is.
@@ -250,107 +263,120 @@ function deviceRowStatus(
   };
 }
 
-function mainMachineStatus(
+export interface MainComputerFacts {
+  readonly home: HomeKindFact;
+  readonly environments?:
+    | readonly Pick<EnvironmentSummary, "kind" | "connected" | "can" | "workspaceReturn">[]
+    | undefined;
+  /** The connection can know the Home is unreachable before its list changes. */
+  readonly notice?: ClientIssue | null;
+  readonly now?: Date;
+}
+
+/**
+ * The Home answers even while its Ubuntu sleeps. A lost Home connection and explicit
+ * device restrictions come first. For a disconnected Ubuntu, a return in progress wins
+ * over sleep. Account power distinguishes a deliberate stop from automatic sleep.
+ * A live sleep report can be newer than the Account's last running state.
+ */
+export function mainDeviceStatus(
   machine: MachineSummary | null,
-  now: Date,
-  alwaysOn: boolean,
-): string | null {
-  if (!machine) return null;
-  if (
-    machine.status === "needs-update" ||
-    machine.status === "updating" ||
-    machine.status === "update-pending"
-  )
-    return deviceWords("devices.status.needsUpdate", { device: machine.name });
-  if (machine.signInRequired) return deviceWords("devices.status.signInAgain");
-  const stopped = deviceStoppedLabel(machine, now);
-  if (stopped) return stopped;
-  if (machine.status === "offline") return computerStatus(machine, now, { alwaysOn }).label;
-  return null;
+  facts: MainComputerFacts,
+  compact = false,
+): DeviceStatus {
+  const { home, now = new Date() } = facts;
+  if (machine) {
+    const issue = unanswered(facts.notice ?? null, machine, home, now) ?? deviceIssue(machine, now);
+    if (issue) return issue;
+  }
+
+  const cloud = home.kind === "cloud";
+  const alwaysOn = cloud || home.kind === "server";
+  if (cloud && (!machine || machine.status === "offline")) {
+    const main = facts.environments?.find(({ kind }) => kind === "main");
+    const computer = home.personalComputer;
+    if (computer && (computer.status !== "ready" || computer.silent)) {
+      const { label, tone } = cloudComputerDetail(computer).status;
+      if (computer.status === "preparing" || computer.status === "waiting-for-opensteer")
+        return { status: label, tone: "waiting" };
+      return { status: label, tone: tone === "attention" ? "attention" : "offline" };
+    }
+    if (main?.workspaceReturn && !main.connected)
+      return {
+        status:
+          workspaceReturnLabel(main.workspaceReturn) || deviceWords("devices.status.connecting"),
+        tone: "waiting",
+      };
+
+    const workspace = computer?.status === "ready" ? computer.workspace : undefined;
+    const sleeps =
+      workspace?.state === "stopped" && workspace.autoWake && !workspace.trafficToday?.rest;
+    if (workspace && !sleeps && workspace.state !== "running") {
+      const { label, tone } = personalLinuxStatus(workspace);
+      return {
+        status: label,
+        tone:
+          tone === "attention"
+            ? "attention"
+            : workspace.state === "stopped"
+              ? "offline"
+              : "waiting",
+      };
+    }
+    // A manual wake offer alone is also possible after a dropped connection.
+    const wakesForWork = main && !main.connected && main.can.wakeWorkspace && main.can.executeTasks;
+    const reportedAsleep = machine && isDeviceAsleep(machine);
+    if (sleeps || wakesForWork || reportedAsleep)
+      return {
+        status: computerPresence({
+          awake: false,
+          seenAt: compact ? null : (machine?.lastSeenAt ?? machine?.asleepSince),
+          now,
+        }),
+        tone: "asleep",
+      };
+  }
+  if (!machine) return { status: computerPresence({ awake: true, alwaysOn }), tone: "online" };
+  const current = computerStatus(machine, now, { alwaysOn });
+  if (machine.status !== "offline" || machine.unconfirmed)
+    return { status: current.label, tone: current.tone };
+  return {
+    status: compact ? computerPresence({ awake: false, alwaysOn }) : current.label,
+    tone: !alwaysOn && isDeviceAsleep(machine) ? "asleep" : "offline",
+  };
 }
 
 function mainComputer(
   fact: HomeKindFact,
   machine: MachineSummary | null,
   deploymentName: string,
-  now: Date,
+  state: DeviceStatus,
 ): MainComputerView {
-  const card = mainComputerCard(fact, machine, deploymentName, now);
-  const name = machine?.name ?? card.title;
   const cloudWord = cloudWords("cloud.shortTitle");
-  // A Cloud Computer's machine may carry any name; the line says what it is unless the name does.
+  const title = fact.kind === "cloud" ? cloudWord : (machine?.name ?? deploymentName);
+  const name = machine?.name ?? title;
+  const detail =
+    fact.kind === "this-mac" && state.tone === "online"
+      ? deviceWords("devices.main.thisComputer")
+      : state.status;
   const kindWord =
     fact.kind === "cloud" && !name.toLowerCase().includes(cloudWord.toLowerCase())
       ? cloudWord
       : null;
   return {
-    ...card,
+    kind: fact.kind,
+    machineId: machine?.id ?? null,
+    title,
     name,
-    summary: [kindWord, card.detail].filter(Boolean).join(" · "),
-    tone: plainTone(mainMachineTone(machine, now), homeNeverSleeps(fact)),
+    detail,
+    summary: [kindWord, detail].filter(Boolean).join(" · "),
+    tone: state.tone,
+    symbol: homeSymbol(fact),
   };
 }
 
-/** The dot beside the main computer's status: the same tones its row under Computers uses. */
-function mainMachineTone(machine: MachineSummary | null, now: Date): DeviceRowTone {
-  if (!machine) return "online";
-  if (
-    machine.status === "needs-update" ||
-    machine.status === "updating" ||
-    machine.status === "update-pending"
-  )
-    return "attention";
-  if (machine.signInRequired) return "attention";
-  if (deviceStoppedLabel(machine, now)) return "waiting";
-  if (isDeviceAsleep(machine)) return "asleep";
-  if (machine.status === "offline" && !machine.unconfirmed) return "offline";
-  if (machine.status === "online") return "online";
-  return "waiting";
-}
-
-function mainComputerCard(
-  fact: HomeKindFact,
-  machine: MachineSummary | null,
-  deploymentName: string,
-  now: Date,
-): Omit<MainComputerView, "name" | "summary" | "tone"> {
-  const name = machine?.name ?? deploymentName;
-  const machineId = machine?.id ?? null;
-  const status = mainMachineStatus(machine, now, homeNeverSleeps(fact));
-  switch (fact.kind) {
-    case "this-mac":
-      return {
-        kind: fact.kind,
-        machineId,
-        title: name,
-        detail: status ?? deviceWords("devices.main.thisComputer"),
-        symbol: "laptop",
-      };
-    case "mac":
-      return {
-        kind: fact.kind,
-        machineId,
-        title: name,
-        detail: status ?? deviceWords("devices.main.mac"),
-        symbol: "laptop",
-      };
-    case "server":
-      return {
-        kind: fact.kind,
-        machineId,
-        title: name,
-        detail: status ?? deviceWords("devices.main.server"),
-        symbol: "server",
-      };
-    case "cloud":
-      return {
-        kind: fact.kind,
-        machineId,
-        title: cloudWords("cloud.shortTitle"),
-        detail: status ?? deviceWords("devices.main.cloud"),
-        symbol: "cloud",
-      };
-  }
+function homeSymbol(fact: HomeKindFact): HomeSymbol {
+  return fact.kind === "cloud" ? "cloud" : fact.kind === "server" ? "server" : "laptop";
 }
 
 function leadMain(fact: HomeKindFact, main: MainComputerView): string {
@@ -361,7 +387,7 @@ function leadMain(fact: HomeKindFact, main: MainComputerView): string {
 /**
  * Where this Opensteer's agents run, in the words every app's footer and menu share: "Running on
  * this computer", "Running on {name}" or "Running on your Cloud Computer", and how that computer
- * is now. A Cloud Computer or a server is "On" or "Not responding", never asleep.
+ * is now.
  */
 export interface AgentsRunOnView {
   /** The computer's own name, as its row under Computers says it; "Cloud Computer" for one. */
@@ -377,33 +403,22 @@ export interface AgentsRunOnView {
 }
 
 /** Null until the Home lists the computer it runs on. */
-export function agentsRunOn(input: {
-  readonly machines: readonly MachineSummary[];
-  readonly home: HomeKindFact;
-  /** The Device this app runs on, when it is one. */
-  readonly hereId: string | null;
-  /** The Device this app runs on hosts the Home. */
-  readonly hostedHere: boolean;
-  /**
-   * What the connection's pill says right now (`connectionNotice`), so the line never says Awake
-   * while the pill says the computer is asleep: the Home's list is only as new as its last answer.
-   */
-  readonly notice?: ClientIssue | null;
-  /** A Cloud Computer's own computer sleeps, and its Opensteer can wake it. */
-  readonly wakeable?: boolean;
-  readonly now?: Date;
-}): AgentsRunOnView | null {
+export function agentsRunOn(
+  input: MainComputerFacts & {
+    readonly machines: readonly MachineSummary[];
+    /** The Device this app runs on, when it is one. */
+    readonly hereId: string | null;
+    /** The Device this app runs on hosts the Home. */
+    readonly hostedHere: boolean;
+  },
+): AgentsRunOnView | null {
   const machine = input.machines.find(hostsDeployment);
   if (!machine) return null;
-  const now = input.now ?? new Date();
   const cloud = input.home.kind === "cloud";
-  const neverSleeps = homeNeverSleeps(input.home) && input.wakeable !== true;
   const here = !cloud && (input.hostedHere || machine.id === input.hereId);
-  const tone = mainMachineTone(machine, now);
   // A Cloud Computer's machine keeps whatever label it enrolled with; it is called what it is,
   // as the screens that say it isn't responding call it.
   const name = cloud ? cloudWords("cloud.shortTitle") : machine.name;
-  const away = unanswered(input.notice ?? null, machine, input.home, now);
   return {
     name,
     line: here
@@ -411,26 +426,13 @@ export function agentsRunOn(input: {
       : cloud
         ? deviceWords("where.cloud")
         : deviceWords("where.there", { name }),
-    status: away?.status ?? agentsRunOnStatus(machine, neverSleeps, now),
-    tone: away?.tone ?? plainTone(tone, neverSleeps),
-    symbol: cloud ? "cloud" : input.home.kind === "server" ? "server" : "laptop",
+    ...mainDeviceStatus(machine, input),
+    symbol: homeSymbol(input.home),
     here,
   };
 }
 
-function agentsRunOnStatus(machine: MachineSummary, neverSleeps: boolean, now: Date): string {
-  return (
-    mainMachineStatus(machine, now, neverSleeps) ??
-    computerStatus(machine, now, { alwaysOn: neverSleeps }).label
-  );
-}
-
-/**
- * While the pill says the computer the agents run on doesn't answer, the same, in the words its
- * status is always said in: asleep for a person's own computer, not responding for a Cloud
- * Computer, a server, or Opensteer on this one, and a sign-in when it was signed out there. Null
- * while the pill says nothing of it.
- */
+/** A lost connection describes the Home, independently of its last workspace report. */
 function unanswered(
   notice: ClientIssue | null,
   machine: MachineSummary,
@@ -445,7 +447,7 @@ function unanswered(
   if (notice.route === "same-computer" || home.kind === "cloud") return notResponding;
   if (notice.signedOut === true)
     return { status: deviceWords("devices.status.signInAgain"), tone: "attention" };
-  if (homeNeverSleeps(home) || notice.asleep === false) return notResponding;
+  if (home.kind === "server" || notice.asleep === false) return notResponding;
   return {
     status: computerPresence({
       awake: false,
@@ -456,39 +458,27 @@ function unanswered(
   };
 }
 
-/** A computer that never sleeps is not drawn asleep either: it isn't responding. */
-function plainTone(tone: DeviceRowTone, neverSleeps: boolean): DeviceRowTone {
-  return neverSleeps && tone === "asleep" ? "offline" : tone;
-}
-
-/** A Cloud Computer or a server: On or Not responding, never asleep. */
-export function homeNeverSleeps(fact: HomeKindFact): boolean {
-  return fact.kind === "cloud" || fact.kind === "server";
-}
-
 const rowRank = (row: DeviceScreenRow) => (row.main ? 0 : row.thisDevice ? 1 : 2);
 
 /** The Devices screen: the main computer, Computers, Phones, then who else is signed in. */
-export function devicesScreen(input: {
-  readonly machines: readonly MachineSummary[];
-  readonly sessions: readonly AuthSessionSummary[];
-  /** The Device this app runs on, when it is one. */
-  readonly hereId: string | null;
-  readonly home: HomeKindFact;
-  readonly deploymentName: string;
-  readonly now?: Date;
-}): DevicesScreen {
+export function devicesScreen(
+  input: MainComputerFacts & {
+    readonly machines: readonly MachineSummary[];
+    readonly sessions: readonly AuthSessionSummary[];
+    /** The Device this app runs on, when it is one. */
+    readonly hereId: string | null;
+    readonly deploymentName: string;
+  },
+): DevicesScreen {
   const now = input.now ?? new Date();
   const view = devicesView({
     machines: input.machines,
     sessions: input.sessions,
     hereId: input.hereId,
   });
-  const homeMachine =
-    view.devices.find(({ machine }) => machine.kind === "home")?.machine ??
-    view.devices.find(({ machine }) => hostsDeployment(machine))?.machine ??
-    null;
-  const main = mainComputer(input.home, homeMachine, input.deploymentName, now);
+  const homeMachine = view.devices.find(({ machine }) => hostsDeployment(machine))?.machine ?? null;
+  const state = mainDeviceStatus(homeMachine, { ...input, now });
+  const main = mainComputer(input.home, homeMachine, input.deploymentName, state);
   const computers: DeviceScreenRow[] = [];
   const phones: DeviceScreenRow[] = [];
   for (const { machine, thisDevice } of view.devices) {
@@ -497,7 +487,7 @@ export function devicesScreen(input: {
     const row = deviceScreenRow(machine, {
       thisDevice,
       now,
-      main: isMain,
+      ...(isMain ? { main: state } : {}),
     });
     if (!isMain && isPhoneMachine(machine)) phones.push(row);
     else computers.push(row);

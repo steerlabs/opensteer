@@ -4,9 +4,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { copyContinuesRunsHeader, copyMigrationHeader } from "@opensteer/deployment-archive";
+import {
+  copyContinuesRunsHeader,
+  copyMigrationHeader,
+  EntryCount,
+} from "@opensteer/deployment-archive";
 import { expect, it } from "vitest";
-import { receiveCopies, receiveHostCopy, sideBySide } from "./arrived-copies.js";
+import { arrivedHostCopy, receiveCopies, receiveHostCopy, sideBySide } from "./arrived-copies.js";
 
 it("stops the other copy when one of a Mac's two fails, and says why", async () => {
   const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
@@ -30,6 +34,38 @@ it("stops the other copy when one of a Mac's two fails, and says why", async () 
     await expect(receiving).rejects.toMatchObject({
       code: expect.stringMatching(/EEXIST|ENOTDIR/u),
     });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("counts the folders that are there with the files, over all trees", async () => {
+  const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
+  try {
+    const archiveId = "arc_0192f4a1-1111-4000-8000-000000000001";
+    const arrived = join(root, "arrived", archiveId);
+    await mkdir(join(arrived, "state"), { recursive: true });
+    await writeFile(
+      join(arrived, "state", "position.json"),
+      JSON.stringify({ applied: { part: 1, chain: "0".repeat(64) }, held: [], complete: true }),
+    );
+    for (const tree of ["host-plugins", "host-apps"])
+      for (let at = 0; at < 20; at += 1)
+        await mkdir(join(arrived, tree, `${at}`), { recursive: true });
+    const copy = async (to: string, count?: EntryCount) => {
+      await mkdir(join(root, to));
+      const { copyTree } = await arrivedHostCopy(join(root, "arrived"), archiveId, count);
+      await copyTree("host/plugins", join(root, to, "plugins"));
+      await copyTree("host/apps", join(root, to, "apps"));
+    };
+    await copy("all");
+    expect(await readdir(join(root, "all", "apps"))).toHaveLength(20);
+    // Enough for one of the trees, not for both.
+    const enoughForOne = 25 * (128 + join(root, "few", "plugins", "10").length);
+    await expect(copy("few", new EntryCount(undefined, enoughForOne))).rejects.toThrow(
+      "too many files and folders",
+    );
+    expect(await readdir(join(root, "few", "plugins"))).toHaveLength(20);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,4 +1,5 @@
 import { pluginSnapshotDigest } from "@opensteer/agent-plugins";
+import { supportEmail } from "@opensteer/control-plane-protocol";
 import * as pluginCache from "../skills/plugin-cache.js";
 import { fetchPluginPackage, prunePluginCache } from "../skills/plugin-cache.js";
 import { createHostTransport, HostTransportError } from "@opensteer/runner-client";
@@ -12490,44 +12491,104 @@ it("retains a plugin through the Run and its idle warm engine until disposal", a
   }
 });
 
-it("tells its person in plain words that the computer's disk is full", async () => {
-  const root = await mkdtemp(join(tmpdir(), "runtime-disk-full-"));
-  const environmentId = createId("environment");
-  const { command } = commandWithRequiredAttachment(environmentId);
-  const messages: RunnerOperationalReport[] = [];
-  const registry = new HarnessRegistry();
-  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
-  Object.defineProperty(driver, "capabilities", {
-    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
-  });
-  registry.registerDriver(driver);
-  const hostTransport = createHostTransport({
-    mode: "development",
-    hostOrigin: new URL("https://host.example"),
-  });
-  const full = Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${root}'`), {
-    code: "ENOSPC",
-  });
-  const runtime = configuredRuntime({
-    environmentId,
-    registry,
-    attachmentCache: new AttachmentCache({
-      root: join(root, "cache"),
-      hostTransport: { ...hostTransport, request: () => Promise.reject(full) },
-    }),
-  });
-  try {
-    await reconcile(registry, command);
-    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
-    await waitUntil(() => hasEvent(messages, "run.failed"));
-    const said = JSON.stringify(messages);
-    expect(said).toContain("This computer's disk is full. Free some space on it.");
-    expect(said).not.toContain("ENOSPC");
-  } finally {
-    await runtime.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
+it.each([
+  { cloudComputer: false, reason: "ENOSPC", free: 0, names: 10, expected: "local" },
+  { cloudComputer: true, reason: "ENOSPC", free: 0, names: 10, expected: "cloud" },
+  { cloudComputer: true, reason: "EDQUOT", free: 50, names: 10, expected: "local" },
+  { cloudComputer: true, reason: "EFBIG", free: 0, names: 10, expected: "other" },
+  { cloudComputer: true, reason: "ENOSPC", free: 50, names: 0, expected: "names" },
+  { cloudComputer: true, reason: "ENOSPC", free: 50, names: 10, expected: "space" },
+  { cloudComputer: true, reason: "ENOSPC", free: null, names: 10, expected: "space" },
+] as const)(
+  "explains what to do when the disk is full ($reason, cloud $cloudComputer, $free blocks, $names names)",
+  async ({ cloudComputer, reason, free, names, expected }) => {
+    const root = await mkdtemp(join(tmpdir(), "runtime-disk-full-"));
+    const environmentId = createId("environment");
+    const { command } = commandWithRequiredAttachment(environmentId);
+    const messages: RunnerOperationalReport[] = [];
+    const registry = new HarnessRegistry();
+    const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+    Object.defineProperty(driver, "capabilities", {
+      value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+    });
+    registry.registerDriver(driver);
+    const hostTransport = createHostTransport({
+      mode: "development",
+      hostOrigin: new URL("https://host.example"),
+    });
+    const full = Object.assign(new Error("Cannot write the attachment"), { code: reason });
+    const read = vi.spyOn(fsPromises, "statfs");
+    onTestFinished(() => {
+      read.mockRestore();
+    });
+    if (free === null) read.mockRejectedValue(new Error("Disk reading unavailable"));
+    else
+      read.mockResolvedValue({
+        type: 1,
+        frsize: 4096,
+        bsize: 4096,
+        blocks: 128,
+        bfree: free,
+        bavail: free,
+        files: 100,
+        ffree: names,
+      });
+    const runtime = configuredRuntime({
+      cloudComputer,
+      environmentId,
+      registry,
+      attachmentCache: new AttachmentCache({
+        root: join(root, "cache"),
+        hostTransport: { ...hostTransport, request: () => Promise.reject(full) },
+      }),
+    });
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, {
+        send: async (message) => void messages.push(message),
+      });
+      await waitUntil(() => hasEvent(messages, "run.failed"));
+      const said = JSON.stringify(messages);
+      const local = "This computer's disk is full. Free some space on it.";
+      const cloud = `The computer's disk was full when this ran. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`;
+      const failure = messages.find(
+        (report) => report.type === "runner.event" && report.event.type === "run.failed",
+      );
+      expect(failure).toMatchObject({
+        event: {
+          data: {
+            code: expected === "cloud" ? "cloud_computer_disk_full" : "runner_execution_error",
+            retryable: false,
+          },
+        },
+      });
+      if (expected === "other") {
+        expect(said).not.toContain("disk is full");
+        expect(said).not.toContain("disk was full");
+      } else {
+        const message = {
+          local,
+          cloud,
+          names: "There was space on the disk, but no room for new file names.",
+          space: "There wasn't enough space for this task.",
+        }[expected];
+        expect(failure).toMatchObject({
+          event: { data: { message, ownerMessage: expect.stringContaining(message) } },
+        });
+      }
+      if (expected === "cloud") {
+        expect(said).not.toMatch(/disk is full|try again|trying again/iu);
+      } else {
+        expect(said).not.toContain(supportEmail);
+      }
+      if (reason === "ENOSPC" && cloudComputer) expect(read).toHaveBeenCalledTimes(1);
+      else expect(read).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("reports the pre-start step and classified Host failure without exposing the Run token", async () => {
   const root = await mkdtemp(join(tmpdir(), "runtime-pre-start-"));
@@ -14033,9 +14094,11 @@ it.each([true, false])(
       await reconcile(registry, command);
       await runtime.handleCommand(command, { send: async () => undefined });
       await waitUntil(() => driver.contexts.length === 1);
-      expect(driver.contexts[0]!.machineAccessNotice?.includes("The computer sleeps when")).toBe(
-        cloudComputer,
-      );
+      for (const words of [
+        "The computer sleeps when",
+        "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
+      ])
+        expect(driver.contexts[0]!.machineAccessNotice?.includes(words)).toBe(cloudComputer);
     } finally {
       await runtime.close();
     }

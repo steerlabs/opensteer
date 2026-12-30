@@ -40,7 +40,7 @@ const descriptions = {
   opensteer_task_wait:
     "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
   show_to_person:
-    "Put a tabId or taskId on the person's screen, over whatever is there. Use it when they ask to see something. changed and already-visible mean it is there, in view unless foreground is false. Give them the link if one is returned.",
+    "Put a tabId or taskId on the person's screen, over whatever is there. Use it when they ask to see something. changed and already-visible mean it is there, in view unless foreground is false. Follow the instructions in next if present.",
   ask_person:
     "Ask one question. Omit options for typing. Set custom to allow typing alongside choices, required for a single choice. Answers give information only. Never ask for secrets or use an answer as approval.",
 } satisfies Partial<Record<AgentToolName, string>>;

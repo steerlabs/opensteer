@@ -105,6 +105,27 @@ describe("ManagedConnector", () => {
     expect(launches).toHaveLength(1);
   });
 
+  it("returns with a fresh token when a pause ends while the Host is still running", async () => {
+    const { directory, endings, launches, readiness, remoteAccess, subject } = await connector({
+      tunnelToken: "first",
+    });
+    try {
+      await subject.tick();
+      readiness.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await subject.tick();
+      expect(launches).toHaveLength(1);
+      remoteAccess.ensureManagedConnect.mockResolvedValue({ tunnelToken: "second" });
+      readiness.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await subject.tick();
+      expect(launches).toHaveLength(2);
+      expect(await readFile(join(directory, "tunnel-token"), "utf8")).toBe("second");
+      expect(remoteAccess.publishManagedProjection).toHaveBeenLastCalledWith("ready");
+      expect(endings).toEqual([]);
+    } finally {
+      await subject.close();
+    }
+  });
+
   it("runs the route's connector from a private token file, and stops it for good on close", async () => {
     const { children, directory, launches, remoteAccess, subject } = await connector({
       tunnelToken: "tunnel-token-value",

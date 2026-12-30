@@ -94,6 +94,7 @@
     "./appArchive": "./src/appArchive.ts",
     "./files/models": "./src/files/models.ts",
     "./files/native-fs-helper": "./src/files/native-fs-helper.ts",
+    "./barePaths": "./src/barePaths.ts",
     "./fileHref": "./src/fileHref.ts",
     "./markdownLinks": "./src/markdownLinks.ts",
     "./stripRefs": "./src/stripRefs.ts",

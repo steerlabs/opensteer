@@ -805,7 +805,8 @@ export function Composer({
     quote === null &&
     !submitting;
   const showStop = running && onStop !== undefined;
-  const delayResume = useResumeDelay(showStop ? "stop" : resumable ? "resume" : undefined);
+  const delayResume =
+    useResumeDelay(showStop || stopping ? "stop" : resumable ? "resume" : undefined) || stopping;
   const resume = useCallback(async () => {
     if (!onResume || resuming || disabled || readOnly) return;
     setResuming(true);

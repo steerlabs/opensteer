@@ -2,15 +2,36 @@
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { localTrafficReset } from "../computers/cloud-computer-copy.js";
+import { clientScopeKey } from "../connections/connection-controller.js";
 import type { HostClient } from "../host/client.js";
 import type { ExecutionComputer } from "../host/execution-computers.js";
-import { useWakeForPerson } from "./use-workspace-wake.js";
+import { useWakeForPerson, useWorkspaceWake } from "./use-workspace-wake.js";
 
 let root: ReturnType<typeof createRoot>;
 let write: () => void;
 let waking: boolean;
-const wake = vi.fn(async () => ({ ok: true, data: {} }));
-const client = { rpc: { "machines.wakeWorkspace": wake } } as unknown as HostClient;
+let notice: string | undefined;
+const wake = vi.fn<
+  () => Promise<
+    | { ok: true; data: Record<string, never> }
+    | {
+        ok: false;
+        error: { code: string; reason?: string; message: string; provenance?: string };
+      }
+  >
+>(async () => ({ ok: true, data: {} }));
+const connectionScope = {
+  authorityKey: "https://home.example",
+  deploymentId: "dep_1",
+  viewerId: "usr_1",
+  loginId: "lgn_1",
+} as Parameters<typeof clientScopeKey>[0];
+const scopeKey = clientScopeKey(connectionScope)!;
+const client = {
+  rpc: { "machines.wakeWorkspace": wake },
+  connection: { getSnapshot: () => ({ scope: connectionScope }) },
+} as unknown as HostClient;
 const environmentId = "env_00000000-0000-4000-8000-000000000001";
 const asleep = {
   environmentId,
@@ -20,7 +41,7 @@ const asleep = {
 } as unknown as ExecutionComputer;
 
 function Page(props: { readonly computer: ExecutionComputer | null; readonly opens?: string }) {
-  ({ wakeComputer: write, waking } = useWakeForPerson(client, props.computer, props.opens));
+  ({ wakeComputer: write, waking, notice } = useWakeForPerson(client, props.computer, props.opens));
   return null;
 }
 const show = (opens?: string, computer: ExecutionComputer | null = asleep) =>
@@ -129,4 +150,47 @@ it("leaves an offline ordinary computer alone on open and on input", async () =>
   await act(async () => write());
   expect(wake).not.toHaveBeenCalled();
   expect(waking).toBe(false);
+});
+
+it("formats an Account traffic rest wake notice with local time", async () => {
+  press(true);
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", message },
+  });
+  await show("thr_1");
+  expect(waking).toBe(false);
+  expect(notice).toBe(localTrafficReset(message));
+  expect(notice).toContain("your time (2027-01-08 00:00 UTC)");
+});
+
+it("ignores raw failure text from an unknown wake error", async () => {
+  press(true);
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", message: "ECONNREFUSED /internal/socket" },
+  });
+  await show("thr_1");
+  expect(waking).toBe(false);
+  expect(notice).toBeUndefined();
+});
+
+it("shows our own sentence in useWorkspaceWake for unknown or blank wake failures", async () => {
+  const state: { view: ReturnType<typeof useWorkspaceWake> } = { view: null };
+  function Picker() {
+    state.view = useWorkspaceWake(client, asleep, environmentId, scopeKey);
+    return null;
+  }
+  await act(async () => root.render(createElement(StrictMode, null, createElement(Picker))));
+  for (const error of [
+    { code: "internal", reason: "workspace-wake-notice", message: "SQL error at line 42" },
+    { code: "runner_offline", message: "Raw Home failure text" },
+    { code: "runner_offline", reason: "workspace-wake-notice", message: "   " },
+  ]) {
+    wake.mockResolvedValueOnce({ ok: false, error });
+    await act(async () => state.view?.action?.run());
+    expect(state.view?.message).toContain("Couldn't confirm the wake request.");
+    expect(state.view?.message).not.toContain(error.message.trim() || "Raw");
+  }
 });

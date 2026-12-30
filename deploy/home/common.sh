@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh update-trial.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh update-trial.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.own-browser.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -24,6 +24,12 @@ lock_home() {
 kernel_has_bbr() {
   local list=/proc/sys/net/ipv4/tcp_available_congestion_control
   grep -qsw bbr "$list" || { modprobe -q tcp_bbr 2>/dev/null && grep -qsw bbr "$list"; }
+}
+
+# A Cloud Computer whose Account gave it a browser of its own (install.sh), beside the Home. Only
+# where its agents run on a Linux computer of their own: beside a Runner there is no room for it.
+runs_own_browser() {
+  [[ -f "$home_dir/managed" && -f "$home_dir/personal-linux" && -f "$home_dir/own-browser" ]]
 }
 
 compose() {
@@ -44,6 +50,7 @@ compose() {
   else args+=(-f "$release_dir/compose.local-browser.yaml"); fi
   if [[ -f "$home_dir/personal-linux" ]]; then args+=(-f "$release_dir/compose.personal-linux.yaml");
   else args+=(-f "$release_dir/compose.local-runner.yaml"); fi
+  if runs_own_browser; then args+=(-f "$release_dir/compose.own-browser.yaml"); fi
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
@@ -55,10 +62,11 @@ compose() {
     # inspect, back up or uninstall a Home on any machine, so the rest gets placeholders that
     # are never applied.
     if [[ " up create start restart run " == *" ${1:-} "* ]]; then
-      local runs=here
+      local runs=here browser=none
       if [[ -f "$home_dir/personal-linux" ]]; then runs=elsewhere; fi
+      if runs_own_browser; then browser=own; fi
       # shellcheck disable=SC2046 # machine_size prints two numbers.
-      sized=$(home_limits $(machine_size) "$runs") || return
+      sized=$(home_limits $(machine_size) "$runs" "$browser") || return
     else
       sized=$(home_limits_unused)
     fi
@@ -85,11 +93,13 @@ compose() {
 # The services that run on this Home, one per line. A Cloud Computer's browser runs at the hosted
 # browser service, so neither the Browser Runtime nor its egress proxy runs here
 # (compose.managed.yaml scales both to zero). Nor does a Runner where the owner's own Linux computer
-# runs the agents (compose.personal-linux.yaml). Every Home still selects all six images.
+# runs the agents (compose.personal-linux.yaml). A Cloud Computer with a browser of its own runs both
+# (compose.own-browser.yaml). Every Home still selects all six images.
 running_services() {
   local service
   for service in "${services[@]}"; do
-    if [[ -f "$home_dir/managed" && ( $service == browser-runtime || $service == browser-egress ) ]]; then
+    if [[ -f "$home_dir/managed" && ( $service == browser-runtime || $service == browser-egress ) ]] &&
+      ! runs_own_browser; then
       continue
     fi
     if [[ -f "$home_dir/personal-linux" && $service == runner ]]; then continue; fi
@@ -133,8 +143,12 @@ clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else
 # use to build an index. It builds one alone, for each helper takes that much again: at 256 MiB, a
 # year's messages indexed so beside 100 agents at work ended PostgreSQL (2026-12-24). Its
 # connections follow the Host's pool (compose.yaml), not the memory: two processors serve no more.
+#
+# With a browser of its own (the fourth argument, own), the machine also keeps the browser's whole
+# limit and its proxy's peak free: a browser fills what it is given, and PostgreSQL must never be
+# what makes room for it. That takes a machine of the 8 GiB class.
 home_limits() {
-  local memory=$1 cpus=$2 runs=${3:-here}
+  local memory=$1 cpus=$2 runs=${3:-here} browser=${4:-none}
   local reserve budget ordinary postgres host gateway channel agents two
   # Ordinary peaks (MiB), measured on a scratch e2-medium Cloud Computer (3,908 MiB) on Nov 25,
   # cgroup v2 sampled every half second. The Host serving connected agents' browser and
@@ -159,17 +173,26 @@ home_limits() {
   # and firmware keep the rest; Compute Engine's e2-medium reports 3,908), so only a smaller class
   # (2 or 3 GB) is refused, never the machine Opensteer sells after a kernel update.
   local machine_floor=3584
+  # compose.yaml's limit for the Browser Runtime, and 128 for its egress proxy, which is not
+  # measured yet. Compute Engine's 8 GiB machines report 7.6 GiB or more.
+  local browser_room=0
   [[ $memory =~ ^[0-9]+$ ]] || fail "Invalid machine memory: $memory"
   case $runs in
     here) ;;
     elsewhere) run_allowance=0 runner_itself=0 ;;
     *) fail "Invalid place of the Runs: $runs" ;;
   esac
+  case $browser in
+    none) ;;
+    own) browser_room=$((4096 + 128)) machine_floor=7168 ;;
+    *) fail "Invalid browser: $browser" ;;
+  esac
   if [[ ! $cpus =~ ^[0-9]+$ ]] || ((cpus < 1)); then fail "Invalid machine CPU count: $cpus"; fi
   # An eighth of the machine, at least 768 MiB: about 570 to 670 were in use outside the
   # containers, and the rest is page cache.
   reserve=$(clamp $((memory / 8)) 768 "$memory")
-  ordinary=$((host_peak + plugin_peak + postgres_peak + channel_peak + gateway_peak + runner_itself))
+  ordinary=$((host_peak + plugin_peak + postgres_peak + channel_peak + gateway_peak + runner_itself +
+    browser_room))
   ((memory >= machine_floor)) ||
     fail "This machine (${memory} MiB) is too small for a Cloud Computer's Home: it needs at least ${machine_floor} MiB."
   # Between the floor and the ordinary peaks, the kept room gives way: limits are ceilings, a Run
@@ -185,7 +208,7 @@ home_limits() {
   # machine. The Host's holds its own peak and the plugin engine's together.
   postgres=$(clamp $((budget / 8)) 256 2048)
   if [[ $runs == elsewhere ]]; then
-    postgres=$(clamp $((budget - host_peak - plugin_peak - channel_peak - gateway_peak)) 256 4096)
+    postgres=$(clamp $((budget - host_peak - plugin_peak - channel_peak - gateway_peak - browser_room)) 256 4096)
   fi
   host=$(clamp $((budget / 8)) 1536 2048)
   gateway=$(clamp $((budget / 64)) 64 256)
@@ -860,13 +883,14 @@ await_pod() {
 start_pod() {
   local pid namespace host stranded line joined=()
   local wait=(--wait --wait-timeout 240) others=(--no-recreate --pull never)
-  # During a Cloud Computer switch only the gateway and messaging join the Host.
-  # They can start after the firewall while the Host loads. await_pod checks all
-  # three together. Keep the startup order for local Runners and first installs.
+  # During a Cloud Computer switch only the gateway, messaging and a browser of its own join the
+  # Host. They can start after the firewall while the Host loads. await_pod checks them all
+  # together. Keep the startup order for local Runners and first installs.
   if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then
     wait=()
     # The Host can stay up when only a service beside it changed.
     others=(--no-deps --pull never gateway channel-runtime)
+    if runs_own_browser; then others+=(browser-egress browser-runtime); fi
   fi
   write_caddyfile || return
   prepare_runner_apparmor || return
@@ -1044,7 +1068,7 @@ remove_home_files() {
   rm -f -- "$home_dir/"{update.trial.new,update.trial.wait,update.trial.wait.new,update.trial.stop,update.trial.stop.new}
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,own-browser,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.

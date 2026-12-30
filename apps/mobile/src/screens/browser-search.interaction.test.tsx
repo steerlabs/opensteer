@@ -46,6 +46,9 @@ const overTabs = [
 const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   focused: true,
+  android: false,
+  blurListeners: new Set<() => void>(),
+  appListeners: new Set<(state: string) => void>(),
   alert: vi.fn(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
@@ -228,12 +231,26 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("react-native", async () => ({
+  AppState: {
+    currentState: "active",
+    addEventListener: (event: string, callback: (state: string) => void) => {
+      if (event === "blur") {
+        const blur = () => callback("blur");
+        state.blurListeners.add(blur);
+        return { remove: () => state.blurListeners.delete(blur) };
+      }
+      if (event === "change") state.appListeners.add(callback);
+      return { remove: () => state.appListeners.delete(callback) };
+    },
+  },
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Alert: { alert: state.alert },
   FlatList: (await import("../../test-support/tab-screen-mocks.js")).reactNative.FlatList,
   I18nManager: { isRTL: false },
   Platform: {
-    OS: "ios",
+    get OS() {
+      return state.android ? "android" : "ios";
+    },
     select: (choices: Record<string, unknown>) => choices["ios"] ?? choices["default"],
   },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
@@ -241,16 +258,23 @@ vi.mock("react-native", async () => ({
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   View: ({
     children,
+    onTouchStart,
     accessibilityLabel,
     accessibilityRole,
     testID,
   }: {
     children: ReactNode;
+    onTouchStart?: () => void;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     testID?: string;
   }) => (
-    <div aria-label={accessibilityLabel} data-role={accessibilityRole} data-testid={testID}>
+    <div
+      onTouchStart={onTouchStart}
+      aria-label={accessibilityLabel}
+      data-role={accessibilityRole}
+      data-testid={testID}
+    >
       {children}
     </div>
   ),
@@ -335,6 +359,7 @@ afterEach(async () => {
   state.host?.dispose();
   vi.clearAllMocks();
   state.focused = true;
+  state.android = false;
   state.routes = overTabs;
 });
 async function setup(
@@ -2444,4 +2469,286 @@ describe("Google's suggestions", () => {
     expect(asked).not.toHaveBeenCalled();
     expect(found()).toEqual({ "Google Search": ["coffee"], "Open Tabs": ["Coffee shortlist"] });
   });
+});
+
+it.each([
+  "ready",
+  "edit",
+  "cancel",
+  "leave",
+  "background",
+  "inactive",
+  "Android blur",
+  "unreadable places",
+  "reconnecting",
+  "touch",
+  "no browser",
+  "resubmit",
+])(
+  "holds a submitted website while the computer starts on the phone, then handles %s",
+  async (change) => {
+    state.routes = overTabs;
+    state.android = change === "Android blur";
+    const w = await setup({ choice: null });
+    const placement = w.snapshot.browserPlacements.find((entry) => entry.available)!;
+    const device = w.snapshot.machines.find((entry) => entry.selfRunnerId === placement.runnerId)!;
+    const read = vi.spyOn(w.host, "getSnapshot");
+    const starting = {
+      ...w.snapshot,
+      browserAvailable: false,
+      ownBrowserStarting: true as const,
+      browserProfiles: [],
+      browserPlacements: [],
+      machines: [],
+    };
+    read.mockReturnValue(starting);
+    await w.render();
+    expect(container.textContent).toContain("Your computer is starting");
+    await type("example.org/first");
+    await submit();
+    await submit();
+    expect(container.querySelector("input")?.value).toBe("example.org/first");
+    expect(container.textContent).toContain("This page will open");
+    expect(w.open).not.toHaveBeenCalled();
+    if (change === "edit") await type("example.net");
+    if (change === "cancel") await press("Cancel");
+    if (change === "leave") state.focused = false;
+    if (change === "Android blur") {
+      await act(async () => {
+        for (const listener of state.blurListeners) listener();
+      });
+    }
+    if (change === "unreadable places" || change === "reconnecting") {
+      read.mockReturnValue(
+        change === "reconnecting"
+          ? { ...w.snapshot, connection: "connecting" }
+          : {
+              ...starting,
+              ownBrowserStarting: undefined,
+              unreadableResources: ["browser-placement"],
+            },
+      );
+      await act(async () => w.host.setBrowserProfileHomes([]));
+      expect(container.textContent).toContain("This page didn’t open.");
+      expect(container.querySelector("input")?.value).toBe("example.org/first");
+      expect(container.textContent).not.toContain("No computer can browse");
+      expect(container.textContent).not.toContain("This page will open");
+    }
+    if (change === "touch") {
+      await act(async () => {
+        container.querySelector("input")!.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      });
+    }
+    if (change === "background" || change === "inactive") {
+      // The search route stays focused. A quick return can batch both transitions.
+      await act(async () => {
+        for (const listener of state.appListeners) listener(change);
+        for (const listener of state.appListeners) listener("active");
+      });
+    }
+    if (change === "no browser" || change === "resubmit") {
+      read.mockReturnValue({ ...starting, ownBrowserStarting: undefined });
+      await act(async () => w.host.setBrowserProfileHomes([]));
+      expect(container.textContent).toContain("No computer can browse right now.");
+      if (change === "resubmit") {
+        read.mockReturnValue(starting);
+        await act(async () => w.host.setBrowserProfileHomes([]));
+        await submit();
+        expect(container.textContent).toContain("This page will open");
+        expect(container.textContent).not.toContain("No computer can browse right now.");
+        await press("Cancel");
+      }
+    }
+    read.mockReturnValue({
+      ...w.snapshot,
+      machines: [{ ...device, allowedModules: ["browser"] }],
+      browserPlacements: [placement],
+    });
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    if (change === "ready") {
+      expect(w.open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          kind: "page",
+          guest: true,
+          computerId: device.id,
+          url: "https://example.org/first",
+        }),
+        { typed: true },
+      );
+    } else expect(w.open).not.toHaveBeenCalled();
+  },
+);
+
+it("releases a phone search when the browser inventory stays incomplete", async () => {
+  const w = await setup({ choice: null });
+  const read = vi.mocked(w.host.getSnapshot);
+  const starting = {
+    ...w.snapshot,
+    ownBrowserStarting: true as const,
+    browserAvailable: false,
+    browserPlacements: [],
+    browserProfiles: [],
+    machines: [],
+  };
+  read.mockReturnValue(starting);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await w.render();
+    await type("example.org/first");
+    await submit();
+    expect(container.textContent).toContain("This page will open");
+    read.mockReturnValue({ ...starting, ownBrowserStarting: undefined, browserAvailable: true });
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(container.textContent).toContain("This is taking longer than usual.");
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(container.textContent).not.toContain("No computer can browse right now.");
+    expect(container.textContent).toContain("This page didn’t open.");
+    expect(container.textContent).toContain("try again");
+    expect(container.querySelector("input")?.value).toBe("example.org/first");
+    read.mockReturnValue(w.snapshot);
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    expect(w.open).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["own", "offline"])(
+  "matches the saved %s profile after the phone reads availability first",
+  async (kind) => {
+    const w = await setup({ choice: null });
+    const profile = w.snapshot.browserProfiles.find((p) => p.name === "Work")!;
+    const device = w.snapshot.machines.find((m) => m.selfRunnerId === profile.homeRunnerId)!;
+    const placement = w.snapshot.browserPlacements.find(
+      (p) => p.runnerId === profile.homeRunnerId,
+    )!;
+    w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
+    const read = vi.mocked(w.host.getSnapshot);
+    const early = {
+      ...w.snapshot,
+      loadedResources: w.snapshot.loadedResources.filter(
+        (key) => key !== "browser-profile" && key !== "machine",
+      ),
+      browserAvailable: false,
+      ownBrowserStarting: kind === "own" ? (true as const) : undefined,
+      browserProfiles: [],
+      browserPlacements: [],
+      machines: [],
+    };
+    read.mockReturnValue(early);
+    await w.render();
+    await type("example.org/first");
+    await submit();
+    expect(container.textContent).toContain("This page will open");
+    expect(w.open).not.toHaveBeenCalled();
+    read.mockReturnValue({
+      ...w.snapshot,
+      browserAvailable: false,
+      ownBrowserStarting: true,
+      browserProfiles: [profile],
+      browserPlacements: [],
+      machines: [
+        {
+          ...device,
+          status: "offline",
+          allowedModules: kind === "own" ? ["browser"] : ["browser", "agents"],
+        },
+      ],
+    });
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    if (kind === "offline") {
+      expect(container.textContent).not.toContain("This page will open");
+      expect(container.textContent).not.toContain("No computer can browse");
+    } else expect(container.textContent).toContain("This page will open");
+    read.mockReturnValue({
+      ...w.snapshot,
+      browserProfiles: [profile],
+      browserPlacements: [placement],
+      machines: [{ ...device, allowedModules: ["browser"] }],
+    });
+    await act(async () => w.host.setBrowserProfileHomes([]));
+    if (kind === "own") {
+      expect(w.open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          kind: "page",
+          url: "https://example.org/first",
+          profileId: profile.id,
+        }),
+        { typed: true },
+      );
+    } else expect(w.open).not.toHaveBeenCalled();
+  },
+);
+
+it("reports a disconnected Home when submitting and keeps the address on reconnect", async () => {
+  const w = await setup({ choice: null });
+  const read = vi.mocked(w.host.getSnapshot);
+  read.mockReturnValue({
+    ...w.snapshot,
+    connection: "connecting",
+    browserAvailable: false,
+    browserPlacements: [],
+    machines: [],
+  });
+  const connection = vi.spyOn(w.host.connection, "getSnapshot").mockReturnValue({
+    ...w.host.connection.getSnapshot(),
+    network: "offline",
+    phase: "recovering",
+  } as never);
+  await w.render();
+  expect(container.textContent).not.toContain("Couldn’t check for a browser.");
+  expect(container.textContent).toContain("Connecting to Opensteer");
+  await type("example.org/first");
+  await submit();
+  expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+    "Not opened.",
+  );
+  connection.mockRestore();
+  read.mockReturnValue(w.snapshot);
+  await act(async () => w.host.setBrowserProfileHomes([]));
+  expect(container.querySelector("input")?.value).toBe("example.org/first");
+  expect(w.open).not.toHaveBeenCalled();
+});
+
+it("clears the offline profile explanation on submitting again while its own browser starts", async () => {
+  const w = await setup({ choice: null });
+  const profile = w.snapshot.browserProfiles.find((p) => p.name === "Work")!;
+  const device = w.snapshot.machines.find((m) => m.selfRunnerId === profile.homeRunnerId)!;
+  w.host.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
+  const read = vi.mocked(w.host.getSnapshot);
+  const offline = {
+    ...w.snapshot,
+    browserAvailable: false,
+    ownBrowserStarting: true as const,
+    browserProfiles: [profile],
+    browserPlacements: [],
+    machines: [
+      {
+        ...device,
+        status: "offline" as const,
+        allowedModules: ["browser", "agents"] as typeof device.allowedModules,
+      },
+    ],
+  };
+  read.mockReturnValue(offline);
+  await w.render();
+  await type("example.org/first");
+  await submit();
+  expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+    "Work is on Mac mini, which is offline.",
+  );
+  read.mockReturnValue({
+    ...offline,
+    machines: [{ ...device, status: "offline", allowedModules: ["browser"] }],
+  });
+  await act(async () => w.host.setBrowserProfileHomes([]));
+  await submit();
+  expect(container.textContent).toContain("This page will open");
+  expect(container.textContent).not.toContain("which is offline.");
+  await press("Cancel");
+  read.mockReturnValue(w.snapshot);
+  await act(async () => w.host.setBrowserProfileHomes([]));
+  expect(w.open).not.toHaveBeenCalled();
 });

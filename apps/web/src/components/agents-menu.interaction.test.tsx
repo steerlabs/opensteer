@@ -368,7 +368,7 @@ describe("the Connected agents popover", () => {
     expect(resume.disabled).toBe(true);
     await act(async () => resume.click());
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "agent.resume" }));
-    await vi.waitFor(() => expect(resume.disabled).toBe(false));
+    await vi.waitFor(() => expect(resume.disabled).toBe(false), { timeout: 3_000 });
     await click(resume);
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.resume", connectionId: mockAgentWorkAgents.working }),
@@ -407,7 +407,7 @@ describe("the Connected agents popover", () => {
     expect(button("AgentPay").disabled).toBe(false);
     await act(async () => next.click());
     expect(resume).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(next.disabled).toBe(false));
+    await vi.waitFor(() => expect(next.disabled).toBe(false), { timeout: 3_000 });
     await click(next);
     expect(resume).toHaveBeenCalledExactlyOnceWith(mockAgentWorkAgents.working);
   });

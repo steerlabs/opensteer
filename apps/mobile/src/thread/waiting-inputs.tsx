@@ -179,7 +179,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
         <View accessibilityRole="text" style={styles.controls}>
           <View style={styles.pausedDot} />
           <AppText role="caption" tone="muted">
-            Held. Send a message or tap Resume to go on.
+            Held. Press Resume to go on. What waits here goes first, before a new message.
           </AppText>
         </View>
       ) : null}

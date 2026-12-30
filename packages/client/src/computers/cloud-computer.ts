@@ -1,5 +1,6 @@
 import {
   cloudComputerDeleteConfirmation,
+  giftFileDeadline,
   type CloudComputerListResponse,
   type CloudComputerPreparationStep,
   type CloudComputerReasonCode,
@@ -22,6 +23,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  localTrafficReset,
   personalLinuxStatus,
 } from "./cloud-computer-copy.js";
 
@@ -83,7 +85,7 @@ export interface CloudComputerDetail {
   readonly address: string | null;
   /** The address without its scheme, for a row. */
   readonly host: string | null;
-  readonly browserIp: CloudComputerBrowserIpView;
+  readonly browserIp: CloudComputerBrowserIpView | null;
   /** The Home this computer is, once the Account has pinned its identity; how it is opened. */
   readonly deploymentId: string | null;
   /** Existing Home where the owner must approve the move. */
@@ -117,6 +119,7 @@ export type CloudComputerScreen =
       readonly plan: CloudComputerPlanView | null;
       readonly waiting: boolean;
       readonly deleted: boolean;
+      readonly deletedGiven?: true;
     }
   | {
       readonly kind: "preparing";
@@ -138,9 +141,20 @@ function hostOf(address: string): string {
   }
 }
 
+function workspaceDetail(workspace: LinuxWorkspace, locale?: string): LinuxWorkspace {
+  const { trafficNotice, trafficToday } = workspace;
+  if (!trafficNotice || !trafficToday?.until) return workspace;
+  return {
+    ...workspace,
+    trafficNotice: localTrafficReset(trafficNotice, locale, trafficToday.until),
+  };
+}
+
 export function cloudComputerDetail(view: CloudComputerView, locale?: string): CloudComputerDetail {
   const explained = view.status === "suspended" || view.status === "needs_attention";
-  const reason = explained ? (cloudComputerReasonSentence(view.reasonCode) ?? view.reason) : null;
+  const reason = explained
+    ? (cloudComputerReasonSentence(view.reasonCode) ?? localTrafficReset(view.reason, locale))
+    : null;
   const status: CloudComputerStatusView =
     view.status === "ready"
       ? view.silent
@@ -167,8 +181,9 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
               : { label: "Deleted", tone: "neutral", reason: null };
   const deletionPending =
     view.status === "needs_attention" && view.reasonCode === "cloud-computer-deletion-pending";
-  const browserIp: CloudComputerBrowserIpView =
-    view.egress === "assigned"
+  const browserIp: CloudComputerBrowserIpView | null = view.ownBrowser
+    ? null
+    : view.egress === "assigned"
       ? {
           label: cloudWords("cloud.ip.assigned"),
           detail: cloudWords("cloud.ip.assignedDetail"),
@@ -186,13 +201,16 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
             tone: "bad",
           };
   const address = view.status === "ready" ? view.address : null;
+  const deadline = (iso: string) => (view.given ? giftFileDeadline(iso, locale) : day(iso, locale));
   return {
     id: view.id,
     ...(view.given ? { given: true as const } : {}),
     ...(view.status === "ready" && view.silent ? { silent: true as const } : {}),
     ...(view.personalLinux ? { personalLinux: true } : {}),
     ...(view.canResubscribe ? { canResubscribe: true } : {}),
-    ...(view.status === "ready" && view.workspace ? { workspace: view.workspace } : {}),
+    ...(view.status === "ready" && view.workspace
+      ? { workspace: workspaceDetail(view.workspace, locale) }
+      : {}),
     status,
     reasonCode: explained ? (view.reasonCode ?? null) : null,
     address,
@@ -202,9 +220,9 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     ...(view.status === "waiting-for-opensteer" ? { transferFrom: view.adoptsDeploymentId } : {}),
     region: view.region?.label ?? null,
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
-    lapse: cloudComputerLapseSentence(view, (iso) => day(iso, locale)),
+    lapse: cloudComputerLapseSentence(view, deadline),
     ...(view.left ? { left: true } : {}),
-    lapseDeletesOn: view.lapseDeletesAt ? day(view.lapseDeletesAt, locale) : null,
+    lapseDeletesOn: view.lapseDeletesAt ? deadline(view.lapseDeletesAt) : null,
     steps:
       view.status === "preparing" && view.steps && view.steps.length > 0
         ? view.steps.map((step) => ({
@@ -237,7 +255,7 @@ export function currentCloudComputer(
 export function cloudComputerScreen(input: {
   readonly read: CloudComputerReadState;
   readonly checkoutOpened: boolean;
-  readonly deleted: boolean;
+  readonly deleted: boolean | "given";
   readonly locale?: string;
 }): CloudComputerScreen {
   const { read } = input;
@@ -251,7 +269,8 @@ export function cloudComputerScreen(input: {
       // A price for buying comes only from what checkout sells now.
       plan: read.data.offer ? cloudComputerPlanView(read.data.offer, input.locale) : null,
       waiting: input.checkoutOpened,
-      deleted: input.deleted,
+      deleted: Boolean(input.deleted),
+      ...(input.deleted === "given" ? { deletedGiven: true as const } : {}),
     };
   const computer = cloudComputerDetail(current, input.locale);
   if (current.status === "preparing") return { kind: "preparing", computer, plan };
@@ -372,6 +391,11 @@ export const cloudComputerPollMs = 5_000;
 /** Checkout left open longer than this stops being watched; returning reads again. */
 export const cloudCheckoutWatchMs = 30 * 60_000;
 
+type ListListener = (
+  computers: readonly CloudComputerView[],
+  startedAfterSubscribe: boolean,
+) => void;
+
 export class CloudComputerClient {
   readonly #account: CloudComputerAccount;
   readonly #current: () => boolean;
@@ -379,11 +403,12 @@ export class CloudComputerClient {
   readonly #now: () => number;
   readonly #locale: string | undefined;
   readonly #listeners = new Set<() => void>();
+  readonly #listListeners = new Map<ListListener, number>();
   #read: CloudComputerReadState = { kind: "loading" };
   #checkoutOpenedAt: number | null = null;
   #checkoutAttempt = 0;
   #transferWatch: { id: string; until: number } | null = null;
-  #deleted = false;
+  #deleted: boolean | "given" = false;
   #pending: CloudComputerSnapshot["pending"] = null;
   #actionFailure: string | null = null;
   #snapshot: CloudComputerSnapshot;
@@ -416,6 +441,14 @@ export class CloudComputerClient {
       this.#listeners.delete(listener);
     };
   };
+
+  /** Only successful reads. A read already in flight can finish after a listener joins. */
+  subscribeToLists(listener: ListListener): () => void {
+    this.#listListeners.set(listener, this.#generation);
+    return () => {
+      this.#listListeners.delete(listener);
+    };
+  }
 
   /** Reads while observed; the last observer leaving stops any re-reading. */
   start(): () => void {
@@ -463,6 +496,10 @@ export class CloudComputerClient {
     // The watch is over: checkout is no longer followed, and nothing waits on it.
     if (this.#checkoutOpenedAt !== null && !this.#following()) this.#checkoutOpenedAt = null;
     this.#changed();
+    if (result.ok) {
+      for (const [listener, since] of this.#listListeners)
+        listener(result.data.computers, generation > since);
+    }
     const delay = this.#starts > 0 ? this.#pollDelay() : null;
     if (delay !== null) this.#cancelPoll = this.#schedule(() => void this.refresh(), delay);
   };
@@ -502,6 +539,10 @@ export class CloudComputerClient {
 
   act = async (input: DesktopCloudComputerActInput): Promise<boolean> => {
     if (this.#pending !== null || !this.#current()) return false;
+    const given =
+      input.action === "delete" &&
+      this.#read.kind === "ready" &&
+      this.#read.data.computers.some((computer) => computer.id === input.id && computer.given);
     this.#pending = input.action;
     this.#actionFailure = null;
     this.#changed();
@@ -514,7 +555,7 @@ export class CloudComputerClient {
     if (!this.#current()) return false;
     this.#pending = null;
     if (!result.ok) {
-      this.#actionFailure = result.failure.message;
+      this.#actionFailure = localTrafficReset(result.failure.message, this.#locale);
       this.#changed();
       return false;
     }
@@ -524,7 +565,7 @@ export class CloudComputerClient {
       );
       this.#read = { ...this.#read, data: { ...this.#read.data, computers } };
     }
-    if (input.action === "delete") this.#deleted = true;
+    if (input.action === "delete") this.#deleted = given || result.data.given ? "given" : true;
     this.#changed();
     void this.refresh();
     return true;

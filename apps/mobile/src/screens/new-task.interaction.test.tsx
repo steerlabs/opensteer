@@ -1127,6 +1127,50 @@ describe("NewTaskPane computer selection", () => {
     expect(harness.composerProps?.text).toBe("");
   });
 
+  it.each(["before acceptance", "after acceptance"])(
+    "starts one task when the first send loses its connection %s",
+    async (cut) => {
+      const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+      const words = "Collect the two readings and make a spoken summary.";
+      const main = snapshot.environments.find((env) => env.kind === "main")!;
+      snapshot.environments.splice(0, snapshot.environments.length, main);
+      main.managedWorkspace = true;
+      main.can = { executeTasks: true, wakeWorkspace: true };
+      const initial = new Set(snapshot.threads.map(({ id }) => id));
+      const attempts: StartCommand[] = [];
+      const dispatch = host.dispatch.bind(host);
+      vi.spyOn(host, "dispatch").mockImplementation((async (
+        ...args: Parameters<typeof host.dispatch>
+      ) => {
+        const [command] = args;
+        if (command.type !== "thread.start") return dispatch(...args);
+        attempts.push(command);
+        if (attempts.length > 1) return dispatch(...args);
+        if (cut === "after acceptance") await dispatch(...args);
+        host.connection.stop();
+        throw new TypeError("The connection was lost.");
+      }) as typeof host.dispatch);
+      const newThreads = () => host.getSnapshot().threads.filter(({ id }) => !initial.has(id));
+      await render();
+      await write(drafts, deploymentId, snapshot.user!.id, words);
+      await act(async () => harness.composerProps!.onSend(null, words));
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      await vi.waitFor(() => expect(host.connection.getSnapshot().phase).not.toBe("ready"));
+      expect(newThreads()).toHaveLength(cut === "after acceptance" ? 1 : 0);
+
+      await act(async () => host.connection.start());
+      await vi.waitFor(() => expect(newThreads()).toHaveLength(1));
+      await vi.waitFor(() => expect(container.querySelector("[data-start]")).toBeNull());
+      await act(async () => host.connection.stop());
+      await act(async () => host.connection.start());
+      expect(newThreads()).toMatchObject([{ environmentId: main.id }]);
+      expect(attempts[0]!.idempotencyKey).toBeTruthy();
+      expect(new Set(attempts.map((attempt) => attempt.idempotencyKey)).size).toBe(1);
+      expect(attempts[0]).toMatchObject({ content: [{ type: "text", text: words }] });
+      expect(harness.composerProps?.text).toBe("");
+    },
+  );
+
   it("keeps a task sent offline on Home, its pick with it, and starts it once back", async () => {
     const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
     const laptop = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
@@ -1263,6 +1307,43 @@ describe("NewTaskPane Home suggestions", () => {
     expect(harness.composerProps?.blocker?.choose).toBe(false);
     await act(async () => field.focus());
     expect(container.querySelector('[data-testid="composer-rest-line"]')).toBeNull();
+  });
+
+  it("names Stop in Devices only while the phone can check the switch", async () => {
+    const { host, snapshot, render } = await loadHome();
+    const mainComputer: NonNullable<typeof snapshot.mainComputer> = {
+      state: "moving",
+      backingUp: false,
+      change: { step: "waiting-for-other-computer" },
+      lastBackupAt: null,
+      pausedForMs: 300_000,
+    };
+    const read = vi.spyOn(host, "getSnapshot");
+    const notice = async (
+      connection: "connected" | "offline",
+      override: Partial<NonNullable<typeof snapshot.mainComputer>> = {},
+    ) => {
+      read.mockReturnValue({
+        ...snapshot,
+        connection,
+        mainComputer: { ...mainComputer, ...override },
+        mainComputerPauseStart: performance.now() - 300_000,
+      });
+      await render(homeRoot());
+      return harness.composerProps?.pinned as ReactElement<{
+        title?: string;
+        detail?: string;
+      }> | null;
+    };
+    expect((await notice("connected"))?.props.detail).toContain("“Stop switch” in Devices");
+    expect((await notice("offline"))?.props.detail).toBe("Can’t check the switch right now.");
+    expect((await notice("connected", { change: { step: "stopping" } }))?.props).toMatchObject({
+      title: "Stopping…",
+      detail: "Waiting for your account to confirm.",
+    });
+    await act(async () => host.connection.stop());
+    expect((await notice("connected"))?.props.detail).toBe("Can’t check the switch right now.");
+    await act(async () => host.connection.start());
   });
 
   it("pins one line above a first message: the computer's while it rests, else the company's while work waits", async () => {
@@ -1603,7 +1684,8 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   await render();
   await act(async () => harness.composerProps!.onChangeText("Read the project"));
   expect(wake).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("can cost money");
+  expect(container.textContent).toContain("Your Cloud Computer is offline.");
+  expect(container.textContent).not.toMatch(/incur charges|cost money/u);
   const button = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
     (node) => node.textContent === "Wake computer",
   );
@@ -1858,6 +1940,28 @@ it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
     }
   },
 );
+
+it("shows a wake notice for the chosen computer without sending the draft", async () => {
+  const { container, id, wake, create } = await workspacePicker();
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  const reset = "your time (2027-01-08 00:00 UTC).";
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", retryable: false, message },
+  });
+  await act(async () =>
+    runOnMenu()
+      .find((choice) => choice.id === id)!
+      .onPress(),
+  );
+  const button = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    (node) => node.textContent === "Wake Linux",
+  );
+  await act(async () => button!.click());
+  expect(container.textContent).toContain(reset);
+  expect(container.textContent).not.toContain("Couldn't confirm");
+  expect(create).not.toHaveBeenCalled();
+});
 
 it("allows a timed-out wake to be retried without creating a task or reversing a manual stop", async () => {
   const { container, id, wake, create } = await workspacePicker();

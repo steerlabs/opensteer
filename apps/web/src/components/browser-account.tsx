@@ -8,7 +8,12 @@ import {
 import { useCompanyGated, useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
-import { checkSignInOnce, leaveToSignIn, signInStands } from "../account/sign-in-stands.js";
+import {
+  checkSignInOnce,
+  forgetFirstTask,
+  leaveToSignIn,
+  signInStands,
+} from "../account/sign-in-stands.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
 import {
   accountPortalAccountUrl,
@@ -246,6 +251,7 @@ export function SignInAgain({
     let shown = true;
     void stands.then((now) => {
       if (!shown) return;
+      if (now === "ended") forgetFirstTask();
       setStanding(now);
       if (now === "leaves") leaveToSignIn(accountPortalSilentSignInUrl(portalOrigin));
     });
@@ -316,6 +322,7 @@ export function SignInAgain({
       <ProviderButtons
         disabled={going}
         onChoose={(provider) => {
+          forgetFirstTask();
           setGoing(true);
           leaveToSignIn(accountPortalSignInUrl(portalOrigin, provider));
         }}

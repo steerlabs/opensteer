@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, rm, statfs } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
@@ -16,7 +16,8 @@ import {
   dumpDatabase,
   openArchive,
   postgresConnection,
-  restoreDatabase,
+  RoomLeft,
+  type RoomLeftOptions,
   sealArchive,
   type ArchiveManifest,
 } from "@opensteer/deployment-archive";
@@ -254,32 +255,55 @@ export class DatabaseAhead {
   }
 }
 
-/** Reads a database that came this way into an empty one: its dump, and every look after it at once. */
+/** The longest line of a look; the source ends one at a few megabytes. */
+const longestLine = 64 * 1024 * 1024;
+
+/**
+ * Reads a database that came this way into an empty one: its dump, and every look after it at once.
+ * `restore` takes the dump in, and says what columns the source's tables have, in their order.
+ */
 export async function restoreDatabaseAhead(
   from: {
     readonly folder: string;
     readonly sent: DatabaseLooksSent;
     readonly archive: LookArchive;
   },
-  restore: Parameters<typeof restoreDatabase>[0],
+  dump: string,
+  /** A folder on the disk the database is on: the dump may lie on another. */
+  disk: string,
+  restore: () => Promise<{ readonly tables: ReadonlyMap<string, readonly string[]> }>,
   databaseUrl: string,
+  /** For tests: what a disk has left. */
+  free?: RoomLeftOptions["free"],
 ): Promise<void> {
   const { archive, folder, sent } = from;
   let chain = noLook;
+  // One for each disk: what one of them takes says nothing of the other.
+  const [room, dumpRoom] = [0, 1].map(
+    () => new RoomLeft({ everyBytes: 1024 * 1024, ...(free ? { free } : {}) }),
+  ) as [RoomLeft, RoomLeft];
   const opened = async function* (look: number) {
     const sealed = digesting();
-    yield* openLook(archive, lookFile(folder, look), look, sealed.through);
+    for await (const bytes of openLook(archive, lookFile(folder, look), look, sealed.through)) {
+      if (look === 0) await dumpRoom.take(bytes.byteLength, dirname(dump));
+      yield bytes;
+    }
     chain = following(chain, sealed.digest());
   };
-  await pipeline(opened(0), createWriteStream(restore.dump, { flags: "wx", mode: 0o600 }));
-  await restoreDatabase(restore);
+  await pipeline(opened(0), createWriteStream(dump, { flags: "wx", mode: 0o600 }));
+  const { tables } = await restore();
   const lines = async function* () {
-    for (let look = 1; look <= sent.last; look += 1) yield* linesOf(opened(look));
+    for (let look = 1; look <= sent.last; look += 1)
+      for await (const line of linesOf(opened(look))) {
+        // It is written to the table, to its indexes and to the server's log.
+        await room.take(3 * line.length, disk);
+        yield line;
+      }
     // Before anything of them counts.
     if (chain !== sent.chain)
       throw new Error("The looks at the database here are not those this archive ends");
   };
-  await applyDatabaseLook(databaseUrl, lines());
+  await applyDatabaseLook(databaseUrl, lines(), tables);
 }
 
 /** What was sealed, a piece at a time; it ends only once the seal has proved its end. */
@@ -309,13 +333,18 @@ async function* openLook(
 /** Only `\n` ends a line: `readline` also ends one at characters that a message may hold. */
 async function* linesOf(source: AsyncIterable<Buffer>): AsyncGenerator<string> {
   let begun: Buffer[] = [];
+  let length = 0;
   for await (const bytes of source) {
     let from = 0;
     for (let end: number; (end = bytes.indexOf(10, from)) !== -1; from = end + 1) {
       yield Buffer.concat([...begun, bytes.subarray(from, end)]).toString("utf8");
       begun = [];
+      length = 0;
     }
-    if (from < bytes.byteLength) begun.push(bytes.subarray(from));
+    if (from === bytes.byteLength) continue;
+    begun.push(bytes.subarray(from));
+    length += bytes.byteLength - from;
+    if (length > longestLine) throw new Error("A line of a look at the database is too long");
   }
   if (begun.length > 0) throw new Error("A look at the database was cut off");
 }

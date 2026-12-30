@@ -73,6 +73,38 @@ describe("the computer Opensteer can switch to", () => {
     expect(row(undefined)).toBeNull();
   });
 
+  it("shows the Account's refusal before Switch, even with a cached offer", () => {
+    const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
+    const id = "cc_00000000-0000-4000-8000-000000000002";
+    const reason =
+      "Bringing an Opensteer into the cloud isn't open yet. Taking yours home to your Mac is.";
+    const account = {
+      deploymentId,
+      computers: [
+        CloudComputerViewSchema.parse({
+          id,
+          adoptsDeploymentId: deploymentId,
+          ownBrowser: true,
+          status: "needs_attention",
+          reason,
+          egress: "assigned",
+        }),
+      ],
+    };
+    const cached = waiting({ computerId: id });
+    for (const home of [status("ok"), cached])
+      expect(mainComputerSwitch(home, "Mac", null, account)).toMatchObject({
+        line: reason,
+        blocked: true,
+        target: null,
+        stops: null,
+      });
+    expect(
+      mainComputerSwitch(cached, "Mac", null, { ...account, deploymentId: "another" })?.target,
+    ).toMatchObject({ computerId: id });
+    expect(mainComputerSwitch(status("moving"), "Mac", null, account)?.cloud).toBe(false);
+  });
+
   it("offers Switch from the first moment, whatever is there already", () => {
     expect(row(waiting({ copied: 0.46 }))).toEqual([
       "Cloud Computer",
@@ -265,15 +297,22 @@ describe("the computer Opensteer can switch to", () => {
 });
 
 describe("Opensteer resting, starting or paused", () => {
-  const line = (patch: object) =>
-    mainComputerNotice({
-      environments: [],
-      identityConfig: { homeKind: "computer" },
-      loadedResources: ["machine"],
-      machines: [],
-      mainComputer: status("ok"),
-      ...patch,
-    } as unknown as Parameters<typeof mainComputerNotice>[0]);
+  const line = (patch: object, now?: number, options?: { readonly live?: boolean }) =>
+    mainComputerNotice(
+      {
+        connection: "connected",
+        network: "online",
+        session: "authenticated",
+        environments: [],
+        identityConfig: { homeKind: "computer" },
+        loadedResources: ["machine"],
+        machines: [],
+        mainComputer: status("ok"),
+        ...patch,
+      } as unknown as Parameters<typeof mainComputerNotice>[0],
+      now,
+      options,
+    );
 
   const goesOn = "Agents are paused.";
 
@@ -297,8 +336,72 @@ describe("Opensteer resting, starting or paused", () => {
     expect(detail("moving-waiting", "minutes")).toBe("Agents pause for a few minutes.");
   });
 
+  const moving = {
+    ...status("moving-waiting"),
+    target: { kind: "cloud-computer" },
+    startedAt: "2026-12-27T15:05:00.000Z",
+    pausedForMs: 0,
+    pause: "minute",
+  };
+
+  it("counts the pause from when agents stopped, excluding the time spent copying", () => {
+    const after = (seconds: number, patch: object = {}) =>
+      line(
+        { mainComputer: { ...moving, ...patch }, mainComputerPauseStart: 100 },
+        100 + seconds * 1000,
+      );
+    const estimate = "Agents pause for about a minute.";
+    for (const seconds of [-1, 60, 89, 90]) expect(after(seconds)?.detail).toBe(estimate);
+    for (const [seconds, minutes] of [
+      [91, 2],
+      [180, 3],
+      [300, 5],
+    ] as const) {
+      expect(after(seconds)).toEqual({
+        title: "Switching to your Cloud Computer.",
+        detail: `Agents on the original computer have been paused for about ${minutes} minutes. This is taking longer than usual. The switch keeps your saved work. Choose “Stop switch” in Devices to resume there if your account confirms.`,
+      });
+    }
+    expect(line({ mainComputer: { ...moving, pausedForMs: undefined } })?.detail).toBe(estimate);
+    expect(after(300, { pause: "minutes" })?.detail).toContain("paused for about 5 minutes");
+    expect(after(300, { change: null })?.detail).not.toContain("Stop switch");
+    expect(after(300, { state: "ok", change: null })).toBeNull();
+  });
+
+  it("says stopping until the account confirms, however long the pause", () => {
+    for (const pausedForMs of [0, 300_000]) {
+      const mainComputer = { ...moving, pausedForMs, change: { step: "stopping" } };
+      expect(line({ mainComputer })).toEqual({
+        title: "Stopping…",
+        detail: "Waiting for your account to confirm.",
+      });
+    }
+  });
+
+  it("waits for a live Home before saying how long the switch has taken or how to stop it", () => {
+    for (const away of [
+      { connection: "offline" },
+      { connection: "connecting" },
+      { network: "offline" },
+      { session: "checking" },
+    ])
+      expect(line({ mainComputer: moving, mainComputerPauseStart: 0, ...away }, 300_000)).toEqual({
+        title: "Computer switch",
+        detail: "Can’t check the switch right now.",
+      });
+    expect(
+      line({ mainComputer: moving, mainComputerPauseStart: 0 }, 300_000, { live: false }),
+    ).toEqual({
+      title: "Computer switch",
+      detail: "Can’t check the switch right now.",
+    });
+  });
+
   it("goes on with one line until the Cloud Computer's own computer can work", () => {
-    const starting = { title: "Starting your Cloud Computer.", detail: goesOn };
+    const starting = {
+      title: "Starting your Cloud Computer.",
+      detail: "Your agents begin as soon as it’s ready.",
+    };
     const cloud = { identityConfig: { homeKind: "cloud-computer" } };
     expect(line(cloud)).toEqual(starting);
     const machines = [machine("own", { kind: "home" })];
@@ -413,7 +516,7 @@ describe("Run your agents here, on a computer's own page", () => {
   });
 
   it("asks once, when a subscription ends and files go", () => {
-    expect(page(air, "ok", "cloud-computer")!.question).toEqual({
+    expect(page(air, "ok", "cloud-computer", cloud({}))!.question).toEqual({
       title: "Switch to MacBook Air?",
       detail:
         "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its subscription ends, and unused time isn’t refunded. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
@@ -427,12 +530,57 @@ describe("Run your agents here, on a computer's own page", () => {
       },
       air.id,
     )!.question!;
+    expect(detail).toContain("We couldn’t check billing.");
+    expect(detail).toContain("you may not be able to come back to it");
+    expect(detail).not.toMatch(/subscription|refund|nothing to pay/iu);
     expect(detail).toMatch(
       /^Your task history moves to MacBook Air\. Your agents pause for a few minutes\. Your Cloud Computer turns off\./u,
     );
     // One that Opensteer gave has no subscription.
     expect(page(air, "ok", "cloud-computer", cloud({ given: true }))!.question!.detail).toBe(
-      "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. You can’t use them until you come back to it: resume it on its page within 30 days. After that, they can be deleted.",
+      "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its browser with your sign-ins, and files outside your agents’ folder, stay there. Write to us at tim@opensteer.com before you switch: at the moment you may not be able to come back to it. What stays there can be deleted after 30 days.",
+    );
+  });
+
+  it("says before a switch that sites need signing in again, where a computer has its own browser", () => {
+    const own = machine("dev_browser", { allowedModules: ["browser"], name: "Cloud Browser" });
+    const leaving = (machines: MachineSummary[], given = false) =>
+      runAgentsHere(
+        {
+          identityConfig: { homeKind: "cloud-computer" } as HostSnapshot["identityConfig"],
+          machines,
+          mainComputer: status("ok"),
+        },
+        air.id,
+        cloud(given ? { given: true } : {}),
+      )!.question!.detail;
+    const gift = leaving([air, own], true);
+    expect(gift).toContain("You sign in again on the new one.");
+    expect(gift).toContain("Write to us at tim@opensteer.com before you switch");
+    expect(gift).toContain("What stays there can be deleted after 30 days.");
+    expect(gift).not.toMatch(/resume it|subscription|refund/iu);
+    expect(leaving([air, own])).toBe(
+      "Your task history moves to MacBook Air. Your Cloud Computer turns off. Its subscription ends, and unused time isn’t refunded. Sites you signed in to in its browser stay behind. You sign in again on the new one. Files outside your agents’ folder stay there. You can’t use them until you come back to it: restart the subscription within 30 days. After that, they can be deleted.",
+    );
+    expect(leaving([air])).toContain("Its browser with your sign-ins, and files");
+
+    // And to one: only for the computer that waits, and only while Switch can be pressed.
+    const id = "cc_00000000-0000-4000-8000-000000000002";
+    const waits: MainComputerStatus = {
+      ...status("ok"),
+      waitingCloudComputer: { computerId: id, notNow: false },
+    };
+    const line = (fields: object, now = waits, machines: MachineSummary[] = [air]) =>
+      mainComputerSwitch(now, "MacBook Pro", null, { computers: [cloud(fields)], machines })!.line;
+    expect(line({ ownBrowser: true })).toBe(
+      "Sites you signed in to in the browser on MacBook Pro stay behind. You sign in again on the new one.",
+    );
+    expect(line({})).toBeNull();
+    expect(line({ ownBrowser: true, id: "cc_00000000-0000-4000-8000-000000000003" })).toBeNull();
+    // And from one, whatever browser the other has.
+    expect(line({}, waits, [air, own])).toContain("You sign in again on the new one.");
+    expect(line({ ownBrowser: true }, status("moving"))).toBe(
+      "Copying files · You can keep working",
     );
   });
 
@@ -487,6 +635,13 @@ describe("Run your agents here, on a computer's own page", () => {
 });
 
 describe("the words people see", () => {
+  it("explain how to keep unsent drafts before exporting or deleting", () => {
+    const detail =
+      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.";
+    expect(mainComputerCopy["export.detail"]).toBe(detail);
+    expect(mainComputerCopy["deletion.exportFirst"]).toBe(`${detail} Deleting can’t be undone.`);
+  });
+
   it("never say link, remote access, Home, server, Terminal, transfer or archive, and never shout", () => {
     const banned =
       /\b(link|remote access|private network|place|pair|home|server|terminal|recovery key|epoch|lease|transfer|archive|deployment|seal)\b/iu;
@@ -564,6 +719,15 @@ describe("Why the account's Opensteer can't open", () => {
     // The list's reason wins over a guess, and Opensteer signed out there wins over both.
     expect(reason({ cantOpen: "cloud-stopped", kind: "cloud" })).toBe("cloud-stopped");
     expect(reason({ cantOpen: "asleep", kind: "computer", signedOut: true })).toBe("paused");
+  });
+
+  it("includes the local reset when opening a stopped Cloud Computer", () => {
+    const words = cantOpenWords(null, {
+      cantOpen: "cloud-stopped",
+      cloudReason: "This computer rests until 2027-01-08 00:00 UTC.",
+      kind: "cloud",
+    });
+    expect(words.detail).toContain("your time (2027-01-08 00:00 UTC).");
   });
 
   it("says a stopped Cloud Computer's own reason, and where to get help when one doesn't answer", () => {

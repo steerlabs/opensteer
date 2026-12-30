@@ -12,7 +12,15 @@ import { ControlPlaneError } from "../server/errors.js";
 type Db = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
 
 /** What a Cloud Computer's Home runs: images and installer by digest. */
-export const HomeReleaseSchema = CloudComputerReleaseSchema.merge(CloudComputerBootReleaseSchema);
+export const HomeReleaseSchema = CloudComputerReleaseSchema.merge(
+  CloudComputerBootReleaseSchema,
+).extend({
+  /**
+   * Its installer knows `ownBrowser` in the boot answer, and its two browser images are its own. An
+   * older one reads past that word, and the computer would come up with no browser at all.
+   */
+  ownBrowser: z.literal(true).optional(),
+});
 export type HomeRelease = z.infer<typeof HomeReleaseSchema>;
 
 /**
@@ -133,7 +141,11 @@ export async function homeReleaseHeld(db: Db, version: string): Promise<boolean>
 }
 
 /** The newest named release whose Homes we could bring back. One that no longer fits stays named. */
-async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | undefined> {
+async function newestFollowed(
+  db: Db,
+  read: RestoreRead,
+  needsOwnBrowser: boolean,
+): Promise<HomeRelease | undefined> {
   const rows = await db
     .selectFrom("homeReleases")
     .select("release")
@@ -145,6 +157,7 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
   for (const row of rows) {
     const found = FollowedReleaseSchema.safeParse(row.release);
     if (!found.success || beyondRestore(found.data.restore, read)) continue;
+    if (needsOwnBrowser && !found.data.ownBrowser) continue;
     const { restore: _restore, runner: _runner, wentBack: _wentBack, ...release } = found.data;
     return release;
   }
@@ -156,25 +169,80 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
  * list and could bring a Home of back, or the one in its settings while that is as new or the list
  * is not followed. Never one that somebody holds, wherever it is named: then the last good one, or
  * none. This is the only place that chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
- * don't run it yet, and takes nothing back from the others.
+ * don't run it yet, and takes nothing back from the others. A computer that runs its own browser
+ * is only ever given one that can: with another it would lose that browser without a word.
  */
 export async function findHomeRelease(
   db: Db,
   { release: configured, restoreRead }: HomeReleaseSettings,
+  computer?: { readonly ownBrowser: boolean },
 ): Promise<HomeRelease | undefined> {
-  const held = await homeReleaseHeld(db, configured.version);
-  const followed = restoreRead && (await newestFollowed(db, restoreRead));
-  if (followed && (held || newerVersion(followed.version, configured.version))) return followed;
-  return held ? undefined : configured;
+  const needsOwnBrowser = computer?.ownBrowser === true;
+  const unfit =
+    (await homeReleaseHeld(db, configured.version)) || (needsOwnBrowser && !configured.ownBrowser);
+  const followed = restoreRead && (await newestFollowed(db, restoreRead, needsOwnBrowser));
+  if (followed && (unfit || newerVersion(followed.version, configured.version))) return followed;
+  return unfit ? undefined : configured;
+}
+
+/**
+ * What the operator should know of browsers beside the Home: that new computers get none although
+ * the settings say so, and that those that have one wait for a release. Undefined while all is well.
+ */
+export async function ownBrowserStanding(
+  db: Db,
+  settings: HomeReleaseSettings & {
+    readonly ownBrowser?: true | undefined;
+    /** Set: Cloud Computers are given away, and those never get one at the browser service. */
+    readonly preview?: object | undefined;
+  },
+): Promise<string | undefined> {
+  const { count } = await db
+    .selectFrom("cloudComputers")
+    .select(({ fn }) => fn.countAll<string>().as("count"))
+    .where("ownBrowser", "=", true)
+    .where("tombstonedAt", "is", null)
+    .executeTakeFirstOrThrow();
+  const have = Number(count);
+  if (!settings.ownBrowser && !have) return undefined;
+  const given = await findHomeRelease(db, settings);
+  if (!given || given.ownBrowser) return undefined;
+  const fits = await findHomeRelease(db, settings, { ownBrowser: true });
+  return [
+    `Home ${given.version} cannot run a browser of its own.`,
+    ...(settings.ownBrowser
+      ? [
+          !settings.preview
+            ? "New Cloud Computers get one at the hosted browser service, as before."
+            : fits
+              ? `Cloud Computers given now get ${fits.version} instead.`
+              : "No Cloud Computer can be given until there is one that can.",
+        ]
+      : []),
+    ...(have
+      ? [
+          fits
+            ? `The ${have} that run their own are given ${fits.version} instead.`
+            : `The ${have} that run their own stay on what they have, and none of them can be made anew.`,
+        ]
+      : []),
+  ].join(" ");
 }
 
 /** The release a Cloud Computer is given now. Without one it waits: it is never given a held one. */
 export async function currentHomeRelease(
   db: Db,
   settings: HomeReleaseSettings,
+  computer?: { readonly ownBrowser: boolean },
 ): Promise<HomeRelease> {
-  const release = await findHomeRelease(db, settings);
-  if (!release) throw new ControlPlaneError("unavailable", "Every release for it is held for now.");
+  const release = await findHomeRelease(db, settings, computer);
+  if (!release)
+    throw new ControlPlaneError(
+      "unavailable",
+      computer?.ownBrowser
+        ? "No release that can run its own browser is given out now."
+        : "Every release for it is held for now.",
+    );
   return release;
 }
 
@@ -273,6 +341,7 @@ function buildOf(release: z.infer<typeof buildSchema>): string {
 }
 
 const ownRow = (configured: HomeRelease, now: Date) => ({
+  updateAlarms: "{}",
   release: JSON.stringify(configured),
   sourceSha: null,
   // Not taken from the list. The list can still name it later.

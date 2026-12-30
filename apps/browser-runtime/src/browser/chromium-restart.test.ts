@@ -5,7 +5,7 @@
 import { SurfaceLedger } from "@opensteer/browser-runtime-core";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -133,6 +133,30 @@ it.each(["clean exit", "SIGKILL"] as const)(
       { timeout: 10_000, interval: 50 },
     );
     expect(await evaluate(fresh.cdp, `sessionStorage.getItem("mark")`)).toBeNull();
+  },
+  90_000,
+);
+
+it.runIf(process.platform === "linux")(
+  "opens a saved profile whose last browser ran in another container and was stopped hard",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "os-chromium-restart-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    // What Chromium leaves, under the old container's name. No process has a number this high.
+    await symlink("f7f418cc2abc-4194999", path.join(directory, "SingletonLock"));
+    await symlink("1234567890", path.join(directory, "SingletonCookie"));
+    await symlink(
+      "/tmp/org.chromium.gone/SingletonSocket",
+      path.join(directory, "SingletonSocket"),
+    );
+    const launcher = new PlaywrightChromiumLauncher({
+      executablePath,
+      chromiumSandbox: false,
+      headless: true,
+    });
+    const browser = await launcher.launch(nativeProfileRequest(directory));
+    cleanup.push(() => browser.close());
+    expect(browser.context.pages()).toEqual([]);
   },
   90_000,
 );

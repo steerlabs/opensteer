@@ -42,6 +42,8 @@ export function LinuxWorkspaceSettings({
   workspace,
   personalLinux = false,
   given = false,
+  showTrafficNotice = true,
+  homeSilent = false,
   pending,
   submit,
   readRunning,
@@ -50,6 +52,8 @@ export function LinuxWorkspaceSettings({
   readonly workspace: LinuxWorkspace;
   readonly personalLinux?: boolean;
   readonly given?: boolean;
+  readonly showTrafficNotice?: boolean;
+  readonly homeSilent?: boolean;
   readonly pending: boolean;
   readonly submit: (request: LinuxWorkspaceChangeRequest) => void;
   /** What runs there now, where this window's own Opensteer lives on that computer. */
@@ -84,7 +88,7 @@ export function LinuxWorkspaceSettings({
   useEffect(() => {
     if (confirmingStop && confirmingStop !== stopScope) setConfirmingStop(undefined);
   }, [confirmingStop, stopScope]);
-  const power = personalLinux ? personalComputerPower(workspace) : null;
+  const power = personalLinux ? personalComputerPower(workspace, !waiting && !homeSilent) : null;
   const [linking, setLinking] = useState<LinuxWorkspace["device"]>();
   const [remove, setRemove] = useState<string | null>(null);
   const change = (value: LinuxWorkspaceChangeRequest["change"]) =>
@@ -98,7 +102,8 @@ export function LinuxWorkspaceSettings({
   const { connection, showSshWake } = linuxWorkspaceTools(workspace);
   const setup = state === "available";
   const failed = state === "failed";
-  const sleeping = state === "stopped" && workspace.autoWake;
+  const resting = workspace.trafficToday?.rest;
+  const sleeping = !resting && state === "stopped" && workspace.autoWake;
   const actionClass = power ? "" : "linux-workspace-action";
   const keepRunning = power?.keepRunning ?? "Keep Linux running";
   const availability =
@@ -131,6 +136,19 @@ export function LinuxWorkspaceSettings({
   // Nothing reaches a personal Linux computer from outside, so no key can open it.
   const needKey = setup && !canLink && !personalLinux;
   const reconnect = device === "offline";
+  const detail = resting
+    ? null
+    : power
+      ? powerDetail
+      : failed
+        ? "We couldn’t confirm the state of Linux. It may still be running."
+        : sleeping
+          ? linuxWakeDetail(workspace)
+          : state === "stopped"
+            ? "Start Linux to run tasks or connect again."
+            : setup
+              ? "Install Linux apps, keep projects here and run agents after you close your laptop."
+              : "Opensteer stays online when Linux stops.";
   const stop = (
     <button
       type="button"
@@ -155,22 +173,20 @@ export function LinuxWorkspaceSettings({
           </span>
         }
         detail={
-          power
-            ? powerDetail
-            : failed
-              ? "We couldn’t confirm the state of Linux. It may still be running."
-              : sleeping
-                ? linuxWakeDetail(workspace)
-                : state === "stopped"
-                  ? "Your apps and files are saved. Start Linux to run tasks or connect again."
-                  : setup
-                    ? "Install Linux apps, keep projects here and run agents after you close your laptop."
-                    : "Opensteer stays online when Linux stops."
+          showTrafficNotice && workspace.trafficNotice ? (
+            <>
+              {detail}
+              {detail && <br />}
+              <span role="status">{workspace.trafficNotice}</span>
+            </>
+          ) : (
+            detail
+          )
         }
         action={
           running ? (
             stop
-          ) : state === "stopped" || failed ? (
+          ) : !resting && (state === "stopped" || failed) ? (
             <button
               type="button"
               className="btn btn--primary"
@@ -204,7 +220,7 @@ export function LinuxWorkspaceSettings({
         <SettingsRow
           className={actionClass}
           title={power ? "Shut down if it’s running" : "Stop Linux if it’s running"}
-          detail="Stops programs and SSH sessions. Your saved files stay on disk."
+          detail="Stops programs and SSH sessions."
           action={stop}
         />
       ) : null}
@@ -535,7 +551,7 @@ export function LinuxWorkspaceSettings({
         >
           <p>
             {power?.warning ??
-              "Save your work first. This closes programs and SSH sessions. Files on disk stay available after the next start. Opensteer tasks will wait for you to start Linux."}
+              "Save your work first. This closes programs and SSH sessions. You can lose unsaved work. Opensteer tasks will wait for you to start Linux."}
           </p>
           {activeWorkers > 0 ? (
             <p role="status">

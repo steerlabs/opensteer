@@ -1,3 +1,4 @@
+import { hostAccessAllowed } from "../main-computer/authority.js";
 import { requireDeploymentAddress } from "../database/deployment-addresses.js";
 import {
   recordBrowserGrant,
@@ -102,12 +103,21 @@ export class PersonalRemoteAccountService {
   readonly #database: Kysely<ControlPlaneDatabaseSchema>;
   readonly #issuer: string;
 
+  readonly #mayOpen:
+    ((accountId: ControlPlaneAccountId, deploymentId: DeploymentId) => Promise<void>) | undefined;
+
   constructor(input: {
     readonly auth: ControlPlaneAuth;
     readonly database: Kysely<ControlPlaneDatabaseSchema>;
     readonly issuer: URL;
     readonly operationCipher: PersonalAccountLinkOperationCipher;
+    /** Throws while this person may not go into that Opensteer, whichever app or page asks. */
+    readonly mayOpen?: (
+      accountId: ControlPlaneAccountId,
+      deploymentId: DeploymentId,
+    ) => Promise<void>;
   }) {
+    this.#mayOpen = input.mayOpen;
     this.#auth = input.auth;
     this.#database = input.database;
     this.#issuer = input.issuer.origin;
@@ -771,6 +781,7 @@ export class PersonalRemoteAccountService {
         "deploymentConnect.generation as connectGeneration",
         "deploymentConnect.accessRoute as accessRoute",
       ])
+      .where(hostAccessAllowed())
       .where("deployments.id", "=", request.expectedAuthority.deploymentId)
       .where("deployments.id", "=", deploymentId)
       .where("deployments.ownerAccountId", "=", ownerAccountId)
@@ -779,6 +790,7 @@ export class PersonalRemoteAccountService {
     if (current.reachability !== "routed" || current.lifecycle !== "active") {
       throw new ControlPlaneError("forbidden", "Personal Host remote access is unavailable");
     }
+    await this.#mayOpen?.(ownerAccountId, deploymentId);
     assertStoredAuthority(
       current,
       request.expectedAuthority,

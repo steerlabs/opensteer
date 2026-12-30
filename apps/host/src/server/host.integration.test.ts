@@ -40,6 +40,8 @@ import {
   type ThreadAccessMode,
   type UserId,
   everythingAgentGrant,
+  aiPlanMakers,
+  planSignInOff,
 } from "@opensteer/core";
 import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
 import { companyOf, keepServices, stopKeptService, type OpensteerStore } from "@opensteer/database";
@@ -2499,6 +2501,10 @@ describe("durable harness catalogs", () => {
     readonly stateKind?: "ambient" | "isolated";
     /** The company's key of the profile, when it gave it. */
     readonly providedBy?: string;
+    /** Makers whose plan is off, as the Account last said. */
+    readonly aiPlansOff?: readonly string[];
+    /** This Home's Cloud Computer, where it runs on one. */
+    readonly cloudComputer?: EnvironmentId;
   }) {
     const runnerId = options.resourcePlace?.runnerId ?? createId("runner");
     const environment = {
@@ -2831,6 +2837,14 @@ describe("durable harness catalogs", () => {
       updateHarnessInstance,
       server: createHostServer({
         requestResponseVault: {} as never,
+        ...(options.aiPlansOff ? { aiPlansOff: () => options.aiPlansOff! } : {}),
+        ...(options.cloudComputer
+          ? {
+              managedWorkspace: {
+                identify: async () => ({ environmentId: options.cloudComputer!, canWake: false }),
+              } as never,
+            }
+          : {}),
 
         agentTools: {} as never,
         authenticator: {
@@ -4004,6 +4018,62 @@ describe("durable harness catalogs", () => {
       } finally {
         await app.close();
       }
+    }
+  });
+
+  it("starts no plan sign-in that is off on its Cloud Computer, and every other as ever", async () => {
+    const start = async (options: Partial<Parameters<typeof harnessCatalogServer>[0]>) => {
+      const fixture = harnessCatalogServer({
+        authenticationState: () => ({ status: "ready" }),
+        catalog: authenticationRequiredCatalog,
+        connected: true,
+        environmentKind: "main",
+        reconcileHarnesses: async () => [readyCatalog],
+        ...options,
+      });
+      const app = await fixture.server;
+      try {
+        const response = await injectHarnessAuthentication(
+          app,
+          "POST",
+          environmentId,
+          harnessInstanceId,
+        );
+        return { asked: fixture.manageHarnessAuthentication.mock.calls.length, response };
+      } finally {
+        await app.close();
+      }
+    };
+    const everyMaker = [...aiPlanMakers];
+    const refused = await start({ aiPlansOff: everyMaker, cloudComputer: environmentId });
+    expect(refused.response.statusCode).toBe(409);
+    expect(refused.response.json()).toMatchObject({ error: { message: planSignInOff } });
+    expect(refused.asked).toBe(0);
+
+    const key = HarnessInstanceCatalogSchema.parse({
+      ...authenticationRequiredCatalog,
+      setupMethods: [
+        {
+          connectionSlot: "primary",
+          inputLabel: "API key",
+          kind: "secret-input",
+          label: "API key",
+          methodId: "subscription",
+        },
+      ],
+    });
+    for (const untouched of [
+      // Nothing is off: the owner's own Cloud Computer hears of no maker.
+      { cloudComputer: environmentId },
+      // A key, where every plan is off.
+      { aiPlansOff: everyMaker, catalog: key, cloudComputer: environmentId },
+      // A Mac or somebody's own server, and a Mac joined to a Cloud Computer.
+      { aiPlansOff: everyMaker },
+      { aiPlansOff: everyMaker, cloudComputer: createId("environment") },
+    ]) {
+      const { asked, response } = await start(untouched);
+      expect(response.statusCode).toBe(200);
+      expect(asked).toBeGreaterThan(0);
     }
   });
 

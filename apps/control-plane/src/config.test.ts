@@ -158,6 +158,28 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       sales: "invited",
       notReadyAfterMinutes: 30,
     });
+    expect(config.cloudComputers?.arrivalsFrom).toBeUndefined();
+    const arrivals = (flag: string, from?: string) =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_ARRIVALS_OFF: flag,
+        ...(from
+          ? {
+              OPENSTEER_CLOUD_COMPUTER_PREVIEW_JSON: JSON.stringify({
+                from,
+                contact: "help@example.com",
+                freeUntil: "2030-03-07",
+                extraUsdADay: 5,
+              }),
+            }
+          : {}),
+      }).cloudComputers?.arrivalsFrom;
+    expect(arrivals("", "2030-01-08")).toBeUndefined();
+    expect(arrivals("0")).toBeUndefined();
+    expect(() => arrivals("1")).toThrow(/PREVIEW_JSON/u);
+    expect(() => arrivals("1", "2030-02-30")).toThrow(/PREVIEW_JSON/u);
+    expect(() => arrivals("yes")).toThrow(/ARRIVALS_OFF/u);
+    expect(arrivals("1", "2030-01-08")).toEqual(new Date("2030-01-08T00:00:00Z"));
     expect(config.cloudComputers?.heartbeatUrl).toBeUndefined();
     const restoreRead = {
       database: "0001_initial",
@@ -177,6 +199,16 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(watched?.sales).toBe("open");
     expect(watched?.notReadyAfterMinutes).toBe(45);
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
+    // Off unless somebody turns it on, and only where agents have a computer of their own.
+    expect(config.cloudComputers).not.toHaveProperty("ownBrowser");
+    const own = (settings: Record<string, string>) =>
+      loadCloudComputerConfig({
+        ...files,
+        OPENSTEER_CLOUD_COMPUTER_OWN_BROWSER: "true",
+        ...settings,
+      });
+    expect(own({ OPENSTEER_CLOUD_COMPUTER_PERSONAL_LINUX: "true" })?.ownBrowser).toBe(true);
+    expect(() => own({})).toThrow(/OWN_BROWSER needs OPENSTEER_CLOUD_COMPUTER_PERSONAL_LINUX/u);
     // With nothing for sale no Stripe setting is needed, and nobody can know the webhook's secret.
     const stripeless = () =>
       loadCloudComputerConfig({
@@ -187,6 +219,51 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(stripeless()?.stripeWebhookSecret).toMatch(/^whsec_[0-9a-f]{64}$/u);
     expect(stripeless()?.stripeWebhookSecret).not.toBe(stripeless()?.stripeWebhookSecret);
     expect(stripeless()?.payments).toBe(false);
+    expect(stripeless()).not.toHaveProperty("preview");
+    const given = (preview: object) =>
+      loadCloudComputerConfig({
+        ...files,
+        OPENSTEER_CLOUD_COMPUTER_PREVIEW_JSON: JSON.stringify(preview),
+      })?.preview;
+    const preview = {
+      contact: "help@example.com",
+      extraUsdADay: 5,
+      freeUntil: "2030-03-07",
+      from: "2030-01-08",
+    };
+    const previewWithoutExtras = {
+      contact: "help@example.com",
+      freeUntil: "2030-03-07",
+      from: "2030-01-08",
+    };
+    expect(given(preview)).toEqual(preview);
+    expect(given(previewWithoutExtras)).toEqual(previewWithoutExtras);
+    expect(given(previewWithoutExtras)?.extraUsdADay).toBeUndefined();
+    expect(
+      loadCloudComputerConfig({
+        ...files,
+        OPENSTEER_CLOUD_COMPUTER_PREVIEW_JSON: JSON.stringify(previewWithoutExtras),
+      })?.aiPlansOff,
+    ).toBeUndefined();
+    expect(() => given({ ...preview, freeUntil: "March" })).toThrow(/PREVIEW_JSON/u);
+    expect(() => given({ ...preview, extraUsdADay: 0 })).toThrow(/PREVIEW_JSON/u);
+    expect(() => given({ ...preview, extraUsdADay: "five" })).toThrow(/PREVIEW_JSON/u);
+    // Every maker's plan can be signed in to until it is named, for computers made since that day.
+    const plansOff = (makers: string, since: object | null = preview) =>
+      loadCloudComputerConfig({
+        ...files,
+        ...(since ? { OPENSTEER_CLOUD_COMPUTER_PREVIEW_JSON: JSON.stringify(since) } : {}),
+        OPENSTEER_CLOUD_COMPUTER_AI_PLANS_OFF: makers,
+      })?.aiPlansOff;
+    expect(plansOff("")).toBeUndefined();
+    expect(plansOff("", null)).toBeUndefined();
+    expect(plansOff("claude, chatgpt,other")).toEqual({
+      makers: ["claude", "chatgpt", "other"],
+      from: new Date("2030-01-08T00:00:00.000Z"),
+    });
+    // A slip in a name, or no day to go by, stops the start instead of leaving sign-ins open.
+    expect(() => plansOff("clause")).toThrow(/AI_PLANS_OFF/u);
+    expect(() => plansOff("claude", null)).toThrow(/PREVIEW_JSON/u);
     // All of them or none: with a key the others must be there, for sale or not.
     for (const sales of ["invited", "open", "closed"])
       expect(() =>
@@ -310,6 +387,7 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     ).toBe(longDomain);
     for (const [name, value] of [
       ["OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON", "{"],
+      ["OPENSTEER_CLOUD_COMPUTER_RELEASE_HOLDERS_JSON", '["unknown"]'],
       ["OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON", "{"],
       ["OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON", "{}"],
       ["OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES", "2"],

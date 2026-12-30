@@ -1,11 +1,19 @@
-import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
+import {
+  isPlayableMedia,
+  opensAsPage,
+  pageHasScripts,
+  pageLinkHelp,
+  pageLinkSummary,
+  pageWithoutScripts,
+  visualMediaType,
+} from "@opensteer/shared/transcriptMedia";
 import { TranscriptMedia } from "../markdown/transcript-media.js";
 import { TranscriptVisual } from "../markdown/transcript-visual.js";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
 import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
-import type { FileSource } from "@opensteer/protocol";
+import type { FileSource, PageLinks } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Image } from "expo-image";
 import { feedbackActions } from "@opensteer/client/feedback";
@@ -30,6 +38,7 @@ import {
 import { shareFileBytes } from "../platform/attachment-draft-files.js";
 import { DeploymentGate, useAttachedHost } from "../screens/deployment-gate.js";
 import { color, radius, space, type } from "../theme.js";
+import { CopyableAddressText } from "../ui/copyable-address-text.js";
 import { TopBandRow, useContentInsets } from "../ui/pane.js";
 import { AppText, monoFontFamily, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
@@ -103,6 +112,14 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
   }, [attempt, client, params.threadId, readyRevision, source]);
   const waking = useFileWakeNotice(client, params.threadId, shown.status === "loading");
   const file = shownFile(shown);
+  // A link to a line of it means the code.
+  const page =
+    shown.status === "ok" &&
+    shown.preview.kind === "text" &&
+    opensAsPage(shown) &&
+    params.line === undefined &&
+    client.getSnapshot().transcriptMediaAvailable === true;
+  const [asCode, setAsCode] = useState(false);
   const path = source.kind === "path" ? source.path : null;
   const name = file?.name ?? baseName(path) ?? "Attachment";
   const imageSource =
@@ -168,6 +185,13 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
               </Text>
             ) : null}
           </View>
+          {page ? (
+            <HeaderAction
+              icon={asCode ? "eye" : "doc.text"}
+              label={asCode ? "Show page" : "Show code"}
+              onPress={() => setAsCode((value) => !value)}
+            />
+          ) : null}
           {file?.preview.kind === "image" ? (
             <HeaderAction
               icon="square.on.square"
@@ -220,16 +244,22 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
           />
         </View>
       ) : file === null ? null : file.preview.kind === "text" ? (
-        <>
-          {file.preview.truncated ? (
-            <Banner text="Only the start of this file is shown. Share it to see all of it." />
-          ) : null}
-          <TextLines
-            endLine={params.endLine ?? params.line ?? null}
-            line={params.line ?? null}
-            text={file.preview.text}
-          />
-        </>
+        page && !asCode ? (
+          <TranscriptImageContext value={{ client, threadId: params.threadId }}>
+            <WebPage
+              code={<Code params={params} preview={file.preview} />}
+              hasScripts={pageHasScripts(file.preview.text)}
+              links={file.preview.pageLinks}
+              onStale={retry}
+              revision={file.resource.revision}
+              truncated={file.preview.truncated}
+              source={source}
+              title={file.name}
+            />
+          </TranscriptImageContext>
+        ) : (
+          <Code params={params} preview={file.preview} />
+        )
       ) : file.mediaType === visualMediaType &&
         source.kind === "attachment" &&
         client.getSnapshot().transcriptMediaAvailable ? (
@@ -272,13 +302,95 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
   );
 }
 
+/** The page itself, which runs nothing. An earlier Home serves none: then its code. */
+function WebPage(props: {
+  readonly code: ReactNode;
+  readonly hasScripts: boolean;
+  readonly links: PageLinks | undefined;
+  readonly onStale: () => void;
+  readonly revision: string;
+  readonly truncated: boolean;
+  readonly source: FileSource;
+  readonly title: string;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const { links } = props;
+  const served = useAssetImage(props.source, "media");
+  if (served.unsupported || (served.failed && !served.offline)) return props.code;
+  if (served.image && served.image.revision !== props.revision)
+    return (
+      <SecondaryButton
+        compact
+        label={`Reload ${props.title}`}
+        onPress={() => {
+          // The phone keeps this page mounted while reopening the file. Its address may be older.
+          served.reload();
+          props.onStale();
+        }}
+      />
+    );
+  return (
+    <>
+      {props.hasScripts ? <Banner text={pageWithoutScripts} /> : null}
+      <TranscriptVisual
+        key={props.revision}
+        fill
+        revision={props.revision}
+        source={props.source}
+        title={props.title}
+      />
+      <View style={[styles.banner, styles.linkHelp]}>
+        <AppText role="caption" style={styles.bannerText} tone="soft">
+          {pageLinkHelp}
+        </AppText>
+        {links ? (
+          <SecondaryButton
+            compact
+            label={expanded ? "Hide links" : "Show links"}
+            onPress={() => setExpanded(!expanded)}
+          />
+        ) : null}
+      </View>
+      {expanded && links ? (
+        <ScrollView style={styles.linkList} contentContainerStyle={styles.linkContent}>
+          {links.addresses.map((address) => (
+            <CopyableAddressText key={address} style={styles.code} value={address} />
+          ))}
+          <AppText role="caption" tone="soft">
+            {pageLinkSummary(links, props.truncated)}
+          </AppText>
+        </ScrollView>
+      ) : null}
+    </>
+  );
+}
+
+function Code(props: {
+  readonly params: FileViewerParams;
+  readonly preview: { readonly text: string; readonly truncated: boolean };
+}): ReactNode {
+  const { params, preview } = props;
+  return (
+    <>
+      {preview.truncated ? (
+        <Banner text="Only the start of this file is shown. Share it to see all of it." />
+      ) : null}
+      <TextLines
+        endLine={params.endLine ?? params.line ?? null}
+        line={params.line ?? null}
+        text={preview.text}
+      />
+    </>
+  );
+}
+
 function shownFile(shown: Shown) {
   return shown.status === "ok" ? shown : shown.status === "unreachable" ? shown.cached : null;
 }
 
 function HeaderAction(props: {
   readonly disabled?: boolean;
-  readonly icon: "square.and.arrow.up" | "xmark" | "square.on.square";
+  readonly icon: "doc.text" | "eye" | "square.and.arrow.up" | "square.on.square" | "xmark";
   readonly label: string;
   readonly onPress: () => void;
 }): ReactNode {
@@ -485,6 +597,9 @@ const styles = StyleSheet.create({
     paddingVertical: space[8],
   },
   bannerText: { flex: 1 },
+  linkHelp: { borderTopColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
+  linkList: { flexGrow: 0, maxHeight: "40%" },
+  linkContent: { gap: space[12], paddingHorizontal: space[16], paddingVertical: space[8] },
   failed: { flex: 1, justifyContent: "center", padding: space[24] },
   line: { paddingHorizontal: space[16], paddingVertical: space[4] },
   code: {

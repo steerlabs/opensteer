@@ -47,6 +47,42 @@ import { jsonValue } from "./store-primitives.js";
 const hour = 60 * 60 * 1_000;
 
 describeStore("The main computer's one fact: may this Home start work", (it) => {
+  it("leaves an unnamed task alone across restart until this Home may work again", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const { threadId } = await startRunFixture("title-after-restart");
+    await database
+      .updateTable("threads")
+      .where("id", "=", threadId)
+      .set({ titleSource: "provisional" })
+      .execute();
+    const names = async () =>
+      (await store.listThreadNamingCandidates()).some(({ id }) => id === threadId);
+    const input = () => store.getThreadNamingInput(threadId);
+    const renew = () =>
+      recordLeaseRenewed(database, {
+        leaseUntil: new Date(Date.now() + hour),
+        renewedAt: new Date(),
+      });
+    // Self-hosted, with no main-computer row.
+    expect(await names()).toBe(true);
+    expect(await input()).toMatchObject({ threadId });
+    await ensureMainComputerRow(database);
+    await renew();
+    expect(await input()).toMatchObject({ threadId });
+    // Restart clears even an unexpired lease. Neither a scan nor an already queued title can run.
+    await endLease(database);
+    expect(await names()).toBe(false);
+    expect(await input()).toBeNull();
+    // A late renewal, on a Mac or a Cloud Computer, lets that same job go ahead.
+    await renew();
+    expect(await names()).toBe(true);
+    expect(await input()).toMatchObject({ threadId });
+    await sealMainComputer(database, { transferId: "title-move", at: new Date() });
+    expect(await input()).toBeNull();
+  });
+
   it("holds queued Runs, never fails them, while the lease is out, sealed or moved, and lets them go after", async ({
     storeFixture,
   }) => {
@@ -109,9 +145,17 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     });
 
     // Sealed: held; unsealed by another transfer: still held; by its own: free again.
+    const sealedAt = new Date(Date.now() - 300_000);
+    await sealMainComputer(database, { transferId: "transfer-1", at: sealedAt });
     await sealMainComputer(database, { transferId: "transfer-1", at: new Date() });
     expect(await listed()).toBe(false);
-    expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("moving");
+    const sealed = await readMainComputer(database);
+    expect(sealed?.sealedAt).toEqual(sealedAt);
+    expect(mainComputerStatus(sealed, sealedAt.getTime() + 300_000)).toMatchObject({
+      state: "moving",
+      pausedForMs: 300_000,
+    });
+    expect(mainComputerStatus(sealed, sealedAt.getTime() - 1)?.pausedForMs).toBe(0);
     await expect(
       sealMainComputer(database, { transferId: "transfer-2", at: new Date() }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -119,6 +163,11 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(await listed()).toBe(false);
     expect(await unsealMainComputer(database, "transfer-1")).toBe(true);
     expect(await listed()).toBe(true);
+    expect(mainComputerStatus(await readMainComputer(database))).not.toHaveProperty("pausedForMs");
+    const next = new Date();
+    await sealMainComputer(database, { transferId: "transfer-2", at: next });
+    expect((await readMainComputer(database))?.sealedAt).toEqual(next);
+    expect(await unsealMainComputer(database, "transfer-2")).toBe(true);
 
     // Moved: final, whatever is written after.
     await recordSuperseded(database, { epoch: 2, at: new Date() });
@@ -250,8 +299,18 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         .flatMap(({ changes }) => changes)
         .filter(({ entityKind }) => entityKind === "main-computer");
       for (const row of rows) held = row.value;
-      // Resuming always ends where reading everything again would.
-      expect(held).toEqual(fresh.snapshot.mainComputer);
+      // Resuming always ends where reading everything again would, aside from live pause elapsed ms.
+      const stripElapsed = (value: unknown) => {
+        if (!value || typeof value !== "object") return value;
+        const { pausedForMs: _, ...rest } = value as MainComputerStatus;
+        return rest;
+      };
+      expect(stripElapsed(held)).toEqual(stripElapsed(fresh.snapshot.mainComputer));
+      if (fresh.snapshot.mainComputer?.state === "moving") {
+        const fromReplay = (held as MainComputerStatus | undefined)?.pausedForMs;
+        expect(fromReplay).toEqual(expect.any(Number));
+        expect(fresh.snapshot.mainComputer.pausedForMs).toBeGreaterThanOrEqual(fromReplay!);
+      }
       return rows.map(({ value }) => (value as MainComputerStatus).state);
     };
     const renew = (leaseUntil = new Date(Date.now() + hour)) =>
@@ -292,6 +351,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(await told(sealMainComputer(database, { transferId: "t", at: new Date() }))).toEqual([
       "moving",
     ]);
+    expect(await told(sealMainComputer(database, { transferId: "t", at: new Date() }))).toEqual([]);
     expect(await told(move({ step: "backing-up", fraction: 0.5 }))).toEqual(["moving"]);
     expect(held).toMatchObject({ change: { step: "backing-up", fraction: 0.5 } });
     expect(await told(recordDeclinedCloudComputer(database, "cc_other"))).toEqual([]);

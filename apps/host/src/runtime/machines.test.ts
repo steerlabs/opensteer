@@ -276,6 +276,20 @@ describe("Machines projection", () => {
     });
   });
 
+  it("doesn't offer to remove the Home's own browser, which nobody could add again", () => {
+    const revocable = (allowedModules: MachineRunnerInput["allowedModules"]) =>
+      projectMachines({
+        apps: new Map(),
+        access: new Map(),
+        deploymentOwnsMainComputer: true,
+        pendingRunners: [],
+        threadsByEnvironment: new Map(),
+        runners: [runner({ allowedModules })],
+      })[0]?.revocable;
+    expect(revocable(["browser"])).toBe(false);
+    expect(revocable(["agents", "browser"])).toBe(true);
+  });
+
   it("keeps a revoked computer out of the list entirely", () => {
     expect(
       projectMachines({

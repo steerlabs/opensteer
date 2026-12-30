@@ -1,6 +1,8 @@
+import { supportEmail } from "@opensteer/control-plane-protocol";
+import { MockHostClient } from "@opensteer/client/mock";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createId,
   harnessUsageLimitFailureCode,
@@ -279,6 +281,66 @@ describe("AgentTranscript", () => {
       expect(markup).not.toContain("turn-notice__actions");
       expect(markup).not.toContain("sending again may work");
     }
+  });
+
+  it("links only the latest full-disk failure on the current Cloud Computer to settings", () => {
+    const endedAt = "2026-08-16T10:01:00.000Z";
+    const message = `The computer's disk was full when this ran. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`;
+    const code = "cloud_computer_disk_full";
+    const client = new MockHostClient({ latencyMs: 0 });
+    const base = client.getSnapshot();
+    const thread = base.threads[0]!;
+    const snapshot = (
+      homeKind: "mac" | "cloud-computer",
+      latestRunCompletedAt: string | null = endedAt,
+    ) => ({
+      ...base,
+      identityConfig: { ...base.identityConfig!, homeKind },
+      threads: [
+        { ...thread, latestRunCompletedAt, latestRunStatus: "failed" as const, failureCode: code },
+      ],
+    });
+    const state = vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot("cloud-computer"));
+    const show = (reason: string, text: string) =>
+      renderToStaticMarkup(
+        <MemoryRouter>
+          <AgentTranscript
+            attachmentReader={client}
+            threadId={thread.id}
+            entries={[
+              run({
+                status: "failed",
+                endedAt,
+                error: { code: reason, message: text, ownerMessage: text, retryable: false },
+              }),
+            ]}
+          />
+        </MemoryRouter>,
+      );
+    const local = show(
+      "runner_execution_error",
+      "This computer's disk is full. Free some space on it.",
+    );
+    expect(local).toContain("Free some space on it.");
+    expect(local).not.toContain("mailto:");
+    expect(show(code, "Write to somebody@example.test.")).not.toContain("mailto:");
+    const full = show(code, message);
+    expect(full).toContain(`href="mailto:${supportEmail}"`);
+    expect(full).toContain('href="/settings/account/cloud-computer"');
+    expect(full).toContain("disk was full");
+    expect(full).not.toMatch(/disk is full|try again|sending again/iu);
+    for (const current of [
+      snapshot("mac"),
+      snapshot("cloud-computer", "2026-08-16T10:04:00.000Z"),
+      snapshot("cloud-computer", null),
+    ]) {
+      state.mockReturnValue(current);
+      const history = show(code, message);
+      expect(history).toContain("disk was full");
+      expect(history).toContain(`href="mailto:${supportEmail}"`);
+      expect(history).not.toContain('href="/settings/account/cloud-computer"');
+    }
+    client.dispose();
   });
 
   it("says stopping could not be confirmed instead of Run failed when termination is unproven", () => {

@@ -100,6 +100,97 @@ integration("the release a Cloud Computer is given", () => {
   };
   const said = (event: string) => f.logs.filter((line) => line.includes(event));
 
+  it("sounds each alarm once with no fallback and counts two different named Homes", async () => {
+    const [first, second] = [await sold(), await sold()];
+    const away = `cc_${randomUUID()}`;
+    await noteConfiguredRelease(database, config.release, f.now);
+    const failure = {
+      lastUpdate: {
+        result: "rolled-back",
+        at: reportTime(f.now),
+        fromVersion: "1.2.2",
+        toVersion: config.release.version,
+      },
+      updateFailure: "release",
+    };
+    const choose = (...ids: string[]) => Object.assign(config, { releaseHolders: ids });
+    try {
+      choose(first.id);
+      for (const home of [first, second, first, second]) {
+        expect((await home.post(failure)).statusCode).toBe(204);
+        expect(await given()).toBe(config.release.version);
+      }
+      expect(said("account.cloud_computer.unhealthy")).toHaveLength(2);
+      choose(first.id, away);
+      await first.post(failure);
+      choose(second.id, away);
+      await second.post(failure);
+      await second.post(failure);
+      expect(await given()).toBe(config.release.version);
+      choose(first.id, second.id);
+      await first.post(failure);
+      expect(await given()).toBeNull();
+      expect(said("account.cloud_computer.unhealthy")).toHaveLength(2);
+      expect(said("account.home_release.refused")).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(config, "releaseHolders");
+    }
+  });
+
+  it("sounds one alarm per Home, build and cause across checks and Host reports", async () => {
+    const { post } = await sold();
+    const alarms = () => said("account.cloud_computer.unhealthy");
+    const update = (result: string, toVersion = "1.2.9") => ({
+      result,
+      at: reportTime(f.now),
+      fromVersion: "1.2.3",
+      toVersion,
+    });
+    const tell = async (payload: object) => expect((await post(payload)).statusCode).toBe(204);
+    const failed = (result: string, updateFailure: string, version?: string) =>
+      tell({ lastUpdate: update(result, version), updateFailure });
+    await name("1.2.9");
+    Object.assign(config, { releaseHolders: [] });
+    try {
+      await Promise.all([failed("failed", "local"), failed("failed", "local")]);
+      minutes(3);
+      await failed("failed", "local");
+      await failed("not-retried", "local");
+      expect(alarms()).toHaveLength(1);
+      expect(alarms()[0]).toContain("local");
+      const lastUpdate = update("not-retried");
+      const seen = { firstSeenAt: lastUpdate.at, lastSeenAt: lastUpdate.at, count: 1 };
+      const echo = {
+        code: "update.failed",
+        ...seen,
+        fields: { updateTarget: "home", updateResult: lastUpdate.result },
+      };
+      const health = { schema: 1, home: "cloud-computer", version: "1.2.3", lastUpdate };
+      await tell({ ...health, problems: [echo] });
+      expect(alarms()).toHaveLength(1);
+      await tell({ ...health, problems: [echo, { code: "backup.overdue", ...seen, fields: {} }] });
+      expect(JSON.parse(alarms()[1]!).codes).toEqual(["backup.overdue"]);
+      await failed("rolled-back", "release");
+      await failed("not-retried", "release");
+      expect(alarms()).toHaveLength(3);
+      await name("1.2.10");
+      await failed("not-retried", "release", "1.2.10");
+      await failed("not-retried", "release", "1.2.10");
+      expect(alarms()).toHaveLength(4);
+      await operator("home-release-hold", "1.2.10", "replace the build");
+      await operator("home-release-unhold", "1.2.10");
+      minutes(3);
+      await name("1.2.10");
+      const fresh = { ...health, lastUpdate: update("not-retried", "1.2.10"), problems: [echo] };
+      await tell(fresh);
+      await tell(fresh);
+      await failed("not-retried", "release", "1.2.10");
+      expect(alarms()).toHaveLength(5);
+    } finally {
+      Reflect.deleteProperty(config, "releaseHolders");
+    }
+  });
+
   it.each(["rolled-back", "failed", "not-retried"])(
     "holds the offered release once when two Homes fail to update to it at the same time (%s)",
     async (result) => {

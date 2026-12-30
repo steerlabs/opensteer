@@ -669,15 +669,24 @@ export class OpensteerStore {
     readonly runnerKind: "main" | "local" | "managed";
     /** A temporary computer: it exists only while it is connected. */
     readonly ephemeral?: boolean;
+    /** The Home's own browser, beside it: the one enrollment that holds `homeBrowserGrant`. */
+    readonly homeBrowser?: true;
     readonly tokenHash: string;
   }): Promise<RunnerEnrollmentIssuanceRecord> {
     return runnerStore.createRunnerEnrollment(this.#database, input);
+  }
+  async ensureHomeBrowserEnrollment(
+    input: Parameters<typeof runnerStore.ensureHomeBrowserEnrollment>[1],
+  ): Promise<{ readonly living: boolean }> {
+    return runnerStore.ensureHomeBrowserEnrollment(this.#database, input);
   }
   async enrollRunnerConnection(input: {
     readonly descriptor: RunnerDescriptor;
     readonly enrollmentTokenHash: string;
     readonly publicKeyFingerprint: string;
     readonly publicKeyPem: string;
+    /** It did not come straight from a program on the Home's own computer. */
+    readonly remote?: boolean;
   }): Promise<RunnerConnectionRecord> {
     return runnerStore.enrollRunnerConnection(this.#database, this.#links, input);
   }
@@ -737,8 +746,17 @@ export class OpensteerStore {
   ) {
     return browserSessionStore.ensureEngineSignInProfile(this.#database, input, onInserted);
   }
-  seedPersonalBrowserProfile(name: string, onInserted?: (ownerId: UserId) => Promise<void>) {
-    return browserSessionStore.seedPersonalBrowserProfile(this.#database, name, onInserted);
+  seedPersonalBrowserProfile(
+    name: string,
+    onInserted?: (ownerId: UserId) => Promise<void>,
+    besideHome?: boolean,
+  ) {
+    return browserSessionStore.seedPersonalBrowserProfile(
+      this.#database,
+      name,
+      onInserted,
+      besideHome,
+    );
   }
   getStoredBrowserProfile(profileId: BrowserProfileId, ownerId: UserId) {
     return browserSessionStore.getStoredBrowserProfile(this.#database, profileId, ownerId);

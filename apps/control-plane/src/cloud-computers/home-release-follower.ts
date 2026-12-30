@@ -35,6 +35,10 @@ const releaseListSchema = z.object({
     restore: RestoreReadSchema,
     guard: z.unknown().optional(),
     runner: ReleasedRunnerSchema.optional(),
+    // The images of a browser beside the Home. A release that names them knows how to run it.
+    ownBrowser: z
+      .object({ "browser-runtime": z.string(), "browser-egress": z.string() })
+      .optional(),
   }),
 });
 
@@ -112,7 +116,7 @@ export async function followHomeReleases(options: FollowerOptions) {
     .onConflict((conflict) => {
       const update = conflict
         .column("version")
-        .doUpdateSet({ lookedAt: now, ...outcome })
+        .doUpdateSet({ lookedAt: now, updateAlarms: "{}", ...outcome })
         .where("homeReleases.state", "=", "refused");
       return outcome.namedAt ? update : update.where("homeReleases.namedAt", "is", null);
     })
@@ -163,7 +167,7 @@ async function check(options: FollowerOptions, version: string) {
   }
   const beyond = beyondRestore(home.restore, options.restoreRead);
   if (beyond) throw new Refusal(beyond);
-  for (const [name, image] of Object.entries(home.images))
+  for (const [name, image] of Object.entries({ ...home.images, ...home.ownBrowser }))
     await requireImage(options, name, version, image);
   if (home.runner && home.runner.sha256 !== assets["opensteer-runner-linux-amd64.tar.gz"])
     throw new Refusal("Its list names two different Runners.");
@@ -174,7 +178,8 @@ async function check(options: FollowerOptions, version: string) {
       installerUrl: `${files}/opensteer-home.sh`,
       installerSha256: assets["opensteer-home.sh"],
       // A Cloud Computer never fetches the other names. They stay what the settings say.
-      images: { ...options.configured.images, ...home.images },
+      images: { ...options.configured.images, ...home.images, ...home.ownBrowser },
+      ...(home.ownBrowser ? { ownBrowser: true as const } : {}),
       restore: home.restore,
       ...(home.runner ? { runner: home.runner } : {}),
     } satisfies z.infer<typeof FollowedReleaseSchema>,

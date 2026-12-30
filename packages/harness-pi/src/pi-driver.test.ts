@@ -1487,6 +1487,30 @@ describe("Pi sessions", () => {
     await fixture.adapter.close();
   });
 
+  it.each([
+    ["INCLUDED_AI_LIMIT", false],
+    ["INCLUDED_AI_ENDED", false],
+    ["503 INCLUDED_AI_LIMIT", true],
+  ] as const)(
+    "keeps an ordinary provider's error and retry decision for %s",
+    async (message, retryable) => {
+      const fixture = await setup({ scenario: `provider-error:${message}` });
+      const session = await fixture.adapter.startSession(fixture.context);
+      try {
+        const observer = observe(session.events);
+        await session.execute(fixture.turn("Go"));
+        expect((await observer.waitFor("run.failed")).data).toMatchObject({
+          code: "pi_harness_error",
+          message,
+          retryable,
+        });
+      } finally {
+        await session.stop();
+        await fixture.adapter.close();
+      }
+    },
+  );
+
   it("reports an authentication error as a harness failure and a 503 as retryable", async () => {
     const auth = await setup({ scenario: "auth-error" });
     const authSession = await auth.adapter.startSession(auth.context);

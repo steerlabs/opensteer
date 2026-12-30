@@ -25,6 +25,7 @@ import { createPublicKey, randomUUID, type KeyObject } from "node:crypto";
 import { PlaywrightChromiumLauncher } from "./browser/playwright-launcher.js";
 import { readBrowserRuntimeConfig } from "./config.js";
 import { acquireProfileRootLock } from "./profile-root-lock.js";
+import { relayedBrowserModule } from "./relayed-browser-module.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
@@ -264,23 +265,12 @@ async function startBrowserRelay(options: {
       bootId,
       capabilities: [],
       modules: {
-        browser: {
+        browser: relayedBrowserModule({
+          capabilities,
+          headless: options.headless,
+          passkeys: options.passkeys,
           runtimeId: options.runtimeId,
-          ...capabilities,
-          stateImport: true,
-          stateExport: true,
-          siteStorage: true,
-          fileStaging: true,
-          cdpBoundary: 1,
-          ...(options.headless ? { editing: 2 as const, clipboard: true } : {}),
-          sharedControl: 1,
-          navigationVersion: 1,
-          navigationAttributionVersion: 1,
-          tabRestoreVersion: 1,
-          surfaceState: 1,
-          popupFollowVersion: 1,
-          ...(options.passkeys ? { passkeys: options.passkeys } : {}),
-        },
+        }),
       },
       name: options.name,
       runnerId: current.runnerId,

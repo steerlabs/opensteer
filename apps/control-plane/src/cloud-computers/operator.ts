@@ -1,21 +1,30 @@
 import { secondFleet } from "./browser-fleet.js";
 import { ofFleet, readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
-import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import {
+  CloudComputerIdSchema,
+  ControlPlaneAccountIdSchema,
+} from "@opensteer/control-plane-protocol";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ControlPlaneError } from "../server/errors.js";
 import { billingErrorDetails } from "./billing-error.js";
 import { BrowserTermsSchema, type BrowserOnly } from "./browser-only.js";
-import type { CloudComputerStore } from "./store.js";
+import { lapseDeletesAt, type CloudComputerStore } from "./store.js";
 
 const forTheirs = "--for-their-opensteer";
 const beside = "--beside=";
 
 export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.js <command>
 
+  Set OPENSTEER_OPERATOR_ID and OPENSTEER_OPERATOR_REASON for changes.
+  Missing details are recorded as "not given".
+  Use a short reason or ticket reference without secrets or personal details.
+
   list | show <id>
+  stop <account-id> | unstop <account-id>
+    Ends all sign-ins and pauses the computer. Releasing the stop keeps other holds.
   suspend <id> <reason> | unsuspend <id> | delete <id>
   reissue-bootstrap <id>
   egress-list | egress-import <restricted-json-file> | egress-remove <exit-id>
@@ -34,6 +43,26 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     list                                  the settings, who is in, whose time ends within 14 days,
                                           who is stopped, invited and waiting, and which stopped
                                           browsers no machine has handed back yet
+                                          waiting lists people waiting for a browser.
+                                          waitingForComputer follows the order on the page.
+                                          since is when they joined. A missing address means
+                                          there is no verified address to write to.
+                                          invitedAt is the day the gift was set down. Check sent
+                                          mail because we do not record whether a letter went out.
+                                          In endingSoon, what is either browser or computer.
+                                          giftDates gives dates for letters even during a hold.
+                                          Check asOf for the read time. Use earliestDeleteAt before
+                                          take-back and deleteAt afterwards. Check missing dates
+                                          before writing. These dates alone never release a hold.
+                                          giftsToTakeBack shows the last free UTC day and any overdue
+                                          gifts. Wait until takeBackAt before using the command.
+                                          earliestDeleteAt assumes you take it back then or now,
+                                          whichever comes later.
+                                          giftsToDelete waits 30 days after free use ends.
+                                          If the recorded take-back or billing lapse comes later,
+                                          the 30 days start with the later event.
+                                          Check for extensions and open file requests before acting.
+                                          Run the listed commands without the browser-only prefix.
     terms <version>                       the version of the terms whoever comes in agrees to
     set <places> <browsers-each> <days>   for how many people there is room, and how many browsers
                                           (1 to 8) each may have, and how long they may stay, who
@@ -55,6 +84,8 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
                                           is stopped by their address, named twice
     delete <person>                       their browsers and everything in them, for good
     pause | unpause                       the same as stop for everybody, and nobody comes in
+  arrivals <account-id-or-email> on|off
+    Allow this Account to bring an Opensteer into the cloud, or remove its exception.
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
     Who may buy a Cloud Computer.
   give <account-id-or-email> | give <email> <the same email>
@@ -68,7 +99,10 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     old, name it with --beside=<deployment-id>, once for each: it stays where it is and is not
     counted this time. Refused for one that ever kept a lease or has an address.
   take-back <computer-id>
-    Ends a given one. It is turned off, kept 30 days, then deleted. Until then, give brings it back.
+    Ends a given one. It stays off. Moving away early never shortens the 30 days after free use
+    ends. If you take it back later, count 30 days from the recorded take-back. Repeating the
+    command leaves the date alone. Older records can show a later take-back when the command
+    was repeated before the upgrade. Keep that later date. Until deletion, give brings it back.
     One that Opensteer moved away from is off already, and its person can turn it on again. After
     this they can't.
   lease-show | lease-release <holder>
@@ -85,7 +119,7 @@ own that nobody has opened yet. In this order:
   1. suspend <computer-id> <reason>
      This turns its Opensteer off. It can stay on while it has no exit and egress-list shows no
      free one: then nobody can open its browser. Give it the exit after step 4, and leave out 5.
-  2. browser-take-over <computer-id> <browser-id>   writes nothing, answers a "key"
+  2. browser-take-over <computer-id> <browser-id>   answers a "key" without replacing the browser
   3. close the browser on the service it comes from, then restore its disk on this one, with that
      "key" in browser.json in place of the one in it. A wrong key is taken there without a word, and
      then nothing opens the browser.
@@ -100,6 +134,58 @@ Input files (keep mode 0600, delete temp files afterwards):
     is one that the second browser service knows, with "fleet":"s" beside the rest.
   backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
   backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}`;
+
+async function listAccess(store: BrowserOnly) {
+  const { gifts, asOf, ...list } = await store.list();
+  const tomorrow = new Date(asOf);
+  tomorrow.setUTCHours(24, 0, 0, 0);
+  const giftDates = [];
+  const giftsToTakeBack = [];
+  const giftsToDelete = [];
+  for (const gift of gifts) {
+    const { address, computerId, endsAt, takenBackAt, billingLapsedAt, held } = gift;
+    const takeBackAt = endsAt && new Date(endsAt);
+    takeBackAt?.setUTCHours(24, 0, 0, 0);
+    const earliestDeleteAt =
+      takeBackAt && !takenBackAt
+        ? lapseDeletesAt({ ...gift, takenBackAt: asOf > takeBackAt ? asOf : takeBackAt })
+        : null;
+    const deleteAt = takenBackAt && billingLapsedAt ? lapseDeletesAt(gift) : null;
+    giftDates.push({
+      address,
+      computerId,
+      endsAt,
+      takeBackAt,
+      takenBackAt,
+      earliestDeleteAt,
+      deleteAt,
+      held,
+    });
+
+    if (held) continue;
+    if (gift.canTakeBack && !takenBackAt && endsAt && endsAt < tomorrow && takeBackAt) {
+      giftsToTakeBack.push({
+        address,
+        computerId,
+        endsAt,
+        takeBackAt,
+        earliestDeleteAt,
+        overdueSince: asOf >= takeBackAt ? takeBackAt : null,
+        command: "take-back " + computerId,
+      });
+    }
+    if (gift.state === "suspended" && deleteAt && deleteAt <= asOf) {
+      giftsToDelete.push({
+        address,
+        computerId,
+        stoppedAt: billingLapsedAt,
+        deleteAt,
+        command: "delete " + computerId,
+      });
+    }
+  }
+  return { ...list, asOf, giftDates, giftsToTakeBack, giftsToDelete };
+}
 
 async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly string[]) {
   const [person] = args;
@@ -131,10 +217,44 @@ async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly stri
     if (what === "delete") return store.deleteFor(person);
   }
   if (!args.length) {
-    if (what === "list") return store.list();
+    if (what === "list") return listAccess(store);
     if (what === "pause" || what === "unpause") return store.pause(what === "pause");
   }
   throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+}
+
+/** A command's name and, where supplied, its opaque target. Never store the argument list. */
+export function operatorAction([verb, subject, detail]: readonly string[]) {
+  if (!verb || !/^[a-z][a-z-]{0,39}$/u.test(verb))
+    throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+  if (
+    [
+      "list",
+      "show",
+      "egress-list",
+      "backup-list",
+      "invitations",
+      "lease-show",
+      "home-releases",
+      "checkout-list",
+    ].includes(verb) ||
+    (verb === "browser-only" && subject === "list")
+  )
+    return undefined;
+  if (verb === "browser-only") {
+    if (!subject || !/^[a-z-]{1,20}$/u.test(subject))
+      throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+    const id = ControlPlaneAccountIdSchema.safeParse(detail).data;
+    return [verb, subject, id].filter(Boolean).join(" ");
+  }
+  if (verb === "home-release-hold" || verb === "home-release-unhold")
+    return subject && /^\d+\.\d+\.\d+$/u.test(subject) ? `${verb} ${subject}` : verb;
+  const id =
+    CloudComputerIdSchema.safeParse(subject).data ??
+    ControlPlaneAccountIdSchema.safeParse(subject).data;
+  if (verb === "arrivals" && (detail === "on" || detail === "off"))
+    return [verb, id, detail].filter(Boolean).join(" ");
+  return id ? `${verb} ${id}` : verb;
 }
 
 export async function runCloudComputerOperator(
@@ -145,7 +265,16 @@ export async function runCloudComputerOperator(
   if (action === "list" && !subject) result = await store.operatorList();
   else if (action === "browser-only")
     result = await runBrowserOnly(store.browserOnly, subject ? [subject, ...args] : []);
-  else if (action === "egress-import" && subject && !args.length) {
+  else if ((action === "stop" || action === "unstop") && subject && !args.length)
+    result = await store.setAccountStopped(
+      ControlPlaneAccountIdSchema.parse(subject),
+      action === "stop",
+    );
+  else if (action === "arrivals") {
+    if (!subject || args.length !== 1 || (args[0] !== "on" && args[0] !== "off"))
+      throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+    result = await store.arrivals(subject, args[0] === "on");
+  } else if (action === "egress-import" && subject && !args.length) {
     const { fleet, registration } = ofFleet(readFleetRegistration(subject));
     result = await store.egressOf(fleet).import(registration);
   } else if (action === "egress-list" && !subject)

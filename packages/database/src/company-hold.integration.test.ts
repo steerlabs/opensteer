@@ -3,7 +3,11 @@ import { expect, vi } from "vitest";
 import { writeCompanyConnection } from "./company-connection-store.js";
 import { companyOf } from "./company.js";
 import { putCompanyInForce } from "./company.test-support.js";
-import { homeWaitingReason } from "./main-computer-store.js";
+import {
+  ensureMainComputerRow,
+  homeWaitingReason,
+  recordLeaseRenewed,
+} from "./main-computer-store.js";
 import { assertHomeMayStartWork, homeWorkHeldAtClaim, homeWorkWaiting } from "./resource-access.js";
 import { describeStore } from "./store.integration.test-support.js";
 
@@ -71,7 +75,7 @@ describeStore("A company that holds new work", (it) => {
     expect(await homeWorkWaiting(database)).toBeUndefined();
   });
 
-  it("alone holds a chat's name, which a main computer without its lease never did", async ({
+  it("keeps a name on hold after lease renewal until the company releases it", async ({
     storeFixture,
   }) => {
     const { database, store, createRunFixture, enqueueHumanTrigger } = storeFixture;
@@ -87,11 +91,22 @@ describeStore("A company that holds new work", (it) => {
       .set({ titleSource: "provisional" })
       .where("id", "=", threadId)
       .execute();
-    await database
-      .insertInto("mainComputer")
-      .values({ singletonKey: "primary", leaseUntil: null } as never)
-      .execute();
-    expect((await homeWorkWaiting(database))?.standing).toBe("waiting-to-confirm");
+    const expectHeld = async (standing: "waiting-to-confirm" | "company") => {
+      expect((await homeWorkWaiting(database))?.standing).toBe(standing);
+      expect(await store.getThreadNamingInput(threadId)).toBeNull();
+      expect(await store.listThreadNamingCandidates()).toEqual([]);
+    };
+
+    await ensureMainComputerRow(database);
+    await expectHeld("waiting-to-confirm");
+    await writeCompanyConnection(database, { server, heldBecause: "New work waits." }, new Date());
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    await expectHeld("company");
+
+    await writeCompanyConnection(database, { heldBecause: null }, new Date());
     expect(await store.getThreadNamingInput(threadId)).toMatchObject({
       request: "Plan the summer",
     });

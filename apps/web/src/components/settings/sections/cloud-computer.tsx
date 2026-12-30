@@ -208,7 +208,11 @@ export function CloudComputerPage() {
       ) : null}
       {screen.kind === "offer" ? (
         <>
-          {screen.deleted ? <Notice live>{cloudWords("cloud.deleted")}</Notice> : null}
+          {screen.deleted ? (
+            <Notice live>
+              {cloudWords(screen.deletedGiven ? "cloud.deleted.given" : "cloud.deleted")}
+            </Notice>
+          ) : null}
           {screen.waiting ? (
             <Notice live>
               <div>
@@ -449,19 +453,17 @@ function ComputerStatus({
   const [confirming, setConfirming] = useState<"suspend" | "delete" | null>(null);
   const [typed, setTyped] = useState("");
   const { snapshot, hostClient } = useShell();
-  const { cloudVersion, cloudDisk, workspaceLow } = useProblemReport(
+  const { cloudVersion, cloudDisk, cloudSpace } = useProblemReport(
     here ? hostClient : null,
     usePageVisible(),
   );
-  const space =
-    cloudDisk === "85-95" || cloudDisk === "over-95"
-      ? "Space is low. Clear unused files from Agent home."
-      : null;
   // Personal Ubuntu already names its state beside its own power control.
   const workspace =
     computer.personalLinux && computer.workspace?.state === "available" ? null : computer.workspace;
   const showStatus =
     !here || !computer.personalLinux || !workspace || computer.silent || computer.lapse;
+  const statusNotice =
+    showStatus && computer.personalLinux ? computer.workspace?.trafficNotice : undefined;
   const busy = pending !== null;
   const remove = cloudComputerDeleteInput(computer.id, typed);
   const workspaceFailure = computer.workspace && workspaceAction && actionFailure;
@@ -472,20 +474,22 @@ function ComputerStatus({
           <CopyBlock label={cloudWords("cloud.address")} value={computer.address} />
         </div>
       ) : null}
-      <SettingsRow
-        mark={
-          <span
-            aria-hidden
-            className={`status-dot status-dot--${dotTone(computer.browserIp.tone)}`}
-          />
-        }
-        title={`${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`}
-        detail={computer.browserIp.detail}
-      />
+      {computer.browserIp && (
+        <SettingsRow
+          mark={
+            <span
+              aria-hidden
+              className={`status-dot status-dot--${dotTone(computer.browserIp.tone)}`}
+            />
+          }
+          title={`${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`}
+          detail={computer.browserIp.detail}
+        />
+      )}
       {!here && computer.region ? (
         <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />
       ) : null}
-      {cloudDisk && <SettingsRow title="Home disk" detail={diskRange[cloudDisk]} />}
+      {cloudDisk && <SettingsRow title="Opensteer's disk" detail={diskRange[cloudDisk]} />}
     </>
   );
   const status = (
@@ -501,7 +505,12 @@ function ComputerStatus({
             {computer.status.reason ? (
               <span className="card__row-detail">{computer.status.reason}</span>
             ) : null}
-            {computer.transferFrom ? (
+            {statusNotice && (
+              <span className="card__row-detail" role="status">
+                {statusNotice}
+              </span>
+            )}
+            {computer.transferFrom && !computer.given ? (
               <span className="card__row-detail">{cloudWords("cloud.move.paying")}</span>
             ) : null}
             {computer.lapse ? <span className="card__row-detail">{computer.lapse}</span> : null}
@@ -529,13 +538,15 @@ function ComputerStatus({
       {here ? (
         <SectionHeader
           title={cloudVersion?.title ?? cloudWords("cloud.shortTitle")}
-          lead={[
-            cloudVersion?.detail,
-            space,
-            workspaceLow ? "Ubuntu is almost full. Ask an agent what you can clear." : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
+          lead={
+            cloudSpace ? (
+              <span style={{ whiteSpace: "pre-line" }}>
+                {[cloudVersion?.detail, cloudSpace].filter(Boolean).join("\n\n")}
+              </span>
+            ) : (
+              cloudVersion?.detail
+            )
+          }
         />
       ) : computer.address ? (
         <ReadyActions
@@ -552,6 +563,8 @@ function ComputerStatus({
           key={`${computer.id}:${workspace.revision}`}
           computerId={computer.id}
           workspace={workspace}
+          showTrafficNotice={!statusNotice}
+          homeSilent={Boolean(computer.silent)}
           given={!!computer.given}
           personalLinux={Boolean(computer.personalLinux)}
           pending={busy}
@@ -597,7 +610,7 @@ function ComputerStatus({
               title="Connection details"
               icon="globe"
               status={computer.region}
-              attention={computer.browserIp.tone !== "good"}
+              attention={computer.browserIp !== null && computer.browserIp.tone !== "good"}
             >
               {details}
             </SettingsDisclosure>
@@ -682,9 +695,9 @@ function ComputerStatus({
           }
         >
           <p>
-            {computer.personalLinux
-              ? "This stops running work, closes sessions and erases the extra computers. Saved files and installed apps stay on disk. You can lose unsaved work. Connected agents lose access until you resume."
-              : cloudWords("cloud.suspend.body")}
+            {cloudWords(
+              computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body",
+            )}
           </p>
         </Dialog>
       ) : null}
@@ -713,10 +726,16 @@ function ComputerStatus({
           }
         >
           <p>
-            {computer.personalLinux
-              ? "Your Ubuntu computer, installed apps, files and extra computers will be deleted. Save any work you need to another computer first."
-              : cloudWords("cloud.delete.linux")}{" "}
-            {cloudWords(computer.given ? "cloud.delete.app" : "cloud.delete.details")}
+            {computer.given ? (
+              cloudWords("cloud.delete.given")
+            ) : (
+              <>
+                {computer.personalLinux
+                  ? "Your Ubuntu computer, installed apps, files and extra computers will be deleted. Save any work you need to another computer first."
+                  : cloudWords("cloud.delete.linux")}{" "}
+                {cloudWords("cloud.delete.details")}
+              </>
+            )}
           </p>
           <label className="field">
             <span className="field__label">{cloudWords("cloud.delete.typeToConfirm")}</span>
@@ -855,7 +874,7 @@ function ReadyActions({
  * The Cloud Computer on a Home's own page: offered on a Mac Home; on a networked Home,
  * shown only when it is the person's Cloud Computer, with its status; never on a server.
  */
-export function HomeCloudComputerRow() {
+export function HomeCloudComputerRow({ status }: { readonly status?: string | undefined }) {
   const { desktopDeployment, snapshot } = useShell();
   const exposure = snapshot.identityConfig?.exposure;
   if (exposure !== "networked")
@@ -864,10 +883,16 @@ export function HomeCloudComputerRow() {
         <CloudComputerEntryRow />
       </SettingsGroup>
     );
-  return <NetworkedHomeCloudRow deploymentId={desktopDeployment?.id ?? null} />;
+  return <NetworkedHomeCloudRow deploymentId={desktopDeployment?.id ?? null} status={status} />;
 }
 
-function NetworkedHomeCloudRow({ deploymentId }: { readonly deploymentId: string | null }) {
+function NetworkedHomeCloudRow({
+  deploymentId,
+  status,
+}: {
+  readonly deploymentId: string | null;
+  readonly status: string | undefined;
+}) {
   const account = useCloudComputerAccount();
   const cloud = useCloudComputer(account);
   const screen = cloud.screen;
@@ -877,7 +902,7 @@ function NetworkedHomeCloudRow({ deploymentId }: { readonly deploymentId: string
     <SettingsGroup heading={null} headingId="device-home-cloud">
       <SettingsRow
         title={cloudWords("cloud.entry.title")}
-        detail={screen.computer.status.label}
+        detail={status ?? screen.computer.status.label}
         action={
           <Link className="btn btn--small" to={cloudComputerPath}>
             {cloudWords("cloud.status.title")}

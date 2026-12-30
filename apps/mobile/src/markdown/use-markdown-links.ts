@@ -24,22 +24,35 @@ function exactLinkPattern(href: string): string {
   return `^${href.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`;
 }
 
-function fileChipLabel(file: Extract<ReturnType<typeof classifyHref>, { kind: "file" }>["file"]): {
+function fileChipLabel(
+  file: Extract<ReturnType<typeof classifyHref>, { kind: "file" }>["file"],
+  written?: string,
+  keepOccurrenceLabel = false,
+): {
   readonly icon: ReferenceIconName;
-  readonly label: string;
+  readonly label?: string;
 } {
   const name = file.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? file.path;
   const position =
     file.line === undefined
       ? ""
       : `:${file.line}${file.column === undefined ? (file.endLine === undefined ? "" : `-${file.endLine}`) : `:${file.column}`}`;
+  if (file.path.includes(" ")) {
+    if (keepOccurrenceLabel) return { icon: fileIcon(name) };
+    const cleaned = written?.replaceAll("\u001e", "").replaceAll("\u001f", "").trim();
+    const text =
+      cleaned && position && cleaned.endsWith(position)
+        ? cleaned.slice(0, -position.length)
+        : cleaned;
+    return { icon: fileIcon(name), label: `${text || file.path}${position}` };
+  }
   return { icon: fileIcon(name), label: `${name}${position}` };
 }
 
 interface ResolvedChip {
   readonly gone: boolean;
   readonly icon: ReferenceIconName;
-  readonly label: string;
+  readonly label?: string;
 }
 
 /**
@@ -60,30 +73,40 @@ function useResolvedChips(
     const entries: {
       readonly href: string;
       readonly fallback: string;
+      multipleLabels: boolean;
       readonly kind: "file" | "reference";
       readonly reference?: Extract<ClassifiedHref, { kind: "reference" }>["reference"];
       readonly file?: Extract<ClassifiedHref, { kind: "file" }>["file"];
     }[] = [];
     if (navigation === null) return entries;
-    const seen = new Set<string>();
+    const byUrl = new Map<string, (typeof entries)[number]>();
     for (const link of links) {
-      if (seen.has(link.url)) continue;
-      seen.add(link.url);
+      const existing = byUrl.get(link.url);
+      if (existing) {
+        if (link.label.trim() !== existing.fallback.trim()) existing.multipleLabels = true;
+        continue;
+      }
       const parsed = classifyHref(link.url);
       if (parsed.kind === "reference") {
-        entries.push({
+        const entry = {
           href: link.url,
           fallback: link.label,
-          kind: "reference",
+          multipleLabels: false,
+          kind: "reference" as const,
           reference: parsed.reference,
-        });
+        };
+        byUrl.set(link.url, entry);
+        entries.push(entry);
       } else if (parsed.kind === "file") {
-        entries.push({
+        const entry = {
           href: link.url,
           fallback: link.label,
-          kind: "file",
+          multipleLabels: false,
+          kind: "file" as const,
           file: parsed.file,
-        });
+        };
+        byUrl.set(link.url, entry);
+        entries.push(entry);
       }
     }
     return entries;
@@ -126,8 +149,9 @@ function useResolvedChips(
       return classified
         .map((entry) => {
           if (entry.kind === "file") {
-            const { icon, label } = fileChipLabel(entry.file!);
-            return `${entry.href}\u001f0\u001f${icon}\u001f${label}`;
+            const written = entry.fallback === entry.href ? undefined : entry.fallback;
+            const { icon, label } = fileChipLabel(entry.file!, written, entry.multipleLabels);
+            return `${entry.href}\u001f0\u001f${icon}\u001f${label ?? ""}`;
           }
           const ref = entry.reference!;
           if (ref.kind === "tab") {
@@ -159,7 +183,7 @@ function useResolvedChips(
         map.set(href, {
           gone: goneFlag === "1",
           icon: icon as ReferenceIconName,
-          label,
+          ...(label === "" ? {} : { label }),
         });
       }
     }
@@ -188,15 +212,12 @@ export function useMarkdownLinks(
   // Merge synchronously extracted links (frame 1) with native-reported links (including bare autolinks).
   const links = useMemo<readonly PreparedLink[]>(() => {
     if (nativeLinks.length === 0) return initialLinks;
-    const byUrl = new Map<string, PreparedLink>();
-    for (const link of initialLinks) {
-      if (!byUrl.has(link.url)) byUrl.set(link.url, link);
-    }
+    const initialUrls = new Set(initialLinks.map((link) => link.url));
+    const extra: PreparedLink[] = [];
     for (const link of nativeLinks) {
-      if (!byUrl.has(link.url))
-        byUrl.set(link.url, { label: link.label || link.url, url: link.url });
+      if (!initialUrls.has(link.url)) extra.push({ label: link.label || link.url, url: link.url });
     }
-    return [...byUrl.values()];
+    return extra.length === 0 ? initialLinks : [...initialLinks, ...extra];
   }, [initialLinks, nativeLinks]);
 
   const labels = useMemo(() => {
@@ -237,7 +258,7 @@ export function useMarkdownLinks(
     for (const [href, chip] of chips) {
       const iconUri = referenceIconUri(chip.icon);
       content[href] = {
-        label: chip.label,
+        ...(chip.label === undefined ? {} : { label: chip.label }),
         ...(iconUri === undefined
           ? {}
           : {

@@ -19,6 +19,7 @@ import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import {
   deviceAccess,
+  lendsOnlyItsBrowser,
   runnerSupportsComputerUse,
   sameRunnerAuxiliaryFence,
 } from "@opensteer/protocol";
@@ -36,8 +37,10 @@ import {
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
+import { OwnBrowserDoor } from "./own-browser-door.js";
 import { computerName } from "@opensteer/shared/computerName";
 import { SystemFolder } from "@opensteer/shared/systemFolder";
+import { includedDelivery, loadHomeAiPolicy } from "../agents/included-ai.js";
 import { CompanyAccounts } from "../company/company-accounts.js";
 import { runnerRefused } from "../company/company-limits.js";
 import { CompanyPlugins } from "../company/company-plugins.js";
@@ -79,7 +82,12 @@ import {
 } from "../agents/background-work.js";
 import { sendServiceStops } from "../agents/kept-services.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
-import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  minThreadAccessMode,
+  raisedBeforeEffect,
+  TabIdSchema,
+} from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
 import { resolvePublicAddress } from "@opensteer/access";
@@ -441,6 +449,8 @@ import {
   writeTransferArchive,
 } from "../main-computer/transfer-archive.js";
 import { exportDeployment } from "../transfer/deployment-transfer.js";
+import { NotOnlyOursError } from "../transfer/archived-rows.js";
+import { assertOnlyOwnTables } from "../transfer/own-tables.js";
 import {
   AgentHomeHandover,
   arrivedAgentHome,
@@ -827,6 +837,7 @@ export async function createHostRuntime(
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
+  let included: ReturnType<typeof includedDelivery> | undefined;
   let companyAccounts: CompanyAccounts | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
   let pluginService: PluginService | undefined;
@@ -839,6 +850,8 @@ export async function createHostRuntime(
     pluginUpdates?.wake();
     browserProfileSeeder?.wake();
   };
+  /** Lets the browser beside this Home in, once there is an owner for it to belong to. */
+  let ownBrowserDoor: OwnBrowserDoor | undefined;
   let pluginOAuth: PluginOAuthService | undefined;
   let pluginExecutions: PluginExecutions | undefined;
   let localProviders: HostProviders | undefined;
@@ -1131,7 +1144,19 @@ export async function createHostRuntime(
     // Centralizes startup display-catalog retention across ALL recording paths
     // (startup SWR, first-turn dispatch, convergence, admin refresh, invalidation)
     // while execution dispatch receives live errors and invalidation/discard drops retention.
+    const aiPolicy = await loadHomeAiPolicy(
+      personalConfig.environmentId,
+      config.managedHome?.personalLinux
+        ? {
+            dataDirectory,
+            deploymentId: deployment.id,
+            computerId: config.managedHome.cloudComputerId,
+          }
+        : undefined,
+    );
+    const { policyFor } = aiPolicy;
     const harnessCatalogs = createStartupReadyCatalogStore(store, {
+      filter: aiPolicy.filter,
       onTransientErrorSuppressed: (harnessInstanceId) => {
         catalogConvergence?.owe(harnessInstanceId);
       },
@@ -1415,6 +1440,7 @@ export async function createHostRuntime(
               void initializePersonal()
                 .then(() => questions?.now())
                 .catch(reportMutationFailure);
+              ownBrowserDoor?.wake();
               void leaseKeeper?.renewNow();
               homeProblems.afterManagedClaim();
             },
@@ -1859,8 +1885,18 @@ export async function createHostRuntime(
         browser
           .reconcileStandardCdpLeases(runnerId, relayId, reconcile)
           .catch(reportBrowserUsageError),
-      onPlacementChanged: () => {
+      onPlacementChanged: (runnerId): void => {
         connectionMaintenance?.wake();
+        if (ownBrowserDoor?.starting) {
+          const stream = browserRelay.stream(runnerId);
+          if (
+            stream &&
+            lendsOnlyItsBrowser(stream.identity.allowedModules) &&
+            runnerBrowsers.placements([runnerId]).some((place) => place.available)
+          )
+            ownBrowserDoor.endStartup();
+        }
+        if (config.initialBrowserRunnerEnrollmentToken) browserProfileSeeder?.wake();
         announceResources("browser-placement", "browser-availability", "tab");
       },
     });
@@ -3567,6 +3603,18 @@ export async function createHostRuntime(
         token: config.initialMessagingRunnerEnrollmentToken,
       });
     }
+    const browserToken = config.initialBrowserRunnerEnrollmentToken;
+    if (browserToken) {
+      // Whatever is wrong with it, the Home starts.
+      ownBrowserDoor = new OwnBrowserDoor({
+        onStartingChanged: () => announceResources("browser-availability"),
+        owner: () => personalDeploymentOwner(database),
+        open: (ownerId) =>
+          runnerAuthenticator.ensureConfiguredBrowserEnrollment({ ownerId, token: browserToken }),
+        onError: reportMutationFailure,
+      });
+      ownBrowserDoor.wake();
+    }
     /** Who owns a module stream once the registry has stopped tracking it. */
     const auxiliaryModuleOwners: {
       readonly [Module in RunnerAuxiliaryModule]: (
@@ -3591,6 +3639,8 @@ export async function createHostRuntime(
       void naming?.reconcile().catch(reportThreadNamingError);
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
+    /** The Account's last word (`HostLeaseResponse.aiPlansOff`), for a Cloud Computer. */
+    let aiPlansOff: readonly string[] = [];
     const runnerChanged = (readinessOnly = false) =>
       resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
@@ -4178,6 +4228,7 @@ export async function createHostRuntime(
         onAttached: runnerAttachedReaction(
           (identity) => {
             managedWorkspace?.attached(identity);
+            if (identity.environmentIds.includes(personalConfig.environmentId)) included?.wake();
             liveText.followReaders();
             void sendBackgroundWorkStops(database, runners).catch(reportMutationFailure);
             void sendServiceStops(database, runners).catch(reportMutationFailure);
@@ -4238,7 +4289,10 @@ export async function createHostRuntime(
             temporaryComputers.connected(identity.runnerId, identity.connectionGeneration);
             pluginWorkMode(identity);
             await initializePersonal();
-            if (identity.runnerKind === "main") questions?.now();
+            if (identity.runnerKind === "main") {
+              questions?.now();
+              included?.wake();
+            }
             // A computer is online the moment it registers, whatever its
             // inventory reconciliation goes on to do.
             runnerChanged();
@@ -5011,13 +5065,6 @@ export async function createHostRuntime(
     });
     const reportThreadNamingError = (error: unknown) =>
       console.error("Thread naming failed", error);
-    naming = new ThreadNaming({
-      store,
-      catalogs: harnessCatalogs,
-      runners,
-
-      onError: reportThreadNamingError,
-    });
     const pluginVersions = async (ownerUserId: UserId) => [
       ...(await pluginStore.packages(ownerUserId)).map(({ id, name, digest }) => ({
         pluginId: id,
@@ -5029,6 +5076,7 @@ export async function createHostRuntime(
     ];
     const automationSecrets = new AutomationSecrets(integrationVault);
     const dispatcher = new HostCommandDispatcher({
+      includedPolicy: policyFor,
       companyAccountSettled: (id) => companyAccounts?.isSettled(id) === true,
       automationSecrets,
       catalogs: harnessCatalogs,
@@ -5399,6 +5447,24 @@ export async function createHostRuntime(
       onError: reportMutationFailure,
       ...(options.executionClock ? { clock: options.executionClock } : {}),
     });
+    if (managedWorkspace && config.managedHome?.personalLinux) {
+      included = includedDelivery({
+        store,
+        runners,
+        catalogs: harnessCatalogs,
+        definitions: administrationCatalogs,
+        authentication: harnessAuthenticationCoordinator,
+        environmentId: personalConfig.environmentId,
+        isComputer: async (owner) =>
+          (await managedWorkspace.identify(database, owner))?.environmentId ===
+          personalConfig.environmentId,
+        current: aiPolicy.current,
+        changed: () => {
+          void runnerChanged();
+          wakeExecutionCoordinator();
+        },
+      });
+    }
     const setUpAccounts = companyAccounts;
     store.company.subscribe(() => {
       // Which accounts, models, modes and devices may be used is read with the limits.
@@ -6146,6 +6212,9 @@ export async function createHostRuntime(
         continueOnMainComputer: (...task) => movedWork.continueTask(...task),
         followingWork: movedWork,
         takingOver: () => movedWork.takingOver,
+        aiPlansOff: () => aiPlansOff,
+        includedPolicy: policyFor,
+        aiCatalogPending: aiPolicy.pending,
         resumeRestore: async (restoreId) => {
           await resumeAfterRestore(database, restoreId, skipRestoredPluginSchedules);
           waitingForResume = false;
@@ -6250,6 +6319,7 @@ export async function createHostRuntime(
         signBrowserSourceInvitation: (bytes) =>
           sign(null, bytes, keys.privateKey).toString("base64url"),
         browserAttachPublicKeys,
+        ...(ownBrowserDoor ? { ownBrowserDoor } : {}),
         browserRelay,
         wakeDispatch: () => wakeExecutionCoordinator(),
         deviceAsks: deviceAskReconciler,
@@ -6509,7 +6579,6 @@ export async function createHostRuntime(
       movedWork.wake();
       await ui.wake();
     });
-    void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
     // server (neither the desktop app's nor a Cloud Computer's) has none and is never held by one.
@@ -6551,7 +6620,6 @@ export async function createHostRuntime(
       void watchService?.deploymentChanged().catch((error: unknown) => {
         app.log.warn({ err: error }, "Watch reconciliation failed after main computer wake");
       });
-      // Names wait only for the company.
       void naming?.reconcile().catch(reportThreadNamingError);
     };
     // The cooperative pause before a move (driven by changing the main computer).
@@ -6646,6 +6714,14 @@ export async function createHostRuntime(
               );
               requireReadyMoveDevice(machines, resolved.deviceId, copying(resolved.deviceId));
             }
+            // The other computer asks the same once everything here rests. Only a clear answer keeps
+            // a move from beginning.
+            const { databaseUrl, postgresBinDirectory: binDirectory } = config;
+            if (binDirectory)
+              await assertOnlyOwnTables({ binDirectory, databaseUrl }).catch((error: unknown) => {
+                if (error instanceof NotOnlyOursError) throw raisedBeforeEffect(error);
+                reportMainComputerError("The Home's tables couldn't be looked at")(error);
+              });
             return resolved;
           },
           targetGone: (target) => mainComputerTargetGone(database, target),
@@ -6716,10 +6792,37 @@ export async function createHostRuntime(
               ?.offer(computer)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
           },
+          ...(config.managedHome?.personalLinux ? { beforeAiLease: aiPolicy.beforeLease } : {}),
+          onIncludedAi: (lease) => {
+            const { changed, refresh } = aiPolicy.receive(lease);
+            if (changed) announceResources("environment", "harness-catalog");
+            if (refresh.length && catalogConvergence) {
+              for (const id of refresh) catalogConvergence.owe(id);
+              void catalogConvergence
+                .settled()
+                .then(() => naming?.reconcile())
+                .catch(reportThreadNamingError);
+            }
+            included?.wake();
+          },
+          onAiPlansOff: (plans) => {
+            if (plans.join() === aiPlansOff.join()) return;
+            aiPlansOff = plans;
+            void runnerChanged();
+          },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })
       : undefined;
     await leaseKeeper?.start();
+    // Even a Runner that connected during startup cannot name a task on a lease left on disk.
+    naming = new ThreadNaming({
+      store,
+      catalogs: harnessCatalogs,
+      runners,
+      includedPolicy: policyFor,
+      onError: reportThreadNamingError,
+    });
+    void naming.reconcile().catch(reportThreadNamingError);
     // A restored Home asks its company nothing before its owner resumes it. What the company said
     // last is in force all the time (`company.load`).
     if (!leaseKeeper?.superseded)
@@ -6746,7 +6849,7 @@ export async function createHostRuntime(
     });
     browserProfileSeeder = BrowserProfileSeeder.forHome(
       options.defaultBrowserProfileName,
-      Boolean(config.managedHome),
+      Boolean(config.managedHome && !config.initialBrowserRunnerEnrollmentToken),
       {
         seed: (name) => browser.seedPersonalBrowserProfile(name),
         onError: (error) =>
@@ -6980,6 +7083,7 @@ export async function createHostRuntime(
         });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
+        included?.close();
         managedWorkspace?.close();
         deviceAskReconciler?.close();
         await step("company", () => company.close());
@@ -7050,6 +7154,7 @@ export async function createHostRuntime(
         await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
+        await step("the browser beside the Home", () => ownBrowserDoor?.close());
         stopFollowingCompany?.();
         await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());
@@ -7092,11 +7197,13 @@ export async function createHostRuntime(
     await closeTemporaryComputers?.();
     hostedHome?.close();
     await browserProfileSeeder?.close();
+    await ownBrowserDoor?.close();
     stopFollowingCompany?.();
     await pluginUpdates?.close();
     await pluginService?.close();
     await pluginExecutions?.close();
     await taskQuestions?.close();
+    included?.close();
     await companyAccounts?.close();
     await administrationCatalogs?.close();
     await notificationDispatcher?.close();

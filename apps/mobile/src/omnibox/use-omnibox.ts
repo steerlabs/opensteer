@@ -22,6 +22,7 @@ import { orderDevices } from "@opensteer/client/computers";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import {
   useBrowserChoice,
+  useBrowserStart,
   useHostSelector,
   usePlaceList,
   useSearchSuggestions,
@@ -79,6 +80,7 @@ export interface OmniboxSources {
 
 export interface Omnibox {
   readonly browsing: boolean;
+  readonly cancelWait: () => void;
   readonly choice: BrowserIdentityChoice;
   readonly choose: (result: StartPageResult) => void;
   readonly dismiss: () => void;
@@ -114,6 +116,7 @@ export function useOmnibox(config: {
     readonly tabId: TabId;
     readonly go: (url: string, typed: boolean) => void;
   } | null;
+  readonly active?: boolean;
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onShow: (tabId: TabId, created: boolean) => void;
@@ -124,7 +127,7 @@ export function useOmnibox(config: {
   const { address, deploymentId, hostClient, onShow, only, query } = config;
   const here = useBrowserHere(hostClient, deploymentId);
   const hereId = useHereDeviceId(deploymentId);
-  const browsing = useBrowsing(hostClient);
+  const canBrowse = useBrowsing(hostClient);
   const oneOff = useMemo(() => (only === null ? null : { identity: only }), [only]);
   const {
     hold,
@@ -149,7 +152,7 @@ export function useOmnibox(config: {
   // Guest, once the person chose it, signs no site in, as a Guest tab they asked for doesn't.
   const kept = only ?? (browserChoice?.kind === "guest" ? guest : null);
   const keptTo = kept !== null && sameIdentity(kept, choice) ? kept : null;
-  const sources = useSources(hostClient, deploymentId, hereId, here, keptTo, browsing);
+  const sources = useSources(hostClient, deploymentId, hereId, here, keptTo, canBrowse);
   const { index, machines } = sources;
   const localProfile = useLocalProfile(hostClient, here, pick);
   const opener = useTabOpener({
@@ -159,8 +162,15 @@ export function useOmnibox(config: {
     viewport: config.viewport,
   });
 
-  const suggests = useSuggestsSearches(hostClient) && browsing;
-  const suggestions = useSearchSuggestions(hostClient, query, browsing);
+  const startup = useBrowserStart(hostClient, {
+    active: address === null && config.active !== false,
+    profiles: index.profiles,
+    open: (result, runnerId) => choose(result, runnerId),
+    canBrowse,
+  });
+  const browsing = canBrowse || startup.notice !== null;
+  const suggests = useSuggestsSearches(hostClient) && canBrowse;
+  const suggestions = useSearchSuggestions(hostClient, query, canBrowse);
   const results = useMemo(
     () =>
       startPageResults(index, {
@@ -185,9 +195,10 @@ export function useOmnibox(config: {
     if (issue === null) address.go(url, typed);
     else refuse(presentClientIssue(issue).title);
   };
-  const choose = (result: StartPageResult) => {
+  const choose = (result: StartPageResult, runnerId?: string) => {
     const { action } = result;
     if (openingKey !== null) return;
+    startup.cancel();
     if (action.kind === "switch-to-place") {
       onShow(action.placeKey as TabId, false);
       return;
@@ -205,12 +216,18 @@ export function useOmnibox(config: {
     const { identity } = action.target;
     const profile = startPageProfile(index, identity);
     if (!profile.available) {
+      if (startup.wait(result)) {
+        dismissOpen();
+        localProfile.dismiss();
+        return;
+      }
       refuse(unavailableWords(hostClient, profile));
       return;
     }
     const { browserPlacements, browserProfileHomes } = hostClient.getSnapshot();
-    const input =
-      target?.placement && sameIdentity(target.identity, identity)
+    const input = runnerId
+      ? { identity, placement: { kind: "runner" as const, runnerId } }
+      : target?.placement && sameIdentity(target.identity, identity)
         ? target
         : openInputForIdentity(
             { browserPlacements, browserProfileHomes, machines },
@@ -234,10 +251,12 @@ export function useOmnibox(config: {
   };
 
   const { dismiss: dismissCreation } = localProfile;
+  const { cancel } = startup;
   const dismiss = useCallback(() => {
+    cancel();
     dismissOpen();
     dismissCreation();
-  }, [dismissCreation, dismissOpen]);
+  }, [cancel, dismissCreation, dismissOpen]);
   const placements = useHostSelector(hostClient, selectPlacements);
   const guestComputers = useMemo(() => {
     if (asked === null) return null;
@@ -253,6 +272,7 @@ export function useOmnibox(config: {
   }, [asked, hereId, machines, placements]);
   return {
     browsing,
+    cancelWait: cancel,
     choice,
     choose,
     chooseGuestComputer: (computerId) => {
@@ -267,9 +287,22 @@ export function useOmnibox(config: {
     go,
     guestComputers,
     keptTo,
-    line: opener.line ?? localProfile.line,
+    line:
+      opener.line ??
+      localProfile.line ??
+      (startup.notice
+        ? {
+            key: startup.notice,
+            tone: "muted",
+            text: startup.notice,
+            ...(startup.waiting ? { link: { label: "Cancel", onPress: cancel } } : {}),
+          }
+        : null),
     localProfile,
-    open,
+    open: (request) => {
+      cancel();
+      return open(request);
+    },
     openingKey,
     pick: useCallback(
       (identity: BrowserIdentityChoice) => {

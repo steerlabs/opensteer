@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   opensteerAccountNativeOAuthClients,
   opensteerDesktopClient,
+  pendingNativeAuthorizationMarker,
   type NativeOAuthClient,
 } from "@opensteer/core";
 import {
@@ -101,6 +102,49 @@ integration("The service owner's native browser apps", () => {
     f.now = new Date(Math.max(+f.now, +rows[0]!.now) + 2000);
     await cloud.browsers.drain();
   }
+
+  it("reports a missing Linux stop operation while keeping the Account stopped", async () => {
+    const { account, id } = await f.buy();
+    await expect(cloud.setAccountStopped(account.id, true)).rejects.toThrow(/incomplete/);
+    expect(await cloud.operatorShow(id)).toMatchObject({ state: "suspended" });
+    await expect(cloud.setAccountStopped(account.id, false)).rejects.toThrow(/incomplete/);
+    expect(await cloud.browserOnly.isStopped(account.id)).toBe(true);
+  });
+
+  it("ends outstanding sign-ins on stop, including codes waiting for the app", async () => {
+    const person = await f.createAccount();
+    const other = await f.createAccount();
+    const current = await signIn(person);
+    const during = await allow(person, computerApp);
+    const later = await allow(person, computerApp);
+    const separate = await allow(other, computerApp);
+    await cloud.setAccountStopped(person.id, true);
+    expect((await during.redeem()).statusCode).toBe(400);
+    expect((await renew(current.refresh_token)).statusCode).toBe(400);
+    expect(await open(current.access_token)).toEqual(out);
+    expect((await separate.redeem()).statusCode).toBe(200);
+    await cloud.setAccountStopped(person.id, false);
+    expect((await later.redeem()).statusCode).toBe(400);
+    expect((await renew(current.refresh_token)).statusCode).toBe(400);
+  });
+
+  it("clears a code committed after the stop scan before lifting that stop", async () => {
+    const person = await f.createAccount();
+    const pending = await allow(person, computerApp);
+    const codes = db
+      .selectFrom("authVerifications")
+      .where("value", "like", `%${pendingNativeAuthorizationMarker}%`)
+      .where("value", "like", `%${person.id}%`);
+    const code = await codes.selectAll().executeTakeFirstOrThrow();
+    await cloud.setAccountStopped(person.id, false);
+    expect(await codes.select("id").execute()).toEqual([{ id: code.id }]);
+    await cloud.setAccountStopped(person.id, true);
+    // Model an in-flight issuance becoming visible after the stop scanned the table.
+    await db.insertInto("authVerifications").values(code).execute();
+    await cloud.setAccountStopped(person.id, false);
+    expect(await codes.select("id").execute()).toEqual([]);
+    expect((await pending.redeem()).statusCode).toBe(400);
+  });
 
   it("asks under its own name, opens the person’s own browser and keeps it through renewals", async () => {
     const { account } = await owner();

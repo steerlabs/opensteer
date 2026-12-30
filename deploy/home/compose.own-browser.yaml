@@ -1,0 +1,27 @@
+# A Cloud Computer that runs its own browser beside its Home, instead of one at the hosted browser
+# service. No Runner is here to carry it (compose.personal-linux.yaml), so the Browser Runtime
+# connects to the Host itself, as a device that can lend its browser and do nothing else.
+# Its limits are compose.yaml's; home_limits in common.sh keeps that room free.
+services:
+  host:
+    environment:
+      OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN_FILE: /run/secrets/browser_token
+    secrets: [browser_token]
+  browser-runtime:
+    scale: 1
+    # Out of memory, the kernel takes the browser before any other part of the Home. Chromium gives
+    # its pages 300 itself, so a page goes before the browser does.
+    oom_score_adj: 200
+    # Mount root read-only; writable paths are profiles, shared memory, and these two tmpfs mounts.
+    read_only: true
+    tmpfs:
+      - /tmp:nosuid,nodev,size=256m,mode=1777
+      - /home/opensteer:nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+    environment:
+      OPENSTEER_BROWSER_RELAY_HOST_URL: http://127.0.0.1:4310
+      OPENSTEER_BROWSER_RUNTIME_NAME: Cloud Browser
+      OPENSTEER_RUNNER_ENROLLMENT_TOKEN_FILE: /run/secrets/browser_token
+      # On the profiles' own volume: a browser that loses this key can never come back.
+      OPENSTEER_BROWSER_RUNTIME_DATA_DIR: /var/lib/opensteer/browser/.opensteer-runtime/device
+  browser-egress:
+    scale: 1

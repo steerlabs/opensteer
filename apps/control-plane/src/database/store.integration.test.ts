@@ -1031,6 +1031,53 @@ integration("control-plane PostgreSQL boundary", () => {
     expect(await database.selectFrom("deployments").selectAll().execute()).toEqual([]);
   });
 
+  it("keeps only identity and basic scopes on a company account and a partial update", async ({
+    storeFixture,
+  }) => {
+    const { database, ownerId } = storeFixture;
+    const { internalAdapter } = await createControlPlaneAuth(database, config).$context;
+    const tokens = {
+      idToken: "fixture",
+      accessToken: "fixture",
+      accessTokenExpiresAt: new Date(),
+      refreshToken: "fixture",
+      refreshTokenExpiresAt: new Date(),
+      scope: "profile,extra openid",
+    };
+    const company = await internalAdapter.createAccount({
+      providerId: "company.example",
+      accountId: "company-subject",
+      userId: ownerId,
+      ...tokens,
+    });
+    const kept = () =>
+      database
+        .selectFrom("authAccounts")
+        .where("id", "=", company.id)
+        .select([
+          "providerId",
+          "scope",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "idToken",
+        ])
+        .executeTakeFirstOrThrow();
+    const identity = {
+      providerId: "company.example",
+      scope: "openid,profile",
+      accessToken: null,
+      accessTokenExpiresAt: null,
+      refreshToken: null,
+      refreshTokenExpiresAt: null,
+      idToken: null,
+    };
+    expect(await kept()).toEqual(identity);
+    await internalAdapter.updateAccount(company.id, { ...tokens, scope: "extra email" });
+    expect(await kept()).toEqual({ ...identity, scope: "email" });
+  });
+
   it("revokes Connect first, tells Apple only after the commit, and retries cleanly", async ({
     storeFixture,
   }) => {
@@ -1040,15 +1087,46 @@ integration("control-plane PostgreSQL boundary", () => {
     await liveConnectResource(database, fixture.deploymentId, hostname);
     const auth = createControlPlaneAuth(database, config);
     const context = await auth.$context;
-    await context.internalAdapter.createAccount({
+    const refreshTokenExpiresAt = new Date(Date.now() + 60_000);
+    const apple = await context.internalAdapter.createAccount({
+      refreshTokenExpiresAt,
       accountId: "apple-subject",
       providerId: "apple",
+      accessToken: "fixture",
+      accessTokenExpiresAt: new Date(),
+      scope: "email,extra",
       refreshToken: await setTokenUtil(
         "apple-refresh-token",
         context as unknown as Parameters<typeof setTokenUtil>[1],
       ),
       userId: ownerId,
     });
+    const kept = () =>
+      database
+        .selectFrom("authAccounts")
+        .where("id", "=", apple.id)
+        .select(["accessToken", "accessTokenExpiresAt", "scope", "refreshTokenExpiresAt"])
+        .executeTakeFirstOrThrow();
+    const expected = {
+      accessToken: null,
+      accessTokenExpiresAt: null,
+      scope: "email",
+      refreshTokenExpiresAt,
+    };
+    expect(await kept()).toEqual(expected);
+    await context.internalAdapter.updateAccount(apple.id, {
+      providerId: "apple",
+      accessToken: "fixture-again",
+      accessTokenExpiresAt: new Date(),
+    });
+    expect(await kept()).toEqual(expected);
+    await context.internalAdapter.updateAccount(apple.id, {
+      accessToken: "fixture",
+      accessTokenExpiresAt: new Date(),
+      refreshToken: "fixture",
+      refreshTokenExpiresAt: new Date(),
+    });
+    expect(await kept()).toEqual(expected);
     const revocations: { account: boolean; body: URLSearchParams; url: string }[] = [];
     const deletion = new AccountDeletionService({
       appleSignIn: {

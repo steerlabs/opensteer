@@ -174,13 +174,15 @@ export class ScreenTools {
         .screens(caller.userId as UserId, callId)
         .find(({ screenId }) => screenId === screen.screenId)?.foreground;
     const seen = foreground && (status === "changed" || status === "already-visible");
+    const next =
+      caller.kind === "connection" && status === "no-screen-open" && "taskId" in input.target
+        ? "Ask them to open Opensteer and choose the task by name. The opensteer: link only works inside Opensteer, not in external chat."
+        : "They may not have it in view. Put the link in your reply.";
     return {
       status,
       ...(screen ? { screenId: screen.screenId, foreground } : {}),
       ...(view ? { view: await this.#readable(caller, actor, view) } : {}),
-      ...(link && !seen
-        ? { link, next: "They may not have it in view. Put the link in your reply." }
-        : {}),
+      ...(link && !seen ? { link, next } : {}),
     };
   }
 

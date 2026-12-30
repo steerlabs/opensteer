@@ -1,10 +1,14 @@
 import { legacyGrantName } from "../auth/auth.js";
-import { opensteerAccountNativeOAuthClients, opensteerDesktopOAuthClientId } from "@opensteer/core";
+import {
+  DeploymentIdSchema,
+  opensteerAccountNativeOAuthClients,
+  opensteerDesktopOAuthClientId,
+} from "@opensteer/core";
 import { ControlPlaneStore } from "../database/store.js";
 import { recordBrowserGrant } from "./cloud-browser-grant.js";
 import { sql, type Transaction } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
-import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
+import { insertMacDeployment, testHost } from "../main-computer/main-computer.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
@@ -51,8 +55,11 @@ integration("Cloud browser lifetime", () => {
     );
     return example!.answer;
   });
+  const source =
+    vi.fn<(browser: string) => Promise<{ accountId: string; deploymentId: string } | undefined>>();
   const f = cloudComputerFixture({
     workspaces: {
+      browserSourceOwner: source,
       views: async () => new Map(),
       change: async () => {},
       browserController: controller,
@@ -65,6 +72,10 @@ integration("Cloud browser lifetime", () => {
     identity: { deploymentId },
   } = f;
   const service = cloud.browsers;
+  async function listBrowserOwner(account: Awaited<ReturnType<typeof f.createAccount>>) {
+    await insertMacDeployment(db, account.id, testHost(DeploymentIdSchema.parse(deploymentId)));
+    source.mockResolvedValue({ accountId: account.id, deploymentId });
+  }
   const { workspaces: _, ...withoutBrowsers } = f.cloudOptions;
   /** What the browser service was asked to change or open: reading its state is neither. */
   const writes = () =>
@@ -555,7 +566,8 @@ integration("Cloud browser lifetime", () => {
     ]);
   });
   it("takes over a browser that comes with its disk, and never makes an empty one of its name", async () => {
-    const { id, input, browserId, open } = await prepare();
+    const { id, input, browserId, open, account } = await prepare();
+    await listBrowserOwner(account);
     const taken = randomUUID();
     const takeOver = (...args: string[]) =>
       runCloudComputerOperator(cloud, ["browser-take-over", id, ...args]);
@@ -569,10 +581,19 @@ integration("Cloud browser lifetime", () => {
     await service.end(deploymentId, input.deviceSessionId);
     await expect(takeOver(taken)).rejects.toThrow("Suspend this Cloud Computer first");
     await runCloudComputerOperator(cloud, ["suspend", id, "Its browser is on its way"]);
-    // Until the disk is there the Account keeps the id to itself: the browser service must not be
-    // asked for it, and no Home is told of it.
+    // The source can attest to the owner. No browser opens and no Home sees it yet.
     const { key } = (await takeOver(taken.toUpperCase())) as { key: string };
     expect(await takeOver(taken)).toEqual({ browser: taken, key, taken: false });
+    for (const wrong of [
+      undefined,
+      { accountId: `acct_${randomUUID()}`, deploymentId },
+      { accountId: account.id, deploymentId: `dep_${randomUUID()}` },
+    ]) {
+      source.mockResolvedValueOnce(wrong).mockResolvedValueOnce(wrong);
+      await expect(takeOver(taken)).rejects.toThrow("no matching owner");
+      await expect(takeOver(taken, key)).rejects.toThrow("no matching owner");
+      expect(await rows()).toEqual([{ browser: browserId, state: "first" }]);
+    }
     const mistyped = (key[0] === "0" ? "1" : "0") + key.slice(1);
     await expect(takeOver(taken, mistyped)).rejects.toThrow("not the key the first step answered");
     expect(await rows()).toEqual([{ browser: browserId, state: "first" }]);
@@ -589,6 +610,8 @@ integration("Cloud browser lifetime", () => {
     const answer = { browser: taken, key, taken: true };
     expect(await takeOver(taken, key)).toEqual(answer);
     expect(await orders()).toEqual(counted);
+    source.mockResolvedValueOnce(undefined);
+    await expect(takeOver(taken, key)).rejects.toThrow("no matching owner");
     expect(await takeOver(taken, key)).toEqual(answer);
     await expect(takeOver(taken, mistyped)).rejects.toThrow("already knows that browser");
     const { allocation } = await db
@@ -612,8 +635,17 @@ integration("Cloud browser lifetime", () => {
     expect(paths).not.toContain("/first");
     expect(JSON.stringify(writes())).not.toContain(browserId);
   });
+  it("compares the listed owner with the browser and its computer", async () => {
+    const { id, account } = await prepare();
+    await listBrowserOwner(await f.createAccount());
+    source.mockResolvedValue({ accountId: account.id, deploymentId });
+    await runCloudComputerOperator(cloud, ["suspend", id, "Its browser is on its way"]);
+    await expect(service.takeOver(id, randomUUID())).rejects.toThrow("no matching owner");
+  });
+
   it("gives a running computer such a browser only while nothing leads out of it", async () => {
-    const { id, input, browserId } = await prepare(false);
+    const { id, input, browserId, account } = await prepare(false);
+    await listBrowserOwner(account);
     // Free ones of other tests: the first opening would take one of them.
     await db
       .updateTable("cloudComputerEgressEndpoints")
@@ -1514,6 +1546,7 @@ integration("Cloud browser lifetime", () => {
       const { account, browserId, id, session, input } = await prepare();
       let key: string | undefined;
       if (kind === "a browser taken over") {
+        await listBrowserOwner(account);
         await runCloudComputerOperator(cloud, ["suspend", id, "Its browser is on its way"]);
         ({ key } = await service.takeOver(id, randomUUID()));
       } else await service.open(deploymentId, input);

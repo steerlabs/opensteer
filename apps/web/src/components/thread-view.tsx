@@ -120,6 +120,7 @@ import {
 } from "./subagent-rows.js";
 import { BesideSlot } from "./workspace/workspace-layout.js";
 import { UsageNotice } from "./usage-notice.js";
+import { CloudFirstNotices } from "./cloud-first-notices.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
@@ -474,11 +475,11 @@ const ThreadView = memo(function ThreadView({
     startingEnvironmentIds,
   } = shell;
   const archived = thread.status === "archived";
-  const { wakeComputer, waking } = useWakeForPerson(
-    hostClient,
-    taskComputer,
-    archived ? undefined : thread.id,
-  );
+  const {
+    wakeComputer,
+    waking,
+    notice: wakeNotice,
+  } = useWakeForPerson(hostClient, taskComputer, archived ? undefined : thread.id);
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -1493,7 +1494,7 @@ const ThreadView = memo(function ThreadView({
     ),
     sameThreadStartWait,
   );
-  const startHold = useThreadStartHold(startWait);
+  const startHold = useThreadStartHold(startWait, wakeNotice);
   // A task whose origin ended, or whose computer was removed, takes no more messages.
   const endedOriginMessage = thread.endedOrigin
     ? taskOriginEndedMessage(thread.endedOrigin)
@@ -1528,6 +1529,7 @@ const ThreadView = memo(function ThreadView({
   } else if (taskComputer?.agentsStopped) {
     taskLabel = taskComputer.detail;
   } else if (
+    !wakeNotice &&
     environmentStatus === "disconnected" &&
     taskComputer?.returning !== "" &&
     (executionResourcesLoaded || executionResourcesUnreadable)
@@ -2236,6 +2238,9 @@ const ThreadView = memo(function ThreadView({
               <div className="composer-dock">
                 <MainComputerHeldNotice />
                 <CompanyHeldNotice />
+                {!voiceThread && !archived && endedOriginMessage === null && wakeNotice ? (
+                  <ComposerNotice about="computer" tone="waiting" title={wakeNotice} />
+                ) : null}
                 {/* Only while there is still something to stop. */}
                 {stopFailure && stoppable ? (
                   <ComposerNotice
@@ -2368,6 +2373,17 @@ const ThreadView = memo(function ThreadView({
                     }
                   />
                 )}
+                {made && !voiceThread && endedOriginMessage === null && usageLimit === null ? (
+                  <CloudFirstNotices
+                    canRespond={canRespond}
+                    hostClient={hostClient}
+                    live={live}
+                    phone={phone}
+                    placements={executionPlacements}
+                    returnFocusTo={composerInputRef}
+                    thread={thread}
+                  />
+                ) : null}
                 {readOnlyVoice ||
                 dock.composerHidden ||
                 endedOriginMessage !== null ||

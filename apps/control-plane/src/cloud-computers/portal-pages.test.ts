@@ -1,15 +1,20 @@
 import {
   CloudComputerIdSchema,
   cloudWords,
+  zoneWords,
   type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 import { escapeHtml } from "@opensteer/shared/browserPage";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   cloudComputerCheckoutBody,
   cloudComputerLandingBody,
   cloudComputerRefusal,
+  cloudComputerSetupBody,
+  cloudComputerStartBody,
   cloudComputerUnavailableBody,
+  zoneWordsScript,
 } from "./portal-pages.js";
 
 const plan = {
@@ -30,6 +35,7 @@ function linux(
   state: LinuxWorkspace["state"],
   fields: Partial<LinuxWorkspace> = {},
   personal = false,
+  silent = false,
 ) {
   return cloudComputerLandingBody({
     account,
@@ -40,6 +46,7 @@ function linux(
       computer: {
         id,
         ...(personal ? { personalLinux: true } : {}),
+        ...(silent ? { silent: true } : {}),
         egress: "assigned",
         status: "ready",
         address: "https://a.home.example.test",
@@ -87,14 +94,195 @@ describe("Cloud Computer website pages", () => {
     expect(paid).toContain("Restart the subscription");
     const given = body({ given: true });
     expect(given).toContain(words(cloudWords("cloud.given")));
-    expect(given).toContain("It’s kept until");
+    expect(given).toContain("It’s kept until January 23, 2027 at 12:00 UTC.");
     for (const absent of ["$29", "/cloud-computer/billing", "Restart", "/cloud-computer/resume"])
       expect(given).not.toContain(absent);
     // Opensteer left it, and nobody took it back: the words say Resume, and the button is there.
     const returns = body({ given: true, canReturn: true });
-    expect(returns).toContain("Resume it before then");
+    expect(returns).toContain("Resume is only available during free use.");
+    expect(returns).toContain("You can ask for your files until January 23, 2027 at 12:00 UTC.");
     expect(returns).toContain('action="/cloud-computer/resume"');
     expect(returns).not.toContain("$29");
+    const left = body({
+      given: true,
+      canReturn: true,
+      personalLinux: true,
+      ownBrowser: true,
+      egress: "pending",
+    });
+    expect(left).toContain("with its files as you left them");
+    expect(left).not.toContain(cloudWords("cloud.ip.title"));
+    expect(left).not.toContain(words(cloudWords("cloud.ip.pendingDetail")));
+  });
+
+  it("says until when a given one is free, and never that its running time costs anything", () => {
+    const page = (
+      state: LinuxWorkspace["state"],
+      autoWake: boolean,
+      options: {
+        readonly extraUsdADay?: number;
+        readonly workerLimit?: number;
+      } = {},
+    ) =>
+      cloudComputerLandingBody({
+        account,
+        notice: null,
+        preview: {
+          freeUntil: "2030-03-07",
+          ...(options.extraUsdADay !== undefined ? { extraUsdADay: options.extraUsdADay } : {}),
+        },
+        refusal: null,
+        state: {
+          kind: "computer",
+          plan,
+          openAction: null,
+          computer: {
+            id,
+            address: "https://a.home.example.test",
+            egress: "assigned",
+            given: true,
+            personalLinux: true,
+            status: "ready",
+            workspace: {
+              activeWorkers: 0,
+              alwaysOn: false,
+              ...(autoWake ? { autoWake } : {}),
+              keys: [],
+              revision: 7,
+              state,
+              workerLimit: options.workerLimit ?? 2,
+              workerAccess: { revision: 1, limit: 0 },
+              workerDayMostUsd: 5,
+            },
+          },
+        },
+      });
+    for (const body of [
+      page("running", false, { extraUsdADay: 5 }),
+      page("stopped", true, { extraUsdADay: 5 }),
+      page("stopped", false, { extraUsdADay: 5 }),
+    ]) {
+      expect(body).toContain(
+        "Free until March 7. No card. Extra computers are included up to $5 a day.",
+      );
+      expect(body).not.toMatch(/charges|\$29/u);
+    }
+    const alone = page("running", false, { extraUsdADay: 5, workerLimit: 0 });
+    expect(alone).toContain("Free until March 7. No card.");
+    expect(alone).not.toMatch(
+      /Extra computers are included|Extra computers for heavy work|Heavy work is included|\$5/,
+    );
+    expect(alone).toContain(
+      "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+    );
+    expect(alone).toContain("This can’t be undone.");
+    expect(alone).toContain("Your Opensteer account stays.");
+    expect(alone).not.toMatch(/Stripe|subscription|refund|three days|Manage billing|>Plan</i);
+    const noExtraConfigured = page("running", false, { workerLimit: 2 });
+    expect(noExtraConfigured).toContain("Free until March 7. No card.");
+    expect(noExtraConfigured).not.toMatch(
+      /Extra computers are included|Heavy work is included|\$5/,
+    );
+    const paid = linux("running", { workerLimit: 2 }, true);
+    expect(paid).toContain("Stripe");
+    expect(paid).toContain(
+      "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+    );
+    expect(paid).toContain(
+      "We ask Stripe to delete the customer record when no other subscription needs it. Stripe keeps its own records of past payments.",
+    );
+    expect(paid).not.toMatch(/three days|payment details kept with Stripe|and its backups/iu);
+    expect(paid).toContain(">Plan<");
+    expect(paid).toContain("Manage billing");
+  });
+
+  it("shows preview terms on the start page without a single date, with or without extra computers", () => {
+    const signIn = {
+      appleSignIn: true,
+      googleSignIn: true,
+      signInPath: "/auth/sign-in",
+    };
+    const withoutExtras = cloudComputerStartBody({
+      preview: { freeUntil: "2030-03-07" },
+      signIn,
+    });
+    expect(withoutExtras).toContain("Free during the preview. No card.");
+    expect(withoutExtras).not.toContain("March 7");
+    expect(withoutExtras).not.toMatch(/Heavy work is included|Extra computers are included|\$5/);
+    const withExtras = cloudComputerStartBody({
+      preview: { freeUntil: "2030-03-07", extraUsdADay: 5 },
+      signIn,
+    });
+    expect(withExtras).toContain(
+      "Free during the preview. No card. Heavy work is included, up to $5 a day.",
+    );
+    expect(withExtras).not.toContain("March 7");
+  });
+
+  it("shows setup steps for a given computer", () => {
+    const body = cloudComputerSetupBody({
+      account,
+      computer: { id, given: true, egress: "pending", status: "preparing" },
+    });
+    expect(body).toContain('<ol class="progress">');
+    expect(body).not.toContain("Payment confirmed");
+  });
+
+  it("shows recorded deletion actions and pending deletion progress on the website", () => {
+    const deleting = cloudComputerLandingBody({
+      account,
+      state: {
+        kind: "computer",
+        plan,
+        openAction: null,
+        computer: {
+          id,
+          egress: "unavailable",
+          status: "needs_attention",
+          reason: "Cloud Computer deletion is in progress.",
+          reasonCode: "cloud-computer-deletion-pending",
+          deletion: {
+            requestedAt: "2026-12-28T12:00:00Z",
+            startedAt: "2026-12-28T12:00:00Z",
+            computerDestroyedAt: "2026-12-29T12:00:00Z",
+            backupsUnreadableAt: "2026-12-29T12:00:00Z",
+            storedBackupDataRemovedAt: null,
+          },
+        },
+      },
+      refusal: null,
+      notice: null,
+    });
+    expect(deleting).toContain(
+      "Deleting. Your computer and its disks go first. Some copies are removed by hand within a few days.",
+    );
+    expect(deleting).toContain("Computer and disk deleted — Done December 29, 2026");
+    expect(deleting).toContain("Copy deletion requested — Done December 29, 2026");
+    expect(deleting).toContain("Backup cleanup on our side — Pending since December 28, 2026");
+    expect(deleting).not.toMatch(/Backups made impossible to open|Stored backup data removed/u);
+    const lapsed = cloudComputerLandingBody({
+      account,
+      state: {
+        kind: "computer",
+        plan,
+        openAction: null,
+        computer: {
+          id,
+          egress: "assigned",
+          status: "suspended",
+          reason: "Your subscription needs attention.",
+          reasonCode: "cloud-computer-billing-problem",
+          lapseDeletesAt: "2027-01-08T12:00:00Z",
+        },
+      },
+      refusal: null,
+      notice: null,
+    });
+    expect(lapsed).toContain(
+      words(
+        "Unless the payment is fixed, we can delete the computer, its disks and their copies from January 8, 2027. This takes a while. You can’t count on getting anything back.",
+      ),
+    );
   });
 
   it("offers one computer, requires consent for Ubuntu and keeps legacy checkout unchanged", () => {
@@ -121,6 +309,18 @@ describe("Cloud Computer website pages", () => {
     expect(closed).not.toContain("/checkout");
   });
 
+  it("names the existing computer when restarting its subscription", () => {
+    const body = cloudComputerCheckoutBody({
+      account,
+      plan,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      refusal: null,
+      renew: id,
+    });
+    expect(body).toContain("Restart billing for your existing Cloud Computer.");
+    expect(body).not.toContain("saved files stay in place");
+  });
+
   it("reports the personal computer's actual state even when Account is already available", () => {
     for (const [label, html] of [
       ["Setting up Ubuntu", linux("available", { device: "available" }, true)],
@@ -137,6 +337,37 @@ describe("Cloud Computer website pages", () => {
       expect(html).not.toContain("Cloud Computer is ready");
       expect(html).not.toContain(">Running<");
     }
+    const help = words(cloudWords("cloud.reason.not-responding"));
+    expect(help).toContain("write to us at tim@opensteer.com");
+    const recovery = words(
+      "Your computer isn’t answering. Choose Shut down, wait until it says Stopped (this can take a few minutes), then start it again. What’s running on it ends, and the last few seconds of saving can be missing. If that doesn’t help, write to us at tim@opensteer.com.",
+    );
+    const failed = linux("failed", { workerLimit: 0 }, true);
+    expect(failed).toContain(recovery);
+    expect(failed).toContain(">Shut down</summary>");
+    expect(failed).toContain(">Start computer</button>");
+    expect(failed).not.toContain(help);
+    expect(linux("failed", {}, true)).toContain(help);
+    expect(linux("failed", { workerLimit: 0, activeWorkers: 1 }, true)).not.toContain(recovery);
+    expect(linux("failed", { workerLimit: 0 }, false)).not.toContain(recovery);
+    const silent = linux("failed", { workerLimit: 0 }, true, true);
+    expect(silent).toContain(help);
+    expect(silent).not.toContain(recovery);
+    const resting = linux(
+      "failed",
+      {
+        workerLimit: 0,
+        trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+      },
+      true,
+    );
+    expect(resting).not.toContain(">Start computer</button>");
+    expect(resting).not.toContain(recovery);
+    expect(linux("running", { device: "online" }, true, true)).toContain(help);
+    const offline = linux("running", { device: "offline" }, true);
+    expect(offline).not.toContain(help);
+    expect(offline).toContain("Tasks wait until your computer answers again.");
+    expect(offline).not.toContain("Ubuntu is running");
     const anew = words(cloudWords("cloud.personal.startsAnew"));
     expect(linux("starting", { startsAnew: true }, true)).toContain(anew);
     expect(linux("starting", {}, true)).not.toContain(anew);
@@ -146,14 +377,17 @@ describe("Cloud Computer website pages", () => {
       sleeping,
     )?.[1];
     expect(shutdown).toContain("work still in memory");
+    expect(shutdown).not.toContain("stay on disk");
     expect(shutdown).toContain("Confirm shutdown");
     expect(sleeping).not.toContain("Keep Linux stopped");
     const stopped = linux("stopped", {}, true);
     expect(stopped).toContain(">Start computer</button>");
     expect(stopped).not.toContain("Confirm shutdown");
     const active = linux("running", { device: "online" }, true);
+    expect(active).toContain("Opensteer web address");
     expect(active).toContain("Settings → AI");
     expect(active).toContain("Confirm shutdown");
+    expect(active).not.toContain("stay on disk");
     expect(active).toContain(words(cloudWords("cloud.personal.delete")));
     expect(active).not.toContain("If your Cloud Computer includes a Linux workspace (Ubuntu)");
   });
@@ -241,6 +475,199 @@ describe("Cloud Computer website pages", () => {
     expect(body).not.toContain("/cloud-computer/delete");
   });
 
+  it("asks for the first task while the computer is made, keeping it in this tab", () => {
+    const body = cloudComputerSetupBody({
+      account,
+      computer: { id, egress: "pending", status: "preparing" },
+      firstTask: { key: "k1", nonce: "n0", statePath: "/state" },
+    });
+    expect(body).toContain('<textarea id="job"');
+    expect(body).toContain(
+      'placeholder="Write it as you would to a person. Leave out private details."',
+    );
+    expect(body).toContain(
+      words(
+        "It gets it, starts it and shows it to you. To send changes back, it needs your sign-in at GitHub.",
+      ),
+    );
+    expect(body).toContain(words(cloudWords("cloud.first.keep")));
+    expect(body).toContain(`data-text="${words(cloudWords("cloud.first.followText"))}"`);
+    expect(body).toContain('<script nonce="n0">');
+    expect(body).toContain('const key = "k1"');
+    // The person's zone goes into the idea, named in the page as the app names it.
+    const named = runInNewContext(zoneWordsScript) as (zone: string) => string;
+    for (const [zone, words] of [
+      ["America/New_York", "New York time"],
+      ["America/Argentina/Buenos_Aires", "Buenos Aires time"],
+      ["Europe/Berlin", "Berlin time"],
+      ["UTC", "UTC"],
+      ["Etc/GMT+5", "Etc/GMT+5"],
+    ] as const) {
+      expect(zoneWords(zone)).toBe(words);
+      expect(named(zone)).toBe(words);
+    }
+    expect(body).toContain('<ol class="progress">');
+    // Without a script the browser follows by itself, as before.
+    expect(body).toContain('<noscript><meta http-equiv="refresh" content="5;url=/"></noscript>');
+  });
+
+  function waiting(draft = "", examples = ["Write a letter"]) {
+    const page = cloudComputerSetupBody({
+      account,
+      computer: { id, egress: "pending", status: "preparing" },
+      firstTask: { key: "k1", nonce: "n0", statePath: "/state" },
+    });
+    const job = Object.assign(new EventTarget(), {
+      maxLength: 2_000,
+      value: "",
+      focus() {},
+      setSelectionRange() {},
+    });
+    const ideas = examples.map((text) => Object.assign(new EventTarget(), { dataset: { text } }));
+    const change = new EventTarget();
+    const retry = { hidden: true };
+    const limit = { hidden: true };
+    const making = { innerHTML: "Starting" };
+    const elements = { job, retry, limit, making };
+    let look!: () => Promise<void>;
+    let response: Response | null = null;
+    let askedFor: string | null = null;
+    runInNewContext(page.split('<script nonce="n0">')[1]!.split("</script>")[0]!, {
+      document: {
+        getElementById: (name: keyof typeof elements) => elements[name],
+        querySelectorAll: () => ideas,
+        querySelector: (selector: string) => (selector === ".identity form" ? change : null),
+      },
+      sessionStorage: {
+        getItem: () => draft,
+        removeItem: (name: string) => {
+          if (name === "k1") draft = "";
+        },
+        setItem: (_key: string, text: string) => {
+          draft = text;
+        },
+      },
+      setTimeout: (check: typeof look) => {
+        look = check;
+      },
+      AbortSignal,
+      location: { replace() {} },
+      fetch: async (_url: string, init: RequestInit) => {
+        askedFor = new Headers(init.headers).get("x-opensteer-first-task");
+        if (!response) throw new Error("Offline");
+        return response;
+      },
+    });
+    return {
+      ...elements,
+      page,
+      saved: () => draft,
+      account: () => askedFor,
+      add: (index = 0) => ideas[index]!.dispatchEvent(new Event("click")),
+      switchAccount: () => change.dispatchEvent(new Event("submit")),
+      check: (next: Response | null) => {
+        response = next;
+        return look();
+      },
+    };
+  }
+
+  it("clears the waiting page and the tab on Switch account", () => {
+    const tab = waiting("My draft");
+    expect(tab.page).toContain('action="/auth/sign-out"');
+    tab.switchAccount();
+    expect(tab.saved()).toBe("");
+    expect(tab.job.value).toBe("");
+  });
+
+  it("keeps the draft through an interruption and clears it when signed out", async () => {
+    const tab = waiting("My draft");
+    await tab.check(new Response(null, { status: 503 }));
+    expect(tab.account()).toBe("k1");
+    expect(tab.saved()).toBe("My draft");
+    await tab.check(Response.json({ ready: false, signedOut: true }));
+    expect(tab.saved()).toBe("");
+    expect(tab.job.value).toBe("");
+  });
+
+  it("keeps each example once when alternating between them", () => {
+    const first = cloudWords("cloud.first.followText");
+    const second = cloudWords("cloud.first.projectText");
+    const tab = waiting("", [first, second]);
+    tab.add(0);
+    const written = tab.job.value;
+    tab.add(1);
+    tab.add(0);
+    expect(tab.saved()).toBe(written.trimEnd() + "\n\n" + second);
+  });
+
+  it("adds an example once, below what is written, and keeps the person's edits in this tab", () => {
+    const tab = waiting("Find twenty leads");
+    tab.add();
+    tab.add();
+    expect(tab.job.value).toBe("Find twenty leads\n\nWrite a letter");
+    expect(waiting(tab.saved()).job.value).toBe(tab.job.value);
+    tab.job.value += " each";
+    tab.job.dispatchEvent(new Event("input"));
+    expect(tab.saved()).toBe("Find twenty leads\n\nWrite a letter each");
+    const empty = waiting();
+    empty.add();
+    expect(empty.saved()).toBe("Write a letter");
+  });
+
+  it("keeps the whole draft when an example would go past the limit", () => {
+    const full = "a".repeat(1_999);
+    const tab = waiting(full);
+    tab.add();
+    expect(tab.job.value).toBe(full);
+    expect(tab.saved()).toBe(full);
+    expect(tab.limit.hidden).toBe(false);
+    tab.job.dispatchEvent(new Event("input"));
+    expect(tab.limit.hidden).toBe(true);
+  });
+
+  it("shows that it is still trying after three consecutive misses and clears on recovery", async () => {
+    const tab = waiting("My draft");
+    await tab.check(null);
+    await tab.check(new Response(null, { status: 503 }));
+    expect(tab.retry.hidden).toBe(true);
+    await tab.check(Response.json({ making: "Installing" }));
+    await tab.check(new Response("unreadable"));
+    await tab.check(null);
+    expect(tab.retry.hidden).toBe(true);
+    await tab.check(new Response(null, { status: 503 }));
+    expect(tab.retry.hidden).toBe(false);
+    expect(tab.page).toContain("still trying");
+    expect(tab.making.innerHTML).toBe("Installing");
+    await tab.check(Response.json({ making: "Installing" }));
+    expect(tab.retry.hidden).toBe(true);
+    expect(tab.saved()).toBe("My draft");
+  });
+
+  it("omits the hosted browser's IP when the computer runs its own browser", () => {
+    const body = cloudComputerLandingBody({
+      account,
+      state: {
+        kind: "computer",
+        plan,
+        openAction: null,
+        computer: {
+          id,
+          personalLinux: true,
+          ownBrowser: true,
+          egress: "pending",
+          status: "ready",
+          address: "https://a.home.example.test",
+        },
+      },
+      refusal: null,
+      notice: null,
+    });
+    expect(body).toContain("https://a.home.example.test");
+    expect(body).not.toContain(cloudWords("cloud.ip.title"));
+    expect(body).not.toContain(words(cloudWords("cloud.ip.pendingDetail")));
+  });
+
   it("shows a ready computer's address, browser IP, billing and confirmed power actions", () => {
     const body = cloudComputerLandingBody({
       account,
@@ -263,13 +690,35 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain('href="/cloud-computer/billing"');
     expect(body).toMatch(/<details[^>]*><summary[^>]*>Suspend<\/summary>/u);
     expect(body).toContain('action="/cloud-computer/suspend"');
-    expect(body).toContain("saved files and installed software stay on disk");
+    expect(body).toContain("its sessions end and its extra computers are erased.");
+    expect(body).not.toContain("stay on disk");
     expect(body).toContain(words("You can lose unsaved work."));
     expect(body).toContain(`name="id" value="${id}"`);
     expect(body).toContain('action="/cloud-computer/delete"');
     expect(body).not.toContain("/cloud-computer/resume");
     expect(body).not.toContain("Linux workspace</h2>");
     expect(body).not.toContain("/cloud-computer/workspace");
+  });
+
+  it.each([true, false])("shows the Account notice beside power (personal %s)", (personal) => {
+    const trafficNotice = "Uploads & downloads count together. Check again at midnight UTC.";
+    const trafficToday = {
+      gb: 30.4,
+      limitGb: 30,
+      until: "2027-01-08T00:00:00Z",
+      rest: "project" as const,
+    };
+    const resting = linux("stopped", { trafficNotice, trafficToday }, personal);
+    expect(resting.split(words(trafficNotice))).toHaveLength(2);
+    if (personal)
+      expect(resting.indexOf(words(trafficNotice))).toBeLessThan(
+        resting.indexOf("https://a.home.example.test"),
+      );
+    expect(resting).not.toMatch(/value="start"|until you start it again\. You can still|Sleeping/u);
+    expect(linux("failed", { trafficToday }, personal)).not.toContain('value="start"');
+    const running = linux("running", { trafficNotice }, personal);
+    expect(running).toContain(words(trafficNotice));
+    expect(running).toContain('value="stop"');
   });
 
   it("guides Linux setup in the app and leaves connection and key approvals there", () => {
@@ -300,6 +749,7 @@ describe("Cloud Computer website pages", () => {
       )?.[1];
       expect(stop).toContain("Save your work first.");
       expect(stop).toContain("unsaved work");
+      expect(stop).not.toContain("stay on disk");
       expect(stop).toContain('method="post" action="/cloud-computer/workspace"');
       expect(stop).toContain(`name="id" value="${id}"`);
       expect(stop).toContain('name="revision" value="7"');

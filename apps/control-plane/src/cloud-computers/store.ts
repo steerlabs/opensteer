@@ -1,6 +1,15 @@
+import { lockBrowserLogout } from "./cloud-browser-grant.js";
+import { deleteAccountCodes, endAccountSessions } from "../database/store.js";
+import { cloudArrivalRefusal } from "./arrivals.js";
+import { syncComputerAccess } from "./access.js";
 import { requireDeploymentAddress } from "../database/deployment-addresses.js";
 import { BrowserOnly } from "./browser-only.js";
-import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
+import {
+  CloudBrowsers,
+  browserErased,
+  hadCloudBrowser,
+  issueCloudBrowser,
+} from "./cloud-browser.js";
 import { firstFleet, secondFleet, type BrowserFleet } from "./browser-fleet.js";
 import { FleetEgress } from "./fleet-egress.js";
 import {
@@ -9,6 +18,7 @@ import {
   endHomeReleaseHold,
   holdHomeRelease,
   homeReleaseHeld,
+  ownBrowserStanding,
   listHomeReleases,
   longTrialWait,
   longUpdateWait,
@@ -17,6 +27,7 @@ import {
   type HomeTrialWait,
   type HomeUpdateFailure,
 } from "./home-releases.js";
+import { includedEnd } from "./included-ai.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
 import { CloudComputerInvitations } from "./invitations.js";
 import { provenDeployment } from "./proven-opensteer.js";
@@ -105,7 +116,7 @@ import {
   createOAuthClientSecret,
   hashCredential,
 } from "../auth/credentials.js";
-import { cloudComputerRegion, type CloudComputerConfig } from "./config.js";
+import { cloudComputerRegion, ownBrowserMachines, type CloudComputerConfig } from "./config.js";
 import {
   billingStatus,
   matchesPrice,
@@ -235,11 +246,13 @@ export class CloudComputerStore {
     this.secondEgress = new FleetEgress(database, options.cipher, secondFleet);
     this.invitations = new CloudComputerInvitations(database, options.config.sales);
     this.browsers = new CloudBrowsers(database, {
+      heldDeployment: (accountId) => this.heldDeployment(accountId),
       now: this.#now,
       who: (id) => options.cipher.browserSignIn(id),
       controller: options.workspaces?.browserController,
       secondController: options.workspaces?.secondBrowserController,
       secondDatabase: options.secondDatabase,
+      browserSourceOwner: options.workspaces?.browserSourceOwner?.bind(options.workspaces),
       ...this.#portal(),
       deviceExit: options.workspaces?.deviceExit === true,
       proxy: (tx, id, checkOnly, fleet = firstFleet) =>
@@ -281,6 +294,156 @@ export class CloudComputerStore {
   /** Whether nobody can buy, invited or not: an operator may still give one. */
   get salesClosed() {
     return this.#options.config.sales === "closed";
+  }
+
+  /** Until when a Cloud Computer costs nothing, and what is in it; null while none is given away. */
+  get preview() {
+    return this.#options.config.preview ?? null;
+  }
+
+  /**
+   * The same for one computer, until the day that is its person's own where they have one; null for
+   * one made before that began. Whatever names somebody's day asks here.
+   */
+  async previewOf(id: CloudComputerId) {
+    const { preview } = this;
+    if (!preview) return null;
+    const made = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["accountId", "createdAt", "ownBrowser"])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    if (!made || made.createdAt < new Date(preview.from)) return null;
+    const own = made.accountId ? await this.browserOnly.computerEndsAt(made.accountId) : null;
+    const ai = this.#options.config.includedAi;
+    const end = ai ? includedEnd(ai.until, own) : own;
+    // The browser was decided when this computer was given. The AI offer can change later.
+    return {
+      ...preview,
+      ownBrowser: made.ownBrowser,
+      freeUntil: end?.toISOString() ?? preview.freeUntil,
+    };
+  }
+
+  /**
+   * Where a person stands with the text in front of the Cloud Computer they were given
+   * (`agreementFor`), or null where there is none: nobody is given one now, theirs was made
+   * before that began or paid for, or their Opensteer runs elsewhere. With a Deployment, only for
+   * that one.
+   */
+  async beforeStart(accountId: ControlPlaneAccountId, deploymentId?: DeploymentId) {
+    return this.#beforeStart(accountId, deploymentId, true);
+  }
+
+  async #beforeStart(
+    accountId: ControlPlaneAccountId,
+    deploymentId: DeploymentId | undefined,
+    liveOnly: boolean,
+  ) {
+    const { preview } = this;
+    if (!preview) return null;
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["createdAt", "deploymentId", "id", "ownBrowser", "stripeSubscriptionId"])
+      .where("accountId", "=", accountId)
+      .where("browserOnly", "=", false)
+      .where("createdAt", ">=", new Date(preview.from))
+      .where("adoptDeploymentId", "is", null)
+      .where("leftAt", "is", null)
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .$if(liveOnly, (query) =>
+        query
+          .where("takenBackAt", "is", null)
+          .where("billingStatus", "=", "active")
+          .where("operatorSuspension", "is", null),
+      )
+      .$if(deploymentId !== undefined, (query) => query.where("deploymentId", "=", deploymentId!))
+      .orderBy("createdAt", "desc")
+      .limit(1)
+      .executeTakeFirst();
+    if (!row || !isGiven(row.stripeSubscriptionId)) return null;
+    const agreed = await this.browserOnly.agreed(accountId);
+    const { createdAt: given, deploymentId: home, id, ownBrowser } = row;
+    // Only a first agreement holds the computer. A revised one holds only the new AI.
+    return { agreedTo: agreed?.terms ?? null, deploymentId: home, given, id, ownBrowser };
+  }
+
+  /**
+   * The Opensteer this person can't go into yet, as they have agreed to nothing. The apps' list
+   * leaves it out, and says of its computer what to do (`#saysToAgree`): an app that knew it would
+   * try to open it, and could say only that it doesn't answer.
+   */
+  async heldDeployment(accountId: ControlPlaneAccountId) {
+    const standing = await this.#beforeStart(accountId, undefined, false);
+    return standing?.agreedTo === null ? standing.deploymentId : null;
+  }
+  /** Every app, earlier ones too, shows such a computer's reason and a way to the website. */
+  async #saysToAgree(
+    accountId: ControlPlaneAccountId | null,
+    views: readonly CloudComputerView[],
+  ): Promise<CloudComputerView[]> {
+    const standing = accountId ? await this.beforeStart(accountId) : null;
+    return views.map((one): CloudComputerView =>
+      standing?.agreedTo === null &&
+      one.id === standing.id &&
+      (one.status === "preparing" || one.status === "ready")
+        ? {
+            egress: one.egress,
+            given: true,
+            id: one.id,
+            ...(one.deploymentId ? { deploymentId: one.deploymentId } : {}),
+            ...(one.personalLinux ? { personalLinux: true } : {}),
+            ...(one.ownBrowser ? { ownBrowser: true } : {}),
+            ...(one.region ? { region: one.region } : {}),
+            status: "needs_attention",
+            reason: cloudWords("cloud.agreeFirst"),
+          }
+        : one,
+    );
+  }
+
+  /**
+   * Refuses every way into a computer whose person has agreed to nothing yet. An app can't show the
+   * text, so it says where to. One who agreed to an earlier version goes on in their apps, and is
+   * asked again on the website.
+   */
+  async requireAgreed(accountId: ControlPlaneAccountId, deploymentId: DeploymentId) {
+    const standing = await this.#beforeStart(accountId, deploymentId, false);
+    if (standing && standing.agreedTo === null)
+      throw new ControlPlaneError(
+        "conflict",
+        "Open the Opensteer website first and agree to a few points before you start.",
+      );
+  }
+
+  /**
+   * The given computer nobody may enter or change yet, as its person has agreed to nothing: by its
+   * own number, or by the client its Home signs people in with.
+   */
+  async unagreed(
+    by: "id" | "oidcClientId",
+    value: string,
+  ): Promise<{
+    readonly accountId: ControlPlaneAccountId;
+    readonly id: CloudComputerId;
+  } | null> {
+    const { preview } = this;
+    if (!preview) return null;
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["accountId", "id", "stripeSubscriptionId"])
+      .where(by, "=", value)
+      .where("browserOnly", "=", false)
+      .where("createdAt", ">=", new Date(preview.from))
+      .where("adoptDeploymentId", "is", null)
+      .where("leftAt", "is", null)
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .executeTakeFirst();
+    if (!row?.accountId || !isGiven(row.stripeSubscriptionId)) return null;
+    if ((await this.browserOnly.agreed(row.accountId)) !== null) return null;
+    return { accountId: row.accountId, id: row.id };
   }
 
   /** The plan a checkout would sell to this person now. */
@@ -419,6 +582,8 @@ export class CloudComputerStore {
     timeZone?: string,
     copyAhead = false,
   ) {
+    if (await this.browserOnly.isStopped(accountId))
+      throw new ControlPlaneError("forbidden", "This Account is stopped");
     if (!this.#offerValid) throw salesNotOpen();
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
@@ -438,6 +603,8 @@ export class CloudComputerStore {
       await lockAccountDeploymentCapacity(tx, accountId);
       if (capacity !== undefined) await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
+      if (await this.browserOnly.isStopped(accountId, tx))
+        throw new ControlPlaneError("forbidden", "This Account is stopped");
       const attempts = tx
         .selectFrom("cloudComputerCheckouts")
         .selectAll()
@@ -776,7 +943,7 @@ export class CloudComputerStore {
       }
       const owner = await tx
         .selectFrom("users")
-        .select("deletionFencedUntil")
+        .select(["deletionFencedUntil", "cloudStopped"])
         .where("id", "=", accountId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -830,7 +997,12 @@ export class CloudComputerStore {
           await releaseCheckoutTarget(tx, accountId, requestId);
         }
       };
-      if (!owner || attempt.status === "expired") {
+      if (
+        !owner ||
+        attempt.status === "expired" ||
+        owner.cloudStopped ||
+        (await this.browserOnly.isStopped(accountId, tx))
+      ) {
         await refund();
         return;
       }
@@ -913,7 +1085,9 @@ export class CloudComputerStore {
         // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
         // Linux computer and the browser are still this computer's.
         const returning = existing.leftAt !== null;
-        const release = returning ? await findHomeRelease(tx, this.#options.config) : undefined;
+        const release = returning
+          ? await findHomeRelease(tx, this.#options.config, existing)
+          : undefined;
         if (
           returning &&
           (!release || (!existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))))
@@ -1054,6 +1228,8 @@ export class CloudComputerStore {
       diskSnapshots: boolean;
       accountId: ControlPlaneAccountId;
       adoptDeploymentId?: string | null;
+      ownBrowser?: boolean;
+      noHostedBrowser?: boolean;
       billing: BillingStatus;
       renewsAt?: Date | null;
       stripeCheckoutId: string;
@@ -1078,6 +1254,8 @@ export class CloudComputerStore {
         stripePriceId: paid.stripePriceId,
         billingCurrency: paid.billingCurrency,
         personalLinux: paid.personalLinux,
+        ownBrowser: paid.ownBrowser ?? false,
+        noHostedBrowser: paid.noHostedBrowser ?? false,
         timeZone: paid.timeZone,
         diskSnapshots: paid.diskSnapshots,
         backupKeyProject: paid.diskSnapshots ? null : (config.backupKeyProject ?? null),
@@ -1125,7 +1303,9 @@ export class CloudComputerStore {
    * Opensteer for each person, room in the pool, a controller that will build it. One that was
    * given before and has ended comes back with its browser and files, as a renewal's does.
    * With the address named again, it may be somebody who has not signed in yet. `beside` names old
-   * entries of theirs that do not count this time (`oldEntriesBeside`).
+   * entries of theirs that do not count this time (`oldEntriesBeside`). In the preview a new one
+   * runs its own browser, or has none where the settings give none to anybody: what people agree to
+   * is one text for all of them, so one that could not have it is not made.
    */
   async give(
     person: string,
@@ -1143,14 +1323,17 @@ export class CloudComputerStore {
     if (config.snapshotCapacity === undefined)
       throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
     const canPlace = await this.#canPlacePersonalComputer();
-    return this.#db.transaction().execute(async (tx) => {
+    const result = await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
       const accountId =
         again === undefined
           ? await this.invitations.account(person, tx)
           : await this.invitations.accountAhead(tx, person, again);
       await lockGiving(tx, accountId, now);
+      if (await this.browserOnly.isStopped(accountId, tx))
+        throw new ControlPlaneError("forbidden", "This Account is stopped");
       const beside = await oldEntriesBeside(tx, accountId, named, now);
+      await this.browserOnly.recordGift(tx, accountId, now, config.includedAi?.until);
       const existing = await lockedComputerOf(tx, accountId);
       if (
         existing &&
@@ -1179,10 +1362,19 @@ export class CloudComputerStore {
       const billing = { ...givenBilling(), billingCurrency: config.plan.currency };
       if (!existing) {
         const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
+        const guest = config.preview !== undefined && now >= new Date(config.preview.from);
+        const ownBrowser = guest && config.ownBrowser === true;
+        if (ownBrowser && !ownBrowserMachines.has(config.serverType))
+          throw new ControlPlaneError(
+            "conflict",
+            `Nothing was made: ${config.serverType} has no room for the computer's own browser. Set SERVER_TYPE to ${[...ownBrowserMachines].join(", ")}`,
+          );
         await this.#createComputer(tx, {
           ...billing,
           id,
-          release: await currentHomeRelease(tx, config),
+          ownBrowser,
+          noHostedBrowser: guest,
+          release: await currentHomeRelease(tx, config, { ownBrowser }),
           accountId,
           personalLinux: config.personalLinux === true,
           timeZone: null,
@@ -1195,12 +1387,14 @@ export class CloudComputerStore {
       await this.#giveAgain(tx, existing, adopts, now);
       return { id: existing.id, given: true };
     });
+    await syncComputerAccess(this.#db, result.id);
+    return result;
   }
 
   /** One that was given before and has ended goes on, with its browser and files. */
   async #giveAgain(tx: TransactionDb, existing: Computer, adopts: string | undefined, now: Date) {
     const { config } = this.#options;
-    const release = existing.leftAt ? await currentHomeRelease(tx, config) : undefined;
+    const release = existing.leftAt ? await currentHomeRelease(tx, config, existing) : undefined;
     await tx
       .updateTable("cloudComputers")
       .where("id", "=", existing.id)
@@ -1233,8 +1427,14 @@ export class CloudComputerStore {
     await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
       await lockGiving(tx, accountId, now);
+      if (await this.browserOnly.isStopped(accountId, tx)) return;
       const existing = await lockedComputerOf(tx, accountId);
       if (existing?.id !== id || !returnsByItsPerson(existing)) return;
+      const refusal = await cloudArrivalRefusal(tx, this.#options.config.arrivalsFrom, existing);
+      if (refusal)
+        throw new ControlPlaneError("conflict", refusal, {
+          reason: "main-computer-target-unavailable",
+        });
       const adopts = await requireOpensteerSlotForCloudComputer(
         tx,
         accountId,
@@ -1251,7 +1451,7 @@ export class CloudComputerStore {
    * word is kept beside it, so it holds wherever its Opensteer is now, or goes while this is said.
    */
   async takeBack(id: CloudComputerId) {
-    return this.#db.transaction().execute(async (tx) => {
+    const result = await this.#db.transaction().execute(async (tx) => {
       const row = await tx
         .selectFrom("cloudComputers")
         .select("stripeSubscriptionId")
@@ -1268,7 +1468,8 @@ export class CloudComputerStore {
       // Whoever gave it again or resumed it meanwhile gave it another id: that word came later.
       const taken = await tx
         .updateTable("cloudComputers")
-        .set({ takenBackAt: this.#now() })
+        // Repeating the command must not move the end of free use.
+        .set({ takenBackAt: sql<Date>`coalesce(taken_back_at, ${this.#now()})` })
         .where("id", "=", id)
         .where("stripeSubscriptionId", "=", row.stripeSubscriptionId)
         .returning("id")
@@ -1276,6 +1477,8 @@ export class CloudComputerStore {
       if (!taken) throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       return { id, given: false };
     });
+    await syncComputerAccess(this.#db, id);
+    return result;
   }
 
   async #storedSubscription(row: Computer, ended = false) {
@@ -1527,11 +1730,11 @@ export class CloudComputerStore {
         });
     }
     if (!this.#options.deletesLapsed)
-      for (const { id, billingLapsedAt } of await this.#lapsesOver(db))
+      for (const { id, deleteAt } of await this.#lapsesOver(db))
         findings.push({
           event: "account.cloud_computer.deletion_due",
           computerId: id,
-          minutes: minutesSince(new Date(+billingLapsedAt! + billingLapseKeptMilliseconds)),
+          minutes: minutesSince(deleteAt),
         });
     // Room is counted for the next buyer. With nothing for sale there is none.
     if (this.salesClosed) return findings;
@@ -1663,7 +1866,7 @@ export class CloudComputerStore {
           .where("cloudComputers.id", "=", id)
           .executeTakeFirst()) ||
         !(await needsFirstRelease(tx, row)) ||
-        (await findHomeRelease(tx, this.#options.config))
+        (await findHomeRelease(tx, this.#options.config, row))
       )
         return;
       const now = this.#now();
@@ -1701,20 +1904,23 @@ export class CloudComputerStore {
   }
 
   /** The Cloud Computers whose billing lapsed longer than they are kept. */
-  #lapsesOver(db: Database) {
-    return db
+  async #lapsesOver(db: Database) {
+    const now = this.#now();
+    // A lapse alone can rule a computer out. A gift may have a later deadline.
+    const rows = await db
       .selectFrom("cloudComputers")
-      .select(["id", "billingLapsedAt"])
-      .where(
-        "billingLapsedAt",
-        "<=",
-        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
-      )
+      .select(["id", "accountId", "stripeSubscriptionId", "billingLapsedAt", "takenBackAt"])
+      .where("billingLapsedAt", "<=", new Date(+now - billingLapseKeptMilliseconds))
       .where("billingStatus", "!=", "active")
       .where("deletionRequestedAt", "is", null)
       .where("tombstonedAt", "is", null)
       .orderBy("id")
       .execute();
+    const ends = await giftEnds(db, rows);
+    return rows.flatMap((row) => {
+      const deleteAt = dueAfterLapse(row, ends, now);
+      return deleteAt ? [{ id: row.id, deleteAt }] : [];
+    });
   }
 
   /**
@@ -1800,9 +2006,10 @@ export class CloudComputerStore {
     await db.transaction().execute(async (tx) => {
       const candidate = await tx
         .selectFrom("cloudComputers")
-        .select(["deploymentId", "bootstrapReceiptAt"])
+        .select(["deploymentId", "bootstrapReceiptAt", "accountId", "stripeSubscriptionId"])
         .where("id", "=", id)
         .executeTakeFirst();
+      if (!candidate) return;
       const deploymentId = provenDeployment(candidate);
       if (deploymentId) {
         await tx
@@ -1818,14 +2025,17 @@ export class CloudComputerStore {
           .forNoKeyUpdate()
           .executeTakeFirst();
       }
+      // As in give, lock the admission before the computer. An extension since the scan wins.
+      const ends = await giftEnds(tx, [candidate], true);
       const row = await lockedComputer(tx, id);
       const now = this.#now();
       if (
         row.deletionRequestedAt ||
         row.tombstonedAt ||
         row.billingStatus === "active" ||
-        !row.billingLapsedAt ||
-        row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds > now.getTime() ||
+        row.accountId !== candidate.accountId ||
+        row.stripeSubscriptionId !== candidate.stripeSubscriptionId ||
+        !dueAfterLapse(row, ends, now) ||
         provenDeployment(row) !== deploymentId
       )
         return;
@@ -2175,7 +2385,7 @@ export class CloudComputerStore {
   /** First handoff, or its replacement after a hold. The computer is locked and has never
    * received its boot answer. A VM already requested may have the old installer on its disk. */
   async #issueFirstBoot(tx: TransactionDb, row: Computer) {
-    const release = await findHomeRelease(tx, this.#options.config);
+    const release = await findHomeRelease(tx, this.#options.config, row);
     if (!release) {
       // Even if the same release comes back, do not leave it with an expired token.
       if (row.bootstrapDigest)
@@ -2617,6 +2827,7 @@ export class CloudComputerStore {
           : new ControlPlaneError("unavailable", "This Home release is held for now.");
       }
       const { managedHome, credentials } = await this.#prepareManagedHome(tx, snapshot, owner);
+      const ownBrowser = await this.#startsWithOwnBrowser(tx, snapshot);
       const row = await tx
         .selectFrom("cloudComputers")
         .selectAll()
@@ -2630,15 +2841,15 @@ export class CloudComputerStore {
         row.oidcClientId !== snapshot.oidcClientId
       )
         throw invalidBoot();
-      if (credentials) {
+      if (credentials || ownBrowser !== row.ownBrowser) {
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)
-          .set(credentials)
+          .set({ ...credentials, ownBrowser })
           .executeTakeFirstOrThrow();
       }
       return {
-        managedHome,
+        managedHome: { ...managedHome, ...(ownBrowser ? { ownBrowser: true as const } : {}) },
         ...(row.adoptDeploymentId
           ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
           : {}),
@@ -2659,6 +2870,26 @@ export class CloudComputerStore {
     // Commit the replacement or the cleared token even if no provisioner saw the hold.
     if (answer instanceof ControlPlaneError) throw answer;
     return answer;
+  }
+
+  /**
+   * Whether the Home that boots now runs its own browser. Decided with the first boot answer, or when
+   * it was given in the preview (`give`), kept from then on, and read again by the claim, so that no
+   * change of a setting or a release between the two leaves a computer with two browsers or with
+   * none. Only with a release that knows the word, on a machine with room for it, and never for one
+   * whose sign-ins are at the browser service.
+   */
+  async #startsWithOwnBrowser(tx: TransactionDb, row: Computer): Promise<boolean> {
+    const { config } = this.#options;
+    // One given in the preview was made with it or without, as its person agreed to.
+    if (row.ownBrowser || row.noHostedBrowser || row.sealedHostCredential) return row.ownBrowser;
+    return (
+      config.ownBrowser === true &&
+      row.personalLinux &&
+      ownBrowserMachines.has(row.serverType) &&
+      row.release.ownBrowser === true &&
+      !(await hadCloudBrowser(tx, row.id))
+    );
   }
 
   async #repositoryCredentials(tx: TransactionDb, row: Computer) {
@@ -2978,7 +3209,17 @@ export class CloudComputerStore {
   /** For the operator: the releases this Account looked at, and the one every computer is given. */
   async operatorHomeReleases() {
     const given = await findHomeRelease(this.#db, this.#options.config);
-    return { given: given?.version ?? null, releases: await listHomeReleases(this.#db) };
+    const { config } = this.#options;
+    const ownBrowser =
+      (await ownBrowserStanding(this.#db, config)) ??
+      (config.preview && !config.ownBrowser
+        ? "Cloud Computers given now have no browser: OWN_BROWSER is off."
+        : undefined);
+    return {
+      given: given?.version ?? null,
+      ...(ownBrowser ? { ownBrowser } : {}),
+      releases: await listHomeReleases(this.#db),
+    };
   }
 
   /** Stops a release for every Home that does not run it yet. */
@@ -3003,18 +3244,25 @@ export class CloudComputerStore {
 
   // A cached decision may save a check, never authorize an update. Share that one read across
   // Homes for a second. Each still proves its own credentials, without a transaction or row lock.
-  #feedCheck: { until: number; release: Promise<HomeRelease | undefined> } | undefined;
+  readonly #feedChecks = new Map<
+    boolean,
+    { readonly until: number; readonly release: Promise<HomeRelease | undefined> }
+  >();
   async releaseFeedUnchanged(id: CloudComputerId, authorization: string | undefined, tag: string) {
     const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
     const now = this.#now().getTime();
-    if (!this.#feedCheck || this.#feedCheck.until <= now) {
-      const release = findHomeRelease(this.#db, this.#options.config).catch((error: unknown) => {
-        if (this.#feedCheck?.release === release) this.#feedCheck = undefined;
+    // Homes that run their own browser can be given another release than the rest.
+    let check = this.#feedChecks.get(row.ownBrowser);
+    if (!check || check.until <= now) {
+      const asked = findHomeRelease(this.#db, this.#options.config, row).catch((error: unknown) => {
+        if (this.#feedChecks.get(row.ownBrowser)?.release === asked)
+          this.#feedChecks.delete(row.ownBrowser);
         throw error;
       });
-      this.#feedCheck = { until: now + 1_000, release };
+      check = { until: now + 1_000, release: asked };
+      this.#feedChecks.set(row.ownBrowser, check);
     }
-    const release = await this.#feedCheck.release;
+    const release = await check.release;
     return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;
   }
 
@@ -3022,7 +3270,7 @@ export class CloudComputerStore {
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config));
+      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config, row));
     });
   }
 
@@ -3048,7 +3296,7 @@ export class CloudComputerStore {
     // Reject bad credentials without a transaction. Recheck under the row
     // lock so rotation or deletion between the read and write wins.
     await this.#requireBootedHome(this.#db, id, authorization, "read");
-    const { setup, update } = await this.#db.transaction().execute(async (tx) => {
+    const { setup, update, repeated } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
       const receivedAt = this.#now();
       // Only a full Host report replaces health. Lock that row before the release row.
@@ -3062,12 +3310,23 @@ export class CloudComputerStore {
           .onConflict((conflict) => conflict.column("computerId").doUpdateSet(values))
           .execute();
       }
+      // A running Host also includes the same update in its regular health reports.
+      const last = report.lastUpdate;
+      const repeated =
+        fullReport &&
+        this.#options.config.releaseHolders !== undefined &&
+        last?.toVersion &&
+        last.result !== "waiting" &&
+        last.result !== "updated" &&
+        report.problems.some(isHomeUpdateFailure) &&
+        (await repeatedHostAlarm(tx, id, last.toVersion));
       return {
+        repeated,
         update: fullReport
           ? undefined
           : "trialWait" in report
-            ? await this.#waitingUpdate(tx, report, receivedAt)
-            : await this.#countFailedUpdate(tx, id, report, receivedAt),
+            ? await this.#waitingUpdate(tx, home, report, receivedAt)
+            : await this.#countFailedUpdate(tx, home, report, receivedAt),
         setup:
           fullReport &&
           supportsWorkspace &&
@@ -3080,6 +3339,7 @@ export class CloudComputerStore {
     const problems = "schema" in report ? report.problems : [];
     const codes = new Set<ProblemCode>(
       problems
+        .filter((problem) => !repeated || !isHomeUpdateFailure(problem))
         .filter(({ code }) => problemTable[code].severity === "needs-you")
         // A Home whose update waits runs what it has. It needs someone once that lasts a day.
         .filter(
@@ -3094,6 +3354,7 @@ export class CloudComputerStore {
   /** What the operator hears of a Home that cannot try its release for a day. It never counts as a failure. */
   async #waitingUpdate(
     tx: TransactionDb,
+    home: Pick<Computer, "ownBrowser">,
     report: {
       readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
       readonly trialWait: HomeTrialWait;
@@ -3102,18 +3363,17 @@ export class CloudComputerStore {
   ) {
     const { at, toVersion: version } = report.lastUpdate;
     // A wait for one that is no longer given out is over.
-    if (!version || (await findHomeRelease(tx, this.#options.config))?.version !== version) return;
+    if (!version || (await findHomeRelease(tx, this.#options.config, home))?.version !== version)
+      return;
     const message = longTrialWait(version, at, report.trialWait, now);
     return message ? { held: false, version, message } : undefined;
   }
 
-  // Two different Homes can stop the release they were offered. One alone cannot, whatever reason
-  // it gives: the fault may be its computer's own, and nobody checks what it says. A Home cannot
-  // name a release, change a manual hold, block a future version or make an old failure follow a
-  // new offer. Returns what the operator hears, once for the first Home and once for the second.
+  // Two different Homes can hold a release. With a list, both must be on it now.
+  // A manual hold and its lifting have their own path.
   async #countFailedUpdate(
     tx: TransactionDb,
-    id: CloudComputerId,
+    home: Pick<Computer, "id" | "ownBrowser">,
     report: {
       readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
       readonly updateFailure?: HomeUpdateFailure | undefined;
@@ -3121,9 +3381,16 @@ export class CloudComputerStore {
     now: Date,
   ) {
     const { config } = this.#options;
+    const { id } = home;
     // The update into the release that taught Homes to say why is still reported without it.
     const { lastUpdate: update, updateFailure: failure = "unconfirmed" } = report;
-    if (!config.restoreRead || failure === "local" || !update.fromVersion || !update.toVersion)
+    const holders = config.releaseHolders && new Set<string>(config.releaseHolders);
+    if (
+      !config.restoreRead ||
+      (!holders && failure === "local") ||
+      !update.fromVersion ||
+      !update.toVersion
+    )
       return;
     const { fromVersion: from, toVersion: version } = update;
     const at = Date.parse(update.at);
@@ -3131,7 +3398,7 @@ export class CloudComputerStore {
       !Number.isFinite(at) ||
       at > now.getTime() ||
       newerVersion(from, version) ||
-      (await findHomeRelease(tx, config))?.version !== version
+      (await findHomeRelease(tx, config, home))?.version !== version
     )
       return;
     // A Home only updates to its own number when the build behind it is another one. Which build
@@ -3140,6 +3407,7 @@ export class CloudComputerStore {
     const given = await tx
       .selectFrom("homeReleases")
       .select(sql<string | null>`release->>'wentBack'`.as("wentBack"))
+      .select(lastUpdateAlarm(id))
       .where("version", "=", version)
       .where("state", "!=", "held")
       // The reporter truncates to a minute.
@@ -3147,22 +3415,39 @@ export class CloudComputerStore {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!given) return;
-    if (given.wentBack === id) return;
+    if (!holders && given.wentBack === id) return;
     // A Home that goes back says so. This one took the release and could not start it.
     const down = update.result === "failed" && failure === "unconfirmed";
+    // A repeated check is not another failure. Still count a newly eligible holder
+    // and always announce a hold, even when the first alarm was already heard.
+    const cause = down ? "down" : failure;
+    const previous = given.lastAlarm;
+    const changed =
+      !previous || previous === "host" || (update.result !== "not-retried" && previous !== cause);
+    if (holders && changed) await rememberUpdateAlarm(tx, id, version, cause);
+    const repeat = holders && (!changed || previous === "host");
     const reason =
-      failure === "release"
-        ? ", and says that the release itself is at fault"
-        : down
-          ? ", and may still be down"
-          : "";
+      failure === "local"
+        ? ", and reports a local problem"
+        : failure === "release"
+          ? ", and says that the release itself is at fault"
+          : down
+            ? ", and may still be down"
+            : "";
+    if (
+      holders &&
+      (holders.size < 2 || !holders.has(id) || failure === "local" || given.wentBack === id)
+    )
+      return repeat
+        ? undefined
+        : { held: false, version, message: `A Home failed to update ${what}${reason}.` };
     const change = tx.updateTable("homeReleases").where("version", "=", version);
-    if (!given.wentBack) {
+    if (!given.wentBack || (holders && !holders.has(given.wentBack))) {
       await change
         .set({ release: sql<string>`jsonb_set(release, '{wentBack}', to_jsonb(${id}::text))` })
         .execute();
       const message = `A Home failed to update ${what}${reason}. A second one would hold this release.`;
-      return { held: false, version, message };
+      return repeat ? undefined : { held: false, version, message };
     }
     const why = `A second Home failed to update ${what}${reason}.`;
     await change.set({ state: "held", why, lookedAt: now }).execute();
@@ -3499,7 +3784,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
-            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config)),
+            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config, pinned)),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3628,8 +3913,41 @@ export class CloudComputerStore {
     });
   }
 
+  /**
+   * When this person pressed Resume and no answer has been seen since; with `made`, also when a new
+   * Home signed that it took its owner. Never told from an outage.
+   */
+  async startRequestedAt(
+    accountId: ControlPlaneAccountId,
+    id: CloudComputerId,
+    made = false,
+  ): Promise<Date | null> {
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["startRequestedAt", "bootstrapReceiptAt"])
+      .where("id", "=", id)
+      .where("accountId", "=", accountId)
+      .where("state", "=", "active")
+      .executeTakeFirst();
+    return row?.startRequestedAt ?? (made ? (row?.bootstrapReceiptAt ?? null) : null);
+  }
+
+  /** Its Home answered: that start is over. A later one stays. */
+  async finishStart(accountId: ControlPlaneAccountId, id: CloudComputerId, requestedAt: Date) {
+    await this.#db
+      .updateTable("cloudComputers")
+      .set({ startRequestedAt: null })
+      .where("id", "=", id)
+      .where("accountId", "=", accountId)
+      .where("startRequestedAt", "=", requestedAt)
+      .execute();
+  }
+
   async listForAccount(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
-    return this.#views(await this.#accountRows(accountId), "read");
+    return this.#saysToAgree(
+      accountId,
+      await this.#views(await this.#accountRows(accountId), "read"),
+    );
   }
 
   /**
@@ -3637,7 +3955,10 @@ export class CloudComputerStore {
    * the workspace display data, so listing them never asks the workspace provider.
    */
   async listForDirectory(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
-    return this.#views(await this.#accountRows(accountId), "directory");
+    return this.#saysToAgree(
+      accountId,
+      await this.#views(await this.#accountRows(accountId), "directory"),
+    );
   }
 
   #accountRows(accountId: ControlPlaneAccountId) {
@@ -3667,7 +3988,7 @@ export class CloudComputerStore {
     if (accountId) query = query.where("accountId", "=", accountId);
     const row = await query.executeTakeFirst();
     if (!row) throw missing();
-    return (await this.#views([row], purpose))[0]!;
+    return (await this.#saysToAgree(row.accountId, await this.#views([row], purpose)))[0]!;
   }
 
   async operatorList() {
@@ -3687,7 +4008,8 @@ export class CloudComputerStore {
       .where("id", "=", id)
       .executeTakeFirst();
     if (!row) throw missing();
-    return this.#operatorView(row);
+    const agreed = row.accountId ? await this.browserOnly.agreed(row.accountId) : null;
+    return { ...(await this.#operatorView(row)), ...(agreed ? { agreed } : {}) };
   }
 
   async #operatorView(row: Computer) {
@@ -3770,6 +4092,10 @@ export class CloudComputerStore {
   async #views(rows: readonly Computer[], purpose: "directory" | "read" | "mutation") {
     if (rows.length === 0) return [];
     const assigned = await this.fleetEgress.assigned(rows.map(({ id }) => id));
+    const ends = await giftEnds(
+      this.#db,
+      rows.filter((row) => row.billingLapsedAt),
+    );
     const now = this.#now();
     const claimed = rows.flatMap((row) => provenDeployment(row) ?? []);
     const heard = new Map<string, HomeHeard | null>(
@@ -3787,10 +4113,26 @@ export class CloudComputerStore {
               .execute()
           ).map((home) => [home.deploymentId, homeHeard(home)] as const),
     );
-    const views = rows.map((row) => {
-      const home = provenDeployment(row);
-      return view(row, assigned.has(row.id), this.#options, now, (home && heard.get(home)) || null);
-    });
+    const views = await Promise.all(
+      rows.map(async (row): Promise<CloudComputerView> => {
+        const home = provenDeployment(row);
+        const allowReturn =
+          !returnsByItsPerson(row) ||
+          !(await cloudArrivalRefusal(this.#db, this.#options.config.arrivalsFrom, row));
+        const current = view(
+          row,
+          assigned.has(row.id),
+          this.#options,
+          now,
+          (home && heard.get(home)) || null,
+          computerLapseDeletesAt(row, ends),
+          allowReturn,
+        );
+        if (current.status !== "waiting-for-opensteer") return current;
+        const reason = await cloudArrivalRefusal(this.#db, this.#options.config.arrivalsFrom, row);
+        return reason ? { ...current, status: "needs_attention", reason } : current;
+      }),
+    );
     const provider = this.#options.workspaces;
     if (!provider || purpose === "directory") return views;
     const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
@@ -4009,6 +4351,11 @@ export class CloudComputerStore {
   ) {
     const provider = this.#options.workspaces;
     if (!provider) throw missing();
+    if ((await this.unagreed("id", id))?.accountId === accountId)
+      throw new ControlPlaneError(
+        "conflict",
+        "Open the Opensteer website first and agree to a few points before you start.",
+      );
     await this.#db.transaction().execute(async (tx) => {
       const row = await tx
         .selectFrom("cloudComputers")
@@ -4064,6 +4411,144 @@ export class CloudComputerStore {
           .executeTakeFirstOrThrow();
     });
     return this.#show(id, accountId, "mutation");
+  }
+
+  async arrivals(person: string, allowed: boolean) {
+    const accountId = await this.invitations.account(person);
+    return this.#db.transaction().execute(async (tx) => {
+      await lockAccountDeploymentCapacity(tx, accountId);
+      if (allowed) {
+        await tx
+          .insertInto("cloudComputerArrivals")
+          .values({ accountId })
+          .onConflict((conflict) => conflict.column("accountId").doNothing())
+          .execute();
+        return { accountId, arrivals: allowed };
+      }
+
+      const from = this.#options.config.arrivalsFrom;
+      let cancelled = 0;
+      if (from) {
+        const target = await tx
+          .selectFrom("cloudComputers")
+          .select(["id", "adoptDeploymentId"])
+          .where("accountId", "=", accountId)
+          .where("tombstonedAt", "is", null)
+          .where("createdAt", ">=", from)
+          .executeTakeFirst();
+        if (target?.adoptDeploymentId) {
+          // Begin and archive acceptance take this same Deployment lock. An
+          // advance copy is still preparing, even when sealedArchive is set.
+          const open = await lockAdoptingTransfers(tx, target.adoptDeploymentId, "preparing");
+          cancelled = await cancelComputerTransfers(tx, target.id, open, this.#now());
+        }
+      }
+      await tx.deleteFrom("cloudComputerArrivals").where("accountId", "=", accountId).execute();
+      return {
+        accountId,
+        arrivals: allowed,
+        cancelled,
+        message: from
+          ? `For Cloud Computers created on or after ${from.toISOString()}, new arrivals are off and moves still in preparation are cancelled. Moves with an accepted archive can finish.`
+          : "Exception removed. Arrivals remain open for everyone.",
+      };
+    });
+  }
+
+  /** One transaction for the stop, session revocation and the provider's durable request. */
+  async setAccountStopped(accountId: ControlPlaneAccountId, stopped: boolean) {
+    const incomplete = () =>
+      new ControlPlaneError("unavailable", "Account change incomplete. Retry the Linux request.");
+    const result = await this.#db.transaction().execute(async (tx) => {
+      await lockAccountDeploymentCapacity(tx, accountId);
+      const account = tx
+        .selectFrom("users")
+        .select(["cloudStopped", "cloudStopOwned"])
+        .where("id", "=", accountId);
+      // Sweep again on a real unstop for codes issued while stop was taking the Account lock.
+      if (stopped || (await account.executeTakeFirst())?.cloudStopped)
+        await deleteAccountCodes(tx, accountId);
+      const settings = await this.browserOnly.holdStops(tx);
+      const owner = await account
+        // FOR UPDATE: serialize with new sessions and tokens taking KEY SHARE.
+        .forUpdate()
+        .executeTakeFirst();
+      if (!owner) throw missing();
+      if (!stopped && !owner.cloudStopped) return { id: undefined, stopped, workspace: "none" };
+      const ownsStop = owner.cloudStopped
+        ? owner.cloudStopOwned
+        : !(await this.browserOnly.isStopped(accountId, tx));
+      await tx
+        .updateTable("users")
+        .set({ cloudStopped: stopped, cloudStopOwned: stopped && ownsStop })
+        .where("id", "=", accountId)
+        .execute();
+      const candidate = await tx
+        .selectFrom("cloudComputers")
+        .select(["id", "adoptDeploymentId"])
+        .where("accountId", "=", accountId)
+        .where("tombstonedAt", "is", null)
+        .executeTakeFirst();
+      const provider = this.#options.workspaces;
+      const status: { workspace: "none" | "requested" | "unavailable" } = { workspace: "none" };
+      const change = async () => {
+        const transfers =
+          stopped && candidate?.adoptDeploymentId
+            ? await lockAdoptingTransfers(tx, candidate.adoptDeploymentId)
+            : [];
+        if (stopped || ownsStop) await this.browserOnly.stop(accountId, stopped, undefined, tx);
+        const rows = await tx
+          .selectFrom("cloudComputers")
+          .selectAll()
+          .where("accountId", "=", accountId)
+          .orderBy("id")
+          // FOR UPDATE: match the sign-in exclusion in lockBrowserLogout.
+          .forUpdate()
+          .execute();
+        const browser = rows.find((one) => one.browserOnly && !one.deletionRequestedAt);
+        if (stopped) await lockBrowserLogout(tx, accountId, true);
+        if (browser && ownsStop)
+          await this.browserOnly.holdBrowser(tx, browser, stopped, settings.paused);
+        if (!candidate) return;
+        const row = rows.find(({ id }) => id === candidate.id);
+        if (!row || row.tombstonedAt) throw missing();
+        if (row.accountId !== accountId || row.adoptDeploymentId !== candidate.adoptDeploymentId)
+          throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+        if (!stopped && (row.deletionRequestedAt || row.state === "deleted" || !row.accountStopped))
+          return;
+        const now = this.#now();
+        if (stopped) await cancelComputerTransfers(tx, row.id, transfers, now);
+        const next = desiredState({ ...row, accountStopped: stopped }, row.billingStatus);
+        await tx
+          .updateTable("cloudComputers")
+          .set({
+            accountStopped: stopped,
+            ...transition(row, next, now, this.#stableMs),
+            updatedAt: now,
+          })
+          .where("id", "=", row.id)
+          .execute();
+        // A failed Linux request must leave a stop in force. Release only on success.
+        status.workspace = "unavailable";
+        if (provider?.setAccountStopped) {
+          await sql`savepoint linux_request`.execute(tx);
+          try {
+            await provider.setAccountStopped(tx, row.id, stopped);
+            status.workspace = "requested";
+          } catch {
+            await sql`rollback to savepoint linux_request`.execute(tx);
+          }
+          await sql`release savepoint linux_request`.execute(tx);
+        }
+        if (!stopped && status.workspace === "unavailable") throw incomplete();
+      };
+      if (stopped) await endAccountSessions(tx, accountId, change);
+      else await change();
+      return { id: candidate?.id, stopped, ...status };
+    });
+    if (result.id) await syncComputerAccess(this.#db, result.id);
+    if (result.workspace === "unavailable") throw incomplete();
+    return result;
   }
 
   async mutate(
@@ -4190,7 +4675,7 @@ export class CloudComputerStore {
         changes = this.#nextGeneration(
           row,
           now,
-          await currentHomeRelease(tx, this.#options.config),
+          await currentHomeRelease(tx, this.#options.config, row),
         );
         if (!row.adoptDeploymentId) {
           // A fresh Home that never became ready is forgotten. The next one's claim retires its
@@ -4226,6 +4711,12 @@ export class CloudComputerStore {
           ownerSuspended,
           operatorSuspension,
           ...transition(row, nextState, now, this.#stableMs),
+          ...(action === "resume" &&
+          row.state === "suspended" &&
+          nextState === "active" &&
+          row.bootstrapReceiptAt
+            ? { startRequestedAt: now }
+            : {}),
         };
       }
       await tx
@@ -4241,6 +4732,7 @@ export class CloudComputerStore {
       }
       return undefined;
     });
+    if (action !== "reissue") await syncComputerAccess(this.#db, id);
     if (subscription) {
       try {
         const target = await this.#db
@@ -4515,6 +5007,45 @@ async function reserveBackupNamespace(
     throw new ControlPlaneError("conflict", "This storage principal is already registered");
 }
 
+function isHomeUpdateFailure({ code, fields }: HomeHealthReport["problems"][number]) {
+  return (
+    code === "update.failed" && fields.updateTarget === "home" && fields.updateResult !== "waiting"
+  );
+}
+
+const lastUpdateAlarm = (id: CloudComputerId) =>
+  sql<string | null>`update_alarms ->> ${id}::text`.as("lastAlarm");
+
+// Both paths hold the release row. Keep one cause per computer, never report times.
+async function rememberUpdateAlarm(
+  tx: TransactionDb,
+  id: CloudComputerId,
+  version: string,
+  cause: string,
+) {
+  await tx
+    .updateTable("homeReleases")
+    .set({
+      updateAlarms: sql<string>`update_alarms || jsonb_build_object(${id}::text, ${cause}::text)`,
+    })
+    .where("version", "=", version)
+    .execute();
+}
+
+async function repeatedHostAlarm(tx: TransactionDb, id: CloudComputerId, version: string) {
+  const release = await tx
+    .selectFrom("homeReleases")
+    .select(lastUpdateAlarm(id))
+    .where("version", "=", version)
+    .where("namedAt", "is not", null)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!release) return false;
+  if (release.lastAlarm) return true;
+  await rememberUpdateAlarm(tx, id, version, "host");
+  return false;
+}
+
 async function releaseCheckoutTarget(
   tx: TransactionDb,
   account: ControlPlaneAccountId,
@@ -4557,6 +5088,7 @@ interface OpenTransferRow {
 async function lockAdoptingTransfers(
   tx: TransactionDb,
   adoptDeploymentId: string,
+  scope: "preparing" | "all" = "all",
 ): Promise<readonly OpenTransferRow[]> {
   await tx
     .selectFrom("deployments")
@@ -4568,7 +5100,7 @@ async function lockAdoptingTransfers(
     .selectFrom("deploymentTransfers")
     .select(["id", "target", "claimerKind", "claimerComputerId"])
     .where("deploymentId", "=", adoptDeploymentId as never)
-    .where("state", "in", ["preparing", "ready"])
+    .where("state", "in", scope === "preparing" ? ["preparing"] : ["preparing", "ready"])
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
@@ -4579,7 +5111,8 @@ async function cancelComputerTransfers(
   computerId: CloudComputerId,
   transfers: readonly OpenTransferRow[],
   now: Date,
-): Promise<void> {
+): Promise<number> {
+  let cancelled = 0;
   for (const transfer of transfers) {
     const target =
       transfer.target && typeof transfer.target === "object"
@@ -4594,8 +5127,10 @@ async function cancelComputerTransfers(
         .set({ state: "cancelled", cancelledAt: now, sealedArchive: null })
         .where("id", "=", transfer.id)
         .execute();
+      cancelled++;
     }
   }
+  return cancelled;
 }
 
 /**
@@ -4967,11 +5502,15 @@ function phaseMatchesState(
 }
 
 function desiredState(
-  row: Pick<Computer, "state" | "ownerSuspended" | "operatorSuspension">,
+  row: Pick<
+    Computer,
+    "state" | "ownerSuspended" | "operatorSuspension" | "accountStopped" | "deletionRequestedAt"
+  >,
   billing: BillingStatus,
 ): Computer["state"] {
   if (row.state === "deleted") return "deleted";
-  return row.ownerSuspended || row.operatorSuspension || billing !== "active"
+  if (row.deletionRequestedAt) return "suspended";
+  return row.accountStopped || row.ownerSuspended || row.operatorSuspension || billing !== "active"
     ? "suspended"
     : "active";
 }
@@ -4996,6 +5535,7 @@ function transition(
     now.getTime() - row.readyAt.getTime() >= stableMs;
   return {
     state: next,
+    startRequestedAt: null,
     phase: next === "deleted" ? "deleting" : "provisioning",
     lastError: null,
     ...(leaving ? { inactiveSince: now, ...(closed ? { unstableSince: null } : {}) } : {}),
@@ -5090,6 +5630,8 @@ function view(
   options: Pick<StoreOptions, "config">,
   now: Date,
   heard: HomeHeard | null,
+  deleteAt: Date | null,
+  allowReturn = true,
 ): CloudComputerView {
   const config = options.config;
   const region = cloudComputerRegion(row.region, config);
@@ -5099,6 +5641,7 @@ function view(
     id: row.id,
     ...(given ? { given: true as const } : {}),
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
+    ...(row.ownBrowser ? { ownBrowser: true as const } : {}),
     ...(!given &&
     row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&
@@ -5106,7 +5649,7 @@ function view(
     row.state !== "deleted"
       ? { canResubscribe: true as const }
       : {}),
-    ...(returnsByItsPerson(row) ? { canReturn: true as const } : {}),
+    ...(allowReturn && returnsByItsPerson(row) ? { canReturn: true as const } : {}),
     ...(deletion ? { deletion } : {}),
     egress: exitAssigned ? "assigned" : "pending",
     ...(row.deploymentId && row.hostKeyFingerprint
@@ -5119,12 +5662,8 @@ function view(
     ...(row.leftAt && !row.deletionRequestedAt && row.state !== "deleted"
       ? { left: true as const }
       : {}),
-    ...(row.billingLapsedAt && !row.deletionRequestedAt && row.state !== "deleted"
-      ? {
-          lapseDeletesAt: new Date(
-            row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds,
-          ).toISOString(),
-        }
+    ...(deleteAt && !row.deletionRequestedAt && row.state !== "deleted"
+      ? { lapseDeletesAt: deleteAt.toISOString() }
       : {}),
     ...(row.state !== "deleted" && !row.deletionRequestedAt && row.renewsAt && row.renewsAt > now
       ? { renewsAt: row.renewsAt.toISOString() }
@@ -5142,11 +5681,11 @@ function view(
       reasonCode: "cloud-computer-deletion-pending",
     };
   if (row.state === "suspended") {
-    if (row.operatorSuspension)
+    if (row.operatorSuspension || row.accountStopped)
       return {
         ...base,
         status: "suspended",
-        reason: row.operatorSuspension,
+        reason: row.operatorSuspension ?? "Suspended by Opensteer.",
         reasonCode: "cloud-computer-operator-suspended",
       };
     if (row.ownerSuspended)
@@ -5246,6 +5785,7 @@ function returnsByItsPerson(row: Computer): boolean {
     row.leftAt !== null &&
     row.takenBackAt === null &&
     row.billingStatus === "canceled" &&
+    !row.accountStopped &&
     row.operatorSuspension === null &&
     row.deletionRequestedAt === null &&
     row.tombstonedAt === null &&
@@ -5255,6 +5795,65 @@ function returnsByItsPerson(row: Computer): boolean {
 
 /** How long a Cloud Computer whose billing lapsed is kept before it is deleted. */
 export const billingLapseKeptMilliseconds = 30 * 24 * 60 * 60 * 1_000;
+
+/** Keep the whole last free UTC day. An earlier move cannot spend the time to ask for files. */
+export function lapseDeletesAt({
+  billingLapsedAt,
+  takenBackAt,
+  endsAt,
+}: {
+  billingLapsedAt: Date | null;
+  takenBackAt: Date | null;
+  endsAt: Date | null;
+}): Date | null {
+  if (!billingLapsedAt && !takenBackAt) return null;
+  const lastDayOver = endsAt ? new Date(endsAt).setUTCHours(24, 0, 0, 0) : 0;
+  const from = Math.max(lastDayOver, billingLapsedAt?.getTime() ?? 0, takenBackAt?.getTime() ?? 0);
+  return new Date(from + billingLapseKeptMilliseconds);
+}
+
+type Gift = Pick<Computer, "accountId" | "stripeSubscriptionId">;
+
+/** Paid computers keep their billing date. Older gifts can have no admission. */
+async function giftEnds(db: Database, rows: readonly Gift[], lock = false) {
+  const accounts = rows.flatMap((row) =>
+    row.accountId && isGiven(row.stripeSubscriptionId) ? [row.accountId] : [],
+  );
+  const ends = new Map<ControlPlaneAccountId | null, Date | null>();
+  if (!accounts.length) return ends;
+  const query = db
+    .selectFrom("admissions")
+    .select(["accountId", "endsAt"])
+    .where("what", "=", "computer")
+    .where("accountId", "in", accounts);
+  for (const row of await (lock ? query.forShare() : query).execute())
+    ends.set(row.accountId, row.endsAt);
+  return ends;
+}
+
+function computerLapseDeletesAt(
+  row: Gift & Pick<Computer, "billingLapsedAt" | "takenBackAt">,
+  ends: ReadonlyMap<ControlPlaneAccountId | null, Date | null>,
+) {
+  // A paid replacement may share a previous gift's account or even its computer row.
+  const given = isGiven(row.stripeSubscriptionId);
+  return lapseDeletesAt({
+    billingLapsedAt: row.billingLapsedAt,
+    takenBackAt: given ? row.takenBackAt : null,
+    endsAt: given ? (ends.get(row.accountId) ?? null) : null,
+  });
+}
+
+function dueAfterLapse(
+  row: Gift & Pick<Computer, "billingLapsedAt" | "takenBackAt">,
+  ends: ReadonlyMap<ControlPlaneAccountId | null, Date | null>,
+  now: Date,
+) {
+  // A move is reversible. Only the operator can end a gift.
+  if (!row.billingLapsedAt || (isGiven(row.stripeSubscriptionId) && !row.takenBackAt)) return null;
+  const at = computerLapseDeletesAt(row, ends);
+  return at && at <= now ? at : null;
+}
 
 function missing() {
   return new ControlPlaneError("not_found", "Cloud Computer was not found", {

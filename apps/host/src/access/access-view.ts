@@ -25,6 +25,7 @@ import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import {
   AccessViewSchema,
+  lendsOnlyItsBrowser,
   type AccessTarget,
   type AccessView,
   type AgentConnection,
@@ -69,16 +70,22 @@ export async function accessView(
       const connections =
         grant?.scope === "selected" ? [] : await new AgentConnectionStore(tx).list(owner);
       const agents = connections.slice(0, 200);
-      // A Mac always has apps to control. Another computer has them once its Runner says so.
       const drivers = await tx
         .selectFrom("deviceDrivers")
         .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
-        .select("deviceDrivers.deviceId")
+        .select(["deviceDrivers.deviceId", "runners.allowedModules"])
+        .select(sql<boolean>`runners.module_descriptors ? 'integrations'`.as("controlsApps"))
         .where("deviceDrivers.role", "=", "self")
         .where("deviceDrivers.detachedAt", "is", null)
-        .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
         .execute();
-      const computerUse = new Set(drivers.map((row) => row.deviceId));
+      // A Mac always has apps to control. Another computer has them once its Runner says so.
+      const computerUse = new Set(
+        drivers.filter((row) => row.controlsApps).map((row) => row.deviceId),
+      );
+      // One that is only a browser has no files, no apps and runs no tasks, so there is no rule to set.
+      const onlyBrowsers = new Set(
+        drivers.filter((row) => lendsOnlyItsBrowser(row.allowedModules)).map((row) => row.deviceId),
+      );
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
         agents.filter((a) => a.grant && reachesAccessTarget(a.grant, target, rows)).map(agentView);
@@ -89,6 +96,7 @@ export async function accessView(
         const main = d.kind === "home";
         // `agent-phone` is retired but stays readable on rows written before unified phones.
         const phone = d.kind === "phone" || d.kind === "agent-phone";
+        const computer = !phone && !onlyBrowsers.has(deviceId);
         const ruled = ruledDevice(d.accessPolicy);
         const rules = deviceRules(d.accessPolicy);
         const revision = String(d.accessPolicyRevision);
@@ -128,7 +136,7 @@ export async function accessView(
         });
         const appsRule = deviceReachRule(ruled, "apps");
         const apps =
-          !phone &&
+          computer &&
           (platform === "macos" || computerUse.has(deviceId) || set.length) &&
           (set.length || reaches({ kind: "apps", deviceId }))
             ? {
@@ -140,7 +148,7 @@ export async function accessView(
               }
             : null;
         const files =
-          !phone && reaches({ kind: "files", deviceId })
+          computer && reaches({ kind: "files", deviceId })
             ? {
                 rule: main ? ("allow" as const) : deviceReachRule(ruled, "files"),
                 own: main ? null : (rules.files ?? null),

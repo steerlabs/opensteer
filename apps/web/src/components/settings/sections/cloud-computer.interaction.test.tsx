@@ -4,7 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { rpcSuccess } from "@opensteer/protocol";
 import type { DesktopCloudComputerReadResult } from "@opensteer/protocol/desktop";
-import { CloudComputerIdSchema, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
+import {
+  CloudComputerIdSchema,
+  supportEmail,
+  type LinuxWorkspace,
+} from "@opensteer/control-plane-protocol";
 import {
   CloudComputerSessionProvider,
   useCloudComputer,
@@ -430,11 +434,12 @@ describe("Opensteer Cloud Computer on desktop", () => {
   async function currentCloud(
     options: {
       given?: boolean;
+      ownBrowser?: boolean;
       silent?: boolean;
       disk?: string;
       other?: boolean;
       noUbuntu?: boolean;
-      ubuntuLow?: boolean;
+      ubuntuFree?: number;
     } = {},
   ) {
     const account = scene("ready");
@@ -466,6 +471,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
           {
             ...computer,
             ...(options.given && { given: true as const }),
+            ...(options.ownBrowser && { ownBrowser: true as const, egress: "pending" as const }),
             ...(options.silent && { silent: true as const }),
             ...(!options.noUbuntu && {
               personalLinux: true as const,
@@ -493,8 +499,13 @@ describe("Opensteer Cloud Computer on desktop", () => {
         reporting: { destination: "operator" },
         problems: [],
         body,
-        ...(options.ubuntuLow
-          ? { workspaceDisk: { freeBytes: 1, folders: [{ name: "private folder", bytes: 300 }] } }
+        ...(options.ubuntuFree !== undefined
+          ? {
+              workspaceDisk: {
+                freeBytes: options.ubuntuFree,
+                folders: [{ name: "private folder", bytes: 300 }],
+              },
+            }
           : {}),
       }),
     );
@@ -511,8 +522,51 @@ describe("Opensteer Cloud Computer on desktop", () => {
         window.dispatchEvent(new Event("focus"));
       });
     };
-    return { page, update, read };
+    return { page, update, read, cloud };
   }
+
+  it("leaves connection details closed without a hosted IP for the Home's own browser", async () => {
+    const { page } = await currentCloud({ ownBrowser: true });
+    expect(page.querySelector("#cloud-details-body[hidden]")).not.toBeNull();
+    expect(page.textContent).not.toMatch(/Browser IP|This computer has no browser until then/u);
+  });
+
+  it("shows the Ubuntu left behind after a move without a hosted IP or its alert", async () => {
+    const account = scene("suspended");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Expected suspended computer");
+    vi.spyOn(account, "read").mockResolvedValue({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: [
+          {
+            id: mockCloudComputerId,
+            personalLinux: true,
+            ownBrowser: true,
+            given: true,
+            canReturn: true,
+            left: true,
+            lapseDeletesAt: "2027-01-08T12:00:00.000Z",
+            status: "suspended",
+            reason: "Opensteer moved to another computer.",
+            egress: "pending",
+          },
+        ],
+      },
+    });
+    const page = await mount(bridgeFor(account));
+    expect(page.textContent).toContain("with its files as you left them");
+    expect(page.textContent).not.toMatch(/Browser IP|This computer has no browser until then/u);
+  });
+
+  it("says tasks wait for a computer that has gone offline", async () => {
+    const { page, update } = await currentCloud();
+    await update({ device: "offline" });
+    expect(page.textContent).toContain("Reconnecting");
+    expect(page.textContent).toContain("Tasks wait until your computer answers again.");
+    expect(page.textContent).not.toContain("Ubuntu is running");
+  });
 
   it("shows this Home once with only its hosted profiles and no guessed update", async () => {
     const { page, read, update } = await currentCloud();
@@ -546,6 +600,17 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(button(page, "Wake computer")).toBeDefined();
     await update({ state: "starting", startsAnew: true });
     expect(page.textContent).toContain("starts anew");
+    expect(page.textContent).toContain("Programs that were open have closed.");
+    await update({ state: "failed", startsAnew: undefined, device: "offline" });
+    expect(page.textContent).toContain("Your computer isn’t answering.");
+    expect(page.textContent).toContain("write to us at tim@opensteer.com");
+    await update({ workerLimit: 0 });
+    expect(page.textContent).toContain(
+      "Choose Shut down, wait until it says Stopped (this can take a few minutes)",
+    );
+    expect(page.textContent).toContain("the last few seconds of saving can be missing");
+    expect(button(page, "Shut down").disabled).toBe(false);
+    expect(button(page, "Start computer").disabled).toBe(false);
     await update({ state: "available" });
     expect(page.textContent).toContain("Setting up Ubuntu");
   });
@@ -554,24 +619,163 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const { page, update } = await currentCloud({ given: true, disk: "85-95" });
     expect(page.textContent).not.toMatch(/billing|Renews|\$/);
     expect(page.textContent).toContain("3 at work now");
-    expect(page.querySelector(".settings-section__header")?.textContent).toContain("Agent home");
+    expect(page.querySelector(".settings-section__header")?.textContent).toContain(
+      `Opensteer's disk is low on space. Write to us: ${supportEmail}. We answer as soon as we can.`,
+    );
+    expect(page.querySelector(".settings-section__header")?.textContent).not.toMatch(
+      /ask your agent|Agent home/iu,
+    );
     await update({ state: "stopped", autoWake: true, device: "offline", activeWorkers: 0 });
     expect(page.textContent).not.toMatch(/charg|billing|\$/);
+    await update({
+      activeWorkers: 0,
+      workers: [],
+      workerLimit: 0,
+      workerAccess: { revision: 2, limit: 0 },
+      workerDayMostUsd: 5,
+    });
+    expect(page.textContent).not.toContain("Extra computers for heavy work");
     await act(async () => button(page, "Delete Cloud Computer").click());
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toMatch(
-      /Stripe|subscription|workers/,
+      /Stripe|subscription|workers|three days|refund/,
+    );
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+    );
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Your Opensteer account stays.",
     );
   });
 
+  it("shows help for a full workspace even when the agent cannot start", async () => {
+    const { page } = await currentCloud({ ubuntuFree: 0, disk: "over-95" });
+    const header = page.querySelector(".settings-section__header")?.textContent;
+    expect(header).toContain(
+      `This computer's disk is full, so new work may not start. If your agent can still answer, ask it what takes up the space. Otherwise write to us: ${supportEmail}. We answer as soon as we can.`,
+    );
+    expect(header).toContain(
+      `Opensteer's disk is low on space. Write to us: ${supportEmail}. We answer as soon as we can.`,
+    );
+    expect(header).toContain("\n\nOpensteer's disk");
+    expect(header).not.toMatch(/nothing new can start|try again|private folder|almost full/iu);
+  });
+
+  it("offers help for less than one MiB without calling the disk full", async () => {
+    const { page } = await currentCloud({ ubuntuFree: 4096 });
+    const header = page.querySelector(".settings-section__header")?.textContent;
+    expect(header).toContain("Less than 1 MiB free");
+    expect(header).toContain(supportEmail);
+    expect(header).not.toContain("disk is full");
+  });
+
+  it("keeps both low disks visible and gives separate advice", async () => {
+    const { page } = await currentCloud({ ubuntuFree: 1024 ** 2, disk: "85-95" });
+    await act(async () => page.querySelector<HTMLButtonElement>("#cloud-details button")!.click());
+    expect(page.querySelector("#cloud-details-body")?.textContent).toContain("Opensteer's disk");
+    const header = page.querySelector(".settings-section__header")?.textContent;
+    expect(header).toContain(
+      "Ubuntu's disk is almost full. Ask your agent to show you large files before you decide what to remove.",
+    );
+    expect(header).toContain(
+      `Opensteer's disk is low on space. Write to us: ${supportEmail}. We answer as soon as we can.`,
+    );
+  });
+
+  it("keeps a good disk reading during the next ordinary refresh", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { page, read } = await currentCloud({ ubuntuFree: 0 });
+      expect(page.textContent).toContain("disk is full");
+      const before = read.mock.calls.length;
+      read.mockImplementationOnce(() => new Promise<never>(() => {}));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(read.mock.calls.length).toBeGreaterThan(before);
+      expect(page.textContent).toContain("disk is full");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed reading hidden on retry and reconnect until another good reading", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { page, read, cloud } = await currentCloud({ ubuntuFree: 0 });
+      const original = read.getMockImplementation()!;
+      expect(page.textContent).toContain("disk is full");
+      read.mockRejectedValueOnce(new Error("Unavailable"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(page.textContent).not.toContain("disk is full");
+      let finish!: () => void;
+      read.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(original());
+          }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(page.textContent).not.toContain("disk is full");
+      await act(async () => {
+        finish();
+      });
+      expect(page.textContent).toContain("disk is full");
+      read.mockRejectedValueOnce(new Error("Unavailable"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      await act(async () => {
+        cloud.goOffline();
+      });
+      read.mockImplementation(() => new Promise<never>(() => {}));
+      await act(async () => {
+        await cloud.load();
+      });
+      expect(page.textContent).not.toContain("disk is full");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a full warning when the next report shows space again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const options: { ubuntuFree?: number } = { ubuntuFree: 0 };
+    const { page } = await currentCloud(options);
+    expect(page.textContent).toContain("disk is full");
+    options.ubuntuFree = 1024 ** 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(page.textContent).toContain("Ubuntu's disk is almost full");
+    expect(page.textContent).not.toContain("disk is full");
+    delete options.ubuntuFree;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(page.textContent).not.toMatch(/disk is full|Ubuntu's disk is almost full/iu);
+  });
+
+  it("keeps another computer's disk reading off the page", async () => {
+    const { page } = await currentCloud({ ubuntuFree: 0, disk: "over-95", other: true });
+    expect(page.textContent).not.toMatch(/disk is full|almost full|private folder/iu);
+  });
+
   it("keeps the Ubuntu warning separate from the Home and leaves folders in Diagnostics", async () => {
-    const { page } = await currentCloud({ ubuntuLow: true });
-    expect(page.textContent).toContain("Ubuntu is almost full");
+    const { page } = await currentCloud({ ubuntuFree: 1024 ** 2 });
+    expect(page.textContent).toContain(
+      "Ubuntu's disk is almost full. Ask your agent to show you large files before you decide what to remove.",
+    );
     expect(page.textContent).not.toMatch(/private folder|Agent home/);
   });
 
   it("keeps a silent Home distinct from its running Ubuntu", async () => {
     const { page, update } = await currentCloud({ silent: true });
     expect(page.textContent).toContain("Not responding");
+    expect(page.textContent).toContain("write to us at tim@opensteer.com");
     expect(button(page, "Check status")).toBeDefined();
     expect(page.textContent).toContain("Running");
     expect(page.textContent).toContain("3 at work now · $0.42 today");
@@ -603,6 +807,9 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await update({ state: "stopped", device: "offline", activeWorkers: 0, autoWake: true });
     expect(page.textContent).toContain("Sleeping");
     expect(button(page, "Wake computer").disabled).toBe(false);
+    await update({ state: "failed", workerLimit: 0, activeWorkers: 0 });
+    expect(page.textContent).toContain("at night that can be the next morning.");
+    expect(page.textContent).not.toContain("Choose Shut down");
   });
 
   it("changes the size on the person's word, after naming what that ends", async () => {
@@ -627,6 +834,50 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.querySelector("#linux-size")?.textContent).not.toContain("Stay big");
     await act(async () => button(page, "Restart now").click());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Smaller from its");
+  });
+
+  it.each([false, true])(
+    "shows the notice at the first status and offers Start after rest (other Home %s)",
+    async (other) => {
+      const { page, update } = await currentCloud({ given: true, other });
+      const trafficNotice = "This computer rests until 2027-01-08 00:00 UTC.";
+      await update({
+        state: "stopped",
+        device: "offline",
+        activeWorkers: 0,
+        workers: [],
+        trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+        trafficNotice,
+        workerDayUsd: 5,
+        workerDayMostUsd: 5,
+      });
+      const heading = other ? "#cloud-computer-status" : "#linux-workspace";
+      const reset = "your time (2027-01-08 00:00 UTC).";
+      expect(page.querySelector(heading)?.closest("section")?.textContent).toContain(reset);
+      expect(page.textContent?.split("2027-01-08 00:00 UTC")).toHaveLength(2);
+      expect(page.textContent).not.toMatch(
+        /Start computer|Wake computer|Sleeping|until you start it again|\$|At most a day/u,
+      );
+      expect(page.querySelector("#linux-workers")?.textContent).toContain(
+        "There is a daily limit.",
+      );
+      await update({ trafficToday: undefined, trafficNotice: undefined });
+      expect(button(page, "Start computer")).toBeDefined();
+      expect(page.textContent).not.toContain(reset);
+    },
+  );
+
+  it("keeps the Account’s warning with a running computer and limits daily choices", async () => {
+    const { page, update } = await currentCloud();
+    const trafficNotice = "We can't measure your computer's traffic right now.";
+    await update({ trafficNotice, workerDayUsd: 5, workerDayMostUsd: 8 });
+    expect(page.textContent).toContain(trafficNotice);
+    expect(button(page, "Shut down")).toBeDefined();
+    const picker = page.querySelector<HTMLSelectElement>("#linux-workers-day select")!;
+    expect([...picker.options].map(({ value }) => value)).toEqual(["5", "8"]);
+    expect(page.querySelector("#linux-workers-day")?.textContent).toContain(
+      "what runs ends an hour later",
+    );
   });
 
   it("lets its owner choose what extra computers may cost a day", async () => {
@@ -946,6 +1197,22 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(bridge.select).not.toHaveBeenCalled();
   });
 
+  it("offers to move to a given computer", async () => {
+    const account = scene("waiting");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Expected a waiting computer");
+    vi.spyOn(account, "read").mockResolvedValue({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: result.data.computers.map((computer) => ({ ...computer, given: true as const })),
+      },
+    });
+    const page = await mount(bridgeFor(account), { deploymentId: cloudDeployment });
+    expect(page.textContent).toContain("until you switch, in Devices");
+    expect(page.textContent).not.toMatch(/subscription|you pay|renew|billing/iu);
+  });
+
   it("offers to move on the current Mac Home, and starts nothing by itself", async () => {
     const bridge = bridgeFor(scene("waiting"));
     const page = await mount(bridge, { deploymentId: cloudDeployment });
@@ -987,7 +1254,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "Suspend Cloud Computer?",
     );
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Its sessions end and its extra computers are erased.",
+      "its sessions end and its extra computers are erased.",
     );
     expect(bridge.cloudComputerAct).not.toHaveBeenCalled();
     const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
@@ -1174,7 +1441,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).toContain("2 at work now.");
     await act(async () => extraComputers(page).click());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "results of those commands are lost",
+      "You lose their results.",
     );
     await act(async () => button(page, "Cancel").click());
     expect(acted).not.toHaveBeenCalled();
@@ -1296,6 +1563,8 @@ describe("Opensteer Cloud Computer on desktop", () => {
     });
     await update({ revision: 10, autoWake: undefined });
     expect(page.textContent).toContain("Linux is stopped");
+    expect(page.textContent).toContain("Start Linux to run tasks or connect again.");
+    expect(page.textContent).not.toContain("Your apps and files are saved");
     expect(page.textContent).not.toContain("Keep Linux stopped");
     await update({ revision: 11, state: "running", device: "online" });
     expect(page.textContent).not.toContain("Keep Linux stopped");
@@ -1591,6 +1860,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       workerAccess: { limit: 4, revision: 2 },
     });
     expect(page.textContent).toContain("may still be running");
+    expect(page.textContent).not.toContain("saved files stay");
     expect(page.textContent).toContain("1 at work now.");
     expect(button(page, "Start Linux").disabled).toBe(false);
     expect(button(page, "Stop Linux").disabled).toBe(false);
@@ -1598,6 +1868,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await act(async () => button(page, "Stop Linux").click());
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("programs and SSH sessions");
+    expect(dialog.textContent).toContain("You can lose unsaved work.");
     expect(dialog.textContent).toContain("stops and erases all running extra computers");
     const confirm = [...dialog.querySelectorAll("button")].find(
       (candidate) => candidate.textContent === "Stop Linux",
@@ -1827,7 +2098,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "If your Cloud Computer includes a Linux workspace (Ubuntu)",
     );
     expect(lapsed.textContent).toMatch(
-      /Unless the payment is fixed, it’s deleted on .*2027 with its disk and saved copies, and nothing on it can be brought back\./u,
+      /Unless the payment is fixed, we can delete the computer, its disks and their copies from .*2027\. This takes a while\. You can’t count on getting anything back\./u,
     );
     act(() => root?.unmount());
     const suspended = await mount(bridgeFor(scene("suspended")));

@@ -14,6 +14,8 @@ describe("file hrefs", () => {
     ["/tmp/a.ts#L42", { path: "/tmp/a.ts", line: 42 }],
     ["/tmp/a.ts#L42C3", { path: "/tmp/a.ts", line: 42, column: 3 }],
     ["C:\\work\\a.ts:2", { path: "C:\\work\\a.ts", line: 2 }],
+    ["Workshop%20%232.md", { path: "Workshop #2.md" }],
+    ["Workshop%20%232.md#L42C3", { path: "Workshop #2.md", line: 42, column: 3 }],
     ["/tmp/a%3A42", { path: "/tmp/a:42" }],
     ["/tmp/a%2520b", { path: "/tmp/a%20b" }],
   ])("splits positions before decoding %s", (href, target) =>
@@ -21,6 +23,11 @@ describe("file hrefs", () => {
   );
 
   it.each([
+    "Workshop%20#2.md",
+    "agenda.md#section.md",
+    "%23section.md",
+    "Workshop%20%232",
+    "Workshop%3F2.md",
     "../file",
     "file:///tmp/a",
     "//host/file",
@@ -38,6 +45,7 @@ describe("file hrefs", () => {
 
   it("round-trips punctuation and percent literals through real Markdown once", () => {
     for (const path of [
+      "Workshop #2.md",
       "/tmp/a (b) [c] ?#%20&\\x:42.txt",
       "C:\\work\\a (b)#.ts",
       "/tmp/a\u2003b:42",

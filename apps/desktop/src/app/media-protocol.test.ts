@@ -33,6 +33,7 @@ it("binds to the URL Deployment, allows only media response headers and retains 
               etag: '"r"',
               "x-content-type-options": "nosniff",
               "content-security-policy": "sandbox",
+              "x-dns-prefetch-control": "off",
               "set-cookie": "secret",
               location: "https://elsewhere",
             },
@@ -46,6 +47,7 @@ it("binds to the URL Deployment, allows only media response headers and retains 
   });
   expect(settled).toBe(false);
   expect(response.headers.get("content-security-policy")).toBe("sandbox");
+  expect(response.headers.get("x-dns-prefetch-control")).toBe("off");
   expect(response.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(response.headers.get("set-cookie")).toBeNull();
   expect(response.headers.get("location")).toBeNull();

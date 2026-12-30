@@ -312,6 +312,47 @@ it("Home sign-out deletes only its session", async () => {
   );
 });
 
+it("signing out a session bound to the Home’s own browser deletes only its session", async () => {
+  const target = identity();
+  const enrollmentId = `ren_${randomUUID()}`;
+  const tokenHash = `sha256:${enrollmentId}`;
+  await store.createRunnerEnrollment({
+    allowedModules: ["browser"],
+    createdBy: fixture.userId,
+    expiresAt: new Date(Date.now() + 600_000),
+    homeBrowser: true,
+    id: enrollmentId,
+    idempotencyKey: enrollmentId,
+    name: "Cloud Browser",
+    requestFingerprint: enrollmentId,
+    runnerKind: "local",
+    tokenHash,
+  });
+  await store.enrollRunnerConnection({
+    descriptor: {
+      ...testRunnerDescriptor({
+        runnerId: target.runnerId,
+        runnerKind: "local",
+        name: "Cloud Browser",
+        environmentId: createId("environment"),
+      }),
+      modules: { browser: { runtimeId: "browser-main", wireVersion: 2 } },
+    },
+    enrollmentTokenHash: tokenHash,
+    publicKeyPem: target.publicKeyPem,
+    publicKeyFingerprint: `sha256:${createHash("sha256").update(target.publicKeyPem).digest("base64url")}`,
+  });
+  const one = await session();
+  const two = await session();
+  await bind(target, one);
+  await bind(target, two);
+  await store.revokeDeviceSession({ sessionId: one, userId: fixture.userId });
+  expect((await policy(target.runnerId)).revokedAt).toBeNull();
+  expect((await db.selectFrom("authSessions").select("id").execute()).map((row) => row.id)).toEqual(
+    [two],
+  );
+});
+
 it("serializes a binding behind removal and refuses to bind the tombstone", async () => {
   const target = await device();
   const login = await session();
