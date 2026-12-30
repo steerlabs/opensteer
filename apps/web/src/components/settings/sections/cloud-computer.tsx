@@ -12,6 +12,7 @@ import {
   cloudComputerDeleteInput,
   cloudComputerWebsite,
   cloudWords,
+  sharedFolderWarning,
   type CloudComputerDetail,
   type CloudComputerStepView,
   type CloudComputerTone,
@@ -460,6 +461,7 @@ function ComputerStatus({
   // Personal Ubuntu already names its state beside its own power control.
   const workspace =
     computer.personalLinux && computer.workspace?.state === "available" ? null : computer.workspace;
+  const folderWarning = sharedFolderWarning(computer.workspace?.sharedFolder);
   const showStatus =
     !here || !computer.personalLinux || !workspace || computer.silent || computer.lapse;
   const busy = pending !== null;
@@ -537,7 +539,13 @@ function ComputerStatus({
             .filter(Boolean)
             .join(" · ")}
         />
-      ) : computer.address ? (
+      ) : null}
+      {folderWarning ? (
+        <Notice live tone="caution">
+          {folderWarning}
+        </Notice>
+      ) : null}
+      {!here && computer.address ? (
         <ReadyActions
           address={computer.address}
           deploymentId={computer.deploymentId}

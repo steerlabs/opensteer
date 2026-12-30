@@ -736,9 +736,7 @@ function ChangeTimeForm({
       ? current
       : new Date(nextHour(now)).toISOString();
   });
-  const [edited, setEdited] = useState<{ readonly value: string; readonly zone: string } | null>(
-    null,
-  );
+  const [edited, setEdited] = useState<TimeEdit | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
   const activeZone = currentTimeZone();
   const renderedZoneRef = useRef(activeZone);
@@ -753,16 +751,13 @@ function ChangeTimeForm({
   const activeZoneLabel = timeZoneLabel(activeZone);
   const fromZoneLabel = zoneChanged ? distinctZoneLabel(edited.zone, activeZone) : activeZoneLabel;
   const toZoneLabel = zoneChanged ? distinctZoneLabel(activeZone, edited.zone) : activeZoneLabel;
-  const converted = zoneChanged
-    ? convertLocalDateTime(edited.value, edited.zone, activeZone)
-    : null;
+  const converted = zoneChanged ? convertLocalDateTime(edited, activeZone) : null;
 
   const convertToCurrentZone = () => {
     if (!edited) return;
-    const targetZone = currentTimeZone();
-    const nextValue = convertLocalDateTime(edited.value, edited.zone, targetZone);
-    if (nextValue === null) return;
-    setEdited({ value: nextValue, zone: targetZone });
+    const next = convertLocalDateTime(edited, currentTimeZone());
+    if (next === null) return;
+    setEdited(next);
     setInvalid(null);
   };
 
@@ -786,7 +781,8 @@ function ChangeTimeForm({
         return;
       }
     }
-    const atIso = edited === null ? initialInstant : parseLocalDateTimeToIso(edited.value);
+    const atIso =
+      edited === null ? initialInstant : (edited.instant ?? parseLocalDateTimeToIso(edited.value));
     const atMs = atIso === null ? Number.NaN : Date.parse(atIso);
     if (!Number.isFinite(atMs) || atIso === null) {
       setInvalid("Choose a date and time.");
@@ -1019,8 +1015,15 @@ function zonedWallAsUtc(utcMs: number, timeZone: string): number {
   );
 }
 
-function convertLocalDateTime(value: string, fromZone: string, toZone: string): string | null {
-  const parsed = parseLocalDateTimeParts(value);
+interface TimeEdit {
+  // The same wall time can occur twice. Only Convert carries the exact instant forward.
+  readonly instant?: string;
+  readonly value: string;
+  readonly zone: string;
+}
+
+function convertLocalDateTime(edit: TimeEdit, toZone: string): TimeEdit | null {
+  const parsed = parseLocalDateTimeParts(edit.value);
   if (!parsed) return null;
   const wallUtc = Date.UTC(
     parsed.year,
@@ -1031,11 +1034,16 @@ function convertLocalDateTime(value: string, fromZone: string, toZone: string): 
     parsed.second,
   );
   try {
-    const offset1 = zonedWallAsUtc(wallUtc, fromZone) - wallUtc;
-    const guess1 = wallUtc - offset1;
-    const offset2 = zonedWallAsUtc(guess1, fromZone) - guess1;
-    const utcMs = wallUtc - offset2;
-    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, fromZone) !== wallUtc) return null;
+    let utcMs: number;
+    if (edit.instant !== undefined) {
+      utcMs = Date.parse(edit.instant);
+    } else {
+      const offset1 = zonedWallAsUtc(wallUtc, edit.zone) - wallUtc;
+      const guess1 = wallUtc - offset1;
+      const offset2 = zonedWallAsUtc(guess1, edit.zone) - guess1;
+      utcMs = wallUtc - offset2;
+    }
+    if (!Number.isFinite(utcMs) || zonedWallAsUtc(utcMs, edit.zone) !== wallUtc) return null;
     const parts = new Intl.DateTimeFormat("en-US", {
       day: "2-digit",
       hour: "2-digit",
@@ -1050,7 +1058,11 @@ function convertLocalDateTime(value: string, fromZone: string, toZone: string): 
       parts.find((part) => part.type === type)?.value ?? "";
     const hour = pick("hour") === "24" ? "00" : pick("hour");
     const base = `${pick("year")}-${pick("month")}-${pick("day")}T${hour}:${pick("minute")}`;
-    return parsed.hasSeconds ? `${base}:${pick("second")}` : base;
+    return {
+      instant: new Date(utcMs).toISOString(),
+      value: parsed.hasSeconds ? `${base}:${pick("second")}` : base,
+      zone: toZone,
+    };
   } catch {
     return null;
   }

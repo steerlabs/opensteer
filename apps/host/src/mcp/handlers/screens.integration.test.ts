@@ -167,6 +167,11 @@ integration("the person's screens", () => {
     const link = `[Phone](opensteer:tab/${tabId})`;
     const next = "They may not have it in view. Put the link in your reply.";
     expect(await show({ target: { tabId } })).toEqual({ status: "no-screen-open", link, next });
+    expect(await show({ target: { taskId: f.threadId } })).toEqual({
+      status: "no-screen-open",
+      link: expect.stringContaining(`opensteer:${f.threadId}`),
+      next,
+    });
     open("mac");
     const dialog = { revision: "r1", taskId: null, tabId: null, overlay: "dialog", actions: [] };
     for (const result of [

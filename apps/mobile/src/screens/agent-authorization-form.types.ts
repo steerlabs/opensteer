@@ -65,6 +65,7 @@ export type AgentAuthorizationFormProps =
       readonly label: string;
       readonly onLabel: (label: string) => void;
       readonly finePrint: string;
+      readonly allowAgain: boolean;
       readonly busy: "allow" | "deny" | null;
       readonly error: string | null;
       /** Said beside Allow after the Home refused it because the agent's verification changed. */

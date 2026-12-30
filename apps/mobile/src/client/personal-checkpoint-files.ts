@@ -6,6 +6,7 @@ import {
 } from "@opensteer/client/connections";
 import {
   checkpointFence,
+  checkpointKeyIsDetail,
   checkpointKeyViewer,
   noCheckpointFences,
   personalCheckpointMaxBytes,
@@ -23,6 +24,8 @@ const fencesName = "fences.json";
 const fencesMaxBytes = 64 * 1024;
 const headerMaxBytes = 4_096;
 const checkpointName = /^[0-9a-f]{16}\.json$/u;
+// Bound the hint filename even if the cache spans many deployments.
+const detailHint = /^details-([01]{1,128})-[0-9a-f]{16}$/u;
 const journal = /\.(new|old)$/u;
 const count = z.number().int().nonnegative();
 const HeaderSchema = z.tuple([
@@ -197,8 +200,7 @@ export function fileCheckpointStorage(
       : null;
   };
 
-  const sweep = async (currentFences: CheckpointFences) => {
-    const listed = await privateFiles.listFiles(directory);
+  const sweep = async (currentFences: CheckpointFences, listed: readonly string[]) => {
     const names = new Set(listed.map((name) => name.replace(journal, "")));
     const sessions = new Map<string, Promise<CheckpointSession>>();
     const kept = new Map<string, Entry>();
@@ -246,7 +248,7 @@ export function fileCheckpointStorage(
       if (journal.test(name) && !preserveJournals.has(name.replace(journal, "")))
         await remove(name);
     }
-    return { kept, pending, failures };
+    return { kept, pending, failures, uncertain: preserveJournals.size > 0 };
   };
 
   const retryScan = (name: string): Promise<void> | undefined => {
@@ -285,43 +287,89 @@ export function fileCheckpointStorage(
   };
 
   let ready: Promise<void> | undefined;
+  const deferred = new Set<string>();
+  let complete: Promise<void> | undefined;
   // Do not publish a starting fence until disk has answered. An I/O error
   // keeps the storage unavailable until a later use can read the fences.
-  const started = () =>
+  const startIndex = () =>
     (ready ??= (async () => {
       const data = await privateFiles.readFile(`${directory}/${fencesName}`, fencesMaxBytes);
       const loaded =
         data === null
           ? noCheckpointFences
           : FencesSchema.parse(JSON.parse(new TextDecoder().decode(data)));
-      const { kept, pending } = await sweep(loaded);
+      const listed = await privateFiles.listFiles(directory);
+      // The empty hint file marks detail positions in the sorted list. Its checksum
+      // covers both the marks and all names. Changed membership or any journal
+      // requires a full pass. Older apps simply discard this unrecognized file.
+      const names = listed.filter((name) => checkpointName.test(name)).sort();
+      const hintName = (bits: string) => `details-${bits}-${fileName(bits + names.join(""))}`;
+      const hints = listed.filter((name) => detailHint.test(name));
+      const hint = hints.length === 1 ? hints[0] : undefined;
+      const bits = hint && detailHint.exec(hint)?.[1];
+      const valid =
+        bits !== undefined &&
+        bits.length === names.length &&
+        hint === hintName(bits) &&
+        !listed.some((name) => journal.test(name));
+      if (valid) {
+        names.forEach((name, i) => {
+          if (bits[i] === "1") deferred.add(name);
+        });
+      }
+      const first = valid ? listed.filter((name) => name !== hint && !deferred.has(name)) : listed;
+      const { kept, pending, uncertain } = await sweep(loaded, first);
+      // Learn only from a complete scan. No maintenance on writes or evictions.
+      if (!valid && !uncertain && kept.size === names.length && names.length <= 128) {
+        const details = new Set([...kept.keys()].filter(checkpointKeyIsDetail).map(nameOf));
+        if (details.size) {
+          const marks = names.map((name) => (details.has(name) ? "1" : "0")).join("");
+          await privateFiles
+            .writeFileExclusive(`${directory}/${hintName(marks)}`, "")
+            .catch(() => false);
+        }
+      }
       fences = loaded;
       entries = kept;
       pendingScan = pending;
       pendingRemovals = new Map();
     })().catch((error: unknown) => {
+      deferred.clear();
       ready = undefined;
       throw error;
     }));
-  const available = () =>
-    started().then(
+  // All mutations wait for both passes. A shell read can finish during the second
+  // pass, which only adds disjoint entries and never replaces a shell's lease.
+  const ensureIndex = async (keyName?: string) => {
+    await startIndex();
+    if (!deferred.size || (keyName !== undefined && !deferred.has(keyName))) return;
+    await (complete ??= sweep(fences, [...deferred]).then(({ kept, pending }) => {
+      for (const [key, entry] of kept) entries.set(key, entry);
+      for (const name of pending.keys()) pendingScan.set(name, undefined);
+    }));
+  };
+  const available = (shellOnly = false) =>
+    (shellOnly ? startIndex() : ensureIndex()).then(
       () => true,
       () => false,
     );
 
   return {
-    list: async () => {
+    list: async (hint) => {
       const scan = pendingScan;
-      if (!(await available())) return [];
-      // Retry files already pending when this request began. Startup gets one pass.
-      if (scan === pendingScan && scan.size > 0) await Promise.all([...scan.keys()].map(retryScan));
+      if (!(await available(hint === "shell"))) return [];
+      // Retry files pending for this pass. Shell refresh skips deferred details.
+      if (scan === pendingScan && scan.size > 0) {
+        const retry = [...scan.keys()].filter((name) => !hint || !deferred.has(name));
+        if (retry.length) await Promise.all(retry.map(retryScan));
+      }
       return [...entries].map(([key, entry]) => ({ key, ...entry }));
     },
     // Null says there is nothing. What could not be read now rejects.
     read: async (key) => {
       const scan = pendingScan;
-      await started();
       const name = nameOf(key);
+      await ensureIndex(name);
       if (scan === pendingScan && scan.has(name)) await retryScan(name);
       if (pendingScan.has(name)) throw new Error("This saved state could not be read.");
       const entry = entries.get(key);
@@ -344,7 +392,7 @@ export function fileCheckpointStorage(
       return new TextDecoder().decode(file.subarray(held.offset));
     },
     fences: async () => {
-      await started();
+      await startIndex();
       return fences;
     },
     write: async (key, value, guard, prepared) => {
@@ -383,7 +431,7 @@ export function fileCheckpointStorage(
       return true;
     },
     remove: async (keys) => {
-      await started();
+      await ensureIndex();
       for (const key of keys) {
         const name = nameOf(key);
         await privateFiles.removeFile(`${directory}/${name}`);
@@ -393,7 +441,7 @@ export function fileCheckpointStorage(
       }
     },
     removeMatching: async (matches) => {
-      await started();
+      await ensureIndex();
       // Register against all currently-pending files synchronously before any await so a
       // concurrent retryScan cannot publish a matching entry while earlier deletes are in flight.
       const scan = pendingScan;
@@ -425,7 +473,7 @@ export function fileCheckpointStorage(
       }
     },
     clear: async (matches, scope) => {
-      await started();
+      await ensureIndex();
       const failures: unknown[] = [];
       const attempt = async (step: () => Promise<unknown>) => {
         try {
@@ -443,7 +491,7 @@ export function fileCheckpointStorage(
         await attempt(() => privateFiles.removeFile(`${directory}/${nameOf(key)}`));
       }
       await attempt(async () => {
-        const swept = await sweep(fences);
+        const swept = await sweep(fences, await privateFiles.listFiles(directory));
         entries = swept.kept;
         pendingScan = swept.pending;
         pendingRemovals = new Map();

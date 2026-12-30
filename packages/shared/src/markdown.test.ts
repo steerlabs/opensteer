@@ -185,6 +185,32 @@ describe("replyParts", () => {
     ]);
   });
 
+  it.each(["\n", "\r\n"])(
+    "keeps the closer and following prose out of copied code with %j",
+    (eol) => {
+      const reply = ["Run:", "```sh", "\tls  ", "", "  pwd", "```", "Done."].join(eol);
+      expect(replyParts(reply)).toEqual([
+        { kind: "prose", text: "Run:", wide: false },
+        {
+          kind: "code",
+          language: "sh",
+          source: "```sh\n\tls  \n\n  pwd\n```",
+          text: "\tls  \n\n  pwd",
+        },
+        { kind: "prose", text: "Done.", wide: false },
+      ]);
+    },
+  );
+
+  it("ends a nested CRLF fence before a standalone fence still streaming", () => {
+    const steps = "1. Step\n   ```sh\n   ls\n   ```";
+    const reply = [steps, "", "```ts", "  run()", "``"].join("\n");
+    expect(replyParts(reply.replaceAll("\n", "\r\n"))).toEqual([
+      { kind: "prose", text: steps, wide: true },
+      { kind: "code", language: "ts", source: "```ts\n  run()\n``", text: "  run()\n``" },
+    ]);
+  });
+
   it("leaves a fence the reply has not closed yet open, so it reads as still growing", () => {
     expect(replyParts("Run:\n\n```ts\nconst a = 1;")).toEqual([
       { kind: "prose", text: "Run:", wide: false },

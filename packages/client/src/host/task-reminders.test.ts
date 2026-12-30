@@ -180,3 +180,34 @@ it("keeps the shown zone across pre-redraw typing and second keystrokes in both 
     currentAhead: false,
   });
 });
+
+it.each(["2027-10-31 01:", "2027-10-31T01:"])(
+  "keeps the first London occurrence when editing %s30 after travel",
+  (prefix) => {
+    env.TZ = "Europe/London";
+    const original = updateCustomReminderDraft(prefix + "30");
+    expect(original.enteredUntil).toBe("2027-10-31T00:30:00.000Z");
+
+    env.TZ = "America/New_York";
+    const now = new Date("2027-10-29T17:00:00Z");
+    const untouched = resolveCustomReminderDraft(original, now);
+    expect(untouched).toMatchObject({
+      kind: "zone-changed",
+      originalUntil: original.enteredUntil,
+      currentUntil: "2027-10-31T05:30:00.000Z",
+    });
+
+    // Phone typing passes through an incomplete minute. Web sends the full value.
+    const draft = prefix.includes("T")
+      ? original
+      : editCustomReminderDraft(original, prefix + "3", env.TZ);
+    const edited = editCustomReminderDraft(draft, prefix + "31", env.TZ);
+    expect(resolveCustomReminderDraft(edited, now)).toMatchObject({
+      kind: "zone-changed",
+      originalUntil: "2027-10-31T00:31:00.000Z",
+      currentUntil: "2027-10-31T05:31:00.000Z",
+    });
+    const restored = editCustomReminderDraft(edited, prefix + "30", env.TZ);
+    expect(resolveCustomReminderDraft(restored, now)).toEqual(untouched);
+  },
+);

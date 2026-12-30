@@ -743,11 +743,15 @@ export const AgentTranscript = memo(function AgentTranscript({
       if (slot) riseIn(slot);
     }
   }, [liveCut, rowKeys]);
-  const observeSlot = (key: string, element: HTMLElement | null) => {
-    virtual.observeRow(key, element);
-    if (element) slots.current.set(key, element);
-    else slots.current.delete(key);
-  };
+  const { observeRow } = virtual;
+  const observeSlot = useCallback(
+    (key: string, element: HTMLElement | null) => {
+      observeRow(key, element);
+      if (element) slots.current.set(key, element);
+      else slots.current.delete(key);
+    },
+    [observeRow],
+  );
   // Paging across a steer can give the selected turn another key. A manual
   // choice belongs to this particular jump, independent of that key.
   const reveal = useMemo(
@@ -784,13 +788,9 @@ export const AgentTranscript = memo(function AgentTranscript({
         }
         const row = rows[item.index]!;
         return (
-          <div
-            className="transcript__virtual-slot"
-            key={row.key}
-            ref={(element) => observeSlot(row.key, element)}
-          >
+          <VirtualSlot key={row.key} rowKey={row.key} observeSlot={observeSlot}>
             {renderRowAt(item.index)}
-          </div>
+          </VirtualSlot>
         );
       })
     : rows.map((_, index) => renderRowAt(index));
@@ -852,6 +852,27 @@ export const AgentTranscript = memo(function AgentTranscript({
     </TranscriptDisclosures>
   );
 });
+
+// A retained slot keeps its ref so changing the window never restarts its size observation.
+function VirtualSlot({
+  children,
+  observeSlot,
+  rowKey,
+}: {
+  readonly children: ReactNode;
+  readonly observeSlot: (key: string, element: HTMLElement | null) => void;
+  readonly rowKey: string;
+}) {
+  const ref = useCallback(
+    (element: HTMLElement | null) => observeSlot(rowKey, element),
+    [observeSlot, rowKey],
+  );
+  return (
+    <div className="transcript__virtual-slot" ref={ref}>
+      {children}
+    </div>
+  );
+}
 
 /* ---- A turn ---- */
 

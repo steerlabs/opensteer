@@ -116,6 +116,120 @@ describe("PushRegistration", () => {
     });
   });
 
+  it.each([0, 1])(
+    "refreshes subscribers without rewriting unchanged state with %i preview attachments",
+    async (attachments) => {
+      const { privateFiles, registration, registry } = open();
+      await registration.start();
+      const dispatch = vi.fn(async () => {});
+      const previews = new NotificationPreviews(
+        {
+          notificationPreviewVersion: 1,
+          prepare: async () => {},
+          key: async () => ({ keyId: "key-id", key: "key" }),
+          erase: async () => {},
+        },
+        registration,
+        async () => subject,
+      );
+      if (attachments) {
+        previews.attach({
+          deploymentId: createId("deployment"),
+          capabilities: ["notification-preview-v1"],
+          current: () => true,
+          dispatch,
+        });
+        await previews.reconcile();
+        dispatch.mockClear();
+      }
+      const pending: Promise<void>[] = [];
+      registration.subscribe(() => pending.push(previews.reconcile()));
+      registry.registrations.length = 0;
+      const reads = vi.spyOn(privateFiles, "readFile");
+      const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+
+      await registration.sync();
+      await registration.sync();
+      await Promise.all(pending);
+
+      expect(registry.registrations).toHaveLength(2);
+      expect(pending).toHaveLength(2);
+      expect(dispatch).toHaveBeenCalledTimes(2 * attachments);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(writes).not.toHaveBeenCalled();
+    },
+  );
+
+  it("repairs a deleted or replaced file even when the registration stays the same", async () => {
+    const { privateFiles, registration } = open();
+    await registration.start();
+    const saved = privateFiles.text(filePath)!;
+    const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+
+    await privateFiles.removeFile(filePath);
+    await registration.sync();
+    expect(privateFiles.text(filePath)).toBe(saved);
+
+    privateFiles.put(filePath, saved.replace(firstToken, secondToken));
+    await registration.sync();
+    expect(privateFiles.text(filePath)).toBe(saved);
+
+    privateFiles.put(filePath, "\uFEFF" + saved);
+    await registration.sync();
+    expect(privateFiles.text(filePath)).toBe(saved);
+    expect(writes).toHaveBeenCalledTimes(3);
+  });
+
+  it("falls back to the atomic write when the saved bytes cannot be checked", async () => {
+    const { privateFiles, registration } = open();
+    await registration.start();
+    vi.spyOn(privateFiles, "readFile").mockRejectedValueOnce(new Error("read failed"));
+    const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+    await registration.sync();
+    expect(writes).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    "retries a failed replacement even if the new bytes landed (%s)",
+    async (landed) => {
+      const { privateFiles, registration, state } = open();
+      await registration.start();
+      const published = vi.fn();
+      registration.subscribe(published);
+      const writes = vi
+        .spyOn(privateFiles, "writeFileAtomic")
+        .mockImplementationOnce(async (path, content) => {
+          if (landed) privateFiles.put(path, content);
+          throw new Error("write failed");
+        });
+      state.token = secondToken;
+      await expect(registration.sync()).rejects.toThrow("write failed");
+      expect(published).not.toHaveBeenCalled();
+      await registration.sync();
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(published).toHaveBeenCalledTimes(1);
+      expect(privateFiles.text(filePath)).toContain(secondToken);
+    },
+  );
+
+  it("reopens the same installation and changed preferences after repeated refreshes", async () => {
+    const { privateFiles, registration } = open();
+    await registration.start();
+    const preferences = { approvalsEnabled: false, runOutcomesEnabled: true };
+    await registration.setPreferences(preferences);
+    await registration.sync();
+    const id = await registration.installationId();
+    registration.stop();
+
+    const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+    const reopened = open({ privateFiles, randomBytes: () => new Uint8Array(18) });
+    await reopened.registration.start();
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(await reopened.registration.installationId()).toBe(id);
+    expect(reopened.registration.getSnapshot()).toEqual({ preferences, status: "registered" });
+    expect(reopened.registry.registrations[0]?.request).toMatchObject(preferences);
+  });
+
   it("keeps one installation id across launches and registrations", async () => {
     const { privateFiles, registration, registry, rollToken } = open();
     await registration.start();

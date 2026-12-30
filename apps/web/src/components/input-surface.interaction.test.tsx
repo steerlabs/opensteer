@@ -29,7 +29,15 @@ import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
 import { clearLocalDraftsAndSetup } from "./places/place-account.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
-import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
+import {
+  composerField,
+  pressKey,
+  rewrite,
+  textareaView,
+  typeInto,
+} from "./composer-editor.test-support.js";
+import * as resizeObserver from "@opensteer/shared/resizeObserver";
+import * as textWidth from "./text-width.js";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
 
 const noPlaces = vi.hoisted(() => ({
@@ -207,6 +215,116 @@ it("keeps a reply tapped before sign-in changed in the draft", async () => {
     release.resolve();
     restorePause?.();
     connection.mockRestore();
+  }
+});
+
+it("skips fitting while typing on a second line and resumes when the newline goes", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  const threadId = createId("thread");
+  const render = (toolbar: string) =>
+    act(async () =>
+      root.render(
+        <MemoryRouter>
+          <InputSurface
+            disabled={false}
+            footerExtras={<span>{toolbar}</span>}
+            placeholder="Reply…"
+            running={false}
+            threadId={threadId}
+            variant="conversation"
+          />
+        </MemoryRouter>,
+      ),
+    );
+  const resize = vi.spyOn(resizeObserver, "observeResize");
+  let letter = 10;
+  const measure = vi
+    .spyOn(textWidth, "textWidth")
+    .mockImplementation((_, text) => text.length * letter);
+  const originalFonts = document.fonts;
+  const fonts = originalFonts ?? new EventTarget();
+  if (!originalFonts)
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  let mutations = 0;
+  const observer = new MutationObserver((records) => {
+    mutations += records.length;
+  });
+  try {
+    await render("AI");
+    const field = textareaView(composerField(node));
+    const line = node.querySelector<HTMLElement>(".composer__entry")!;
+    const row = line.querySelector<HTMLElement>("[data-fold-row]")!;
+    const gauge = line.querySelector(".fold-to-fit__gauge");
+    const fit = resize.mock.calls.find(([elements]) => elements[0] === gauge)![1];
+    const folded = () => field.element.hasAttribute("data-folded");
+    let width = 300;
+    const lineWidth = vi.fn(() => width);
+    const rowWidth = vi.fn(() => width);
+    const scrollWidth = vi.fn(() => {
+      const min = field.element.style.minWidth;
+      const room = min === "100%" ? width : Number.parseFloat(min) || 0;
+      return room + row.textContent!.length * 20;
+    });
+    Object.defineProperty(line, "clientWidth", { get: lineWidth });
+    Object.defineProperty(row, "clientWidth", { get: rowWidth });
+    Object.defineProperty(row, "scrollWidth", { get: scrollWidth });
+    observer.observe(field.element, { attributeFilter: ["data-fold-text"] });
+    expect(field.element.dataset.foldText).toBe("Reply…");
+    await act(async () => rewrite(field.element, "a\nb"));
+    expect(folded()).toBe(true);
+    expect(node.querySelector('[aria-label="Send message"]')).not.toBeNull();
+    expect(mutations).toBe(1);
+    expect(lineWidth).toHaveBeenCalled();
+
+    mutations = 0;
+    lineWidth.mockClear();
+    rowWidth.mockClear();
+    scrollWidth.mockClear();
+    // Separate commits and observer deliveries, with no resize or change to the toolbar.
+    for (const character of "0123456789") {
+      await act(async () => typeInto(field.element, character));
+    }
+    expect(field.value).toBe("a\nb0123456789");
+    expect(field.selectionStart).toBe(field.value.length);
+    expect(folded()).toBe(true);
+    const typing = {
+      mutations,
+      line: lineWidth.mock.calls.length,
+      row: rowWidth.mock.calls.length,
+      scroll: scrollWidth.mock.calls.length,
+    };
+
+    field.setSelectionRange(2, 2);
+    await act(async () => {
+      pressKey(field.element, "Backspace");
+    });
+    expect(field.element.dataset.foldText).toBe("ab0123456789");
+    expect(folded()).toBe(false);
+    const long = "w".repeat(32);
+    await act(async () => rewrite(field.element, long));
+    expect(field.element.dataset.foldText).toBe(long);
+    expect(folded()).toBe(true);
+    width = 400;
+    fit();
+    expect(folded()).toBe(false);
+    letter = 12;
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(folded()).toBe(true);
+    await act(async () => rewrite(field.element, "[File](/tmp/a.ts)"));
+    expect(field.element.dataset.foldText).toBe("File  ");
+    expect(folded()).toBe(false);
+    await render("A much longer model");
+    expect(folded()).toBe(true);
+    await act(async () => rewrite(field.element, ""));
+    expect(field.element.dataset.foldText).toBe("Reply…");
+    expect(typing).toEqual({ mutations: 0, line: 0, row: 0, scroll: 0 });
+  } finally {
+    observer.disconnect();
+    resize.mockRestore();
+    measure.mockRestore();
+    if (!originalFonts) Reflect.deleteProperty(document, "fonts");
   }
 });
 

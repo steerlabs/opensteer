@@ -72,8 +72,9 @@ export function searchText(text: string): SearchText {
   let previous: Kind = Kind.None;
   for (let index = 0; index < text.length;) {
     const point = text.codePointAt(index)!;
-    const end = index + (point > 0xffff ? 2 : 1);
-    const plain = foldPoint(point, text.slice(index, end));
+    const kana = point >= 0x3040 && point <= 0x30ff ? voicedKana(text, index) : null;
+    const end = index + (kana !== null || point > 0xffff ? 2 : 1);
+    const plain = kana ?? foldPoint(point, text.slice(index, end));
     if (plain === "") {
       // An accent belongs to the letter before it, and lights with it.
       if (to.length > 0) to[to.length - 1] = end;
@@ -200,6 +201,14 @@ function merged(ranges: readonly SearchRange[]): SearchRange[] {
     else out.push({ start: range.start, end: range.end });
   }
   return out;
+}
+
+/** Compose kana as the query does, keeping both source units for the highlight. */
+function voicedKana(text: string, index: number): string | null {
+  const mark = text.charCodeAt(index + 1);
+  if (mark !== 0x3099 && mark !== 0x309a) return null;
+  const kana = text.slice(index, index + 2).normalize("NFC");
+  return kana.length === 1 ? kana : null;
 }
 
 const marks = /\p{M}/gu;

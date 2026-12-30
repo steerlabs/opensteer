@@ -60,6 +60,27 @@ an hour. Account authenticates every check and can reuse its release decision fo
 release changed or Account cannot confirm it, the running Home stays up. A hold after that final check
 cannot cancel a switch already underway.
 
+**Staging a pinned update with following off.** Keep `OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON` on the current
+build. Leave `OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON` unset. Set
+`OPENSTEER_CLOUD_COMPUTER_PINNED_RESTORE_READ_JSON` to the database step and PostgreSQL image already
+checked for restore, using the fields `database` and `postgres`. Set
+`OPENSTEER_CLOUD_COMPUTER_FIRST_RELEASE_JSON` to an object with three fields.
+
+- `computerIds` lists the existing practice computers. Start with one. They all get the offer together.
+- `release` is the newer build in the same format as the common pin.
+- `restore` is that build's restore requirement, with `database` and `postgres` from its release.
+
+An incomplete configuration or incompatible restore prevents the new Account copy from starting.
+If any listed Home is missing or has not completed boot, the whole list stays on the common offer.
+Check `home-releases` for the common and first offers and each version's `wentBack`. Wait for all Account
+copies to agree. During replacement a Home may see the previous offer and wait for its next poll.
+
+Leave these settings in place until the practice update has finished and the rollout checks have passed.
+No timer promotes the build. To promote it, set the common pin to the identical `release` and remove
+the first pin in the same settings change. To withdraw it, remove only the first pin.
+A hold on the first pin also returns its computers to the common offer. A Home already running the
+newer version keeps it. New computers always start on the common pin in this mode.
+
 Account chooses the highest eligible Home number, even when two builds finish out of order.
 It keeps the last good version unless all of these checks pass.
 

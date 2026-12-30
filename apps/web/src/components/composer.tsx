@@ -1060,9 +1060,14 @@ export function Composer({
       </button>
     ) : null;
   const picks = placeContext !== null || references !== null || Boolean(files || commands?.length);
-  const shown = useMemo(() => shownText(displayedText), [displayedText]);
-  const foldText =
-    variant === "conversation" ? shown || placeholderFloor(recipient, placeholder) : undefined;
+  const foldText = useMemo(() => {
+    if (variant !== "conversation") return undefined;
+    const shown = shownText(displayedText);
+    if (!shown) return placeholderFloor(recipient, placeholder);
+    // Any newline asks FoldToFit for the whole line. Keep that hint stable
+    // while typing, but preserve every single line so it can fit again.
+    return shown.includes("\n") ? "\n" : shown;
+  }, [displayedText, placeholder, recipient, variant]);
   const fieldAttributes = useMemo(
     () => ({
       "aria-label": "Message",

@@ -749,6 +749,34 @@ describeStore("a connected agent's direct work", (it) => {
     expect(listed).not.toHaveProperty("taskId");
   });
 
+  it("guides a connected agent back to a task by name when no screen is open", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "show-closed", {
+      grant: { scope: "everything" },
+      screens: { screens: () => [], askScreen: vi.fn(), tellOldApps: async () => 0 },
+      authorizeShow: async (_actor, tabId) => ({ tabId, title: "Report" }) as Tab,
+    });
+    const { tools } = await s.agent.client.listTools();
+    const description = tools.find(({ name }) => name === "show_to_person")?.description;
+    expect(description).toContain("Follow the instructions in next if present.");
+    expect(description).not.toContain("Give them the link");
+    const show = (target: object, operationKey: string) =>
+      s.ok("show_to_person", { target, operationKey });
+    const taskId = s.f.threadId;
+    expect(await show({ taskId }, "task")).toMatchObject({
+      status: "no-screen-open",
+      link: expect.stringContaining(`opensteer:${taskId}`),
+      next: "Ask them to open Opensteer and choose the task by name. The opensteer: link only works inside Opensteer, not in external chat.",
+    });
+    const tabId = createId("tab");
+    expect(await show({ tabId }, "tab")).toMatchObject({
+      status: "no-screen-open",
+      link: `[Report](opensteer:tab/${tabId})`,
+      next: "They may not have it in view. Put the link in your reply.",
+    });
+  });
+
   it("shows the person a tab it may read once, and learns of the screen only what it may read", async ({
     storeFixture,
   }) => {

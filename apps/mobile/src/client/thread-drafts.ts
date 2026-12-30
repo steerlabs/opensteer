@@ -589,7 +589,7 @@ export function createThreadDraftStore(options: {
     if (latest === undefined) return stored;
     const base = stored?.userId === latest.userId ? stored : undefined;
     const rawFields = { ...draftFields(base), ...patch };
-    const rewindReturns = pruneRewindReturns(rawFields);
+    const rewindReturns = pruneRewindReturns(rawFields, base?.text);
     const fields: DraftFields = {
       ...rawFields,
       ...(rewindReturns ? { rewindReturns } : { rewindReturns: undefined }),
@@ -1973,10 +1973,33 @@ function rewindReturnIntact(
   return true;
 }
 
-function pruneRewindReturns(fields: DraftFields): readonly RewindReturn[] | undefined {
+function pruneRewindReturns(
+  fields: DraftFields,
+  previousText = fields.text,
+): readonly RewindReturn[] | undefined {
   const current = fields.rewindReturns;
   if (!current?.length) return undefined;
-  const kept = current.filter((entry) => rewindReturnIntact(fields, entry));
+  const shift = fields.text.length - previousText.length;
+  const kept: RewindReturn[] = [];
+  for (const entry of current) {
+    let candidate = entry;
+    if (shift !== 0 && entry.textStart !== entry.textEnd) {
+      const textStart = entry.textStart + shift;
+      const textEnd = entry.textEnd + shift;
+      // Only move an intact suffix. Prefer the unchanged prefix when removing
+      // one of two identical paragraphs, and never reuse a surviving return.
+      const earlierEnd = Math.min(entry.textEnd, textEnd);
+      if (
+        textStart >= 0 &&
+        fields.text.endsWith(previousText.slice(entry.textStart)) &&
+        !previousText.startsWith(fields.text.slice(0, earlierEnd)) &&
+        !kept.some((prior) => prior.textStart === textStart && prior.textEnd === textEnd)
+      ) {
+        candidate = { ...entry, textStart, textEnd };
+      }
+    }
+    if (rewindReturnIntact(fields, candidate)) kept.push(candidate);
+  }
   return kept.length > 0 ? kept : undefined;
 }
 

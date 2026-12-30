@@ -21,9 +21,11 @@ type Ready = Extract<AgentAuthorizationFormProps, { kind: "ready" }>;
 const state = vi.hoisted(() => ({
   host: null as unknown,
   form: null as AgentAuthorizationFormProps | null,
+  announce: vi.fn(),
   openURL: vi.fn(async () => undefined),
   goBack: vi.fn(),
   navigate: vi.fn(),
+  showing: true,
 }));
 
 vi.mock("expo-file-system", () => ({
@@ -32,11 +34,14 @@ vi.mock("expo-file-system", () => ({
   },
   Paths: { cache: "cache" },
 }));
-vi.mock("react-native", () => ({ Linking: { openURL: state.openURL } }));
+vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announce },
+  Linking: { openURL: state.openURL },
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: state.goBack, navigate: state.navigate }),
 }));
-vi.mock("../thread/screen-showing.js", () => ({ useScreenShowing: () => true }));
+vi.mock("../thread/screen-showing.js", () => ({ useScreenShowing: () => state.showing }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
   useAttachedHost: () => state.host,
@@ -61,6 +66,7 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.form = null;
+  state.showing = true;
   vi.clearAllMocks();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -328,6 +334,72 @@ describe("agent consent on the phone", () => {
     expect(section("scope").footer?.text).toBe(
       "It sees the app and clicks and types there as you. In a browser, that’s every site you’re signed in to. On a phone, it sees the whole screen and taps as you, in every app.",
     );
+  });
+
+  it("announces an early Allow and only accepts the next press after review", async () => {
+    const client = consentHost();
+    const dispatch = vi.spyOn(client, "dispatch");
+    await open(client, requestId, false);
+    await vi.waitFor(() => expect(ready().selectionInvalid).toBe(false));
+    await act(async () => ready().onAllow());
+    expect(state.announce).not.toHaveBeenCalled();
+    await act(async () => ready().code.onChange("482913"));
+    await act(async () => ready().onAllow());
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(ready().allowAgain).toBe(true);
+    expect(state.announce).toHaveBeenCalledTimes(1);
+    expect(state.announce).toHaveBeenCalledWith("Check the details, then press Allow again.");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(ready().allowAgain).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => ready().onAllow());
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      type: "connection.authorize",
+      decision: { kind: "approve" },
+    });
+  });
+
+  it("clears the Allow reminder when the screen leaves or Allow becomes unavailable", async () => {
+    const client = consentHost();
+    await open(client, requestId, false);
+    await vi.waitFor(() => expect(ready().selectionInvalid).toBe(false));
+    await act(async () => ready().code.onChange("482913"));
+    await act(async () => ready().onAllow());
+    expect(ready().allowAgain).toBe(true);
+
+    state.showing = false;
+    await act(async () =>
+      root!.render(
+        <AgentAuthorizationScreen
+          route={{ params: { deploymentId: "deployment-a", requestId } } as never}
+        />,
+      ),
+    );
+    expect(ready().allowAgain).toBe(false);
+
+    state.showing = true;
+    await act(async () =>
+      root!.render(
+        <AgentAuthorizationScreen
+          route={{ params: { deploymentId: "deployment-a", requestId } } as never}
+        />,
+      ),
+    );
+    await act(async () => ready().onAllow());
+    expect(ready().allowAgain).toBe(true);
+
+    await act(async () => ready().code.onChange("48291"));
+    expect(ready().allowAgain).toBe(false);
+
+    await act(async () => ready().code.onChange("482913"));
+    await act(async () => ready().onAllow());
+    expect(ready().allowAgain).toBe(true);
+
+    await act(async () => ready().onLabel("   "));
+    expect(ready().allowAgain).toBe(false);
   });
 
   it("restarts the Allow delay for a changed detail with the same grant", async () => {

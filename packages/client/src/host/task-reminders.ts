@@ -113,6 +113,11 @@ function parseWallTimeInZone(
     };
     const first = targetUtc - offsetAt(targetUtc);
     const secondPass = targetUtc - offsetAt(first);
+    // Match local Date's first occurrence in a repeated hour. Check that the
+    // previous day's offset still applies so gaps keep their existing behavior.
+    const previousOffset = offsetAt(secondPass - 86_400_000);
+    const earlier = targetUtc - previousOffset;
+    if (earlier < secondPass && offsetAt(earlier) === previousOffset) return new Date(earlier);
     const at = new Date(secondPass);
     return Number.isNaN(at.getTime()) ? null : at;
   } catch {

@@ -4,6 +4,7 @@ import {
   cloudComputerDeleteInput,
   cloudComputerWebsite,
   cloudWords,
+  sharedFolderWarning,
   type CloudComputerDetail,
   type CloudComputerScreen as CloudScreen,
 } from "@opensteer/client/computers";
@@ -535,6 +536,22 @@ export function cloudComputerSections(props: {
   const address = computer.address;
   const said = statusWords(computer);
   const sections: NativeSettingsSection[] = [lead];
+  const folderWarning = sharedFolderWarning(computer.workspace?.sharedFolder);
+  if (folderWarning) {
+    sections.push({
+      key: "shared-folder",
+      title: "",
+      rows: [
+        {
+          key: "warning",
+          kind: "status",
+          tone: "attention",
+          label: "Shared folder",
+          detail: folderWarning,
+        },
+      ],
+    });
+  }
   if (address !== null) {
     const { deploymentId } = computer;
     const listed = props.listed(deploymentId);

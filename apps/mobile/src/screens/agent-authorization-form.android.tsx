@@ -8,6 +8,7 @@ import {
 } from "@expo/ui/jetpack-compose";
 import { fillMaxWidth, padding, semantics } from "@expo/ui/jetpack-compose/modifiers";
 import type { ReactNode } from "react";
+import { Text as NativeText, View } from "react-native";
 import { color } from "../theme.js";
 import {
   agentAuthorizationCode,
@@ -27,6 +28,8 @@ import {
   Section,
 } from "./settings-form-primitives.android.js";
 import { SettingsPageLayout } from "./settings-page-layout.android.js";
+
+const allowAgainStyle = { color: color.muted, fontSize: 12, lineHeight: 16 } as const;
 
 export function AgentAuthorizationForm(props: AgentAuthorizationFormProps): ReactNode {
   return (
@@ -155,6 +158,19 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         </Text>
       )}
       <ErrorText detail={props.error} />
+      <RNHostView
+        matchContents={{ vertical: true }}
+        modifiers={[fillMaxWidth(), padding(16, 4, 16, 0)]}
+      >
+        <View
+          accessibilityElementsHidden={!props.allowAgain}
+          importantForAccessibility={props.allowAgain ? "auto" : "no-hide-descendants"}
+          pointerEvents="none"
+          style={{ opacity: props.allowAgain ? 1 : 0 }}
+        >
+          <NativeText style={allowAgainStyle}>{agentWords("consent.allowAgain")}</NativeText>
+        </View>
+      </RNHostView>
       <PrimaryButton
         disabled={
           busy ||
