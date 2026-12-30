@@ -489,7 +489,10 @@ export async function runRunnerDaemon(
         workspace
           ? {
               sleep: () => running.sleep(),
-              wake: () => running.wakeFromSleep(),
+              wake: () => {
+                runtime?.woke();
+                running.wakeFromSleep();
+              },
               canUpdate: () =>
                 mayExchange() && running.idleForUpdate() && runtime?.canRestart() === true,
               canRestartForUpdate: () =>

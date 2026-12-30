@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { uptime } from "node:os";
 import { z } from "zod";
 
 /**
@@ -12,8 +13,8 @@ import { z } from "zod";
 export const runnerCgroupIdleHeader = "x-opensteer-runner-cgroup-idle";
 
 /**
- * Set on the same answers when automation scripts are all this Runner has run lately, as after a
- * wake for a scheduled look that found nothing: the computer may sleep again sooner.
+ * Set on the same answers when automation scripts are all this Runner has run since the wake, as
+ * after a scheduled look that found nothing: the computer may sleep again sooner.
  */
 export const runnerOnlyLookedHeader = "x-opensteer-runner-only-looked";
 
@@ -30,11 +31,11 @@ export type DesktopRunnerReady = z.infer<typeof DesktopRunnerReadySchema>;
 
 // Covers the desktop’s final activity read and its 30-second shutdown deadline.
 const holdMs = 40_000;
-// The clock this counts on stands still while the computer sleeps. A hypervisor can take over a
-// minute to freeze it, and a computer that never slept has to work again.
-const sleepMs = 180_000;
-/** Grows by as long as the computer slept: this process's own clock stands still meanwhile. */
-const wallAhead = () => Date.now() - performance.now();
+/**
+ * Grows by as long as the computer slept, and by nothing else: this process's own clock stands
+ * still meanwhile, and nobody sets the one that counts since the computer's start.
+ */
+const slept = () => uptime() * 1000 - performance.now();
 
 export async function startDesktopRunnerControl(
   idle: (allowBackground?: HoldBackground) => boolean,
@@ -61,7 +62,7 @@ export async function startDesktopRunnerControl(
     sleeping = undefined;
     power?.wake();
   };
-  const held = () => performance.now() < until;
+  const held = () => sleeping !== undefined || performance.now() < until;
   const idleHeaders = () => ({
     ...(cgroupIdle?.() === true ? { [runnerCgroupIdleHeader]: "1" } : {}),
     ...(onlyLooked?.() === true ? { [runnerOnlyLookedHeader]: "1" } : {}),
@@ -114,13 +115,13 @@ export async function startDesktopRunnerControl(
     }
     // Only under a hold: nothing runs here, and nothing new is taken until the wake.
     if (power && request.url === "/sleep" && held()) {
-      until = performance.now() + sleepMs;
       clearInterval(sleeping);
-      const before = wallAhead();
-      // Whoever asked for the sleep releases it after the wake, but asks the Account first, on a
-      // network that is only coming back. The Runner sees by itself that it slept.
+      const before = slept();
+      // Whoever asked for the sleep releases it, also when none came: how long a hypervisor takes
+      // to freeze a computer nobody can say. After the wake it asks the Account first, on a network
+      // that is only coming back, so the Runner sees by itself that it slept.
       sleeping = setInterval(() => {
-        if (!held() || wallAhead() - before > 2_000) release();
+        if (slept() - before > 2_000) release();
       }, 250);
       sleeping.unref();
       void power.sleep().then(

@@ -7782,7 +7782,7 @@ describe("RunnerRuntime", () => {
         }));
     });
 
-    it("knows whether anybody has asked anything of it lately", async () => {
+    it("knows whether anybody has asked anything of it since the wake", async () => {
       const f = sharedStopFixture({
         session: () => new SharedEngineSession(Promise.resolve(), "shared"),
       });
@@ -7803,10 +7803,13 @@ describe("RunnerRuntime", () => {
         expect(f.runtime.onlyLooked()).toBe(false);
         const ended = performance.now();
         expect(f.runtime.runsQuietMs()).toBeLessThan(30_000);
-        now.mockReturnValue(ended + 5 * 60_000);
-        expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(5 * 60_000);
-        // Since then the computer has slept, and woke for a person who only looked.
-        expect(f.runtime.onlyLooked()).toBe(true);
+        now.mockReturnValue(ended + 60 * 60_000);
+        expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(60 * 60_000);
+        // However long ago: there is one time for that, and not here.
+        expect(f.runtime.onlyLooked()).toBe(false);
+        // Since then the computer has slept, and nobody knows yet what for it woke.
+        f.runtime.woke();
+        expect(f.runtime.onlyLooked()).toBe(false);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);
         // Whoever opened a file there may open the next.
