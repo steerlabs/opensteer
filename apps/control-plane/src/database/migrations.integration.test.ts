@@ -1114,6 +1114,14 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
     expect(later.results?.map(({ migrationName }) => migrationName)).toEqual([
       "0088_browser_only",
       "0089_second_browser_fleet",
+      "0090_computer_access",
+      "0091_computer_operator_actions",
+      "0092_cloud_computer_arrivals",
+      "0093_own_browser",
+      "0094_home_update_alarms",
+      "0095_cloud_computer_start_requested",
+      "0096_no_hosted_browser",
+      "0097_computer_access_before_upgrade",
     ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
