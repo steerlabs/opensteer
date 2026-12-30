@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { ExecutionSelectionSchema } from "@opensteer/core";
 import { act } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -294,6 +295,10 @@ const later: Record<string, Lacks> = {
     loadedResources: loadedResources.filter((kind) => kind !== "identity"),
   }),
   tasks: () => ({ activeTasks: [], tasks: null }),
+  accounts: ({ loadedResources }) => ({
+    harnesses: [],
+    loadedResources: loadedResources.filter((kind) => !kind.startsWith("harness")),
+  }),
 };
 
 /** As `mountOnCloud`, but the page is told one thing later: `arrive` tells it. */
@@ -672,4 +677,40 @@ it("leaves Home empty on Back after a draft can be saved and sent", async () => 
   expect(address()).toBe("");
   expect(offer()).toBeNull();
   expect(written()).toBe("");
+});
+
+it("starts a task whose Enter came before the AI accounts were read", async () => {
+  const arrive = await mountBefore("accounts", "/", { homeKind: "mac", world: "seeded" });
+  const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
+  const catalog = main.harnessCatalogs.find(({ status }) => status === "ready")!;
+  const { modelId, providerId } = catalog.models[0]!;
+  await act(async () => {
+    await client.rememberExecution({
+      selection: ExecutionSelectionSchema.parse({
+        environmentId: main.id,
+        harnessInstanceId: catalog.harnessInstanceId,
+        modelSelection: { modelId, providerId, options: {} },
+      }),
+    });
+  });
+  const create = watchStarts();
+  const field = await until("composer field never appeared", () => composerField(document.body));
+  await write(field, "Pressed early");
+  // Its AI is named already, so nothing says that it is too soon.
+  const ai = element('[aria-label^="Agent and model:"]');
+  expect(ai.getAttribute("aria-label")).toContain("(getting ready)");
+  const enter = () =>
+    act(async () => {
+      composerField(document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }),
+      );
+    });
+  await enter();
+  await settle();
+  expect(create).not.toHaveBeenCalled();
+  expect(composerText(composerField(document.body)).trim()).toBe("Pressed early");
+  await arrive();
+  await until("the task was never started", () => expect(create).toHaveBeenCalledOnce());
+  await settle();
+  expect(create).toHaveBeenCalledOnce();
 });

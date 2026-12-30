@@ -1,5 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
-import type { ComposerEditor as Editor } from "./composer-editor.js";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
+import type { ComposerSelection, ComposerSnapshot } from "@opensteer/client/references";
+import type { ComposerEditor as Editor, ComposerEditorControl } from "./composer-editor.js";
 import { later } from "./later.js";
 import "../styles/composer-editor.css";
 
@@ -19,9 +27,11 @@ export function ComposerField(props: FieldProps) {
   /** The focus the plain field was asked to take is taken once; after that it is the person's. */
   const focusTaken = useRef(false);
   const focused = useRef(false);
+  /** Dictation shows words the draft does not have: the editor would not show them. */
+  const previewing = useRef(false);
   const change = () => {
     const field = plain.current;
-    if (!ComposerEditor.here()) return;
+    if (!ComposerEditor.here() || previewing.current) return;
     const writing = field !== null && document.activeElement === field;
     if (writing && (field.value !== "" || window.matchMedia("(pointer: coarse)").matches)) return;
     focused.current = writing;
@@ -48,15 +58,22 @@ export function ComposerField(props: FieldProps) {
       field={plain}
       onFocus={() => (focusTaken.current = true)}
       onLeave={change}
+      previewing={previewing}
     />
   );
 }
 
+/**
+ * The composer drives this field as it does the editor: it takes focus, reads and replaces words,
+ * and shows dictation. Only the list of things to mention or run waits for the editor, which draws
+ * what is picked from it; an "@" or "/" typed meanwhile is sent as typed.
+ */
 function PlainField({
   autoFocus = false,
   className,
   field,
   fieldAttributes,
+  fieldRef,
   onBlur,
   onChange,
   onClick,
@@ -66,16 +83,97 @@ function PlainField({
   onLeave,
   onPaste,
   placeholder,
+  previewing,
   readOnly = false,
+  ref,
   value,
 }: FieldProps & {
   readonly field: React.RefObject<HTMLTextAreaElement | null>;
   readonly onFocus: () => void;
   readonly onLeave: () => void;
+  readonly previewing: React.RefObject<boolean>;
 }) {
+  // Focus is taken once: when the field appears, or when it first becomes editable.
+  const focusPending = useRef(autoFocus);
+  // The editor comes in the same commit, but bare: its classes, its words and its fold in
+  // the line follow one by one, and it reads the layout in between.
   useLayoutEffect(() => {
-    if (autoFocus && !readOnly) field.current?.focus();
-  }, [autoFocus, field, readOnly]);
+    const standing = field.current;
+    return () => {
+      if (standing) keepHeightThroughSwap(standing);
+    };
+  }, [field]);
+  useLayoutEffect(() => {
+    if (!focusPending.current || readOnly) return;
+    focusPending.current = false;
+    field.current?.focus();
+  }, [field, readOnly]);
+  useLayoutEffect(() => {
+    fieldRef?.(field.current);
+    return () => fieldRef?.(null);
+  }, [field, fieldRef]);
+
+  /** Dictation's words in place of the draft, for as long as that draft stands. */
+  const [preview, setPreview] = useState<{ readonly of: string; readonly text: string } | null>(
+    null,
+  );
+  const previewed = preview?.of === value ? preview.text : null;
+  const latest = useRef({ onChange, value });
+  latest.current = { onChange, value };
+  const composing = useRef(false);
+  // The editor may be here since dictation began: it comes in once the words are settled.
+  useEffect(() => {
+    const settled = previewing.current && previewed === null;
+    previewing.current = previewed !== null;
+    if (settled) onLeave();
+  });
+  useImperativeHandle(ref, (): ComposerEditorControl => {
+    const readSnapshot = (): ComposerSnapshot => {
+      const element = field.current;
+      const text = element?.value ?? latest.current.value;
+      return {
+        text,
+        selection: {
+          start: element?.selectionStart ?? text.length,
+          end: element?.selectionEnd ?? text.length,
+        },
+        generation: 0,
+        composing: composing.current,
+      };
+    };
+    const setSelection = ({ start, end }: ComposerSelection) =>
+      field.current?.setSelectionRange(start, end);
+    // Put into the element at once: the composer reads it, and places the caret, before a render.
+    const write = (text: string) => {
+      if (field.current) field.current.value = text;
+    };
+    const show = ({ text, selection }: ComposerSnapshot) => {
+      const { value: of } = latest.current;
+      setPreview(text === of ? null : { of, text });
+      write(text);
+      setSelection(selection);
+    };
+    return {
+      focus: () => field.current?.focus(),
+      blur: () => field.current?.blur(),
+      containsFocus: () => field.current !== null && document.activeElement === field.current,
+      readSnapshot,
+      replace: ({ start, end }, inserted) => {
+        const { text } = readSnapshot();
+        const next = text.slice(0, start) + inserted + text.slice(end);
+        setPreview(null);
+        write(next);
+        setSelection({ start: start + inserted.length, end: start + inserted.length });
+        latest.current.onChange(next, "api");
+      },
+      setSelection,
+      preview: show,
+      restore: show,
+      flushPendingInput: () => Promise.resolve(readSnapshot()),
+      caretRun: () => null,
+      coordsAt: () => null,
+    };
+  }, [field]);
   return (
     <div className="composer-editor">
       <textarea
@@ -88,9 +186,16 @@ function PlainField({
           // Once the press that took the focus away has landed on what it was meant for.
           setTimeout(onLeave, 0);
         }}
-        onChange={(event) => onChange(event.target.value, "user")}
+        onChange={(event) => {
+          setPreview(null);
+          onChange(event.target.value, "user");
+        }}
         onClick={onClick}
-        onCompositionStart={onCompositionStart}
+        onCompositionEnd={() => (composing.current = false)}
+        onCompositionStart={() => {
+          composing.current = true;
+          onCompositionStart?.();
+        }}
         onFocus={onFocus}
         onKeyDown={(event) => {
           // An input method keeps its own Enter and Backspace.
@@ -104,8 +209,31 @@ function PlainField({
         readOnly={readOnly}
         ref={field}
         rows={1}
-        value={value}
+        value={previewed ?? value}
       />
     </div>
+  );
+}
+
+/**
+ * Keeps the box around a field at its height until what takes the field's place is whole.
+ * A box that is lower for a moment lets the list above it grow, the browser moves the
+ * list's foot, and it stays moved: at rest every height is the same, so to the list it
+ * looks like the reader's own scroll.
+ */
+function keepHeightThroughSwap(field: HTMLElement): void {
+  // The wrappers in between take no part in layout.
+  let box = field.parentElement;
+  while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+  if (!box) return;
+  const held = box;
+  const before = held.style.minHeight;
+  held.style.minHeight = `${held.getBoundingClientRect().height}px`;
+  // Before the next paint, but after the observers of this commit's changes, which fit the
+  // line anew: theirs is queued before the second of these.
+  queueMicrotask(() =>
+    queueMicrotask(() => {
+      held.style.minHeight = before;
+    }),
   );
 }

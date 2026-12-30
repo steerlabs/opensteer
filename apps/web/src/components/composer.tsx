@@ -208,6 +208,11 @@ interface ComposerProps {
   recipient?: ComposerRecipient | null;
   /** Why nothing can be sent or attached right now; the draft stays editable. */
   sendBlocked?: string | null | undefined;
+  /**
+   * What it runs on is still being read, which passes by itself. Enter pressed meanwhile is kept,
+   * and sends once as soon as that is known.
+   */
+  gettingReady?: boolean;
   /** Each new value joins the draft once, ahead of what is there. */
   restore?: ComposerRestore | null;
   /** Shows the stop affordance while a run is executing. */
@@ -274,6 +279,7 @@ export function Composer({
   restore = null,
   running = false,
   sendBlocked: blocked = null,
+  gettingReady = false,
   sendLabel = "Send message",
   stopLabel = "Stop the run",
   stopping: runStopping = false,
@@ -340,6 +346,8 @@ export function Composer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   /** The editable element: where focus goes back to. */
   const fieldRef = useRef<HTMLElement | null>(null);
+  /** The same, known to a render: the editor takes the plain field's place once it is here. */
+  const [shownField, setShownField] = useState<HTMLElement | null>(null);
   const microphoneRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const mic = microphoneRef.current;
@@ -645,7 +653,10 @@ export function Composer({
   ) => {
     const body = text.trim();
     const carried = staged.items;
-    if (disabled || readOnly || submittingRef.current || !canSend) return;
+    if (disabled || readOnly || submittingRef.current || !canSend) {
+      if (passing && !readOnly && !submittingRef.current && body) setEarly({ text, delivery });
+      return;
+    }
     if (!body && carried.length === 0 && !explicitPlaces) return;
     if (staged.renew()) return;
     // Words never go on without the files meant to travel with them.
@@ -744,6 +755,24 @@ export function Composer({
       return;
     }
   };
+
+  // What keeps it from sending ends by itself: what it runs on, or a place, is being read.
+  const passing = gettingReady || placesPending;
+  /** Sent before it could be: these words go once it can, unless they change or it never can. */
+  const [early, setEarly] = useState<{
+    readonly text: string;
+    readonly delivery: ComposerSubmission["delivery"];
+  } | null>(null);
+  const sendEarly = useEffectEvent((text: string, delivery: ComposerSubmission["delivery"]) => {
+    void submit(connection?.getSnapshot().scope ?? null, text, delivery);
+  });
+  useEffect(() => {
+    if (!early) return;
+    const sameWords = draft.trim() === early.text.trim();
+    if (sameWords && !canSend && passing) return;
+    setEarly(null);
+    if (sameWords && canSend) sendEarly(early.text, early.delivery);
+  }, [canSend, draft, early, passing]);
 
   const latestSubmit = useRef(submit);
   latestSubmit.current = submit;
@@ -874,6 +903,10 @@ export function Composer({
       void dictation?.stop(owner);
       return true;
     }
+    if (event.key === "Escape" && early) {
+      setEarly(null);
+      return true;
+    }
     if (event.key === "Escape" && onEscape) {
       onEscape();
       return true;
@@ -963,6 +996,7 @@ export function Composer({
     contextThing(chips),
     placeholder,
     hasText,
+    shownField,
   );
 
   // Sent while a turn runs, a message reaches the agent where it is; its menu can make it wait.
@@ -1082,6 +1116,7 @@ export function Composer({
     (element: HTMLElement | null) => {
       fieldRef.current = element;
       if (inputRef) inputRef.current = element;
+      if (element) setShownField(element);
     },
     [inputRef],
   );
@@ -1221,6 +1256,8 @@ export function Composer({
       ) : null}
       {sendBlocked !== null && !settingsRequired ? (
         <ComposerNotice about="blocked" title={sendBlocked} />
+      ) : early ? (
+        <ComposerNotice about="blocked" title="Sends as soon as it can." />
       ) : null}
       <ComposerShelf
         disabled={disabled || readOnly}
@@ -1481,6 +1518,7 @@ function useFittedPlaceholder(
   thing: "app" | "page" | "phone" | null,
   fallback: string,
   hasText: boolean,
+  shownField: HTMLElement | null,
 ): string {
   const lead = recipient?.lead ?? null;
   const name = recipient?.name ?? null;
@@ -1525,7 +1563,7 @@ function useFittedPlaceholder(
       fonts?.removeEventListener("loadingdone", measure);
       stopResize?.();
     };
-  }, [fallback, fieldRef, hasText, lead, name, thing]);
+  }, [fallback, fieldRef, hasText, lead, name, shownField, thing]);
   if (
     fitted.fallback === fallback &&
     fitted.lead === lead &&

@@ -1,6 +1,7 @@
 import {
   asksWithoutRow,
   requestScope,
+  requestsWaitingOn,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -56,9 +57,18 @@ function AsksInPlace(props: {
 }) {
   const { hostClient } = useShell();
   const requests = useHostSelector(hostClient, props.select, sameRequests);
+  // The cards also hold what is asked by work this task handed out, with nothing of its own to ask.
+  const waiting = useHostSelector(
+    hostClient,
+    useCallback(
+      (snapshot: HostSnapshot) =>
+        requestsWaitingOn(snapshot.waitingRequests, props.scope).length > 0,
+      [props.scope],
+    ),
+  );
   // Kept once there was one: a card says how it went after its request is gone.
   const [asked, setAsked] = useState(false);
-  if (requests.length > 0 && !asked) setAsked(true);
+  if ((requests.length > 0 || waiting) && !asked) setAsked(true);
   return asked ? (
     <AskCards
       label={props.label}

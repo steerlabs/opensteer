@@ -5896,7 +5896,7 @@ export class HttpHostClient {
       ...(this.#realtimeLiveness ? { liveness: this.#realtimeLiveness } : {}),
       close,
       lastProgressAt: () => this.#lastRealtimeFrameAt,
-      // A Home that sends a large message whole may be in the middle of one.
+      // Only a Home that sends parts may be asked sooner: silence from another can be a large message.
       writing: () => this.#writing && this.#sendsParts,
       reconnectOnForeground: () =>
         this.#backgroundShellGeneration !== this.#stream.shell.getSnapshot().generation,
@@ -6219,13 +6219,32 @@ export class HttpHostClient {
       );
     });
     let parts: string[] = [];
+    let partsBytes = 0;
     let partsLeft = 0;
+    const tooLarge = (wireBytes: number) => {
+      this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
+      this.#socketFailed(
+        new HostTransportError("unreachable", {
+          reason: "unreadable-frame",
+          kind: "protocol",
+          provenance: "protocol",
+        }),
+        "Invalid Host protocol frame",
+      );
+    };
     socket.addEventListener("message", ({ data: received }) => {
       if (this.#socket !== socket || handshakeFailed || typeof received !== "string") return;
       this.#framesReceived++;
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       let data = received;
       if (partsLeft > 0) {
+        // Counted as they come: nothing past the limit is kept or joined.
+        partsBytes += utf8ByteLength(received);
+        if (partsBytes > personalDetailFrameMaxBytes) {
+          parts = [];
+          tooLarge(partsBytes);
+          return;
+        }
         parts.push(received);
         if (--partsLeft > 0) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
@@ -6234,17 +6253,10 @@ export class HttpHostClient {
         data = parts.join("");
         parts = [];
       }
-      const wireBytes = utf8ByteLength(data);
+      const wireBytes = partsBytes || utf8ByteLength(data);
+      partsBytes = 0;
       if (wireBytes > personalDetailFrameMaxBytes) {
-        this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
-        this.#socketFailed(
-          new HostTransportError("unreachable", {
-            reason: "unreadable-frame",
-            kind: "protocol",
-            provenance: "protocol",
-          }),
-          "Invalid Host protocol frame",
-        );
+        tooLarge(wireBytes);
         return;
       }
       let message: unknown;

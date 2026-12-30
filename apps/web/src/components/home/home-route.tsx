@@ -6,6 +6,7 @@ import {
   blockedChoiceReason,
   companyRefuses,
   enqueueDraft,
+  isPlacementPending,
   localRow,
   managerStart,
   managerWords,
@@ -427,6 +428,20 @@ function NewTaskComposer({
   });
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
+  // The AI is named before it is known whether it can run: a message sent meanwhile waits for that.
+  const { reconnecting, resourcesLoaded, resourcesUnreadable, startingEnvironmentIds } = settings;
+  const gettingReady =
+    startingSelection === null &&
+    !wake &&
+    (canCreate || snapshot.can === null) &&
+    isPlacementPending({
+      placement: execution.blockedPlacement,
+      reconnecting,
+      resourcesLoaded,
+      resourcesUnreadable,
+      selectionEnvironmentId: execution.blocked?.environmentId,
+      startingEnvironmentIds,
+    });
   const inputRef = useRef<HTMLElement | null>(null);
   const [leaving, setLeaving] = useState(false);
   // While these words are the ones leaving, they are not what waits.
@@ -732,6 +747,7 @@ function NewTaskComposer({
                 }
               : null
           }
+          gettingReady={gettingReady}
           sendBlocked={sendBlocked}
           sendLabel={manager ? managerWords.start : "Start task"}
           variant={manager ? "conversation" : "work"}

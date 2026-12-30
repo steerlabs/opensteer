@@ -118,6 +118,19 @@ it("keeps a line that is busy with one large message in the middle of a reply", 
   expect(sockets).toHaveLength(1);
 });
 
+it("refuses parts as soon as they are more than any message may be", async () => {
+  const { phase, sockets } = browser(300);
+  await pass(2_000);
+  const [socket] = sockets;
+  socket!.deliver({ type: "host.parts", count: 1_000 });
+  const part = "é".repeat(64 * 1_024);
+  for (let sent = 0; sent < 8; sent++) socket!.emit("message", { data: part });
+  expect(phase()).toBe("ready");
+  socket!.emit("message", { data: "x" });
+  expect(phase()).toBe("recovering");
+  expect(socket!.readyState).toBe(3);
+});
+
 it("waits for a large message that an older Home sends whole", async () => {
   const { line, phase, sockets } = browser(300, { parts: false });
   await pass(2_000);
