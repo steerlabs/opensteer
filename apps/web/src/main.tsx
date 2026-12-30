@@ -1,4 +1,5 @@
 import { returnToPlace } from "./account/sign-in-stands.js";
+import { browserLiveness } from "./host/browser-liveness.js";
 import { browserHostAccess } from "./host/browser-host-access.js";
 import { initializeBrowserMessageOutbox } from "./host/message-outbox.js";
 import { AppErrorBoundary } from "./components/app-error-boundary.js";
@@ -9,6 +10,7 @@ import { StartupFailure } from "./components/onboarding-card.js";
 import { installDictation } from "./desktop/dictation-runtime.js";
 
 import { createRoot } from "react-dom/client";
+import { startPictureAfterMs } from "./start-picture.js";
 import { removeRetiredStorage } from "./host/retired-storage.js";
 import { desktopBridge } from "./desktop/desktop-bridge.js";
 import "@fontsource-variable/inter/wght.css";
@@ -21,12 +23,7 @@ import { customInterface, markStandardInterface } from "./standard-interface.js"
 
 import { AuthSessionIdSchema } from "@opensteer/core";
 import { personalWebBuildId } from "@opensteer/protocol";
-import {
-  chromeConnectPagePath,
-  realtimeIdleProbeDeadlineMs,
-  realtimeIdleProbeMs,
-  unwrapRpcResult,
-} from "@opensteer/client/host";
+import { chromeConnectPagePath, unwrapRpcResult } from "@opensteer/client/host";
 
 markStandardInterface();
 installPageVisibilityAttribute();
@@ -40,6 +37,16 @@ if (!root) {
 // What earlier builds wrote and nothing reads goes first, private text included.
 removeRetiredStorage(safeLocalStorage());
 const appRoot = createRoot(root);
+// Whoever has the start picture before them sees the connecting screen take its place at once.
+const startPicture = document.getElementById("start-picture");
+const startPictureSeen = () => {
+  const [painted] = performance.getEntriesByName("first-contentful-paint");
+  return (
+    startPicture?.isConnected === true &&
+    painted !== undefined &&
+    performance.now() - painted.startTime > startPictureAfterMs
+  );
+};
 const dictation = installDictation(desktopBridge()?.dictation);
 const reactRoot = {
   render: (children: React.ReactNode) =>
@@ -103,7 +110,10 @@ async function renderOpensteer(): Promise<void> {
     "deploymentAccess" | "desktopBridge" | "desktopDeployment"
   > = {};
   const [{ App }, hostClient] = await Promise.all([
-    import("./app.js"),
+    import("./app.js").then((app) => {
+      app.fetchPageFor(window.location);
+      return app;
+    }),
     import.meta.env.VITE_OPENSTEER_USE_MOCK === "true"
       ? Promise.all([
           import("@opensteer/client/mock"),
@@ -454,14 +464,12 @@ async function renderOpensteer(): Promise<void> {
         ]).then(([{ createBrowserHostClient }, access]) =>
           createBrowserHostClient({
             ...access,
-            realtimeLiveness: {
-              idleMs: realtimeIdleProbeMs,
-              deadlineMs: realtimeIdleProbeDeadlineMs,
-            },
+            realtimeLiveness: browserLiveness,
           }),
         ),
   ]);
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
+  if (startPictureSeen()) document.documentElement.dataset.startPictureSeen = "";
   reactRoot.render(
     <StrictMode>
       <AppUpdateProvider bridge={previewDesktop.desktopBridge ?? null}>

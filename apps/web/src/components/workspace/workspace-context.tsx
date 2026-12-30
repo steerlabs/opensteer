@@ -20,6 +20,9 @@ import {
 } from "./navigation.js";
 import type { TaskView } from "./task-views.js";
 
+/** One surface at a time. */
+export const phoneQuery = "(max-width: 700px)";
+
 /**
  * What every part of the workspace agrees on: which place the address shows,
  * how the conversation sits beside it, and which rows the pointer is linking.
@@ -209,7 +212,7 @@ export function WorkspaceProvider({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableSelection = useMemo(() => selection, [selectionKey]);
   const drawer = useMediaQuery(drawerQuery);
-  const phone = useMediaQuery("(max-width: 700px)");
+  const phone = useMediaQuery(phoneQuery);
   const [dockOpen, setDockOpen] = useState(true);
   // Choosing a conversation is choosing to read it.
   const previousPath = useRef(pathname);

@@ -42,11 +42,8 @@ import type { PendingSubmission } from "../host/message-outbox.js";
 import { mutationIdempotencyKey, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { collectComposerTokens, type ComposerSnapshot } from "@opensteer/client/references";
 import { pickablePlaces } from "@opensteer/client/composer-shelf";
-import {
-  ComposerEditor,
-  type ComposerChange,
-  type ComposerEditorControl,
-} from "./composer-editor.js";
+import type { ComposerChange, ComposerEditorControl } from "./composer-editor.js";
+import { ComposerField } from "./composer-field.js";
 import {
   useReferencePicker,
   type ComposerFiles,
@@ -1089,7 +1086,7 @@ export function Composer({
     [inputRef],
   );
   const field = (
-    <ComposerEditor
+    <ComposerField
       autoFocus={autoFocus === true}
       className="composer__input"
       fieldAttributes={fieldAttributes}

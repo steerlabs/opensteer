@@ -11,6 +11,7 @@ import {
   redirectUnclaimedLocalHost,
   rejectSupervisorOnlyRoutes,
 } from "./src/development/dev-server-boundary.js";
+import { withStartPicture } from "./src/start-picture.js";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const startWatch = readFileSync(resolve(import.meta.dirname, "src/start-watch.js"), "utf8");
@@ -153,6 +154,15 @@ export default defineConfig(({ mode }) => {
                     tag: "link",
                   }))
               : [],
+        },
+      },
+      {
+        apply: "build",
+        name: "opensteer-start-picture",
+        transformIndexHtml: {
+          order: "post",
+          handler: (html, { filename }) =>
+            filename.endsWith("/index.html") ? withStartPicture(html) : html,
         },
       },
       {

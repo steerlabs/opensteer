@@ -2,7 +2,7 @@
 import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
 import type {
   DictationAvailability,
@@ -21,6 +21,10 @@ import {
 } from "./composer-editor.test-support.js";
 import * as dictationHooks from "./dictation.js";
 import { DictationContext } from "./dictation.js";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let controller: DictationController;

@@ -2,29 +2,70 @@ import { useContext, useMemo, type ComponentProps } from "react";
 import { useCloudHomeDestination } from "./desktop/cloud-home-selection.js";
 import { Navigate, Route, Routes } from "react-router";
 import { settingsRedirects } from "@opensteer/client/settings";
-import { AppShell } from "./components/app-shell.js";
-import { AppsPage } from "./components/apps/apps-page.js";
-import { AutomationDetailPage } from "./components/automations/automation-detail.js";
-import { AutomationEditorPage } from "./components/automations/automation-editor.js";
-import { AutomationsPage } from "./components/automations/automations-page.js";
-import { SetupPage } from "./components/first-run/setup-page.js";
+import { AppShell, PlaceStage } from "./components/app-shell.js";
+import { later } from "./components/later.js";
 import { HomeRoute } from "./components/home/home-route.js";
 import { settingsSections } from "./components/settings/copy.js";
 import { SettingsRedirect } from "./components/settings/settings-redirect.js";
-import {
-  SettingsNotFound,
-  SettingsSectionRoute,
-  SettingsShell,
-} from "./components/settings/settings-shell.js";
-import { AgentViewRoute } from "./components/agent-view.js";
-import { ThreadRoute } from "./components/thread-view.js";
-import { VoiceRoute } from "./components/voice-route.js";
 import { LiveRedirect } from "./components/workspace/live-redirect.js";
+import { phoneQuery } from "./components/workspace/workspace-context.js";
 import {
   SettingsAddressContext,
   SettingsLayerContext,
   useSettingsAddresses,
 } from "./components/workspace/navigation.js";
+
+// Home and the task list are the first page. Every other page's code comes after it, in the order a
+// person is likely to want it (`loadTheRest`).
+const ThreadRoute = later(async () => (await import("./components/thread-view.js")).ThreadRoute);
+const SettingsShell = later(
+  async () => (await import("./components/settings/settings-shell.js")).SettingsShell,
+);
+const SettingsSectionRoute = later(
+  async () => (await import("./components/settings/settings-shell.js")).SettingsSectionRoute,
+);
+const SettingsNotFound = later(
+  async () => (await import("./components/settings/settings-shell.js")).SettingsNotFound,
+);
+const AutomationsPage = later(
+  async () => (await import("./components/automations/automations-page.js")).AutomationsPage,
+);
+const AutomationDetailPage = later(
+  async () => (await import("./components/automations/automation-detail.js")).AutomationDetailPage,
+);
+const AutomationEditorPage = later(
+  async () => (await import("./components/automations/automation-editor.js")).AutomationEditorPage,
+);
+const AppsPage = later(async () => (await import("./components/apps/apps-page.js")).AppsPage);
+const AgentViewRoute = later(
+  async () => (await import("./components/agent-view.js")).AgentViewRoute,
+);
+const VoiceRoute = later(async () => (await import("./components/voice-route.js")).VoiceRoute);
+const SetupPage = later(
+  async () => (await import("./components/first-run/setup-page.js")).SetupPage,
+);
+
+/**
+ * Starts on the code of what this address shows, while the Home is still being asked who this is:
+ * on a good line it is here before there is anything to draw.
+ */
+export function fetchPageFor({ pathname, search }: Pick<Location, "pathname" | "search">): void {
+  const page = (
+    {
+      tasks: ThreadRoute,
+      settings: SettingsShell,
+      automations: AutomationsPage,
+      apps: AppsPage,
+      agents: AgentViewRoute,
+      voice: VoiceRoute,
+      "get-started": SetupPage,
+    } as Record<string, { fetch(): Promise<void> }>
+  )[pathname.split("/")[1] ?? ""];
+  void page?.fetch();
+  // On a wide window the page, app or phone kept beside the conversation is drawn at once.
+  if (new URLSearchParams(search).has("panel") || !window.matchMedia(phoneQuery).matches)
+    void PlaceStage.fetch();
+}
 
 type ShellProps = Omit<ComponentProps<typeof AppShell>, "children" | "settings">;
 

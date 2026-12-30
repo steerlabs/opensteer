@@ -28,7 +28,7 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { useSwitchHere } from "../places/switch-here.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
-import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
+import { useCloudComputerAccount } from "../cloud-computer-account.js";
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 import { InlineFailure } from "../notice.js";

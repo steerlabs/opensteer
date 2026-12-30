@@ -19,7 +19,7 @@ const server = createServer((request, response) => {
   response.end(
     file ??
       `<!doctype html><script src="/start-watch.js" async></script>
-       <div id="root"></div><script type="module" src="/main.js"></script>`,
+       <div id="root"><p>Opening…</p></div><script type="module" src="/main.js"></script>`,
   );
 });
 let browser: Browser;
@@ -72,6 +72,8 @@ it("then says so and offers Reload, without a loop", async () => {
   const { page, visits } = await open(3);
   await page.getByRole("heading", { name: "Opensteer couldn’t load" }).waitFor();
   expect(visits()).toBe(2);
+  // The start picture says it is opening, which it no longer is.
+  expect(await page.getByText("Opening…").count()).toBe(0);
   const reload = page.getByRole("button", { name: "Reload" });
   await Promise.all([page.waitForEvent("load"), reload.click()]);
   await reload.waitFor();

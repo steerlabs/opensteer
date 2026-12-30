@@ -2,9 +2,13 @@
 import { act, type ComponentProps } from "react";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Composer, type ComposerSubmission } from "./composer.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;

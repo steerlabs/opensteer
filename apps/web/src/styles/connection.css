@@ -129,6 +129,14 @@ html.electron-shell .connection-pill {
   cursor: pointer;
 }
 
+/* A finger's height reaches past the capsule on both sides, so the words stay in its middle. */
+@media (pointer: coarse) {
+  .connection-pill__words,
+  .connection-pill__action {
+    margin-block: calc((28px - var(--touch-target)) / 2);
+  }
+}
+
 .connection-pill__action:hover:not(:disabled) {
   color: var(--ember-bright);
 }
@@ -271,6 +279,12 @@ html.electron-shell .connection-pill {
    a change of state then cross-fades its words without waiting again. */
 .connection-gate {
   animation: fade-in var(--duration-med) var(--ease-out) 400ms both;
+}
+
+/* It takes over from the start picture (index.html), already before the person. */
+:root[data-start-picture-seen] .splash.connection-gate,
+:root[data-start-picture-seen] .splash .connection-gate__inner {
+  animation: none;
 }
 
 .connection-gate--route {

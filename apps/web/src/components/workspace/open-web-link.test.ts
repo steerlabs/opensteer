@@ -3,7 +3,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 import { machineSelfRunnerId } from "@opensteer/client/host";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkspaceNavigation } from "./navigation.js";
-import { openWorkspaceWebLink } from "./start-page.js";
+import { openWorkspaceWebLink } from "./open-page.js";
 
 const clients: MockHostClient[] = [];
 afterEach(() => {

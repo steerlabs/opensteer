@@ -37,7 +37,7 @@ import {
   managerDraftId,
   useDraftPick,
 } from "../composer-drafts.js";
-import { HeldStarts } from "../agent-activity.js";
+import { later } from "../later.js";
 import { startTaskCommand, storageUnavailable } from "../../host/message-outbox.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
@@ -69,6 +69,8 @@ import { TaskPlace } from "./task-place.js";
 import { TasksHome } from "./tasks-home.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 import { ComposerNoticeArea, ComposerNotice } from "../composer-notices.js";
+
+const HeldStarts = later(async () => (await import("../agent-activity.js")).HeldStarts);
 
 type ComposerSuggestion = {
   readonly key: number;
@@ -607,7 +609,7 @@ function NewTaskComposer({
   );
   return (
     <>
-      {userId ? (
+      {userId && startEntries.length > 0 ? (
         <HeldStarts
           client={hostClient}
           entries={startEntries}

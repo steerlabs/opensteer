@@ -30,12 +30,14 @@ import { sameTaskFamilyGlance, taskFamilyGlance } from "@opensteer/client/host";
 import { ContactAvatar, TaskBadge, TaskMark, WorkingRing, taskStateWords } from "./task-mark.js";
 import { AreaLink } from "./area-link.js";
 import { destinationPlaceKey, type WorkspaceNavigation } from "./navigation.js";
-import { DrawerButton } from "./place-stage.js";
+import { DrawerButton } from "./drawer-button.js";
 import { useTaskMark, useTaskStanding } from "./task-directory.js";
-import { LivePlace } from "./viewfinder.js";
 import { useBarYield } from "./bar-yield.js";
 import { TasksButton } from "./task-switcher.js";
 import { useWorkspace } from "./workspace-context.js";
+import { later } from "../later.js";
+
+const LivePlace = later(async () => (await import("./viewfinder.js")).LivePlace);
 
 /**
  * The conversation's head: one bar of a fixed height holding its mark, which

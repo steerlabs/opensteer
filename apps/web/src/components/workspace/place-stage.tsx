@@ -54,7 +54,6 @@ import {
 import { BrowserToolbar } from "../browser/browser-chrome.js";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useHereId } from "../computers/here.js";
-import { Icon } from "../icon.js";
 import { usePopUpToolbar } from "../pop-up.js";
 import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
 import { ChatToggle } from "./chat-toggle.js";
@@ -79,6 +78,7 @@ import {
 import { OccupantMarks } from "./occupant-marks.js";
 import { TabStrip } from "./tab-strip.js";
 import { useTaskDirectory, type TaskDirectory } from "./task-directory.js";
+import { DrawerButton } from "./drawer-button.js";
 import { useWorkspace } from "./workspace-context.js";
 import { type ReportFailure } from "../use-action.js";
 
@@ -850,20 +850,4 @@ function leaveToComposer() {
   const composer = document.querySelector<HTMLElement>("[data-composer-input]");
   if (composer) composer.focus();
   else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-}
-
-/** Below 1200px: the sidebar's way in. */
-export function DrawerButton() {
-  const { openDrawer } = useWorkspace();
-  return (
-    <button
-      aria-controls="app-sidebar"
-      aria-label="Open sidebar"
-      className="drawer-btn"
-      onClick={openDrawer}
-      type="button"
-    >
-      <Icon name="panel" />
-    </button>
-  );
 }

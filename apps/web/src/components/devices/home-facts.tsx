@@ -11,7 +11,7 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
 import { useConnectionNotice } from "../connection-shell.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
-import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
+import { useCloudComputerAccount } from "../cloud-computer-account.js";
 
 /**
  * What kind of Home this window's Opensteer lives on, from what the app already knows: the

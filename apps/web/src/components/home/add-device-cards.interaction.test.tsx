@@ -2,11 +2,15 @@
 import { MemoryRouter } from "react-router";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { AuthSessionSummary } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { MachineSummary } from "@opensteer/protocol";
 import { AddDeviceCards, addDeviceOffers } from "./add-device-cards.js";
+import { loadTheRest } from "../later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 let shell: Record<string, unknown>;
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));

@@ -29,7 +29,7 @@ import { AgentMark } from "./settings/agent-mark.js";
 import { SidebarRestoreButton } from "./sidebar-chrome.js";
 import { actionLine } from "./use-action.js";
 import { watchAgent } from "./workspace/open-agent-watch.js";
-import { DrawerButton } from "./workspace/place-stage.js";
+import { DrawerButton } from "./workspace/drawer-button.js";
 import { useWorkspace } from "./workspace/workspace-context.js";
 import { SentenceText } from "../ui/address-text.js";
 

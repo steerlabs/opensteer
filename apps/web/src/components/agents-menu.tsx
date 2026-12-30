@@ -34,8 +34,15 @@ import { AddButton } from "./add-button.js";
 import { AgentRowContent } from "./agent-row.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
-import { ConnectAgentHere, AgentListRow } from "./settings/sections/external-agents.js";
+import { later } from "./later.js";
 import { ListSection } from "./shared-list.js";
+
+const ConnectAgentHere = later(
+  async () => (await import("./settings/sections/external-agents.js")).ConnectAgentHere,
+);
+const AgentListRow = later(
+  async () => (await import("./settings/sections/external-agents.js")).AgentListRow,
+);
 
 const settingsPath = "/settings/external-agents";
 

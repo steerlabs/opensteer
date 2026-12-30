@@ -408,6 +408,8 @@ export class HttpHostClient {
   #handshakeDiagnosticAfter = 0;
   readonly #realtimeLiveness: HttpHostClientOptions["realtimeLiveness"];
   #lastRealtimeFrameAt = 0;
+  /** The last frame carried a piece of a reply being written. */
+  #writing = false;
   #attachDeadline: Timer | undefined;
   #openDeadline: Timer | undefined;
   readonly #reportRealtimeFrame: HttpHostClientOptions["reportRealtimeFrame"];
@@ -5883,6 +5885,7 @@ export class HttpHostClient {
       ...(this.#realtimeLiveness ? { liveness: this.#realtimeLiveness } : {}),
       close,
       lastProgressAt: () => this.#lastRealtimeFrameAt,
+      writing: () => this.#writing,
       reconnectOnForeground: () =>
         this.#backgroundShellGeneration !== this.#stream.shell.getSnapshot().generation,
       probe: async (signal) => {
@@ -6127,17 +6130,18 @@ export class HttpHostClient {
     }
     this.#socket = socket;
     this.#lastRealtimeFrameAt = Date.now();
+    this.#writing = false;
     const liveness = this.#realtimeLiveness;
     const attachDeadlineMs = liveness
       ? Math.min(realtimeAttachDeadlineMs, liveness.idleMs + liveness.deadlineMs)
       : realtimeAttachDeadlineMs;
+    const openWithin = liveness?.openDeadlineMs;
     const openDeadlineMs =
-      liveness?.openDeadlineMs !== undefined
-        ? Math.min(
-            Math.max(liveness.openDeadlineMs, 25_000),
-            liveness.openDeadlineMs * 2 ** Math.min(attempt.attempt, 3),
-          )
-        : attachDeadlineMs;
+      openWithin === undefined
+        ? attachDeadlineMs
+        : typeof openWithin === "number"
+          ? Math.min(Math.max(openWithin, 25_000), openWithin * 2 ** Math.min(attempt.attempt, 3))
+          : (openWithin[attempt.attempt % openWithin.length] ?? attachDeadlineMs);
     const maxAttachDurationMs = attachDeadlineMs * 2;
     let attachStartedAt = 0;
     const armAttachDeadline = () => {
@@ -6220,6 +6224,7 @@ export class HttpHostClient {
         const incoming = message as { type?: unknown; subscriptionId?: unknown } | null;
         this.#shellSnapshot =
           incoming?.type === "host.snapshot" && incoming.subscriptionId === "shell";
+        this.#writing = incoming?.type === "host.text" || incoming?.type === "host.live";
         try {
           if (this.#stream.receive(message, wireBytes)) {
             if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();

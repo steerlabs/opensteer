@@ -13,7 +13,7 @@ import { controlledClientSession, testHostConnection } from "@opensteer/client/t
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clientLoginId,
   createId,
@@ -31,6 +31,10 @@ import { clearLocalDraftsAndSetup } from "./places/place-account.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 const noPlaces = vi.hoisted(() => ({
   activeTasks: [],

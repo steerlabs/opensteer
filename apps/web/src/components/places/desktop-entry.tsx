@@ -22,11 +22,8 @@ import { PlaceUpdate } from "./place-update.js";
 import { UseMyAccountDialog } from "./main-computer-entry.js";
 import { clearLocalDraftsAndSetup } from "./place-account.js";
 import { SignInScreen } from "./sign-in-screens.js";
-import {
-  SetupSteps,
-  cloudComputerAccountFor,
-  usePlaceCloudComputers,
-} from "../settings/sections/cloud-computer.js";
+import { cloudComputerAccountFor } from "../cloud-computer-account.js";
+import { SetupSteps, usePlaceCloudComputers } from "../settings/sections/cloud-computer.js";
 
 export type ConnectKind = "address";
 

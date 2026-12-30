@@ -1,9 +1,9 @@
-import { useThreadTranscript } from "@opensteer/client/react";
 import { useVoiceValue } from "@opensteer/client/react";
-import type { VoiceAsk as VoiceAskValue, VoiceSnapshot } from "@opensteer/client/voice";
-import { ShellScope, useShell } from "./app-shell.js";
-import { RequestStack, useRequestDock } from "./input-surface.js";
-import { PasswordsSuggestion } from "./passwords-suggestion.js";
+import type { VoiceSnapshot } from "@opensteer/client/voice";
+import { ShellScope } from "./app-shell.js";
+import { later } from "./later.js";
+
+const VoiceAskCards = later(async () => (await import("./voice-ask-cards.js")).VoiceAskCards);
 
 const selectAsk = ({ ask }: VoiceSnapshot) => ask;
 
@@ -14,34 +14,4 @@ const selectAsk = ({ ask }: VoiceSnapshot) => ask;
 export function VoiceAsk() {
   const ask = useVoiceValue(selectAsk);
   return <ShellScope live={ask !== null}>{ask ? <VoiceAskCards ask={ask} /> : null}</ShellScope>;
-}
-
-function VoiceAskCards({ ask }: { readonly ask: VoiceAskValue }) {
-  const { voiceThreadId } = useShell().snapshot;
-  if (!voiceThreadId) return null;
-  return ask.kind === "passwords" ? (
-    <div className="voice-ask">
-      <PasswordsSuggestion offer={ask.offer} />
-    </div>
-  ) : (
-    <VoiceRequests threadId={voiceThreadId} />
-  );
-}
-
-function VoiceRequests({ threadId }: { readonly threadId: string }) {
-  const { hostClient } = useShell();
-  const dock = useRequestDock(
-    hostClient,
-    threadId,
-    useThreadTranscript(hostClient, threadId).requests,
-  );
-  return (
-    <RequestStack
-      disabled={false}
-      items={dock.items}
-      onOpen={dock.setOpenId}
-      openId={dock.openId}
-      scope={threadId}
-    />
-  );
 }
