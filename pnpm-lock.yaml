@@ -115,8 +115,8 @@ catalogs:
       specifier: 4.1.12
       version: 4.1.12
     ws:
-      specifier: 8.23.1
-      version: 8.23.1
+      specifier: 8.23.4
+      version: 8.23.4
     yaml:
       specifier: 2.9.0
       version: 2.9.0
@@ -144,8 +144,9 @@ overrides:
   vite@<8.4.4: 8.4.4
   workerd@<1.20261214.1: 1.20261214.1
   fflate@>=0.8.0 <0.8.3: 0.8.3
-  ws@>=7.0.0 <7.5.14: 7.5.14
-  ws@>=8.0.0 <8.23.0: 8.23.1
+  ws@>=7.0.0 <7.5.16: 7.5.16
+  ws@>=8.0.0 <8.23.4: 8.23.4
+  js-yaml@>=4.0.0 <4.3.3: 4.3.3
   cross-spawn@>=7.0.0 <7.1.0: 7.1.2
   decode-uri-component@<=0.5.0: 0.5.1
   node-forge@<1.5.0: 1.5.0
@@ -307,7 +308,7 @@ importers:
         version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.0)
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       yaml:
         specifier: 'catalog:'
         version: 2.9.0
@@ -377,7 +378,7 @@ importers:
         version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
 
   apps/browser-runtime:
     dependencies:
@@ -416,7 +417,7 @@ importers:
         version: 1.66.0(patch_hash=0576db7f0169c7064193724221c808dd2fb386a65eb7323e1c4595feaa8fcf7c)
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -477,7 +478,7 @@ importers:
         version: 5.12.9
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -707,7 +708,7 @@ importers:
         version: 2.0.2
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -924,7 +925,7 @@ importers:
         version: 1.20261214.1
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1269,7 +1270,7 @@ importers:
         version: 1.6.1(zod@4.6.7)
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.1)(zod@4.6.7)
+        version: 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.4)(zod@4.6.7)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.0
         version: 1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7)
@@ -1374,7 +1375,7 @@ importers:
         version: 1.3.7
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1726,7 +1727,7 @@ importers:
         version: link:../shared
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1857,7 +1858,7 @@ importers:
         version: link:../shared
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2421,7 +2422,7 @@ importers:
     dependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.1)(zod@4.6.7)
+        version: 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.4)(zod@4.6.7)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.0
         version: 1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7)
@@ -3050,7 +3051,7 @@ importers:
         version: 1.0.7(patch_hash=b408d77c278cd3c51aaa96235fea9838ed57f9206642582fe68d7e0e2c165748)(tailwindcss@4.3.3)
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 5.20260729.1
@@ -3227,7 +3228,7 @@ importers:
         version: link:../shared
       ws:
         specifier: 'catalog:'
-        version: 8.23.1
+        version: 8.23.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4596,7 +4597,7 @@ packages:
   '@expo/ws-tunnel@2.0.1':
     resolution: {integrity: sha512-mljsRffbOHzmSimYQbQu9h9NR3alwCCwEEouRGFL4QRTt8dNvsNtKEPa/5jHmtDLDtsh4xXsWKwzjN9BTpeXHQ==}
     peerDependencies:
-      ws: 8.23.1
+      ws: 8.23.4
 
   '@expo/xcpretty@4.4.7':
     resolution: {integrity: sha512-EbxYllZ7/ozONVZd425cm4XnolfW+AmSFT5aP7Jdno6oc3WrYQcHz2CO20z/2rwWwYgztmV2PXvYH+BQ8YFjqg==}
@@ -8729,8 +8730,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
   js-yaml@5.4.2:
@@ -9504,7 +9505,7 @@ packages:
       '@smithy/signature-v4': '>=5.4.0 <6'
       google-auth-library: '>=9.15.1 <12'
       undici: 8.14.1
-      ws: 8.23.1
+      ws: 8.23.4
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -11122,8 +11123,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -11134,8 +11135,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -12210,9 +12211,9 @@ snapshots:
       effect: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
       graphql: 16.11.0
 
-  '@earendil-works/pi-agent-core@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-agent-core@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
       '@earendil-works/pi-schema': 1.11.0
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -12227,7 +12228,7 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-ai@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -12238,7 +12239,7 @@ snapshots:
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0
       https-proxy-agent: 9.1.0
-      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
       partial-json: 0.1.7
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -12257,10 +12258,10 @@ snapshots:
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-coding-agent@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-coding-agent@1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-agent-core': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-agent-core': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
+      '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
       '@earendil-works/pi-codemode': 1.11.0
       '@earendil-works/pi-mcp': 1.11.0
       '@earendil-works/pi-schema': 1.11.0
@@ -12313,7 +12314,7 @@ snapshots:
     dependencies:
       '@types/ws': 8.18.2
       effect: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -12550,7 +12551,7 @@ snapshots:
       '@expo/router-server': 58.0.20(fe37ac76def2c1b122292ca52cc242f5)
       '@expo/schema-utils': 58.0.3
       '@expo/spawn-async': 1.8.0
-      '@expo/ws-tunnel': 2.0.1(ws@8.23.1)
+      '@expo/ws-tunnel': 2.0.1(ws@8.23.4)
       '@expo/xcpretty': 4.4.7
       '@react-native/asset-utils': 0.88.1
       '@react-native/dev-middleware': 0.88.1
@@ -12589,7 +12590,7 @@ snapshots:
       terminal-link: 2.1.1
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     optionalDependencies:
       react-native: 0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0)
     transitivePeerDependencies:
@@ -12957,15 +12958,15 @@ snapshots:
       react-dom: 19.3.0(react@19.3.0)
       react-native-worklets: 0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
 
-  '@expo/ws-tunnel@2.0.1(ws@8.23.1)':
+  '@expo/ws-tunnel@2.0.1(ws@8.23.4)':
     dependencies:
-      ws: 8.23.1
+      ws: 8.23.4
 
   '@expo/xcpretty@4.4.7':
     dependencies:
       '@babel/code-frame': 7.29.7
       chalk: 4.1.2
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
 
   '@fastify/accept-negotiator@2.1.2': {}
 
@@ -13002,7 +13003,7 @@ snapshots:
     dependencies:
       duplexify: 4.1.3
       fastify-plugin: 6.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -13047,7 +13048,7 @@ snapshots:
       google-auth-library: 10.9.1
       p-retry: 4.6.2
       protobufjs: 7.6.6
-      ws: 8.23.1
+      ws: 8.23.4
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.0(@cfworker/json-schema@4.1.1(patch_hash=1d30613a7216191fa8540fd90e104d5be88e4ac44528ed16072b384856a7beea))(zod@4.6.7)
     transitivePeerDependencies:
@@ -14019,7 +14020,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 8.4.2
       serve-static: 1.16.3
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -14036,7 +14037,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 8.4.2
       serve-static: 1.16.3
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -15384,7 +15385,7 @@ snapshots:
       hosted-git-info: 4.1.0
       isbinaryfile: 5.0.7
       jiti: 2.7.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       json5: 2.2.3
       lazy-val: 1.0.5
       minimatch: 11.0.10
@@ -15762,7 +15763,7 @@ snapshots:
       fs-extra: 10.1.0
       http-proxy-agent: 7.0.2
       https-proxy-agent: 7.0.6
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       sanitize-filename: 1.6.4
       source-map-support: 0.5.21
       stat-mode: 1.0.0
@@ -16122,7 +16123,7 @@ snapshots:
       app-builder-lib: 26.15.3(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
       builder-util: 26.15.3
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
     transitivePeerDependencies:
       - electron-builder-squirrel-windows
       - supports-color
@@ -16227,7 +16228,7 @@ snapshots:
     dependencies:
       builder-util-runtime: 9.7.0
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       lazy-val: 1.0.5
       lodash.escaperegexp: 4.1.2
       lodash.isequal: 4.5.0
@@ -17147,7 +17148,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -17430,7 +17431,7 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
@@ -18008,7 +18009,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -18245,7 +18246,7 @@ snapshots:
       sharp: 0.35.5(@types/node@26.2.0)
       undici: 8.14.1
       workerd: 1.20261214.1
-      ws: 8.23.1
+      ws: 8.23.4
       youch: 4.1.0-beta.10
       zod: 4.6.6
     transitivePeerDependencies:
@@ -18460,13 +18461,13 @@ snapshots:
       is-docker: 2.2.1
       is-wsl: 2.2.0
 
-  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7):
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.3)(google-auth-library@11.3.4)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.82
       '@smithy/signature-v4': 5.7.3
       google-auth-library: 11.3.4
       undici: 8.14.1
-      ws: 8.23.1
+      ws: 8.23.4
       zod: 4.6.7
 
   openapi-path-templating@2.3.0:
@@ -18867,7 +18868,7 @@ snapshots:
       devtools-protocol: 0.0.1756183
       typed-query-selector: 2.12.4
       webdriver-bidi-protocol: 1.0.2
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - proxy-agent
@@ -18922,7 +18923,7 @@ snapshots:
   react-devtools-core@6.1.5:
     dependencies:
       shell-quote: 1.11.0
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -19087,7 +19088,7 @@ snapshots:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     optionalDependencies:
       '@types/react': 19.3.0
@@ -19758,7 +19759,7 @@ snapshots:
       '@swaggerexpert/cookie': 2.1.1
       deepmerge: 4.3.1
       fast-json-patch: 3.1.1
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       neotraverse: 1.0.1
       node-abort-controller: 3.1.1
       openapi-path-templating: 2.3.0
@@ -20401,9 +20402,9 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.14: {}
+  ws@7.5.16: {}
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   xcode@4.0.0:
     dependencies:
