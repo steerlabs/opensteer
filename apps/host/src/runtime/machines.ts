@@ -15,6 +15,7 @@ import {
   deviceAccess,
   AndroidPhoneNavigationSchema,
   runnerIntegrationsCompatibilityReason,
+  lendsOnlyItsBrowser,
   runnerComputerUseNeedsInputSeat,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
@@ -551,7 +552,8 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       name: runner.name,
       ownership: runner.ownerKind === "user" ? "mine" : "deployment",
       pinnedThreads: stakes.pinnedThreads,
-      revocable: !personalMain,
+      // The Home's own browser has nothing that could add it again, so nobody is offered to remove it.
+      revocable: !personalMain && !lendsOnlyItsBrowser(runner.allowedModules),
       ...(runner.ephemeral ? { lifecycle: "temporary" as const } : {}),
       ...(runner.signInRequired && !runner.connected ? { signInRequired: true as const } : {}),
       ...(runner.unconfirmed && !runner.connected ? { unconfirmed: true as const } : {}),

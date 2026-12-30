@@ -1,3 +1,4 @@
+import { hostAccessAllowed } from "../main-computer/authority.js";
 import { requireDeploymentAddress } from "./deployment-addresses.js";
 import {
   lockBrowserLogout,
@@ -1041,6 +1042,7 @@ export class ControlPlaneStore {
         "deployments.lifecycle as lifecycle",
       ])
       .where("deploymentCredentials.tokenHash", "=", hashCredential(raw))
+      .where(hostAccessAllowed())
       .where(isPersonalHome)
       .executeTakeFirst();
     if (!row) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
@@ -1794,6 +1796,7 @@ async function requireAccount(
 export async function endAccountSessions(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   accountId: ControlPlaneAccountId,
+  beforeBrowserLogout?: () => Promise<void>,
 ): Promise<void> {
   await requireAccount(transaction, accountId);
   await transaction
@@ -1815,6 +1818,8 @@ export async function endAccountSessions(
     .execute();
   // Revoke even offline tokens and tokens without a session binding.
   await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
+  // A computer stop locks its Home after access tokens and before browser sign-ins.
+  await beforeBrowserLogout?.();
   await signOutOfBrowsers(transaction, accountId);
   await lockRefreshTokens(transaction, accountId);
   await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
@@ -1859,6 +1864,7 @@ export async function requireCurrentAuthority(
       "deploymentCredentials.tokenHash as tokenHash",
     ])
     .where("id", "=", authority.deploymentId)
+    .where(hostAccessAllowed())
     .$call((builder) => (lock ? builder.forNoKeyUpdate("deployments") : builder.forShare()));
   const deployment = await query.executeTakeFirst();
   if (
@@ -1971,6 +1977,38 @@ export async function deletePendingNativeAuthorizations(
   clientId: string,
   now: Date,
 ): Promise<void> {
+  return deletePendingCodes(transaction, now, (code) => code.query.client_id === clientId);
+}
+
+const pendingCode = PendingNativeAuthorizationSchema.extend({
+  userId: z.string().optional(),
+  sessionId: z.string().optional(),
+});
+
+/** Before the Account lock, while a code can still be matched to its sign-in. */
+export async function deleteAccountCodes(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+) {
+  const sessions = await transaction
+    .selectFrom("authSessions")
+    .select("id")
+    .where("userId", "=", accountId)
+    .execute();
+  const ids = new Set(sessions.map(({ id }) => id));
+  return deletePendingCodes(
+    transaction,
+    new Date(),
+    (code) =>
+      code.userId === accountId || (code.sessionId !== undefined && ids.has(code.sessionId)),
+  );
+}
+
+async function deletePendingCodes(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  now: Date,
+  matches: (code: z.infer<typeof pendingCode>) => boolean,
+) {
   const pending = await transaction
     .selectFrom("authVerifications")
     .select(["id", "value"])
@@ -1985,8 +2023,8 @@ export async function deletePendingNativeAuthorizations(
       } catch {
         return false;
       }
-      const parsed = PendingNativeAuthorizationSchema.safeParse(value);
-      return parsed.success && parsed.data.query.client_id === clientId;
+      const parsed = pendingCode.safeParse(value);
+      return parsed.success && matches(parsed.data);
     })
     .map((candidate) => candidate.id);
   if (stale.length === 0) return;

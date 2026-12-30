@@ -1,9 +1,11 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1335,6 +1337,13 @@ describe("managed-adopt.sh adopt (the Compose run of the Host's adoption tool)",
     const work = makeTempDir("adopt-ops-");
     const home = join(work, "home");
     const adoptDir = join(home, "boot/adopt");
+    // A release of its own, whose Host image is known.
+    const release = join(work, "release");
+    cpSync(deployHome, release, { recursive: true });
+    writeFileSync(
+      join(release, "images.env"),
+      "OPENSTEER_HOME_HOST_IMAGE=example.invalid/host@sha256:1\n",
+    );
     mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
     writeFileSync(
       join(home, "config.env"),
@@ -1365,13 +1374,17 @@ install() {
   while (($#)); do case $1 in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done
   command install "\${args[@]}"
 }
+docker() {
+  printf '%s\\n' "$*" >> "${calls}.docker"
+  if [[ $* == "volume inspect "* ]]; then echo "${work}/volume"; fi
+}
 write_caddyfile() { :; }
-export -f env install`;
+export -f env install docker`;
     const result = spawnSync(
       "bash",
       [
         "-c",
-        `${stubs}\nexec bash "${join(deployHome, "managed-adopt.sh")}" adopt "$@"`,
+        `${stubs}\nexec bash "${join(release, "managed-adopt.sh")}" adopt "$@"`,
         "managed-adopt.sh",
         archive,
         join(adoptDir, "data.key"),
@@ -1388,12 +1401,39 @@ export -f env install`;
     expect(runLine).toContain("--from-epoch 5");
     // The no-network layer is the last file, so no other layer gives the Host a network back.
     const files = [...runLine.matchAll(/ -f (\S+)/gu)].map((match) => match[1]);
-    expect(files.at(-1)).toBe(join(deployHome, "compose.adopt.yaml"));
+    expect(files.at(-1)).toBe(join(release, "compose.adopt.yaml"));
     expect(runLine).toContain(`-v ${run}/data.key:/run/adopt/data.key:ro`);
     expect(said).toContain("stdin=sealed archive bytes\n");
     expect(said).toContain("run=completion.token data.key \n");
     expect(said).toContain("mode=700\n");
     expect(existsSync(run)).toBe(false);
+
+    // Whoever reads the archive's database sees the folder it lies in, and nothing else.
+    // It lies in a volume, on the disk the Home's own are on.
+    const reading = join(work, "volume");
+    expect(statSync(reading).mode & 0o777).toBe(0o700);
+    expect(runLine).toContain(`-v ${reading}:/run/adopt/reading `);
+    expect(runLine).toContain("--reading /run/adopt/reading");
+    const reader = readFileSync(`${calls}.docker`, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("run "))!;
+    for (const flag of [
+      "--network none",
+      "--read-only",
+      "--cap-drop ALL",
+      "--security-opt no-new-privileges",
+      "--user 10001:10001",
+    ])
+      expect(reader).toContain(flag);
+    expect(
+      [...reader.matchAll(/ (?:-v|--mount|-e|--env|--env-file) (\S+)/gu)].map((m) => m[1]),
+    ).toEqual(["opensteer-home-reading:/run/reading:ro"]);
+    expect(reader).toMatch(
+      / example\.invalid\/host@sha256:1 dist\/deployment-transfer\.js read-dump /u,
+    );
+    expect(readFileSync(`${calls}.docker`, "utf8").trimEnd()).toMatch(
+      /\nrm -f opensteer-home-read-dump\nvolume rm -f opensteer-home-reading$/u,
+    );
 
     // A restore hands over its fence the same way: one private copy, no network, nothing in the
     // command line but the epoch. Never while a Host of this Home runs.
@@ -1405,7 +1445,7 @@ export -f env install`;
         [
           "-c",
           `${stubs.replace("env() {", `env() { [[ " $* " != *" ps -q host "* ]] || { printf '%s' "${host}"; return; }`)}
-           exec bash "${join(deployHome, "managed-adopt.sh")}" restored 7 "${credential}"`,
+           exec bash "${join(release, "managed-adopt.sh")}" restored 7 "${credential}"`,
         ],
         { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
       );
@@ -1421,7 +1461,7 @@ export -f env install`;
     expect(fenceLine).toContain(
       "deployment-transfer.js restored --epoch 7 --host-credential-file /run/adopt/host.credential",
     );
-    expect(fenceLine).toContain(`-f ${join(deployHome, "compose.adopt.yaml")}`);
+    expect(fenceLine).toContain(`-f ${join(release, "compose.adopt.yaml")}`);
     expect(fenced).toContain("run=host.credential \n");
     expect(fenced).toContain("mode=700\n");
     expect(fenced).not.toContain("osc_secret");
@@ -1444,7 +1484,7 @@ export -f env install`;
     // A reset also takes a one-off adopt container a power loss left, which holds the volumes.
     const reset = spawnSync(
       "bash",
-      ["-c", `${stubs}\nexec bash "${join(deployHome, "managed-adopt.sh")}" reset-attempt`],
+      ["-c", `${stubs}\nexec bash "${join(release, "managed-adopt.sh")}" reset-attempt`],
       { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
     );
     expect(reset.status, reset.stderr).toBe(0);
@@ -1545,6 +1585,87 @@ export -f env docker install`;
     expect(line).not.toContain("offer");
     expect(said).toContain('stdin={"the":"offer"}\n');
     expect(statSync(join(home, "boot/arrived")).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("managed-adopt.sh and Opensteer's own tables", () => {
+  it("makes them beside the files, once for each version, and hands them to adopt", () => {
+    const work = makeTempDir("tables-ops-");
+    const home = join(work, "home");
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, "config.env"),
+      "COMPOSE_PROJECT_NAME='opensteer-home'\nOPENSTEER_HOME_HOSTNAME=cc.example.test\n",
+    );
+    // A release of its own, whose Host image is known.
+    const release = join(work, "release");
+    cpSync(deployHome, release, { recursive: true });
+    const version = (name: string) =>
+      writeFileSync(
+        join(release, "images.env"),
+        `OPENSTEER_HOME_HOST_IMAGE=example.invalid/${name}\n`,
+      );
+    version("one");
+    const calls = join(work, "calls");
+    const stubs = `
+env() {
+  printf '%s\\n' "$*" >> "${calls}"
+  if [[ " $* " == *" prepare --into "* ]]; then
+    for folder in "${home}"/boot/tables/*; do printf '{}' > "$folder/own-tables.json"; done
+  fi
+}
+docker() { if [[ $* == "volume inspect "* ]]; then echo "${work}/volume"; fi; }
+install() {
+  local args=()
+  while (($#)); do case $1 in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done
+  command install "\${args[@]}"
+}
+write_caddyfile() { :; }
+export -f env docker install`;
+    const ops = (...args: string[]) => {
+      writeFileSync(calls, "");
+      const result = spawnSync(
+        "bash",
+        ["-c", `${stubs}\nexec bash "${join(release, "managed-adopt.sh")}" "$@"`, "ops", ...args],
+        {
+          encoding: "utf8",
+          input: "{}",
+          env: { ...process.env, OPENSTEER_HOME_DIR: home },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return readFileSync(calls, "utf8").split("\n");
+    };
+    const adopt = () => {
+      const [archive, key, token] = ["archive.sealed", "data.key", "completion.token"].map(
+        (name) => {
+          writeFileSync(join(adoptDir, name), "x", { mode: 0o600 });
+          return join(adoptDir, name);
+        },
+      );
+      return ops("adopt", archive!, key!, token!, "dtr_1", "5").find((line) =>
+        line.includes(" adopt "),
+      )!;
+    };
+
+    const prepare = ops("receive").find((line) => line.includes(" prepare --into "))!;
+    expect(prepare).toContain("--name opensteer-home-prepare");
+    const files = [...prepare.matchAll(/ -f (\S+)/gu)].map((match) => match[1]);
+    expect(files.at(-1)).toBe(join(release, "compose.adopt.yaml"));
+    const [folder] = readdirSync(join(home, "boot/tables"));
+    expect(folder).toMatch(/^[0-9a-f]{32}$/u);
+    // They are there: nothing is made a second time.
+    expect(ops("receive").filter((line) => line.includes(" prepare "))).toEqual([]);
+    const adopting = adopt();
+    expect(adopting).toContain(`-v ${home}/boot/tables/${folder}:/run/adopt/tables:ro`);
+    expect(adopting).toContain("--tables /run/adopt/tables");
+    // Another version has other tables. Until it made its own, adopt makes them itself.
+    version("two");
+    expect(adopt()).not.toContain("--tables");
+    ops("receive");
+    expect(readdirSync(join(home, "boot/tables"))).not.toContain(folder);
+    expect(adopt()).toContain("--tables");
   });
 });
 

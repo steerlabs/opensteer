@@ -30,6 +30,7 @@ import {
   markOwnWorkChanged,
   wakeExecutionCommands,
 } from "./personal-mutation.js";
+import { HomeWorkWaiting } from "./main-computer-store.js";
 import { assertHomeTakesChanges } from "./resource-access.js";
 
 import { lockBrowserProfile } from "./browser-profile-storage-store.js";
@@ -58,6 +59,7 @@ import {
   createId,
   nonTerminalRunStatuses,
   OpensteerError,
+  raisedBeforeEffect,
   runnerRunsItsDeployment,
   sameStringSet,
 } from "@opensteer/core";
@@ -71,6 +73,10 @@ import {
   type RunnerModules,
   advertisedRunnerModules,
   isAndroidScreenDescriptor,
+  heardDescriptor,
+  homeBrowserEnrollmentPrefix,
+  homeBrowserGrant,
+  lendsOnlyItsBrowser,
   machineAccessPolicyDefault,
   newDeviceAccessPolicy,
   runnerDescriptorProfileRefusal,
@@ -294,8 +300,9 @@ async function bindRunnerEnvironments(
 }
 async function activateRunnerConnection(
   transaction: Transaction<DatabaseSchema>,
-  descriptor: RunnerDescriptor,
+  said: RunnerDescriptor,
 ): Promise<RunnerConnectionRecord> {
+  let descriptor = said;
   const existing = await transaction
     .selectFrom("runners")
     .select([
@@ -350,6 +357,7 @@ async function activateRunnerConnection(
       ...profileRefusal,
     });
   assertModulesWithinGrant(descriptor, existing.allowedModules);
+  descriptor = heardDescriptor(descriptor, existing.allowedModules);
   // Membership is rechecked here rather than only where the row was written:
   // this is the one place every arrival passes through, redemption and
   // reauthentication alike, and both of the Personal rules are about arrival.
@@ -581,19 +589,21 @@ async function failRunsForRevokedRunner(
 }
 
 /**
- * The authoritative place the Personal main-Runner prohibition lives. The
- * Machines page reports it as a non-revocable row, but the rule has to hold
- * against the command path too: an administrator with a bearer token reaches
- * `machine.revoke` without ever rendering that page.
+ * The authoritative place the non-revocable computer prohibition lives. The
+ * Machines page reports the Personal main computer and the Home's own browser
+ * as non-revocable rows, but the rule has to hold against the command path too:
+ * a caller with a bearer token or `opensteer_command` reaches `machine.revoke`
+ * without ever rendering that page.
  */
 async function requireRunnerIsRevocable(
   transaction: Transaction<DatabaseSchema>,
   runnerId: RunnerId,
+  options: { readonly allowDeploymentBrowserRetirement?: boolean } = {},
 ): Promise<void> {
   const [runner, deployment] = await Promise.all([
     transaction
       .selectFrom("runners")
-      .select(["kind", "ownerKind"])
+      .select(["kind", "ownerKind", "allowedModules"])
       .where("id", "=", runnerId)
       .executeTakeFirst(databaseOperationOptions()),
     transaction
@@ -609,12 +619,16 @@ async function requireRunnerIsRevocable(
       deploymentIsPersonal: deployment ? deployment.deploymentShape.kind === "personal" : false,
       ownerKind: runner.ownerKind,
       runnerKind: runner.kind,
-    })
+    }) ||
+    (!options.allowDeploymentBrowserRetirement && lendsOnlyItsBrowser(runner.allowedModules))
   ) {
-    throw new OpensteerError({
-      code: "forbidden",
-      message: "Your agents run on this computer, so it can’t be removed.",
-    });
+    // Nothing is written or sent before this: an approved command it refuses failed for certain.
+    throw raisedBeforeEffect(
+      new OpensteerError({
+        code: "forbidden",
+        message: "Your agents run on this computer, so it can’t be removed.",
+      }),
+    );
   }
 }
 
@@ -710,6 +724,8 @@ async function assertPersonalRunnerAdmission(
     readonly ownerKind: "deployment" | "user";
     readonly runnerKind: "main" | "local" | "managed";
     readonly stage: "admission" | "issuance";
+    /** Asked for by the Home itself; no request of a person or an agent can say it. */
+    readonly homeBrowser?: true;
   },
 ): Promise<number | null> {
   const deployment = await transaction
@@ -732,8 +748,19 @@ async function assertPersonalRunnerAdmission(
     return null;
   }
   if (isSupervisedServiceRunner(input)) return null;
+  // The Home's own browser: issued only at the Home's word, and then admitted by its narrow grant.
+  const homeBrowser =
+    lendsOnlyItsBrowser(input.allowedModules) &&
+    input.runnerKind === "local" &&
+    (input.stage === "admission" || input.homeBrowser === true);
+  if (input.homeBrowser && !homeBrowser)
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "A Home's own browser holds nothing but its browser",
+    });
   // A computer the person connects runs tasks; phones lend browsers and apps and run none.
   if (
+    !homeBrowser &&
     !sameStringSet(input.allowedModules, personalComputerGrant) &&
     !sameStringSet(input.allowedModules, phoneRunnerGrant)
   ) {
@@ -1074,6 +1101,8 @@ export async function revokeRunner(
   options: {
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly allowDeployment?: boolean;
+    /** Set only when retiring the Home's own browser as the Home leaves a computer. */
+    readonly allowDeploymentBrowserRetirement?: boolean;
     readonly allowOtherOwners?: boolean;
     /**
      * The Home removing a temporary computer gone past its grace. It names the connection
@@ -1286,7 +1315,7 @@ export async function revokeRunner(
     return (async (transaction) =>
       administrationCommand(transaction, options.administration, async () => {
         const revokedAt = new Date();
-        await requireRunnerIsRevocable(transaction, runnerId);
+        await requireRunnerIsRevocable(transaction, runnerId, options);
         const deviceEffects = await lockDeviceRemovalInTransaction(transaction, {
           runnerId,
           ...(options.removeDeviceId ? { deviceId: options.removeDeviceId } : {}),
@@ -1881,6 +1910,91 @@ export async function mintedRunnerEnrollmentScreenSetup(
     .executeTakeFirst(databaseOperationOptions());
   return row?.screenSetup ?? null;
 }
+/** The Home's own browsers that nobody removed. There is one at most. */
+export function livingHomeBrowsers(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("runners")
+    .select("id")
+    .where("kind", "=", "local")
+    .where(sql<boolean>`allowed_modules = ${jsonValue(homeBrowserGrant)}`)
+    .where("revokedAt", "is", null)
+    .orderBy("id");
+}
+
+/**
+ * Lets the browser beside this Home enroll with the token both were given, again and again until
+ * it has (`OwnBrowserDoor`). While one lives nothing stands open, whatever token is configured now: a spare would let a
+ * second one in. Without one, this token's enrollment counts again from now when it ran out unused,
+ * and any other's ends. A spent token stays spent, so a retired one does not come back.
+ */
+export async function ensureHomeBrowserEnrollment(
+  database: Kysely<DatabaseSchema>,
+  input: Omit<
+    Parameters<typeof createRunnerEnrollment>[1],
+    "allowedModules" | "homeBrowser" | "issuanceModules" | "runnerKind"
+  >,
+): Promise<{ readonly living: boolean }> {
+  return commitPersonalMutation(database, async (transaction) => {
+    // A restored copy waits for its person's word (Resume) before anything new comes in.
+    await assertHomeTakesChanges(transaction);
+    const restored = await transaction
+      .selectFrom("mainComputer")
+      .select("restoreId")
+      .where("restoreId", "is not", null)
+      .executeTakeFirst(databaseOperationOptions());
+    if (restored) throw new HomeWorkWaiting("waiting-to-confirm");
+    await lockRunnerEnrollmentKey(transaction, input);
+    // With its own, spent or not, which `createRunnerEnrollment` locks again: all in one order.
+    const rows = await transaction
+      .selectFrom("runnerEnrollments")
+      .select(["id", "idempotencyKey", "consumedAt"])
+      .where("idempotencyKey", "like", `${homeBrowserEnrollmentPrefix}%`)
+      .where((eb) =>
+        eb.or([eb("consumedAt", "is", null), eb("idempotencyKey", "=", input.idempotencyKey)]),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute(databaseOperationOptions());
+    const living = await livingHomeBrowsers(transaction).executeTakeFirst(
+      databaseOperationOptions(),
+    );
+    for (const { id, idempotencyKey } of rows.filter((row) => row.consumedAt === null))
+      await transaction
+        .updateTable("runnerEnrollments")
+        .set({
+          expiresAt:
+            !living && idempotencyKey === input.idempotencyKey
+              ? input.expiresAt
+              : sql<Date>`least(expires_at, now())`,
+        })
+        .where("id", "=", id)
+        .execute(databaseOperationOptions());
+    if (!living)
+      await createRunnerEnrollment(transaction, {
+        ...input,
+        allowedModules: homeBrowserGrant,
+        homeBrowser: true,
+        runnerKind: "local",
+      });
+    return { living: !!living };
+  });
+}
+
+/** Holds two requests for one enrollment apart. Taken before any enrollment's row (`databaseLockOrder`). */
+async function lockRunnerEnrollmentKey(
+  transaction: Transaction<DatabaseSchema>,
+  input: { readonly createdBy: UserId | null; readonly idempotencyKey: string },
+): Promise<void> {
+  const key = JSON.stringify([
+    input.createdBy,
+    "runner-enrollment-idempotency",
+    input.idempotencyKey,
+  ]);
+  await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(
+    transaction,
+    databaseOperationOptions(),
+  );
+}
 export async function createRunnerEnrollment(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -1921,6 +2035,8 @@ export async function createRunnerEnrollment(
      * computer the person connects may be; never the Home's own, a service or a phone.
      */
     readonly ephemeral?: boolean;
+    /** The Home's own browser, beside it: the one enrollment that holds `homeBrowserGrant`. */
+    readonly homeBrowser?: true;
     readonly tokenHash: string;
   },
 ): Promise<RunnerEnrollmentIssuanceRecord> {
@@ -2006,20 +2122,13 @@ export async function createRunnerEnrollment(
       ownerKind: input.runnerKind === "local" ? "user" : "deployment",
       runnerKind: input.runnerKind,
       stage: "issuance",
+      ...(input.homeBrowser ? { homeBrowser: true as const } : {}),
     });
     // A local Runner is owned by whoever enrolled it; a managed one by the
     // user the attachment named, when there was one.
     const ownerUserId =
       input.runnerKind === "local" ? input.createdBy : (input.ownerUserId ?? null);
-    const idempotencyLockKey = JSON.stringify([
-      input.createdBy,
-      "runner-enrollment-idempotency",
-      input.idempotencyKey,
-    ]);
-    await sql`select pg_advisory_xact_lock(hashtextextended(${idempotencyLockKey}, 0))`.execute(
-      transaction,
-      databaseOperationOptions(),
-    );
+    await lockRunnerEnrollmentKey(transaction, input);
     const existing = await transaction
       .selectFrom("runnerEnrollments")
       .select([
@@ -2247,6 +2356,8 @@ export async function enrollRunnerConnection(
     readonly enrollmentTokenHash: string;
     readonly publicKeyFingerprint: string;
     readonly publicKeyPem: string;
+    /** It did not come straight from a program on the Home's own computer. */
+    readonly remote?: boolean;
   },
 ): Promise<RunnerConnectionRecord> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
@@ -2281,7 +2392,14 @@ export async function enrollRunnerConnection(
           ...refusal,
         });
     }
-    if (!enrollmentIdentity || enrollmentIdentity.runnerKind !== input.descriptor.runnerKind) {
+    // The Home's own browser comes in from beside it or not at all, and its token is not spent.
+    const elsewhere =
+      input.remote && enrollmentIdentity && lendsOnlyItsBrowser(enrollmentIdentity.allowedModules);
+    if (
+      !enrollmentIdentity ||
+      elsewhere ||
+      enrollmentIdentity.runnerKind !== input.descriptor.runnerKind
+    ) {
       throw new OpensteerError({
         code: "forbidden",
         message: "Runner enrollment failed",
@@ -2435,14 +2553,15 @@ export async function enrollRunnerConnection(
           message: "Runner enrollment token is already bound to another identity",
         });
       }
+      const heard = heardDescriptor(input.descriptor, enrollment.allowedModules);
       const machine = {
         allowedModules: jsonValue(enrollment.allowedModules),
-        capabilities: jsonValue(input.descriptor.capabilities),
+        capabilities: jsonValue(heard.capabilities),
         deviceProfile,
-        device: input.descriptor.device ? jsonValue(input.descriptor.device) : null,
+        device: heard.device ? jsonValue(heard.device) : null,
         enrolledAt: new Date(),
         enrollmentTokenHash: input.enrollmentTokenHash,
-        moduleDescriptors: jsonValue(input.descriptor.modules),
+        moduleDescriptors: jsonValue(heard.modules),
         publicKeyFingerprint: input.publicKeyFingerprint,
         publicKeyPem: input.publicKeyPem,
       };

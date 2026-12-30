@@ -16,6 +16,7 @@ import {
 import { createId } from "@opensteer/core";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { directoryDeployment, personalDeployment } from "./deployments.test-support.js";
 import { registerControlPlaneRoutes } from "./routes.js";
 import type { HostAuthority } from "../database/store.js";
 
@@ -111,22 +112,35 @@ describe("Host-authorized control-plane routes", () => {
       status: "suspended",
     };
     const listForDirectory = vi.fn(async () => [computer]);
-    const directory = async (offersCloudComputers: boolean) => {
+    const [opensteer, another] = [
+      directoryDeployment(personalDeployment("ready")),
+      directoryDeployment(personalDeployment("ready")),
+    ];
+    const directory = async (offersCloudComputers: boolean, held: string | null = null) => {
       const app = Fastify();
       apps.push(app);
       registerControlPlaneRoutes(app, {
         accountDeletion: {} as never,
         authenticator: { authenticate: async () => ({ accountId }) } as never,
         ...(offersCloudComputers
-          ? { cloudComputers: { store: { listForDirectory } } as never }
+          ? {
+              cloudComputers: {
+                store: { heldDeployment: async () => held, listForDirectory },
+              } as never,
+            }
           : {}),
         connectLifecycle: {} as never,
-        store: { listDeployments: async () => [] } as never,
+        store: { listDeployments: async () => (held ? [opensteer, another] : []) } as never,
       });
       return (await app.inject({ url: "/v1/account/deployments" })).json();
     };
     expect(await directory(false)).toEqual({ deployments: [] });
     expect(await directory(true)).toEqual({ cloudComputers: [computer], deployments: [] });
+    // One nobody may go into yet is known by its computer alone, which says what to do.
+    expect(await directory(true, opensteer.id)).toMatchObject({
+      cloudComputers: [computer],
+      deployments: [{ id: another.id }],
+    });
     expect(listForDirectory).toHaveBeenCalledWith(accountId);
   });
 

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   workersDayChange,
-  workersDayDetail,
   workersDayTitle,
   workersTitle,
   workersView,
@@ -55,7 +54,7 @@ export function Workers({
         <SettingsRow
           id="linux-workers-day"
           title={workersDayTitle}
-          detail={workersDayDetail}
+          detail={view.day.detail}
           action={
             <SettingsSelect
               label={workersDayTitle}

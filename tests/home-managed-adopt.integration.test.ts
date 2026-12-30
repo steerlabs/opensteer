@@ -312,6 +312,11 @@ set -euo pipefail
 case "$1" in
   adopt)
     archive=$2 data_key=$3 token=$4 transfer_id=$5 from_epoch=$6
+    # As managed-adopt.sh has it: whoever reads the archive's database knows nothing else.
+    rm -rf "${scratch}/reading" && mkdir -m 0700 "${scratch}/reading"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${tmpdir()}" OPENSTEER_POSTGRES_BIN_DIR="${bin}" \\
+      "${process.execPath}" "${transferCli}" read-dump --from "${scratch}/reading" &
+    trap "kill $!" EXIT
     OPENSTEER_AUTH_SECRET="identity-secret-that-is-at-least-thirty-two-bytes" \\
     OPENSTEER_DEPLOYMENT_KIND="personal" \\
     OPENSTEER_BIND_ADDRESS="127.0.0.1" \\
@@ -325,6 +330,7 @@ case "$1" in
     OPENSTEER_HOSTING_ENVIRONMENT_ID="${target.config.personal!.environmentId}" \\
     "${process.execPath}" "${transferCli}" adopt \\
       --input - \\
+      --reading "${scratch}/reading" \\
       --data-key-file "$data_key" \\
       --transfer-id "$transfer_id" \\
       --completion-token-file "$token" \\

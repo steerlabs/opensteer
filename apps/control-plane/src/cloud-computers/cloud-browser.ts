@@ -270,7 +270,9 @@ export function wayTo(
 /**
  * The browser of a computer that has just become `deploymentId`'s, made in the transaction that
  * says so, with its row locked. The same Opensteer coming back finds its own; another Opensteer's
- * was retired by the same change (`cloud_browser_retire`).
+ * was retired by the same change (`cloud_browser_retire`). None is made for a computer that runs its
+ * own (`ownBrowser`), or that is never to have one here (`noHostedBrowser`). Without this first one
+ * it can't get a further one (`make`) or another's (`take-over`) either.
  */
 export async function issueCloudBrowser(
   tx: Tx,
@@ -278,6 +280,12 @@ export async function issueCloudBrowser(
   deploymentId: string,
   fleet: BrowserFleet = firstFleet,
 ) {
+  const computer = await tx
+    .selectFrom("cloudComputers")
+    .select(["ownBrowser", "noHostedBrowser"])
+    .where("id", "=", computerId)
+    .executeTakeFirst();
+  if (computer?.ownBrowser || computer?.noHostedBrowser) return;
   await tx
     .insertInto("cloudComputerBrowsers")
     .values({
@@ -290,6 +298,16 @@ export async function issueCloudBrowser(
     // Without naming the index: which one says so changes when a computer may have a second browser.
     .onConflict((conflict) => conflict.doNothing())
     .execute();
+}
+
+/** Whether this computer ever had a browser at the browser service, which would hold its sign-ins. */
+export async function hadCloudBrowser(db: Db, computerId: CloudComputerId) {
+  const had = await db
+    .selectFrom("cloudComputerBrowsers")
+    .select("browser")
+    .where("computerId", "=", computerId)
+    .executeTakeFirst();
+  return !!had;
 }
 
 const listed = (row: {
@@ -344,6 +362,7 @@ export const allocationKey = (allocation: string) =>
   createHash("sha256").update(JSON.stringify(allocation)).digest("hex").slice(0, 32);
 
 interface Options {
+  heldDeployment: (accountId: ControlPlaneAccountId) => Promise<string | null>;
   portalOrigin?: string | undefined;
   deviceExit?: boolean;
   now: () => Date;
@@ -358,6 +377,7 @@ interface Options {
   controller: BrowserControllerPort | undefined;
   /** Of people without a Cloud Computer (`browser-fleet.ts`). */
   secondController?: BrowserControllerPort | undefined;
+  browserSourceOwner?: import("./workspace-provider.js").WorkspaceProvider["browserSourceOwner"];
   secondDatabase?: Db | undefined;
 }
 /** Everything the calls to one browser service need, and share with no other. */
@@ -479,10 +499,20 @@ export class CloudBrowsers {
    * makes an empty one of its name. Repeating that answers the same; another key changes nothing.
    */
   async takeOver(computerId: CloudComputerId, browser: string, key?: string) {
+    // Ask the source independently at both steps, outside the target's transaction.
+    const source = await this.options.browserSourceOwner?.(browser);
     return this.db.transaction().execute(async (tx) => {
+      // Take the listing first. Compare it again under the computer lock.
+      const listed = await tx
+        .selectFrom("deployments as d")
+        .innerJoin("cloudComputers as c", "c.deploymentId", "d.id")
+        .select(["d.id", "d.ownerAccountId"])
+        .where("c.id", "=", computerId)
+        .forShare("d")
+        .executeTakeFirst();
       const computer = await tx
         .selectFrom("cloudComputers")
-        .select(["state", "operatorSuspension"])
+        .select(["state", "operatorSuspension", "accountId", "deploymentId", "bootstrapReceiptAt"])
         .where("id", "=", computerId)
         .where("accountId", "is not", null)
         .where("deletionRequestedAt", "is", null)
@@ -520,14 +550,30 @@ export class CloudBrowsers {
         // FOR UPDATE: its own unopened row is replaced.
         .forUpdate()
         .execute();
+      const requireSource = (deploymentId: string) => {
+        if (
+          !source ||
+          !listed ||
+          listed.ownerAccountId !== computer.accountId ||
+          listed.id !== computer.deploymentId ||
+          !computer.bootstrapReceiptAt ||
+          !computer.deploymentId ||
+          source.accountId !== computer.accountId ||
+          source.deploymentId !== computer.deploymentId ||
+          deploymentId !== computer.deploymentId
+        )
+          throw new ControlPlaneError("conflict", "The browser copy has no matching owner");
+      };
       const known = rows.find((row) => row.browser === browser);
       if (
         key &&
         known?.computerId === computerId &&
         known.state === "open" &&
         allocationKey(known.allocation) === key
-      )
+      ) {
+        requireSource(known.deploymentId);
         return { browser, key, taken: true };
+      }
       // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
       // A person can choose a device of theirs as the way out, so where there are any it must wait.
       const waits = computer.state === "suspended" && computer.operatorSuspension !== null;
@@ -551,6 +597,7 @@ export class CloudBrowsers {
         .executeTakeFirst();
       if (own.state !== "first" || own.startAttempted || device || own.claimId)
         throw new ControlPlaneError("conflict", "This computer's own browser is in use");
+      requireSource(own.deploymentId);
       const expected = allocationKey(own.allocation);
       if (!key) return { browser, key: expected, taken: false };
       if (key !== expected)
@@ -845,8 +892,12 @@ export class CloudBrowsers {
       .executeTakeFirst();
     if (!row) return;
     const { email, deploymentId, browserOnly, current, state, exitDeviceId, exitRevision } = row;
+    // A browser app comes without the Home. A gift that uses the browser service still
+    // waits for the same agreement as the Home. A browser-only invitation has its own terms.
     const usable =
-      current && deploymentId
+      current &&
+      deploymentId &&
+      (browserOnly || (await this.options.heldDeployment(accountId)) !== deploymentId)
         ? await this.#current(this.db, deploymentId, browserId)
             .select("b.browser")
             .executeTakeFirst()

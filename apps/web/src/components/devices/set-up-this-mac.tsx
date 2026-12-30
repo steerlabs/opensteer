@@ -7,7 +7,6 @@ import {
   computerGlyph,
   deviceWords,
   hostsDeployment,
-  homeNeverSleeps,
   joinDeviceRows,
   type JoinDeviceRow,
 } from "@opensteer/client/computers";
@@ -24,7 +23,8 @@ import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { finishSetupLine } from "./device-setup.js";
-import { useHomeKind } from "./home-facts.js";
+import { useMainComputerFacts } from "./home-facts.js";
+import { toneDots } from "./device-row-contents.js";
 import type { ThisDevice } from "./this-device.js";
 import { useStandingPopUp } from "../pop-up.js";
 
@@ -106,7 +106,7 @@ function AddComputer({
   readonly device: ThisDevice;
 }) {
   const { hostClient, snapshot } = useShell();
-  const home = useHomeKind();
+  const facts = useMainComputerFacts();
   const [draft, change] = useAccessDraft(
     () =>
       device.choice?.rules ??
@@ -134,10 +134,7 @@ function AddComputer({
       ? access.data?.devices.find((entry) => entry.deviceId === device.machineId)
       : target;
   const name = device.machine?.name ?? device.choice?.name ?? device.computerName;
-  // A Cloud Computer or a server the agents run on is On or Not responding, never asleep.
-  const rows = joinDeviceRows(snapshot.machines, device.machineId, {
-    alwaysOn: homeNeverSleeps(home),
-  });
+  const rows = joinDeviceRows(snapshot.machines, device.machineId, facts);
   // Named only when the account's devices say which computer that is; never the account's name.
   const runsOn = snapshot.machines.find(hostsDeployment)?.name ?? null;
   const failure =
@@ -289,7 +286,7 @@ function joinDevice(row: JoinDeviceRow) {
       </span>
       {row.status ? (
         <span className={`join-device__status join-device__status--${row.status.tone}`}>
-          <span aria-hidden className="join-device__dot" />
+          <span aria-hidden className={`status-dot status-dot--${toneDots[row.status.tone]}`} />
           {row.status.label}
         </span>
       ) : null}

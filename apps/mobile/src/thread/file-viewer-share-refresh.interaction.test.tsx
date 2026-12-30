@@ -67,6 +67,7 @@ vi.mock("../screens/deployment-gate.js", () => ({
   DeploymentGate: () => null,
   useAttachedHost: () => harness.client,
 }));
+vi.mock("../ui/copyable-address-text.js", () => ({ CopyableAddressText: () => null }));
 vi.mock("../ui/pane.js", () => ({
   TopBandRow: passed,
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),

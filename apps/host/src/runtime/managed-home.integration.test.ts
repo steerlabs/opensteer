@@ -73,13 +73,17 @@ import {
 } from "../mcp/connections/connection-authenticator.js";
 import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
+import { OwnBrowserDoor } from "./own-browser-door.js";
 import { PersonalResources } from "../server/personal-resources.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
 import {
   closed,
   connectPrimary,
+  waitForMessage,
   type PrimaryConnection,
 } from "./private-machine-host.test-support.js";
+import { RunnerBrowserRuntimeRouter } from "../browser/runner-browser-runtime.js";
+import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { createHostRuntime, type PersonalHostRuntime } from "./runtime.js";
 
 const home = "https://cc-home.example.test";
@@ -430,9 +434,22 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
   }
 });
 
-it.each([true, false])(
-  "wakes the offline Linux computer for the owner, a resumed watch and queued work (primary %s)",
-  async (primary) => {
+it.each([
+  [
+    "wakes the offline Linux computer for the owner, a resumed watch and queued work (primary true)",
+    true,
+    false,
+  ],
+  [
+    "wakes the offline Linux computer for the owner, a resumed watch and queued work (primary false)",
+    false,
+    false,
+  ],
+  ["waits for the first Guest page on the starting Cloud Browser", true, true],
+] as const)(
+  "%s",
+  async (_, primary, ownBrowser) => {
+    const browserToken = ownBrowser ? randomBytes(32).toString("hex") : undefined;
     const database = await cloneTestDatabase("host");
     const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-wake-"));
     const port = await freePort();
@@ -485,11 +502,14 @@ it.each([true, false])(
     });
     try {
       const { host } = await ownTestDatabaseProducer(database.url, async () => {
-        const runtime = await createHostRuntime(config, {
-          personalAccountGrantFetch: accountFetch,
-          accountControlFetch: account,
-          accountDirectoryFetch: account,
-        });
+        const runtime = await createHostRuntime(
+          browserToken ? { ...config, initialBrowserRunnerEnrollmentToken: browserToken } : config,
+          {
+            personalAccountGrantFetch: accountFetch,
+            accountControlFetch: account,
+            accountDirectoryFetch: account,
+          },
+        );
         if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
         return { host: runtime, close: () => runtime.close() };
       });
@@ -597,6 +617,57 @@ it.each([true, false])(
       const { ownerId } = await vi.waitFor(() => personalSettings(host.store.database), {
         timeout: 10_000,
       });
+      if (browserToken) {
+        // The main runner has enrolled, but the Cloud Browser's stream is still starting.
+        const own = await connectPrimary(
+          port,
+          RunnerDescriptorSchema.parse({
+            bootId: `rbt_${crypto.randomUUID()}`,
+            capabilities: [],
+            modules: {
+              browser: {
+                wireVersion: 2,
+                runtimeId: "browser-runtime-integration",
+                cdpBoundary: 1,
+                sharedControl: 1,
+              },
+            },
+            name: "Cloud Browser",
+            runnerId: createId("runner"),
+            runnerKind: "local",
+            runtimeVersion: "integration",
+          }),
+          { token: browserToken },
+        );
+        sockets.push(own.socket);
+        const wait = vi.spyOn(RunnerBrowserRuntimeRouter.prototype, "waitForTarget");
+        const opened = host.browser.openTab(ownerId, {
+          type: "browser.tab.open",
+          identity: { kind: "guest" },
+          idempotencyKey: "first-guest",
+        });
+        await Promise.race([
+          opened,
+          vi.waitFor(() => expect(wait).toHaveBeenCalled(), { timeout: 10_000 }),
+        ]);
+        const runtime = await startBrowserRuntime(port, "", {
+          primary: own,
+          agentReady: true,
+          targetedStreaming: true,
+          tabCommands: true,
+          uniqueTabs: true,
+        });
+        try {
+          await expect(opened).resolves.toMatchObject({
+            session: { placement: { runnerId: own.fence.runnerId } },
+          });
+          expect(wait.mock.calls[0]?.[0]).toBe(own.fence.runnerId);
+        } finally {
+          await runtime.close();
+          wait.mockRestore();
+        }
+        return;
+      }
       if (primary) {
         expect((await personalSettings(host.store.database)).agentHome.computerId).toBe(
           linux.fence.runnerId,
@@ -646,8 +717,10 @@ it.each([true, false])(
       expect(await hint()).toEqual({ environmentId, canWake: true });
       // Read the actual paginated Personal resource, including a page containing
       // only main. A new Cloud Computer can have no secondary devices at all.
+      const plansOff = vi.fn((): readonly string[] => []);
       const resources = new PersonalResources(
         {
+          aiPlansOff: plansOff,
           store: host.store,
           resourceRevisions: new ResourceRevisions(() => undefined),
           managedWorkspace: computer,
@@ -693,6 +766,9 @@ it.each([true, false])(
         },
       ]);
       expect((await detail(environmentId))[0]).not.toHaveProperty("startsAnew");
+      expect((await detail(environmentId))[0]).not.toHaveProperty("aiPlansOff");
+      plansOff.mockReturnValueOnce(["claude"]);
+      expect(await detail(environmentId)).toMatchObject([{ aiPlansOff: ["claude"] }]);
       startsAnew.mockReturnValueOnce(true);
       expect(await detail(environmentId)).toMatchObject([{ startsAnew: true }]);
       asleep.mockReturnValue(false);
@@ -1241,6 +1317,226 @@ it("asks for its browser once it is claimed, when its own Runner was there first
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+/** A canonical OpenSSH ed25519 public key, which a shell module advertises. */
+function sshHostKey(): string {
+  const raw = generateKeyPairSync("ed25519")
+    .publicKey.export({ format: "der", type: "spki" })
+    .subarray(-32);
+  const field = (value: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(value.length);
+    return Buffer.concat([length, value]);
+  };
+  return `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(raw)]).toString("base64")}`;
+}
+
+it("lets in the browser beside it once it has an owner, as a browser and as nothing else", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-own-browser-"));
+  const port = await freePort();
+  const token = randomBytes(32).toString("hex");
+  const config: HostConfig = {
+    ...managedConfig(database.url, directory, port, undefined, true),
+    initialBrowserRunnerEnrollmentToken: token,
+  };
+  const claiming = claimingAccount();
+  const start = async () => {
+    const { host } = await ownTestDatabaseProducer(database.url, async () => {
+      const runtime = await createHostRuntime(config, {
+        personalAccountGrantFetch: accountFetch,
+        // Its Account gives this computer no browser at the hosted service.
+        accountControlFetch: claiming.fetch(async (url) =>
+          String(url) === accountOrigin + "/v1/cloud-computers/browser/placement"
+            ? Response.json({ hosted: null })
+            : new Response(null, { status: 404 }),
+        ),
+        defaultBrowserProfileName: "Personal",
+        accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+      });
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      return { host: runtime, close: () => runtime.close() };
+    });
+    await host.listen();
+    return host;
+  };
+  const runnerId = createId("runner");
+  // As `startBrowserRuntime` answers for it. It reports no profile storage over a given connection.
+  const browserModule = {
+    wireVersion: 2,
+    runtimeId: "browser-runtime-integration",
+    cdpBoundary: 1,
+    sharedControl: 1,
+  };
+  const describe = (modules: object, capabilities: string[] = []) =>
+    RunnerDescriptorSchema.parse({
+      bootId: `rbt_${crypto.randomUUID()}`,
+      capabilities,
+      modules,
+      name: "Whatever it calls itself",
+      runnerId,
+      runnerKind: "local",
+      runtimeVersion: "integration",
+    });
+  const only = { browser: browserModule };
+  const shell = { hostPublicKey: sshHostKey(), platform: "linux" };
+  const agents = { environmentIds: [createId("environment")], harnessDrivers: [] };
+  /** Everything it could want beside its browser, and what the Host must say to each. */
+  const wider: [object, RegExp][] = [
+    [{ ...only, shell }, /socket closed with 4003: .* does not allow the shell module/u],
+    [{ ...only, agents }, /socket closed with 4003: .* does not allow the agents module/u],
+    [{ shell }, /socket closed with 4003: .* does not allow the shell module/u],
+  ];
+  const sockets: PrimaryConnection["socket"][] = [];
+  let runtime: Awaited<ReturnType<typeof startBrowserRuntime>> | undefined;
+  const wake = vi.spyOn(OwnBrowserDoor.prototype, "wake");
+  try {
+    let host = await start();
+    const db = () => host.store.database;
+    // Nobody owns this Home yet, so there is nobody it could belong to.
+    await expect(connectPrimary(port, describe(only), { token })).rejects.toThrow(/socket closed/u);
+    expect(await db().selectFrom("runners").select("id").execute()).toEqual([]);
+    const { identity } = await discoverHome(host);
+    expect(await claiming.claim(await assertion(identity))).toBeDefined();
+    claiming.done();
+    const { id: ownerId } = await db().selectFrom("users").select("id").executeTakeFirstOrThrow();
+    const ownBrowserDoor = wake.mock.contexts.at(-1);
+    if (!(ownBrowserDoor instanceof OwnBrowserDoor)) throw new Error("Expected an own browser");
+    const resources = new PersonalResources(
+      {
+        browser: host.browser,
+        ownBrowserDoor,
+        store: host.store,
+        resourceRevisions: new ResourceRevisions(() => undefined),
+      } as never,
+      async () => [],
+    );
+    const availability = async () =>
+      (await resources.detail(ownerId, { kind: "browser-availability" })).data;
+    await expect(availability()).resolves.toEqual({
+      kind: "browser-availability",
+      available: false,
+      ownBrowserStarting: true,
+    });
+    await expect
+      .poll(
+        async () => (await db().selectFrom("runnerEnrollments").select("name").execute()).length,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    // The token makes a browser, and never a computer.
+    for (const [modules, refusal] of wider)
+      await expect(
+        connectPrimary(port, describe(modules, [runEventsCapability]), { token }),
+      ).rejects.toThrow(refusal);
+    expect(await db().selectFrom("runners").select("id").execute()).toEqual([]);
+    // Nor does it make one for anybody but the program beside the Home: not through the gateway
+    // or the tunnel, whose answers come from this same address. And it is not spent by asking.
+    const through = (headers: Record<string, string>) =>
+      new WebSocket(`ws://127.0.0.1:${port}/internal/v1/runners`, { headers });
+    const tunnels = [
+      { "cf-connecting-ip": "203.0.113.7", "cf-ray": "1" },
+      { "x-forwarded-for": "203.0.113.7" },
+      { "x-forwarded-for": "127.0.0.1" },
+    ];
+    for (const headers of tunnels)
+      await expect(
+        connectPrimary(port, describe(only), { token }, through(headers)),
+      ).rejects.toThrow(/socket closed with 4003: Runner enrollment failed/u);
+    // It may call itself capable of whatever it likes.
+    const primary = await connectPrimary(port, describe(only, [runnerPowerStateCapability]), {
+      token,
+    });
+    sockets.push(primary.socket);
+    await expect(availability()).resolves.toMatchObject({ ownBrowserStarting: true });
+    runtime = await startBrowserRuntime(port, "", { primary });
+    await expect
+      .poll(async () => (await host.browser.workspaceBootstrap(ownerId)).available, {
+        timeout: 10_000,
+      })
+      .toBe(true);
+    // This fixture has only a browser. Reading available placements also needs Agent home.
+    expect(ownBrowserDoor.starting).toBe(false);
+    expect((await host.browser.workspaceBootstrap(ownerId)).profileHomes).toEqual([runnerId]);
+    expect(
+      await db()
+        .selectFrom("runners")
+        .select(["id", "name", "kind", "ownerUserId", "allowedModules"])
+        .execute(),
+    ).toEqual([
+      {
+        id: runnerId,
+        name: "Cloud Browser",
+        kind: "local",
+        ownerUserId: ownerId,
+        allowedModules: ["browser"],
+      },
+    ]);
+    const { devices } = await accessView(db(), ownerId);
+    expect(devices).toMatchObject([
+      { name: "Cloud Browser", apps: null, files: null, features: [] },
+    ]);
+
+    // It says that it is here, and is heard.
+    const heard = waitForMessage(
+      primary.socket,
+      (message) => message.type === "host.connection.lease-renewed",
+    );
+    primary.socket.send(
+      JSON.stringify({
+        ...primary.fence,
+        activeRunIds: [],
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+        sentAt: new Date().toISOString(),
+        type: "runner.heartbeat",
+      }),
+    );
+    await heard;
+    // What a computer may say, it may not: nothing comes of it, and the connection ends.
+    const ended = closed(primary.socket);
+    primary.socket.send(JSON.stringify({ ...primary.fence, type: "runner.power.sleeping" }));
+    await ended;
+    await expect(availability()).resolves.toEqual({
+      kind: "browser-availability",
+      available: false,
+    });
+    expect(await db().selectFrom("devices").select("asleepSince").execute()).toEqual([
+      { asleepSince: null },
+    ]);
+    const { privateKey } = primary;
+    // Its key alone makes no computer of it either.
+    for (const [modules, refusal] of wider)
+      await expect(
+        connectPrimary(port, describe(modules, [runEventsCapability]), { privateKey }),
+      ).rejects.toThrow(refusal);
+
+    for (const headers of tunnels)
+      await expect(
+        connectPrimary(port, describe(only), { privateKey }, through(headers)),
+      ).rejects.toThrow(/socket closed with 4003: Runner authentication failed/u);
+
+    // A Home that starts again finds the same device, and makes no second one.
+    await runtime.close();
+    await host.close();
+    host = await start();
+    const again = await connectPrimary(port, describe(only), { privateKey });
+    sockets.push(again.socket);
+    expect(again.fence.runnerId).toBe(runnerId);
+    expect(await db().selectFrom("runners").select("id").execute()).toHaveLength(1);
+    expect(await db().selectFrom("runnerEnrollments").select("id").execute()).toHaveLength(1);
+    const other = describe(only);
+    await expect(
+      connectPrimary(port, { ...other, runnerId: createId("runner") }, { token }),
+    ).rejects.toThrow(/socket closed with 4003: .* already bound to another identity/u);
+  } finally {
+    wake.mockRestore();
+    for (const socket of sockets) socket.close();
+    await runtime?.close().catch(() => undefined);
     await database.drop();
     await rm(directory, { recursive: true, force: true });
   }

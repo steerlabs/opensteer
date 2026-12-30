@@ -214,6 +214,23 @@ printf '0:%s\\n' "$mode"
     await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
     assert.deepEqual(JSON.parse(readFileSync(output)), snapshot);
   }
+  // A browser of its own comes only with agents on a computer of their own, and as a plain yes.
+  const homes = (managedHome) => ({
+    ...snapshot,
+    managedHome: { ...snapshot.managedHome, ...managedHome },
+  });
+  rawResponse = undefined;
+  payload = CloudComputerSnapshotBootSchema.parse(homes({ personalLinux: true, ownBrowser: true }));
+  await run("boot", output);
+  assert.deepEqual(JSON.parse(readFileSync(output)), payload);
+  await parseLocal('usable_boot_answer "$1"', output);
+  for (const bad of [{ ownBrowser: true }, { personalLinux: true, ownBrowser: "true" }]) {
+    rawResponse = homes(bad);
+    await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
+  }
+  payload = snapshot;
+  rawResponse = undefined;
+  await run("boot", output);
   // No Home restores itself from an object-storage snapshot at boot: that needs its Account's fence.
   for (const answer of [snapshot, accepted]) {
     rawResponse = { ...answer, restoreSnapshot: "f".repeat(64) };

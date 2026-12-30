@@ -861,6 +861,21 @@ it.each([false, true])(
   },
 );
 
+it("fetches the browser, its proxy and its sandbox policy where a Cloud Computer runs its own browser", () => {
+  for (const marker of ["managed", "personal-linux", "own-browser"])
+    writeFileSync(join(home, marker), "");
+  const { b, prepare } = candidate();
+  const prepared = prepare();
+  expect(prepared.status, prepared.stderr).toBe(0);
+  expect(existsSync(join(b, "chromium-oci.json"))).toBe(true);
+  // No Runner is here, and nothing of one.
+  expect(existsSync(join(b, "runner-oci.json"))).toBe(false);
+  const inventory = readFileSync(join(b, "images.ids"), "utf8");
+  expect(inventory).toContain("browser-runtime");
+  expect(inventory).toContain("browser-egress");
+  expect(inventory).not.toContain("example.test/runner");
+});
+
 const portalLines = () =>
   readFileSync(join(home, "config.env"), "utf8")
     .split("\n")

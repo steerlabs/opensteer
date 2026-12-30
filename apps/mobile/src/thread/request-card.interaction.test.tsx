@@ -241,6 +241,37 @@ function text(): string {
 }
 
 describe("RequestCard", () => {
+  it("reopens a waiting question after losing reception and answers it once", async () => {
+    const request = approval({}, { title: "Read the course site?", detail: "Read two articles" });
+    const dispatch = vi.fn(async () => ({ type: "request.respond" }));
+    const leave = () => {
+      act(() => roots.pop()!.unmount());
+      document.body.replaceChildren();
+    };
+    await render(surfaceOf(request), { dispatch, waiting: [request] });
+    expect(text()).toContain("Read the course site?");
+    leave();
+    await render(surfaceOf(request), { dispatch, waiting: [request], canRespond: false });
+    settleArrival();
+    await press("Allow");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(text()).toContain("Not sent. You're offline.");
+    leave();
+
+    await render(surfaceOf(request), { dispatch, waiting: [request] });
+    settleArrival();
+    expect(text()).toContain("Read the course site?");
+    expect(dispatch).not.toHaveBeenCalled();
+    await press("Allow");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "request.respond",
+        requestId: request.id,
+        response: { kind: "choice", optionId: "allow" },
+      }),
+    );
+  });
+
   it("answers an approval in one tap, with the system's words", async () => {
     const dispatch = await render(surfaceOf(approval()));
     settleArrival();

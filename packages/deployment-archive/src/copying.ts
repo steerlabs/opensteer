@@ -24,6 +24,8 @@ import {
 import {
   ArchiveFormatError,
   BlockReader,
+  EntryCount,
+  FolderModes,
   bufferEntry,
   linkedTree,
   padding,
@@ -39,8 +41,10 @@ import {
   type TarEntry,
   type TreeLook,
 } from "./container.js";
+import { appendLines, linesIn } from "./lines.js";
 import { makeLink } from "./links.js";
 import { type ArchiveTreeRoot, type CopiedTreeRoot } from "./manifest.js";
+import { RoomLeft, type RoomLeftOptions } from "./room.js";
 import { SealedArchiveError, openArchive, sealArchive } from "./sealing.js";
 
 /**
@@ -109,7 +113,7 @@ export function nameKey(name: string): string {
 const defaultPartBytes = 64 * 1024 * 1024;
 const removedEntry = "part/removed.json";
 const endEntry = "part/end.json";
-const maximumControlBytes = 256 * 1024 * 1024;
+const maximumControlBytes = 64 * 1024 * 1024;
 
 /** A copy's names go into the sealed header side by side: neither may hold what separates them. */
 function checkIdentity(copy: CopyIdentity): void {
@@ -753,8 +757,16 @@ const looksWithoutRest = 4;
 /** How many looks after the seal may find something still changing. */
 const sealedLooks = 5;
 
-function removal(entries: readonly string[]): Generator<Buffer> {
-  return bufferEntry(removedEntry, Buffer.from(JSON.stringify(entries)), 0o600);
+/** So many names a target reads into memory at once. */
+const removedAtOnce = 20_000;
+
+function* removal(entries: readonly string[]): Generator<Buffer> {
+  for (let at = 0; at < entries.length; at += removedAtOnce)
+    yield* bufferEntry(
+      removedEntry,
+      Buffer.from(JSON.stringify(entries.slice(at, at + removedAtOnce))),
+      0o600,
+    );
 }
 
 export interface TreeCopyReceiverOptions extends CopyIdentity {
@@ -765,6 +777,12 @@ export interface TreeCopyReceiverOptions extends CopyIdentity {
   readonly directories: Readonly<Partial<Record<CopiedTreeRoot, string>>>;
   /** A private folder of this copy alone, on the same filesystem as the trees. */
   readonly stateDirectory: string;
+  /** For tests: what the disk of a folder has left, and how often it is asked. */
+  readonly room?: RoomLeftOptions;
+  /** For tests: from what size on the folders' modes are put together. */
+  readonly tidiedBytes?: number;
+  /** For tests: so many bytes of names may be remembered. */
+  readonly rememberedBytes?: number;
 }
 
 /** At most this much of small files waits in memory to be written. */
@@ -799,27 +817,61 @@ export async function arrivedCopy(
   if (state === null) return null;
   const { complete, held } = JSON.parse(state) as ReceiverState;
   if (!complete || held.length > 0) return null;
-  const modes = new Map<string, ArchiveDirectoryMode>();
-  for (const line of ((await readOptional(modesFile(target.stateDirectory))) ?? "").split("\n"))
-    if (line) {
-      const mode = JSON.parse(line) as ArchiveDirectoryMode;
-      modes.set(`${mode.root}/${mode.segments.join("/")}`, mode);
-    }
+  const modes = await readModes(target.stateDirectory);
   const known = new Set<string>();
   const directoryModes: ArchiveDirectoryMode[] = [];
-  for (const mode of modes.values()) {
+  for (const mode of modes.list()) {
     const directory = target.directories[mode.root];
     // Only of what is a folder now, reached through folders: never of a link in one's place.
     if (directory && (await isInFolders(directory, [...mode.segments, "."], known)))
       directoryModes.push(mode);
   }
-  directoryModes.sort((a, b) => b.segments.length - a.segments.length);
   return { directoryModes };
 }
 
+/**
+ * The folders' modes that all parts so far brought, each folder's last one; refused where there are
+ * more than this computer can remember at once.
+ */
+async function readModes(
+  stateDirectory: string,
+  rememberedBytes?: number,
+  /** What a part has just brought. */
+  added: readonly ArchiveDirectoryMode[] = [],
+): Promise<FolderModes> {
+  const modes = new FolderModes();
+  const count = new EntryCount(undefined, rememberedBytes);
+  const keep = ({ mode, root, segments }: ArchiveDirectoryMode) => {
+    const key = FolderModes.key(root, segments);
+    // Its name here, and where it is on this disk (`isInFolders`).
+    if (!modes.has(key)) count.remember(key, key);
+    modes.set(root, segments, mode);
+  };
+  for await (const { line } of linesIn(modesFile(stateDirectory))) {
+    if (line === "") continue;
+    let read: ArchiveDirectoryMode;
+    try {
+      read = JSON.parse(line) as ArchiveDirectoryMode;
+    } catch {
+      // Cut off with its part, which was applied and written down once more.
+      continue;
+    }
+    keep(read);
+  }
+  for (const mode of added) keep(mode);
+  return modes;
+}
+
+function* modeLines(modes: Iterable<ArchiveDirectoryMode>): Generator<string> {
+  for (const mode of modes) yield JSON.stringify(mode);
+}
+
+/** A copy that goes on for days brings the same folders again: from here on they are put together. */
+const tidiedBytes = 64 * 1024 * 1024;
+
 interface PlacedPart {
   readonly final: boolean;
-  readonly modes: readonly ArchiveDirectoryMode[];
+  readonly modes: FolderModes;
 }
 
 /** The target's side of a copy. */
@@ -827,9 +879,13 @@ export class TreeCopyReceiver {
   readonly #options: TreeCopyReceiverOptions;
   #state: ReceiverState = { applied: start, held: [], complete: false };
   #saving: Promise<void> = Promise.resolve();
+  readonly #room: RoomLeft;
+  /** The size of the folders' modes when each was last there once. */
+  #tidied = 0;
 
   private constructor(options: TreeCopyReceiverOptions) {
     this.#options = options;
+    this.#room = new RoomLeft(options.room);
   }
 
   static async open(options: TreeCopyReceiverOptions): Promise<TreeCopyReceiver> {
@@ -973,6 +1029,7 @@ export class TreeCopyReceiver {
     try {
       placed = await this.#place(new BlockReader(gunzip));
       await flowing;
+      await this.#keepModes(placed.modes);
     } catch (error) {
       stop.abort();
       // What was wrong with the part says more than the reader it cut short.
@@ -987,17 +1044,30 @@ export class TreeCopyReceiver {
       }
       throw cause;
     }
-    if (placed.modes.length > 0)
-      await appendDurable(
-        this.#modes,
-        placed.modes.map((mode) => `${JSON.stringify(mode)}\n`).join(""),
-      );
     await this.#change(({ held: waiting }) => ({
       applied: position,
       held: waiting.slice(1),
       complete: placed.final,
     }));
     await rm(file, { force: true });
+  }
+
+  async #keepModes(modes: FolderModes): Promise<void> {
+    const added = modes.list();
+    if (added.length === 0) return;
+    const { stateDirectory } = this.#options;
+    const take = (bytes: number) => this.#room.take(bytes, stateDirectory);
+    const size = (await lstat(this.#modes).catch(absent))?.size ?? 0;
+    if (size < Math.max(this.#options.tidiedBytes ?? tidiedBytes, 2 * this.#tidied))
+      return appendLines(this.#modes, modeLines(added), take);
+    // Over all parts together, before anything of this one is written down.
+    const all = await readModes(stateDirectory, this.#options.rememberedBytes, added);
+    const next = `${this.#modes}.next`;
+    await rm(next, { force: true });
+    await appendLines(next, modeLines(all.list()), take);
+    await rename(next, this.#modes);
+    await syncDirectory(stateDirectory);
+    this.#tidied = (await lstat(this.#modes)).size;
   }
 
   async #place(reader: BlockReader): Promise<PlacedPart> {
@@ -1009,7 +1079,8 @@ export class TreeCopyReceiver {
       readonly target: string;
       readonly tree: string;
     }[] = [];
-    const modes: ArchiveDirectoryMode[] = [];
+    const modes = new FolderModes();
+    const count = new EntryCount(undefined, this.#options.rememberedBytes);
     const writing = new Set<Promise<void>>();
     let failed: unknown;
     const settle = async (most: number) => {
@@ -1022,6 +1093,7 @@ export class TreeCopyReceiver {
         const entry = await readEntry(reader);
         if (entry === null) break;
         if (final !== undefined) throw new ArchiveFormatError("The part continues past its end");
+        count.entry();
         if (entry.path === removedEntry) {
           await settle(0);
           for (const name of await control(reader, entry, isNames)) await this.#remove(name);
@@ -1038,9 +1110,12 @@ export class TreeCopyReceiver {
         if (segments.length > 0) {
           if (!(await isInFolders(directory, segments, folders)))
             throw new ArchiveFormatError(`${entry.path} is not in a folder of this copy`);
-          touched.add(dirname(path));
+          const folder = dirname(path);
+          if (!touched.has(folder)) count.remember(folder, folder);
+          touched.add(folder);
         }
         if (entry.type === "Directory") {
+          await this.#room.takeEntry(this.#options.stateDirectory);
           await mkdir(path, { mode: 0o700 }).catch(async (error: NodeJS.ErrnoException) => {
             if (error.code !== "EEXIST") throw error;
             await this.#refuseAnother(path, inTree);
@@ -1048,12 +1123,14 @@ export class TreeCopyReceiver {
           });
           folders.add(path);
           touched.add(path);
-          modes.push({ root, segments: [...segments], mode: entry.mode & 0o777 });
+          if (!modes.has(FolderModes.key(root, segments))) count.remember(path, inTree);
+          modes.set(root, segments, entry.mode & 0o777);
           continue;
         }
         if (segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
         if (entry.type === "SymbolicLink") {
           if (root !== linkedTree) throw new ArchiveFormatError(`${entry.path} is a link`);
+          count.remember(path, inTree, entry.linkpath!);
           links.push({ path, inTree, target: entry.linkpath!, tree: directory });
           continue;
         }
@@ -1081,6 +1158,7 @@ export class TreeCopyReceiver {
     for (const { path, inTree, target, tree } of links) {
       await this.#refuseAnother(path, inTree);
       const arriving = join(this.#arriving, randomUUID());
+      await this.#room.takeEntry(this.#arriving);
       await makeLink(target, arriving, tree, path);
       await rename(arriving, path);
     }
@@ -1135,6 +1213,7 @@ export class TreeCopyReceiver {
   ): Promise<void> {
     const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag();
     let arriving: string | undefined;
+    await this.#room.takeEntry(this.#options.stateDirectory);
     const handle = await open(path, flags, 0o600).catch(async (error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
       await this.#refuseAnother(path, inTree);
@@ -1143,7 +1222,10 @@ export class TreeCopyReceiver {
       return open(arriving, flags, 0o600);
     });
     try {
-      for await (const chunk of body) await writeAll(handle, chunk);
+      for await (const chunk of body) {
+        await this.#room.take(chunk.byteLength, dirname(path));
+        await writeAll(handle, chunk);
+      }
       await setPrivateHandleMode(handle, entry.mode & 0o777);
       if (entry.mtime) await handle.utimes(entry.mtime, entry.mtime);
       await handle.sync();

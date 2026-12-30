@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import { expect, test } from "vitest";
 import {
+  MainComputerStatusSchema,
   PersonalShellSnapshotSchema,
   scopedPersonalApiVersion,
   type personalShellEntityKinds,
@@ -8,6 +9,24 @@ import {
   ScopedClientMessageSchema,
   ScopedHostMessageSchema,
 } from "./personal-sync.js";
+
+test("a switch keeps its status with or without a readable pause time", () => {
+  const moving = {
+    state: "moving",
+    backingUp: false,
+    lastBackupAt: null,
+    change: { step: "waiting-for-other-computer" },
+    pause: "minute",
+    startedAt: "2026-12-27T15:05:00.000Z",
+  };
+  for (const pausedForMs of [0, 300_000]) {
+    const current = { ...moving, pausedForMs };
+    expect(MainComputerStatusSchema.parse(current)).toEqual(current);
+  }
+  expect(MainComputerStatusSchema.parse(moving)).toEqual(moving);
+  for (const invalid of ["300000", -1, 0.5, null])
+    expect(MainComputerStatusSchema.parse({ ...moving, pausedForMs: invalid })).toEqual(moving);
+});
 
 test("states a whole version on attach and requires a generation on scoped frames", () => {
   const attach = {

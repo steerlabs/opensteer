@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { SameNameError, nameKey, type CopyPosition, type TreeCopyReceiver } from "./copying.js";
+import { DiskTooFullError } from "./room.js";
 
 /** What the source says, in `copyAnswerHeader`: that it sends a part, or why there is none. */
 export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete" | "start-over";
@@ -140,7 +141,7 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
           if (receiver.complete) return;
           throw error;
         }
-        if (error instanceof CopyNoRoomError) throw error;
+        if (error instanceof CopyNoRoomError || error instanceof DiskTooFullError) throw error;
         failures += 1;
         answer = "failed";
       }

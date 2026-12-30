@@ -30,11 +30,27 @@ interface WorkersView {
 interface WorkersDay {
   readonly usd: number;
   readonly choices: readonly number[];
+  readonly detail: string;
 }
 
 export const workersDayTitle = "At most a day";
 export const workersDayDetail =
   "At the limit nothing stops. Commands then wait or take turns on this computer.";
+const limitedDayDetail =
+  "At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.";
+
+function workersDay(usd: number, maximum?: number): WorkersDay {
+  const choices = new Set([5, 10, 20, 50, 100, usd]);
+  if (maximum !== undefined) choices.add(maximum);
+  return {
+    usd,
+    choices: [...choices]
+      .filter((choice) => maximum === undefined || choice <= maximum)
+      .sort((a, b) => a - b),
+    detail: maximum === undefined ? workersDayDetail : limitedDayDetail,
+  };
+}
+
 export const workersDayChange = (usd: number): LinuxWorkspaceChangeRequest["change"] => ({
   kind: "worker-day",
   usd,
@@ -46,7 +62,9 @@ export function workersView(
   summary: "given" | "personal" | "linux" = "linux",
 ): WorkersView | undefined {
   const { workerAccess: access, activeWorkers, workerLimit, state, workersTodayUsd } = workspace;
-  const { workerDayUsd } = workspace;
+  const { workerDayMostUsd } = workspace;
+  const workerDayUsd =
+    workspace.workerDayUsd && Math.min(workspace.workerDayUsd, workerDayMostUsd ?? Infinity);
   if (!access || (!workerLimit && !access.limit && !activeWorkers)) return undefined;
   const on = access.limit > 0;
   const at = { accessRevision: access.revision };
@@ -79,20 +97,17 @@ export function workersView(
         : off;
   return {
     on,
-    detail,
+    detail:
+      on && summary === "given" && workerDayMostUsd
+        ? [detail, `There is a daily limit. ${limitedDayDetail}`].filter(Boolean).join(" ")
+        : detail,
     ...(change ? { change } : {}),
     ...(on && workerDayUsd && summary !== "given"
-      ? {
-          day: {
-            usd: workerDayUsd,
-            choices: [...new Set([5, 10, 20, 50, 100, workerDayUsd])].sort((a, b) => a - b),
-          },
-        }
+      ? { day: workersDay(workerDayUsd, workerDayMostUsd) }
       : {}),
     ...(on && activeWorkers
       ? {
-          warning:
-            "The commands running there now stop. Your files stay as they are, but the results of those commands are lost.",
+          warning: "The commands running there now stop. You lose their results.",
         }
       : {}),
   };

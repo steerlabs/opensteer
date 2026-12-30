@@ -439,7 +439,7 @@ describe("WaitingInputs", () => {
     const container = mount(render(client, inputs, { paused: true }));
     // The composer offers Resume; the line only says what goes on and when.
     expect(container.querySelector(".queued__paused")?.textContent).toBe(
-      "Held. Send a message or press Resume to go on.",
+      "Held. Press Resume to go on. What waits here goes first, before a new message.",
     );
     expect(buttons(container)).not.toContain("Resume");
     expect(container.querySelector(".queued__status")?.textContent).toBe("Held");

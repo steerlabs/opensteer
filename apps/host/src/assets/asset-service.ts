@@ -1,7 +1,13 @@
 import { Readable } from "node:stream";
 import { visualFrame } from "../visuals/frame.js";
+import { pageCsp, pageFrame, readablePage } from "../visuals/page.js";
 import { composeVisual } from "../visuals/runtime.js";
-import { isPlayableMedia, visualMediaType, visualCsp } from "@opensteer/shared/transcriptMedia";
+import {
+  isPlayableMedia,
+  opensAsPage,
+  visualMediaType,
+  visualCsp,
+} from "@opensteer/shared/transcriptMedia";
 import type { FastifyReply } from "fastify";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
@@ -173,7 +179,9 @@ export class AssetService {
                 width: null,
                 height: null,
               }
-            : null
+            : opensAsPage(file)
+              ? { type: visualMediaType, width: null, height: null }
+              : null
           : await this.#slot(async () => {
               const result = await this.options.access.read(
                 file.resource,
@@ -358,12 +366,12 @@ export class AssetService {
     // Attachments already have a bounded, digest-verified read. On machines, ask the
     // existing rooted reader for just the requested bytes, pinned to one revision.
     const attachment = c.resource.kind === "attachment";
-    const read = async (offset: number) => {
+    const read = async (offset: number, whole = attachment) => {
       if (!current() || !(await this.options.authorizeMedia(c))) throw fileUnavailable();
       const result = await this.options.access.read(
         c.resource,
         c,
-        attachment
+        whole
           ? { maxBytes: transcriptFileContentMaxBytes, full: true }
           : { maxBytes: Math.min(512 * 1024, end - offset + 1), offset },
         signal,
@@ -380,23 +388,29 @@ export class AssetService {
     };
     const first = await read(start);
     const visual = attachment && first.mediaType === visualMediaType;
-    if (!visual && !isPlayableMedia(first.mediaType)) throw fileUnavailable();
+    const page = opensAsPage({ mediaType: first.mediaType, sizeBytes: size });
+    if (!visual && !page && !isPlayableMedia(first.mediaType)) throw fileUnavailable();
     // An arbitrary byte slice must never become an executable HTML response.
-    const document = visual ? visualFrame(composeVisual(first.bytes)) : null;
+    const document = visual
+      ? visualFrame(composeVisual(first.bytes))
+      : page
+        ? pageFrame(readablePage((await read(0, true)).bytes.toString("utf8")))
+        : null;
     const partial = range && !document;
-    const policy = visual ? visualCsp : "default-src 'none'";
+    const policy = visual ? visualCsp : page ? pageCsp : "default-src 'none'";
     reply.code(partial ? 206 : 200).headers({
-      "content-type": visual ? "text/html; charset=utf-8" : first.mediaType,
+      "content-type": document ? "text/html; charset=utf-8" : first.mediaType,
       "accept-ranges": document ? "none" : "bytes",
       "content-length": document?.length ?? end - start + 1,
       ...(partial ? { "content-range": "bytes " + start + "-" + end + "/" + size } : {}),
       "content-security-policy":
-        visual || first.mediaType === "application/pdf"
+        document || first.mediaType === "application/pdf"
           ? policy + "; frame-ancestors 'self'"
           : policy,
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
+      ...(document ? { "x-dns-prefetch-control": "off" } : {}),
       "cache-control": "private, no-store",
       "cross-origin-resource-policy": "cross-origin",
     });

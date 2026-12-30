@@ -2,6 +2,7 @@ import { mkdir, readdir, readlink, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { TreeCopyReceiver, type TreeCopyReceiverOptions } from "./copying.js";
 import { CopyEndedError, CopyNoRoomError, receiveCopy } from "./copy-fetch.js";
+import { DiskTooFullError } from "./room.js";
 
 const arrivingFolder = /^\.arriving-arc_[0-9a-f-]{36}$/u;
 
@@ -109,7 +110,7 @@ export async function arrive(
     });
     return 0;
   } catch (error) {
-    if (error instanceof CopyNoRoomError) return 6;
+    if (error instanceof CopyNoRoomError || error instanceof DiskTooFullError) return 6;
     if (!(error instanceof CopyEndedError)) throw error;
     // Not one part came: an empty folder tells nobody anything.
     if (receiver.position.part === 0) await rm(place.folder, { recursive: true, force: true });

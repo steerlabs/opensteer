@@ -111,7 +111,10 @@ export function workspaceReturnLabel(notice: WorkspaceReturn): string {
     case "checking":
       return "Checking…";
     case "waking":
-      return "Waking, about 15 sec";
+      // Once the first estimate is over, all that is known is how long it may take at most.
+      return notice.expectedAt === notice.expiresAt
+        ? "Still waking, can take 5 min"
+        : "Waking, usually under a minute";
     case "starting":
       return "Starting, about 2 min";
     case "updating":

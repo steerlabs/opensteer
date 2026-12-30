@@ -118,6 +118,8 @@ export interface ComposerDraftScope {
 
 /** Something a closed composer still owed its draft, such as a send refused after it left. */
 export interface ReturnedToDraft {
+  /** A suggestion still held in the address can be shown before it is saved. */
+  readonly showUnsaved?: boolean;
   readonly files?: readonly DraftFile[];
   readonly edit: (text: string) => string;
   readonly places?: readonly PlaceContentPart[];
@@ -363,12 +365,13 @@ export function createComposerDraftStore(
     };
     const value = JSON.stringify(revised);
     let saved = true;
+    let recovered = false;
     try {
       const store = storage();
       if (!store) throw new Error("No storage.");
       if (unsaved.has(key) && !readDurable(key).ok) throw storageUnavailable();
       store.setItem(key, value);
-      unsaved.delete(key);
+      recovered = unsaved.delete(key);
       unsavedBase.delete(key);
     } catch {
       if (!keepUnsaved) return false;
@@ -378,6 +381,7 @@ export function createComposerDraftStore(
     // Saving metadata such as the model pick does not bring a remote edit
     // into the composer.
     if (!preserveRevision) syncEditor(key, revised);
+    if (recovered) publishContent();
     return saved;
   };
 
@@ -438,6 +442,7 @@ export function createComposerDraftStore(
     showsRewind(key: string, messageId: string): boolean {
       return !!opened.get(key)?.draft?.rewindMessageIds?.includes(messageId);
     },
+    isUnsaved: (key: string) => unsaved.has(key),
     reserveEdit(key: string, expectedEditId?: string): string | null {
       const held = read(key);
       if (expectedEditId !== undefined && held?.editId !== expectedEditId) return null;
@@ -617,7 +622,7 @@ export function createComposerDraftStore(
         text: returned.edit(draft.text),
         updatedAt: now(),
       });
-      if (saved) receivers.get(key)?.(returned);
+      if (saved || returned.showUnsaved) receivers.get(key)?.(returned);
       publish();
       return saved;
     },
@@ -627,7 +632,7 @@ export function createComposerDraftStore(
       return () => listeners.delete(listener);
     },
 
-    /** Content becoming empty or nonempty, including edits in an open composer. */
+    /** Content becoming empty, nonempty or saved after a refusal, including in an open composer. */
     subscribeContent(listener: () => void): () => void {
       contentListeners.add(listener);
       return () => contentListeners.delete(listener);

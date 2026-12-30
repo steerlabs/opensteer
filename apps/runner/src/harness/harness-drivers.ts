@@ -38,6 +38,8 @@ export interface HarnessDriverRuntime {
    * their own computer. Tests point it at a temporary home.
    */
   readonly modelServerHome?: string;
+  /** A Cloud Computer, where nobody may be there to answer an engine's own question. */
+  readonly cloudComputer?: boolean;
 }
 
 export interface HarnessDriverFactory {
@@ -129,6 +131,7 @@ export const harnessDriverFactories: Record<HarnessKind, HarnessDriverFactory> =
     create: (executable, runtime) =>
       new OpencodeHarnessDriver({
         executable,
+        declineWebSearch: runtime.cloudComputer === true,
         ...(runtime.modelServerHome ? { modelServerHome: runtime.modelServerHome } : {}),
       }),
     defaultExecutable: packagedOpencodeExecutable,

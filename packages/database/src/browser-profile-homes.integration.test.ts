@@ -113,6 +113,28 @@ describeStore("browser profile homes", (it) => {
     expect(inserted).toHaveBeenCalledTimes(1);
   });
 
+  it("seeds the browser beside a Cloud Computer's Home, never its main computer or a Mac", async ({
+    storeFixture: fixture,
+  }) => {
+    const { database, store } = fixture;
+    const seed = () => store.seedPersonalBrowserProfile("Personal", undefined, true);
+    const { userId: ownerId } = await setup(fixture);
+    await fixture.enrollBrowserRunner(ownerId, "Browser");
+    await computer(fixture, ownerId);
+    expect(await seed()).toBe("waiting");
+    expect(await store.listBrowserProfiles(ownerId)).toEqual([]);
+    const own = await computer(fixture, ownerId);
+    await database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["browser"]'::jsonb` })
+      .where("id", "=", own)
+      .execute();
+    expect(await Promise.all([seed(), seed()])).toEqual(["settled", "settled"]);
+    expect(await store.listBrowserProfiles(ownerId)).toMatchObject([
+      { name: "Personal", homeRunnerId: own, purpose: "person" },
+    ]);
+  });
+
   it("allocates one sign-in per computer and keeps it separate from Personal, even with identical names", async ({
     storeFixture: fixture,
   }) => {

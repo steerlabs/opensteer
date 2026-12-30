@@ -36,6 +36,7 @@ import { Symbol } from "../ui/symbol.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { useTouchKey } from "../ui/arrival-guard.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { GlassSurface } from "../ui/glass.js";
@@ -301,6 +302,7 @@ const statusDot: Readonly<
  */
 export function AgentDockBar(props: {
   readonly busy: boolean;
+  readonly touched: boolean;
   readonly dock: AgentDock;
   readonly disclosure: ReturnType<typeof useAgentView>["disclosure"];
   readonly distinction: string | null;
@@ -313,6 +315,7 @@ export function AgentDockBar(props: {
   const stacked = useStackedLayout();
   const { width } = useWindowDimensions();
   const { status, control } = dock;
+  const controlKey = useTouchKey(control?.kind, props.touched);
   const dot = statusDot[status.tone];
   const split = status.parts.length > 0 && !!control && (stacked || width < 560);
   const distinction = props.distinction ?? undefined;
@@ -387,7 +390,7 @@ export function AgentDockBar(props: {
         )}
         {control === null ? null : (
           <DockButton
-            key={control.kind}
+            key={controlKey}
             busy={props.busy}
             hint={control.detail}
             label={phoneSentence(

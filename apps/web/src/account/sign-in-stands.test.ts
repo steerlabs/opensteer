@@ -2,6 +2,7 @@
 import { sessionExchangePath } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { leaveToSignIn, returnToPlace, signInStands } from "./sign-in-stands.js";
+import { rememberSignedOutHere } from "./signed-out-here.js";
 
 const website = "https://app.opensteer.test/auth/sign-in?silent=1";
 const at = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -14,6 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   window.sessionStorage.clear();
+  window.localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -130,4 +132,45 @@ it("keeps just the two ids of this request and leaves once for each request in t
   window.history.replaceState(null, "", request("r"));
   expect(await signInStands()).toBe("review");
   expect(home).toHaveBeenCalledTimes(5);
+});
+
+it("ends the first task in this tab when its session ends", () => {
+  window.history.replaceState(null, "", "/?group=2#job=My%20notes");
+  leaveToSignIn(website);
+  window.history.replaceState(null, "", "/?group=3#job=Next");
+  rememberSignedOutHere();
+  expect(at()).toBe("/?group=3");
+  expect(window.sessionStorage.getItem("opensteer.left-to-sign-in") ?? "").not.toContain("#job=");
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe("/?group=2");
+});
+
+it("keeps ordinary fragments across a session ending", () => {
+  window.history.replaceState(null, "", "/tasks/thr_1#top");
+  rememberSignedOutHere();
+  expect(at()).toBe("/tasks/thr_1#top");
+});
+
+it("keeps the place alone on a switch before a draft has a signed-in owner", () => {
+  window.history.replaceState(null, "", "/?group=4#job=Notes");
+  leaveToSignIn(website);
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe("/?group=4");
+});
+
+it("brings an owned first task back once, only on a prompt return", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  window.history.replaceState({ firstTaskFor: "draft-a" }, "", "/?group=4#job=Notes");
+  leaveToSignIn(website);
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe("/?group=4#job=Notes");
+  expect(window.history.state?.firstTaskFor).toBe("draft-a");
+  leaveToSignIn(website);
+  vi.setSystemTime(Date.now() + 61_000);
+  window.history.replaceState(null, "", "/");
+  returnToPlace();
+  expect(at()).toBe("/?group=4");
 });

@@ -14,6 +14,7 @@ const headersAllowed = [
   "etag",
   "x-content-type-options",
   "content-security-policy",
+  "x-dns-prefetch-control",
 ];
 export function forwardMedia(
   request: Request,

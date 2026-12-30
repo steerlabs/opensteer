@@ -11,9 +11,11 @@ import {
   useCloudComputerSettings,
   useCloudComputerDirectory,
   useCloudComputerStore,
+  useProblemReport,
 } from "@opensteer/client/react";
 import type { DesktopCloudComputerActInput } from "@opensteer/protocol/desktop";
-import { useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useAppForeground } from "../ui/foreground.js";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, AppState } from "react-native";
 import { isMacHomeRow } from "../client/deployment-rows.js";
@@ -21,7 +23,11 @@ import { holdForCloudSettings, openCloudSettings, resetToDeployment } from "../n
 import { useCopy } from "../ui/copy-mark.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
-import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import type {
+  NativeSettingsRow,
+  NativeSettingsSection,
+  NativeSettingsFooter,
+} from "./native-settings-page.types.js";
 import { linuxWorkspaceSection, sameWorkerAccess } from "./linux-workspace.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
@@ -65,6 +71,16 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
     ? (rows.find((row) => row.deploymentId === computer.deploymentId && !isMacHomeRow(row))
         ?.deploymentId ?? null)
     : null;
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const { cloudSpace, diskSupportAddress } = useProblemReport(
+    listedId && listedId === selection.deploymentId ? selection.hostClient : null,
+    focused && foreground,
+  );
+  const support = useCopy({
+    onFailure: () =>
+      Alert.alert("Copy unavailable", "You can find the support address in the disk warning."),
+  });
   useLayoutEffect(() => () => cancelOpen.current?.(), [computer?.id, listedId]);
   // A native confirmation can outlive a refresh, even when only the Home's support
   // or worker count changed and the workspace revision is still the same.
@@ -188,6 +204,13 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
   };
   const sections = cloudComputerSections({
     screen: cloud.screen,
+    cloudSpace,
+    supportLink: diskSupportAddress
+      ? {
+          label: support.copied ? cloudWords("cloud.copied") : "Copy support address",
+          onPress: () => void support.copy(diskSupportAddress),
+        }
+      : null,
     pending: cloud.pending,
     actionFailure: cloud.actionFailure,
     workspaceAction,
@@ -241,13 +264,17 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
               key: "delete",
               title: "",
               rows: [
-                {
-                  key: "linux",
-                  kind: "text",
-                  label: cloudWords(
-                    confirming.personalLinux ? "cloud.personal.delete" : "cloud.delete.linux",
-                  ),
-                },
+                ...(confirming.given
+                  ? []
+                  : [
+                      {
+                        key: "linux",
+                        kind: "text" as const,
+                        label: cloudWords(
+                          confirming.personalLinux ? "cloud.personal.delete" : "cloud.delete.linux",
+                        ),
+                      },
+                    ]),
                 {
                   key: "word",
                   kind: "input",
@@ -270,7 +297,11 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
               ],
               footer: {
                 text: cloudWords(
-                  phoneOffersCloudComputer ? "cloud.delete.details" : "cloud.delete.app",
+                  confirming.given
+                    ? "cloud.delete.given"
+                    : phoneOffersCloudComputer
+                      ? "cloud.delete.details"
+                      : "cloud.delete.app",
                 ),
               },
             },
@@ -298,7 +329,8 @@ const paymentReasons: ReadonlySet<CloudComputerDetail["reasonCode"]> = new Set([
  * being deleted, and a lapse keeps its day and what is lost.
  */
 function statusWords(computer: CloudComputerDetail): readonly string[] {
-  if (phoneOffersCloudComputer) return [computer.status.reason, computer.lapse].filter(isWords);
+  if (phoneOffersCloudComputer || computer.given)
+    return [computer.status.reason, computer.lapse].filter(isWords);
   const reason =
     computer.reasonCode === "cloud-computer-deletion-pending"
       ? cloudWords("cloud.deleting.app")
@@ -372,6 +404,8 @@ function changes(personalLinux: boolean): NativeSettingsSection {
 /** The screen as Settings sections: pure, so each state is checked without a device. */
 export function cloudComputerSections(props: {
   readonly screen: CloudScreen;
+  readonly cloudSpace?: string | null;
+  readonly supportLink: NativeSettingsFooter["link"];
   readonly pending: DesktopCloudComputerActInput["action"] | null;
   readonly actionFailure: string | null;
   readonly workspaceAction: boolean;
@@ -401,7 +435,12 @@ export function cloudComputerSections(props: {
     key: "lead",
     title: "",
     rows: [],
-    footer: { text: cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead") },
+    footer: {
+      link: props.supportLink,
+      text: [cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead"), props.cloudSpace]
+        .filter(Boolean)
+        .join("\n\n"),
+    },
   };
   const website = (page: "checkout" | "billing", text: string): NativeSettingsSection => {
     const url = props.portalOrigin ? cloudComputerWebsite(props.portalOrigin, page) : null;
@@ -477,14 +516,29 @@ export function cloudComputerSections(props: {
         key: screen.deleted ? "deleted" : "none",
         title: "",
         rows: [{ key: "done", kind: "button", label: "Done", onPress: props.onDone }],
-        ...(screen.deleted ? { footer: { text: cloudWords("cloud.deleted") } } : {}),
+        ...(screen.deleted
+          ? {
+              footer: {
+                text: cloudWords(screen.deletedGiven ? "cloud.deleted.given" : "cloud.deleted"),
+              },
+            }
+          : {}),
       },
     ];
   if (screen.kind === "offer")
     return [
       lead,
       ...(screen.deleted
-        ? [{ key: "deleted", title: "", rows: [], footer: { text: cloudWords("cloud.deleted") } }]
+        ? [
+            {
+              key: "deleted",
+              title: "",
+              rows: [],
+              footer: {
+                text: cloudWords(screen.deletedGiven ? "cloud.deleted.given" : "cloud.deleted"),
+              },
+            },
+          ]
         : []),
       whatItIs(personalLinux),
       // A price only where the stores' rules allow it; "Not available yet" is not a price.
@@ -534,6 +588,7 @@ export function cloudComputerSections(props: {
   const busy = props.pending !== null;
   const address = computer.address;
   const said = statusWords(computer);
+  const trafficNotice = personalLinux ? computer.workspace?.trafficNotice : undefined;
   const sections: NativeSettingsSection[] = [lead];
   if (address !== null) {
     const { deploymentId } = computer;
@@ -595,6 +650,9 @@ export function cloudComputerSections(props: {
         label: computer.status.label,
         ...(address === null ? {} : addressDetail(address)),
       },
+      ...(trafficNotice
+        ? [{ key: "traffic", kind: "text" as const, role: "note" as const, label: trafficNotice }]
+        : []),
       ...(props.onOpenDevices
         ? [
             {
@@ -628,12 +686,16 @@ export function cloudComputerSections(props: {
               onPress: () => props.onCopy(address),
             },
           ]),
-      {
-        key: "ip",
-        kind: "text",
-        label: `${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`,
-        detail: computer.browserIp.detail,
-      },
+      ...(computer.browserIp
+        ? [
+            {
+              key: "ip",
+              kind: "text" as const,
+              label: `${cloudWords("cloud.ip.title")} · ${computer.browserIp.label}`,
+              detail: computer.browserIp.detail,
+            },
+          ]
+        : []),
       ...(computer.region
         ? [
             {
@@ -655,6 +717,8 @@ export function cloudComputerSections(props: {
         busy,
         (request) => props.onWorkspace({ action: "workspace", id: computer.id, request }),
         personalLinux,
+        Boolean(computer.given),
+        Boolean(computer.silent),
       ),
       ...(workspaceFailure
         ? {
@@ -667,24 +731,26 @@ export function cloudComputerSections(props: {
         : {}),
     });
   }
-  sections.push({
-    key: "plan",
-    title: cloudWords("cloud.plan.title"),
-    rows: [
-      {
-        key: "plan",
-        kind: "text",
-        label: phoneShowsCloudComputerPrice ? screen.plan.line : screen.plan.name,
-        ...(phoneOffersCloudComputer && computer.renews ? { detail: computer.renews } : {}),
-      },
-    ],
-  });
-  if (phoneOffersCloudComputer) {
-    sections.push(
-      computer.canResubscribe
-        ? website("checkout", cloudWords("cloud.plan.restartDetail"))
-        : website("billing", cloudWords("cloud.plan.manageWeb")),
-    );
+  if (!computer.given) {
+    sections.push({
+      key: "plan",
+      title: cloudWords("cloud.plan.title"),
+      rows: [
+        {
+          key: "plan",
+          kind: "text",
+          label: phoneShowsCloudComputerPrice ? screen.plan.line : screen.plan.name,
+          ...(phoneOffersCloudComputer && computer.renews ? { detail: computer.renews } : {}),
+        },
+      ],
+    });
+    if (phoneOffersCloudComputer) {
+      sections.push(
+        computer.canResubscribe
+          ? website("checkout", cloudWords("cloud.plan.restartDetail"))
+          : website("billing", cloudWords("cloud.plan.manageWeb")),
+      );
+    }
   }
   const power: NativeSettingsRow[] = [];
   if (computer.canSuspend)

@@ -4,6 +4,8 @@ import { deviceThingId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import {
+  HostedBrowser,
+  HttpHostClient,
   approvedAppItemKey,
   pluginItemKey,
   siteItemKey,
@@ -11,7 +13,7 @@ import {
 } from "@opensteer/client/host";
 import * as media from "../../media/media-viewer-registry.js";
 import type { ApprovedComputerApp } from "@opensteer/protocol";
-import type { MockHostClient } from "@opensteer/client/mock";
+import { MockPersonalHost, type MockHostClient } from "@opensteer/client/mock";
 import {
   click,
   client,
@@ -631,4 +633,547 @@ it("preconnects only at a committed page open, before openTab, and releases on r
   expect(preconnect.mock.invocationCallOrder[0]!).toBeLessThan(open.mock.invocationCallOrder[0]!);
   expect(open.mock.calls[0]![0].kind).toBe("page");
   expect(release).toHaveBeenCalledOnce();
+});
+
+async function startingBrowser() {
+  await openStartPage({
+    strict: true,
+    hostClient: (source) => {
+      vi.spyOn(source, "getSnapshot");
+      return source;
+    },
+  });
+  const base = client.getSnapshot();
+  const placement = base.browserPlacements.find((entry) => entry.available)!;
+  const device = base.machines.find((entry) => entry.selfRunnerId === placement.runnerId)!;
+  const starting = {
+    ...base,
+    browserAvailable: false,
+    ownBrowserStarting: true as const,
+    browserProfiles: [],
+    browserPlacements: [],
+    machines: [],
+  };
+  const read = vi.mocked(client.getSnapshot);
+  const publish = async (next: typeof base) => {
+    read.mockReturnValue(next);
+    await act(async () => client.setBrowserProfileHomes([]));
+  };
+  await publish(starting);
+  const open = vi.spyOn(client, "openTab").mockRejectedValue(new Error("Open declined"));
+  const input = element<HTMLInputElement>(".start-page__input");
+  const ready: typeof base = {
+    ...base,
+    machines: [{ ...device, allowedModules: ["browser"] }],
+    browserPlacements: [placement],
+  };
+  return { input, open, publish, ready, starting, device };
+}
+
+it("keeps the submitted address while the computer starts and opens it on that computer once", async () => {
+  const { input, open, publish, ready, starting, device } = await startingBrowser();
+  expect(document.body.textContent).toContain("Your computer is starting");
+  expect(document.body.textContent).not.toContain("No computer can browse");
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  await pressEnter(input);
+  expect(input.value).toBe("example.org/first");
+  expect(document.body.textContent).toContain("This page will open");
+  expect(open).not.toHaveBeenCalled();
+  // A different computer becoming available does not take the page.
+  await publish({
+    ...ready,
+    ownBrowserStarting: true,
+    machines: [{ ...device, allowedModules: ["browser", "agents"] }],
+  });
+  expect(open).not.toHaveBeenCalled();
+  // The Home reports availability and the device in separate reads.
+  await publish({ ...starting, browserAvailable: true, ownBrowserStarting: undefined });
+  expect(open).not.toHaveBeenCalled();
+  await publish(ready);
+  await publish({ ...ready, browserPlacements: [...ready.browserPlacements] });
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "page",
+      guest: true,
+      computerId: device.id,
+      url: "https://example.org/first",
+    }),
+    { typed: true },
+  );
+});
+
+it.each(["edit", "cancel", "outside", "blur", "hidden", "leave", "end", "different Home"])(
+  "lets go of a submitted search on %s while the computer starts",
+  async (action) => {
+    const { input, open, publish, ready, starting } = await startingBrowser();
+    await typeInto(input, "nearby galleries");
+    await pressEnter(input);
+    expect(document.body.textContent).toContain("This page will open");
+    if (action === "edit") {
+      await typeInto(input, "new search");
+      await typeInto(input, "nearby galleries");
+    } else if (action === "cancel") await click(element(".start-page__quiet button"));
+    else if (action === "outside")
+      await act(async () => {
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      });
+    else if (action === "blur" || action === "hidden")
+      await act(async () => {
+        if (action === "blur") window.dispatchEvent(new Event("blur"));
+        else document.dispatchEvent(new Event("visibilitychange"));
+      });
+    else if (action === "leave")
+      await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    else if (action === "different Home") await publish({ ...starting, deploymentId: "another" });
+    else {
+      await publish({ ...starting, ownBrowserStarting: undefined });
+      expect(document.body.textContent).toContain("No computer can browse right now.");
+      expect(input.value).toBe("nearby galleries");
+    }
+    await publish(ready);
+    expect(open).not.toHaveBeenCalled();
+  },
+);
+
+it("holds a search across the first browser inventory and keeps the selected Guest", async () => {
+  const { input, open, publish, ready, starting, device } = await startingBrowser();
+  await publish({
+    ...starting,
+    loadedResources: starting.loadedResources.filter((kind) => kind !== "browser-availability"),
+    ownBrowserStarting: undefined,
+  });
+  await typeInto(input, "nearby galleries");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("Checking for a browser");
+  await publish(starting);
+  expect(document.body.textContent).toContain("This page will open");
+  expect(open).not.toHaveBeenCalled();
+  await publish(ready);
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "page",
+      guest: true,
+      computerId: device.id,
+      url: "https://www.google.com/search?q=nearby%20galleries",
+    }),
+    { typed: false },
+  );
+});
+
+it("keeps the ordinary explanation when no browser is starting", async () => {
+  const { input, open, publish, starting, ready } = await startingBrowser();
+  await publish({ ...starting, ownBrowserStarting: undefined });
+  expect(document.body.textContent).toContain("No computer can browse right now.");
+  await typeInto(input, "example.org");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("No computer can browse right now.");
+  await publish(starting);
+  expect(document.body.textContent).not.toContain("No computer can browse");
+  expect(document.body.textContent).toContain("Your computer is starting");
+  expect(document.body.textContent).not.toContain("This page will open");
+  await publish(ready);
+  expect(document.body.textContent).not.toContain("No computer can browse");
+  expect(input.value).toBe("example.org");
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("waits for an updating computer with a browser but leaves an offline one alone", async () => {
+  const { input, open, publish, ready, starting, device } = await startingBrowser();
+  const computer = {
+    ...device,
+    allowedModules: ["browser", "agents"] as typeof device.allowedModules,
+    modules: { browser: { checkedAt: null, detail: null, readiness: "ready" as const } },
+  };
+  const none = { ...starting, ownBrowserStarting: undefined };
+  await publish({ ...none, machines: [{ ...computer, status: "offline", unconfirmed: true }] });
+  expect(document.body.textContent).toContain("No computer can browse right now.");
+  await publish({ ...none, machines: [{ ...computer, status: "updating" }] });
+  expect(document.body.textContent).toContain("Your computer is starting");
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(open).not.toHaveBeenCalled();
+  await publish({ ...ready, machines: [{ ...computer, status: "online" }] });
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "page",
+      guest: true,
+      computerId: device.id,
+      url: "https://example.org/first",
+    }),
+    { typed: true },
+  );
+});
+
+it("asks for a fresh choice when only a hosted profile arrives after Guest", async () => {
+  const { input, open, publish, ready, starting, device } = await startingBrowser();
+  await publish({
+    ...starting,
+    loadedResources: starting.loadedResources.filter((kind) => kind !== "browser-placement"),
+    ownBrowserStarting: undefined,
+  });
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("This page will open");
+  const placement = ready.browserPlacements[0]!;
+  const profile = ready.browserProfiles.find((p) => p.homeRunnerId === placement.runnerId)!;
+  const create = vi
+    .spyOn(HostedBrowser.prototype, "create")
+    .mockRejectedValue(new Error("Open declined"));
+  await publish({
+    ...ready,
+    browserProfiles: [profile],
+    browserPlacements: [
+      {
+        ...placement,
+        hosted: { browserId: "cloud", profileId: profile.id, computerId: device.id },
+      },
+    ],
+  });
+  expect(document.body.textContent).not.toContain("No computer can browse");
+  expect(document.body.textContent).toContain("open the page again");
+  expect(document.body.textContent).not.toContain("This page will open");
+  expect(input.value).toBe("example.org/first");
+  expect(open).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+  await pressEnter(input);
+  expect(create).toHaveBeenCalledExactlyOnceWith("https://example.org/first", true);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each(["own", "updating"])(
+  "releases the %s wait when a different browser is ready",
+  async (kind) => {
+    const { input, open, publish, ready, starting, device } = await startingBrowser();
+    if (kind === "updating") {
+      await publish({
+        ...starting,
+        ownBrowserStarting: undefined,
+        machines: [
+          {
+            ...device,
+            selfRunnerId: "rnr_00000000-0000-4000-8000-000000000090" as typeof device.selfRunnerId,
+            allowedModules: ["browser", "agents"],
+            status: "updating",
+            modules: { browser: { checkedAt: null, detail: null, readiness: "ready" } },
+          },
+        ],
+      });
+    }
+    await typeInto(input, "example.org/first");
+    await pressEnter(input);
+    expect(document.body.textContent).toContain("This page will open");
+    const other = {
+      ...ready,
+      machines: [
+        { ...device, allowedModules: ["browser", "agents"] as typeof device.allowedModules },
+      ],
+    };
+    await publish(other);
+    expect(document.body.textContent).not.toContain("This page will open");
+    expect(document.body.textContent).not.toContain("No computer can browse");
+    expect(input.value).toBe("example.org/first");
+    await publish(ready);
+    expect(open).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["before", "after"])(
+  "keeps the starting browser named %s submission during a partial read",
+  async (order) => {
+    const { input, open, publish, ready, starting, device } = await startingBrowser();
+    const loading = {
+      ...starting,
+      loadedResources: starting.loadedResources.filter((kind) => kind !== "machine"),
+    };
+    await publish({ ...loading, ownBrowserStarting: order === "before" ? true : undefined });
+    await typeInto(input, "example.org/first");
+    await pressEnter(input);
+    if (order === "after") await publish(loading);
+    expect(document.body.textContent).toContain("This page will open");
+    await publish({ ...ready, machines: [{ ...device, allowedModules: ["browser", "agents"] }] });
+    expect(open).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("open the page again");
+  },
+);
+
+it.each(["startup", "machine", "browser-placement"])(
+  "keeps browser availability unknown while %s is pending, even after the deadline",
+  async (pending) => {
+    const { input, open, publish, starting, ready } = await startingBrowser();
+    const idle = { ...starting, ownBrowserStarting: undefined };
+    await publish(idle);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await publish(
+        pending === "startup"
+          ? starting
+          : {
+              ...idle,
+              loadedResources: idle.loadedResources.filter((kind) => kind !== pending),
+            },
+      );
+      expect(document.body.textContent).not.toContain("No computer can browse");
+      expect(document.body.textContent).toContain(
+        pending === "startup" ? "Your computer is starting" : "Checking for a browser",
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(180_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(document.body.textContent).not.toContain("No computer can browse");
+    expect(document.body.textContent).toContain("Couldn’t check for a browser.");
+    await typeInto(input, "example.org");
+    await pressEnter(input);
+    expect(document.body.textContent).not.toContain("No computer can browse");
+    expect(document.body.textContent).toContain("This page didn’t open.");
+    expect(input.value).toBe("example.org");
+    expect(document.body.textContent).not.toContain("This page will open");
+    await publish(ready);
+    expect(open).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["reconnecting", "Connecting to Opensteer…"],
+  ["unreadable places", "Couldn’t check for a browser."],
+  ["placement first", "Checking for a browser"],
+])("reserves the no-computer message for a confirmed absence when %s", async (state, message) => {
+  const { open, publish, starting, ready } = await startingBrowser();
+  const idle = { ...starting, ownBrowserStarting: undefined };
+  await publish(
+    state === "reconnecting"
+      ? { ...idle, connection: "connecting" }
+      : state === "unreadable places"
+        ? { ...idle, unreadableResources: ["browser-placement"] }
+        : { ...ready, browserAvailable: false },
+  );
+  expect(document.body.textContent).not.toContain("No computer can browse");
+  expect(document.body.textContent).toContain(message);
+  await publish(idle);
+  expect(document.body.textContent).toContain("No computer can browse right now.");
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("keeps the address through a reconnect for a fresh press", async () => {
+  const { input, open, publish, ready } = await startingBrowser();
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("This page will open");
+  await publish({ ...ready, connection: "connecting" });
+  expect(document.body.textContent).toContain("This page didn’t open.");
+  expect(document.body.textContent).not.toContain("This page will open");
+  await publish(ready);
+  expect(input.value).toBe("example.org/first");
+  expect(open).not.toHaveBeenCalled();
+  await pressEnter(input);
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ kind: "page", url: "https://example.org/first" }),
+    { typed: true },
+  );
+});
+
+it("explains a new submission while reconnecting and leaves it for a fresh press", async () => {
+  const { input, open, publish, starting, ready } = await startingBrowser();
+  await publish({ ...starting, connection: "connecting", ownBrowserStarting: undefined });
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("Opensteer is reconnecting. Try again in a moment.");
+  await publish(ready);
+  expect(input.value).toBe("example.org/first");
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each(["offline", "deleted"])(
+  "explains a saved profile that is %s while another browser starts",
+  async (state) => {
+    const { input, open, publish, starting, ready, device } = await startingBrowser();
+    const profile = ready.browserProfiles.find((p) => p.homeRunnerId === device.selfRunnerId)!;
+    await act(async () => {
+      client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
+    });
+    await publish({
+      ...starting,
+      browserProfiles: state === "offline" ? [profile] : [],
+      machines: [{ ...device, allowedModules: ["browser", "agents"], status: "offline" }],
+    });
+    await typeInto(input, "example.org/first");
+    await pressEnter(input);
+    expect(document.body.textContent).toContain(
+      state === "offline"
+        ? `${profile.name} is on ${device.name}, which is offline.`
+        : "isn’t available anymore. Choose another profile.",
+    );
+    await publish(ready);
+    expect(input.value).toBe("example.org/first");
+    expect(open).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  "late placement",
+  "late machine update",
+  "other computer only",
+  "read failed",
+  "cancel",
+  "new submission",
+])("checks the submitted profile across separate browser updates (%s)", async (last) => {
+  const { input, open, publish, ready, starting, device } = await startingBrowser();
+  const profile = ready.browserProfiles.find((p) => p.homeRunnerId === device.selfRunnerId)!;
+  const computer = {
+    ...device,
+    allowedModules: (last !== "late machine update"
+      ? ["browser"]
+      : ["browser", "agents"]) as typeof device.allowedModules,
+    modules: { browser: { checkedAt: null, detail: null, readiness: "ready" as const } },
+    status: last !== "late machine update" ? ("online" as const) : ("updating" as const),
+  };
+  await act(async () => {
+    client.browserPreferences.pickBrowser({ kind: "profile", profileId: profile.id });
+  });
+  const before = {
+    ...starting,
+    ownBrowserStarting: last !== "late machine update" ? (true as const) : undefined,
+    machines: [computer],
+    browserProfiles: [profile],
+  };
+  await publish(before);
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("This page will open");
+  const otherId = "rnr_00000000-0000-4000-8000-000000000090";
+  const other = {
+    ...device,
+    id: otherId as typeof device.id,
+    selfRunnerId: otherId as typeof device.selfRunnerId,
+    allowedModules: ["browser", "agents"] as typeof device.allowedModules,
+    name: "Second computer",
+  };
+  const second = { ...ready.browserPlacements[0]!, runnerId: other.selfRunnerId! };
+  const reply = Promise.withResolvers<void>();
+  if (last !== "late machine update") {
+    const both = {
+      ...before,
+      browserAvailable: true,
+      browserPlacements: [second],
+      machines: [computer, other],
+    };
+    const refresh = vi.spyOn(client, "refresh").mockReturnValue(reply.promise);
+    await publish(both);
+    expect(document.body.textContent).toContain("This page will open");
+    const checking = { ...both, ownBrowserStarting: undefined };
+    await publish(checking);
+    await publish({ ...checking, machines: [...checking.machines] });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ resources: ["browser-placement"] });
+    if (last === "new submission") {
+      await publish(before);
+      await typeInto(input, "example.org/second");
+      await pressEnter(input);
+      await act(async () => reply.reject(new Error("Earlier read interrupted")));
+      expect(document.body.textContent).toContain("This page will open");
+      expect(input.value).toBe("example.org/second");
+      await click(element(".start-page__quiet button"));
+      await publish(ready);
+      expect(open).not.toHaveBeenCalled();
+      return;
+    }
+    if (last === "cancel" || last === "read failed" || last === "other computer only") {
+      if (last === "cancel") await click(element(".start-page__quiet button"));
+      await act(async () => {
+        if (last === "other computer only") reply.resolve();
+        else reply.reject(new Error("Read interrupted"));
+      });
+      expect(document.body.textContent).not.toContain("This page will open");
+      if (last !== "cancel") expect(document.body.textContent).toContain("open the page again");
+      else expect(document.body.textContent).not.toContain("open the page again");
+      expect(input.value).toBe("example.org/first");
+      await publish(ready);
+      expect(open).not.toHaveBeenCalled();
+      return;
+    }
+  } else {
+    await publish({ ...ready, machines: [computer], browserProfiles: [profile] });
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("This page will open");
+  const after = {
+    ...ready,
+    browserProfiles: [profile],
+    machines: [{ ...computer, status: "online" as const }, other],
+    browserPlacements: [...ready.browserPlacements, second],
+  };
+  await publish(after);
+  await act(async () => reply.resolve());
+  await publish({ ...after, browserPlacements: [...after.browserPlacements] });
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "page",
+      profileId: profile.id,
+      url: "https://example.org/first",
+    }),
+    { typed: true },
+  );
+});
+
+it("checks the unchanged browser list when only the other computer is online at the end of startup", async ({
+  onTestFinished,
+}) => {
+  let starting = true;
+  let otherOnline = false;
+  let reads = 0;
+  let http!: HttpHostClient;
+  await openStartPage({
+    hostClient: (source) => {
+      const home = new MockPersonalHost(source);
+      onTestFinished(() => home.dispose());
+      http = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        capabilities: [],
+        webSocketFactory: home.connect,
+        fetch: async (input, init) => {
+          const response = await home.fetch(input, init);
+          if (
+            !new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith(
+              "/resources.detail.get",
+            )
+          )
+            return response;
+          const result = await response.json();
+          const data = result.data?.data;
+          if (data?.kind === "browser-availability") {
+            data.available = otherOnline;
+            if (starting) data.ownBrowserStarting = true;
+          }
+          if (data?.kind === "browser-placement") {
+            reads++;
+            if (!otherOnline) data.placements = [];
+          }
+          return Response.json(result);
+        },
+      });
+      return http;
+    },
+  });
+  await until("The Home never reported startup", () =>
+    expect(document.body.textContent).toContain("Your computer is starting"),
+  );
+  const open = vi.spyOn(http, "openTab").mockRejectedValue(new Error("Open declined"));
+  const input = element<HTMLInputElement>(".start-page__input");
+  await typeInto(input, "example.org/first");
+  await pressEnter(input);
+  expect(document.body.textContent).toContain("This page will open");
+  otherOnline = true;
+  await act(async () => http.refresh({ resources: ["browser-placement", "browser-availability"] }));
+  expect(http.getSnapshot().browserPlacements.some((p) => p.available)).toBe(true);
+  expect(document.body.textContent).toContain("This page will open");
+  // Only availability changes. The other browser is still at the installed revision.
+  const installed = reads;
+  starting = false;
+  await act(async () => http.refresh({ resources: ["browser-availability"] }));
+  await until("The page still expects its computer", () =>
+    expect(document.body.textContent).toContain("open the page again"),
+  );
+  expect(reads).toBe(installed + 1);
+  expect(input.value).toBe("example.org/first");
+  expect(open).not.toHaveBeenCalled();
 });

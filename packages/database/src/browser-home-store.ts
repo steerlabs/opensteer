@@ -1,5 +1,6 @@
 import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
+import { lendsOnlyItsBrowser } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { databaseOperationOptions } from "./operation-budget.js";
@@ -25,6 +26,15 @@ function browserRunners(database: Kysely<DatabaseSchema>, ownerId: UserId) {
         ]),
       ]),
     );
+}
+
+/** The browser that runs beside a Cloud Computer's Home, once it has enrolled. */
+export async function ownBrowserRunner(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<RunnerId | undefined> {
+  const runners = await browserRunners(database, ownerId).orderBy("id").execute();
+  return runners.find((runner) => lendsOnlyItsBrowser(runner.allowedModules))?.id;
 }
 
 /** Offline owner-enrolled computers remain eligible. */

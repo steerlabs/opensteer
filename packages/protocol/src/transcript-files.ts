@@ -17,6 +17,26 @@ import {
 
 export const transcriptFilePreviewMaxBytes = 512 * 1024;
 export const transcriptFileContentMaxBytes = 32 * 1024 * 1024;
+export const pageAddressMaxLength = 4096;
+export const pageAddressMaxCount = 50;
+export const pageAddressMaxTotal = 16_384;
+const PageLinksSchema = z.object({
+  addresses: z
+    .array(
+      z
+        .string()
+        .max(pageAddressMaxLength)
+        .regex(/^https?:\/\/[!-~]+$/u),
+    )
+    .max(pageAddressMaxCount)
+    .refine(
+      (addresses) =>
+        addresses.reduce((sum, address) => sum + address.length, 0) <= pageAddressMaxTotal,
+    ),
+  more: z.number().int().min(0).max(transcriptFilePreviewMaxBytes),
+  tooLong: z.boolean().optional(),
+});
+export type PageLinks = z.infer<typeof PageLinksSchema>;
 export const TranscriptFileOpenInputSchema = z.strictObject({
   threadId: ThreadIdSchema.nullable(),
   source: FileSourceSchema,
@@ -74,6 +94,7 @@ const fileOpen = <T extends z.ZodType>(resource: T) =>
                 new TextEncoder().encode(value).byteLength <= transcriptFilePreviewMaxBytes,
             ),
           truncated: z.boolean(),
+          pageLinks: PageLinksSchema.optional(),
         }),
         z.object({ kind: z.literal("image"), image: ImageUrlSchema }),
         z.object({ kind: z.literal("download") }),

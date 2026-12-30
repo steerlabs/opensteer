@@ -5,6 +5,7 @@ import {
   classifyChatGptUsageLimit,
   freeModelUsedUp,
   harnessUsageLimitFailureCode,
+  includedAiProvider,
   isFreeModel,
   parseUsageLimitResetAt,
 } from "@opensteer/core";
@@ -28,6 +29,7 @@ export interface UsageLimitRecoveryModel {
   readonly chatGptKind: "workspace" | "personal" | null;
   /** The free model of a first task is used up, and the person has no AI of their own yet. */
   readonly needsOwnAi?: boolean;
+  readonly included?: "week" | "ended";
   readonly title: string;
   /** When it resets or goes on; null when nothing says. */
   readonly timing: string | null;
@@ -116,6 +118,40 @@ export function usageLimitRecoveryModel(input: {
     message: run.error.message,
   });
 
+  const included =
+    run.error.message === "INCLUDED_AI_LIMIT"
+      ? "week"
+      : run.error.message === "INCLUDED_AI_ENDED"
+        ? "ended"
+        : undefined;
+  // A run names the account, the task names its provider. Only the included account
+  // can run this provider. Never infer it from an error or a missing account.
+  if (
+    included &&
+    run.harnessInstanceId === thread.harnessInstanceId &&
+    thread.modelSelection.providerId === includedAiProvider
+  )
+    return {
+      runId,
+      included,
+      driverKind: null,
+      chatGptKind: null,
+      needsOwnAi: true,
+      title:
+        included === "week" ? "You’ve used this week’s included AI." : "Included AI has ended.",
+      detail:
+        included === "week"
+          ? "It resets Thursday at 18:00 UTC. You can also choose your own AI in Settings → AI. Your provider bills API use separately."
+          : "Choose your own AI in Settings → AI to continue. Your provider bills API use separately.",
+      timing: null,
+      resetAt: null,
+      resetPassed: false,
+      canSchedule: false,
+      scheduled: false,
+      resuming: false,
+      resumeActionLabel: null,
+      holdsMessages: false,
+    };
   const free = isFreeModel(thread.modelSelection);
   const ownAi = input.placements.some(
     (option) =>
@@ -192,7 +228,8 @@ export function usageLimitRecoveryModel(input: {
 }
 
 export interface UsageLimitAction {
-  readonly kind: "resume" | "sign-in" | "copy-request" | "manage-usage" | "switch-account";
+  readonly kind:
+    "wait" | "resume" | "sign-in" | "add-key" | "copy-request" | "manage-usage" | "switch-account";
   readonly label: string;
   /** The one step that gets the task going again; the rest stand back. */
   readonly primary: boolean;
@@ -204,10 +241,33 @@ export function usageLimitActions(
   reader: {
     readonly canRespond: boolean;
     readonly copied: boolean;
+    readonly plansBlocked?: boolean;
     /** The account `usageLimitAlternative` found, by name. */
     readonly switchTo: string | null;
   },
 ): readonly UsageLimitAction[] {
+  if (model.included)
+    return reader.canRespond
+      ? [
+          ...(model.included === "week"
+            ? [{ kind: "wait", label: "Wait", primary: true } as const]
+            : []),
+          ...(reader.plansBlocked
+            ? []
+            : [
+                {
+                  kind: "sign-in",
+                  label: "Sign in with your plan",
+                  primary: model.included === "ended",
+                } as const,
+              ]),
+          {
+            kind: "add-key",
+            label: "Add a key",
+            primary: model.included === "ended" && !!reader.plansBlocked,
+          },
+        ]
+      : [];
   if (model.resuming) return [];
   const resume = reader.canRespond ? model.resumeActionLabel : null;
   return [

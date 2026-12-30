@@ -1,3 +1,5 @@
+import { agreementFor } from "./before-you-start.js";
+import { includedWindow, issueGrant } from "./included-ai.js";
 import { randomUUID } from "node:crypto";
 import {
   accountCloudComputerBillingPortalPath,
@@ -7,6 +9,7 @@ import {
   accountCloudComputerPath,
   cloudComputerOfferPath,
 } from "@opensteer/control-plane-protocol";
+import { aiPlanMakers } from "@opensteer/core";
 import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
@@ -18,7 +21,7 @@ import {
 } from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { operateCloudComputers } from "./operator-entry.js";
-import { runCloudComputerOperator } from "./operator.js";
+import { operatorAction, runCloudComputerOperator } from "./operator.js";
 import { CloudComputerStore } from "./store.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
@@ -90,6 +93,538 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
       state: "active",
       billingStatus: "active",
     });
+  });
+
+  it("says until when it is free only for one made since that began", async () => {
+    const [before, since] = [await f.createAccount(), await f.createAccount()];
+    const dateOf = (time: Date) => time.toISOString().slice(0, 10);
+    const early = await operator("give", before.id);
+    f.now = new Date(+f.now + 3 * day);
+    const from = dateOf(f.now);
+    const late = await operator("give", since.id);
+    const preview = {
+      contact: "help@example.com",
+      extraUsdADay: 5,
+      freeUntil: dateOf(new Date(+f.now + 60 * day)),
+      from,
+    };
+    const store = new CloudComputerStore(f.database, {
+      ...f.cloudOptions,
+      config: { ...f.config, preview },
+    });
+    expect(await store.previewOf(early.id)).toBeNull();
+    expect(await store.previewOf(late.id)).toEqual({
+      ...preview,
+      ownBrowser: false,
+      freeUntil: new Date(+f.now + 56 * day).toISOString(),
+    });
+    // Without the setting nobody's page speaks of it.
+    expect(await cloud.previewOf(late.id)).toBeNull();
+  });
+
+  it("refuses a gift later than the included limit and records the person's own 18 UTC end", async () => {
+    f.now = new Date("2030-01-17T19:01:00Z");
+    const owner = await f.createAccount();
+    expect(() => includedWindow({ from: "2030-01-04", freeUntil: "2030-03-15" })).toThrow();
+    expect(() => includedWindow({ from: "2030-01-03", freeUntil: "2030-02-28" })).toThrow(
+      /ten weeks/,
+    );
+    const settings = includedWindow({ from: "2030-01-03", freeUntil: "2030-03-14" });
+    expect(+settings.from / 1000).toBe(1893693600);
+    expect(settings.until.toISOString()).toBe("2030-03-14T18:00:00.000Z");
+    const store = new CloudComputerStore(database, {
+      ...f.cloudOptions,
+      config: {
+        ...f.config,
+        preview: {
+          from: "2030-01-03",
+          freeUntil: "2030-03-14",
+          contact: "help@example.com",
+          extraUsdADay: 5,
+          includedAi: true,
+        },
+        includedAi: {
+          ...settings,
+          origin: "https://10.0.0.1:4000",
+          ca: "test",
+          signingSecret: "12".repeat(32),
+        },
+      },
+    });
+    const full = await store.give((await f.createAccount()).id);
+    expect((await store.previewOf(full.id))?.freeUntil).toBe(settings.until.toISOString());
+    f.now = new Date(+f.now + day);
+    await expect(store.give(owner.id)).rejects.toThrow(/shorten.*days.*included AI/i);
+    expect(await store.browserOnly.computerEndsAt(owner.id)).toBeNull();
+    await database
+      .updateTable("admissionSettings")
+      .where("what", "=", "computer")
+      .set({ days: 14 })
+      .execute();
+    try {
+      const gift = await store.give(owner.id);
+      expect((await store.previewOf(gift.id))?.freeUntil).toBe("2030-02-01T18:00:00.000Z");
+    } finally {
+      await database
+        .updateTable("admissionSettings")
+        .where("what", "=", "computer")
+        .set({ days: 56 })
+        .execute();
+    }
+  });
+
+  it("keeps free models off without implicitly disabling plan sign-in on a gift", async () => {
+    const owner = await f.createAccount();
+    const { id } = await operator("give", owner.id);
+    const home = await insertMacDeployment(database, owner.id);
+    const answer = (previewFrom: Date | undefined, readsIncludedAi = true, makers?: string[]) =>
+      new MainComputerLeaseStore(database, {
+        now: () => f.now,
+        previewFrom,
+        aiPlansOff: previewFrom && makers ? { from: previewFrom, makers } : undefined,
+      }).renew(
+        bearer(home.credential),
+        { ...renewal(home), mainComputer: { kind: "cloud-computer", name: "Fixture" } },
+        { offersCloudComputer: false, readsAiPlans: true, readsIncludedAi },
+      );
+    const computer = () => database.updateTable("cloudComputers").where("id", "=", id);
+    await computer()
+      .set({
+        deploymentId: home.host.deploymentId,
+        hostKeyFingerprint: home.host.fingerprint,
+        personalLinux: true,
+        state: "active",
+        billingStatus: "active",
+      })
+      .execute();
+    expect(await answer(undefined)).not.toHaveProperty("includedAi");
+    expect(await answer(new Date(+f.now + day))).not.toHaveProperty("includedAi");
+    expect(await answer(f.now, false)).not.toHaveProperty("includedAi");
+    const off = await answer(f.now);
+    expect(off).toMatchObject({ status: "current", includedAi: "key-only" });
+    expect(off).not.toHaveProperty("aiPlansOff");
+    expect(await answer(f.now, true, ["claude"])).toMatchObject({
+      includedAi: "key-only",
+      aiPlansOff: ["claude"],
+    });
+    await computer().set({ stripeSubscriptionId: "sub_paid_fixture" }).execute();
+    expect(await answer(f.now)).not.toHaveProperty("includedAi");
+    expect(await answer(f.now)).not.toHaveProperty("aiPlansOff");
+  });
+
+  it("shows a morning gift and its agreement from midnight but issues no grant before 18 UTC", async () => {
+    f.now = new Date("2030-01-03T10:00:00Z");
+    const owner = await f.createAccount();
+    const preview = {
+      from: "2030-01-03",
+      freeUntil: "2030-03-14",
+      contact: "help@example.com",
+      extraUsdADay: 5,
+    };
+    const includedAi = {
+      from: new Date("2030-01-03T18:00:00Z"),
+      until: new Date("2030-03-14T18:00:00Z"),
+      origin: "https://10.0.0.1:4000",
+      ca: "test only",
+      signingSecret: "12".repeat(32),
+    };
+    const store = new CloudComputerStore(database, {
+      ...f.cloudOptions,
+      config: { ...f.config, preview: { ...preview, includedAi: true }, includedAi },
+    });
+    const { id } = await store.give(owner.id);
+    const home = await insertMacDeployment(database, owner.id);
+    await database
+      .updateTable("cloudComputers")
+      .where("id", "=", id)
+      .set({
+        deploymentId: home.host.deploymentId,
+        hostKeyFingerprint: home.host.fingerprint,
+        personalLinux: true,
+        state: "active",
+        billingStatus: "active",
+      })
+      .execute();
+    const off = new CloudComputerStore(database, {
+      ...f.cloudOptions,
+      config: { ...f.config, preview },
+    });
+    for (const account of [off, store]) {
+      expect((await account.previewOf(id))?.freeUntil).toBe("2030-02-28T18:00:00.000Z");
+      expect(await account.beforeStart(owner.id)).toMatchObject({ id, agreedTo: null });
+      expect(await account.heldDeployment(owner.id)).toBe(home.host.deploymentId);
+    }
+    const answer = (previewFrom: Date | undefined) =>
+      new MainComputerLeaseStore(database, {
+        now: () => f.now,
+        includedAi,
+        previewFrom,
+      }).renew(
+        bearer(home.credential),
+        {
+          ...renewal(home),
+          workReady: true,
+          mainComputer: { kind: "cloud-computer", name: "Fixture" },
+        },
+        { offersCloudComputer: false, readsAiPlans: true, readsIncludedAi: true },
+      );
+    await store.browserOnly.agree(owner.id, agreementFor(true).version, f.now);
+    const midnight = new Date(preview.from);
+    expect(await answer(midnight)).toMatchObject({ includedAi: "waiting" });
+    f.now = new Date(+includedAi.from - 1);
+    expect(await answer(undefined)).toMatchObject({ includedAi: "waiting" });
+    f.now = includedAi.from;
+    expect(await answer(midnight)).toMatchObject({
+      includedAi: expect.stringContaining("ia1." + id + "."),
+    });
+  });
+
+  it("issues only the new agreement's ticket to a capable Home until suspension", async () => {
+    f.now = new Date("2030-01-10T18:00:00Z");
+    const owner = await f.createAccount();
+    const { id } = await operator("give", owner.id);
+    const home = await insertMacDeployment(database, owner.id);
+    const setState = (state: "active" | "suspended") =>
+      database
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({
+          deploymentId: home.host.deploymentId,
+          hostKeyFingerprint: home.host.fingerprint,
+          personalLinux: true,
+          state,
+          billingStatus: "active",
+        })
+        .execute();
+    await setState("active");
+    const includedAi = {
+      from: f.now,
+      until: new Date(+f.now + day),
+      origin: "https://10.0.0.1:4000",
+      ca: "test only",
+      signingSecret: "12".repeat(32),
+    };
+    const answer = (settings = includedAi, readsIncludedAi = true, previewFrom?: Date) =>
+      new MainComputerLeaseStore(database, {
+        now: () => f.now,
+        includedAi: settings,
+        previewFrom,
+      }).renew(
+        bearer(home.credential),
+        {
+          ...renewal(home),
+          workReady: true,
+          mainComputer: { kind: "cloud-computer", name: "Fixture" },
+        },
+        { offersCloudComputer: false, readsAiPlans: true, readsIncludedAi },
+      );
+    expect(await answer(includedAi, false)).not.toHaveProperty("includedAi");
+    expect(await answer({ ...includedAi, from: new Date(+f.now + day) })).not.toHaveProperty(
+      "includedAi",
+    );
+    // A morning gift waits for the first grant without enabling free models.
+    expect(
+      await answer({ ...includedAi, from: new Date(+f.now + 60_000) }, true, f.now),
+    ).toMatchObject({ includedAi: "waiting" });
+    expect(await answer()).toMatchObject({ includedAi: "waiting" });
+    await cloud.browserOnly.agree(owner.id, agreementFor(false).version, f.now);
+    const upgraded = new CloudComputerStore(database, {
+      ...f.cloudOptions,
+      config: {
+        ...f.config,
+        includedAi,
+        preview: {
+          from: "2030-01-10",
+          freeUntil: "2030-01-11",
+          contact: "help@example.com",
+          extraUsdADay: 5,
+          includedAi: true,
+        },
+      },
+    });
+    expect((await upgraded.beforeStart(owner.id))?.agreedTo).toBe(agreementFor(false).version);
+    expect(await upgraded.heldDeployment(owner.id)).toBeNull();
+    expect(await answer()).toMatchObject({ includedAi: "waiting" });
+    // Without the AI it stays a no, whatever is said of a browser. With it, both texts are a yes.
+    await cloud.browserOnly.agree(owner.id, agreementFor(false, true).version, f.now);
+    expect(await answer()).toMatchObject({ includedAi: "waiting" });
+    await cloud.browserOnly.agree(owner.id, agreementFor(true, true).version, f.now);
+    expect(await answer()).toMatchObject({
+      includedAi: expect.stringContaining("ia1." + id + "."),
+    });
+    await cloud.browserOnly.agree(owner.id, agreementFor(true).version, f.now);
+    const lease = await answer();
+    expect(lease).toMatchObject({ includedAi: expect.stringContaining("ia1." + id + ".") });
+    expect(lease).not.toHaveProperty("aiPlansOff");
+    expect(JSON.stringify(lease)).not.toContain(includedAi.signingSecret);
+    expect(await answer({ ...includedAi, until: f.now })).toMatchObject({ includedAi: "ended" });
+    const personal = async (days: number) =>
+      database
+        .updateTable("admissions")
+        .where("accountId", "=", owner.id)
+        .where("what", "=", "computer")
+        .set({ endsAt: new Date(+includedAi.from + days * day) })
+        .execute();
+    f.now = new Date(+includedAi.until - 120_000);
+    for (const days of [1, 3]) {
+      await personal(days);
+      const reply = await answer({ ...includedAi, until: new Date(+includedAi.from + 2 * day) });
+      if (!("includedAi" in reply) || typeof reply.includedAi !== "string")
+        throw new Error("Missing grant");
+      const grant = JSON.parse(reply.includedAi) as { token: string };
+      expect(Number(grant.token.split(".")[3])).toBe(
+        (+f.now + (days === 1 ? 120_000 : 600_000)) / 1000,
+      );
+      expect((await upgraded.previewOf(id))?.freeUntil).toBe(includedAi.until.toISOString());
+    }
+    await personal(3);
+    const clipped = await answer();
+    if (!("includedAi" in clipped) || typeof clipped.includedAi !== "string")
+      throw new Error("Missing grant");
+    expect(Number((JSON.parse(clipped.includedAi) as { token: string }).token.split(".")[3])).toBe(
+      +includedAi.until / 1000,
+    );
+    await setState("suspended");
+    expect(await answer()).toMatchObject({ includedAi: "ended" });
+  });
+
+  it("signs a grant in the relay's format and clips it to the last second", () => {
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("hex");
+    const id = "cc_00000000-0000-4000-8000-000000000001";
+    expect(issueGrant(key, id, 1894298400, 1894308400).split(".").at(-1)).toBe(
+      "23Rbddx3ipJn_9NNPu9BBN1G8XrXMWHLc6dxYoE-Z3c",
+    );
+    expect(issueGrant(key, id, 1894298400, 1894298402).split(".")[3]).toBe("1894298402");
+  });
+
+  it("takes plan sign-ins off computers made since a day, and touches no other Opensteer", async () => {
+    const readsAiPlans = { offersCloudComputer: false, readsAiPlans: true } as const;
+    const onCloud = async (computer: { id: never } | null, patch: object = {}) => {
+      const mac = await insertMacDeployment(database, (await f.createAccount()).id);
+      if (computer)
+        await database
+          .updateTable("cloudComputers")
+          .set({
+            deploymentId: mac.host.deploymentId,
+            hostKeyFingerprint: mac.host.fingerprint,
+            ...patch,
+          })
+          .where("id", "=", computer.id)
+          .execute();
+      return mac;
+    };
+    const early = await operator("give", (await f.createAccount()).id);
+    f.now = new Date(+f.now + 3 * day);
+    const late = await operator("give", (await f.createAccount()).id);
+    const makers = [...aiPlanMakers];
+    const leases = new MainComputerLeaseStore(database, {
+      now: () => f.now,
+      aiPlansOff: { makers, from: f.now },
+    });
+    const answer = (
+      at: Awaited<ReturnType<typeof onCloud>>,
+      said?: { offersCloudComputer: false },
+    ) => leases.renew(bearer(at.credential), renewal(at), said ?? readsAiPlans);
+
+    const hosted = await onCloud(late);
+    expect(await answer(hosted)).toMatchObject({ status: "current", aiPlansOff: makers });
+    // An older Home would refuse the whole lease for a field it doesn't know.
+    expect(await answer(hosted, { offersCloudComputer: false })).not.toHaveProperty("aiPlansOff");
+    // Made before that day, as the owner's; on a Mac; on somebody's own server.
+    expect(await answer(await onCloud(early))).not.toHaveProperty("aiPlansOff");
+    const own = await onCloud(null);
+    expect(await answer(own)).not.toHaveProperty("aiPlansOff");
+    await database
+      .updateTable("deployments")
+      .set({ mainComputerKind: null, mainComputerName: null, mainComputerSeenAt: null })
+      .where("id", "=", own.host.deploymentId)
+      .execute();
+    expect(await answer(own)).not.toHaveProperty("aiPlansOff");
+    // Opensteer moved off the hosted one, back to a Mac.
+    await database
+      .updateTable("cloudComputers")
+      .set({ leftAt: f.now })
+      .where("id", "=", late.id)
+      .execute();
+    expect(await answer(hosted)).not.toHaveProperty("aiPlansOff");
+  });
+
+  it("lets nobody into a computer given since a day before they agreed, and keeps to what and when", async () => {
+    const preview = {
+      contact: "help@example.com",
+      extraUsdADay: 5,
+      freeUntil: "2099-01-01",
+      from: new Date(+f.now + 3 * day).toISOString().slice(0, 10),
+    };
+    const store = new CloudComputerStore(database, {
+      ...f.cloudOptions,
+      config: { ...f.config, preview },
+    });
+    const [owner, person, neighbour] = [
+      await f.createAccount(),
+      await f.createAccount(),
+      await f.createAccount(),
+    ];
+    const early = await operator("give", owner.id);
+    f.now = new Date(+f.now + 3 * day);
+    const late = await operator("give", person.id);
+    const opensteerOf = async (who: Person, computer: { id: never } | null) => {
+      const { host } = await insertMacDeployment(database, who.id);
+      if (computer)
+        await database
+          .updateTable("cloudComputers")
+          .set({ deploymentId: host.deploymentId, hostKeyFingerprint: host.fingerprint })
+          .where("id", "=", computer.id)
+          .execute();
+      return host.deploymentId;
+    };
+    const [theirs, ownersOwn, mac] = [
+      await opensteerOf(person, late),
+      await opensteerOf(owner, early),
+      await opensteerOf(neighbour, null),
+    ];
+
+    // Made before that day, on a Mac, or with the setting empty: no text, and every way in open.
+    for (const [who, where] of [
+      [owner, ownersOwn],
+      [neighbour, mac],
+    ] as const) {
+      expect(await store.beforeStart(who.id)).toBeNull();
+      await expect(store.requireAgreed(who.id, where)).resolves.toBeUndefined();
+    }
+    expect(await cloud.beforeStart(person.id)).toBeNull();
+    await expect(cloud.requireAgreed(person.id, theirs)).resolves.toBeUndefined();
+
+    const given = f.now;
+    expect(await store.beforeStart(person.id)).toEqual({
+      agreedTo: null,
+      deploymentId: theirs,
+      given,
+      id: late.id,
+      ownBrowser: false,
+    });
+    await expect(store.requireAgreed(person.id, theirs)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Opensteer website"),
+    });
+    // The computer itself goes on being made. Only going in waits, and every app says what for.
+    const toldToAgree = [
+      {
+        id: late.id,
+        reason: expect.stringContaining("Opensteer website"),
+        status: "needs_attention",
+      },
+    ];
+    expect(await store.listForAccount(person.id)).toMatchObject(toldToAgree);
+    expect(await store.listForDirectory(person.id)).toMatchObject(toldToAgree);
+    expect(await store.show(late.id, person.id)).toMatchObject(toldToAgree[0]!);
+    expect(await store.heldDeployment(person.id)).toBe(theirs);
+    for (const who of [owner, neighbour]) expect(await store.heldDeployment(who.id)).toBeNull();
+    const told = async (who: Person) =>
+      JSON.stringify(await store.listForAccount(who.id)).includes("Opensteer website");
+    expect(await told(person)).toBe(true);
+    expect(await told(owner)).toBe(false);
+
+    f.now = new Date(+f.now + day);
+    await store.browserOnly.agree(person.id, "first", given);
+    expect(await store.browserOnly.agreed(person.id)).toEqual({ terms: "first", at: f.now });
+    expect(await store.operatorShow(late.id)).toMatchObject({
+      agreed: { terms: "first", at: f.now },
+    });
+    await expect(store.requireAgreed(person.id, theirs)).resolves.toBeUndefined();
+    expect(await store.heldDeployment(person.id)).toBeNull();
+    expect(await told(person)).toBe(false);
+
+    // Their own day, where they have one, wherever it is named; agreeing leaves it as it is.
+    expect(await store.previewOf(late.id)).toEqual({
+      ...preview,
+      ownBrowser: false,
+      freeUntil: new Date(+given + 56 * day).toISOString(),
+    });
+    // A computer given before individual end dates uses the date in the settings.
+    await database
+      .updateTable("admissions")
+      .set({ endsAt: null })
+      .where("accountId", "=", person.id)
+      .where("what", "=", "computer")
+      .execute();
+    expect(await store.previewOf(late.id)).toEqual({ ...preview, ownBrowser: false });
+    const endsAt = new Date("2099-02-03T12:00:00.000Z");
+    await database
+      .updateTable("admissions")
+      .set({ endsAt })
+      .where("accountId", "=", person.id)
+      .where("what", "=", "computer")
+      .execute();
+    const theirDay = { ...preview, ownBrowser: false, freeUntil: endsAt.toISOString() };
+    expect(await store.previewOf(late.id)).toEqual(theirDay);
+    expect(await store.previewOf(early.id)).toBeNull();
+
+    // Another version is kept with its own moment, and nobody else's row is touched.
+    f.now = new Date(+f.now + day);
+    await store.browserOnly.agree(person.id, "second", given);
+    expect(await store.browserOnly.agreed(person.id)).toEqual({ terms: "second", at: f.now });
+    expect(await store.previewOf(late.id)).toEqual(theirDay);
+    expect(await store.browserOnly.agreed(owner.id)).toBeNull();
+    // Their Opensteer moved off it, to a Mac: nothing comes before that.
+    await database
+      .updateTable("cloudComputers")
+      .set({ leftAt: f.now })
+      .where("id", "=", late.id)
+      .execute();
+    expect(await store.beforeStart(person.id)).toBeNull();
+  });
+
+  it("takes the agreement of whoever waited, agreed or was invited before, and keeps the invitation", async () => {
+    const { browserOnly } = cloud;
+    const rowOf = (who: Person) =>
+      database
+        .selectFrom("admissions")
+        .selectAll()
+        .where("accountId", "=", who.id)
+        .where("what", "=", "computer")
+        .executeTakeFirstOrThrow();
+    const [waited, invited] = [await f.createAccount(), await f.createAccount()];
+
+    // In line first, then given a computer.
+    await browserOnly.line(waited.id, "computer", true);
+    expect(await browserOnly.place(waited.id, "computer")).not.toBeNull();
+    const given = new Date(+f.now + day);
+    const first = new Date(+given + day);
+    f.now = first;
+    await browserOnly.agree(waited.id, "first", given);
+    expect(await rowOf(waited)).toMatchObject({
+      agreedTo: "first",
+      enteredAt: first,
+      invitedAt: given,
+      invitedUntil: first,
+      waitingSince: null,
+    });
+    expect(await browserOnly.place(waited.id, "computer")).toBeNull();
+
+    // Agreed before, to an older version.
+    f.now = new Date(+first + day);
+    await browserOnly.agree(waited.id, "second", given);
+    expect(await browserOnly.agreed(waited.id)).toEqual({ terms: "second", at: f.now });
+    expect(await rowOf(waited)).toMatchObject({ invitedAt: given, invitedUntil: first });
+
+    // Invited before they agreed to anything: the invitation and their last day stay as they are.
+    const theirs = {
+      endsAt: new Date(+first + 56 * day),
+      invitedAt: first,
+      invitedUntil: new Date(+first + 30 * day),
+    };
+    await database
+      .insertInto("admissions")
+      .values({
+        ...theirs,
+        accountId: invited.id,
+        email: `${invited.id}@example.test`,
+        what: "computer",
+      })
+      .execute();
+    await browserOnly.agree(invited.id, "first", given);
+    expect(await rowOf(invited)).toMatchObject({ ...theirs, agreedTo: "first", enteredAt: f.now });
   });
 
   it("goes to nobody twice, to no stranger, and not beyond the room there is", async () => {
@@ -444,7 +979,11 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     const { id } = await operator("give", person.id);
     expect(await operator("take-back", id)).toEqual({ id, given: false });
     // The same word again moves no date.
-    const until = new Date(+f.now + 30 * day).toISOString();
+    const keptUntil = async () => {
+      const end = (await cloud.browserOnly.computerEndsAt(person.id))!;
+      return new Date(end.setUTCHours(24, 0, 0, 0) + 30 * day);
+    };
+    const until = (await keptUntil()).toISOString();
     f.now = new Date(+f.now + 29 * day);
     expect(await operator("take-back", id)).toEqual({ id, given: false });
     await pass();
@@ -468,7 +1007,7 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     expect(back).not.toHaveProperty("lapseDeletesAt");
 
     await operator("take-back", id);
-    f.now = new Date(+f.now + 30 * day);
+    f.now = await keptUntil();
     await pass();
     expect(await cloud.operatorShow(id)).toMatchObject({
       state: "deleted",
@@ -623,6 +1162,8 @@ integration("the operator's command as it is shipped", () => {
   };
   const env: NodeJS.ProcessEnv = {
     NODE_ENV: "test",
+    OPENSTEER_OPERATOR_ID: "test-operator",
+    OPENSTEER_OPERATOR_REASON: "test request",
     OPENSTEER_CONTROL_PLANE_PUBLIC_URL: f.publicOrigin.origin,
     OPENSTEER_PORTAL_ORIGIN: f.portalOrigin.origin,
     OPENSTEER_PERSONAL_ACCOUNT_LINK_OPERATION_KEY: Buffer.alloc(32, 3).toString("base64url"),
@@ -641,6 +1182,133 @@ integration("the operator's command as it is shipped", () => {
       Object.entries(files).map(([key, value]) => ["OPENSTEER_CLOUD_COMPUTER_" + key, value]),
     ),
   };
+
+  it("keeps only the action and opaque target from the command", () => {
+    for (const read of [
+      "list",
+      "show",
+      "egress-list",
+      "invitations",
+      "backup-list",
+      "lease-show",
+      "home-releases",
+      "checkout-list",
+      "browser-only list",
+    ])
+      expect(operatorAction(read.split(" "))).toBeUndefined();
+    expect(operatorAction(["give", "someone@example.test", "someone@example.test"])).toBe("give");
+    expect(operatorAction(["browser-only", "invite", "14", "@/private/file"])).toBe(
+      "browser-only invite",
+    );
+    expect(operatorAction(["backup-add", "/private/settings"])).toBe("backup-add");
+    expect(operatorAction(["home-release-hold", "1.2.3", "a report"])).toBe(
+      "home-release-hold 1.2.3",
+    );
+  });
+
+  it("leaves reads alone and says once when operator details are missing", async () => {
+    const { id } = await f.cloud.give((await f.createAccount()).id);
+    const absent = { ...env, OPENSTEER_OPERATOR_ID: "", OPENSTEER_OPERATOR_REASON: " " };
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await operateCloudComputers(["show", id], absent);
+      expect(warning).not.toHaveBeenCalled();
+      await operateCloudComputers(["suspend", id, "owner request"], absent);
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("not given"));
+      expect(await f.cloud.operatorShow(id)).toMatchObject({ state: "suspended" });
+      const rows = await f.database
+        .selectFrom("cloudComputerOperatorActions")
+        .select(["actor", "action", "reason"])
+        .where("action", "in", [`show ${id}`, `suspend ${id}`])
+        .execute();
+      expect(rows).toEqual([{ actor: "not given", action: `suspend ${id}`, reason: "not given" }]);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("allows only a release hold when its record cannot be written", async () => {
+    const { id } = await f.cloud.give((await f.createAccount()).id);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await f.database.transaction().execute(async (tx) => {
+        await sql`lock table public.cloud_computer_operator_actions in share mode`.execute(tx);
+        await expect(operateCloudComputers(["suspend", id, "test"], env)).rejects.toMatchObject({
+          code: "55P03",
+        });
+        await operateCloudComputers(["home-release-hold", "1.2.3", "pause"], env);
+      });
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("could not be recorded"));
+      expect(await f.cloud.operatorShow(id)).toMatchObject({ state: "active" });
+      expect(
+        await f.database
+          .selectFrom("homeReleases")
+          .select("state")
+          .where("version", "=", "1.2.3")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ state: "held" });
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("records only who, what, when and why before a change", async () => {
+    const person = await f.createAccount();
+    const { id } = await f.cloud.give(person.id);
+    const actor = `operator-${randomUUID()}`;
+    const reason = "support request 42";
+    const by = { ...env, OPENSTEER_OPERATOR_ID: actor, OPENSTEER_OPERATOR_REASON: reason };
+    const suspend = ["suspend", id, "private message to the owner"];
+    await operateCloudComputers(suspend, by);
+    await operateCloudComputers(["show", id], by);
+    await expect(
+      operateCloudComputers(["browser-take-over", id, randomUUID(), "private-key"], by),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const read = () =>
+      f.database
+        .selectFrom("cloudComputerOperatorActions")
+        .selectAll()
+        .where("actor", "=", actor)
+        .orderBy("action")
+        .execute();
+    const rows = await read();
+    expect(rows).toEqual(
+      ["browser-take-over", "suspend"].map((verb) => ({
+        actor,
+        action: `${verb} ${id}`,
+        actedAt: expect.any(Date),
+        reason,
+      })),
+    );
+    await expect(
+      f.database.deleteFrom("cloudComputerOperatorActions").where("actor", "=", actor).execute(),
+    ).rejects.toMatchObject({ code: "42501" });
+    expect(await read()).toEqual(rows);
+  });
+
+  it("warns about the invitation address before giving or creating an Account", async () => {
+    const warning = "Opensteer's first invitations go to personal Gmail and iCloud addresses";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {
+      throw new Error("before the gift");
+    });
+    try {
+      const email = `gift-${randomUUID()}@example.test`;
+      await expect(operateCloudComputers(["give", email, email], env)).rejects.toThrow(
+        "before the gift",
+      );
+      expect(warn).toHaveBeenCalledWith(warning);
+      expect(
+        await f.database.selectFrom("users").select("id").where("email", "=", email).execute(),
+      ).toEqual([]);
+      const person = await f.createAccount();
+      expect(await f.cloud.browserOnly.giftWarning(person.id)).toEqual(warning);
+      for (const host of ["Gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com"])
+        expect(await f.cloud.browserOnly.giftWarning(`friend@${host}`)).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it("gives a computer with a personal Linux through the provider beside the Account", async () => {
     const person = await f.createAccount();

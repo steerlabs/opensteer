@@ -1,4 +1,4 @@
-export const supportEmail = "tim@opensteer.com";
+export { supportEmail } from "@opensteer/control-plane-protocol";
 export function reportEmail(input: {
   readonly kind: "reply" | "app";
   readonly id: string;

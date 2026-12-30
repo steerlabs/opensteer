@@ -466,6 +466,52 @@ describe("what the open task shows of itself", () => {
     expect(document.querySelector(".conversation-menu")).toBeNull();
   });
 
+  it("shows the Account notice in an open task when writing a reply", async () => {
+    await open(expenses);
+    const message = "This computer rests until 2027-01-08 00:00 UTC.";
+    const reset = "your time (2027-01-08 00:00 UTC).";
+    const wake = vi.fn(async () => ({
+      ok: false,
+      error: { code: "runner_offline", reason: "workspace-wake-notice", message },
+    }));
+    Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
+      configurable: true,
+      value: wake,
+    });
+    const environmentId = fixture.host
+      .getSnapshot()
+      .threads.find(({ id }) => id === expenses)!.environmentId;
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((environment) =>
+        environment.id === environmentId
+          ? {
+              ...environment,
+              can: { executeTasks: true, wakeWorkspace: true },
+              connected: false,
+              managedWorkspace: true,
+              status: "disconnected",
+            }
+          : environment,
+      ),
+    }));
+    const field = composerField(document.body);
+    await act(async () => rewrite(field, "Check the receipts"));
+    expect(wake).toHaveBeenCalledOnce();
+    expect(document.querySelector(".composer-notices")?.textContent).toContain(reset);
+    expect(document.querySelector(".conv-header")?.textContent).not.toMatch(/Asleep|Waking/u);
+    expect(field.textContent).toContain("Check the receipts");
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((env) =>
+        env.id === environmentId ? { ...env, connected: true, status: "connected" } : env,
+      ),
+    }));
+    await until("the notice stayed after the computer came back", () =>
+      expect(document.body.textContent).not.toContain(reset),
+    );
+  });
+
   it.each(["click", "letter"])("wakes on the first %s in a reply", async (start) => {
     await open(expenses);
     // A missed early request leaves the queued run to explain the wait.

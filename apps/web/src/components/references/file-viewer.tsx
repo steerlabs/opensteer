@@ -1,5 +1,13 @@
-import { isPlayableMedia } from "@opensteer/shared/transcriptMedia";
+import {
+  isPlayableMedia,
+  opensAsPage,
+  pageHasScripts,
+  pageLinkHelp,
+  pageLinkSummary,
+  pageWithoutScripts,
+} from "@opensteer/shared/transcriptMedia";
 import { TranscriptMedia } from "../transcript-media.js";
+import { TranscriptVisual } from "../transcript-visual.js";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import {
   useEffect,
@@ -16,8 +24,9 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
 import { fileIcon, type FileOpenInput } from "@opensteer/client/references";
 import type { ThreadId } from "@opensteer/core";
-import type { FileSource } from "@opensteer/protocol";
+import type { FileSource, PageLinks } from "@opensteer/protocol";
 import { attachmentDetail } from "@opensteer/client/composer-shelf";
+import { observePageVisibility, pageVisible } from "../../page-visibility.js";
 import { handleModalKeyDown } from "../dialog.js";
 import { saveFile } from "../file-actions.js";
 import { openImageRead, useImageActions, type ImageActions } from "../image-actions.js";
@@ -87,7 +96,22 @@ export function FileViewer({
   }, [client, threadId, sourceKey, attempt]);
   const shown =
     state?.status === "unreachable" ? state.cached : state?.status === "ok" ? state : null;
+  // A link to a line of it means the code.
+  const page =
+    state?.status === "ok" &&
+    state.preview.kind === "text" &&
+    opensAsPage(state) &&
+    input.line === undefined &&
+    client.getSnapshot().transcriptMediaAvailable === true;
+  const [asCode, setAsCode] = useState(false);
   const parts = pathParts(input.source);
+  // Only a run-qualified relative path distinguishes a task file from its Agent home fallback.
+  const fromHome =
+    shown?.resource.kind === "home" &&
+    input.source.kind === "path" &&
+    input.source.runId !== undefined &&
+    !/^(?:[\\/]|~(?:[\\/]|$)|[a-z][a-z\d+.-]*:)/iu.test(input.source.path);
+  const dir = fromHome ? (parts.dir ? `Agent home · ${parts.dir}` : "Agent home") : parts.dir;
   const name = shown?.name ? (shown.name.split(/[\\/]/u).at(-1) ?? shown.name) : parts.name;
   const retry = () => setAttempt((value) => value + 1);
   const imageRead = useMemo(
@@ -102,6 +126,14 @@ export function FileViewer({
     [client, name, shown, threadId],
   );
   const image = useImageActions(imageRead);
+  const download = useFileDownload({
+    client,
+    file: shown,
+    name,
+    onRefreshed: setState,
+    source: input.source,
+    threadId,
+  });
   return (
     <NativeBrowserOverlay source="file-viewer">
       <WindowLayer>
@@ -130,8 +162,17 @@ export function FileViewer({
                 <h2 className="file-viewer__title" id={titleId} title={name}>
                   {name}
                 </h2>
-                {parts.dir ? <FolderPath dir={parts.dir} /> : null}
+                {dir ? <FolderPath dir={dir} /> : null}
               </div>
+              {page ? (
+                <button
+                  className="btn btn--small"
+                  onClick={() => setAsCode((value) => !value)}
+                  type="button"
+                >
+                  {asCode ? "Show page" : "Show code"}
+                </button>
+              ) : null}
               {image.copy ? (
                 <button
                   aria-label="Copy image"
@@ -143,16 +184,7 @@ export function FileViewer({
                   <Icon name="copy" />
                 </button>
               ) : null}
-              {shown ? (
-                <DownloadButton
-                  client={client}
-                  file={shown}
-                  name={name}
-                  onRefreshed={setState}
-                  source={input.source}
-                  threadId={threadId}
-                />
-              ) : null}
+              {shown ? <DownloadButton action={download} /> : null}
               <button
                 aria-label="Close"
                 className="icon-btn"
@@ -164,12 +196,26 @@ export function FileViewer({
               </button>
             </header>
             <div className="file-viewer__body">
+              {download.error ? <InlineFailure>{download.error}</InlineFailure> : null}
+              {input.source.kind === "path" &&
+              state?.status === "ok" &&
+              state.preview.kind === "text" ? (
+                <FileRefresh
+                  key={JSON.stringify([threadId, input.source, attempt, state.resource.revision])}
+                  pending={download.pending}
+                  refresh={() => {
+                    close.current?.focus();
+                    retry();
+                  }}
+                />
+              ) : null}
               <FileBody
+                download={download}
                 client={client}
                 imageTarget={image.target}
                 input={input}
                 name={name}
-                onRefreshed={setState}
+                page={page && !asCode}
                 retry={retry}
                 state={state}
                 threadId={threadId}
@@ -180,6 +226,33 @@ export function FileViewer({
         </div>
       </WindowLayer>
     </NativeBrowserOverlay>
+  );
+}
+
+/** Opening a path can wake its computer. Only ask again at the reader's request. */
+function FileRefresh({
+  pending,
+  refresh,
+}: {
+  readonly pending: boolean;
+  readonly refresh: () => void;
+}) {
+  const [returned, setReturned] = useState(false);
+  useEffect(() => {
+    let hidden = false;
+    return observePageVisibility(() => {
+      if (!pageVisible()) hidden = true;
+      else if (hidden) setReturned(true);
+    });
+  }, []);
+  if (!returned) return null;
+  return (
+    <p className="file-viewer__banner" role="status">
+      This file may have changed.
+      <button className="btn btn--small" disabled={pending} onClick={refresh} type="button">
+        Refresh
+      </button>
+    </p>
   );
 }
 
@@ -201,19 +274,21 @@ function FolderPath({ dir }: { readonly dir: string }) {
 
 function FileBody({
   client,
+  download,
   imageTarget,
   input,
   name,
-  onRefreshed,
+  page,
   retry,
   state,
   threadId,
 }: {
   readonly client: HostClient;
+  readonly download: ReturnType<typeof useFileDownload>;
   readonly imageTarget: ImageActions["target"];
   readonly input: FileOpenInput;
   readonly name: string;
-  readonly onRefreshed: (state: TranscriptFileState) => void;
+  readonly page: boolean;
   readonly retry: () => void;
   readonly state: TranscriptFileState | null;
   readonly threadId: ThreadId | null;
@@ -281,8 +356,8 @@ function FileBody({
       );
     case "ok": {
       const { preview } = state;
-      if (preview.kind === "text")
-        return (
+      if (preview.kind === "text") {
+        const code = (
           <>
             {preview.truncated ? (
               <p className="file-viewer__banner" role="status">
@@ -293,6 +368,29 @@ function FileBody({
             <TextLines input={input} text={preview.text} />
           </>
         );
+        return page ? (
+          <TranscriptImageContext value={{ client, threadId }}>
+            <WebPage
+              code={code}
+              hasScripts={pageHasScripts(preview.text)}
+              links={preview.pageLinks}
+              onStale={() => {
+                // Reopening can unmount WebPage, so its own reload would be cancelled.
+                const { deploymentId } = client.getSnapshot();
+                if (deploymentId)
+                  void client.assetUrls?.get(deploymentId, threadId, input.source, "media", true);
+                retry();
+              }}
+              revision={state.resource.revision}
+              truncated={preview.truncated}
+              source={input.source}
+              title={name}
+            />
+          </TranscriptImageContext>
+        ) : (
+          code
+        );
+      }
       if (isPlayableMedia(state.mediaType) && client.getSnapshot().transcriptMediaAvailable)
         return (
           <TranscriptImageContext value={{ client, threadId }}>
@@ -318,17 +416,7 @@ function FileBody({
         );
       return (
         <ViewerState
-          action={
-            <DownloadButton
-              client={client}
-              file={state}
-              labelled
-              name={name}
-              onRefreshed={onRefreshed}
-              source={input.source}
-              threadId={threadId}
-            />
-          }
+          action={<DownloadButton action={download} labelled />}
           body={attachmentDetail(name, state.mediaType, state.sizeBytes)}
           icon="file"
           title="This file can't be shown here"
@@ -336,6 +424,70 @@ function FileBody({
       );
     }
   }
+}
+
+/** The page itself, which runs nothing. An earlier Home serves none: then its code. */
+function WebPage({
+  code,
+  hasScripts,
+  links,
+  onStale,
+  revision,
+  truncated,
+  source,
+  title,
+}: {
+  readonly code: ReactNode;
+  readonly hasScripts: boolean;
+  readonly links: PageLinks | undefined;
+  readonly onStale: () => void;
+  readonly revision: string;
+  readonly truncated: boolean;
+  readonly source: FileSource;
+  readonly title: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const served = useAssetImage(source, "media");
+  if (served.unsupported || (served.failed && !served.offline)) return code;
+  if (served.image && served.image.revision !== revision)
+    return (
+      <button className="btn btn--small" onClick={onStale} type="button">
+        {`Reload ${title}`}
+      </button>
+    );
+  return (
+    <>
+      {hasScripts ? (
+        <p className="file-viewer__banner" role="status">
+          {pageWithoutScripts}
+        </p>
+      ) : null}
+      <TranscriptVisual key={revision} fill revision={revision} source={source} title={title} />
+      <div className="file-viewer__banner file-viewer__link-help">
+        {pageLinkHelp}
+        {links ? (
+          <button
+            aria-expanded={expanded}
+            className="btn btn--small"
+            onClick={() => setExpanded(!expanded)}
+            type="button"
+          >
+            {expanded ? "Hide links" : "Show links"}
+          </button>
+        ) : null}
+      </div>
+      {expanded && links ? (
+        <div aria-label="Page links" className="file-viewer__links" role="region" tabIndex={0}>
+          {links.addresses.map((address) => (
+            <bdi dir="ltr" key={address}>
+              {address}
+            </bdi>
+          ))}
+          {pageLinkSummary(links, truncated)}
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 function ViewerState({
@@ -510,18 +662,17 @@ function ViewerImage({
   );
 }
 
-function DownloadButton({
+/** The header and the file body offer the same download, including while it is in progress. */
+function useFileDownload({
   client,
   file,
-  labelled = false,
   name,
   onRefreshed,
   source,
   threadId,
 }: {
   readonly client: HostClient;
-  readonly file: OpenTranscriptFile;
-  readonly labelled?: boolean;
+  readonly file: OpenTranscriptFile | null;
   readonly name: string;
   readonly onRefreshed: (state: TranscriptFileState) => void;
   readonly source: FileSource;
@@ -531,28 +682,31 @@ function DownloadButton({
   /** How much of a large file is here, in percent. */
   const [share, setShare] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
+  const active = useRef<OpenTranscriptFile | null>(null);
+  useEffect(() => {
+    setPending(false);
+    setShare(null);
+    if (!file) setError(null);
+    return () => {
+      active.current = null;
+    };
+  }, [file]);
   const download = () => {
-    if (pending) return;
+    if (!file || active.current) return;
+    active.current = file;
     setPending(true);
     setError(null);
     void client.transcriptFiles
       .readCurrent(threadId, source, file, (current) => {
-        if (mounted.current) setShare(null);
+        if (active.current === file) setShare(null);
         return client.transcriptFiles.whole(threadId, current, (there) => {
-          if (mounted.current) setShare(Math.floor(there * 100));
+          if (active.current === file) setShare(Math.floor(there * 100));
         });
       })
       .then(({ file: current, refreshed, result }) => {
-        if (mounted.current && refreshed?.status === "ok") onRefreshed(refreshed);
+        if (active.current === file && refreshed?.status === "ok") onRefreshed(refreshed);
         if (result.status !== "ok") {
-          if (mounted.current)
+          if (active.current === file)
             setError(
               result.status === "unavailable"
                 ? presentClientIssue({ code: "access-lost" }).title
@@ -565,36 +719,44 @@ function DownloadButton({
         saveFile(result.bytes, current.name.split(/[\\/]/u).at(-1) ?? name);
       })
       .catch(() => {
-        if (mounted.current)
+        if (active.current === file)
           setError(presentClientIssue({ code: "rejected", action: "download this file" }).title);
       })
       .finally(() => {
-        if (!mounted.current) return;
+        if (active.current !== file) return;
+        active.current = null;
         setPending(false);
         setShare(null);
       });
   };
+  return { download, error, pending, share };
+}
+
+function DownloadButton({
+  action: { download, pending, share },
+  labelled = false,
+}: {
+  readonly action: ReturnType<typeof useFileDownload>;
+  readonly labelled?: boolean;
+}) {
   return (
-    <>
-      {error ? <InlineFailure>{error}</InlineFailure> : null}
-      <button
-        aria-busy={pending}
-        aria-label={labelled ? undefined : "Download"}
-        className={labelled ? "btn" : "icon-btn"}
-        disabled={pending}
-        onClick={download}
-        title="Download"
-        type="button"
-      >
-        <Icon name="download" />
-        {labelled || share !== null
-          ? share !== null
-            ? `${share}%`
-            : pending
-              ? "Downloading…"
-              : "Download"
-          : null}
-      </button>
-    </>
+    <button
+      aria-busy={pending}
+      aria-label={labelled ? undefined : "Download"}
+      className={labelled ? "btn" : "icon-btn"}
+      disabled={pending}
+      onClick={download}
+      title="Download"
+      type="button"
+    >
+      <Icon name="download" />
+      {labelled || share !== null
+        ? share !== null
+          ? `${share}%`
+          : pending
+            ? "Downloading…"
+            : "Download"
+        : null}
+    </button>
   );
 }

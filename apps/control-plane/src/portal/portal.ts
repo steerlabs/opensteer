@@ -1,17 +1,21 @@
-import { registerCloudComputerPortal } from "../cloud-computers/portal-routes.js";
+import { mustAgree, registerCloudComputerPortal } from "../cloud-computers/portal-routes.js";
 import {
+  cloudComputerAgreePortalPath,
   cloudComputerBillingPortalPath,
   cloudComputerCheckoutPortalPath,
   cloudComputerPortalPath,
   cloudComputerReason,
   cloudComputerSetupBody,
+  setupProgress,
 } from "../cloud-computers/portal-pages.js";
 import type { CloudComputerStore } from "../cloud-computers/store.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createPublicHttpsFetch } from "@opensteer/access/host";
 import {
   AccountDeploymentSchema,
   accountUnderstands,
   cloudComputerPriceLine,
+  cloudWords,
   companySignInHint,
   IssuePersonalHostAccountLinkChallengeRequestSchema,
   CompletePersonalHostAccountLinkRequestSchema,
@@ -20,6 +24,7 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   openableOpensteers,
   opensteerDestination,
+  PersonalHostAccessRouteEnvelopeSchema,
   type AccountDeployment,
   type CloudComputerView,
   type ControlPlaneAccountId,
@@ -56,6 +61,7 @@ import {
   chooseBody,
   deleteAccountBody,
   differentAccountBody,
+  firstTaskKey,
   installBody,
   openingBody,
   openPhoneBody,
@@ -63,6 +69,8 @@ import {
   portalRestartBody,
   sendBrowserPage,
   signingOutBody,
+  startingBody,
+  startingWindowMs,
   statePath,
   welcomeBody,
   whereBody,
@@ -88,8 +96,6 @@ const portalFlowLifetimeMilliseconds = 10 * 60 * 1_000;
 // Leave room for the session and other headers even when tabs abandon long return paths.
 const portalFlowCookieBudget = 6 * 1_024;
 const portalFlowState = /^[A-Za-z0-9_-]{43}$/u; // 32 random bytes in base64url
-/** How often the page following a Cloud Computer's setup loads `/` again, in seconds. */
-const cloudSetupRefreshSeconds = 5;
 const renewalDay = new Intl.DateTimeFormat("en-US", {
   month: "long",
   day: "numeric",
@@ -135,6 +141,11 @@ const PersonalConnectParamsSchema = z.strictObject({
 
 type PortalFlow = z.infer<typeof FlowSchema>;
 
+/** How long a Cloud Computer has to say that it is up, and how long that answer holds. */
+const askHomeMs = 2_000;
+const retryHomeMs = 2_000;
+const askAgainMs = 3_000;
+
 interface PortalDependencies {
   readonly accountDeletion: AccountDeletionService;
   readonly auth: ControlPlaneAuth;
@@ -145,6 +156,8 @@ interface PortalDependencies {
   readonly appReviewSignIn?: boolean;
   /** Present when this Account offers Cloud Computers. */
   readonly cloudComputers?: CloudComputerStore;
+  /** Asks a Cloud Computer's address whether it answers; replaceable for tests. */
+  readonly fetchHome?: typeof fetch;
   /** Where the computer app downloads from; without it no page offers a download. */
   readonly desktopDownloadUrl?: string;
   readonly iosAppUrl?: string;
@@ -247,6 +260,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   const cloudOffer = async (accountId: ControlPlaneAccountId) =>
     (await dependencies.cloudComputers?.offerFor(accountId).catch(() => null)) ?? null;
 
+  /** Whether a text comes before this person's Cloud Computer, being made or ready. */
+  const beforeStart = async (accountId: ControlPlaneAccountId) =>
+    dependencies.cloudComputers !== undefined &&
+    (await mustAgree(dependencies.cloudComputers, accountId));
+
   /** The account's Opensteers that can be opened, and where `/` goes from them. */
   async function destinationFor(accountId: ControlPlaneAccountId) {
     const [deployments, computers] = await Promise.all([
@@ -260,29 +278,139 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     return { computers, opensteers, destination: opensteerDestination(opensteers, computers) };
   }
 
+  /** The Cloud Computer that runs, or is about to run, this Opensteer. */
+  const cloudOf = (computers: readonly CloudComputerView[] | null, deploymentId: string) =>
+    computers?.find(
+      (computer) => computer.status !== "deleted" && computer.deploymentId === deploymentId,
+    );
+
+  /**
+   * When this person started it, while that can still be why it doesn't answer. One being set up
+   * for the first time has a page of its own until it is ready.
+   */
+  async function startOf(accountId: ControlPlaneAccountId, computer: CloudComputerView) {
+    const { deletion, id, status } = computer;
+    if (deletion || (status !== "ready" && status !== "preparing")) return null;
+    const at = await dependencies.cloudComputers?.startRequestedAt(
+      accountId,
+      id,
+      status === "ready",
+    );
+    return at && Date.now() - at.getTime() < startingWindowMs ? at : null;
+  }
+
+  const fetchHome =
+    dependencies.fetchHome ??
+    createPublicHttpsFetch({ maxResponseBytes: 1_024, timeoutMs: askHomeMs });
+  const asked = new Map<
+    string,
+    { readonly at: number | null; readonly answer: Promise<boolean> }
+  >();
+
+  /**
+   * Whether a browser sent to this Opensteer now would find it. Connect can still count a Cloud
+   * Computer as there, or count it again, while its address has only a gateway's error to show, so
+   * all tabs share one check of the address in the person's own directory before opening.
+   */
+  async function answers(
+    { entry, reach }: Opensteer,
+    cloud: CloudComputerView | undefined,
+    start: Date | null,
+  ): Promise<boolean> {
+    if ("cant" in reach) return false;
+    const address =
+      reach.open === "origin"
+        ? reach.origin
+        : entry.reachability === "routed" &&
+          PersonalHostAccessRouteEnvelopeSchema.safeParse(entry.connectRoute).data?.document.route
+            .origin;
+    if (!cloud || !address) return true;
+    const now = Date.now();
+    for (const [key, { at }] of asked) if (at !== null && now - at >= askAgainMs) asked.delete(key);
+    const key = [entry.id, address, start?.getTime()].join(" ");
+    const known = asked.get(key);
+    if (known) return known.answer;
+    const ask = () =>
+      fetchHome(new URL("/healthz", address), {
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(askHomeMs),
+      }).then(
+        (response) => {
+          void response.body?.cancel().catch(() => undefined);
+          // A gateway says 5xx for a Home that isn't there. Any other word is not taken for silence.
+          return response.status < 500;
+        },
+        // Not even a gateway answered, so this may be the Account's own trouble. Only somebody who
+        // has just pressed waits for it; everybody else is sent there as if nobody had asked.
+        () => start === null,
+      );
+    const answer = ask().then(async (up) => {
+      // A gateway can miss a running Home. Someone who just pressed Resume already has a
+      // page that keeps asking, so only a returning visitor waits for a second answer here.
+      if (up || start !== null) return up;
+      await new Promise((resolve) => setTimeout(resolve, retryHomeMs));
+      return ask();
+    });
+    // Count the lifetime of an answer from when it arrives. Even a slow pair of requests
+    // belongs to all the tabs that opened while it was pending.
+    asked.set(key, { at: null, answer });
+    try {
+      return await answer;
+    } finally {
+      asked.set(key, { at: Date.now(), answer });
+    }
+  }
+
+  function sendStarting(
+    reply: FastifyReply,
+    session: PortalSession,
+    deploymentId: string,
+    start: Date,
+  ): string {
+    const nonce = randomBytes(18).toString("base64url");
+    return sendBrowserPage(reply, {
+      body: startingBody({
+        account: signedIn(session),
+        accountHref: portalAccountPath,
+        deploymentId,
+        elapsedMs: Math.max(0, Date.now() - start.getTime()),
+        nonce,
+      }),
+      fonts,
+      policy: browserPagePolicyWithScript(nonce, ["connect-src 'self'"]),
+      title: "Your Cloud Computer is starting · Opensteer",
+    });
+  }
+
   async function renderDestination(
     request: FastifyRequest,
     reply: FastifyReply,
     session: PortalSession,
   ): Promise<string | FastifyReply> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+    if (await beforeStart(accountId)) return reply.redirect(cloudComputerAgreePortalPath, 303);
     const { computers, destination } = await destinationFor(accountId);
     const account = signedIn(session);
     switch (destination.kind) {
       case "where":
         return renderWhere(request, reply, session, accountId);
-      case "cloud-setup":
-        // A plain timed reload follows setup without a script, and opens Opensteer once it's on.
-        void reply.header("refresh", `${cloudSetupRefreshSeconds}; url=/`);
+      case "cloud-setup": {
+        const { deploymentId } = destination.computer;
+        const start = await startOf(accountId, destination.computer);
+        if (deploymentId && start) return sendStarting(reply, session, deploymentId, start);
+        const nonce = randomBytes(18).toString("base64url");
         return sendBrowserPage(reply, {
           body: cloudComputerSetupBody({
             account: { ...account, accountHref: portalAccountPath },
             computer: destination.computer,
-            portalHost: origin.host,
+            firstTask: { key: firstTaskKey(session.accountId), nonce, statePath },
           }),
           fonts,
+          policy: browserPagePolicyWithScript(nonce, ["connect-src 'self'"]),
           title: "Setting up your Cloud Computer · Opensteer",
         });
+      }
       case "cloud-stopped":
         return sendCantOpen(reply, account, {
           cloudOffered: false,
@@ -315,21 +443,31 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   async function openOrSayWhy(
     reply: FastifyReply,
     session: PortalSession,
-    { computer, entry, kind, reach }: Opensteer,
+    opensteer: Opensteer,
     computers: readonly CloudComputerView[] | null,
   ): Promise<string | FastifyReply> {
+    const { computer, entry, kind } = opensteer;
+    const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+    const cloud = cloudOf(computers, entry.id);
+    const start = cloud ? await startOf(accountId, cloud) : null;
+    const answered = await answers(opensteer, cloud, start);
+    if (cloud && start) {
+      if (!answered) return sendStarting(reply, session, entry.id, start);
+      await dependencies.cloudComputers?.finishStart(accountId, cloud.id, start);
+    }
+    const reach =
+      answered || "cant" in opensteer.reach
+        ? opensteer.reach
+        : ({ cant: "not-responding" } as const);
     if ("cant" in reach) {
-      const stopped = computers?.find((computer) => computer.deploymentId === entry.id);
       return sendCantOpen(reply, signedIn(session), {
         ...(reach.cant === "unreachable" || reach.cant === "not-responding"
           ? { retry: { deploymentId: entry.id, nonce: randomBytes(18).toString("base64url") } }
           : {}),
-        ...(stopped && (stopped.status === "suspended" || stopped.status === "needs_attention")
-          ? { cloudReason: cloudComputerReason(stopped) }
+        ...(cloud && (cloud.status === "suspended" || cloud.status === "needs_attention")
+          ? { cloudReason: cloudComputerReason(cloud) }
           : {}),
-        cloudOffered:
-          reach.cant === "asleep" &&
-          (await cloudOffer(ControlPlaneAccountIdSchema.parse(session.accountId))) !== null,
+        cloudOffered: reach.cant === "asleep" && (await cloudOffer(accountId)) !== null,
         computer,
         kind,
         reason: reach.cant,
@@ -396,6 +534,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         : dependencies.iosAppUrl
       : dependencies.desktopDownloadUrl;
     return sendBrowserPage(reply, {
+      signedOut: true,
       body: welcomeBody({
         appleSignIn: dependencies.appleSignIn === true,
         googleSignIn: dependencies.googleSignIn === true,
@@ -452,6 +591,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         // The grant is good once: opening again from this page asks this site for a new one.
         again: portalPersonalConnectPath(deployment.id),
         grant: issued.grant,
+        firstTaskKey: firstTaskKey(session.accountId),
         name: deployment.name,
         nonce,
       }),
@@ -475,11 +615,14 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         cloud:
           computer && plan
             ? {
-                plan: cloudComputerPriceLine(plan, "en-US").line,
-                renews: computer.renewsAt
-                  ? `renews ${renewalDay.format(new Date(computer.renewsAt))}`
-                  : null,
-                billingHref: cloudComputerBillingPortalPath,
+                plan: computer.given
+                  ? cloudWords("cloud.given")
+                  : cloudComputerPriceLine(plan, "en-US").line,
+                renews:
+                  !computer.given && computer.renewsAt
+                    ? `renews ${renewalDay.format(new Date(computer.renewsAt))}`
+                    : null,
+                billingHref: computer.given ? null : cloudComputerBillingPortalPath,
                 pageHref: cloudComputerPortalPath,
               }
             : null,
@@ -525,6 +668,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           )
           .map((deployment) => deployment.name),
         cloudComputer: live.length > 0,
+        given: live.length > 0 && live.every((computer) => computer.given),
       }),
       fonts,
       title: "Delete your account · Opensteer",
@@ -625,6 +769,19 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       registerCloudComputerPortal(app, {
         accountPath: portalAccountPath,
         cloudComputers: dependencies.cloudComputers,
+        starting: async (reply, session, computer) => {
+          const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+          const { deploymentId } = computer;
+          const start = await startOf(accountId, computer);
+          if (!deploymentId || !start) return null;
+          const opensteer = openableOpensteers(await store.listDeployments(accountId), [
+            computer,
+          ]).find(({ entry }) => entry.id === deploymentId);
+          if (!opensteer || !(await answers(opensteer, computer, start)))
+            return sendStarting(reply, session, deploymentId, start);
+          await dependencies.cloudComputers?.finishStart(accountId, computer.id, start);
+          return null;
+        },
         openHome: async (accountId, deploymentId) => {
           const home = await store.deploymentForAccount(accountId, deploymentId);
           // Opened at its stable Opensteer address and signed in by the Account, as a Mac is.
@@ -634,8 +791,14 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         },
         fonts,
         guard,
+        downloadUrl: dependencies.desktopDownloadUrl,
         portalOrigin: origin,
         readSession,
+        signIn: {
+          appleSignIn: dependencies.appleSignIn === true,
+          companySignIn: dependencies.companySignIn === true,
+          googleSignIn: dependencies.googleSignIn === true,
+        },
         signInPath: portalSignInPath,
         signOutPath: portalSignOutPath,
       });
@@ -699,23 +862,47 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         void reply.header("cache-control", "no-store");
         const { deploymentId } = StateQuerySchema.parse(request.query);
         const session = await readSession(request, reply);
-        if (!session) return deploymentId ? { opening: "stop" } : { ready: false };
-        const { destination } = await destinationFor(
-          ControlPlaneAccountIdSchema.parse(session.accountId),
-        );
+        if (!session) return deploymentId ? { opening: "stop" } : { ready: false, signedOut: true };
+        const expected = request.headers["x-opensteer-first-task"];
+        if (!deploymentId && expected !== undefined && expected !== firstTaskKey(session.accountId))
+          return { ready: false, signedOut: true };
+        const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+        const { computers, destination } = await destinationFor(accountId);
         // Unlike a new installation, a tab returning after a switch waits only for its
         // own Opensteer. A different sign-in, another computer or a chooser must not open it.
         if (deploymentId) {
+          // Resumed after a long time away, it is listed as being set up until it is heard.
+          if (
+            destination.kind === "cloud-setup" &&
+            destination.computer.deploymentId === deploymentId
+          )
+            return { opening: "waiting" };
           if (!("opensteer" in destination) || destination.opensteer.entry.id !== deploymentId)
             return { opening: "stop" };
-          const { reach } = destination.opensteer;
-          if ("open" in reach) return { opening: "open" };
-          return {
-            opening: reach.cant === "paused" || reach.cant === "cloud-stopped" ? "stop" : "waiting",
-          };
         }
-        // Their Cloud Computer is being made: `/` follows that from here on.
-        return { ready: destination.kind === "cloud-setup" || destinationReady(destination) };
+        const opensteer = "opensteer" in destination ? destination.opensteer : undefined;
+        const cloud = opensteer && cloudOf(computers, opensteer.entry.id);
+        const start = cloud ? await startOf(accountId, cloud) : null;
+        const answered = opensteer !== undefined && (await answers(opensteer, cloud, start));
+        if (deploymentId) {
+          if (answered) return { opening: "open" };
+          const reach = opensteer?.reach;
+          const stopped =
+            reach && "cant" in reach && (reach.cant === "paused" || reach.cant === "cloud-stopped");
+          return { opening: stopped ? "stop" : "waiting" };
+        }
+        // Made, and not answering yet: the page that asked for a first task keeps the person there.
+        if (cloud?.status === "ready" && start && !answered)
+          return { ready: false, making: setupProgress(cloud) };
+        // Their Cloud Computer is being made: `/` follows that from here on, and asks how far it is.
+        return {
+          ready:
+            destination.kind === "cloud-setup" ||
+            (destinationReady(destination) && (!opensteer || answered)),
+          ...(destination.kind === "cloud-setup"
+            ? { making: setupProgress(destination.computer) }
+            : {}),
+        };
       });
 
       app.get("/personal-host-link", async (request, reply) => {
@@ -925,9 +1112,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           return renderDeleteAccount(reply.code(409), session, "signed-in-again");
         const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
         // Said on the page that follows: its cancellation and removal finish after the Account.
-        const cloudComputer = (
-          (await dependencies.cloudComputers?.listForAccount(accountId)) ?? []
-        ).some((computer) => computer.status !== "deleted");
+        const live = ((await dependencies.cloudComputers?.listForAccount(accountId)) ?? []).filter(
+          (computer) => computer.status !== "deleted",
+        );
         try {
           await dependencies.accountDeletion.delete(accountId);
         } catch (error) {
@@ -938,7 +1125,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         void reply.removeHeader("set-cookie");
         appendSetCookie(reply, clearSessionCookie());
         return sendBrowserPage(reply, {
-          body: accountDeletedBody({ cloudComputer }),
+          body: accountDeletedBody({
+            cloudComputer: live.length > 0,
+            given: live.length > 0 && live.every((computer) => computer.given),
+          }),
           fonts,
           title: "Account deleted · Opensteer",
         });
@@ -951,9 +1141,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const session = await readSession(request, reply);
         if (!session) return reply.redirect(portalSignInPath, 303);
         const { deploymentId } = PersonalConnectParamsSchema.parse(request.params);
-        const { computers, opensteers } = await destinationFor(
-          ControlPlaneAccountIdSchema.parse(session.accountId),
-        );
+        const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+        if (await beforeStart(accountId)) return reply.redirect(cloudComputerAgreePortalPath, 303);
+        const { computers, opensteers } = await destinationFor(accountId);
         const opensteer = opensteers.find(({ entry }) => entry.id === deploymentId);
         // One this account can't open at all any more: the home says what it can.
         if (!opensteer) return reply.redirect("/", 303);

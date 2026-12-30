@@ -58,6 +58,7 @@ const browserOf = (deploymentId: DeploymentId | RawBuilder<string>) =>
 export async function lockBrowserLogout(
   tx: Transaction<ControlPlaneDatabaseSchema>,
   accountId: ControlPlaneAccountId,
+  includeAgents = false,
 ) {
   const computers = await tx
     .selectFrom("cloudComputers")
@@ -74,7 +75,7 @@ export async function lockBrowserLogout(
     .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
     .select(["s.browser", "s.who"])
     .where("b.computerId", "in", ids)
-    .where("s.who", "!=", "agent")
+    .$if(!includeAgents, (query) => query.where("s.who", "!=", "agent"))
     .where((eb) => eb.or([eb("s.revokedAt", "is", null), eb("s.resumeAfterEnd", "=", true)]))
     .orderBy("s.browser")
     .orderBy("s.who")

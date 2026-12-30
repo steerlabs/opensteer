@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { copyFile, mkdir, open, readdir, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -9,6 +9,8 @@ import {
   arriveAgentHome,
   arrivedCopy,
   copiedDatabaseRoot,
+  EntryCount,
+  RoomLeft,
   type ArchiveDirectoryMode,
   type ArchiveTreeRoot,
   type CopiedTreeRoot,
@@ -138,6 +140,8 @@ export interface ArrivedHostCopy {
 export async function arrivedHostCopy(
   folder: string | undefined,
   archiveId: string,
+  /** The files and folders of all its trees together. */
+  count = new EntryCount(),
 ): Promise<ArrivedHostCopy> {
   const from = folder === undefined ? undefined : arrival(folder, archiveId);
   const copy = from && (await arrivedCopy(from));
@@ -154,10 +158,12 @@ export async function arrivedHostCopy(
     database: from.directories[copiedDatabaseRoot]!,
     async copyTree(root, target) {
       await mkdir(target, { mode: 0o700 });
-      await copyInto(from.directories[root]!, target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT" || basename(error.path ?? "") !== root.replace("/", "-"))
-          throw error;
-      });
+      await copyInto(from.directories[root]!, target, new RoomLeft(), count).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" || basename(error.path ?? "") !== root.replace("/", "-"))
+            throw error;
+        },
+      );
     },
   };
 }
@@ -167,14 +173,24 @@ export async function arrivedHostCopy(
  * clone shares the bytes of a file that was on disk when it arrived, so its folder is all that has to
  * be written: a Mac takes several milliseconds for each file it is made to write out.
  */
-async function copyInto(from: string, to: string): Promise<void> {
+async function copyInto(
+  from: string,
+  to: string,
+  room: RoomLeft,
+  count: EntryCount,
+): Promise<void> {
   for (const entry of await readdir(from, { withFileTypes: true })) {
     const [source, target] = [join(from, entry.name), join(to, entry.name)];
     if (entry.isDirectory()) {
+      count.remember(target);
+      await room.takeEntry(to);
       await mkdir(target, { mode: 0o700 });
-      await copyInto(source, target);
+      await copyInto(source, target, room, count);
     } else if (entry.isFile()) {
+      count.file(target);
+      await room.takeEntry(to);
       if (await cloned(source, target)) continue;
+      await room.take((await lstat(source)).size, to);
       await copyFile(source, target, fsConstants.COPYFILE_EXCL);
       const handle = await open(target, fsConstants.O_RDONLY | noFollowFlag());
       try {

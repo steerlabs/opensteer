@@ -1,5 +1,5 @@
 import {
-  cloudAiSignIn,
+  cloudAiLead,
   mutationIdempotencyKey,
   nextAccountName,
   planSignInMethod,
@@ -241,7 +241,7 @@ function SetupAiBody(props: {
             <DisplayTitle size="small">Which AI do you already pay for?</DisplayTitle>
             <AppText role="secondary" tone="soft">
               {main?.managedWorkspace
-                ? cloudAiSignIn
+                ? cloudAiLead(main)
                 : "Sign in to one and your agents start with it. You can add more later."}
             </AppText>
           </View>

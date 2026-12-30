@@ -64,13 +64,28 @@ export function browserPagePolicyWithScript(nonce: string, extra: readonly strin
  * `unload=(self)` in `secureBrowserResponse` is what lets a page listen for that.
  */
 const asksAgain = 'addEventListener("unload",()=>{})';
-const asksAgainSource = `'sha256-${createHash("sha256").update(asksAgain).digest("base64")}'`;
+const firstTaskPrefix = "opensteer.first-task:";
+// Every Account sign-out lands on the welcome in the same tab.
+const signedOut = `${asksAgain};
+try {
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i);
+    if (key?.startsWith(${JSON.stringify(firstTaskPrefix)})) sessionStorage.removeItem(key);
+  }
+} catch {}
+if (location.hash.startsWith("#job=")) history.replaceState(history.state, "", location.pathname + location.search);`;
 
-function policyWithAsksAgain(policy: string): string {
+const scriptSource = (text: string) =>
+  `'sha256-${createHash("sha256").update(text).digest("base64")}'`;
+
+const defaultSource = scriptSource(asksAgain);
+const signedOutSource = scriptSource(signedOut);
+
+function policyWithAsksAgain(policy: string, source: string): string {
   const directives = policy.split("; ");
   const scripts = directives.findIndex((directive) => directive.startsWith("script-src "));
-  if (scripts === -1) directives.push(`script-src ${asksAgainSource}`);
-  else directives[scripts] += ` ${asksAgainSource}`;
+  if (scripts === -1) directives.push(`script-src ${source}`);
+  else directives[scripts] += ` ${source}`;
   return directives.join("; ");
 }
 
@@ -80,6 +95,7 @@ export function sendBrowserPage(
     readonly body: string;
     readonly fonts: BrowserPageFonts | undefined;
     readonly policy?: string;
+    readonly signedOut?: boolean;
     /** An origin the page's one action is about to need. */
     readonly preconnect?: string;
     /** An address the page goes on to by itself. The default policy lets it be an app's. */
@@ -91,11 +107,14 @@ export function sendBrowserPage(
     .header("cache-control", "no-store")
     .header(
       "content-security-policy",
-      policyWithAsksAgain(page.policy ?? browserPageContentSecurityPolicy),
+      policyWithAsksAgain(
+        page.policy ?? browserPageContentSecurityPolicy,
+        page.signedOut ? signedOutSource : defaultSource,
+      ),
     )
     .type("text/html; charset=utf-8");
   return renderBrowserPage({
-    body: `${page.body}<script>${asksAgain}</script>`,
+    body: `${page.body}<script>${page.signedOut ? signedOut : asksAgain}</script>`,
     title: page.title,
     ...(page.fonts ? { fonts: page.fonts } : {}),
     ...(page.preconnect ? { preconnect: page.preconnect } : {}),
@@ -181,7 +200,7 @@ export function signInBody(input: {
   });
 }
 
-const noSignIn = '<p role="alert">Sign-in is unavailable right now. Try again later.</p>';
+export const noSignIn = '<p role="alert">Sign-in is unavailable right now. Try again later.</p>';
 
 export function signInForms(
   input: {
@@ -438,19 +457,21 @@ export function signInEndedTitle(expired: boolean): string {
 
 /* ---- The website: signed out ---- */
 
-/** `/` signed out: the welcome, whose buttons go straight to Apple's or Google's sign-in. */
-export function welcomeBody(input: {
-  readonly googleSignIn: boolean;
-  readonly appReviewSignIn?: boolean;
+export interface SignInLinks {
   readonly appleSignIn: boolean;
   readonly companySignIn?: boolean;
-  /** Where "Get the app" points; without it there is no link. */
-  readonly getAppHref?: string;
+  readonly googleSignIn: boolean;
+  /** Where the person is taken once they are signed in; `/` without it. */
+  readonly returnPath?: string;
   readonly signInPath: string;
-}): string {
+}
+
+/** Buttons that go straight to each provider's own sign-in; empty where there is none. */
+export function signInLinks(input: SignInLinks): string {
+  const back = input.returnPath ? { return: input.returnPath } : {};
   const href = (provider: AccountSignInProvider) =>
-    escapeHtml(`${input.signInPath}?${new URLSearchParams({ provider })}`);
-  const providers = providerButtons({
+    escapeHtml(`${input.signInPath}?${new URLSearchParams({ provider, ...back })}`);
+  return providerButtons({
     apple: input.appleSignIn
       ? `<a class="btn btn--apple" href="${href("apple")}">${appleMark()}Continue with Apple</a>`
       : null,
@@ -458,10 +479,21 @@ export function welcomeBody(input: {
       ? `<a class="btn" href="${href("google")}">${googleMark()}Continue with Google</a>`
       : null,
     companySignInHref: input.companySignIn
-      ? `${input.signInPath}?${new URLSearchParams({ provider: companySignInHint })}`
+      ? `${input.signInPath}?${new URLSearchParams({ provider: companySignInHint, ...back })}`
       : undefined,
     first: undefined,
   });
+}
+
+/** `/` signed out: the welcome, whose buttons go straight to Apple's or Google's sign-in. */
+export function welcomeBody(
+  input: Omit<SignInLinks, "returnPath"> & {
+    readonly appReviewSignIn?: boolean;
+    /** Where "Get the app" points; without it there is no link. */
+    readonly getAppHref?: string;
+  },
+): string {
+  const providers = signInLinks(input);
   const signIn =
     input.appReviewSignIn && !input.googleSignIn && !input.appleSignIn
       ? `<div class="providers"><a class="btn" href="${escapeHtml(input.signInPath)}">Sign in with email</a></div>`
@@ -688,6 +720,18 @@ export function installBody(input: {
 
 /* ---- The website: opening Opensteer ---- */
 
+/** This tab's own name for what one account's person wrote as their first task. */
+export const firstTaskKey = (accountId: string) => firstTaskPrefix + accountId;
+
+/**
+ * Sends the first task along behind the `#` of the address it opens: only the browser reads that,
+ * so it is in no request, and an Opensteer that doesn't know it opens as ever.
+ */
+function takeFirstTask(key: string): string {
+  const name = JSON.stringify(key);
+  return `try{const job=sessionStorage.getItem(${name});if(job&&performance.getEntriesByType("navigation")[0]?.type!=="back_forward"){sessionStorage.removeItem(${name});document.getElementById("open").action+="#job="+encodeURIComponent(job)}}catch{}`;
+}
+
 /**
  * The step between `/` and arriving in Opensteer: a one-use grant posted to that computer's
  * route. The script posts it at once, unless the person came back to this page, when it waits
@@ -702,6 +746,8 @@ export function openingBody(input: {
   readonly action: string;
   readonly again: string;
   readonly grant: string;
+  /** Where this tab keeps a first task written while the computer was made (`firstTaskKey`). */
+  readonly firstTaskKey?: string;
   readonly name: string;
   readonly nonce: string;
 }): string {
@@ -713,18 +759,20 @@ export function openingBody(input: {
     content: `<form id="open" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="grant" value="${escapeHtml(input.grant)}"><noscript><button class="btn btn--primary btn--large" type="submit">Open Opensteer</button></noscript></form><form id="open-again" method="post" action="${escapeHtml(input.again)}" hidden><button class="btn btn--primary btn--large" type="submit">Open Opensteer</button></form>`,
   })}${script(
     input.nonce,
-    `const again=()=>{document.getElementById("open").remove();document.getElementById("open-again").hidden=false};const visit=performance.getEntriesByType("navigation")[0];if(visit&&visit.type==="back_forward")again();else document.getElementById("open").submit();addEventListener("pageshow",(event)=>{if(event.persisted)again()});`,
+    `${input.firstTaskKey ? takeFirstTask(input.firstTaskKey) : ""}const again=()=>{document.getElementById("open").remove();document.getElementById("open-again").hidden=false};const visit=performance.getEntriesByType("navigation")[0];if(visit&&visit.type==="back_forward")again();else document.getElementById("open").submit();addEventListener("pageshow",(event)=>{if(event.persisted)again()});`,
   )}`;
 }
 
 /**
  * A computer that just took over can be listed before its route is ready. Stay on the
  * explanation, asking only for its status. The usual handoff opens it in this same tab.
+ * One that was just started is asked for `startingFor` more milliseconds; then `/` says how it is.
  */
-function retryOpening(deploymentId: string): string {
+function retryOpening(deploymentId: string, startingFor?: number): string {
   const url = `${statePath}?deploymentId=${encodeURIComponent(deploymentId)}`;
   return `
-    const delays = [3000, 5000, 10000, 15000, 25000];
+    const ends = ${startingFor === undefined ? "Infinity" : `Date.now() + ${startingFor}`};
+    const delays = ${startingFor === undefined ? "[3000, 5000, 10000, 15000, 25000]" : "[4000]"};
     let timer, pending;
     function schedule() {
       clearTimeout(timer);
@@ -734,7 +782,7 @@ function retryOpening(deploymentId: string): string {
     }
     async function check() {
       if (document.hidden) return;
-      delays.shift();
+      ${startingFor === undefined ? "delays.shift();" : ""}
       const request = pending = new AbortController();
       timer = setTimeout(() => request.abort(), 8000);
       let opening;
@@ -747,9 +795,10 @@ function retryOpening(deploymentId: string): string {
       if (pending !== request) return;
       clearTimeout(timer);
       pending = undefined;
-      if (opening === "open" || opening === "stop" || !delays.length) {
+      const over = Date.now() > ends;
+      if (opening === "open" || opening === "stop" || over || !delays.length) {
         document.removeEventListener("visibilitychange", schedule);
-        if (opening === "open" && !document.hidden) location.replace("/");
+        if ((opening === "open" || (over && opening !== "stop")) && !document.hidden) location.replace("/");
         return;
       }
       schedule();
@@ -757,6 +806,41 @@ function retryOpening(deploymentId: string): string {
     document.addEventListener("visibilitychange", schedule);
     schedule();
   `;
+}
+
+/** How long after a start its silence is still the start, as an app waits for one that wakes. */
+export const startingWindowMs = 6 * 60_000;
+const usualStartMs = 90_000;
+// The words of an app that waits (`workspaceReturnLabel`).
+const waking = "Waking, usually under a minute.";
+const stillWaking = "Still waking, can take 5 minutes.";
+
+/** A Cloud Computer that was just started: it opens here by itself once it answers. */
+export function startingBody(input: {
+  readonly account: SignedInAccount;
+  readonly accountHref: string;
+  readonly deploymentId: string;
+  readonly elapsedMs: number;
+  readonly nonce: string;
+}): string {
+  const usual = usualStartMs - input.elapsedMs;
+  return `${frame({
+    art: `<span class="orb orb--large orb--breathing" aria-hidden="true"></span>`,
+    title: "Your Cloud Computer is starting",
+    description: usual > 0 ? waking : stillWaking,
+    content: `<div class="moves"><a class="btn btn--primary btn--large" href="/">Try again</a></div>`,
+    foot: accountFoot(
+      input.account,
+      `<a class="btn btn--ghost" href="${escapeHtml(input.accountHref)}">Account</a>`,
+    ),
+  })}${script(
+    input.nonce,
+    `${
+      usual > 0
+        ? `const words=document.querySelector(".frame__description");words.setAttribute("role","status");setTimeout(()=>{words.textContent=${JSON.stringify(stillWaking)}},${usual});`
+        : ""
+    }${retryOpening(input.deploymentId, startingWindowMs - input.elapsedMs)}`,
+  )}`;
 }
 
 /** Why Opensteer can't be opened right now, and what fixes it, in every app's words. */
@@ -917,7 +1001,7 @@ export function accountBody(input: {
   readonly cloud: {
     readonly plan: string;
     readonly renews: string | null;
-    readonly billingHref: string;
+    readonly billingHref: string | null;
     readonly pageHref: string;
   } | null;
   readonly deleteHref: string;
@@ -942,7 +1026,7 @@ export function accountBody(input: {
     place = `<div class="row"><span class="row__icon">${icon(opensteerIcons[opensteer.kind])}</span><span class="row__text"><span class="row__detail">Your agents run on</span><span class="row__title">${escapeHtml(runsOnName(opensteer.kind, opensteer.computer).start)}<span class="row__status"><span class="dot dot--${status.tone}" aria-hidden="true"></span>${escapeHtml(status.label)}</span></span></span>${open ? `<span class="row__trailing">${open}</span>` : `<span class="row__trailing"><a class="btn" href="/">Why?</a></span>`}</div>`;
   }
   const cloud = input.cloud
-    ? `<div class="row"><span class="row__icon">${icon("cloud")}</span><span class="row__text"><span class="row__detail">Plan</span><span class="row__title">${escapeHtml(input.cloud.plan)}${input.cloud.renews ? ` · ${escapeHtml(input.cloud.renews)}` : ""}</span><a class="row__detail" href="${escapeHtml(input.cloud.pageHref)}">Cloud Computer settings</a></span><span class="row__trailing"><a class="btn" href="${escapeHtml(input.cloud.billingHref)}">Manage billing</a></span></div>`
+    ? `<div class="row"><span class="row__icon">${icon("cloud")}</span><span class="row__text">${input.cloud.billingHref ? '<span class="row__detail">Plan</span>' : ""}<span class="row__title">${escapeHtml(input.cloud.plan)}${input.cloud.renews ? ` · ${escapeHtml(input.cloud.renews)}` : ""}</span><a class="row__detail" href="${escapeHtml(input.cloud.pageHref)}">Cloud Computer settings</a></span>${input.cloud.billingHref ? `<span class="row__trailing"><a class="btn" href="${escapeHtml(input.cloud.billingHref)}">Manage billing</a></span>` : ""}</div>`
     : "";
   const leave = `<div class="panel"><div class="row"><span class="row__text"><span class="row__title">Sign out of this browser</span><span class="row__detail">Your phone and computers stay signed in.</span></span><span class="row__trailing"><form method="post" action="${escapeHtml(input.account.signOutAction)}"><button class="btn" type="submit">Sign out</button></form></span></div><div class="row"><span class="row__text"><span class="row__title">Delete account</span><span class="row__detail">You’ll see what goes before anything is deleted.</span></span><span class="row__trailing"><a class="btn btn--danger" href="${escapeHtml(input.deleteHref)}">Delete account…</a></span></div></div>`;
   return frame({
@@ -1032,6 +1116,7 @@ export function deleteAccountBody(input: {
   readonly servers: readonly string[];
   /** The person has their own Cloud Computer, which is deleted with the account. */
   readonly cloudComputer?: boolean;
+  readonly given?: boolean;
   /** True when Opensteer still runs on a computer, which can export a copy first. */
   readonly mainComputerCurrent?: boolean;
 }): string {
@@ -1052,7 +1137,11 @@ export function deleteAccountBody(input: {
             `Your phone and browsers can no longer reach ${input.computers.length === 1 ? "it" : "them"}.`,
             "gone",
           ),
-          fact("x", "Opensteer’s backups are deleted.", "gone"),
+          fact(
+            "x",
+            `${input.computers.length === 1 ? "It’s" : "They’re"} removed from your account, and any move to another computer in progress is deleted.`,
+            "gone",
+          ),
           fact(
             "x",
             "Apps you connected through Opensteer’s sign-in need connecting again.",
@@ -1067,12 +1156,16 @@ export function deleteAccountBody(input: {
       ? [
           fact(
             "x",
-            `Your Cloud Computer is deleted with it. ${cloudWords("cloud.delete.linux")}`,
+            input.given
+              ? "Your Cloud Computer is deleted with it. Save any work you need to another computer first."
+              : `Your Cloud Computer is deleted with it. ${cloudWords("cloud.delete.linux")}`,
             "gone",
           ),
           fact(
             "x",
-            `${cloudWords("cloud.delete.billing")} Opensteer deletes the computer and its disk, including its browser profiles and tasks, and its backups. ${cloudWords("cloud.deletion.copies")} It also deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments.`,
+            input.given
+              ? cloudWords("cloud.delete.givenWithAccount")
+              : `${cloudWords("cloud.delete.billing")} ${cloudWords("cloud.deletion.copies")} ${cloudWords("cloud.delete.paymentDetails")}`,
             "gone",
           ),
           fact("x", "Your account itself is deleted at once.", "gone"),
@@ -1104,11 +1197,14 @@ export function accountDeletedBody(
   input: {
     /** A Cloud Computer was deleted with it; Opensteer finishes its deletion after the account. */
     readonly cloudComputer?: boolean;
+    readonly given?: boolean;
   } = {},
 ): string {
   return statusPageBody({
     detail: input.cloudComputer
-      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. ${cloudWords("cloud.deletion.copies")} You can close this tab.`
+      ? input.given
+        ? `${cloudWords("cloud.delete.givenWithAccount")} You can close this tab.`
+        : `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} ${cloudWords("cloud.deletion.copies")} ${cloudWords("cloud.delete.paymentDetails")} You can close this tab.`
       : "You can close this tab.",
     mark: "check",
     title: "Your Opensteer account is deleted",

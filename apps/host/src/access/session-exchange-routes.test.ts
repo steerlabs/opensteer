@@ -1,4 +1,5 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import {
   PersonalHostAccessAuthoritySchema,
   PersonalHostAccessRouteEnvelopeSchema,
@@ -168,7 +169,21 @@ describe("registerSessionExchangeRoute", () => {
       expect(response.headers["cache-control"]).toBe("no-store");
       expect(response.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
       expect(String(response.headers["set-cookie"])).toContain("__Host-opensteer.session=");
-      expect(response.body).toContain('<meta http-equiv="refresh" content="0; url=/">');
+      expect(response.body).toContain(
+        '<noscript><meta http-equiv="refresh" content="0; url=/"></noscript>',
+      );
+      // Its one script runs, and takes along what was written on the website.
+      const script = /<script>(.*?)<\/script>/u.exec(response.body)![1]!;
+      expect(response.headers["content-security-policy"]).toContain(
+        `script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+      );
+      const opened = (hash: string) => {
+        const replace = vi.fn();
+        runInNewContext(script, { location: { hash, replace } });
+        return replace.mock.calls;
+      };
+      expect(opened("#job=News")).toEqual([["/#job=News"]]);
+      expect(opened("#elsewhere")).toEqual([["/"]]);
       expect(response.body).not.toContain(accountGrant);
     } finally {
       await fixture.app.close();

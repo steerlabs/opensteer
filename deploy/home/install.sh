@@ -280,6 +280,9 @@ else
     if jq -e '.managedHome.personalLinux == true' "$result" >/dev/null; then
       touch "$home_dir/personal-linux"
     fi
+    if jq -e '.managedHome.ownBrowser == true' "$result" >/dev/null; then
+      touch "$home_dir/own-browser"
+    fi
     OPENSTEER_HOME_APP_HOST_SUFFIX=$(account_app_host_suffix "$result")
     # A Cloud Computer's Home is claimed by its Account and signs its owner in with it.
     # shellcheck disable=SC2034 # Written to config.env through ${!key} below.

@@ -72,7 +72,7 @@ function Link({ children, href, "data-trailing": trailing }: LinkProps) {
             );
     case "file":
       return scope
-        ? chip(<FileChip file={target.file} scope={scope} />)
+        ? chip(<FileChip file={target.file} label={textOf(children)} scope={scope} />)
         : words(<span>{children}</span>);
     case "web":
     case "mail":
@@ -250,16 +250,26 @@ function filePosition(file: FileLinkTarget): string {
   return `:${file.line}`;
 }
 
+function fileChipTitle(file: FileLinkTarget, label: string, position: string): string {
+  if (!file.path.includes(" ")) return basename(file.path);
+  const written = label.trim();
+  const trimmed =
+    position && written.endsWith(position) ? written.slice(0, -position.length) : written;
+  return trimmed || file.path;
+}
+
 function FileChip({
   file,
+  label,
   scope,
 }: {
   readonly file: FileLinkTarget;
+  readonly label: string;
   readonly scope: ReferenceScope;
 }) {
-  const name = basename(file.path);
   const run = useTranscriptRun();
   const position = filePosition(file);
+  const title = fileChipTitle(file, label, position);
   return (
     <a
       {...activation(
@@ -271,11 +281,11 @@ function FileChip({
             ...(file.endLine === undefined ? {} : { endLine: file.endLine }),
           }),
       )}
-      aria-label={`File, ${name}${position}`}
+      aria-label={`File, ${title}${position}`}
       className="ref-chip ref-chip--file"
       title={file.path + position}
     >
-      <ChipFace glyph={referenceGlyphs[fileIcon(file.path)]} position={position} title={name} />
+      <ChipFace glyph={referenceGlyphs[fileIcon(file.path)]} position={position} title={title} />
     </a>
   );
 }

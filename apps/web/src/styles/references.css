@@ -412,6 +412,32 @@
   height: 14px;
 }
 
+.file-viewer__link-help {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  border-bottom: none;
+}
+
+.file-viewer__links {
+  max-height: 40%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-8) var(--space-16);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.file-viewer__links > bdi {
+  display: block;
+  margin-bottom: var(--space-8);
+  color: var(--text);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .file-viewer__text {
   flex: 1;
   min-height: 0;

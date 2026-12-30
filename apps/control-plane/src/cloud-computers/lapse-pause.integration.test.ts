@@ -30,6 +30,79 @@ integration("a lapse that is over, while lapses delete nothing", () => {
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
 
+  it.each(["in place", "new"] as const)(
+    "ignores the former gift when a computer is bought %s",
+    async (replacement) => {
+      const account = await f.createAccount();
+      const gift = await cloud.give(account.id);
+      await cloud.takeBack(gift.id);
+      if (replacement === "new") {
+        await cloud.mutate(gift.id, "delete", account.id);
+        await database
+          .updateTable("cloudComputers")
+          .set({ tombstonedAt: f.now })
+          .where("id", "=", gift.id)
+          .execute();
+      }
+      const { id, order } = await buy(account);
+      expect(id === gift.id).toBe(replacement === "in place");
+      expect(await cloud.show(id)).not.toHaveProperty("lapseDeletesAt");
+      later(minute);
+      subscriptions.set(order.subscription, { ...order.details, status: "past_due" });
+      await pass();
+      const lapseDeletesAt = new Date(+f.now + billingLapseKeptMilliseconds).toISOString();
+      expect(await cloud.show(id)).toMatchObject({ lapseDeletesAt });
+      expect(await cloud.listForAccount(account.id)).toContainEqual(
+        expect.objectContaining({ id, lapseDeletesAt }),
+      );
+      later(billingLapseKeptMilliseconds);
+      expect(await pass()).toMatchObject([{ computerId: id, minutes: 0 }]);
+    },
+  );
+
+  it("rechecks the last free day if it changed after the cleanup scan", async () => {
+    const { id: accountId } = await f.createAccount();
+    const { id } = await cloud.give(accountId);
+    await cloud.takeBack(id);
+    later(100 * 24 * 60 * minute);
+    const scanned = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const cleanup = new CloudComputerStore(
+      database.withPlugin({
+        transformQuery: ({ node }) => node,
+        async transformResult({ result }) {
+          // Cleanup has picked a computer and read its deployment but has yet to take locks.
+          if (
+            result.rows.some(
+              (r) => "deploymentId" in r && "bootstrapReceiptAt" in r && !("state" in r),
+            )
+          ) {
+            scanned.resolve();
+            await resume.promise;
+          }
+          return result;
+        },
+      }),
+      f.cloudOptions,
+    );
+    const running = cleanup.reconcileBilling((error) => {
+      throw error;
+    });
+    try {
+      expect(await Promise.race([scanned.promise, running])).toBeUndefined();
+      await database
+        .updateTable("admissions")
+        .set({ endsAt: f.now })
+        .where("what", "=", "computer")
+        .where("accountId", "=", accountId)
+        .execute();
+    } finally {
+      resume.resolve();
+      await running;
+    }
+    expect((await row(id)).deletionRequestedAt).toBeNull();
+  });
+
   it("is reported each pass and deletes nothing, until it is paid or somebody deletes it", async () => {
     const [paysLater, deletes] = [await buy(), await buy()];
     for (const { order } of [paysLater, deletes])

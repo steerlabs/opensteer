@@ -1,12 +1,13 @@
 import { mainComputerNotice } from "@opensteer/client/computers";
 import { feedbackActions } from "@opensteer/client/feedback";
-import type { HostClient } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { canRespondToRequests, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import { useHostSelector, useMinuteClock } from "@opensteer/client/react";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { useSaidOnce, type ActionLineValue } from "../ui/action-line.js";
+import { useShowsLive } from "../ui/connection-live.js";
 import { enter, exit } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
@@ -14,10 +15,26 @@ import { Symbol, type SymbolName } from "../ui/symbol.js";
 type Line = ReturnType<typeof mainComputerNotice>;
 const sameLine = (left: Line, right: Line) =>
   left?.title === right?.title && left?.detail === right?.detail;
+const timingSwitchPause = (snapshot: HostSnapshot) =>
+  snapshot.mainComputer?.state === "moving" &&
+  snapshot.mainComputer.change?.step !== "stopping" &&
+  snapshot.mainComputer.pausedForMs !== undefined &&
+  snapshot.mainComputerPauseStart !== undefined &&
+  canRespondToRequests(snapshot);
 
 /** The same line above the first message and every reply while agents can't work; else null. */
 export function useMainComputerNotice(host: HostClient): ReactNode {
-  const line = useHostSelector(host, mainComputerNotice, sameLine);
+  const live = useShowsLive(host.connection ?? null);
+  const timing = useHostSelector(host, timingSwitchPause);
+  const tick = useMinuteClock(live && timing);
+  const line = useHostSelector(
+    host,
+    (snapshot) => {
+      void tick;
+      return mainComputerNotice(snapshot, performance.now(), { live });
+    },
+    sameLine,
+  );
   return line ? <Notice detail={line.detail} title={line.title} tone="neutral" /> : null;
 }
 

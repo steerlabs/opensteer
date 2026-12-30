@@ -1,4 +1,10 @@
-import { useMessageHistory, useReplyHistory } from "@opensteer/client/react";
+import {
+  cloudComputerDiskWasFull,
+  cloudComputerDiskFullCode,
+  supportEmail,
+} from "@opensteer/control-plane-protocol";
+import { Link } from "react-router";
+import { useCloudDiskSettings, useMessageHistory, useReplyHistory } from "@opensteer/client/react";
 import { accessSteps } from "@opensteer/client/react";
 import { AccessFailure, SettledAccess } from "./access/receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -187,6 +193,7 @@ import { PlaceChip, ReplyPlaces } from "./surface-chips.js";
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { usePopUps } from "./pop-up.js";
+import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { TaskMark } from "./workspace/task-mark.js";
 import { observeOffscreenCssAnimation } from "../lib/visible-animation.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
@@ -3169,6 +3176,46 @@ function UsageLimitOutcome({ limit }: { limit: ActiveUsageLimit }) {
   );
 }
 
+function CloudDiskHelp({ run }: { run: RunEntry }) {
+  const { threadId } = useContext(Speakers);
+  const settings = useCloudDiskSettings(useContext(TranscriptHostClientContext), threadId, run);
+  const popUps = usePopUps();
+  return (
+    <div className="turn-notice__actions">
+      {settings && (
+        <Link className="btn btn--small btn--ghost" to="/settings/account/cloud-computer">
+          Cloud Computer settings
+        </Link>
+      )}
+      {desktopBridge() ? (
+        <button
+          className="btn btn--small btn--ghost"
+          type="button"
+          onClick={() => {
+            void copyText(supportEmail).then((copied) => {
+              popUps.show(
+                "copy-disk-support",
+                copied
+                  ? { title: "Support address copied" }
+                  : {
+                      tone: "failed",
+                      title: "Copy was blocked. Select the address in the message to copy it.",
+                    },
+              );
+            });
+          }}
+        >
+          Copy support address
+        </button>
+      ) : (
+        <a className="btn btn--small btn--ghost" href={`mailto:${supportEmail}`}>
+          Email support
+        </a>
+      )}
+    </div>
+  );
+}
+
 function RunOutcome({
   conversation = false,
   run,
@@ -3197,6 +3244,9 @@ function RunOutcome({
         tone={quiet ? "quiet" : "failed"}
       >
         {message ? <p className="turn-notice__message">{message}</p> : null}
+        {run.error?.code === cloudComputerDiskFullCode && message === cloudComputerDiskWasFull ? (
+          <CloudDiskHelp run={run} />
+        ) : null}
         {unproven && client && threadId ? (
           <div className="turn-notice__actions">
             <button

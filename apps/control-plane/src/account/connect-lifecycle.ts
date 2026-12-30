@@ -1,3 +1,4 @@
+import { hostAccessAllowed } from "../main-computer/authority.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   ConnectCredentialResponseSchema,
@@ -650,6 +651,7 @@ export class ConnectLifecycleService {
         deploymentId,
         request,
       );
+      await requireRunningHome(transaction, deploymentId);
       const authority = connectAuthority(deployment);
       const hostname = connectHostname(deployment.id, this.#managedConnectDomain);
       const tunnelName = tunnelNameFor(deploymentId);
@@ -781,6 +783,7 @@ export class ConnectLifecycleService {
         deploymentId,
         request,
       );
+      await requireRunningHome(transaction, deploymentId);
       const row = await transaction
         .selectFrom("deploymentConnectResources")
         .selectAll()
@@ -1072,6 +1075,19 @@ export class ConnectLifecycleService {
         .execute();
     });
   }
+}
+
+async function requireRunningHome(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  deploymentId: DeploymentId,
+) {
+  const allowed = await transaction
+    .selectFrom("deployments")
+    .select("id")
+    .where("id", "=", deploymentId)
+    .where(hostAccessAllowed())
+    .executeTakeFirst();
+  if (!allowed) throw new ControlPlaneError("forbidden", "This Home is stopped");
 }
 
 async function requireConnectCallerAuthority(

@@ -18,6 +18,7 @@ import {
 import { BoundedCache } from "@opensteer/shared/boundedCache";
 import { CopyMark } from "./copy-mark.js";
 import { markdownHighlight } from "./markdown-highlight.js";
+import { remarkBarePaths } from "./references/bare-paths.js";
 import { remarkChipPunctuation } from "./references/chip-punctuation.js";
 import { ReferenceLink } from "./references/reference-link.js";
 
@@ -28,8 +29,18 @@ const remarkRepairStrong = () => (tree: MarkdownTree) => repairStrong(tree);
 const remarkRepairStreaming = () => (tree: MarkdownTree) => repairStrong(tree, { streaming: true });
 const remarkPersonWords = () => (tree: MarkdownTree) => void personMarkdownTree(tree);
 
-const remarkPlugins = [remarkGfm, remarkRepairStrong, remarkChipPunctuation];
-const streamingRemarkPlugins = [remarkGfm, remarkRepairStreaming, remarkChipPunctuation];
+const remarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkRepairStrong,
+  remarkBarePaths,
+  remarkChipPunctuation,
+];
+const streamingRemarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkRepairStreaming,
+  [remarkBarePaths, { streaming: true }],
+  remarkChipPunctuation,
+];
 // A person's words: no single-tilde strikethrough, and raw HTML or line breaks read as typed.
 const personRemarkPlugins: PluggableList = [
   [remarkGfm, personMarkdownGfmOptions],

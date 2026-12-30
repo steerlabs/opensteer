@@ -16,11 +16,11 @@ import {
 import { workSentence, workWords, type AgentWorkCopyId } from "./agent-work-copy.js";
 import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
 export function agentClockTime(timestamp: string): string {
   const date = new Date(timestamp);
-  return Number.isFinite(date.getTime()) ? clock.format(date) : "";
+  return Number.isFinite(date.getTime())
+    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
+    : "";
 }
 
 export type WorkStepState = "done" | "active" | "failed" | "refused" | "asking" | "unknown";
@@ -246,8 +246,6 @@ export function workTrace(
       (at, step) => (Date.parse(step.at) > Date.parse(at) ? step.at : at),
       first.at,
     );
-    const start = agentClockTime(first.startedAt);
-    const end = agentClockTime(lastAt);
     const ended = steps.findLast((step) => step.status);
     const status = ended?.status ?? null;
     const active =
@@ -267,7 +265,12 @@ export function workTrace(
       key: first.id,
       place,
       lastAt,
-      time: start && end && start !== end ? `${start}–${end}` : start || end,
+      // History can outlive a time zone change. Format alongside the expanded steps.
+      get time() {
+        const start = agentClockTime(first.startedAt);
+        const end = agentClockTime(lastAt);
+        return start && end && start !== end ? `${start}–${end}` : start || end;
+      },
       now: active || steps.some((step) => options.working?.has(step.id)) ? "Now" : null,
       live: steps.some(isLive),
       status,

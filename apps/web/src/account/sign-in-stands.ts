@@ -40,18 +40,29 @@ export function checkSignInOnce() {
   });
 }
 
-function left(): { readonly at: number; readonly place: string } | null {
+function left(): {
+  readonly at: number;
+  readonly place: string;
+  readonly firstTaskFor?: string;
+} | null {
   try {
-    const [at, place] = JSON.parse(window.sessionStorage.getItem(leftKey) ?? "[]") as unknown[];
-    return typeof at === "number" && typeof place === "string" ? { at, place } : null;
+    const [at, place, firstTaskFor] = JSON.parse(
+      window.sessionStorage.getItem(leftKey) ?? "[]",
+    ) as unknown[];
+    return typeof at === "number" && typeof place === "string"
+      ? { at, place, ...(typeof firstTaskFor === "string" ? { firstTaskFor } : {}) }
+      : null;
   } catch {
     return null;
   }
 }
 
-function keepLeft(at: number, place: string): void {
+function keepLeft(at: number, place: string, firstTaskFor?: string): void {
   try {
-    window.sessionStorage.setItem(leftKey, JSON.stringify([at, place]));
+    window.sessionStorage.setItem(
+      leftKey,
+      JSON.stringify(firstTaskFor ? [at, place, firstTaskFor] : [at, place]),
+    );
   } catch {
     // Then it comes back to the start page.
   }
@@ -78,6 +89,22 @@ export async function signInStands(): Promise<"leaves" | "moved" | "ended" | "un
   }
 }
 
+/** A browser may restore this exact entry with a new Home session. Remember only the
+ * draft key alongside the router's state, never a second copy of the words. */
+export function firstTaskBelongsHere(key: string): boolean {
+  if (!window.location.hash.startsWith("#job=")) return true;
+  const { state } = window.history;
+  if (state?.firstTaskFor) return state.firstTaskFor === key;
+  window.history.replaceState({ ...state, firstTaskFor: key }, "");
+  return true;
+}
+
+function keepPlace(path: string, hash: string): void {
+  if (!hash.startsWith("#job=")) return keepLeft(Date.now(), path + hash);
+  const key = window.history.state?.firstTaskFor;
+  keepLeft(Date.now(), key ? path + hash : path, key);
+}
+
 export function leaveToSignIn(url: string): void {
   const { hash, pathname, search } = window.location;
   if (pathname === "/mcp-authorization") {
@@ -93,8 +120,29 @@ export function leaveToSignIn(url: string): void {
       deploymentId: target.deploymentId,
     });
     keepLeft(Date.now(), `/mcp-authorization?${query}`);
-  } else keepLeft(Date.now(), `${pathname}${search}${hash}`);
+  } else keepPlace(pathname + search, hash);
   window.location.replace(url);
+}
+
+/** End the tab's first task along with its session. Keep the route and the sign-in clock. */
+export function forgetFirstTask(): void {
+  const url = new URL(window.location.href);
+  if (url.hash.startsWith("#job=")) {
+    url.hash = "";
+    const state = window.history.state;
+    if (state?.firstTaskFor) delete state.firstTaskFor;
+    window.history.replaceState(state, "", url);
+  }
+  const from = left();
+  if (!from) return;
+  const hash = from.place.indexOf("#");
+  if (hash < 0 || !from.place.startsWith("#job=", hash)) return;
+  try {
+    window.sessionStorage.removeItem(leftKey);
+  } catch {
+    // Storage may be unavailable. Still try to write just the route.
+  }
+  keepLeft(from.at, from.place.slice(0, hash));
 }
 
 /** As the app starts: the tab is where it was, once. */
@@ -103,6 +151,12 @@ export function returnToPlace(): void {
   if (!from) return;
   keepLeft(from.at, "");
   const { hash, pathname, search } = window.location;
-  if (/^\/(?!\/)/u.test(from.place) && `${pathname}${search}${hash}` === "/")
-    window.history.replaceState(window.history.state, "", from.place);
+  if (!/^\/(?!\/)/u.test(from.place) || `${pathname}${search}${hash}` !== "/") return;
+  const at = from.place.indexOf("#");
+  const job = at >= 0 && from.place.startsWith("#job=", at);
+  const state = window.history.state;
+  if (!job) window.history.replaceState(state, "", from.place);
+  else if (from.firstTaskFor && Date.now() - from.at < oncePerMs)
+    window.history.replaceState({ ...state, firstTaskFor: from.firstTaskFor }, "", from.place);
+  else window.history.replaceState(state, "", from.place.slice(0, at));
 }

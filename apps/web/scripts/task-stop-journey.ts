@@ -114,7 +114,8 @@ try {
     expectThat(
       observed,
       observed.waiting === 1 &&
-        caption === "Held. Send a message or press Resume to go on." &&
+        caption ===
+          "Held. Press Resume to go on. What waits here goes first, before a new message." &&
         status === "Held" &&
         resumes === 1,
       "Stop did not hold the queue with one Resume in the composer",

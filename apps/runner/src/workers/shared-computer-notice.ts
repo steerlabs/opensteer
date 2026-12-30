@@ -77,6 +77,7 @@ export function sharedComputerNotice(
   liveFolder?: string,
 ): string {
   return [
+    "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
     "One person's tasks share this computer as one user: `pkill node` ends others' programs too.",
     liveFolder || (takesFolder ? (workers ? heavyAway : heavyElsewhere) : heavyInTurn),
     "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails: `systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",

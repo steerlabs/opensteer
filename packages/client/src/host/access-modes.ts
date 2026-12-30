@@ -29,7 +29,7 @@ export const accessModeOptions: readonly AccessModeOption[] = [
     mode: "auto",
   },
   {
-    description: "Allow commands and edits without prompts.",
+    description: "Allow commands and edits without prompts. It can still ask you a question.",
     label: taskModeNames["full-access"],
     mode: "full-access",
   },

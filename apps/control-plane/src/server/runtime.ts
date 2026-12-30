@@ -1,7 +1,8 @@
+import { sweepComputerAccess } from "../cloud-computers/access.js";
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { followHomeReleases } from "../cloud-computers/home-release-follower.js";
-import { noteConfiguredRelease } from "../cloud-computers/home-releases.js";
+import { noteConfiguredRelease, ownBrowserStanding } from "../cloud-computers/home-releases.js";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
@@ -39,6 +40,7 @@ import { PersonalRemoteAccountService } from "../account/personal-remote-account
 import { portalCallbackUri, portalOAuthClientId, portalOAuthScopes } from "../portal/portal.js";
 import { PortalSessionStore } from "../portal/portal-sessions.js";
 import { createControlPlaneServer } from "./server.js";
+import { WorkspaceExtensionError } from "./workspace-extension.js";
 import { ApnsClient } from "../notifications/apns-client.js";
 import { FcmClient } from "../notifications/fcm-client.js";
 import {
@@ -99,6 +101,15 @@ export async function startControlPlane(
             async (id) => (await transfers?.copyOffer(id, ["agent-home"])) ?? null,
           )
         : undefined;
+    if (
+      cloud?.preview &&
+      cloud.personalLinux &&
+      typeof workspaces?.setAccountStopped !== "function"
+    ) {
+      throw new WorkspaceExtensionError(
+        "Personal Linux in preview requires setAccountStopped in the Account workspace extension. Install a version that provides it.",
+      );
+    }
     // All that its browser service's calls and passes get. The others' connections stay theirs.
     if (workspaces?.secondBrowserController)
       secondDatabase = createControlPlaneDatabase({
@@ -190,6 +201,7 @@ export async function startControlPlane(
       operationCipher: new PersonalAccountLinkOperationCipher(
         config.personalAccountLinkOperationKey,
       ),
+      ...(cloudComputers ? { mayOpen: cloudComputers.requireAgreed.bind(cloudComputers) } : {}),
     });
     const portalSessions = new PortalSessionStore(database);
     const hostedOAuthBrokerStore = config.hostedOAuth
@@ -267,6 +279,7 @@ export async function startControlPlane(
               () => runBilling(),
               cloudCipher,
               (id) => cloudComputers.prepareCopies(id),
+              cloud?.arrivalsFrom,
             ),
           }
         : {}),
@@ -286,7 +299,13 @@ export async function startControlPlane(
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {
-          lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
+          lease: new MainComputerLeaseStore(database, {
+            openTransfer: leaseTransfer,
+            aiPlansOff: cloud?.aiPlansOff,
+            arrivalsFrom: cloud?.arrivalsFrom,
+            previewFrom: cloud?.preview ? new Date(cloud.preview.from) : undefined,
+            includedAi: cloud?.includedAi,
+          }),
           ownerTransfer: (accountId, transferId) =>
             ownerTransferView(database, accountId, transferId),
           abandon: (accountId, deploymentId) =>
@@ -482,20 +501,55 @@ export async function startControlPlane(
           releasePass = undefined;
         });
     };
-    const releaseTimer = cloud?.restoreRead ? setInterval(runReleasePass, 30_000) : undefined;
+    /** Said once, and again when it changes. */
+    let ownBrowserSaid: string | undefined;
+    const runOwnBrowserPass = () => {
+      if (!cloud) return;
+      ownBrowserStanding(database, cloud)
+        .then((message) => {
+          if (message && message !== ownBrowserSaid)
+            logAccountEvent(server.log, "account.home_release.refused", { message }, message);
+          ownBrowserSaid = message;
+        })
+        .catch((error) => server.log.error({ err: error }, "Own browsers could not be checked"));
+    };
+    const releaseTimer = cloud
+      ? setInterval(() => {
+          runReleasePass();
+          runOwnBrowserPass();
+        }, 30_000)
+      : undefined;
     releaseTimer?.unref();
     runReleasePass();
+    runOwnBrowserPass();
 
-    // Cancels moves nobody completed in time and settles the Connect revoke a move left owed.
+    // Keep provider work outside the transaction that stopped the computer.
+    let accessPass: Promise<void> | undefined;
+    const runAccessSweep = () => {
+      if (accessPass) return;
+      const failed = (err: unknown) => server.log.error({ err }, "Computer access change pending");
+      accessPass = sweepComputerAccess(database, failed)
+        .then(() =>
+          Promise.all([
+            connectLifecycle.sweepHandoffs((_id, err) => failed(err)),
+            connectLifecycle.revokeOrphanedResources((_id, err) => failed(err)),
+          ]),
+        )
+        .then(() => undefined)
+        .catch(failed)
+        .finally(() => {
+          accessPass = undefined;
+        });
+    };
+    const accessTimer = setInterval(runAccessSweep, 10_000);
+    accessTimer.unref();
+    runAccessSweep();
+
     let transferPass: Promise<void> | undefined;
     const runTransferSweep = () => {
       if (transferPass) return;
-      transferPass = Promise.all([
-        deploymentTransfers.sweep(),
-        connectLifecycle.sweepHandoffs((deploymentId, error) =>
-          server.log.error({ err: error, deploymentId }, "Connect handoff after a move is pending"),
-        ),
-      ])
+      transferPass = deploymentTransfers
+        .sweep()
         .then(() => undefined)
         .catch((error) => server.log.error({ err: error }, "Transfer sweep failed"))
         .finally(() => {
@@ -514,14 +568,6 @@ export async function startControlPlane(
           server.log.error(
             { err: error, deploymentId },
             "Legacy Connect hostname sweep failed for deployment",
-          ),
-        )
-        .then(() =>
-          connectLifecycle.revokeOrphanedResources((deploymentId, error) =>
-            server.log.error(
-              { err: error, deploymentId },
-              "Connect resources of an unlinked deployment could not be revoked",
-            ),
           ),
         )
         .then(() => undefined)
@@ -556,10 +602,12 @@ export async function startControlPlane(
           await cloudComputers?.browsers.shutdown();
           clearInterval(backupTimer);
           clearInterval(transferTimer);
+          clearInterval(accessTimer);
           clearInterval(releaseTimer);
           await billingPass;
           await backupPass;
           await transferPass;
+          await accessPass;
           await legacySweepPass;
           await notificationDelivery?.close();
           apns?.close();

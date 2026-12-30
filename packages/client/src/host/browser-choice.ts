@@ -1,4 +1,4 @@
-import type { MachineSummary } from "@opensteer/protocol";
+import { lendsOnlyItsBrowser, type MachineSummary } from "@opensteer/protocol";
 import { deviceElsewhere, hostsDeployment, orderDevices } from "../computers/computers.js";
 import { browserCapabilities, hostedPlaces, missingBrowser } from "./browser-controller.js";
 import type {
@@ -280,17 +280,22 @@ export function resolveBrowserChoice(input: {
     return openInputForIdentity(snapshot, here, { kind: "guest" });
   }
 
-  // 4. Main computer's online person profile (or available hosted browser profile on Cloud Homes).
-  const mainMachine = snapshot.machines.find(hostsDeployment);
-  const mainRunnerId = mainMachine ? machineSelfRunnerId(mainMachine) : null;
-  if (mainRunnerId !== null) {
-    const mainProfiles = snapshot.browserProfiles.filter(
+  // 4. The Home's online person profile, including its separate Cloud Browser.
+  const main = snapshot.machines.find(hostsDeployment);
+  const own = snapshot.machines.find(
+    (machine) => machine !== main && lendsOnlyItsBrowser(machine.allowedModules),
+  );
+  for (const machine of [main, own]) {
+    if (!machine) continue;
+    const runnerId = machineSelfRunnerId(machine);
+    if (runnerId === null) continue;
+    const profiles = snapshot.browserProfiles.filter(
       (profile) =>
-        profile.homeRunnerId === mainRunnerId &&
+        profile.homeRunnerId === runnerId &&
         availableChoice({ kind: "profile", profileId: profile.id }),
     );
-    const mainPick = pickBestProfileOnRunner(snapshot, mainProfiles, mainRunnerId);
-    if (mainPick) return { identity: { kind: "profile", profileId: mainPick.id } };
+    const pick = pickBestProfileOnRunner(snapshot, profiles, runnerId);
+    if (pick) return { identity: { kind: "profile", profileId: pick.id } };
   }
 
   // 5. Guest (normal Host placement).

@@ -4726,6 +4726,87 @@ describe("Runner connection fences and leases", () => {
     expect(registry.moduleReadiness(runnerId, "browser")).toBe("unavailable");
     expect(environmentId).toBeDefined();
   });
+  it("takes nothing from a device that is only a browser but its presence and its browser", async () => {
+    const onEvent = vi.fn(commitThrough);
+    const said = vi.fn(async () => undefined);
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: vi.fn(async () => undefined),
+        onEvent,
+        onPlannedStop: said,
+        onSettingsReport: said,
+        onServices: said as never,
+      },
+    });
+    const peer = new MemoryRunnerPeer("only-a-browser");
+    // Whatever it says it is capable of, its grant decides.
+    await registerAttached(
+      registry,
+      {
+        ...browserRunner(createId("runner"), "boot-1"),
+        capabilities: ["runner-planned-stop-v1", "runner-power-state-v1"] as never,
+      },
+      peer,
+    );
+    const beat = (activeRunIds: string[]) =>
+      registry.handle(peer, {
+        ...fenceOf(peer),
+        activeRunIds,
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+        sentAt: new Date().toISOString(),
+        type: "runner.heartbeat",
+      } as never);
+    await beat([]);
+    const only = { code: "forbidden", message: "This device only lends its browser" };
+    await expect(beat([createId("run")])).rejects.toMatchObject(only);
+    for (const message of [
+      { type: "runner.power.sleeping" },
+      { type: "runner.stopping", requestId: "stop-1" },
+      { type: "runner.agents.resumed" },
+      { type: "runner.settings.report" },
+      { type: "runner.services" },
+      { type: "runner.plugins.sync-request" },
+      { type: "runner.grants.refresh", requestId: "grant-1", runId: createId("run") },
+      { type: "runner.shell.full-disk-access", fullDiskAccess: true },
+      { type: "runner.auxiliary.ticket-request", module: "shell", requestId: "aux:1" },
+      { type: "runner.executions.attach", complete: true, executions: [{}] },
+      { type: "runner.executions.attach", complete: true, executions: [], firings: [{}] },
+      ...[{ machine: {} }, { workspaceDisk: {} }].map((facts) => ({
+        type: "runner.heartbeat",
+        activeRunIds: [],
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+        sentAt: new Date().toISOString(),
+        ...facts,
+      })),
+      { type: "runner.a-message-of-tomorrow" },
+    ])
+      await expect(
+        registry.handle(peer, { ...fenceOf(peer), ...message } as never),
+        message.type,
+      ).rejects.toMatchObject(only);
+    await expect(
+      registry.handleReports(peer, [
+        { ...fenceOf(peer), type: "runner.event", event: {} } as never,
+      ]),
+    ).rejects.toMatchObject(only);
+    expect(said).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+    // A phone's grant is wider, and stays as it was.
+    const phone = new MemoryRunnerPeer("phone");
+    const identity = browserRunner(createId("runner"), "boot-1");
+    await registerAttached(
+      registry,
+      {
+        ...identity,
+        allowedModules: ["browser", "integrations"],
+        capabilities: ["runner-power-state-v1"] as never,
+      },
+      phone,
+    );
+    await registry.handle(phone, { ...fenceOf(phone), type: "runner.power.sleeping" });
+  });
   it("announces a Runner's module readiness once per report, and not for a repeat", async () => {
     const onModuleReadiness = vi.fn(async () => undefined);
     const registry = new RunnerRegistry({

@@ -39,6 +39,22 @@ it.each(trips)(
   },
 );
 
+it.each(trips)("uses $to when a first task is chosen after leaving $from", async ({ from, to }) => {
+  vi.stubEnv("TZ", from);
+  const { cloudFirstStarters: retained } = await import("./computers/cloud-first-minutes.js");
+  const follow = retained[0]!;
+  const project = retained[1]!.text;
+  const draft = follow.text;
+  vi.stubEnv("TZ", to);
+  vi.resetModules();
+  const { cloudFirstStarters: fresh } = await import("./computers/cloud-first-minutes.js");
+  const city = to === "America/New_York" ? "New York" : "Los Angeles";
+  expect(fresh[0]!.text).toContain(`every morning at 7 (${city} time)`);
+  expect(draft).not.toBe(fresh[0]!.text);
+  expect(retained[1]!.text).toBe(project);
+  expect(follow.text).toBe(fresh[0]!.text);
+});
+
 it.each(trips)("names the original weekly time zone after $from → $to", async ({ from, to }) => {
   vi.stubEnv("TZ", from);
   const retained = await import("./host/automation-presentation.js");

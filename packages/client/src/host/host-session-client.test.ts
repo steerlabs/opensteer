@@ -16,6 +16,249 @@ import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { shouldShowAccessNotice, sendWithAccessNotice } from "./agent-access-notices.js";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
+import { createPersonalStreamCache } from "./personal-stream-cache.js";
+import { mainComputerNotice } from "../computers/main-computer.js";
+import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-storage.js";
+
+it("times a pause from the Home's measurement even when the app opens late", async () => {
+  const host = new MockPersonalHost();
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    webSocketFactory: host.connect,
+    fetch: host.fetch,
+  });
+  try {
+    host.client.mockMainComputer("moving-waiting");
+    const snapshot = host.client.getSnapshot();
+    const moving = snapshot.mainComputer!;
+    const read = vi.spyOn(host.client, "getSnapshot");
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 180_000 } });
+    await client.load();
+    const start = client.getSnapshot().mainComputerPauseStart;
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toContain("about 3 minutes");
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 1_000 } });
+    host.repairShell();
+    await vi.waitFor(() => expect(client.getSnapshot().mainComputer?.pausedForMs).toBe(1_000));
+    expect(client.getSnapshot().mainComputerPauseStart).toBe(start);
+    read.mockReturnValue({
+      ...snapshot,
+      mainComputer: {
+        ...moving,
+        startedAt: "2026-12-29T00:00:00.000Z",
+        pausedForMs: 5_000,
+      },
+    });
+    host.repairShell();
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().mainComputer?.startedAt).toBe("2026-12-29T00:00:00.000Z"),
+    );
+    expect(client.getSnapshot().mainComputerPauseStart).not.toBe(start);
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toBe("Agents are paused.");
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: undefined } });
+    host.repairShell();
+    await vi.waitFor(() => expect(client.getSnapshot().mainComputerPauseStart).toBeUndefined());
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toBe("Agents are paused.");
+    read.mockReturnValue({ ...snapshot, mainComputer: undefined });
+    host.repairShell();
+    await vi.waitFor(() => expect(client.getSnapshot().mainComputer).toBeUndefined());
+    expect(client.getSnapshot().mainComputerPauseStart).toBeUndefined();
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("anchors a mid-pause open without repairing, and skips repair on older Homes", async () => {
+  const host = new MockPersonalHost();
+  host.client.mockMainComputer("moving-waiting");
+  const snapshot = host.client.getSnapshot();
+  const moving = snapshot.mainComputer!;
+  const read = vi.spyOn(host.client, "getSnapshot");
+  read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 180_000 } });
+  let repairs = 0;
+  const connectedDetails: (string | undefined)[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: host.fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        const frame = JSON.parse(String(data)) as ScopedClientMessage;
+        if (frame.type === "client.subscribe" && frame.subscriptionId === "shell") repairs++;
+        send(data);
+      };
+      return socket;
+    },
+  });
+  const unsub = client.subscribe(() => {
+    const current = client.getSnapshot();
+    if (current.connection === "connected")
+      connectedDetails.push(mainComputerNotice(current)?.detail);
+  });
+  let olderClient: HttpHostClient | undefined;
+  try {
+    await client.load();
+    expect(repairs).toBe(0);
+    expect(connectedDetails.length).toBeGreaterThan(0);
+    expect(connectedDetails.every((detail) => detail?.includes("about 3 minutes"))).toBe(true);
+
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: undefined } });
+    let olderRepairs = 0;
+    olderClient = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      webSocketFactory: () => {
+        const socket = host.connect();
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          const frame = JSON.parse(String(data)) as ScopedClientMessage;
+          if (frame.type === "client.subscribe" && frame.subscriptionId === "shell") olderRepairs++;
+          send(data);
+        };
+        return socket;
+      },
+    });
+    await olderClient.load();
+    expect(olderRepairs).toBe(0);
+    expect(olderClient.getSnapshot().mainComputerPauseStart).toBeUndefined();
+    olderClient.connection.retry();
+    await olderClient.load();
+    expect(olderRepairs).toBe(0);
+    expect(olderClient.getSnapshot().mainComputerPauseStart).toBeUndefined();
+  } finally {
+    unsub();
+    olderClient?.dispose();
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("re-anchors a pause after reconnect on cursor resume, snapshot, or warm cache", async () => {
+  const host = new MockPersonalHost();
+  host.client.mockMainComputer("moving-waiting");
+  const snapshot = host.client.getSnapshot();
+  const moving = snapshot.mainComputer!;
+  const read = vi.spyOn(host.client, "getSnapshot");
+  read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 30_000 } });
+  let repairs = 0;
+  let stripCursor = false;
+  let holdRepair: (() => void) | undefined;
+  let deferRepair = false;
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  let visibility: "foreground" | "background" = "foreground";
+  const bgListeners = new Set<() => void>();
+  const fgListeners = new Set<() => void>();
+  const lifecycle: ClientLifecycle = {
+    getSnapshot: () => ({ network: "online", visibility }),
+    onNetworkChange: () => () => {},
+    onBackground: (listener) => {
+      bgListeners.add(listener);
+      return () => {
+        bgListeners.delete(listener);
+      };
+    },
+    onForeground: (listener) => {
+      fgListeners.add(listener);
+      return () => {
+        fgListeners.delete(listener);
+      };
+    },
+  };
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: host.fetch,
+    lifecycle,
+    streamCache: cache,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        const frame = JSON.parse(String(data)) as ScopedClientMessage;
+        if (frame.type === "client.attach" && stripCursor) {
+          stripCursor = false;
+          const { cursor: _cursor, ...withoutCursor } = frame;
+          send(JSON.stringify(withoutCursor));
+          return;
+        }
+        if (frame.type === "client.subscribe" && frame.subscriptionId === "shell") {
+          repairs++;
+          if (deferRepair) {
+            holdRepair = () => send(data);
+            return;
+          }
+        }
+        send(data);
+      };
+      return socket;
+    },
+  });
+  let warmClient: HttpHostClient | undefined;
+  try {
+    await client.load();
+    const firstStart = client.getSnapshot().mainComputerPauseStart;
+    expect(firstStart).toBeDefined();
+    expect(repairs).toBe(0);
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toBe("Agents are paused.");
+    visibility = "background";
+    for (const listener of bgListeners) listener();
+    await vi.waitFor(() => expect(storage.values.size).toBeGreaterThan(0));
+    visibility = "foreground";
+    for (const listener of fgListeners) listener();
+
+    // Cursor resume after sleep: drops stale start while repair is in flight, then re-anchors.
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 600_000 } });
+    deferRepair = true;
+    client.connection.retry();
+    await client.load();
+    expect(repairs).toBe(1);
+    expect(client.getSnapshot().mainComputerPauseStart).toBeUndefined();
+    expect(holdRepair).toBeDefined();
+    deferRepair = false;
+    holdRepair!();
+    await vi.waitFor(() => expect(client.getSnapshot().mainComputerPauseStart).toBeDefined());
+    expect(client.getSnapshot().mainComputerPauseStart).not.toBe(firstStart);
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toContain("about 10 minutes");
+
+    // Reconnect with a fresh snapshot (e.g. offline unseal and re-seal on the same move).
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 5_000 } });
+    repairs = 0;
+    stripCursor = true;
+    client.connection.retry();
+    await client.load();
+    expect(repairs).toBe(0);
+    expect(mainComputerNotice(client.getSnapshot())?.detail).toBe("Agents are paused.");
+
+    // Warm start from disk cache on cursor resume repairs once instead of trusting the saved age.
+    read.mockReturnValue({ ...snapshot, mainComputer: { ...moving, pausedForMs: 600_000 } });
+    let warmRepairs = 0;
+    warmClient = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      streamCache: cache,
+      webSocketFactory: () => {
+        const socket = host.connect();
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          const frame = JSON.parse(String(data)) as ScopedClientMessage;
+          if (frame.type === "client.subscribe" && frame.subscriptionId === "shell") warmRepairs++;
+          send(data);
+        };
+        return socket;
+      },
+    });
+    await warmClient.load();
+    expect(warmRepairs).toBe(1);
+    await vi.waitFor(() =>
+      expect(mainComputerNotice(warmClient!.getSnapshot())?.detail).toContain("about 10 minutes"),
+    );
+  } finally {
+    warmClient?.dispose();
+    client.dispose();
+    host.dispose();
+  }
+});
 
 it("does not reopen conversation readers for a late screen event after switching Homes", () => {
   const client = new HttpHostClient({ baseUrl: "http://scoped-host" });

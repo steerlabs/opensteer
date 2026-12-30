@@ -477,6 +477,10 @@ async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pr
 export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConvergenceStore>(
   store: TStore,
   options: {
+    readonly filter?: (
+      environmentId: EnvironmentId,
+      catalog: HarnessInstanceCatalog,
+    ) => HarnessInstanceCatalog | undefined;
     readonly onTransientErrorSuppressed: (harnessInstanceId: HarnessInstanceId) => void;
     readonly now?: () => number;
     readonly ttlMs?: number;
@@ -547,6 +551,12 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
       }
     },
     async recordHarnessCatalogs(input) {
+      const filter = options.filter;
+      if (filter)
+        input = {
+          ...input,
+          catalogs: input.catalogs.flatMap((item) => filter(input.environmentId, item) ?? []),
+        };
       const currentNow = now();
       const startupSuppressedIds = new Set<HarnessInstanceId>();
       const retainedObservations = new Map<HarnessInstanceId, HarnessInstanceCatalog>();

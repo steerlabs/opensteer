@@ -7,6 +7,7 @@ import {
 import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
+import { cloudArrivalRefusal } from "../cloud-computers/arrivals.js";
 import { issueCloudBrowser } from "../cloud-computers/cloud-browser.js";
 import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
@@ -63,6 +64,7 @@ export function cloudComputerTransfers(
   afterFlip: () => void,
   cipher: CloudComputerSecretCipher,
   prepareCopies: (computerId: CloudComputerId) => Promise<boolean> = async () => false,
+  arrivalsFrom?: Date,
 ): TransferCloudComputers {
   return {
     async isAdoptingTarget(
@@ -73,7 +75,7 @@ export function cloudComputerTransfers(
     ) {
       const row = await tx
         .selectFrom("cloudComputers")
-        .select("id")
+        .select(["accountId", "createdAt"])
         .where("id", "=", computerId as never)
         .where("accountId", "=", accountId)
         .where("adoptDeploymentId", "=", deploymentId)
@@ -82,7 +84,13 @@ export function cloudComputerTransfers(
         .where("deletionRequestedAt", "is", null)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
-      return row !== undefined;
+      if (!row) return false;
+      const reason = await cloudArrivalRefusal(tx, arrivalsFrom, row);
+      if (reason)
+        throw new ControlPlaneError("conflict", reason, {
+          reason: "main-computer-target-unavailable",
+        });
+      return true;
     },
 
     async placement(

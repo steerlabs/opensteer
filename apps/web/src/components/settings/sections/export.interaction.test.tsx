@@ -35,7 +35,7 @@ const button = (node: HTMLElement, label: string) =>
   [...node.querySelectorAll("button")].find((item) => item.textContent === label);
 
 describe("Export in Settings › Account", () => {
-  it("downloads everything in the person's Opensteer as one file", async () => {
+  it("explains how to keep unsent drafts and downloads a single file", async () => {
     const clicked: string[] = [];
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
@@ -44,7 +44,9 @@ describe("Export in Settings › Account", () => {
     });
     try {
       const node = await render();
-      expect(node.textContent).toContain("Download everything in your Opensteer");
+      expect(node.textContent).toContain(
+        "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+      );
       // Export is the one copy a person keeps: nothing offers a backup.
       expect(node.textContent).not.toMatch(/back(ed)? ?up/iu);
       await act(async () => button(node, "Download")!.click());

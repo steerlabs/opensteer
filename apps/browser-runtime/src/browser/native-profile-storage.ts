@@ -1,14 +1,61 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { BrowserRuntimeError } from "@opensteer/browser-runtime-core";
 import type { CDPSession } from "playwright-core";
 
 const TAB_RESTORE_RECORD_PATTERN =
   /^(?:Session_.*|Tabs_.*|Current Session|Last Session|Current Tabs|Last Tabs)$/u;
 const TAB_RESTORE_DIRECTORIES = ["Sessions", "Sessions_Encrypted"] as const;
 
+const failedWith = (error: unknown, ...codes: string[]) =>
+  error instanceof Error && "code" in error && codes.includes(String(error.code));
+
+/**
+ * Chromium marks a profile in use with links that name the computer and the process. After a
+ * hard stop they stay, and a new container has another name: Chromium then takes the profile for
+ * one open on another computer and quits. The root lock says that no other runtime has it, so
+ * only a browser still running here, left by a runtime that was killed, can.
+ *
+ * Containers are Linux. Elsewhere nothing here can tell such a browser for certain, and a Mac
+ * changes its name with its network, so there Chromium judges its links itself.
+ */
+async function clearLeftSingleton(directory: string): Promise<void> {
+  if (process.platform !== "linux") return;
+  const owner = await readlink(path.join(directory, "SingletonLock")).catch((error) => {
+    if (failedWith(error, "ENOENT", "EINVAL")) return null;
+    throw error;
+  });
+  if (owner !== null && (await stillOpen(owner, directory)))
+    throw new BrowserRuntimeError(
+      "conflict",
+      "This profile is still open in another browser. It was left as it is.",
+    );
+  // The links themselves, never what they point to.
+  for (const name of ["SingletonSocket", "SingletonCookie", "SingletonLock"])
+    await unlink(path.join(directory, name)).catch((error) => {
+      if (!failedWith(error, "ENOENT")) throw error;
+    });
+}
+
+/**
+ * Whether the lock's process has exactly this profile open. The computer's name in the lock says
+ * nothing: it can have changed since, and the number can belong to another program by now.
+ */
+async function stillOpen(owner: string, directory: string): Promise<boolean> {
+  const dash = owner.lastIndexOf("-");
+  const pid = owner.slice(dash + 1);
+  if (dash <= 0 || !/^[1-9]\d*$/u.test(pid)) return false;
+  const command = await readFile(`/proc/${pid}/cmdline`, "utf8").catch((error) => {
+    if (failedWith(error, "ENOENT", "ESRCH")) return "";
+    throw error;
+  });
+  return command.split("\0").includes(`--user-data-dir=${directory}`);
+}
+
 export async function initializeNativePreferences(directory: string): Promise<void> {
   if (!path.isAbsolute(directory)) throw new Error("Native profile directory must be absolute.");
+  await clearLeftSingleton(directory);
   // The runtime holds the root lock and this profile's lifecycle lane, with no
   // browser owning this directory. Chromium defers tab restore to the first
   // window; Opensteer's durable tab descriptors are the only tab-restore authority.

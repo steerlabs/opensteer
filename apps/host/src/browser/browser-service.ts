@@ -275,6 +275,7 @@ import {
   type PlaceOccupant,
   type PersonFillVersion,
   type RequestCreationResult,
+  lendsOnlyItsBrowser,
 } from "@opensteer/protocol";
 import type { PasskeyMode } from "@opensteer/protocol/passkeys";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
@@ -1834,9 +1835,12 @@ export class BrowserService {
     );
   }
 
+  /** A Cloud Computer has a browser to seed only where one runs beside its Home. */
   seedPersonalBrowserProfile(name: string) {
-    return this.#repository.seedPersonalBrowserProfile(name, (ownerId) =>
-      this.#ownerProfilesChanged(ownerId),
+    return this.#repository.seedPersonalBrowserProfile(
+      name,
+      (ownerId) => this.#ownerProfilesChanged(ownerId),
+      this.#cloudComputer,
     );
   }
 
@@ -1991,7 +1995,8 @@ export class BrowserService {
     if (!homes.length && enrolled.length) throw raisedBeforeEffect(noCloudBrowser());
     const preferred = homes.find((home) => home.id === preferredRunner);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
-    const selected = preferred ?? main ?? (homes.length === 1 ? homes[0] : undefined);
+    const selected =
+      preferred ?? main ?? this.#ownBrowser(homes) ?? (homes.length === 1 ? homes[0] : undefined);
     if (selected) return selected.id;
     // A read, before anything is written or told: nothing has happened when it refuses.
     if (homes.length === 0)
@@ -2010,6 +2015,13 @@ export class BrowserService {
         message: "Choose a computer for this browser profile.",
       }),
     );
+  }
+
+  /** The browser that runs beside this Cloud Computer's Home: the device that is only a browser. */
+  #ownBrowser(homes: Awaited<ReturnType<OpensteerStore["listEligibleBrowserRunners"]>>) {
+    return this.#cloudComputer
+      ? homes.find((home) => home.kind !== "main" && lendsOnlyItsBrowser(home.allowedModules))
+      : undefined;
   }
 
   /**
@@ -2494,17 +2506,24 @@ export class BrowserService {
     }
     let placement = intended;
     if (!placement) {
-      if (elsewhere && !profile && eligible.length === 0)
+      const own = this.#ownBrowser(homes);
+      if (elsewhere && !profile && eligible.length === 0) {
+        // The Cloud Browser can enroll before its browser stream is ready.
+        if (own && (await this.#waitForBrowser(homes, own.id, signal)))
+          return this.#resolveIdentityOpen(ownerId, command, signal, agent);
         throw this.hosted
           ? unavailable("Guest is unavailable on this Cloud Computer.")
           : noCloudBrowser();
-      if (eligible.length > 1)
+      }
+      const first = own && eligible.find((candidate) => candidate.runnerId === own.id);
+      if (!first && eligible.length > 1)
         throw this.#tabOpenRefusal(
           "browser-placement-ambiguous",
           "Choose which computer should open this browser.",
           eligible,
         );
-      placement = eligible[0] ? placementSelector(eligible[0]) : null;
+      const chosen = first ?? eligible[0];
+      placement = chosen ? placementSelector(chosen) : null;
     }
     if (
       !placement ||
@@ -10588,6 +10607,7 @@ export class BrowserService {
     )
       return false;
     if (
+      this.#ownBrowser(homes)?.id !== runnerId &&
       !homes.some((home) => home.id === runnerId && home.kind === "main") &&
       !resolver.pendingAdmission?.(runnerId)
     )
@@ -10685,7 +10705,9 @@ export class BrowserService {
     homes: Awaited<ReturnType<OpensteerStore["listEligibleBrowserRunners"]>>,
   ): BrowserPlacementSelector {
     const connected = placements.filter((placement) => placement.available);
+    const own = this.#ownBrowser(homes);
     if (this.#personal && (input.origin ?? "person") === "person") {
+      if (own) return { kind: "runner", runnerId: own.id };
       const main = homes.find((home) => home.kind === "main");
       if (main) return { kind: "runner", runnerId: main.id };
       throw unavailable("The browser on the computer your agents run on isn't available.");
@@ -10727,11 +10749,14 @@ export class BrowserService {
       );
       if (incompatible?.unavailableReason) throw unavailable(incompatible.unavailableReason);
     }
+    const beside = connected.find((placement) => placement.runnerId === own?.id);
+    if (beside) return placementSelector(beside);
     if (connected.length === 1 && connected[0]) return placementSelector(connected[0]);
     if (connected.length > 1) throw runnerPlacementConflict(connected);
     const incompatible = placements.find((placement) => placement.unavailableReason);
     if (incompatible?.unavailableReason) throw unavailable(incompatible.unavailableReason);
     // Nothing is connected yet: the hosting computer's browser is the one on its way.
+    if (own) return { kind: "runner", runnerId: own.id };
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
     if (main && this.#targetResolver?.waitForTarget) return { kind: "runner", runnerId: main.id };
     throw unavailable("No Browser Runtime is connected.");

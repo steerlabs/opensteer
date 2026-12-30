@@ -1,5 +1,8 @@
+import { dispatchRefusal, includedProfile, type Policy as IncludedPolicy } from "./included-ai.js";
 import { randomUUID } from "node:crypto";
 import {
+  includedAiProvider,
+  findModel,
   backgroundModelWants,
   excludedBackgroundAccounts,
   taskTitleInstructionsFrom,
@@ -48,6 +51,7 @@ const staleCatalogFailures: ReadonlySet<BackgroundTextFailure> = new Set([
 type AttemptFailure = BackgroundTextFailure | "offline" | "account-changed" | "no-result";
 
 interface ThreadNamingDependencies {
+  includedPolicy?: (id: string) => IncludedPolicy;
   store: OpensteerStore;
   catalogs?: HarnessCatalogRecorder;
   runners: RunnerRegistry;
@@ -134,7 +138,17 @@ export class ThreadNaming {
         canRun: backgroundTextSupport(runners),
       },
     );
-    const candidates = namingCandidates(resolved);
+    // On a guest computer the title uses the task's own account, whoever pays for it.
+    const includedTask = input.modelSelection.providerId === includedAiProvider;
+    const originalOnly = () =>
+      includedTask || this.dependencies.includedPolicy?.(input.environmentId) !== undefined;
+    const candidates = namingCandidates(
+      resolved.filter(
+        (candidate) =>
+          !originalOnly() ||
+          (candidate.original && candidate.harnessInstanceId === input.harnessInstanceId),
+      ),
+    );
     const failures: AttemptFailure[] = [];
     // Content-free: the prompt, a title and credentials never reach this line.
     const unnamed = () =>
@@ -174,6 +188,20 @@ export class ThreadNaming {
         )
           return { failure: "account-changed" as const };
         const access = (await store.getModelAccess())(harness);
+        const policy = this.dependencies.includedPolicy?.(candidate.environmentId);
+        if (
+          includedProfile(harness.config) !== includedTask ||
+          ((originalOnly() || policy) &&
+            (!candidate.original ||
+              candidate.harnessInstanceId !== input.harnessInstanceId ||
+              dispatchRefusal(
+                policy,
+                harness,
+                candidate.runModelSelection,
+                findModel(candidate.account.catalog?.models ?? [], candidate.runModelSelection),
+              )))
+        )
+          return { failure: "refused" as const };
         if (!usable({ ...access, model: candidate.runModelSelection }).ok)
           return { failure: "refused" as const };
         deadline ??= Date.now() + 120_000;

@@ -56,6 +56,7 @@ import {
 import { computerNotReadyStatus, computerReasonWords } from "@opensteer/client/integrations";
 import {
   useBrowserChoice,
+  useBrowserStart,
   useNewProfileSignIns,
   useHostSelector,
   usePlaceList,
@@ -238,7 +239,7 @@ const noApprovedApps: readonly ApprovedComputerApp[] = [];
 const noRemovedDevices: NonNullable<HostSnapshot["removedDevices"]> = [];
 
 type Refusal =
-  | { readonly kind: "message"; readonly text: string; readonly pick?: boolean }
+  | { readonly kind: "message" | "no-browser"; readonly text: string; readonly pick?: boolean }
   | {
       readonly kind: "choose-computer";
       readonly result: StartPageResult;
@@ -314,7 +315,7 @@ export const StartPage = memo(function StartPage({
   const choice: BrowserIdentityChoice =
     target?.identity ?? hostClient.browserPreferences.browserChoice ?? guest;
   const [pending, setPending] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [lastRefusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState<boolean | "new">(false);
   const adding = pickerOpen === "new";
   const signIns = useNewProfileSignIns(
@@ -461,6 +462,30 @@ export const StartPage = memo(function StartPage({
     hostClient.browserHistory.subscribe,
     hostClient.browserHistory.getRevision,
   );
+  const canBrowse =
+    here.local ||
+    (snapshot.browserAvailable && snapshot.browserPlacements.some((p) => p.available));
+  const startup = useBrowserStart(hostClient, {
+    canBrowse,
+    active: true,
+    profiles: index.profiles,
+    open: (result, runnerId) =>
+      void run(result, runnerId ? { kind: "runner", runnerId } : undefined),
+  });
+  const { waiting, cancel } = startup;
+  useEffect(() => {
+    if (!waiting) return;
+    document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("keydown", cancel, true);
+    document.addEventListener("visibilitychange", cancel);
+    window.addEventListener("blur", cancel);
+    return () => {
+      document.removeEventListener("pointerdown", cancel, true);
+      document.removeEventListener("keydown", cancel, true);
+      document.removeEventListener("visibilitychange", cancel);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [waiting, cancel]);
   const omnibox = useOmnibox({
     hostClient,
     index,
@@ -472,6 +497,8 @@ export const StartPage = memo(function StartPage({
     includeApps: true,
     onChoose: (result) => void run(result),
     onEdit: () => {
+      arrived.current = true;
+      startup.cancel();
       browsingWith.hold();
       setRefusal(null);
     },
@@ -535,6 +562,7 @@ export const StartPage = memo(function StartPage({
   );
 
   const pick = (identity: BrowserIdentityChoice) => {
+    startup.cancel();
     browsingWith.pick(identity);
     setRefusal(null);
     inputRef.current?.focus();
@@ -621,6 +649,7 @@ export const StartPage = memo(function StartPage({
   ) => {
     const { action } = result;
     if (pending !== null) return;
+    startup.cancel();
     browsingWith.hold();
     setRefusal(null);
     if (result.notReady) {
@@ -634,9 +663,18 @@ export const StartPage = memo(function StartPage({
       action.kind !== "switch-to-place" &&
       sameIdentity(action.target.identity, choice);
     if (!result.available || (typedHere && !target && !placement)) {
+      if (!placement && startup.wait(result)) return;
       setRefusal({
-        kind: "message",
-        text: unavailableWords(result, startPageResultProfile(index, result, choice), snapshot),
+        kind:
+          startup.unavailable && (action.kind === "open-url" || action.kind === "search-web")
+            ? "no-browser"
+            : "message",
+        text: unavailableWords(
+          result,
+          startPageResultProfile(index, result, choice),
+          snapshot,
+          startup.unavailable,
+        ),
       });
       return;
     }
@@ -738,8 +776,8 @@ export const StartPage = memo(function StartPage({
     setPickerOpen(false);
     void navigate("/settings/sign-ins/browsers");
   };
-  const browsing =
-    here.local || (snapshot.browserAvailable && snapshot.browserPlacements.length > 0);
+  const browsing = !startup.unavailable || startup.notice !== null;
+  const refusal = lastRefusal?.kind === "no-browser" && browsing ? null : lastRefusal;
 
   const tile = (item: StartPageItem, detail: string | null) => (
     <StartTile
@@ -872,6 +910,16 @@ export const StartPage = memo(function StartPage({
             </button>
           ) : null}
 
+          {startup.notice && !refusal ? (
+            <p className="start-page__quiet" role="status">
+              {startup.notice}{" "}
+              {startup.waiting ? (
+                <button className="start-page__link" type="button" onClick={startup.cancel}>
+                  Cancel
+                </button>
+              ) : null}
+            </p>
+          ) : null}
           {refusal ? (
             <div className="start-page__refusal" role="alert">
               <span>{refusal.text}</span>
@@ -1071,6 +1119,7 @@ function unavailableWords(
   result: StartPageResult,
   selected: StartPageProfileChoice,
   snapshot: HostSnapshot,
+  noBrowser: boolean,
 ): string {
   if (snapshot.connection !== "connected")
     return "Opensteer is reconnecting. Try again in a moment.";
@@ -1080,8 +1129,9 @@ function unavailableWords(
     return `${selected.presentation.name} isn’t available anymore. Choose another profile.`;
   const away = profileAwayWords(selected);
   if (away) return away;
+  if (noBrowser) return noComputerCanBrowse;
   if (!snapshot.browserAvailable || snapshot.browserPlacements.length === 0)
-    return noComputerCanBrowse;
+    return "Check the browser and open the page again.";
   return `${selected.presentation.name}’s computer isn’t available right now.`;
 }
 

@@ -1,4 +1,4 @@
-import { useUnreadableResources } from "@opensteer/client/react";
+import { useCloudComputer, useUnreadableResources } from "@opensteer/client/react";
 import { Sheet } from "../ui/sheet.js";
 import { HostSettingsPage } from "./host-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
@@ -36,7 +36,6 @@ import { useShowsLive } from "../ui/connection-live.js";
 import { useMobileClient, useHostValue, useMobileState } from "../ui/mobile-client-context.js";
 import { confirmDestructive } from "./confirm.js";
 import { phoneLeavesWords } from "./phone-sign-out.js";
-import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import {
   deviceListSections,
   phoneHere,
@@ -48,6 +47,7 @@ import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
 import {
   besideSwitch,
+  cloudComputerDeployments,
   mainComputerChangeCommand,
   mainComputerStopCommand,
   type MainComputerSwitchView,
@@ -65,7 +65,8 @@ export function DevicesSettingsController(): ReactNode {
   const navigation = useNavigation();
   const client = useMobileClient();
   const { rows, selection } = useMobileState();
-  const cloudIds = useCloudComputerIds();
+  const views = useCloudComputer(client.cloudComputers ?? null).views;
+  const cloudIds = useMemo(() => cloudComputerDeployments(views), [views]);
   const snapshot = useSettingsHost(selection.hostClient);
   const iphoneApps = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneApps);
@@ -101,6 +102,7 @@ export function DevicesSettingsController(): ReactNode {
     deploymentId: useHostValue(host, selectHomeDeploymentId, null),
   });
   const homeKind = home.kind;
+  const environments = useHostValue(host, selectEnvironments, undefined);
   const mainComputer = useHostValue(host, selectMainComputer, undefined);
   const signIns = useHostValue(host, selectSignInsAfterSwitch, null);
   const resumeRestore = useScreenAction(host, "main-computer-restore-resume", {
@@ -175,9 +177,19 @@ export function DevicesSettingsController(): ReactNode {
         live,
         noun: thisPhoneNoun,
         home: homeKind,
+        environments,
         deploymentName,
       }),
-    [deploymentName, here, homeKind, iphone.snapshot, live, sessions.data, snapshot?.machines],
+    [
+      deploymentName,
+      environments,
+      here,
+      homeKind,
+      iphone.snapshot,
+      live,
+      sessions.data,
+      snapshot?.machines,
+    ],
   );
   const open = (row: DeviceListRow): void => {
     const opens = row.opens;
@@ -336,6 +348,7 @@ export function DevicesSettingsController(): ReactNode {
       ? {
           ...section,
           rows: mainComputerRows({
+            account: { deploymentId, computers: views?.computers, machines: snapshot?.machines },
             status: mainComputer,
             computer: section.rows[0],
             signIns,
@@ -380,6 +393,7 @@ export function DevicesSettingsController(): ReactNode {
 }
 
 const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
+const selectEnvironments = (snapshot: HostSnapshot) => snapshot.environments;
 
 /** Calls `listener` when the Host's list of computers moves; their sessions and plugins move with it. */
 function onMachinesChanged(host: HostClient, listener: () => void): () => void {

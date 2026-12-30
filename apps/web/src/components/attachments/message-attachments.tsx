@@ -56,7 +56,10 @@ export function MessageAttachments({
         return (
           <li key={part.artifactId}>
             {id && media && part.mediaType === visualMediaType ? (
-              <TranscriptVisual attachmentId={id} title={visualTitle ?? part.name} />
+              <TranscriptVisual
+                source={{ kind: "attachment", attachmentId: id }}
+                title={visualTitle ?? part.name}
+              />
             ) : id && media && isPlayableMedia(part.mediaType) ? (
               <>
                 <TranscriptMedia

@@ -1124,6 +1124,11 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0097_computer_access_before_upgrade",
     ]);
 
+    const starts = await sql`
+      select id from public.cloud_computers where start_requested_at is not null
+    `.execute(database);
+    expect(starts.rows).toEqual([]);
+
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
       select id, browser_mode, browser_slot_erased_at is not null as slot_erased
         from public.cloud_computers order by id
@@ -1992,6 +1997,9 @@ integration("a step that changes Cloud Computers", () => {
   it.each([
     ["0084_copy_after_purchase", "0085_given_taken_back", "taken_back_at"],
     ["0087_deployment_addresses", "0088_browser_only", "browser_only"],
+    ["0092_cloud_computer_arrivals", "0093_own_browser", "own_browser"],
+    ["0094_home_update_alarms", "0095_cloud_computer_start_requested", "start_requested_at"],
+    ["0095_cloud_computer_start_requested", "0096_no_hosted_browser", "no_hosted_browser"],
   ])(
     "lets people read theirs while something holds the table (from %s to %s)",
     async (from, to, column) => {
@@ -2035,6 +2043,132 @@ integration("a step that changes Cloud Computers", () => {
       }
     },
   );
+});
+
+integration("queueing pre-0090 computer access cuts (0097_computer_access_before_upgrade)", () => {
+  it("completes without blocking readers while ACCESS SHARE is held on cloud_computers", async () => {
+    const name = `opensteer_acc97s_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const url = new URL(databaseUrl!);
+    url.pathname = "/postgres";
+    const maintenance = new Pool({ connectionString: url.toString() });
+    url.pathname = `/${name}`;
+    const open = () =>
+      createControlPlaneDatabase({ connectionString: url.toString(), maxConnections: 1 });
+    const [database, holder, reader] = [open(), open(), open()];
+    try {
+      await maintenance.query(`create database ${name}`);
+      await migrateControlPlaneTo(database, "0096_no_hosted_browser");
+      await holder.transaction().execute(async (long) => {
+        await sql`lock table public.cloud_computers in access share mode`.execute(long);
+        const migrated = await migrateControlPlaneTo(
+          database,
+          "0097_computer_access_before_upgrade",
+        );
+        expect(migrated.results).toMatchObject([
+          { migrationName: "0097_computer_access_before_upgrade", status: "Success" },
+        ]);
+        const asked = performance.now();
+        await sql`select id from public.cloud_computers`.execute(reader);
+        expect(performance.now() - asked).toBeLessThan(900);
+      });
+    } finally {
+      for (const each of [reader, holder, database]) await each.destroy();
+      await maintenance.query(`drop database if exists ${name}`);
+      await maintenance.end();
+    }
+  });
+
+  it("retries behind a row lock on a matching computer while readers continue", async () => {
+    const name = `opensteer_acc97r_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const url = new URL(databaseUrl!);
+    url.pathname = "/postgres";
+    const maintenance = new Pool({ connectionString: url.toString() });
+    url.pathname = `/${name}`;
+    const open = () =>
+      createControlPlaneDatabase({ connectionString: url.toString(), maxConnections: 1 });
+    const [database, holder, reader] = [open(), open(), open()];
+    try {
+      await maintenance.query(`create database ${name}`);
+      await migrateControlPlaneTo(database, "0096_no_hosted_browser");
+      const accountId = "acct_00000000-0000-4000-8000-000000000097";
+      const computerId = "cc_00000000-0000-4000-8000-000000000097";
+      const clientId = "occ_00000000-0000-4000-8000-000000000097";
+      await sql`
+        insert into public.users (id, display_name, email, email_verified)
+        values (${accountId}, 'Ada', 'ada-97@example.test', true)
+      `.execute(database);
+      await sql`
+        insert into public.oauth_clients (
+          id, client_id, client_secret, disabled, skip_consent, enable_end_session,
+          subject_type, scopes, user_id, created_at, updated_at, name, uri,
+          software_id, redirect_uris, token_endpoint_auth_method, grant_types,
+          response_types, application_type, require_pkce, reference_id
+        ) values (
+          ${`oac_${randomUUID()}`}, ${clientId}, 'secret-hash', false, true, false,
+          'public', '["openid"]'::jsonb, ${accountId}, now(), now(),
+          'Opensteer Cloud Computer', 'https://home97.example.test', 'opensteer-host',
+          '["https://home97.example.test/v1/auth/oidc/callback"]'::jsonb,
+          'client_secret_basic', '["authorization_code"]'::jsonb, '["code"]'::jsonb,
+          'web', true, ${`cloud-computer:${computerId}`}
+        )
+      `.execute(database);
+      await sql`
+        insert into public.cloud_computers (
+          id, account_id, generation, state, hostname, region, server_type, release,
+          readiness_started_at, phase, stripe_checkout_id, stripe_customer_id,
+          stripe_subscription_id, stripe_price_id, billing_currency, billing_status,
+          owner_suspended, oidc_client_id, created_at, updated_at
+        ) values (
+          ${computerId}, ${accountId}, 1, 'suspended', 'home97.example.test', 'us-central1-a',
+          'e2-standard-4', '{}'::jsonb, now(), 'suspended', 'cs_97', 'cus_97', 'sub_97',
+          'price_1', 'usd', 'active', true, ${clientId}, now(), now()
+        )
+      `.execute(database);
+
+      let migrated: ReturnType<typeof migrateControlPlaneTo> | undefined;
+      let done = false;
+      await holder.transaction().execute(async (long) => {
+        await sql`
+          select id from public.cloud_computers where id = ${computerId} for update
+        `.execute(long);
+        migrated = migrateControlPlaneTo(database, "0097_computer_access_before_upgrade").then(
+          (result) => {
+            done = true;
+            return result;
+          },
+        );
+        // Wait until 0097 hits NOWAIT and enters its retry sleep while verifying readers stay fast.
+        await vi.waitFor(
+          async () => {
+            const sleeping = await maintenance.query(
+              `select 1 from pg_stat_activity where datname = $1 and wait_event = 'PgSleep'`,
+              [name],
+            );
+            expect(sleeping.rowCount).toBe(1);
+          },
+          { interval: 20, timeout: 10_000 },
+        );
+        expect(done).toBe(false);
+        const asked = performance.now();
+        await sql`select id from public.cloud_computers`.execute(reader);
+        expect(performance.now() - asked).toBeLessThan(900);
+      });
+      expect((await migrated!).results).toMatchObject([
+        { migrationName: "0097_computer_access_before_upgrade", status: "Success" },
+      ]);
+      expect(
+        (
+          await sql<{ accessChange: string | null }>`
+            select access_change from public.cloud_computers where id = ${computerId}
+          `.execute(database)
+        ).rows,
+      ).toEqual([{ accessChange: "cut" }]);
+    } finally {
+      for (const each of [reader, holder, database]) await each.destroy();
+      await maintenance.query(`drop database if exists ${name}`);
+      await maintenance.end();
+    }
+  });
 });
 
 integration("agent access notices from 0085 (0086_agent_access_notifications)", () => {

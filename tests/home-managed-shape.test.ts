@@ -63,6 +63,15 @@ it("uses managed limits without running a browser and keeps self-hosted egress o
     "compose.managed.yaml",
     "compose.personal-linux.yaml",
   ]);
+  expect(composeFiles(["managed", "personal-linux", "own-browser"])).toEqual([
+    "compose.yaml",
+    "compose.managed.yaml",
+    "compose.personal-linux.yaml",
+    "compose.own-browser.yaml",
+  ]);
+  // Only a whole answer of the Account's makes one: never the marker on another kind of Home.
+  for (const markers of [["managed"], ["personal-linux"], []])
+    expect(composeFiles([...markers, "own-browser"])).toEqual(composeFiles(markers));
   const selfHosted = ["compose.yaml", "compose.local-browser.yaml", "compose.local-runner.yaml"];
   expect(composeFiles([])).toEqual(selfHosted);
   expect(composeFiles(["secrets/egress_url"])).toEqual([...selfHosted, "compose.egress.yaml"]);
@@ -81,17 +90,19 @@ function homeLimits(
   memoryMib: number,
   cpus: number,
   runs: "here" | "elsewhere" = "here",
+  browser: "none" | "own" = "none",
 ): Record<string, string> {
   const printed = execFileSync(
     "bash",
     [
       "-c",
-      'source "$1"; home_limits "$2" "$3" "$4"',
+      'source "$1"; home_limits "$2" "$3" "$4" "$5"',
       "limits",
       join(home, "common.sh"),
       `${memoryMib}`,
       `${cpus}`,
       runs,
+      browser,
     ],
     { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: tmpdir() } },
   );
@@ -338,6 +349,34 @@ it("gives PostgreSQL what the machine has where no Run is on it, and more than i
   expect(composeEnvironment(["managed"])).toContain("OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY=416m");
 });
 
+it("keeps the whole room of a browser of its own free on an 8 GiB machine, and refuses a smaller one", () => {
+  const browser = 4096 + 128;
+  for (const memory of [7168, 7800, 7941, 8192, 16384]) {
+    const own = homeLimits(memory, 2, "elsewhere", "own");
+    const without = homeLimits(memory, 2, "elsewhere");
+    const limit = (name: string) => mebibytes(own[`OPENSTEER_HOME_LIMIT_${name}_MEMORY`]!);
+    // At their peaks, PostgreSQL at its whole limit, all of them fit beside the kernel's room.
+    expect(
+      kept(memory) +
+        peak.host +
+        peak.plugin +
+        peak.channel +
+        peak.gateway +
+        limit("POSTGRES") +
+        browser,
+      `${memory}`,
+    ).toBeLessThanOrEqual(memory);
+    expect(limit("POSTGRES")).toBeGreaterThanOrEqual(2 * peak.postgres);
+    // Nothing but PostgreSQL's share pays for it.
+    for (const name of Object.keys(own).filter((name) => !/POSTGRES|_PG_/u.test(name)))
+      expect(own[name], name).toBe(without[name]);
+  }
+  expect(() => homeLimits(7167, 2, "elsewhere", "own")).toThrow(/at least 7168 MiB/u);
+  expect(() => homeLimits(soldMachine.memTotalMib, 2, "elsewhere", "own")).toThrow(/too small/u);
+  // The room kept free is the limit the browser has.
+  expect(read("compose.yaml")).toContain("mem_limit: ${OPENSTEER_HOME_BROWSER_MEMORY:-4g}");
+});
+
 /**
  * The machine Opensteer sells, as Linux reported it: Compute Engine's e2-medium (4 GiB), its
  * MemTotal read on the scratch Cloud Computer on 2026-11-25.
@@ -443,7 +482,7 @@ function composeEnvironment(markers: readonly string[]): string[] {
       "bash",
       [
         "-c",
-        `source "$1"; machine_size() { echo 4096 2; }; env() { printf '%s\\n' "$@"; }; compose up -d`,
+        `source "$1"; machine_size() { echo ${markers.includes("own-browser") ? 8192 : 4096} 2; }; env() { printf '%s\\n' "$@"; }; compose up -d`,
         "shape",
         join(home, "common.sh"),
       ],
@@ -502,6 +541,38 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
     "gateway",
     "channel-runtime",
   ]);
+  // Its own browser runs beside it only where the Account said so, as a device of its own.
+  const markers = ["managed", "personal-linux", "own-browser"];
+  const own = mergedServices(markers);
+  expect(runningServices(markers)).toEqual([
+    "host",
+    "gateway",
+    "browser-runtime",
+    "browser-egress",
+    "channel-runtime",
+  ]);
+  expect([own.runner, own["browser-runtime"], own["browser-egress"]].map((s) => s?.scale)).toEqual([
+    0, 1, 1,
+  ]);
+  const base = mergedServices([])["browser-runtime"]!;
+  for (const wall of ["security_opt", "cap_drop", "mem_limit", "network_mode", "volumes"])
+    expect(own["browser-runtime"]?.[wall], wall).toEqual(base[wall]);
+  expect(own["browser-runtime"]?.oom_score_adj).toBeGreaterThan(0);
+  // The own-browser overlay mounts its root filesystem read-only with two tmpfs mounts.
+  expect(own["browser-runtime"]?.read_only).toBe(true);
+  expect(own["browser-runtime"]?.tmpfs).toHaveLength(2);
+  const { services } = parse(read("compose.own-browser.yaml")) as {
+    services: Record<string, { environment: Record<string, string> }>;
+  };
+  const { environment } = services["browser-runtime"]!;
+  // The key that is the device lies on a volume that outlives the container and is backed up.
+  expect(environment.OPENSTEER_BROWSER_RUNTIME_DATA_DIR).toMatch(
+    /^\/var\/lib\/opensteer\/browser\/\.opensteer-runtime\//u,
+  );
+  expect(base.volumes).toEqual(["browser-profiles:/var/lib/opensteer/browser"]);
+  expect(environment.OPENSTEER_RUNNER_ENROLLMENT_TOKEN_FILE).toBe(
+    services.host!.environment.OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN_FILE,
+  );
   // Maintenance and update count what runs, not the six images, or a managed Home would be torn
   // down and restarted on every maintenance pass and could never update.
   expect(read("opensteer-home")).toContain('pod_healthy "$snapshot"');
@@ -532,6 +603,19 @@ it.skipIf(!composeAvailable)(
       "OPENSTEER_BROWSER_BRIDGE_TOKEN_FILE",
       "OPENSTEER_BROWSER_RUNTIME_ID",
     ];
+    const own = composeConfig(["managed", "personal-linux", "own-browser"]);
+    expect(own.host!.secrets!.map((secret) => secret.source).sort()).toEqual(
+      composeConfig(["managed", "personal-linux"])
+        .host!.secrets!.map((secret) => secret.source)
+        .concat("browser_token")
+        .sort(),
+    );
+    expect(own["browser-runtime"]!.scale).toBe(1);
+    expect(own["browser-runtime"]!.environment).toMatchObject({
+      OPENSTEER_BROWSER_PROXY_URL: "http://127.0.0.1:4313",
+      OPENSTEER_BROWSER_RELAY_HOST_URL: "http://127.0.0.1:4310",
+      OPENSTEER_CHROMIUM_SANDBOX: "true",
+    });
     for (const [markers, localRunner, localBrowser] of [
       [[], true, true],
       [["managed"], true, false],

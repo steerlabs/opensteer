@@ -184,6 +184,45 @@ describe("ThreadDraftStore.saveRewind", () => {
     expect(kept?.rewindReturns?.map((r) => r.messageId)).toEqual([msgA, msgB]);
   });
 
+  it("tracks both identical returns through prefix edits after a failed readback", async () => {
+    const fs = new HookedFilesystem();
+    const { drafts } = open(fs);
+    await drafts.load();
+    await drafts.writeDraft(deploymentId, userId, threadId, "Unsent");
+    const first = sourceMessage({ id: msgA, text: "Selected", parts: [fileA] });
+    const second = sourceMessage({ id: msgB, text: "Selected", parts: [fileB] });
+    expect(await drafts.saveRewind(deploymentId, userId, threadId, first)).toBe(true);
+    fs.onRead = () => {
+      throw new Error("readback failed");
+    };
+    expect(await drafts.saveRewind(deploymentId, userId, threadId, second)).toBe(false);
+    fs.onRead = null;
+
+    for (const prefix of ["Unsent!", "Plan"]) {
+      const text = `${prefix}\n\nSelected\n\nSelected`;
+      await drafts.writeDraft(deploymentId, userId, threadId, text);
+      expect(await drafts.saveRewind(deploymentId, userId, threadId, second)).toBe(true);
+      expect(await drafts.saveRewind(deploymentId, userId, threadId, first)).toBe(true);
+      const kept = drafts.readDraft(deploymentId, userId, threadId)!;
+      expect(kept.text).toBe(text);
+      expect(kept.rewindReturns?.map((entry) => entry.textStart)).toEqual([
+        prefix.length + 2,
+        prefix.length + 2 + "Selected\n\n".length,
+      ]);
+      expect(kept.attachments?.map((item) => item.attachmentId)).toEqual([
+        fileB.artifactId,
+        fileA.artifactId,
+      ]);
+    }
+
+    // Removing the second return must not transfer its marker to the first.
+    await drafts.writeDraft(deploymentId, userId, threadId, "Next\n\nSelected");
+    expect(await drafts.saveRewind(deploymentId, userId, threadId, second)).toBe(true);
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe(
+      "Next\n\nSelected\n\nSelected",
+    );
+  });
+
   it("supports attachment-only and place-only messages and rejects empty messages", async () => {
     const fs = new HookedFilesystem();
     const { drafts } = open(fs);

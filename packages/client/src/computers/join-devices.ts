@@ -1,14 +1,17 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import {
   computerGlyph,
-  computerPresence,
   hostsDeployment,
   isServiceMachine,
   type ComputerGlyph,
 } from "./computers.js";
-import { isPhoneMachine } from "./devices-screen.js";
+import {
+  isPhoneMachine,
+  mainDeviceStatus,
+  type MainComputerFacts,
+  type DeviceRowTone,
+} from "./devices-screen.js";
 import { deviceWords } from "./devices-copy.js";
-import { isDeviceAsleep } from "./devices.js";
 
 /** One of the account's devices, as a computer joining them sees it. */
 export interface JoinDeviceRow {
@@ -22,7 +25,7 @@ export interface JoinDeviceRow {
   /** Only the computer the agents run on says whether it can be reached now. */
   readonly status: {
     readonly label: string;
-    readonly tone: "online" | "asleep" | "offline";
+    readonly tone: DeviceRowTone;
   } | null;
 }
 
@@ -34,11 +37,9 @@ export interface JoinDeviceRow {
 export function joinDeviceRows(
   machines: readonly MachineSummary[],
   thisId: string | null,
-  options: {
-    /** The agents run on a Cloud Computer or a server, which is On or Not responding. */
-    readonly alwaysOn?: boolean;
-  } = {},
+  options: Partial<MainComputerFacts> & { readonly alwaysOn?: boolean } = {},
 ): readonly JoinDeviceRow[] {
+  const home = options.home ?? { kind: options.alwaysOn ? "server" : "mac", from: "exposure" };
   const listed = machines.filter((machine) => !isServiceMachine(machine) && machine.id !== thisId);
   const rank = (machine: MachineSummary) =>
     hostsDeployment(machine) ? 0 : isPhoneMachine(machine) ? 2 : 1;
@@ -47,6 +48,7 @@ export function joinDeviceRows(
     .map((machine) => {
       const main = hostsDeployment(machine);
       const phone = !main && isPhoneMachine(machine);
+      const state = main ? mainDeviceStatus(machine, { ...options, home }, true) : null;
       return {
         id: machine.id,
         name: machine.name,
@@ -57,20 +59,7 @@ export function joinDeviceRows(
           : phone
             ? deviceWords(machine.device?.platform === "ios" ? "join.iphone" : "join.phone")
             : deviceWords("join.computer"),
-        status: main ? mainStatus(machine, options.alwaysOn === true) : null,
+        status: state ? { label: state.status, tone: state.tone } : null,
       };
     });
-}
-
-/** Awake or Asleep for a person's computer; On or Not responding for one that never sleeps. */
-function mainStatus(
-  machine: MachineSummary,
-  alwaysOn: boolean,
-): NonNullable<JoinDeviceRow["status"]> {
-  if (machine.status === "offline")
-    return {
-      label: computerPresence({ awake: false, alwaysOn }),
-      tone: !alwaysOn && isDeviceAsleep(machine) ? "asleep" : "offline",
-    };
-  return { label: computerPresence({ awake: true, alwaysOn }), tone: "online" };
 }

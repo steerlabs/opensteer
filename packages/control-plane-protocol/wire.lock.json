@@ -2113,6 +2113,10 @@
           "personalLinux": {
             "type": "boolean",
             "const": true
+          },
+          "ownBrowser": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [
@@ -3067,6 +3071,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -3263,6 +3271,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -3427,6 +3439,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -3604,6 +3620,45 @@
                     "autoWake": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "restartNeeded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "trafficNotice": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "trafficToday": {
+                      "type": "object",
+                      "properties": {
+                        "gb": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "limitGb": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "until": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "rest": {
+                          "type": "string",
+                          "enum": [
+                            "person",
+                            "home",
+                            "project"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "gb",
+                        "limitGb",
+                        "until"
+                      ]
                     },
                     "startsAnew": {
                       "type": "boolean",
@@ -3885,6 +3940,11 @@
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "workerDayMostUsd": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
                     "workerAccess": {
                       "type": "object",
                       "properties": {
@@ -3977,6 +4037,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -4176,6 +4240,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -4369,6 +4437,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -5038,6 +5110,10 @@
             "additionalProperties": false
           },
           "personalLinux": {
+            "type": "boolean",
+            "const": true
+          },
+          "ownBrowser": {
             "type": "boolean",
             "const": true
           }
@@ -9334,6 +9410,19 @@
               "name"
             ],
             "additionalProperties": false
+          },
+          "aiPlansOff": {
+            "maxItems": 32,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "includedAi": {
+            "type": "string",
+            "maxLength": 12000
           }
         },
         "required": [
@@ -12199,6 +12288,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -12395,6 +12488,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -12559,6 +12656,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -12736,6 +12837,45 @@
                     "autoWake": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "restartNeeded": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "trafficNotice": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "trafficToday": {
+                      "type": "object",
+                      "properties": {
+                        "gb": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "limitGb": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "until": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "rest": {
+                          "type": "string",
+                          "enum": [
+                            "person",
+                            "home",
+                            "project"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "gb",
+                        "limitGb",
+                        "until"
+                      ]
                     },
                     "startsAnew": {
                       "type": "boolean",
@@ -13017,6 +13157,11 @@
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "workerDayMostUsd": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
                     "workerAccess": {
                       "type": "object",
                       "properties": {
@@ -13109,6 +13254,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -13308,6 +13457,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -13501,6 +13654,10 @@
                   "const": true
                 },
                 "personalLinux": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "ownBrowser": {
                   "type": "boolean",
                   "const": true
                 },

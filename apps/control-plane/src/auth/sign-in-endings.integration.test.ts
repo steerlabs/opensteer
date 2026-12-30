@@ -123,6 +123,64 @@ integration("How a browser sign-in ends", () => {
     expect(token.json()).toMatchObject({ refresh_token: expect.any(String) });
   });
 
+  it("opens Google with just the Account sign-in scopes", async () => {
+    const reply = await server.inject({
+      method: "POST",
+      url: "/sign-in/google",
+      headers: { origin: publicOrigin.origin, "content-type": "application/x-www-form-urlencoded" },
+      payload: "",
+    });
+    expect(reply.statusCode).toBe(302);
+    const google = new URL(String(reply.headers.location));
+    expect(google.origin).toBe("https://accounts.google.com");
+    expect(google.searchParams.get("prompt")).toBe("select_account");
+    expect(google.searchParams.get("scope")?.split(" ").sort()).toEqual([
+      "email",
+      "openid",
+      "profile",
+    ]);
+    expect(google.searchParams.has("include_granted_scopes")).toBe(false);
+  });
+
+  it("keeps the Google identity and sign-in scopes across two sign-ins", async () => {
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const answer = await answerAsGoogle(input);
+      return Response.json({
+        ...(await answer.json()),
+        refresh_token: "fixture",
+        scope: "openid email profile extra",
+      });
+    });
+    const kept = () =>
+      database
+        .selectFrom("authAccounts")
+        .select([
+          "providerId",
+          "scope",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "idToken",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+        ])
+        .execute();
+    for (let i = 0; i < 2; i++) {
+      const page = await new TestBrowser().signIn(desktopRequest().url);
+      expect(page.body).toContain("You’re signed in");
+      expect(await kept()).toEqual([
+        {
+          providerId: "google",
+          scope: "openid,email,profile",
+          refreshToken: null,
+          refreshTokenExpiresAt: null,
+          accessToken: null,
+          accessTokenExpiresAt: null,
+          idToken: null,
+        },
+      ]);
+    }
+  });
+
   it("keeps no ID token of a provider, and leaves one kept before as it was", async () => {
     const browser = new TestBrowser();
     await browser.signIn(desktopRequest().url);
@@ -183,6 +241,12 @@ integration("How a browser sign-in ends", () => {
     const ended = await new TestBrowser().signIn(desktopRequest().url);
     expect(ended.body).toContain("You’re signed in");
     await expect(linked()).resolves.toEqual([{ userId: ahead, providerId: "google" }]);
+    expect(
+      await database
+        .selectFrom("authAccounts")
+        .select(["accessToken", "accessTokenExpiresAt", "idToken"])
+        .execute(),
+    ).toEqual([{ accessToken: null, accessTokenExpiresAt: null, idToken: null }]);
     await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([
       { id: ahead },
     ]);
@@ -393,6 +457,12 @@ integration("How a browser sign-in ends", () => {
       expect(google.statusCode, google.body).toBe(302);
       const provider = new URL(String(google.headers.location));
       expect(provider.origin).toBe("https://accounts.google.com");
+      expect(provider.searchParams.get("scope")?.split(" ").sort()).toEqual([
+        "email",
+        "openid",
+        "profile",
+      ]);
+      expect(provider.searchParams.has("include_granted_scopes")).toBe(false);
       const callback = new URL(provider.searchParams.get("redirect_uri") ?? "");
       callback.searchParams.set("state", provider.searchParams.get("state") ?? "");
       callback.searchParams.set("code", crypto.randomUUID());

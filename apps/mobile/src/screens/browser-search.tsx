@@ -10,11 +10,14 @@ import {
   CommonActions,
   StackActions,
   useNavigation,
+  useIsFocused,
   type NavigationAction,
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AppState,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -149,7 +152,9 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
   }, [address, hostClient, props.guest]);
   const window = useWindowDimensions();
   const insets = useContentInsets();
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
   const omnibox = useOmnibox({
+    active: useIsFocused() && foreground,
     address: edited,
     deploymentId,
     hostClient,
@@ -158,7 +163,20 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
     query,
     viewport: useOpeningViewport(window, insets),
   });
-  const { browsing, dismiss, line, localProfile, openingKey, profiles } = omnibox;
+  const { browsing, cancelWait, dismiss, line, localProfile, openingKey, profiles } = omnibox;
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      // A quick return may batch both changes before the next render.
+      if (state !== "active") cancelWait();
+      setForeground(state === "active");
+    });
+    // Android can lose focus without leaving the active state.
+    const blur = Platform.OS === "android" ? AppState.addEventListener("blur", cancelWait) : null;
+    return () => {
+      blur?.remove();
+      subscription.remove();
+    };
+  }, [cancelWait]);
   const edit = (text: string) => {
     dismiss();
     setTyped(text);
@@ -236,6 +254,7 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
         localProfile={localProfile}
         noRoom={signIns.pending ? "Copying sign-ins…" : noRoom}
         onNew={() => {
+          dismiss();
           signIns.choose("");
           setCreating(true);
         }}
@@ -249,7 +268,7 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
     tabsFirst: props.tabs === true,
   });
   return (
-    <View style={styles.screen} testID="browser-search">
+    <View onTouchStart={cancelWait} style={styles.screen} testID="browser-search">
       <ScrollView
         contentContainerStyle={list}
         keyboardDismissMode="on-drag"
@@ -333,7 +352,10 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
             <Pressable
               accessibilityLabel="Close search"
               accessibilityRole="button"
-              onPress={() => navigation.goBack()}
+              onPress={() => {
+                dismiss();
+                navigation.goBack();
+              }}
               style={styles.closePress}
               testID="search-close"
             >

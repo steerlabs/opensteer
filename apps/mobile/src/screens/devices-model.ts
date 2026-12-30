@@ -10,6 +10,7 @@ import {
   type DeviceRowTone,
   type DeviceScreenRow,
   type HomeKindFact,
+  type MainComputerFacts,
 } from "@opensteer/client/computers";
 import type { MachineSummary } from "@opensteer/protocol";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
@@ -88,6 +89,7 @@ export function deviceListSections(input: {
   readonly live: boolean;
   readonly noun: string;
   readonly home: HomeKindFact;
+  readonly environments?: MainComputerFacts["environments"];
   readonly deploymentName: string;
   readonly now?: Date;
 }): readonly DeviceListSection[] {
@@ -102,6 +104,7 @@ export function deviceListSections(input: {
     sessions: input.sessions,
     hereId,
     home: input.home,
+    environments: input.environments,
     deploymentName: input.deploymentName,
     ...(input.now ? { now: input.now } : {}),
   });

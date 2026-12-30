@@ -34,7 +34,12 @@ const sameAsks = (left: readonly WaitingRequestView[], right: readonly WaitingRe
 export function useAgentView(
   client: HostClient,
   connectionId: string,
-  options: { readonly sharedDeviceName?: string | null; readonly requestId?: string | null } = {},
+  options: {
+    readonly sharedDeviceName?: string | null;
+    readonly requestId?: string | null;
+    /** The phone app's `useHeldTouch`, from around the dock. */
+    readonly touched?: boolean;
+  } = {},
 ) {
   const agents = useConnectedAgents(client);
   const connection = agents.connections?.find(({ id }) => id === connectionId) ?? null;
@@ -169,10 +174,15 @@ export function useAgentView(
   const id = connectionId as AgentConnectionId;
   const stop = useCallback(() => stopAgent?.(id) ?? Promise.resolve(false), [id, stopAgent]);
   const resume = useCallback(() => resumeAgent?.(id) ?? Promise.resolve(false), [id, resumeAgent]);
+  const pending = agents.pending === connectionId ? agents.pendingAction : null;
   const controlBusy =
-    useResumeDelay(dock?.control?.kind, { client, connectionId }) ||
-    (agents.pending === connectionId &&
-      (agents.pendingAction === "stop" || agents.pendingAction === "resume"));
+    useResumeDelay(
+      pending === "stop" ? "stop" : dock?.control?.kind,
+      { client, connectionId },
+      options.touched,
+    ) ||
+    pending === "stop" ||
+    pending === "resume";
   return {
     /** The roster's state: whether the connection list is read, and how that went. */
     agents,

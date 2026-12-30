@@ -15,6 +15,7 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
  * is switching to with its Switch and Stop; or, while Opensteer is paused, that.
  */
 export function mainComputerRows(input: {
+  readonly account?: Parameters<typeof mainComputerSwitch>[3];
   readonly status: MainComputerStatus | undefined;
   readonly computer: NativeSettingsRow;
   /** What to sign in to after a switch to the Cloud Computer that waits (`signInsAfterSwitch`). */
@@ -47,7 +48,20 @@ export function mainComputerRows(input: {
           ]
         : []),
     ];
-  const view = mainComputerSwitch(input.status, input.computer.label, input.signIns);
+  const view = mainComputerSwitch(input.status, input.computer.label, input.signIns, input.account);
+  if (view?.blocked && view.line)
+    return [
+      input.computer,
+      {
+        key: "main-switch",
+        kind: "button",
+        label: view.name,
+        acts: mainComputerWords("switch.action"),
+        disabled: true,
+        detail: view.line,
+        onPress: () => {},
+      },
+    ];
   // A Cloud Computer that waits says it on its own row.
   const stayed = view ? null : mainComputerStayedLine(input.status, input.computer.label);
   const { stops, target } = view ?? {};

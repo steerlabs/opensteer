@@ -285,6 +285,37 @@ describe("a connected agent's one view on the phone", () => {
     },
   );
 
+  it("keeps a held touch through the change of dock control until the last finger lifts", async () => {
+    const client = scene();
+    const resume = vi.spyOn(client, "agentResume");
+    await open(mockAgentWorkAgents.working, client);
+    await vi.waitFor(() => expect(dockButton("stop")).not.toBeNull());
+    const stop = dockButton("stop")!;
+    const touch = async (type: string, count: number) => {
+      await act(async () => {
+        stop.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true }), {
+            changedTouches: [{ identifier: type === "touchstart" ? count - 1 : count }],
+            touches: Array.from({ length: count }, (_, identifier) => ({ identifier })),
+          }),
+        );
+      });
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await touch("touchstart", 1);
+    await act(async () => stop.click());
+    await vi.waitFor(() => expect(dockButton("resume")).not.toBeNull());
+    await touch("touchstart", 2);
+    await touch("touchend", 1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_000)));
+    expect(dockButton("resume")!.disabled).toBe(true);
+    await touch("touchend", 0);
+    expect(resume).not.toHaveBeenCalled();
+    expect(dockButton("resume")!.disabled).toBe(false);
+    await act(async () => dockButton("resume")!.click());
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
   it("stops a working agent from its dock, and resumes it there", async () => {
     const client = scene();
     const stop = vi.spyOn(client, "agentStop");
@@ -310,7 +341,10 @@ describe("a connected agent's one view on the phone", () => {
     expect(resume).not.toHaveBeenCalled();
     expect(next).not.toBe(first);
     expect(next.disabled).toBe(true);
-    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+    // Finding Resume took up to 50 ms of its 1.5 seconds: waitFor moves fake timers on.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_449)));
+    expect(next.disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(51)));
     expect(next.disabled).toBe(false);
     vi.useRealTimers();
     await act(async () => next.click());

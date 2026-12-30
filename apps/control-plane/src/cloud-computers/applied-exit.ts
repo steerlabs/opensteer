@@ -70,7 +70,6 @@ export type Managed = (
   row: Selectable<CloudBrowserTable>,
   take?: boolean,
 ) => Promise<BrowserExit | undefined>;
-type Change = NonNullable<Selectable<CloudBrowserTable>["exitChange"]>;
 const accepted = z.object({ exit: fleetExit, version, applies: z.literal("next-start") });
 
 export class AppliedExits {
@@ -155,6 +154,16 @@ export class AppliedExits {
               .updateTable("cloudComputerBrowsers")
               .where("browser", "=", browser)
               .where("exitVersion", "=", row.exitVersion);
+            const accept = (version: number, settled: boolean) =>
+              write
+                .set({
+                  exitChange: settled ? null : { ...change, acceptedVersion: version },
+                  appliedVersion: row.exitVersion,
+                  fleetAcknowledgedVersion: version,
+                  endpointId: binding.kind === "proxy" ? binding.endpointId : null,
+                  country: binding.kind === "proxy" ? binding.country : null,
+                })
+                .execute();
             if (send) {
               const ack = accepted.safeParse(raw).data;
               if (
@@ -168,32 +177,30 @@ export class AppliedExits {
                   "exitVersionChanged" in raw &&
                   raw.exitVersionChanged === true
                 );
-              await write
-                .set({
-                  exitChange: { ...change, acceptedVersion: ack.version },
-                  appliedVersion: row.exitVersion,
-                  fleetAcknowledgedVersion: ack.version,
-                  endpointId: binding.kind === "proxy" ? binding.endpointId : null,
-                  country: binding.kind === "proxy" ? binding.country : null,
-                })
-                .execute();
+              await accept(ack.version, false);
               return false;
             }
             const observed = observation.safeParse(raw).data;
             if (!observed) return false;
+            const settled = !observed.switching && !observed.unconfirmed;
+            const complete = settled && (!observed.generation || pinned(observed, binding));
             if (change.acceptedVersion === undefined) {
-              await write
-                .set({
-                  fleetAcknowledgedVersion: observed.version,
-                  ...(supersededChange(change, observed)
-                    ? { exitChange: { ...change, conflict: true as const } }
-                    : {}),
-                })
-                .execute();
-            } else if (!observed.switching && !observed.unconfirmed) {
+              // A lost reply can be recovered only from the exact successor and binding.
+              if (observed.version === ifVersion + 1 && sameExit(observed.exit, binding)) {
+                await accept(observed.version, complete);
+              } else {
+                await write
+                  .set({
+                    fleetAcknowledgedVersion: observed.version,
+                    ...(observed.version !== ifVersion
+                      ? { exitChange: { ...change, conflict: true as const } }
+                      : {}),
+                  })
+                  .execute();
+              }
+            } else if (settled) {
               if (observed.version === change.acceptedVersion && sameExit(observed.exit, binding)) {
-                if (!observed.generation || pinned(observed, binding))
-                  await write.set({ exitChange: null }).execute();
+                if (complete) await write.set({ exitChange: null }).execute();
               } else await write.set({ exitChange: { ...change, conflict: true } }).execute();
             }
             return false;
@@ -229,11 +236,4 @@ export class AppliedExits {
     for (const { browser } of changes)
       queue.push({ lane: "exit", browser, run: (operation) => this.reconcile(operation, browser) });
   }
-}
-
-function supersededChange(change: Change, current: Observation) {
-  return (
-    current.version !== change.ifVersion &&
-    !(current.version === change.ifVersion + 1 && sameExit(current.exit, change.binding))
-  );
 }

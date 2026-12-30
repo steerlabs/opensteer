@@ -891,13 +891,16 @@ it("says what a computer needs first, with nothing to press", async () => {
   expect(runHere()).toBe("Run your agents hereWake it to switch");
 });
 
-it("asks once before it leaves a Cloud Computer, whose subscription ends", async () => {
+it("explains a switch when the Cloud Computer account is unavailable", async () => {
   await mountOther({}, "cloud-computer");
   const dispatch = vi.spyOn(client, "dispatch");
   await act(async () => button("Switch")!.click());
   const asked = document.querySelector(".dialog:not(.dialog--large)")?.textContent;
   expect(asked).toContain("Switch to Alex's MacBook Pro?");
-  expect(asked).toContain("Its subscription ends, and unused time isn’t refunded.");
+  expect(asked).toContain("Your Cloud Computer turns off.");
+  expect(asked).toContain("We couldn’t check billing.");
+  expect(asked).toContain("you may not be able to come back to it");
+  expect(asked).not.toMatch(/subscription|refund|nothing to pay/iu);
   await act(async () => dialogButton("Cancel")!.click());
   expect(dispatch).not.toHaveBeenCalled();
   await act(async () => button("Switch")!.click());

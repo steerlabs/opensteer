@@ -53,7 +53,11 @@ interface Recorded {
   readonly query?: Record<string, string>;
 }
 
-async function setup(scenario: string, transport?: OpencodeHarnessDependencies["transport"]) {
+async function setup(
+  scenario: string,
+  transport?: OpencodeHarnessDependencies["transport"],
+  dependencies: Partial<OpencodeHarnessDependencies> = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-opencode-"));
   directories.push(directory);
   const capturePath = join(directory, "capture.jsonl");
@@ -61,6 +65,7 @@ async function setup(scenario: string, transport?: OpencodeHarnessDependencies["
     executable: process.execPath,
     arguments: [fixture, scenario],
     interruptTimeoutMs: 1_800,
+    ...dependencies,
     transport: {
       headerTimeoutMs: 2_000,
       reconnectBaseDelayMs: 20,
@@ -218,8 +223,12 @@ function textDeltas(events: HarnessEvent[]) {
     .join("");
 }
 
-async function runFixture(scenario: string, settings?: OpencodeHarnessDependencies["transport"]) {
-  const fx = await setup(scenario, settings);
+async function runFixture(
+  scenario: string,
+  settings?: OpencodeHarnessDependencies["transport"],
+  dependencies?: Partial<OpencodeHarnessDependencies>,
+) {
+  const fx = await setup(scenario, settings, dependencies);
   const session = await fx.open();
   const observer = observe(session);
   const run = fx.turn();
@@ -447,6 +456,47 @@ describe("OpenCode v2 adapter", () => {
         body: { answer: { q0: "blue", quantity: 2.5, confirmed: false } },
       }),
     );
+  });
+
+  const questions = (events: readonly HarnessEvent[]) =>
+    events.filter((event) => event.type === "request.opened");
+  const replies = (rows: readonly Recorded[]) =>
+    rows.flatMap((row) => (row.path?.endsWith("/form/frm_fixture/reply") ? [row.body] : []));
+
+  it("lets no search service have what people ask, where nobody may be there to choose one", async () => {
+    const fx = await runFixture("web-search", undefined, { declineWebSearch: true });
+    await fx.execution;
+    expect(questions(fx.events)).toEqual([]);
+    expect(replies(await fx.capture())).toEqual([{ answer: { choice: "disable" } }]);
+    expect(fx.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("leaves that choice to whoever sits at their own computer", async () => {
+    const fx = await runFixture("web-search");
+    const asked = await fx.wait((event) => event.type === "request.opened");
+    if (asked.type !== "request.opened") throw new Error("Missing question");
+    expect(asked.data.request.presentation).toMatchObject({ kind: "form", title: "Web Search" });
+    await fx.session.resolveRequest(asked.data.request.id, {
+      kind: "form",
+      answers: { "question-0": ["allow"] },
+    });
+    await fx.execution;
+    expect(replies(await fx.capture())).toEqual([{ answer: { choice: "allow" } }]);
+  });
+
+  it("answers no other question, and no permission the person keeps for themselves", async () => {
+    const fx = await runFixture("requests-reconnect", undefined, { declineWebSearch: true });
+    const form = await fx.wait(
+      (event) => event.type === "request.opened" && event.data.request.kind === "harness.input",
+    );
+    if (form.type !== "request.opened") throw new Error("Missing form");
+    expect(questions(fx.events)).toHaveLength(2);
+    expect(replies(await fx.capture())).toEqual([]);
+    await fx.session.resolveRequest(form.data.request.id, {
+      kind: "form",
+      answers: { "question-0": ["blue"], "question-1": ["2.5"], "question-2": ["false"] },
+    });
+    await fx.execution;
   });
 
   it("allows five reconnects after the initial stream drop", async () => {

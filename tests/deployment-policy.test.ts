@@ -13,7 +13,7 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const clientPolicyDerivations: Record<string, { count: number; reason: string }> = {};
 const exceptions: Record<string, { counts: Record<string, number>; reason: string }> = {
   "packages/client/src/computers/devices-screen.ts": {
-    counts: { "input.homeKind": 1, "fact.kind": 2, "input.home.kind": 1 },
+    counts: { "input.homeKind": 1, "home.kind": 2, "fact.kind": 1 },
     reason:
       "The Home configuration identifies its physical host form, independently of Deployment policy.",
   },

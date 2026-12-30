@@ -4,10 +4,12 @@ import {
   homeKind,
   serverHomeFacts,
   type HomeKindFact,
+  type MainComputerFacts,
 } from "@opensteer/client/computers";
 import { useCloudComputer } from "@opensteer/client/react";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
+import { useConnectionNotice } from "../connection-shell.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
 import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 
@@ -26,6 +28,15 @@ export function useHomeKind(): HomeKindFact {
     hostedHere: desktopDeployment?.onThisComputer === true,
     account: cloud.views,
   });
+}
+
+export function useMainComputerFacts(): MainComputerFacts {
+  const { snapshot, hostClient } = useShell();
+  return {
+    home: useHomeKind(),
+    environments: snapshot.environments,
+    notice: useConnectionNotice(hostClient.connection ?? null),
+  };
 }
 
 /** The Home page's own facts: running on this Mac, or a server's address, version and owner. */

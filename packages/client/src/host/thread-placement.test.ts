@@ -183,7 +183,7 @@ describe("Thread placement", () => {
     ["checking", "Checking…"],
     ["updating", "Updating, about 2 min"],
     ["starting", "Starting, about 2 min"],
-    ["waking", "Waking, about 15 sec"],
+    ["waking", "Waking, usually under a minute"],
     [undefined, "Offline"],
   ] as const)("keeps the selected model unavailable but explains %s", (workspaceReturn, label) => {
     const computer = environment("environment-main", "main", "Cloud Computer", []);

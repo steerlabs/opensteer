@@ -12,6 +12,7 @@ import {
   unwrapRpcResult,
   type HostClient,
 } from "@opensteer/client/host";
+import { conversationPath } from "../../ui-utils.js";
 import { SettingsLayerContext } from "../workspace/navigation.js";
 import { AutomationDetailPage } from "./automation-detail.js";
 import { AutomationsPage } from "./automations-page.js";
@@ -56,12 +57,13 @@ afterEach(() => {
   harness.failed.mockClear();
   document.body.replaceChildren();
 });
-async function mount(kind: "cron" | "at" | "overdue" | "watch" = "cron") {
+async function mount(kind: "cron" | "at" | "overdue" | "watch" | "morning" = "cron") {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   harness.client = client;
   const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
   const trigger = triggers.find((t) => {
+    if (kind === "morning") return t.name === "Morning email summary";
     if (kind === "watch") return t.kind === "watch" && t.status === "active";
     if (t.source.kind !== "schedule") return false;
     return kind === "overdue"
@@ -1380,6 +1382,22 @@ it("shows a plain notice instead of empty output when a firing's output was prun
     { timeout: 2000 },
   );
   expect(node.querySelector("details.automation-run__output")).toBeNull();
+});
+
+it("puts recent runs before secrets and links each answer to its task", async () => {
+  const { node, trigger } = await mount("morning");
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const headings = [...node.querySelectorAll("#automation-runs, #automation-secrets")];
+  const headingIds = headings.map((heading) => heading.id);
+  expect.soft(headingIds).toEqual(["automation-runs", "automation-secrets"]);
+  const links = [...node.querySelectorAll(".automation-run a")];
+  expect(links.length).toBeGreaterThan(0);
+  expect(links.map((link) => link.textContent?.trim())).toEqual(
+    detail.downstreamRuns.map(() => "Open task"),
+  );
+  expect(links.map((link) => link.getAttribute("href"))).toEqual(
+    detail.downstreamRuns.map(({ run }) => conversationPath(run.threadId, run.seedInputId)),
+  );
 });
 
 it("lists secret names and lets the person add, replace, and remove secrets with honest copy", async () => {

@@ -15,6 +15,117 @@ describe("prepareMarkdown", () => {
     expect(result.links).toEqual([]);
   });
 
+  it("opens a file an agent only named, outside blocks of code", () => {
+    const words = { ...defaults, barePaths: true };
+    const text = [
+      "Saved to /home/me/packing_list.html, see `/home/me/b.csv`.",
+      "```\ncat /home/me/c.md\n```",
+      "Run `cat /home/me/d.md`, or [this](/home/me/e.md).",
+    ].join("\n\n");
+    const { links, markdown } = prepareMarkdown(text, words);
+    expect(links.map(({ url }) => url)).toEqual([
+      "/home/me/packing_list.html",
+      "/home/me/b.csv",
+      "/home/me/e.md",
+    ]);
+    expect(markdown).toContain(
+      "Saved to [/home/me/packing\\_list.html](/home/me/packing_list.html), see [/home/me/b.csv](/home/me/b.csv).",
+    );
+    expect(markdown).toContain("```\ncat /home/me/c.md\n```");
+    expect(markdown).toContain("Run `cat /home/me/d.md`");
+    // Not a person's own words, not where nothing opens, and not half a name.
+    expect(prepareMarkdown(text, defaults).links).toHaveLength(1);
+    expect(prepareMarkdown(text, { ...words, allowInternalLinks: false }).links).toEqual([]);
+    const arriving = { ...words, streaming: true };
+    expect(prepareMarkdown("Saved to /home/me/packing.ht", arriving).links).toEqual([]);
+    expect(prepareMarkdown("Saved to /home/me/packing.html, op", arriving).links).toHaveLength(1);
+  });
+
+  it("links a file with spaces only when its name is marked", () => {
+    const options = { ...defaults, barePaths: true };
+    for (const text of [
+      "`Week 3/summary.mp3`",
+      'Play "Week 3/summary.mp3".',
+      "Play Week\\ 3/summary.mp3.",
+    ]) {
+      const result = prepareMarkdown(text, options);
+      expect(
+        result.links.map(({ url }) => url),
+        text,
+      ).toEqual(["Week%203/summary.mp3"]);
+      expect(result.markdown).toContain("](Week%203/summary.mp3)");
+    }
+    for (const text of [
+      "Saved to /home/me/Week 3/summary.mp3",
+      "`cat /home/me/Week 3/summary.mp3`",
+      "/home/me/Week\\ 3/summary.mp3",
+    ])
+      expect(prepareMarkdown(text, { ...options, streaming: true }).links, text).toEqual([]);
+  });
+
+  it("keeps inline commands plain and links clear spaced file names", () => {
+    const options = { ...defaults, barePaths: true };
+    const commands = [
+      "git diff src/main.ts",
+      "git diff -- src/main.ts",
+      "node server.js",
+      "cat README.md",
+      "npm test src/foo.test.ts",
+      "pnpm test src/app.test.ts",
+      "python3 scripts/check.py",
+      "./scripts/run.sh out.txt",
+      "FOO=1 node server.js",
+      "PowerShell script.ps1",
+      "GET api/users.json",
+      "/opt/homebrew/bin/node server.js",
+    ];
+    for (const command of commands) {
+      const source = `Run \`${command}\`.`;
+      const result = prepareMarkdown(source, options);
+      expect(result.links, command).toEqual([]);
+      expect(result.markdown, command).toBe(source);
+    }
+
+    const files: readonly (readonly [string, string, string])[] = [
+      ["`Week 3/summary.mp3`", "Week 3/summary.mp3", "Week%203/summary.mp3"],
+      ["**`Week 3/summary.mp3`**", "Week 3/summary.mp3", "Week%203/summary.mp3"],
+      [
+        "`Project Notes/Q4 budget.xlsx`",
+        "Project Notes/Q4 budget.xlsx",
+        "Project%20Notes/Q4%20budget.xlsx",
+      ],
+      ["`My Report.pdf`", "My Report.pdf", "My%20Report.pdf"],
+      ["`Track 01 - Intro.mp3`", "Track 01 - Intro.mp3", "Track%2001%20-%20Intro.mp3"],
+      [
+        "`2026-12-29 Meeting Notes.md`",
+        "2026-12-29 Meeting Notes.md",
+        "2026-12-29%20Meeting%20Notes.md",
+      ],
+      ["`Docs/My Notes.md`", "Docs/My Notes.md", "Docs/My%20Notes.md"],
+      ["`my\\ notes/draft\\ 1.md`", "my\\ notes/draft\\ 1.md", "my%20notes/draft%201.md"],
+      [
+        "`/Users/me/My Notes/Week 3/summary.mp3`",
+        "/Users/me/My Notes/Week 3/summary.mp3",
+        "/Users/me/My%20Notes/Week%203/summary.mp3",
+      ],
+      [
+        "`~/My Documents/project plan.pdf`",
+        "~/My Documents/project plan.pdf",
+        "~/My%20Documents/project%20plan.pdf",
+      ],
+      ['Open "my draft.pdf".', "my draft.pdf", "my%20draft.pdf"],
+      [
+        'Read "meeting notes/final plan.md".',
+        "meeting notes/final plan.md",
+        "meeting%20notes/final%20plan.md",
+      ],
+    ];
+    for (const [text, label, url] of files) {
+      const result = prepareMarkdown(text, options);
+      expect(result.links, text).toEqual([{ label, url }]);
+    }
+  });
+
   it("hides incomplete trailing links while streaming", () => {
     const result = prepareMarkdown("See [the report](opensteer:thr_123", {
       ...defaults,

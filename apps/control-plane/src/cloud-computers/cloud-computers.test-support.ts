@@ -57,7 +57,10 @@ import { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { createControlPlaneServer } from "../server/server.js";
 import type { BrowserControllerPort } from "./cloud-browser.js";
 import { CloudComputerClaims } from "./claim.js";
-import { loadCloudComputerConfig } from "./config.js";
+import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
+import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
+import { PortalSessionStore } from "../portal/portal-sessions.js";
+import { loadCloudComputerConfig, type CloudComputerConfig } from "./config.js";
 import { CloudComputerStore } from "./store.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
@@ -117,8 +120,11 @@ const identity = CloudComputerIdentitySchema.parse({
 
 export function cloudComputerFixture(
   options: {
+    arrivalsFrom?: Date;
+    preview?: NonNullable<CloudComputerConfig["preview"]>;
     snapshotCapacity?: number;
     personalLinux?: true;
+    ownBrowser?: true;
     maxConnections?: number;
     sales?: "invited" | "closed";
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
@@ -219,6 +225,7 @@ export function cloudComputerFixture(
     sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
     now: () => now.getTime(),
   });
+  const portalSessions = new PortalSessionStore(database);
   const directory = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
 
   /**
@@ -342,16 +349,16 @@ export function cloudComputerFixture(
       const { claim: request } = CloudComputerClaimResponseSchema.parse(offered.json());
       const receipt = request && (await take(request));
       const recorded = receipt ? (await send(receipt)).statusCode === 200 : false;
-      if (recorded && !input.silent) await heard(document.deploymentId);
+      if (recorded && !input.silent) await heard(document.deploymentId, privateKey);
       return recorded;
     };
     return { ask, authority, claim, send, take, state };
   }
   /** The Home is up: it holds its lease, with nothing else holding its work, and is heard now. */
-  const heard = async (deploymentId: string) => {
+  const heard = async (deploymentId: string, signingKey = homeKeys.privateKey) => {
     const id = DeploymentIdSchema.parse(deploymentId);
     const origin = `https://${connectHostname(id, "connect.test.invalid")}`;
-    await publishConnectRoute(database, id, origin, now);
+    await publishConnectRoute(database, id, origin, now, signingKey);
     await database
       .updateTable("deployments")
       .set((eb) => ({
@@ -413,6 +420,7 @@ export function cloudComputerFixture(
         () => kickBilling(),
         cipher,
         (id) => cloud.prepareCopies(id),
+        config.arrivalsFrom,
       ),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
       freshBoot: async (computerId) => {
@@ -427,6 +435,7 @@ export function cloudComputerFixture(
         mainComputer: {
           lease: new MainComputerLeaseStore(database, {
             now: () => now,
+            arrivalsFrom: config.arrivalsFrom,
             openTransfer: leaseTransfer,
           }),
           transfers,
@@ -444,6 +453,20 @@ export function cloudComputerFixture(
           }),
         },
         portalOrigin,
+        ...(options.preview
+          ? {
+              portalSessions,
+              personalRemoteAccount: new PersonalRemoteAccountService({
+                auth,
+                database,
+                issuer: publicOrigin,
+                operationCipher: new PersonalAccountLinkOperationCipher(
+                  Buffer.alloc(32, 11).toString("base64url"),
+                ),
+                mayOpen: cloud.requireAgreed.bind(cloud),
+              }),
+            }
+          : {}),
         publicOrigin,
         store: new ControlPlaneStore(database, publicOrigin, { portalOrigin }),
       },
@@ -720,6 +743,7 @@ export function cloudComputerFixture(
     readEndpoint,
     publicOrigin,
     portalOrigin,
+    portalSessions,
     checkoutUrl,
     portalUrl,
     digest,

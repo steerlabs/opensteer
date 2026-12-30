@@ -172,7 +172,7 @@ export const WaitingInputs = memo(function WaitingInputs({
       {paused && resumable ? (
         <p className="queued__paused" role="status">
           <span aria-hidden className="queued__paused-dot" />
-          Held. Send a message or press Resume to go on.
+          Held. Press Resume to go on. What waits here goes first, before a new message.
         </p>
       ) : null}
       {visible.length > 0 ? (

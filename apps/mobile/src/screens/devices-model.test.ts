@@ -88,6 +88,25 @@ const session = (overrides: Partial<Omit<AuthSessionSummary, "id">> & { readonly
   }) as AuthSessionSummary;
 
 describe("Devices on the phone", () => {
+  it("shows the sleeping main computer with its wakeable status", () => {
+    const sections = deviceListSections({
+      ...common,
+      home: { kind: "cloud", from: "home" },
+      here: { state: "none" },
+      noun: "iPhone",
+      sessions: [],
+      machines: machines.map((row) => (row.id === home ? { ...row, status: "offline" } : row)),
+      environments: [
+        { kind: "main", connected: false, can: { executeTasks: true, wakeWorkspace: true } },
+      ],
+    });
+    expect(sections[0]?.rows[0]).toMatchObject({
+      title: "Cloud Computer",
+      detail: "Asleep",
+      tone: "attention",
+    });
+  });
+
   it("lists where your agents run once, the other devices with this phone first, then Also signed in", () => {
     const sections = deviceListSections({
       ...common,

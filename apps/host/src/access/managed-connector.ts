@@ -52,6 +52,7 @@ export class ManagedConnector {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #again = false;
+  #offline = 0;
   readonly #closing = new AbortController();
 
   constructor(options: {
@@ -105,6 +106,7 @@ export class ManagedConnector {
       // Not linked to its Account yet (a Cloud Computer before its claim): nothing to connect.
       if (!credential || this.#closing.signal.aborted) return;
       await this.#launch(credential.tunnelToken);
+      this.#offline = 0;
       startedAt = Date.now();
     }
     let ready = false;
@@ -118,6 +120,12 @@ export class ManagedConnector {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (this.#closing.signal.aborted) return;
+    // A pause can outlast the tunnel token while the same Host keeps running.
+    this.#offline = ready ? 0 : this.#offline + 1;
+    if (this.#child && this.#offline >= 2) {
+      await this.#stop();
+      return this.tick();
+    }
     await this.#remoteAccess.publishManagedProjection(ready ? "ready" : "offline");
   }
 

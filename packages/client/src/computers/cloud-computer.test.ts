@@ -255,6 +255,36 @@ describe("Cloud Computer screen", () => {
     }
   });
 
+  it.each([
+    [15.2, "put off large downloads and uploads"],
+    [27.4, "save your work now"],
+  ] as const)("shows the matching local reset at %s GB used", async (gb, advice) => {
+    const answer = await new MockCloudComputerAccount("ready").read();
+    const current = answer.ok && answer.data.computers[0];
+    if (!current || current.status !== "ready") throw new Error("Missing running computer");
+    const trafficNotice = `This computer has used ${gb} of today's 30 GB of traffic, up and down together. At 30 GB it stops and rests until 2027-01-08 00:00 UTC, so ${advice}.`;
+    const warning = (until?: string) =>
+      cloudComputerDetail({
+        ...current,
+        workspace: {
+          state: "running",
+          revision: 3,
+          keys: [],
+          alwaysOn: true,
+          activeWorkers: 2,
+          workerLimit: 4,
+          trafficNotice,
+          ...(until ? { trafficToday: { gb, limitGb: 30, until } } : {}),
+        },
+      }).workspace?.trafficNotice;
+    expect(warning()).toBe(trafficNotice);
+    expect(warning("bad date")).toBe(trafficNotice);
+    expect(warning("2027-01-09T00:00:00Z")).toBe(trafficNotice);
+    expect(warning("2027-01-08T00:00:00.000Z")).toContain(
+      `your time (2027-01-08 00:00 UTC), so ${advice}.`,
+    );
+  });
+
   it("does not poll Linux from the desktop root or a cached search observer", async () => {
     const account = new MockCloudComputerAccount("ready");
     const answer = await account.read();
@@ -463,6 +493,27 @@ describe("Cloud Computer actions", () => {
     stop();
   });
 
+  it("shows the local reset alongside UTC on a refused start", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const { store, stop } = await started(account);
+    try {
+      const message =
+        "All guests here together have used up today's traffic, so this computer rests until 2027-01-08 00:00 UTC.";
+      vi.spyOn(account, "act").mockResolvedValue({
+        ok: false,
+        failure: { kind: "refused", message },
+      });
+      await store.act({
+        action: "workspace",
+        id: mockCloudComputerId,
+        request: { revision: 1, change: { kind: "start" } },
+      });
+      expect(store.getSnapshot().actionFailure).toContain("your time (2027-01-08 00:00 UTC).");
+    } finally {
+      stop();
+    }
+  });
+
   it("shows the Account's refusal as it is", async () => {
     const { store, stop } = await started(new MockCloudComputerAccount("refused"));
     expect(await store.act({ action: "suspend", id: mockCloudComputerId })).toBe(false);
@@ -533,6 +584,24 @@ describe("Cloud Computer Account client", () => {
         body: JSON.stringify(request),
       },
     );
+  });
+
+  it("keeps the Account's 409 sentence when a daily amount is refused", async () => {
+    const message = "Extra computers can cost up to $5 a day here. Choose that or less.";
+    const accountRequest = vi
+      .fn()
+      .mockRejectedValue(new AccountRequestError({ code: "conflict", status: 409, message }));
+    const client = new AccountCloudComputerClient({ transport: { accountRequest } });
+    await expect(
+      client.act({
+        action: "workspace",
+        id,
+        request: { revision: 1, change: { kind: "worker-day", usd: 10 } },
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      failure: { kind: "refused", message },
+    });
   });
 
   it("passes the one-Opensteer refusal on in its own plain sentence", () => {
@@ -690,7 +759,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       cloudComputerDetail({ ...suspended, lapseDeletesAt: "2027-01-08T12:00:00.000Z" }, "en-US")
         .lapse,
     ).toBe(
-      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "Unless the payment is fixed, we can delete the computer, its disks and their copies from Jan 8, 2027. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 
@@ -711,8 +780,48 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
     expect(left.status.reason).toBe("Opensteer moved to another computer.");
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
+  });
+
+  it("promises only the files of one that had its own browser, which ended with the switch", () => {
+    const left = {
+      id,
+      egress: "assigned",
+      status: "suspended",
+      reason: "Opensteer moved to another computer.",
+      reasonCode: "cloud-computer-billing-problem",
+      left: true,
+      ownBrowser: true,
+      lapseDeletesAt: "2027-01-08T12:00:00.000Z",
+    } as const;
+    for (const fields of [{ canResubscribe: true }, { given: true, canReturn: true }] as const) {
+      const { lapse, browserIp } = cloudComputerDetail({ ...left, ...fields }, "en-US");
+      expect(browserIp).toBeNull();
+      expect(lapse).toContain("back to it, with its files as you left them.");
+      expect(lapse).not.toContain("browser");
+    }
+  });
+
+  it.each([
+    ["2027-04-04T00:00:00.000Z", "April 4, 2027 at 00:00 UTC"],
+    ["2027-04-04T22:30:00.000Z", "April 4, 2027 at 22:30 UTC"],
+    ["2027-04-04T12:59:58.000Z", "April 4, 2027 at 12:59:58 UTC"],
+    ["2027-04-04T12:59:58.999Z", "April 4, 2027 at 12:59:58.999 UTC"],
+  ])("keeps the Account's UTC deadline for a gift ending at %s", (lapseDeletesAt, until) => {
+    const detail = cloudComputerDetail(
+      {
+        id,
+        egress: "assigned",
+        status: "suspended",
+        reason: "Opensteer ended this Cloud Computer.",
+        given: true,
+        lapseDeletesAt,
+      },
+      "en-US",
+    );
+    expect(detail.lapse).toContain(until);
+    expect(detail.lapseDeletesOn).toBe(until);
   });
 
   it("lets its person resume a given one that Opensteer left, but not one that was taken back", () => {
@@ -729,7 +838,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     const left = cloudComputerDetail({ ...given, canReturn: true }, "en-US");
     expect(left.canResume).toBe(true);
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Resume it before then and Opensteer can move back to it, with its browser and files as you left them. After that it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "Resume is only available during free use. If you resume, Opensteer can move back to it, with its browser and files as you left them. You can ask for your files until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
     );
     // An operator holds it, or an earlier Account doesn't know how.
     const held = cloudComputerDetail(given, "en-US");
@@ -737,6 +846,9 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(held.lapse).not.toContain("Resume");
     const { left: _, ...ended } = given;
     expect(cloudComputerDetail(ended, "en-US").canResume).toBe(false);
+    expect(cloudComputerDetail(ended, "en-US").lapse).toBe(
+      "It’s kept until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
+    );
   });
 
   it("shows the real setup steps, or nothing more than the honest one when there are none", () => {
@@ -802,10 +914,59 @@ describe("what the Account reports about a Cloud Computer", () => {
       canDelete: true,
       status: {
         label: "Not responding",
-        reason: "Your Cloud Computer can’t be reached right now. It may be restarting.",
+        reason:
+          "Your computer isn’t answering. If it isn’t back in a few minutes, write to us at tim@opensteer.com. We answer as soon as we can; at night that can be the next morning.",
       },
       steps: null,
     });
+  });
+
+  it("shows the Account's reason while the whole Cloud Computer rests", () => {
+    const reason =
+      "This Cloud Computer has used more than twice today's 30 GB of traffic, so all of it rests until 2027-01-08 00:00 UTC.";
+    expect(
+      cloudComputerDetail({ id, status: "suspended", egress: "pending", reason }).status.reason,
+    ).toContain("your time (2027-01-08 00:00 UTC).");
+  });
+
+  it.each([
+    ["Asia/Kolkata", "en-GB", "2027-01-08", "8 Jan 2027, 05:30"],
+    ["America/New_York", "en-US-u-hc-h23", "2027-01-08", "Jan 7, 2027, 19:00"],
+    ["America/New_York", "en-US", "2027-03-14", "Mar 13, 2027, 7:00 PM"],
+    ["America/New_York", "en-US", "2027-03-15", "Mar 14, 2027, 8:00 PM"],
+    ["Europe/Berlin", "en-GB", "2027-03-28", "28 Mar 2027, 01:00"],
+    ["Europe/Berlin", "en-GB", "2027-03-29", "29 Mar 2027, 02:00"],
+    ["America/New_York", "en-US", "2027-11-07", "Nov 6, 2027, 8:00 PM"],
+    ["America/New_York", "en-US", "2027-11-08", "Nov 7, 2027, 7:00 PM"],
+  ])("shows the local day of the reset in %s (%s, %s)", (timeZone, locale, day, local) => {
+    const Formatter = Intl.DateTimeFormat;
+    const zone = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
+      return new Formatter(locales, { ...options, timeZone });
+    });
+    try {
+      const reason = `This computer rests until ${day} 00:00 UTC. What was running has stopped.`;
+      const detail = cloudComputerDetail(
+        { id, status: "suspended", egress: "pending", reason },
+        locale,
+      );
+      expect(detail.status.reason).toBe(
+        `This computer rests until ${local} your time (${day} 00:00 UTC). What was running has stopped.`,
+      );
+    } finally {
+      zone.mockRestore();
+    }
+  });
+
+  it.each([
+    "This computer rests until midnight UTC.",
+    "This computer rests until 2027-02-30 00:00 UTC.",
+    "This computer rests until 2027-01-08 00:00:00 UTC.",
+    "This computer rests until 2027-01-08 00:00 UTC+1.",
+    "We last measured traffic on 2027-01-08 00:00 UTC.",
+  ])("keeps other Account wording intact (%s)", (reason) => {
+    expect(
+      cloudComputerDetail({ id, status: "suspended", egress: "pending", reason }).status.reason,
+    ).toBe(reason);
   });
 
   it("offers neither suspend nor delete while a deletion waits on the payment provider", () => {
@@ -817,7 +978,9 @@ describe("what the Account reports about a Cloud Computer", () => {
       reasonCode: "cloud-computer-deletion-pending",
     });
     expect(pending).toMatchObject({ canSuspend: false, canResume: false, canDelete: false });
-    expect(pending.status.reason).toBe("Deleting. This can take a few minutes.");
+    expect(pending.status.reason).toBe(
+      "Deleting. Your computer and its disks go first. Some copies are removed by hand within a few days.",
+    );
   });
 
   it("words a refusal by its reason code, with the one thing to do next", () => {
@@ -841,7 +1004,7 @@ describe("what the Account reports about a Cloud Computer", () => {
         }),
       ).message,
     ).toBe(
-      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and saved copies, and nothing on it can be brought back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 });

@@ -1349,6 +1349,7 @@ describe("a link arriving at the start page", () => {
       const snapshot = source.getSnapshot();
       vi.spyOn(source, "getSnapshot").mockReturnValue({
         ...snapshot,
+        browserAvailable: false,
         browserPlacements: [],
         browserProfiles: [],
       });

@@ -45,6 +45,7 @@ function keeper(
     readonly clock?: ManualLeaseClock;
     readonly kind?: "mac" | "cloud-computer";
     readonly fallbackName?: string;
+    readonly beforeAiLease?: (lease: string | undefined) => Promise<void>;
   } = {},
 ) {
   const state = input.state ?? new MemoryMainComputerState();
@@ -53,6 +54,8 @@ function keeper(
   const events: string[] = [];
   const errors: unknown[] = [];
   const waiting: ({ readonly computerId: string; readonly name: string } | null)[] = [];
+  const plansOff: (readonly string[])[] = [];
+  const included: (string | undefined)[] = [];
   const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
     state,
@@ -79,6 +82,9 @@ function keeper(
     onSuperseded: (epoch) =>
       events.push(`superseded:${epoch}:${state.row?.supersededEpoch ?? "not-recorded"}`),
     onWaitingCloudComputer: (computer) => waiting.push(computer),
+    onAiPlansOff: (plans) => plansOff.push(plans),
+    ...(input.beforeAiLease ? { beforeAiLease: input.beforeAiLease } : {}),
+    onIncludedAi: (value) => included.push(value),
     onError: (error) => errors.push(error),
     bootTimeoutMs: 1_000,
   });
@@ -93,6 +99,8 @@ function keeper(
     events,
     errors,
     waiting,
+    plansOff,
+    included,
     keeper: instance,
     standing,
     shown,
@@ -782,6 +790,236 @@ describe("MainComputerLeaseKeeper", () => {
     account.waitingCloudComputer = undefined;
     await lease.renewNow();
     expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }, null]);
+    lease.close();
+  });
+
+  it("never reports an unrestricted lease on a failed restart, even after a second bad reply", async () => {
+    const first = keeper({ kind: "cloud-computer" });
+    first.account.includedAi = "key-only";
+    await first.keeper.start();
+    first.keeper.close();
+    const { account, state, clock } = first;
+    const again = keeper({ kind: "cloud-computer", state, account, clock });
+    const unreadable = vi.spyOn(account, "lease");
+    unreadable.mockRejectedValueOnce(new SyntaxError()).mockRejectedValueOnce(new SyntaxError());
+    await again.keeper.start();
+    expect(await again.standing()).toBe("waiting-to-confirm");
+    await again.keeper.renewNow();
+    expect(again.included).toEqual([]);
+    expect(again.events).not.toContain("work-may-start");
+    await again.keeper.renewNow();
+    expect(again.included).toEqual(["key-only"]);
+    expect(again.events).toContain("work-may-start");
+    again.keeper.close();
+  });
+
+  it("keeps free models off when a guest lease expires, without keeping a grant", async () => {
+    for (const policy of ["key-only", "test-only-grant"]) {
+      const { account, keeper: lease, clock, included } = keeper({ kind: "cloud-computer" });
+      account.includedAi = policy;
+      await lease.start();
+      expect(included.at(-1)).toBe(policy);
+      account.reachable = false;
+      sleep(clock, 2 * 3_600_000);
+      await lease.renewNow();
+      expect(included.at(-1)).toBe(policy === "key-only" ? "key-only" : "ended");
+      lease.close();
+    }
+  });
+
+  it("asks again after agreement, rotates the grant and never records it with lease state", async () => {
+    const { account, keeper: lease, state, clock, included } = keeper({ kind: "cloud-computer" });
+    account.includedAi = "waiting";
+    await lease.start();
+    account.includedAi = "test-only-grant";
+    await pass(clock, 10_000);
+    expect(included).toEqual(["waiting", "test-only-grant"]);
+    expect(JSON.stringify(state.row)).not.toContain("test-only-grant");
+    account.includedAi = undefined;
+    await lease.renewNow();
+    expect(included.at(-1)).toBeUndefined();
+    lease.close();
+  });
+
+  it("passes the full included-AI lease to beforeAiLease and rolls it back when recording fails or expires", async () => {
+    const trace: string[] = [];
+    const prepared: (string | undefined)[] = [];
+    const {
+      account,
+      state,
+      clock,
+      keeper: lease,
+      included,
+    } = keeper({
+      kind: "cloud-computer",
+      beforeAiLease: async (value) => {
+        prepared.push(value);
+        trace.push(`before:${value ?? "none"}`);
+      },
+    });
+    const record = state.recordLeaseRenewed.bind(state);
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementation(async (input) => {
+      trace.push("record");
+      return record(input);
+    });
+
+    // 1. First boot where recording the lease throws: prepared grant is dropped immediately.
+    account.includedAi = "test-only-grant";
+    vi.spyOn(state, "recordLeaseRenewed").mockRejectedValueOnce(new Error("db down"));
+    await lease.start();
+    expect(prepared).toEqual(["test-only-grant"]);
+    expect(included).toEqual(["ended"]);
+
+    // 2. Recording returns undefined: prepared grant is dropped immediately.
+    included.length = 0;
+    vi.spyOn(state, "recordLeaseRenewed").mockResolvedValueOnce(undefined);
+    await lease.renewNow();
+    expect(included).toEqual(["ended"]);
+
+    // 3. Lease runs out during recording (monotonic jump while wall clock stays behind): dropped.
+    included.length = 0;
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async (input) => {
+      clock.monotonicMs += 2 * 3_600_000;
+      return record(input);
+    });
+    await lease.renewNow();
+    expect(included.length).toBeGreaterThan(0);
+    expect(included.every((value) => value === "ended")).toBe(true);
+    expect(state.row?.leaseUntil).toBeNull();
+
+    // 4. Clean renewal: beforeAiLease runs with the full lease before recordLeaseRenewed, onIncludedAi after.
+    trace.length = 0;
+    included.length = 0;
+    await lease.renewNow();
+    expect(trace).toEqual(["before:test-only-grant", "record"]);
+    expect(included).toEqual(["test-only-grant"]);
+
+    // 5. Account ends included AI and recording fails: ended state still takes effect.
+    included.length = 0;
+    account.includedAi = "ended";
+    vi.spyOn(state, "recordLeaseRenewed").mockRejectedValueOnce(new Error("db down"));
+    await lease.renewNow();
+    expect(prepared.at(-1)).toBe("ended");
+    expect(included).toEqual(["ended"]);
+
+    // 6. Release while recording is in flight: prepared grant is rolled back, never committed.
+    included.length = 0;
+    account.includedAi = "test-only-grant";
+    let releasing: Promise<void> | undefined;
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async (input) => {
+      releasing = lease.release();
+      await vi.advanceTimersByTimeAsync(0);
+      return record(input);
+    });
+    await lease.renewNow();
+    await releasing;
+    expect(included.every((value) => value === "ended")).toBe(true);
+    expect(included.length).toBeGreaterThan(0);
+    lease.close();
+  });
+
+  it("never lets an expiring prior lease clobber a newer prepared grant while recording", async () => {
+    const prepared: (string | undefined)[] = [];
+    const {
+      account,
+      state,
+      clock,
+      keeper: lease,
+      included,
+    } = keeper({
+      kind: "cloud-computer",
+      beforeAiLease: async (value) => {
+        prepared.push(value);
+      },
+    });
+    account.includedAi = "grant-1";
+    await lease.start();
+    expect(included).toEqual(["grant-1"]);
+
+    // Advance to just before the old lease expires, then let #watch() fire mid-recordLeaseRenewed.
+    const lifetime = hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds;
+    clock.advance(lifetime - 100);
+    included.length = 0;
+    account.includedAi = "grant-2";
+    const record = state.recordLeaseRenewed.bind(state);
+    let includedAfterCommit: (string | undefined)[] = [];
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async (input) => {
+      await pass(clock, clockCheckMs);
+      const row = await record(input);
+      includedAfterCommit = [...included];
+      return row;
+    });
+    await lease.renewNow();
+    expect(prepared.at(-1)).toBe("grant-2");
+    expect(includedAfterCommit).toEqual([]);
+    expect(included).toEqual(["grant-2"]);
+
+    // If the old lease expires mid-recording AND the new write then throws, rollback drops grant-3.
+    clock.advance(lifetime - 100);
+    included.length = 0;
+    account.includedAi = "grant-3";
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async () => {
+      await pass(clock, clockCheckMs);
+      throw new Error("db down");
+    });
+    await lease.renewNow();
+    expect(included).toEqual(["ended"]);
+    lease.close();
+  });
+
+  it("keeps a still-valid grant across a transient write failure while leased, and drops it if the lease later expires", async () => {
+    const {
+      account,
+      state,
+      clock,
+      keeper: lease,
+      included,
+    } = keeper({
+      kind: "cloud-computer",
+      beforeAiLease: async () => {},
+    });
+    account.includedAi = "grant-1";
+    await lease.start();
+    const lifetime = hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds;
+    // 10 minutes left on the active lease.
+    clock.advance(lifetime - 10 * 60_000);
+    included.length = 0;
+    account.includedAi = "grant-2";
+    vi.spyOn(state, "recordLeaseRenewed").mockRejectedValueOnce(new Error("transient db error"));
+    await lease.renewNow();
+    expect(included).toEqual([]);
+
+    // Once the remaining 10 minutes run out without a successful renewal, #watch drops the grant.
+    account.reachable = false;
+    await pass(clock, 10 * 60_000);
+    expect(included).toEqual(["ended"]);
+    lease.close();
+  });
+
+  it("keeps waiting status instead of reporting ended when lease recording fails for a waiting guest", async () => {
+    const {
+      account,
+      state,
+      keeper: lease,
+      included,
+    } = keeper({
+      kind: "cloud-computer",
+      beforeAiLease: async () => {},
+    });
+    account.includedAi = "waiting";
+    vi.spyOn(state, "recordLeaseRenewed").mockRejectedValueOnce(new Error("db down"));
+    await lease.start();
+    expect(included).toEqual(["waiting"]);
+    lease.close();
+  });
+
+  it("says with each lease answer which plans' sign-ins are off, and when none is any more", async () => {
+    const { account, keeper: lease, plansOff } = keeper();
+    account.aiPlansOff = ["claude"];
+    await lease.start();
+    account.aiPlansOff = undefined;
+    await lease.renewNow();
+    expect(plansOff).toEqual([["claude"], []]);
     lease.close();
   });
 

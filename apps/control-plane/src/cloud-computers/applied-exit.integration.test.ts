@@ -217,13 +217,57 @@ integration("Applied browser exits", () => {
     expect(requests("/exit")).toHaveLength(2);
   });
 
+  it("recovers a committed switch when the conditional write loses its answer", async () => {
+    const { open } = await setup();
+    controller.mockResolvedValueOnce(observed).mockImplementationOnce(async ({ path, body }) => {
+      if (path !== "/exit" || body.ifVersion !== 1) throw new Error("Expected switch");
+      observed = live(body.exit, body.ifVersion + 1);
+      throw new Error("lost");
+    });
+    await change(0, selected, true);
+    expect(await open()).toEqual({ waiting: "opening" });
+    next = [{ exitVersionChanged: true }];
+    await service.drain();
+    expect(requests("/exit")[2]).toEqual(requests("/exit")[1]);
+    expect(await read()).toMatchObject({ switching: false, acknowledgedVersion: 1 });
+    expect(await open()).toHaveProperty("url");
+    expect(requests("/exit")).toHaveLength(3);
+  });
+
+  it("waits for a recovered managed switch without sending another order", async () => {
+    const { open, proxy } = await setup(true);
+    next = [new Error("lost"), { exitVersionChanged: true }];
+    await change(1, managed, true);
+    observed = { ...switching, version: 2, exit: proxy, applied: target() };
+    await service.drain();
+    expect(await read()).toMatchObject({ switching: true, acknowledgedVersion: 2 });
+    expect(await open()).toEqual({ waiting: "opening" });
+    observed = live(proxy, 2);
+    await service.drain();
+    expect(await open()).toHaveProperty("url");
+    expect(requests("/exit")).toHaveLength(3);
+  });
+
+  it("keeps a different exit at the next version in conflict", async () => {
+    const { open, proxy } = await setup();
+    next = [new Error("lost"), { exitVersionChanged: true }];
+    await change(0, selected, true);
+    observed = live(proxy, 2);
+    await service.drain();
+    expect(await read()).toMatchObject({ conflict: true, acknowledgedVersion: 0 });
+    expect(await open()).toEqual({ waiting: "opening" });
+  });
+
   it("replays the same conditional write on a lost answer and refuses a stale comparison", async () => {
     const { open, proxy } = await setup();
     next = [new Error("lost")];
     await change(0, selected, true);
     expect(await open()).toEqual({ waiting: "opening" });
+    next = [{ exitVersionChanged: true }];
     await service.drain();
-    expect(requests("/exit")[2]).toEqual(requests("/exit")[1]);
+    expect(await read()).toMatchObject({ switching: true, acknowledgedVersion: 0 });
+    await service.drain();
+    expect(requests("/exit").slice(2)).toEqual([requests("/exit")[1], requests("/exit")[1]]);
     observed = { ...reads[0], exit: target(), version: 2 };
     await service.drain();
     expect(await open()).toHaveProperty("url");
@@ -283,17 +327,22 @@ integration("Applied browser exits", () => {
     const { open, proxy } = await setup();
     next = [new Error("lost")];
     await change(0, selected, true);
+    observed = live(target(), 2);
     await act({ type: "device/remove", deviceId, expectedRevision: 1 });
     await service.drain();
     expect(requests("/exit")).toHaveLength(2);
     expect(await open()).toEqual({ waiting: "opening" });
-    expect(await read()).toMatchObject({ conflict: true, health: "approval" });
+    expect(await read()).toMatchObject({
+      conflict: true,
+      health: "approval",
+      acknowledgedVersion: 0,
+    });
     await change(1, managed, true);
     expect(requests("/exit").at(-1)).toEqual({
       browser: browserId,
       exit: proxy,
       applyNow: true,
-      ifVersion: 1,
+      ifVersion: 2,
     });
   });
 

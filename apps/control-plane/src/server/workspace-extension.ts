@@ -44,10 +44,12 @@ type OptionalMethod = Exclude<keyof WorkspaceProvider, "change" | "deviceExit" |
 const optionalMethods = Object.entries({
   arrivePersonalLinux: true,
   browserController: true,
+  browserSourceOwner: true,
   checkPersonalLinuxCapacity: true,
   machine: true,
   register: true,
   secondBrowserController: false,
+  setAccountStopped: true,
   setupPersonalLinux: true,
   sshWake: true,
   verifyPermit: true,

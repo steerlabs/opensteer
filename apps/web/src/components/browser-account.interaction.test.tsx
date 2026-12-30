@@ -134,11 +134,16 @@ it("at this Opensteer's own address, ends this browser's session and signs in he
   // A Cloud Computer opened at its own address signs in there; the website would only send the
   // browser back with no grant, so signing out never goes through it.
   const { client, submitted } = await show("https://app.opensteer.test", ownAddress);
+  window.history.replaceState({ idx: 3 }, "", "/?group=1#job=My%20notes");
+  const length = window.history.length;
   await act(async () => button("Sign out…").click());
   await act(async () => button("Sign out").click());
   await vi.waitFor(() => expect(client.getSnapshot().session).toBe("authentication-required"));
   await vi.waitFor(() => expect(text()).not.toContain("Signing out…"));
   expect(submitted).toEqual([]);
+  expect(window.location.href).toBe(ownAddress + "?group=1");
+  expect(window.history.length).toBe(length);
+  expect(window.history.state).toEqual({ idx: 3 });
   expect(window.localStorage.getItem("opensteer.signed-out-here")).toBe("1");
 });
 
@@ -197,6 +202,15 @@ describe("a sign-in in this browser that ended", () => {
     expect(text()).toContain("Sign in again");
     expect(text()).toContain("Continue with Google");
     expect(text()).not.toContain("ended");
+  });
+
+  it("closes a first task before asking for the person again", async () => {
+    let answer!: (response: Response) => void;
+    await ended(new Promise((resolve) => (answer = resolve)));
+    window.history.replaceState(null, "", "/?group=4#job=Notes");
+    await act(async () => answer(Response.json({ stands: false })));
+    await vi.waitFor(() => expect(text()).toContain("Continue with Google"));
+    expect(window.location.href).toBe(connectAddress + "?group=4");
   });
 
   it("is asked for where it ran out or somebody ended it", async () => {

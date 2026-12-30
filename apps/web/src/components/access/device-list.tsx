@@ -21,6 +21,7 @@ import {
   devicesView,
   hostsDeployment,
   isTemporaryComputer,
+  type MainComputerView,
 } from "@opensteer/client/computers";
 import {
   machineSelfRunnerId,
@@ -37,6 +38,7 @@ import { AgentControl } from "../agent-control.js";
 import { computerIcon } from "../computers/device-art.js";
 import { useHereId } from "../computers/here.js";
 import { deviceRoute } from "../devices/device-routes.js";
+import { toneDots } from "../devices/device-row-contents.js";
 import { Icon } from "../icon.js";
 import { SettingsSelect, SettingsSwitch } from "../settings/primitives.js";
 import { ProfileAvatar } from "../workspace/identity.js";
@@ -280,10 +282,12 @@ export function DeviceList({
   editor,
   machines,
   cloud,
+  main,
   roster = null,
 }: {
   machines: readonly MachineSummary[];
   cloud: boolean;
+  main?: MainComputerView;
   client: HostClient;
   browser: BrowserOptions;
   editor?: Editor;
@@ -396,15 +400,24 @@ export function DeviceList({
     const access = editor?.view.devices.find((d) => d.deviceId === device.id);
     const children = profiles.filter((p) => p.device === device);
     const machine = device.machine;
+    const current = main?.machineId === device.id ? main : undefined;
     const status =
       machine &&
       (machine.refused ||
         deviceStoppedLabel(machine) ||
         (isTemporaryComputer(machine) ? deviceWords("devices.temporary.badge") : null));
+    const noAccess = !editor && machine && deviceChoice(machine) === "none";
     const notice =
-      !editor && machine && deviceChoice(machine) === "none"
-        ? [status, accessCopy.preset.none].filter(Boolean).join(" · ")
-        : status;
+      current && current.tone !== "online" ? (
+        <span className="devices-row__status">
+          <span aria-hidden className={`status-dot status-dot--${toneDots[current.tone]}`} />
+          {noAccess ? `${current.detail} · ${accessCopy.preset.none}` : current.detail}
+        </span>
+      ) : noAccess ? (
+        [status, accessCopy.preset.none].filter(Boolean).join(" · ")
+      ) : (
+        status
+      );
     const keep = !!(
       notice ||
       row?.working ||
@@ -414,7 +427,7 @@ export function DeviceList({
     );
     const control = model?.control;
     const other = rule?.rows.filter((r) => r.key !== "files" && r.key !== control?.key && r.on);
-    return { ...device, row, rule, model, access, children, keep, notice, control, other };
+    return { ...device, row, rule, model, access, children, keep, notice, control, other, current };
   });
   return (
     <div ref={tree} className="card device-tree">
@@ -422,11 +435,25 @@ export function DeviceList({
         <NewBrowser editor={editor} row={accessRows.newBrowser} setPlace={setPlace} />
       ) : null}
       <Fold rows={groups} limit={3} label="devices">
-        {({ id, name, machine, row, rule, model, access, children, notice, control, other }) => (
+        {({
+          id,
+          name,
+          machine,
+          row,
+          rule,
+          model,
+          access,
+          children,
+          notice,
+          control,
+          other,
+          current,
+        }) => (
           <div className="device-tree__device" data-device-id={id}>
             <Row
               name={name}
               offline={
+                !current &&
                 !!machine &&
                 !machine.refused &&
                 !deviceStoppedLabel(machine) &&

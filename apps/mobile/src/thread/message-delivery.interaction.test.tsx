@@ -68,6 +68,6 @@ it("keeps the row and its buttons when only its words change", () => {
   expect(row.textContent).toContain("Sends when Studio Mac wakes");
   expect(row.querySelector("button")).toBe(button);
   expect(show("Waiting to send", "waiting", true)).toBe(row);
-  expect(row.textContent).toContain("Not confirmed yet");
+  expect(row.textContent).toContain("Not confirmed yet. It may have arrived.");
   expect(show("", "restoring")).not.toBe(row);
 });

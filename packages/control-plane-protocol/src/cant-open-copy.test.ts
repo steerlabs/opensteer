@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cantOpenText } from "./cant-open-copy.js";
+import { cantOpenText, leavingText } from "./cant-open-copy.js";
 import type { CantOpenReason, Opensteer } from "./destination.js";
 
 const reasons = [
@@ -55,10 +55,18 @@ describe("the words for why the account's Opensteer can't open", () => {
       );
   });
 
-  it("says where to get help when a Cloud Computer doesn't answer or is stopped", () => {
-    for (const reason of ["not-responding", "cloud-stopped"] as const)
+  it("says what remains unchecked when a Cloud Computer isn't responding", () => {
+    for (const reason of ["asleep", "unreachable", "not-responding"] as const)
       expect(cantOpenText(reason, "cloud", { name }).help.tips).toEqual([
-        "Your tasks and files are safe.",
+        "We haven’t checked your latest files yet.",
+        "If this keeps happening, contact support from opensteer.com/help.",
+      ]);
+  });
+
+  it("offers only support during a stop, update or switch", () => {
+    const stopped = cantOpenText("cloud-stopped", "cloud", { name });
+    for (const text of [stopped, leavingText.updating, leavingText.switching])
+      expect(text.help.tips).toEqual([
         "If this keeps happening, contact support from opensteer.com/help.",
       ]);
   });

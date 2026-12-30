@@ -131,10 +131,12 @@ export function registerControlPlaneRoutes(
       scope: "deployments:read",
     });
     void reply.header("cache-control", "no-store");
-    const [deployments, cloudComputers] = await Promise.all([
+    const [listed, cloudComputers, held] = await Promise.all([
       dependencies.store.listDeployments(principal.accountId),
       dependencies.cloudComputers?.store.listForDirectory(principal.accountId),
+      dependencies.cloudComputers?.store.heldDeployment(principal.accountId),
     ]);
+    const deployments = held ? listed.filter(({ id }) => id !== held) : listed;
     return ListAccountDeploymentsResponseSchema.parse({
       deployments: accountUnderstands(request.url, "canonical-personal")
         ? deployments

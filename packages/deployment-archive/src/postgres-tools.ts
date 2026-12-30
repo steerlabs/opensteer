@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 /** Where a tool connects: never a URL with its password on a command line. */
@@ -52,12 +52,39 @@ function connectionArguments(connection: PostgresConnection): string[] {
   ];
 }
 
+/** Who hears that a tool goes on reading, though it has nothing to say yet. */
+export interface ReadProgress {
+  readonly everyMs: number;
+  readonly read: () => void;
+}
+
+/** Linux counts what each process has read; elsewhere nobody is told. */
+function watchReading(pid: number | undefined, { everyMs, read }: ReadProgress) {
+  let before = 0;
+  return setInterval(() => {
+    readFile(`/proc/${pid}/io`, "utf8").then(
+      (counts) => {
+        const now = Number(/^rchar: (\d+)$/mu.exec(counts)?.[1] ?? 0);
+        if (now > before) read();
+        before = now;
+      },
+      () => undefined,
+    );
+  }, everyMs);
+}
+
 function run(
   binDirectory: string,
   tool: "pg_dump" | "pg_restore",
   args: readonly string[],
-  connection: PostgresConnection,
-  io: { readonly output?: Writable; readonly settings?: string; readonly signal?: AbortSignal },
+  /** None where the tool only reads a file. */
+  connection: PostgresConnection | null,
+  io: {
+    readonly output?: Writable;
+    readonly settings?: string;
+    readonly signal?: AbortSignal;
+    readonly progress?: ReadProgress;
+  },
 ): Promise<void> {
   io.signal?.throwIfAborted();
   // The password reaches the tool by environment only; nothing else of ours goes with it.
@@ -65,7 +92,7 @@ function run(
     PATH: process.env.PATH ?? "",
     ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
     ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
-    ...(connection.password !== undefined ? { PGPASSWORD: connection.password } : {}),
+    ...(connection?.password !== undefined ? { PGPASSWORD: connection.password } : {}),
     PGCONNECT_TIMEOUT: "15",
     ...(io.settings ? { PGOPTIONS: io.settings } : {}),
   };
@@ -73,6 +100,11 @@ function run(
     env: environment,
     stdio: ["ignore", io.output ? "pipe" : "ignore", "pipe"],
   });
+  // pg_restore has the server give up what it is at before it goes, an index half made too.
+  const end = () => child.kill("SIGTERM");
+  io.signal?.addEventListener("abort", end, { once: true });
+  const watching = io.progress && watchReading(child.pid, io.progress);
+  child.once("close", () => clearInterval(watching));
   let stderr = "";
   child.stderr!.setEncoding("utf8");
   child.stderr!.on("data", (text: string) => {
@@ -87,11 +119,15 @@ function run(
     transfers.push(pipeline(child.stdout!, io.output, io.signal ? { signal: io.signal } : {}));
   return Promise.all([exited, ...transfers]).then(
     ([code]) => {
-      if (code !== 0) throw new PostgresToolError(tool, code, stderr);
+      io.signal?.removeEventListener("abort", end);
+      if (code === 0) return;
+      io.signal?.throwIfAborted();
+      throw new PostgresToolError(tool, code, stderr);
     },
     async (error: unknown) => {
       child.kill("SIGTERM");
       const code = await exited.catch(() => null);
+      io.signal?.removeEventListener("abort", end);
       io.signal?.throwIfAborted();
       // The tool's own words say more than a broken pipe does.
       if (code !== 0 && stderr) throw new PostgresToolError(tool, code, stderr);
@@ -112,6 +148,8 @@ export function dumpDatabase(input: {
   readonly snapshot?: string;
   /** Ends it at once; what is written until then is of no use. */
   readonly signal?: AbortSignal;
+  /** What the database is made of, without a row. */
+  readonly definitionsOnly?: boolean;
 }): Promise<void> {
   return run(
     input.binDirectory,
@@ -120,6 +158,7 @@ export function dumpDatabase(input: {
       ...connectionArguments(input.connection),
       `--dbname=${input.connection.database}`,
       ...(input.snapshot ? [`--snapshot=${input.snapshot}`] : []),
+      ...(input.definitionsOnly ? ["--schema-only"] : []),
       "--format=custom",
       // A move waits for this: twice as fast as the usual level and hardly larger. Only zlib is in
       // every PostgreSQL that writes or reads a dump; the Mac app's is built without the others.
@@ -133,55 +172,121 @@ export function dumpDatabase(input: {
 }
 
 /**
- * Restores a custom-format dump into an empty database in one transaction, stopping at the first
- * error: a restore that fails leaves the database as empty as it found it. Its settings are its own
- * connection's, so the server is as it was afterwards.
+ * What `pg_restore` can say of a dump without a server: its list, a line for each thing in it; the
+ * SQL that would make things; the script that would put rows in.
  */
-export async function restoreDatabase(input: {
+export type DumpPart = "list" | "definitions" | "rows";
+
+/**
+ * Writes one part of a dump to `output`. No server is asked. `entries` are the lines of the list to
+ * read, in their order; the list itself needs none.
+ */
+export async function readDump(input: {
+  readonly binDirectory: string;
+  /** The dump's file. */
+  readonly dump: string;
+  readonly part: DumpPart;
+  readonly entries: readonly string[];
+  readonly output: Writable;
+  readonly signal?: AbortSignal;
+  readonly progress?: ReadProgress;
+}): Promise<void> {
+  const read = (what: readonly string[]) =>
+    run(
+      input.binDirectory,
+      "pg_restore",
+      // The one format our dumps have (`dumpDatabase`).
+      [...what, "--format=custom", "--", input.dump],
+      null,
+      {
+        output: input.output,
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.progress ? { progress: input.progress } : {}),
+      },
+    );
+  if (input.part === "list") return read(["--list"]);
+  await withList(input.entries, (list) =>
+    read([
+      input.part === "rows" ? "--data-only" : "--schema-only",
+      "--no-owner",
+      "--no-privileges",
+      `--use-list=${list}`,
+      "--file=-",
+    ]),
+  );
+}
+
+/**
+ * Makes what a dump of Opensteer's own tables holds beside its rows, in one transaction, stopping at
+ * the first error. For a dump made on this computer (`own-tables.ts`).
+ */
+export async function restoreOwnDefinitions(input: {
   readonly binDirectory: string;
   readonly connection: PostgresConnection;
-  /** The dump's file, in a private folder. */
   readonly dump: string;
-  /** Indexes of the public schema to leave for later, by name. */
-  readonly withoutIndexes?: readonly string[];
-  /** This server can compress large values with LZ4, which restores them twice as fast. */
-  readonly lz4?: boolean;
+  /** The tables before their rows, or what is made once the rows are there. */
+  readonly section: "pre-data" | "post-data";
+  /** The lines of `listDump` to make. */
+  readonly entries: readonly string[];
+  /** Ends it at once. */
+  readonly signal?: AbortSignal;
 }): Promise<void> {
-  const settings = [
-    "-c synchronous_commit=off",
-    ...(input.lz4 ? ["-c default_toast_compression=lz4"] : []),
-  ].join(" ");
-  const list = `${input.dump}.list`;
-  try {
-    if (input.withoutIndexes?.length) {
-      await rm(list, { force: true });
-      await run(input.binDirectory, "pg_restore", ["--list", input.dump], input.connection, {
-        output: createWriteStream(list, { flags: "wx", mode: 0o600 }),
-      });
-      const entries = (await readFile(list, "utf8")).split("\n");
-      const left = input.withoutIndexes.map((name) => ` INDEX public ${name} `);
-      await writeFile(
-        list,
-        entries.filter((entry) => !left.some((index) => entry.includes(index))).join("\n"),
-      );
-    }
-    await run(
+  await withList(input.entries, (list) =>
+    run(
       input.binDirectory,
       "pg_restore",
       [
         ...connectionArguments(input.connection),
         `--dbname=${input.connection.database}`,
+        `--section=${input.section}`,
         "--exit-on-error",
         "--single-transaction",
         "--no-owner",
         "--no-privileges",
-        ...(input.withoutIndexes?.length ? [`--use-list=${list}`] : []),
+        `--use-list=${list}`,
+        "--format=custom",
+        "--",
         input.dump,
       ],
       input.connection,
-      { settings },
-    );
+      {
+        settings: "-c synchronous_commit=off",
+        ...(input.signal ? { signal: input.signal } : {}),
+      },
+    ),
+  );
+}
+
+/** Beside no dump: one may lie where nothing can be written. */
+async function withList(
+  entries: readonly string[],
+  use: (list: string) => Promise<void>,
+): Promise<void> {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "opensteer-dump-list-")));
+  try {
+    const list = join(folder, "list");
+    await writeFile(list, `${entries.join("\n")}\n`, { flag: "wx", mode: 0o600 });
+    await use(list);
   } finally {
-    await rm(list, { force: true });
+    await rm(folder, { recursive: true, force: true });
   }
+}
+
+/** At most this much text of a dump is read into memory. A Home's own is about 1 MB. */
+const maximumTextBytes = 64 * 1024 * 1024;
+
+export async function textOf(write: (output: Writable) => Promise<void>): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  await write(
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        bytes += chunk.byteLength;
+        if (bytes > maximumTextBytes) return done(new Error("The dump describes too much"));
+        chunks.push(chunk);
+        done();
+      },
+    }),
+  );
+  return Buffer.concat(chunks).toString("utf8");
 }

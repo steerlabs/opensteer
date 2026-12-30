@@ -2,14 +2,19 @@ import { ofNoCompany } from "./company.test-support.js";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   createId,
+  DeviceIdSchema,
   runTerminationUnprovenCode,
+  tabLayoutIds,
+  TabIdSchema,
   threadReportBatchMaxEntries,
   threadReportMaxPendingEntries,
   type AuthSessionId,
+  type BrowserProfileId,
   type EnvironmentId,
   type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
+import { createBrowserSessionId, homeBrowserEnrollmentPrefix } from "@opensteer/protocol";
 import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -40,7 +45,14 @@ import {
   writeMainComputerChange,
 } from "./main-computer-store.js";
 import { environmentAgentsOff } from "./device-store.js";
-import { managedWorkspaceEnrollmentPrefix, personalComputerGrant } from "./runner-store.js";
+import {
+  livingHomeBrowsers,
+  managedWorkspaceEnrollmentPrefix,
+  personalComputerGrant,
+  revokeRunner,
+} from "./runner-store.js";
+import { ownBrowserRunner } from "./browser-home-store.js";
+import { TabStore } from "./tab-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { beginPersonalRunFinish } from "./personal-run-state.js";
@@ -48,6 +60,7 @@ import { recoverLostRunTransaction } from "./run-recovery.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
+  enrollTestRunner,
   testMessagingRunnerId,
   type StoreFixture,
 } from "./store.integration.test-support.js";
@@ -62,6 +75,8 @@ async function adopt(
     readonly now?: Date;
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
+    /** To a Cloud Computer, whose agents run on a Linux machine of its own. */
+    readonly linuxMain?: true;
     readonly completion?: { readonly fromEpoch: number };
     readonly environmentId?: EnvironmentId;
   } = {},
@@ -98,6 +113,7 @@ async function adopt(
             options.promote?.environmentId ?? options.environmentId ?? createId("environment"),
         },
         ...(options.promote ? { promoteRunnerId: options.promote.runnerId } : {}),
+        ...(options.linuxMain ? { linuxMain: true } : {}),
         ...(options.completion
           ? {
               completion: {
@@ -236,6 +252,60 @@ async function mainComputer(f: StoreFixture) {
   return { runnerId: runner.id, environmentId: environment.id, publicKeyPem };
 }
 
+/** The browser beside a Home, as it is installed with `token` and dials with a key of its own. */
+function homeBrowser(f: StoreFixture, userId: string, token: string) {
+  const keys = generateKeyPairSync("ed25519");
+  const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+  const runnerId = createId("runner");
+  const descriptor = {
+    ...testRunnerDescriptor({
+      environmentId: createId("environment"),
+      name: "Cloud Browser",
+      runnerId,
+      runnerKind: "local",
+      modules: { browser: { runtimeId: "browser-main", wireVersion: 2 } },
+    }),
+    capabilities: [],
+  };
+  const tokenHash = `sha256:${token}`;
+  const idempotencyKey = `${homeBrowserEnrollmentPrefix}${tokenHash}`;
+  return {
+    runnerId,
+    descriptor,
+    /** What the Home does at each start. */
+    start: (now = Date.now()) =>
+      f.store.ensureHomeBrowserEnrollment({
+        createdBy: userId as never,
+        expiresAt: new Date(now + 600_000),
+        id: `ren_${randomUUID()}`,
+        idempotencyKey,
+        name: "Cloud Browser",
+        requestFingerprint: idempotencyKey,
+        tokenHash,
+      }),
+    enroll: () =>
+      f.store.enrollRunnerConnection({
+        descriptor,
+        enrollmentTokenHash: tokenHash,
+        publicKeyPem,
+        publicKeyFingerprint: `sha256:${createHash("sha256").update(publicKeyPem).digest("base64url")}`,
+      }),
+    connect: () => f.store.authenticateRunnerConnection(descriptor),
+  };
+}
+
+/** The enrollments of a browser beside the Home that somebody could still use. */
+async function openHomeBrowserEnrollments(f: StoreFixture) {
+  const rows = await f.database
+    .selectFrom("runnerEnrollments")
+    .select("tokenHash")
+    .where("idempotencyKey", "like", `${homeBrowserEnrollmentPrefix}%`)
+    .where("consumedAt", "is", null)
+    .where("expiresAt", ">", new Date())
+    .execute();
+  return rows.map(({ tokenHash }) => tokenHash);
+}
+
 /** The Runner's own device row: its id, owner, switches and allowed list. */
 function selfDevice(f: StoreFixture, runnerId: RunnerId) {
   return f.database
@@ -253,6 +323,71 @@ function selfDevice(f: StoreFixture, runnerId: RunnerId) {
     .where("deviceDrivers.role", "=", "self")
     .executeTakeFirstOrThrow();
 }
+
+describeStore("the browser beside a Home and its token", (test) => {
+  test("leaves nothing open while one lives, and lets one in again that never came in time", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("home-browser-token");
+    await f.enablePersonalRemoteAccess();
+    const first = homeBrowser(f, userId, "first");
+    await first.start();
+    expect(await openHomeBrowserEnrollments(f)).toEqual(["sha256:first"]);
+    // Opened again while it stands open, it holds from then on.
+    const until = async () =>
+      (
+        await f.database
+          .selectFrom("runnerEnrollments")
+          .select("expiresAt")
+          .where("tokenHash", "=", "sha256:first")
+          .executeTakeFirstOrThrow()
+      ).expiresAt.getTime();
+    const before = await until();
+    expect(await first.start(Date.now() + 86_400_000)).toEqual({ living: false });
+    expect(await until()).toBeGreaterThan(before + 86_000_000);
+    // It ran out before the browser ever started. The next start of the Home counts anew.
+    await f.database
+      .updateTable("runnerEnrollments")
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where("tokenHash", "=", "sha256:first")
+      .execute();
+    await expect(first.enroll()).rejects.toMatchObject({ reason: "runner-enrollment-expired" });
+    await first.start();
+    await expect(first.enroll()).resolves.toMatchObject({ allowedModules: ["browser"] });
+
+    // The Home is installed again beside the same disk: another token, the same living browser.
+    const second = homeBrowser(f, userId, "second");
+    expect(await second.start()).toEqual({ living: true });
+    expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+    await expect(second.enroll()).rejects.toMatchObject({ code: "forbidden" });
+    await expect(first.connect()).resolves.toMatchObject({ runnerId: first.runnerId });
+
+    // A person cannot remove it. One retired with its computer stays away with its token, and a
+    // new installation brings a new one.
+    await expect(f.store.revokeRunner(first.runnerId, userId)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(first.connect()).resolves.toMatchObject({ runnerId: first.runnerId });
+    await revokeRunner(f.database, threadPathLinks, first.runnerId, userId, {
+      allowDeployment: true,
+      allowDeploymentBrowserRetirement: true,
+    });
+    await first.start();
+    expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+    await expect(first.connect()).rejects.toMatchObject({ reason: "runner-identity-revoked" });
+    await second.start();
+    await expect(second.enroll()).resolves.toMatchObject({ runnerId: second.runnerId });
+  });
+
+  test("ends the open enrollment of a token that is configured no more", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("home-browser-other-token");
+    await homeBrowser(f, userId, "before").start();
+    await homeBrowser(f, userId, "now").start();
+    expect(await openHomeBrowserEnrollments(f)).toEqual(["sha256:now"]);
+  });
+});
 
 describeStore("adopting a Deployment", (test) => {
   test("settles a Run in flight as unknown, keeps its dispatched execute unknown, and holds its task even when it was stopped", async ({
@@ -768,6 +903,112 @@ describeStore("adopting a Deployment", (test) => {
       code: "forbidden",
     });
   });
+
+  for (const [to, came] of [
+    ["another Cloud Computer", true],
+    ["a Mac", true],
+    ["a Mac, before that browser ever came in", false],
+  ] as const)
+    test(`a change to ${to} leaves nothing of the browser beside the old Home`, async ({
+      storeFixture: f,
+    }) => {
+      const { deploymentId, userId } = await f.createRunFixture("adopt-home-browser");
+      await f.enablePersonalRemoteAccess();
+      await mainComputer(f);
+      const mac = await ownersDevice(f, userId);
+      const old = homeBrowser(f, userId, "old");
+      await old.start();
+      if (came) await old.enroll();
+      const cloud = to === "another Cloud Computer";
+      const seed = () => f.store.seedPersonalBrowserProfile("Personal", undefined, true);
+      if (came) expect(await seed()).toBe("settled");
+      // Pages open in both browsers: in a saved profile, and in the old one as a Guest's too.
+      const tabs = new TabStore(f.database);
+      const page = async (runnerId: RunnerId, profile?: { readonly id: BrowserProfileId }) => {
+        const sessionId = createBrowserSessionId();
+        const profileId = profile?.id ?? null;
+        // As at a profile's first open: it is bound to the computer whose disk holds it.
+        if (profile)
+          await f.store.bindBrowserProfile({
+            version: 1,
+            deploymentId,
+            runnerId,
+            profileId: profile.id,
+            storageInstanceId: randomUUID(),
+            bindingId: randomUUID(),
+            engine: "chromium",
+          });
+        await f.store.createBrowserSession({
+          id: sessionId,
+          runnerId,
+          origin: "agent",
+          ownerId: userId,
+          profileId,
+          placementKey: `runner:${runnerId}`,
+          runtimeId: "browser",
+        });
+        const id = TabIdSchema.parse(`${sessionId}-tab`);
+        await tabs.recordPage({
+          id,
+          ownerId: userId,
+          computerId: DeviceIdSchema.parse(runnerId),
+          kind: "page",
+          title: "Open",
+          url: "https://example.test/",
+          profileId,
+          profileName: profile ? "Personal" : null,
+          openedBy: "person",
+          pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+        });
+        return id;
+      };
+      const kept = await page(mac.runnerId);
+      if (came) {
+        await page(old.runnerId);
+        await page(old.runnerId, (await f.store.listBrowserProfiles(userId))[0]!);
+      }
+
+      await adopt(f, cloud ? { linuxMain: true } : { promote: mac });
+
+      // Neither its key nor its token opens anything, wherever they are now.
+      if (came)
+        await expect(old.connect()).rejects.toMatchObject({ reason: "runner-identity-revoked" });
+      await expect(old.enroll()).rejects.toMatchObject({ code: "forbidden" });
+      expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+      expect(await livingHomeBrowsers(f.database).execute()).toEqual([]);
+      // Its pages are closed, not left dead. What is open elsewhere stays.
+      const rows = await f.database.selectFrom("personalTabs").select("id").execute();
+      expect(rows).toEqual([{ id: kept }]);
+      expect(tabLayoutIds((await tabs.snapshot(userId)).layout)).toEqual([kept]);
+      const profiles = async () =>
+        (await f.store.listBrowserProfiles(userId)).map(({ homeRunnerId, name }) => ({
+          homeRunnerId,
+          name,
+        }));
+      expect(await profiles()).toEqual([]);
+      if (!cloud) return;
+
+      // The new Home's browser is the only one there is to choose, with a profile of its own.
+      const next = homeBrowser(f, userId, "next");
+      await next.start();
+      await next.enroll();
+      expect(await livingHomeBrowsers(f.database).execute()).toEqual([{ id: next.runnerId }]);
+      expect(await ownBrowserRunner(f.database, userId)).toBe(next.runnerId);
+      // It is there before the Linux machine its agents run on, and waits for that one.
+      expect(await seed()).toBe("waiting");
+      expect(await profiles()).toEqual([]);
+      await enrollTestRunner(f.store, {
+        createdBy: null,
+        environmentId: createId("environment"),
+        name: "Cloud Computer",
+        runnerId: createId("runner"),
+        tokenSuffix: "next-main",
+      });
+      expect(await seed()).toBe("settled");
+      expect(await profiles()).toEqual([{ homeRunnerId: next.runnerId, name: "Personal" }]);
+      expect(await seed()).toBe("settled");
+      expect(await profiles()).toHaveLength(1);
+    });
 
   test("a change onto a device leaves that Mac once, as the main computer", async ({
     storeFixture: f,
@@ -1565,6 +1806,59 @@ describeStore("restoring a backup", (test) => {
           .executeTakeFirstOrThrow()
       ).runnerId,
     ).toBe(main.runnerId);
+  });
+  test("the browser beside a Cloud Computer's Home comes back with its disk, and any other device signs in again", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("restore-own-browser");
+    await f.enablePersonalRemoteAccess();
+    const laptop = await ownersDevice(f, userId);
+    const own = homeBrowser(f, userId, "own");
+    await own.start();
+    await own.enroll();
+    await resumeAfterRestore(f.database, await restore(f, true));
+    await own.start();
+    await expect(own.connect()).resolves.toMatchObject({ runnerId: own.runnerId });
+    await expect(f.store.authenticateRunnerConnection(laptop.descriptor)).rejects.toMatchObject({
+      reason: "runner-sign-in-required",
+    });
+    // Restored with another token, no spare enrollment stands open beside it.
+    await homeBrowser(f, userId, "installed-anew").start();
+    expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+    // No other Home has one beside it, so there its key is a device's like any other.
+    await resumeAfterRestore(f.database, await restore(f));
+    await expect(own.connect()).rejects.toMatchObject({ reason: "runner-sign-in-required" });
+  });
+  test("a removed browser of the Home stays removed through a restore, its token too", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("restore-removed-browser");
+    await f.enablePersonalRemoteAccess();
+    const own = homeBrowser(f, userId, "own");
+    await own.start();
+    await own.enroll();
+    await revokeRunner(f.database, threadPathLinks, own.runnerId, userId, {
+      allowDeployment: true,
+      allowDeploymentBrowserRetirement: true,
+    });
+    await resumeAfterRestore(f.database, await restore(f, true));
+    await own.start();
+    await expect(own.connect()).rejects.toMatchObject({ reason: "runner-identity-revoked" });
+    await expect(own.enroll()).rejects.toMatchObject({ code: "forbidden" });
+    expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+  });
+  test("a copy from before the Home's browser came in lets it in", async ({ storeFixture: f }) => {
+    const { userId } = await f.createRunFixture("restore-before-browser");
+    await f.enablePersonalRemoteAccess();
+    const own = homeBrowser(f, userId, "own");
+    await own.start();
+    const restoreId = await restore(f, true);
+    // The restore ends what stood open, and nothing opens it before its person's word.
+    await expect(own.start()).rejects.toMatchObject({ standing: "waiting-to-confirm" });
+    expect(await openHomeBrowserEnrollments(f)).toEqual([]);
+    await resumeAfterRestore(f.database, restoreId);
+    await own.start();
+    await expect(own.enroll()).resolves.toMatchObject({ runnerId: own.runnerId });
   });
   test("a lease cannot resume work and Resume cannot sign agents or devices back in", async ({
     storeFixture: f,

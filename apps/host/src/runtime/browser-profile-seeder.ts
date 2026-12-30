@@ -17,10 +17,11 @@ export class BrowserProfileSeeder {
 
   static forHome(
     name: string | undefined,
-    managedHome: boolean,
+    /** Its browser is the hosted browser service's, which brings its own profile. */
+    hostedBrowser: boolean,
     options: BrowserProfileSeederOptions,
   ): BrowserProfileSeeder | undefined {
-    if (managedHome || !name) return undefined;
+    if (hostedBrowser || !name) return undefined;
     return new BrowserProfileSeeder(name, options);
   }
 

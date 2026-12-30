@@ -36,6 +36,14 @@ export class TestBrowser {
     });
   }
 
+  async postJson(path: string, fields: Record<string, string>): Promise<LightMyRequestResponse> {
+    return this.#request(new URL(path, this.#accountOrigin), {
+      headers: { "content-type": "application/json", origin: this.#accountOrigin.origin },
+      method: "POST",
+      payload: JSON.stringify(fields),
+    });
+  }
+
   async #request(
     url: URL,
     request: { method: "GET" | "POST"; headers?: Record<string, string>; payload?: string },

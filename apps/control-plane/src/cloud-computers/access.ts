@@ -1,5 +1,11 @@
-import { sql } from "kysely";
+import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
 import type { Migration } from "kysely/migration";
+import { ConnectOperationIdSchema, type CloudComputerId } from "@opensteer/control-plane-protocol";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { provenDeployment } from "./proven-opensteer.js";
+
+type Database = Kysely<ControlPlaneDatabaseSchema>;
 
 export const computerAccessMigration: Migration = {
   async up(db) {
@@ -128,3 +134,88 @@ export const computerAccessBeforeUpgradeMigration: Migration = {
     end $migration$`.execute(db);
   },
 };
+
+/** No provider calls under row locks. A committed handoff is settled even after a crash. */
+export async function syncComputerAccess(db: Database, id: CloudComputerId) {
+  await db.transaction().execute(async (tx) => {
+    const candidate = await tx
+      .selectFrom("cloudComputers")
+      .select(["deploymentId", "bootstrapReceiptAt", "oidcClientId", "accountId"])
+      .where("id", "=", id)
+      .where("accessChange", "is not", null)
+      .executeTakeFirst();
+    if (!candidate?.oidcClientId) return;
+    const clientId = candidate.oidcClientId;
+    const deploymentId = provenDeployment(candidate);
+    const listed =
+      deploymentId && candidate.accountId
+        ? await tx
+            .selectFrom("deployments")
+            .select("id")
+            .where("id", "=", deploymentId)
+            .where("ownerAccountId", "=", candidate.accountId)
+            .where("oidcClientId", "=", clientId)
+            .forNoKeyUpdate()
+            .executeTakeFirst()
+        : undefined;
+    const resource = listed
+      ? await tx
+          .selectFrom("deploymentConnectResources")
+          .select(["deploymentId", "state", "handoffOperationId"])
+          .where("deploymentId", "=", listed.id)
+          .forNoKeyUpdate()
+          .executeTakeFirst()
+      : undefined;
+    const client = await tx
+      .selectFrom("oauthClients")
+      .select(["id", "disabled"])
+      .where("clientId", "=", clientId)
+      .where("referenceId", "=", `cloud-computer:${id}`)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    const row = await tx
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("id", "=", id)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (
+      !row?.accessChange ||
+      row.oidcClientId !== clientId ||
+      row.accountId !== candidate.accountId ||
+      provenDeployment(row) !== deploymentId
+    )
+      return;
+
+    if (
+      row.accessChange === "cut" &&
+      resource &&
+      resource.state !== "revoked" &&
+      !resource.handoffOperationId
+    )
+      await tx
+        .updateTable("deploymentConnectResources")
+        .set({ handoffOperationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`) })
+        .where("deploymentId", "=", resource.deploymentId)
+        .execute();
+    const disabled =
+      row.state !== "active" || row.deletionRequestedAt !== null || row.accountStopped;
+    if (client && disabled !== client.disabled)
+      await tx.updateTable("oauthClients").set({ disabled }).where("id", "=", client.id).execute();
+    await tx
+      .updateTable("cloudComputers")
+      .set({ accessChange: null })
+      .where("id", "=", id)
+      .execute();
+  });
+}
+
+export async function sweepComputerAccess(db: Database, onError: (error: unknown) => void) {
+  const pending = await db
+    .selectFrom("cloudComputers")
+    .select("id")
+    .where("accessChange", "is not", null)
+    .orderBy("id")
+    .execute();
+  for (const { id } of pending) await syncComputerAccess(db, id).catch(onError);
+}

@@ -37,7 +37,8 @@ export function messageDeliveryStatus(
 ): string | null {
   if (message.phase === "rejected") return message.rejection ?? "";
   if (message.phase === "restoring") return "Returning to draft";
-  if (message.phase === "waiting" && message.attempted) return "Not confirmed yet";
+  if (message.phase === "waiting" && message.attempted)
+    return "Not confirmed yet. It may have arrived.";
   if (!message.showStatus || message.phase === "delivered") return null;
   if (message.phase === "waiting") return message.waiting || "Waiting to send";
   return quiet ? null : "Sending…";

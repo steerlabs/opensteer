@@ -8,6 +8,8 @@ import {
   hostLeasePath,
   hostOffersCloudComputerHeader,
   hostCopiesAheadHeader,
+  hostReadsAiPlansHeader,
+  hostReadsIncludedAiHeader,
   hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
@@ -71,6 +73,8 @@ export function registerMainComputerRoutes(
       {
         offersCloudComputer: request.headers[hostOffersCloudComputerHeader] === "1",
         copiesAhead: request.headers[hostCopiesAheadHeader] === "1",
+        readsAiPlans: request.headers[hostReadsAiPlansHeader] === "1",
+        readsIncludedAi: request.headers[hostReadsIncludedAiHeader] === "1",
       },
     );
     void reply.header("cache-control", "no-store");

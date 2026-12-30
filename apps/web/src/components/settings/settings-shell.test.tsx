@@ -197,6 +197,91 @@ describe("Settings identity honesty", () => {
 });
 
 describe("Where the agents run, at the foot of Settings", () => {
+  it("shows the same sleeping Cloud Computer on the Devices row and in the footer", () => {
+    const snapshot = personalRemoteSnapshot();
+    const lastSeenAt = new Date(Date.now() - 25 * 60_000).toISOString();
+    const html = renderSettings(
+      {
+        snapshot: {
+          ...snapshot,
+          identityConfig: {
+            ...snapshot.identityConfig!,
+            homeKind: "cloud-computer",
+            exposure: "networked",
+          },
+          machines: snapshot.machines
+            .filter((row) => row.kind === "home")
+            .map((row) => ({
+              ...row,
+              name: "Cloud Computer",
+              status: "offline",
+              lastSeenAt,
+            })),
+          environments: snapshot.environments.map((row) =>
+            row.kind === "main"
+              ? {
+                  ...row,
+                  connected: false,
+                  status: "disconnected",
+                  managedWorkspace: true,
+                  can: { executeTasks: true, wakeWorkspace: true },
+                }
+              : row,
+          ),
+        },
+      },
+      "/settings/devices",
+    );
+    const page = document.createElement("div");
+    page.innerHTML = html;
+    const card = page.querySelector(".device-tree__device .devices-row__status");
+    expect(page.querySelector(".device-tree__device .device-tree__offline")).toBeNull();
+    const footer = page.querySelector(".settings-navigation__where-status");
+    expect([card?.textContent, footer?.textContent]).toEqual([
+      "Asleep · seen 25m",
+      "Asleep · seen 25m",
+    ]);
+    for (const line of [card, footer])
+      expect(line?.querySelector(".status-dot--warn")).toBeTruthy();
+  });
+
+  it("separates the main computer's offline status from No access", () => {
+    const snapshot = personalRemoteSnapshot();
+    const page = document.createElement("div");
+    page.innerHTML = renderSettings(
+      {
+        snapshot: {
+          ...snapshot,
+          identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" },
+          machines: snapshot.machines
+            .filter((row) => row.kind === "home")
+            .map((row) => ({
+              ...row,
+              status: "offline",
+              asleepSince: null,
+              access: {
+                activeSessions: [],
+                preset: "ask",
+                ownerReachAvailable: true,
+                revision: 1,
+                policy: {
+                  use: false,
+                  reach: "owner",
+                  commands: true,
+                  forwarding: true,
+                  shares: [],
+                },
+              },
+            })),
+        },
+      },
+      "/settings/devices",
+    );
+    expect(page.querySelector(".device-tree__device .devices-row__status")?.textContent).toBe(
+      "Not responding · No access",
+    );
+  });
+
   it("names this computer, or the one the agents run on, with how it is, and opens Devices", () => {
     const here = renderSettings(placementFixtures()["personal-this-computer"], "/settings/general");
     expect(footerLink(here)).toContain("Running on this computer");

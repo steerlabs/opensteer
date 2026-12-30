@@ -90,6 +90,30 @@ integration("who may buy a Cloud Computer", () => {
     expect(await cloud.listForAccount(person.id)).toMatchObject([{ id, status: "preparing" }]);
   });
 
+  it("keeps sales invitations and leaves buyers and open checkouts alone", async () => {
+    const unused = await f.createAccount();
+    const buyer = await f.createAccount();
+    const pending = await f.createAccount();
+    for (const person of [unused, buyer, pending]) await operator("invite", person.id);
+    for (const person of [buyer, pending])
+      await database
+        .insertInto("admissions")
+        .values({
+          email: `${person.id}@example.test`,
+          what: "computer",
+          accountId: person.id,
+          invitedAt: f.now,
+          invitedUntil: new Date(+f.now + 86_400_000),
+        })
+        .execute();
+    await f.buy(buyer);
+    expect((await checkout(pending, f.purchase(pending.id).requestId)).statusCode).toBe(200);
+    f.now = new Date(+f.now + 200 * 86_400_000);
+    await cloud.browserOnly.sweep();
+    expect(await cloud.invitations.allows(unused.id)).toBe(true);
+    expect(await database.selectFrom("admissions").select("accountId").execute()).toHaveLength(2);
+  });
+
   it("forgets the invitation with the Account", async () => {
     const person = await f.createAccount();
     await operator("invite", person.id);

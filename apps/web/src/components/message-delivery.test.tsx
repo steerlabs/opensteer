@@ -111,7 +111,7 @@ it.each([true, false])(
         <p>Book the table</p>
       </MessageDelivery>,
     );
-    expect(body.textContent).toContain("Not confirmed yet");
+    expect(body.textContent).toContain("Not confirmed yet. It may have arrived.");
     expect(body.textContent).not.toContain("Waiting to send");
   },
 );

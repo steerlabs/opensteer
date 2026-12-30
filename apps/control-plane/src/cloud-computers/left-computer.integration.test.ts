@@ -39,6 +39,7 @@ import { readyTransferMilliseconds } from "../main-computer/transfers.js";
 import { recordBrowserGrant } from "./cloud-browser-grant.js";
 import type { ControllerRequest } from "./cloud-browser.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import { CloudComputerStore } from "./store.js";
 
 const day = 24 * 60 * 60_000;
 
@@ -394,7 +395,8 @@ for (const snapshotCapacity of [3, undefined])
         const before = await row(id);
         const [own] = await browser(id);
         const mac = await moveToMac(person, home);
-        const kept = new Date(+f.now + 30 * day).toISOString();
+        const end = (await cloud.browserOnly.computerEndsAt(person.id))!;
+        const kept = new Date(end.setUTCHours(24, 0, 0, 0) + 30 * day).toISOString();
         f.now = new Date(+f.now + 20 * day);
         const errors = vi.fn();
         await cloud.reconcileBilling(errors);
@@ -427,6 +429,73 @@ for (const snapshotCapacity of [3, undefined])
         expect(stripe.cancel).not.toHaveBeenCalled();
       },
     );
+
+    for (const move of ["early", "late", "twice", "never"] as const)
+      it.runIf(snapshotCapacity)(
+        `keeps a gift for thirty full days after free use ends (move: ${move})`,
+        async () => {
+          const { person, id, home } = await settle(true);
+          const end = new Date(+f.now + 48 * day);
+          end.setUTCHours(18, 0, 0, 0);
+          await database
+            .updateTable("admissions")
+            .set({ endsAt: end })
+            .where("what", "=", "computer")
+            .where("accountId", "=", person.id)
+            .execute();
+          const lastDayOver = new Date(end).setUTCHours(24, 0, 0, 0);
+          const watch = new CloudComputerStore(database, {
+            ...f.cloudOptions,
+            deletesLapsed: false,
+          });
+          const due = async () =>
+            (await watch.watch(90 * day)).filter(
+              (finding) => finding.event === "account.cloud_computer.deletion_due",
+            );
+          const pass = () =>
+            cloud.reconcileBilling((error) => {
+              throw error;
+            });
+          if (move === "early" || move === "twice") {
+            const mac = await moveToMac(person, home);
+            if (move === "twice") {
+              f.now = new Date(+f.now + day);
+              await cloud.mutate(id, "resume", person.id);
+              const back = await moveOnto(id, mac);
+              f.now = new Date(+f.now + day);
+              await moveToMac(person, back);
+            }
+            f.now = new Date(lastDayOver - day);
+            expect.soft(await due()).toEqual([]);
+            expect.soft(await cloud.show(id, person.id)).toMatchObject({
+              lapseDeletesAt: new Date(lastDayOver + 30 * day).toISOString(),
+            });
+          }
+          f.now = new Date(lastDayOver);
+          if (move === "late") {
+            f.now = new Date(lastDayOver + 2 * day);
+            await moveToMac(person, home);
+          }
+          const stoppedAt = f.now;
+          await cloud.takeBack(id);
+          const deadline = +stoppedAt + 30 * day;
+          f.now = new Date(deadline - 1);
+          await cloud.takeBack(id);
+          expect.soft(await row(id)).toMatchObject({ takenBackAt: stoppedAt });
+          expect.soft(await cloud.show(id, person.id)).toMatchObject({
+            lapseDeletesAt: new Date(deadline).toISOString(),
+          });
+          expect.soft(await due()).toEqual([]);
+          await pass();
+          expect((await row(id)).deletionRequestedAt).toBeNull();
+          f.now = new Date(deadline);
+          expect(await due()).toMatchObject([{ computerId: id, minutes: 0 }]);
+          f.now = new Date(deadline + 61_000);
+          expect(await due()).toMatchObject([{ computerId: id, minutes: 1 }]);
+          await pass();
+          expect((await row(id)).deletionRequestedAt).toEqual(f.now);
+        },
+      );
 
     it.runIf(snapshotCapacity)(
       "a given one comes back when its person resumes it, with every browser profile",

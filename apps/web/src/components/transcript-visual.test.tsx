@@ -80,7 +80,7 @@ async function draw(node: React.ReactNode) {
 const drawVisual = (attachmentId: AttachmentId = createId("attachment")) =>
   draw(
     <TranscriptImageContext value={{ client, threadId }}>
-      <TranscriptVisual attachmentId={attachmentId} title="Cash runway" />
+      <TranscriptVisual source={{ kind: "attachment", attachmentId }} title="Cash runway" />
     </TranscriptImageContext>,
   );
 

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { connectedAgentsClient, unwrapRpcResult } from "@opensteer/client/host";
 import {
   mockAgentOperationRequestId,
   mockAgentWorkAgents,
@@ -168,6 +168,33 @@ describe("a connected agent's view", () => {
     }
   });
 
+  it("waits after Stop finishes even when the list has already updated", async () => {
+    await mount(agentView(chatgpt), { mock: seededAgents });
+    await vi.waitFor(() => expect(button("Stop ChatGPT", dock()!)).toBeDefined());
+    const agents = connectedAgentsClient(client);
+    const stop = client.agentStop.bind(client);
+    const reply = Promise.withResolvers<void>();
+    vi.spyOn(client, "agentStop").mockImplementationOnce(async (id) => {
+      const stopped = await stop(id);
+      await agents.refresh();
+      await reply.promise;
+      return stopped;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await act(async () => button("Stop ChatGPT", dock()!)!.click());
+    await vi.waitFor(() => expect(button("Resume ChatGPT", dock()!)).toBeDefined());
+    expect(agents.getSnapshot().pendingAction).toBe("stop");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2_000)));
+    await act(async () => reply.resolve());
+    expect(agents.getSnapshot().pendingAction).toBeNull();
+    const resume = () => button("Resume ChatGPT", dock()!)!;
+    expect(resume().disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_499)));
+    expect(resume().disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(resume().disabled).toBe(false);
+  });
+
   it("stops once on a double press, then allows Resume and another Stop", async ({
     onTestFinished,
   }) => {
@@ -216,7 +243,10 @@ describe("a connected agent's view", () => {
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "agent.resume" }));
     expect(resume).not.toBe(stop);
     expect(resume.disabled).toBe(true);
-    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+    // Finding Resume took up to 50 ms of its 1.5 seconds: waitFor moves fake timers on.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_449)));
+    expect(resume.disabled).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(51)));
     expect(resume.disabled).toBe(false);
     vi.useRealTimers();
     // Holding Enter or releasing Space must not activate the replacement.

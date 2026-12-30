@@ -512,6 +512,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       messagingRelay: {} as never,
       module: "browser",
       releaseChallenge: vi.fn(),
+      remote: false,
       runners: { detachAuxiliary: vi.fn() } as never,
       shellControl: {} as never,
       socket: badSocket as never,
@@ -578,6 +579,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       messagingRelay: {} as never,
       module: "browser",
       releaseChallenge: vi.fn(),
+      remote: false,
       runners: {
         admitAuxiliary: vi.fn(() => fakeStream),
         assertAuxiliaryFence: vi.fn(() => fakeStream),

@@ -86,6 +86,61 @@ describe("Owner worker allowance", () => {
     }
   });
 
+  it("reads a restart notice only from a positive update report", () => {
+    const workspace = {
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 0,
+      workerLimit: 4,
+    };
+    const pending = { ...workspace, restartNeeded: true };
+    expect(LinuxWorkspaceSchema.parse(pending)).toEqual(pending);
+    expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
+    for (const restartNeeded of [false, "1", {}, null])
+      expect(LinuxWorkspaceSchema.parse({ ...workspace, restartNeeded })).toEqual(workspace);
+  });
+
+  it("reads each daily limit independently of the other workspace details", () => {
+    const workspace = {
+      state: "stopped",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 0,
+      workerLimit: 4,
+    };
+    const trafficToday = { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00.000Z" };
+    const notice = { trafficNotice: "This computer rests until 2027-01-08 00:00 UTC." };
+    for (const rest of [undefined, "person", "home", "project"]) {
+      const view = {
+        ...workspace,
+        ...notice,
+        trafficToday: { ...trafficToday, rest },
+        workerDayMostUsd: 5,
+      };
+      expect(LinuxWorkspaceSchema.parse(view)).toEqual(view);
+    }
+    expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
+    expect(
+      LinuxWorkspaceSchema.parse({
+        ...workspace,
+        ...notice,
+        trafficToday: { ...trafficToday, until: "tomorrow" },
+        workerDayMostUsd: 1.5,
+      }),
+    ).toEqual({ ...workspace, ...notice });
+    expect(
+      LinuxWorkspaceSchema.parse({
+        ...workspace,
+        trafficToday,
+        trafficNotice: 7,
+        workerDayMostUsd: 5,
+      }),
+    ).toEqual({ ...workspace, trafficToday, workerDayMostUsd: 5 });
+  });
+
   it("accepts an optional UTC idle estimate and strips private activity details", () => {
     const workspace = {
       state: "running",
@@ -436,6 +491,23 @@ it("carries optional appHostSuffix on boot response and release feed", () => {
     },
   };
   expect(CloudComputerBootResponseSchema.parse(boot)).toEqual(boot);
+  const managedHome = {
+    cloudComputerId: "cc_00000000-0000-4000-8000-000000000001",
+    generation: 1,
+    oidc: {
+      clientId: "occ_00000000-0000-4000-8000-000000000001",
+      clientSecret: `ocs_${"s".repeat(43)}`,
+    },
+  };
+  const own = { ...boot, managedHome: { ...managedHome, personalLinux: true, ownBrowser: true } };
+  expect(CloudComputerBootResponseSchema.parse(own)).toEqual(own);
+  // Absent or true, never another word for no.
+  expect(
+    CloudComputerBootResponseSchema.safeParse({
+      ...boot,
+      managedHome: { ...managedHome, ownBrowser: false },
+    }).success,
+  ).toBe(false);
   // S5: explicit null turns app addresses off on boot and release-feed.
   expect(CloudComputerBootResponseSchema.parse({ ...boot, appHostSuffix: null })).toEqual({
     ...boot,

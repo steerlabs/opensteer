@@ -38,6 +38,21 @@ export function forwardingProxy(request: FastifyRequest): TrustedProxy {
   return proxy !== "none" && isLoopbackHostname(peer) ? proxy : "none";
 }
 
+/** What a proxy writes on what it passes on. A client can add these, never take them away. */
+const passedOn = ["cf-connecting-ip", "cf-ray", "forwarded", "x-forwarded-for", "x-forwarded-host"];
+
+/**
+ * Whether a program on this computer asked directly. The gateway and the tunnel connector answer on
+ * the same loopback interface, so an address alone does not say it: what came through one of them
+ * bears its mark.
+ */
+export function fromThisComputer(request: FastifyRequest): boolean {
+  return (
+    isLoopbackHostname(request.raw.socket.remoteAddress ?? "") &&
+    passedOn.every((name) => request.headers[name] === undefined)
+  );
+}
+
 export function anonymousClientAddress(request: FastifyRequest): string {
   const proxy = forwardingProxy(request);
   if (proxy === "loopback-cloudflared") {

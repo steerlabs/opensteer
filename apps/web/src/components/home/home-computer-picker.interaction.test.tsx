@@ -263,7 +263,7 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. Using the message box wakes it, which can cost money.",
+    "Your Cloud Computer is asleep. It wakes when you use the message box.",
   );
   // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
@@ -289,21 +289,140 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
-it("clears a failed manual wake once the message box starts the computer", async () => {
+const reset = "your time (2027-01-08 00:00 UTC).";
+
+it.each([false, true])(
+  "clears a failed wake after the computer starts (Account notice %s)",
+  async (notice) => {
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: false },
+    });
+    onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+    const wake = vi
+      .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+      .mockResolvedValue({ ok: true, data: {} });
+    const message = "This computer rests until 2027-01-08 00:00 UTC.";
+    if (notice)
+      wake.mockResolvedValueOnce({
+        ok: false,
+        error: {
+          code: "runner_offline",
+          reason: "workspace-wake-notice",
+          retryable: false,
+          message,
+        },
+      });
+    else wake.mockRejectedValueOnce(new Error("No reply"));
+    await mount("/", {
+      hostClient(source) {
+        const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
+        main.managedWorkspace = true;
+        main.can = { executeTasks: true, wakeWorkspace: true };
+        source.setEnvironmentConnected(main.id, false);
+        Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+          configurable: true,
+          value: wake,
+        });
+        return source;
+      },
+    });
+    const field = await until("no composer", () => composerField(document.body));
+    const button = [...document.querySelectorAll("button")].find(
+      (item) => item.textContent === "Wake computer",
+    )!;
+    await click(notice ? field : button);
+    expect(document.body.textContent).toContain(notice ? reset : "Couldn't confirm");
+    await click(notice ? button : field);
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain("Waking your computer…");
+    expect(document.body.textContent).not.toContain("Couldn't confirm");
+    expect(document.body.textContent).not.toContain(reset);
+  },
+);
+
+it.each(["failure", "notice", "timeout"])(
+  "shows a fresh typing notice after a manual wake %s",
+  async (first) => {
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: false },
+    });
+    onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+    const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>();
+    const reply = (message: string) => ({
+      ok: false as const,
+      error: {
+        code: "runner_offline" as const,
+        reason: "workspace-wake-notice",
+        retryable: false,
+        message,
+      },
+    });
+    const earlier = "We can't measure your computer's traffic right now.";
+    const latest = "This computer rests until 2027-01-08 00:00 UTC.";
+    if (first === "failure") wake.mockRejectedValueOnce(new Error("No reply"));
+    else if (first === "notice") wake.mockResolvedValueOnce(reply(earlier));
+    else wake.mockResolvedValueOnce({ ok: true, data: {} });
+    wake.mockResolvedValueOnce(reply(latest));
+    await mount(`/?draft=wake-${first}`, {
+      hostClient(source) {
+        const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
+        main.managedWorkspace = true;
+        main.can = { executeTasks: true, wakeWorkspace: true };
+        source.setEnvironmentConnected(main.id, false);
+        Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+          configurable: true,
+          value: wake,
+        });
+        return source;
+      },
+    });
+    const field = await until("no composer", () => composerField(document.body));
+    const button = [...document.querySelectorAll("button")].find(
+      (item) => item.textContent === "Wake computer",
+    )!;
+    if (first === "timeout") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => button.click());
+      if (first === "timeout") await act(async () => vi.advanceTimersByTimeAsync(180_000));
+    } finally {
+      if (first === "timeout") vi.useRealTimers();
+    }
+    expect(document.body.textContent).toContain(
+      first === "notice" ? earlier : first === "timeout" ? "hasn't connected" : "Couldn't confirm",
+    );
+    await write(field, "Please check");
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain(reset);
+    expect(document.body.textContent).not.toContain(earlier);
+    expect(document.body.textContent).not.toMatch(/Couldn't confirm|hasn't connected/u);
+    wake.mockRejectedValueOnce(new Error("No reply"));
+    await click(
+      [...document.querySelectorAll("button")].find((item) => item.textContent === "Try again")!,
+    );
+    expect(document.body.textContent).not.toContain(reset);
+  },
+);
+
+it("shows a later Account notice over the estimate for a slow wake", async () => {
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>().mockResolvedValue({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", retryable: false, message },
+  });
   Object.defineProperty(navigator, "userActivation", {
     configurable: true,
-    value: { isActive: false },
+    value: { isActive: true },
   });
   onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
-  const wake = vi
-    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
-    .mockRejectedValueOnce(new Error("No reply"))
-    .mockResolvedValue({ ok: true, data: {} });
   await mount("/", {
     hostClient(source) {
       const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
       main.managedWorkspace = true;
       main.can = { executeTasks: true, wakeWorkspace: true };
+      const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+      main.workspaceReturn = { reason: "waking", expectedAt: expiresAt, expiresAt };
       source.setEnvironmentConnected(main.id, false);
       Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
         configurable: true,
@@ -312,16 +431,11 @@ it("clears a failed manual wake once the message box starts the computer", async
       return source;
     },
   });
-  const field = await until("no composer", () => composerField(document.body));
-  const button = [...document.querySelectorAll("button")].find(
-    (item) => item.textContent === "Wake computer",
-  )!;
-  await click(button);
-  expect(document.body.textContent).toContain("Couldn't confirm");
-  await click(field);
-  expect(wake).toHaveBeenCalledTimes(2);
-  expect(document.body.textContent).toContain("Waking your computer…");
-  expect(document.body.textContent).not.toContain("Couldn't confirm");
+  await until("no composer", () => composerField(document.body));
+  expect(wake).toHaveBeenCalledOnce();
+  const notice = element('[data-about="computer"]');
+  expect(notice.textContent).toContain(reset);
+  expect(notice.textContent).not.toContain("Still waking, can take 5 min");
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
@@ -349,7 +463,8 @@ it("can wake the only Cloud Computer explicitly, with no picker or second device
   const create = watchStarts();
   await write(await until("no composer", () => composerField(document.body)), "Build my project");
   expect(wake).not.toHaveBeenCalled();
-  expect(document.body.textContent).toContain("can cost money");
+  expect(document.body.textContent).toContain("Your Cloud Computer is offline.");
+  expect(document.body.textContent).not.toMatch(/incur charges|cost money/u);
   const button = [...document.querySelectorAll("button")].find(
     (item) => item.textContent === "Wake computer",
   )!;
@@ -586,6 +701,42 @@ it("keeps the wake target with one draft when visiting another new task", async 
   expect(document.body.textContent).not.toContain("Wake Linux");
   expect(create).not.toHaveBeenCalled();
   expect(wake).not.toHaveBeenCalled();
+});
+
+it("keeps a wake notice with a different time format as written", async () => {
+  const { button, wake } = await selectSleepingComputer();
+  const message = "This computer rests until 2027-01-08 00:00 UTC+1. What was running has stopped.";
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", retryable: false, message },
+  });
+  await click(button);
+  expect(document.body.textContent).toContain(message);
+});
+
+it("shows just the Account's wake notice and keeps the draft for a retry", async () => {
+  const { button, create, wake } = await selectSleepingComputer();
+  const message = "This computer rests until 2027-01-08 00:00 UTC.";
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", reason: "workspace-wake-notice", retryable: false, message },
+  });
+  await click(button);
+  expect(document.body.textContent).toContain(reset);
+  expect(document.body.textContent).not.toMatch(/Couldn't confirm|Waking it can cost money/u);
+  expect(composerField(document.body).textContent).toContain("Check this branch");
+  expect(create).not.toHaveBeenCalled();
+  wake.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", retryable: false, message: "Earlier Home reply" },
+  });
+  const retry = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent === "Try again",
+  );
+  await click(retry!);
+  expect(document.body.textContent).toContain("Couldn't confirm the wake request");
+  expect(document.body.textContent).not.toContain("Earlier Home reply");
+  expect(document.body.textContent).not.toContain(reset);
 });
 
 it("directs a web user to the apps with Account controls after a manual stop", async () => {

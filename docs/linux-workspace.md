@@ -8,11 +8,18 @@ SSH key. You reach it through Opensteer.
 
 Open **AI settings** on that computer or choose AI in a new task. Sign in
 once for the AI account you want to use. You can use that account for tasks
-on your Cloud Computer from any of your devices. If you have several computers,
+on your Cloud Computer from any of your devices. Where signing in with your own
+plan isn't available yet, Opensteer says so, and you can use an API key.
+If you have several computers,
 choose **Cloud Computer** for work you want to continue while your laptop is
 asleep. You return to the same personal computer each time. Your projects,
 installed apps and settings stay on disk when Linux stops.
 Heavy commands run on [extra computers](#extra-computers-for-heavy-work).
+
+For internet traffic, a day is 30 GB, up and down together, and begins at
+midnight UTC. At the limit your computer rests until the next day begins.
+Your computer reaches the internet over TCP. Programs that need UDP, such
+as WireGuard or mosh, don't connect from there.
 
 The checkout page shows the time zone your computer’s clock starts in.
 Opensteer uses your browser’s named zone when available and defaults to UTC.
@@ -32,7 +39,7 @@ mobile app. For an optional Linux workspace, SSH setup is available in the
 desktop app.
 
 - Choose **Wake computer** after idle sleep or **Start computer** after a
-  manual shutdown. Running time can cost money.
+  manual shutdown.
 - To keep it off, save your work and choose **Shut down**. If it’s asleep,
   wake it first to save open work. Shutting down discards unsaved work,
   ends any extra computers, and disables automatic wake until
@@ -40,6 +47,7 @@ desktop app.
   other devices.
 
 Optional workspaces use **Start Linux**, **Stop Linux** and **Keep Linux stopped**.
+Running time on an optional workspace can cost money.
 
 ## Move Opensteer from a Mac
 
@@ -90,7 +98,7 @@ and want it back, use **Connect again** once it shows as disconnected.
 
 Removing the device leaves Linux running. Once Linux confirms it has
 disconnected and finished stopping agent work, normal idle checks resume.
-A disconnected machine can keep running and cost money until then.
+A disconnected machine can keep running until then.
 To turn it off now, save your work and choose **Shut down** (or **Stop Linux**
 for an optional workspace) in **Settings → Account → Cloud Computer**.
 
@@ -138,7 +146,7 @@ automatically after a reboot. Keep the default local network setting.
 You don't need to expose a T3 port. Work that depends on your laptop still
 needs it online, and an approval can wait for your return.
 
-**By default, a running service keeps Linux awake, which can cost money.**
+**By default, a running service keeps Linux awake.**
 Run `pcc sleep allow t3code.service` to let Linux sleep with the service
 installed. T3 Code already holds a sleep inhibitor while agents work.
 Leave **Keep awake while agents work** enabled and close unused SSH
@@ -156,7 +164,7 @@ To remove the background service, finish active turns and run
 Ordinary SSH connections need Linux to be running. For a connected computer
 that supports wake, you can opt in **one SSH key at a time**. Connections
 using the shortcut, including automatic T3 Code reconnects, can wake Linux
-after idle sleep and keep it running, which can cost money. A manual stop still
+after idle sleep and keep it running. A manual stop still
 requires **Start computer** (or **Start Linux** for an optional workspace).
 
 1. On a Mac or Linux computer with Python 3.8 or later and recent OpenSSH,
@@ -295,7 +303,7 @@ Closing a laptop leaves Opensteer online. Run long terminal commands in
 agent, extra computer or background program can keep Linux awake. Use
 **Keep computer running** (**Keep Linux running** on an optional workspace)
 for a service that must remain available, including system services running
-under another account. Running time can cost money.
+under another account.
 
 If Linux stays on longer than you expect, check the power settings
 or check the Account website. Supported workspaces can report an open SSH
@@ -346,7 +354,7 @@ wake, and Opensteer's automations wake the computer on time.
 
 After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
-watch on Linux can start billable compute. Pause the watch to let Linux
+watch on Linux can wake it. Pause the watch to let Linux
 sleep again once everything else finishes.
 
 For a new task, pick your Cloud Computer. On mobile, open the picker in
@@ -354,7 +362,7 @@ For a new task, pick your Cloud Computer. On mobile, open the picker in
 
 - Opening a task that runs on it wakes the computer, so that it is up by the
   time you send. So does **New task** with the computer picked, on a phone
-  once you tap the text box. This can cost money. If you only look, it
+  once you tap the text box. If you only look, it
   sleeps again after about two minutes. A task you send sooner waits in the
   queue and starts once the computer connects, so you can close the app.
 - An app or page that comes back by itself, after a restart or a reload, wakes
@@ -366,7 +374,7 @@ For a new task, pick your Cloud Computer. On mobile, open the picker in
   optional Linux workspace, choose **Wake Linux**. If the computer is shown
   as offline rather than asleep, wake it before you send.
 
-Agents can wake it too, which can cost money: a connected agent that may create
+Agents can wake it too: a connected agent that may create
 tasks on it, an agent that hands work to it, an agent's SSH connection from
 another of your computers, and an agent's call to a plugin whose server runs
 on it. SSH connections and plugin calls wait up to three minutes for the
@@ -391,8 +399,9 @@ wait until you start it again. Tasks on your other devices can still run.
 
 A manual stop closes programs and keeps Linux stopped until you start it.
 Stopping preserves files on disk. It doesn't preserve processes in memory.
-Deleting the Cloud Computer also deletes its Linux disk. Moving Opensteer to another
-computer keeps it for 30 days.
+If you move Opensteer to another computer, we keep the Linux disk for at least
+30 days. After that we can delete it. If you delete the Cloud Computer yourself,
+you also delete its Linux disk.
 
 ## Extra computers for heavy work
 
@@ -407,13 +416,11 @@ named nowhere is missing there. Other files stay there and are erased. The
 command can read the rest of your home, but cannot reach servers or databases
 running on your computer. You can use the same command yourself.
 
-Extra computers have a limit a day, 10 dollars at first. You change it under
-**At most a day**, in Opensteer on your Mac or PC (**Settings → Account → Cloud
+Extra computers are included up to a limit a day. If you see **At most a day**,
+you can change it there, in Opensteer on your Mac or PC (**Settings → Account → Cloud
 Computer**) or on the Cloud Computer page of the Opensteer website, which also
 works on a phone. An agent sees with `pcc status` what is left of it, and
-cannot change it. At the limit nothing stops. Commands then wait
-or take turns on your own computer until your next day begins. A command that
-runs goes on to its end, so a day can cost somewhat more than its limit.
+cannot change it.
 
 The computer itself has a size, too. It wishes a larger one once its memory
 or its processors ran short, and a smaller one after quiet days. You or an
@@ -455,8 +462,7 @@ stays. A command with a memory request releases its computer when done.
 
 On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
 Cloud Computer** with **Extra computers for heavy work**. While it is off,
-heavy commands without a memory request take turns on your computer. You pay
-for the time each temporary computer runs. The same line shows today's cost.
+heavy commands without a memory request take turns on your computer.
 
 Turning it off, or shutting down your computer, ends the commands still running
 there. Your files stay as they are, and the results of those commands are lost.

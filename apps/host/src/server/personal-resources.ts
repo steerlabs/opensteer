@@ -1,4 +1,6 @@
+import { availableIncluded, withoutFreeModels } from "../agents/included-ai.js";
 import {
+  includedAiProvider,
   accountRefusal,
   BrowserProfileIdSchema,
   EnvironmentIdSchema,
@@ -7,6 +9,8 @@ import {
   driverSupportsVoice,
   excludedBackgroundAccounts,
   runnerAgentToolsFailure,
+  planSignInIsOff,
+  planSignInOff,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -243,6 +247,9 @@ export class PersonalResources {
         });
       }
       if (kind === "harness-catalog") {
+        // A retry keeps the app’s last complete inventory until the Account answers.
+        // Never install a partial list or offer free models to an unclassified computer.
+        if (this.#dependencies.aiCatalogPending?.(input.id)) return resourceConflict();
         const models = await readHarnessCatalogModelPage(tx, ownerId, {
           ...(input.id ? { environmentId: EnvironmentIdSchema.parse(input.id) } : {}),
           ...(after ? { after: catalogKey.parse(JSON.parse(after)) } : {}),
@@ -257,6 +264,18 @@ export class PersonalResources {
         const past = models.findIndex((row) => !accounts.includes(row.harnessInstanceId));
         const ids = [...new Set(models.map(({ environmentId }) => environmentId))];
         const environments = await this.#environments(store, ownerId, { ids, limit: ids.length });
+        // One engine can sign in to several makers: which one, its source says.
+        const sources = new Map(
+          accounts.length && environments.some(({ aiPlansOff }) => aiPlansOff)
+            ? (
+                await tx
+                  .selectFrom("harnessInstances")
+                  .select(["id", "sourceId"])
+                  .where("id", "in", accounts)
+                  .execute()
+              ).map((row) => [row.id, row.sourceId] as const)
+            : [],
+        );
         return page(
           models.map((row) => ({
             ...row,
@@ -289,7 +308,26 @@ export class PersonalResources {
             return {
               kind,
               environments: environments.flatMap((environment) => {
-                const harnessCatalogs = catalogs.get(environment.id);
+                const harnessCatalogs = catalogs
+                  .get(environment.id)
+                  ?.flatMap((catalog): DetailEnvironment["harnessCatalogs"][number][] => {
+                    if (catalog.status !== "ready") return [catalog];
+                    const policy = this.#dependencies.includedPolicy?.(environment.id);
+                    // A saved page can predate the lease that disallows free models.
+                    const shown = policy ? withoutFreeModels(catalog) : catalog;
+                    if (shown.status !== "ready") return [];
+                    const models = shown.models.filter(
+                      (m) => m.providerId !== includedAiProvider || availableIncluded(policy),
+                    );
+                    return models.length ? [{ ...shown, models }] : [];
+                  })
+                  .map((catalog) =>
+                    withoutPlanSignIns(
+                      catalog,
+                      environment.aiPlansOff,
+                      sources.get(catalog.harnessInstanceId) ?? null,
+                    ),
+                  );
                 return harnessCatalogs ? [{ ...environment, harnessCatalogs }] : [];
               }),
             };
@@ -405,6 +443,7 @@ export class PersonalResources {
   ): Promise<DetailEnvironment[]> {
     const rows = await store.listEnvironmentsForUser(ownerId, limit, options);
     const workspace = this.#dependencies.managedWorkspace;
+    const aiPlansOff = this.#dependencies.aiPlansOff?.() ?? [];
     const identity =
       // A personal Linux main may be the only row, including a read by id.
       workspace && rows.some((row) => row.kind === "main" || row.kind === "local")
@@ -448,6 +487,10 @@ export class PersonalResources {
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
+        ...(managedWorkspace && aiPlansOff.length ? { aiPlansOff: [...aiPlansOff] } : {}),
+        ...(managedWorkspace && this.#dependencies.includedPolicy?.(environment.id)?.ownKeyOnly
+          ? { ownKeyOnly: true as const }
+          : {}),
         ...(workspaceReturn ? { workspaceReturn } : {}),
         ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
           ? { startsAnew: true as const }
@@ -517,7 +560,33 @@ export class PersonalResources {
       case "identity":
         return { kind, identity: await authenticator.identity.configuration(tx) };
       case "browser-availability":
-        return { kind, available: await this.#browserAvailable(tx, ownerId) };
+        return {
+          kind,
+          ...(this.#dependencies.ownBrowserDoor?.starting ? { ownBrowserStarting: true } : {}),
+          available: await this.#browserAvailable(tx, ownerId),
+        };
     }
   }
+}
+
+/**
+ * An account's ways to sign in, less those with a plan that is off, and why. Every app shows this
+ * detail with an account that waits for a sign-in, so older ones say it too. Whoever is signed in
+ * stays so: nothing else of the account changes.
+ */
+export function withoutPlanSignIns(
+  catalog: DetailEnvironment["harnessCatalogs"][number],
+  off: readonly string[] | undefined,
+  sourceId: string | null,
+): DetailEnvironment["harnessCatalogs"][number] {
+  if (!off?.length) return catalog;
+  const setupMethods = catalog.setupMethods.filter(
+    (method) => !planSignInIsOff(off, { driverKind: catalog.driverKind, sourceId }, method),
+  );
+  if (setupMethods.length === catalog.setupMethods.length) return catalog;
+  return {
+    ...catalog,
+    setupMethods,
+    ...(catalog.status === "authentication-required" ? { detail: planSignInOff } : {}),
+  } as typeof catalog;
 }

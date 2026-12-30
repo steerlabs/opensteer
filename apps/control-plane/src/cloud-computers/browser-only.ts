@@ -12,7 +12,7 @@ import { ControlPlaneError } from "../server/errors.js";
 import { newBrowserOnlyDeployment, secondFleet } from "./browser-fleet.js";
 import { z } from "zod";
 import { issueCloudBrowser, type CloudBrowsers } from "./cloud-browser.js";
-import { givenBilling } from "./given.js";
+import { givenBilling, isGiven } from "./given.js";
 
 /**
  * People who have a cloud browser and no Opensteer. A browser belongs to a Cloud Computer's row, so
@@ -78,6 +78,9 @@ type What = AdmissionTable["what"];
 const what = "browser";
 /** Where people have addresses of their own. The first invitations go to these. */
 const personalDomains = new Set(["gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com"]);
+
+const personalAddress = (email: string) =>
+  personalDomains.has(email.slice(email.lastIndexOf("@") + 1));
 
 /** The version of a text, as it stands on it. */
 export const BrowserTermsSchema = z.string().regex(/^[\w.-]{1,40}$/u);
@@ -294,6 +297,46 @@ export class BrowserOnly {
       : null;
   }
 
+  /** Until when somebody's Cloud Computer is theirs; null where nobody said a day. */
+  async computerEndsAt(accountId: ControlPlaneAccountId) {
+    const account = await this.#account(this.#db, accountId);
+    const person = account && (await this.#person(this.#db, account, false, "computer"));
+    return person?.endsAt ?? null;
+  }
+  /** What they agreed to last in front of a Cloud Computer, and when; null for nothing. */
+  async agreed(accountId: ControlPlaneAccountId) {
+    const account = await this.#account(this.#db, accountId);
+    const person = account && (await this.#person(this.#db, account, false, "computer"));
+    return person?.agreedTo && person.enteredAt
+      ? { terms: person.agreedTo, at: person.enteredAt }
+      : null;
+  }
+  /** They agree to that version now, to go into the computer that was given to them then. */
+  async agree(accountId: ControlPlaneAccountId, terms: string, given: Date) {
+    await this.#db.transaction().execute(async (tx) => {
+      const account = await this.#account(tx, accountId, true);
+      if (!account) return;
+      const now = this.#now();
+      const person = await this.#person(tx, account, true, "computer");
+      await this.#write(
+        tx,
+        person?.email ?? account.email,
+        {
+          accountId,
+          agreedTo: BrowserTermsSchema.parse(terms),
+          // When they agreed. Being given the computer was the invitation, and this uses it.
+          enteredAt: now,
+          // Both always, their own where they have one: PostgreSQL checks the row as a new one
+          // before it finds theirs, and refuses one that came in without an invitation.
+          invitedAt: person?.invitedAt ?? given,
+          invitedUntil: person?.invitedUntil ?? now,
+          waitingSince: null,
+        },
+        "computer",
+      );
+    });
+  }
+
   /** The person's word: their browsers and everything in them, for good. */
   async delete(accountId: ControlPlaneAccountId) {
     return (await this.#erase(accountId)) === "computer"
@@ -429,6 +472,15 @@ export class BrowserOnly {
       .orderBy("waitingSince")
       .orderBy("email")
       .execute();
+    // The address on the page can change. Keep the original tie-break even then.
+    const waitingForComputer = await this.#waiting("computer", now)
+      .leftJoin("users as u", (join) =>
+        join.onRef("u.id", "=", "admissions.accountId").on("u.emailVerified", "=", true),
+      )
+      .select(["u.email as address", "waitingSince as since", "invitedAt"])
+      .orderBy("waitingSince")
+      .orderBy("admissions.email")
+      .execute();
     const stops = await this.#db
       .selectFrom("stoppedPeople as s")
       .leftJoin("users as u", "u.id", "s.accountId")
@@ -479,19 +531,65 @@ export class BrowserOnly {
         state: state === "active" ? "in" : "off",
         endsAt: ends.get(accountId) ?? null,
       }));
+    // A taken-back gift can predate computer admissions.
+    const computersWithDates = await this.#db
+      .selectFrom("cloudComputers as c")
+      .innerJoin("users as u", "u.id", "c.accountId")
+      .leftJoin("admissions as a", (join) =>
+        join.onRef("a.accountId", "=", "c.accountId").on("a.what", "=", "computer"),
+      )
+      .select([
+        "u.email as address",
+        "a.endsAt",
+        "c.id as computerId",
+        "c.stripeSubscriptionId",
+        "c.state",
+        "c.takenBackAt",
+        "c.billingLapsedAt",
+        "c.leftAt",
+        "c.operatorSuspension",
+        "c.ownerSuspended",
+        "c.accountStopped",
+      ])
+      .where("c.browserOnly", "=", false)
+      .where("c.state", "!=", "deleted")
+      .where("c.tombstonedAt", "is", null)
+      .where("c.deletionRequestedAt", "is", null)
+      .orderBy("a.endsAt")
+      .orderBy("c.id")
+      .execute();
+    const gifts = computersWithDates.filter((row) => isGiven(row.stripeSubscriptionId));
     const open = people.filter((one) => invited(one, now));
     return {
       settings: await this.settings(),
       in: has,
-      // Somebody has to write to these, and delete theirs when their day has come.
-      endingSoon: has
-        .filter((one) => one.endsAt && +one.endsAt - +now <= endsSoonMs)
-        .map(({ address, endsAt }) => ({ address, endsAt })),
+      asOf: now,
+      // A separate hold prevents action but the operator still needs dates for letters.
+      gifts: gifts.map((row) => ({
+        address: row.address,
+        computerId: row.computerId,
+        endsAt: row.endsAt,
+        state: row.state,
+        takenBackAt: row.takenBackAt,
+        billingLapsedAt: row.billingLapsedAt,
+        held: row.operatorSuspension !== null || row.accountStopped,
+        // The owner can undo a pause or a move until take-back.
+        canTakeBack: row.state === "active" || row.ownerSuspended || row.leftAt !== null,
+      })),
+      endingSoon: [
+        ...has
+          .filter((one) => one.endsAt && +one.endsAt - +now <= endsSoonMs)
+          .map(({ address, endsAt }) => ({ what: "browser", address, endsAt })),
+        ...gifts
+          .filter((row) => !row.takenBackAt && row.endsAt && +row.endsAt - +now <= endsSoonMs)
+          .map(({ address, endsAt }) => ({ what: "computer", address, endsAt })),
+      ],
       stopped,
       invited: open.map((one) => ({ address: one.email, until: one.invitedUntil })),
       waiting: people
         .filter((one) => one.waitingSince !== null && one.stillWaits && !open.includes(one))
         .map((one) => ({ address: one.email, since: one.waitingSince })),
+      waitingForComputer,
       deleting: computers.filter((row) => Number(row.closing) > 0).map((row) => row.id),
       // Nobody can open these any more. One that stays here for minutes needs a look.
       stillRunning: await this.#browsers.unreturned(),
@@ -556,7 +654,7 @@ export class BrowserOnly {
         address: email,
         until: invitedUntil,
         hasAccount: id !== null,
-        ...(personalDomains.has(email.slice(email.lastIndexOf("@") + 1))
+        ...(personalAddress(email)
           ? {}
           : { careful: "The first invitations go to personal Gmail and iCloud addresses" }),
       }));
@@ -594,9 +692,11 @@ export class BrowserOnly {
    * Somebody can have deleted their Account by then, with everything that was known of them here:
    * such an address is named `again`, against a slip.
    */
-  async stop(person: string, stop: boolean, again?: string) {
-    return this.#db.transaction().execute(async (tx) => {
-      const settings = await this.#settings(tx, true);
+  async stop(person: string, stop: boolean, again?: string, wholeAccount?: Tx) {
+    const apply = async (tx: Tx) => {
+      // A whole-Account stop holds settings and user already, and locks all their computers
+      // together after recording this decision, before it ends the browser sign-ins.
+      const settings = wholeAccount ? undefined : await this.#settings(tx, true);
       const found = await this.#named(tx, person);
       const { email } = found;
       if (again !== undefined && (await this.#named(tx, again)).email !== email)
@@ -604,7 +704,11 @@ export class BrowserOnly {
       // Read before their Account is held: if it is being deleted, this is the last that is known.
       const before = await this.#knownBy(tx, found);
       const id =
-        found.id && (await this.#holdAccounts(tx, [found])).has(found.id) ? found.id : null;
+        found.id && (wholeAccount || (await this.#holdAccounts(tx, [found])).has(found.id))
+          ? found.id
+          : null;
+      if (!wholeAccount && id && (await this.#account(tx, id))?.cloudStopped)
+        throw conflict(`Use unstop ${id} to release the whole Account`);
       const named = { id, email };
       const knownBy = [...new Set([...before, ...(await this.#knownBy(tx, named))])];
       const already = await tx
@@ -624,10 +728,15 @@ export class BrowserOnly {
           .values({ accountId: id, knownBy, stoppedAt: this.#now() })
           .execute();
       else if (already)
-        await tx.deleteFrom("stoppedPeople").where(this.#meant(id, knownBy)).execute();
+        await tx
+          .deleteFrom("stoppedPeople")
+          .where(this.#meant(id, knownBy))
+          .$if(wholeAccount !== undefined, (query) => query.where("accountId", "=", id))
+          .execute();
+      if (!settings) return { address: email, stopped: stop, browsers: [] };
       const computer = id ? await this.#computer(tx, id, true) : undefined;
       if (stop && computer && !computer.browserOnly)
-        throw conflict(`${email} has a Cloud Computer: use suspend ${computer.id}`);
+        throw conflict(`${email} has a Cloud Computer: use stop ${id} or suspend ${computer.id}`);
       if (computer?.browserOnly)
         await this.#hold(tx, computer.id, stop ? stoppedWord : settings.paused && pausedWord);
       // Also those of one they are deleting at this moment: it may still run.
@@ -644,7 +753,64 @@ export class BrowserOnly {
         theirs.map((row) => row.id),
       );
       return { address: email, stopped: stop, browsers };
-    });
+    };
+    return wholeAccount ? apply(wholeAccount) : this.#db.transaction().execute(apply);
+  }
+
+  /** A whole-Account stop takes this same lock before the Account and its sessions. */
+  async holdStops(tx: Tx) {
+    return this.#settings(tx, true);
+  }
+
+  async holdBrowser(
+    tx: Tx,
+    row: { id: CloudComputerId; operatorSuspension: string | null; accountStopped: boolean },
+    stop: boolean,
+    paused: boolean,
+  ) {
+    if (stop && row.operatorSuspension && row.operatorSuspension !== pausedWord) return;
+    if (!stop && (!row.accountStopped || row.operatorSuspension !== stoppedWord)) return;
+    await this.#hold(tx, row.id, stop ? stoppedWord : paused && pausedWord, stop);
+  }
+
+  async giftWarning(person: string) {
+    const { email } = await this.#named(this.#db, person);
+    if (!personalAddress(email))
+      return "Opensteer's first invitations go to personal Gmail and iCloud addresses";
+    return undefined;
+  }
+
+  /** A gift uses its invitation immediately. It makes no statement about agreement to terms. */
+  async recordGift(tx: Tx, accountId: ControlPlaneAccountId, now: Date, includedUntil?: Date) {
+    const account = await this.#account(tx, accountId);
+    if (!account) throw new ControlPlaneError("not_found", "Account was not found");
+    const { days } = await tx
+      .selectFrom("admissionSettings")
+      .select("days")
+      .where("what", "=", "computer")
+      .executeTakeFirstOrThrow();
+    const endsAt = new Date(+now + days * dayMs);
+    if (includedUntil) {
+      endsAt.setUTCHours(18, 0, 0, 0);
+      if (endsAt > includedUntil)
+        throw new ControlPlaneError(
+          "conflict",
+          "Shorten the computer invitation in days or change the common included AI end in both the Account and relay before giving this computer.",
+        );
+    }
+    const person = await this.#person(tx, account, true, "computer");
+    await this.#write(
+      tx,
+      person?.email ?? account.email,
+      {
+        accountId,
+        waitingSince: null,
+        invitedAt: now,
+        invitedUntil: now,
+        endsAt,
+      },
+      "computer",
+    );
   }
 
   /** Whether an operator stopped this person, for whoever gives out anything else. */
@@ -804,8 +970,10 @@ export class BrowserOnly {
     await db.transaction().execute(async (tx) => {
       const over = await tx
         .selectFrom("admissions")
-        .select(["email", "what"])
+        .select(["email", "what", "accountId"])
         .where("enteredAt", "is", null)
+        .where("agreedTo", "is", null)
+        .where("endsAt", "is", null)
         .where("waitingSince", "is", null)
         .where("invitedUntil", "<", new Date(+this.#now() - forgottenAfterMs))
         .orderBy("email")
@@ -814,12 +982,26 @@ export class BrowserOnly {
         .forUpdate()
         .skipLocked()
         .execute();
-      for (const { email, what: door } of over)
+      for (const { email, what: door, accountId } of over) {
+        // An invitation can predate the person's first sign-in.
+        const named = accountId ? { id: accountId, email } : await this.#named(tx, email);
+        if (await this.#stopped(tx, named)) continue;
+        if (named.id) {
+          if (await this.#computer(tx, named.id)) continue;
+          const buying = await tx
+            .selectFrom("cloudComputerCheckouts")
+            .select("requestId")
+            .where("accountId", "=", named.id)
+            .where("status", "=", "open")
+            .executeTakeFirst();
+          if (buying) continue;
+        }
         await tx
           .deleteFrom("admissions")
           .where("email", "=", email)
           .where("what", "=", door)
           .execute();
+      }
     });
   }
 
@@ -857,7 +1039,7 @@ export class BrowserOnly {
   async #account(db: Db, accountId: ControlPlaneAccountId, lock = false) {
     const row = await db
       .selectFrom("users")
-      .select(["id", "email", "displayName", "createdAt", "deletionFencedUntil"])
+      .select(["id", "email", "displayName", "createdAt", "deletionFencedUntil", "cloudStopped"])
       .where("id", "=", accountId)
       // An address nobody has proven is nobody's invitation.
       .where("emailVerified", "=", true)
@@ -939,24 +1121,29 @@ export class BrowserOnly {
       .where(this.#meant(id, knownBy))
       .execute();
   }
+  /** The same people count towards a place on the page and appear on the operator's list. */
+  #waiting(door: What, now: Date) {
+    return this.#db
+      .selectFrom("admissions")
+      .where("what", "=", door)
+      .where("waitingSince", "is not", null)
+      .where(stillWaits(door))
+      .where((eb) =>
+        eb.or([
+          eb("invitedUntil", "is", null),
+          eb("invitedUntil", "<=", now),
+          eb("enteredAt", "is not", null),
+        ]),
+      );
+  }
   /** How many have waited at least as long, they themselves among them. */
   async #number({ email, waitingSince, what: door }: Person) {
-    const { n } = await this.#db
-      .selectFrom("admissions")
+    const { n } = await this.#waiting(door, this.#now())
       .select((eb) => eb.fn.countAll<string>().as("n"))
-      .where("what", "=", door)
-      .where(stillWaits(door))
       .where((eb) =>
         eb.or([
           eb("waitingSince", "<", waitingSince),
           eb.and([eb("waitingSince", "=", waitingSince), eb("email", "<=", email)]),
-        ]),
-      )
-      .where((eb) =>
-        eb.or([
-          eb("invitedUntil", "is", null),
-          eb("invitedUntil", "<=", this.#now()),
-          eb("enteredAt", "is not", null),
         ]),
       )
       .executeTakeFirstOrThrow();
@@ -1037,13 +1224,14 @@ export class BrowserOnly {
   }
   /** Turns a row off with this word, or on. Turning it off ends every page (`cloud_browser_retire`),
    * and the browsers themselves with whatever runs in them. */
-  async #hold(tx: Tx, id: CloudComputerId, word: string | false) {
+  async #hold(tx: Tx, id: CloudComputerId, word: string | false, accountStopped = false) {
     if (word) await this.#browsers.lockToEnd(tx, id);
     await tx
       .updateTable("cloudComputers")
       .set({
         state: word ? "suspended" : "active",
         operatorSuspension: word || null,
+        accountStopped,
         updatedAt: this.#now(),
       })
       .where("id", "=", id)

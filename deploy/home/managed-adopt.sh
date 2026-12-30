@@ -18,6 +18,62 @@ shift || true
 # attempt that fails drops those, never what arrived.
 arrived_dir="$home_dir/boot/arrived"
 receiver="opensteer-home-receive"
+# Opensteer's own tables, which a moved database's rows go into. They are made while the files still
+# travel, so nobody waits for them. A folder for each Host image: another version has other tables.
+preparer="opensteer-home-prepare"
+tables_dir="$home_dir/boot/tables"
+
+# Whoever reads the archive's database has a container of its own, with this folder read-only and
+# nothing else of the Home.
+# A volume, since a large database lies in it: on the disk the Home's own volumes are on.
+reader="opensteer-home-read-dump"
+reading_volume="opensteer-home-reading"
+reading_dir=''
+
+host_image() {
+  local image
+  image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$release_dir/images.env" 2>/dev/null) &&
+    [[ -n $image ]] && printf '%s\n' "$image"
+}
+
+stop_reader() {
+  docker rm -f "$reader" >/dev/null 2>&1 || true
+  docker volume rm -f "$reading_volume" >/dev/null 2>&1 || true
+}
+
+start_reader() {
+  local image
+  image=$(host_image) || return
+  stop_reader
+  docker volume create "$reading_volume" >/dev/null || return
+  reading_dir=$(docker volume inspect -f '{{.Mountpoint}}' "$reading_volume") && [[ $reading_dir == /?* ]] || return
+  install -d -o 10001 -g 10001 -m 0700 "$reading_dir" || return
+  # Nothing of this shell's environment goes along: docker run passes on none that isn't named.
+  docker run -d --rm --pull never --name "$reader" --network none --read-only --user 10001:10001 \
+    --cap-drop ALL --security-opt no-new-privileges --log-driver none --ulimit core=0:0 \
+    --memory 512m --memory-swap 512m --pids-limit 64 --cpus 2 --oom-score-adj 500 \
+    --tmpfs /tmp:nosuid,nodev,noexec,size=80m \
+    -v "$reading_volume:/run/reading:ro" --entrypoint /usr/local/bin/node "$image" \
+    dist/deployment-transfer.js read-dump --from /run/reading >/dev/null
+}
+
+tables_of_image() {
+  local image
+  image=$(host_image) || return
+  printf '%s/%s\n' "$tables_dir" "$(printf %s "$image" | sha256sum | cut -c1-32)"
+}
+
+prepare_tables() {
+  local tables
+  tables=$(tables_of_image) || return
+  [[ ! -s $tables/own-tables.json ]] || return 0
+  rm -rf -- "$tables_dir"
+  install -d -o 10001 -g 10001 -m 0700 "$tables_dir" "$tables"
+  write_caddyfile
+  compose up -d --wait --wait-timeout 240 --pull never postgres
+  compose_adopt=true compose run --rm -T --no-deps --name "$preparer" -v "$tables:/run/adopt/tables" \
+    host node dist/deployment-transfer.js prepare --into /run/adopt/tables </dev/null
+}
 
 case "$action" in
   adopt)
@@ -38,7 +94,7 @@ case "$action" in
     # every adopt and on completion: a power loss that skips this trap leaves no other copy.
     stage="$(dirname -- "$data_key_file")/run"
     rm -rf -- "$stage"
-    trap 'rm -rf -- "$stage"' EXIT
+    trap 'rm -rf -- "$stage"; stop_reader' EXIT
     install -d -m 0700 "$stage"
     install -o 10001 -g 10001 -m 0600 "$data_key_file" "$stage/data.key"
     install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
@@ -46,7 +102,11 @@ case "$action" in
     write_caddyfile
     install -d -o 10001 -g 10001 -m 0700 "$arrived_dir"
     compose up -d --wait --wait-timeout 240 --pull never postgres
+    start_reader || fail "Could not start the reader of the archive's database."
     status=0
+    # What `receive` made ready. Without it the tool makes them itself, which takes some seconds.
+    tables=$(tables_of_image) || tables=''
+    [[ -s $tables/own-tables.json ]] || tables=''
     # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
     # archive has authenticated under the data key the source sealed it with. It runs with no
     # network (compose.adopt.yaml): PostgreSQL is its socket volume, the archive its stdin.
@@ -54,9 +114,13 @@ case "$action" in
       -v "$stage/data.key:/run/adopt/data.key:ro" \
       -v "$stage/completion.token:/run/adopt/completion.token:ro" \
       -v "$arrived_dir:/run/adopt/arrived:ro" \
+      -v "$reading_dir:/run/adopt/reading" \
+      ${tables:+-v "$tables:/run/adopt/tables:ro"} \
       host node dist/deployment-transfer.js adopt \
         --input - \
         --arrived /run/adopt/arrived \
+        --reading /run/adopt/reading \
+        ${tables:+--tables /run/adopt/tables} \
         --data-key-file /run/adopt/data.key \
         --transfer-id "$transfer_id" \
         --completion-token-file /run/adopt/completion.token \
@@ -70,17 +134,25 @@ case "$action" in
     # source is here, which is after its agents stopped.
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh receive < OFFER"
     docker rm -f "$receiver" >/dev/null 2>&1 || true
+    docker rm -f "$preparer" >/dev/null 2>&1 || true
     install -d -o 10001 -g 10001 -m 0700 "$arrived_dir"
     exec 3<&0
+    # Beside the files, and none of its failures is one of theirs.
+    prepare_tables 3<&- </dev/null >/dev/null &
+    preparing=$!
     status=0
     compose run --rm -T --no-deps --name "$receiver" -v "$arrived_dir:/arrived" \
       host node dist/deployment-transfer.js receive --into /arrived <&3 || status=$?
+    wait "$preparing" || echo 'The tables are made with the archive.' >&2
     exit "$status"
     ;;
 
   receive-stop)
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh receive-stop"
     docker rm -f "$receiver" >/dev/null 2>&1 || true
+    # Soon done, and what comes next wants it done: only one that hangs is ended.
+    timeout 30 docker wait "$preparer" >/dev/null 2>&1 || true
+    docker rm -f "$preparer" >/dev/null 2>&1 || true
     ;;
 
   start)
@@ -173,6 +245,7 @@ case "$action" in
     # Dropping every volume is safe here, unlike on a Mac: a Cloud Computer's volumes are its own,
     # made fresh for this adoption, and nothing of the person's reaches them before the adopted
     # Host completes the move (no one has a shell here, and that Host starts no work until then).
+    stop_reader
     # --remove-orphans takes the adopt tool's one-off container too: one a power loss left
     # behind would keep its volumes in use, and `down` would leave them (and still succeed).
     compose down --volumes --remove-orphans

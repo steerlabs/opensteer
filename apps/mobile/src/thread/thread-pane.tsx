@@ -795,7 +795,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  const { wakeComputer, waking } = useWakeForPerson(props.hostClient, taskComputer);
+  const {
+    wakeComputer,
+    waking,
+    notice: wakeNotice,
+  } = useWakeForPerson(props.hostClient, taskComputer);
   // A notification can open this pane before the task or its computer arrives.
   // This pane is keyed by task, so revealing it again is not another opening.
   const opened = useRef(false);
@@ -827,6 +831,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           thread,
         })
       : null,
+    wakeNotice,
   );
   const mainComputerLine = useMainComputerNotice(hostClient);
   const computerHeld = mainComputerLine !== null;
@@ -840,6 +845,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond &&
+            !wakeNotice &&
             environment?.status === "disconnected" &&
             !computerPending &&
             !(computerHeld && taskComputer?.returning)
@@ -1394,7 +1400,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         ? {
             canRespond,
             model: limitRecovery,
-            signIn: () => navigation.navigate("SetupAi", { add: true, deploymentId }),
+            // Included AI also offers API keys. SetupAi only offers plans.
+            signIn: () =>
+              limitRecovery.included
+                ? navigation.navigate("SettingsAI", { deploymentId })
+                : navigation.navigate("SetupAi", { add: true, deploymentId }),
             switchAccount:
               usageAlternative && thread
                 ? {
@@ -2265,6 +2275,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             <>
               {mainComputerLine}
               <CompanyHeldNotice deploymentId={props.deploymentId} hostClient={hostClient} />
+              {wakeNotice ? <ComposerNotice tone="waiting">{wakeNotice}</ComposerNotice> : null}
               {copyNotice ? <ComposerNotice>{copyNotice}</ComposerNotice> : null}
               {taskComputer?.temporary &&
               !taskComputer.online &&

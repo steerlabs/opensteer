@@ -1,3 +1,10 @@
+import { includedAiModel, includedAiName, includedAiProvider } from "@opensteer/core";
+import {
+  assertIncludedChoice,
+  includedEnvironment,
+  includedError,
+  storeIncluded,
+} from "./included-ai.js";
 import {
   createProviderProtocolLogger,
   engineCommands,
@@ -384,6 +391,11 @@ export class PiHarnessDriver implements HarnessDriver {
         requiredMessage: `${row.label} API key is required`,
         signal: context.signal,
         store: async (key) => {
+          if (config.includedAi) {
+            if (row.sourceId !== "anthropic") throw new Error("Wrong account for included AI.");
+            await storeIncluded(isolatedPiProviderHome(context.providerState), key);
+            return;
+          }
           await materializePiProviderHome(context.providerState);
           await writePiCredential(context.providerState, row.authKey, { key, type: "api_key" });
         },
@@ -426,7 +438,11 @@ export class PiHarnessDriver implements HarnessDriver {
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
     const config = PiHarnessConfigSchema.parse(context.config);
     const row = piSourceRow(context.sourceId);
-    const environment = await piProcessEnvironment(context.environment, context.providerState);
+    const environment = await piProcessEnvironment(
+      context.environment,
+      context.providerState,
+      config.includedAi,
+    );
     const version = await readPiVersion(
       this.#dependencies,
       environment,
@@ -458,7 +474,7 @@ export class PiHarnessDriver implements HarnessDriver {
         detail: isolated
           ? `Add a ${row.label} credential before using this account`
           : `Sign in to ${row.label} with Pi on this computer before using this account`,
-        ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
+        ...(isolated && !config.includedAi ? { setupMethods: piSetupMethods(row) } : {}),
         status: "authentication-required",
       };
     }
@@ -473,20 +489,36 @@ export class PiHarnessDriver implements HarnessDriver {
       );
     } catch (error) {
       if (error instanceof OpensteerError && error.code === "harness_error") {
-        return { detail: error.message, status: "unavailable" };
+        return {
+          detail: config.includedAi ? includedError(error.message) : error.message,
+          status: "unavailable",
+        };
       }
       throw error;
     }
-    const { models, commands } = catalog;
+    const { commands } = catalog;
+    const models = config.includedAi
+      ? catalog.models
+          .filter((model) => model.nativeModelId === includedAiModel)
+          .map((model) => ({
+            ...model,
+            providerId: ModelProviderIdSchema.parse(includedAiProvider),
+            displayName: includedAiName,
+            isDefault: true,
+            acceptsImages: false,
+            options: [],
+          }))
+      : catalog.models;
     if (models.length === 0) {
       return {
         detail: `Pi reported no ${row.label} models for this account`,
         status: "unavailable",
       };
     }
-    const credential = isolated
-      ? await readPiCredential(context.providerState, row.authKey)
-      : undefined;
+    const credential =
+      isolated && !config.includedAi
+        ? await readPiCredential(context.providerState, row.authKey)
+        : undefined;
     const { authKind } = piConnectionAuthKind(row, credential);
     const grouped = attachLabSubProviders(models);
     return {
@@ -496,7 +528,7 @@ export class PiHarnessDriver implements HarnessDriver {
           ...(row.billingLabel ? { billingLabel: row.billingLabel } : {}),
           connectionSlot: primaryConnectionSlot,
           label: clampConnectionLabel(row.label) ?? row.label,
-          logoutSupported: isolated,
+          logoutSupported: isolated && !config.includedAi,
           status: "connected" as const,
         },
       ],
@@ -504,7 +536,7 @@ export class PiHarnessDriver implements HarnessDriver {
       models: grouped.models,
       commands,
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
-      ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
+      ...(isolated && !config.includedAi ? { setupMethods: piSetupMethods(row) } : {}),
       status: "ready",
     };
   }
@@ -577,11 +609,16 @@ class PiHarnessAdapter implements HarnessAdapter {
     signal,
   }: HarnessGenerateTextInput): Promise<HarnessGenerateTextResult> {
     return backgroundTextResult(signal, async () => {
-      const environment = await piProcessEnvironment(context.environment, context.providerState);
+      assertIncludedChoice(this.#config.includedAi, modelSelection);
+      const environment = await piProcessEnvironment(
+        context.environment,
+        context.providerState,
+        this.#config.includedAi,
+      );
       // Background text signs in through the profile's own Pi agent folder and
       // loads nothing else from it: no tools, extensions, skills, prompt
       // templates, context files or project-local files.
-      return withBackgroundTextDirectory(context, signal, (directory) =>
+      const text = await withBackgroundTextDirectory(context, signal, (directory) =>
         runTitleProcess(
           context,
           {
@@ -616,7 +653,12 @@ class PiHarnessAdapter implements HarnessAdapter {
           signal,
           prompt,
         ),
-      );
+      ).catch((error: unknown) => {
+        if (this.#config.includedAi) throw new Error(includedError(""));
+        throw error;
+      });
+      if (this.#config.includedAi && text.includes("ia1.cc_")) throw new Error(includedError(""));
+      return text;
     });
   }
 
@@ -803,11 +845,12 @@ class PiHarnessSession implements HarnessSession {
     this.#config = config;
     this.#row = row;
     this.#dependencies = dependencies;
-    this.#log = log;
+    this.#log = config.includedAi ? undefined : log;
     this.#context = context;
     this.#onClose = onClose;
     this.#protocolLogger = createProviderProtocolLogger({
-      directory: context.protocolLogDirectory,
+      // Grants rotate during a session. Never put its raw protocol in a file.
+      directory: config.includedAi ? undefined : context.protocolLogDirectory,
       driver: "pi",
       secrets: [...engineDiagnosticSecrets(context.environment), context.agentTools.token].filter(
         Boolean,
@@ -841,6 +884,7 @@ class PiHarnessSession implements HarnessSession {
       return session;
     } catch (error) {
       await session.#stop(false);
+      if (config.includedAi) throw new Error(includedError(""));
       throw error;
     }
   }
@@ -1274,7 +1318,12 @@ class PiHarnessSession implements HarnessSession {
 
   async #initialize(mode: SessionMode): Promise<void> {
     const context = this.#context;
-    const environment = await piProcessEnvironment(context.environment, context.providerState);
+    const environment = await piProcessEnvironment(
+      context.environment,
+      context.providerState,
+      this.#config.includedAi,
+    );
+    assertIncludedChoice(this.#config.includedAi, context.modelSelection);
     if (context.providerState.kind === "isolated" && this.#row.sourceId === piCompatibleSourceId) {
       const apiKey = optionalString(
         (await readPiCredential(context.providerState, this.#row.authKey))?.key,
@@ -1834,7 +1883,9 @@ class PiHarnessSession implements HarnessSession {
           attempt: typeof event.attempt === "number" ? event.attempt : null,
           maxAttempts: typeof event.maxAttempts === "number" ? event.maxAttempts : null,
           retryDelayMs: typeof event.delayMs === "number" ? event.delayMs : null,
-          message: optionalString(event.errorMessage) ?? "Pi is retrying the request",
+          message: this.#config.includedAi
+            ? "Pi is retrying the request"
+            : (optionalString(event.errorMessage) ?? "Pi is retrying the request"),
         });
         break;
       case "auto_retry_end":
@@ -1847,7 +1898,7 @@ class PiHarnessSession implements HarnessSession {
             active.retry.current?.message ??
             active.pendingError?.message;
           delete active.pendingError;
-          this.#publishFailure(active, piTurnError(errorMessage));
+          this.#publishFailure(active, piTurnError(errorMessage, this.#config.includedAi));
         }
         break;
       case "message_start":
@@ -1936,7 +1987,10 @@ class PiHarnessSession implements HarnessSession {
         if (optionalString(event.command) === "parse" && event.success === false) {
           this.#publishFailure(
             active,
-            piTurnError(optionalString(event.error) ?? "Pi failed to parse command"),
+            piTurnError(
+              optionalString(event.error) ?? "Pi failed to parse command",
+              this.#config.includedAi,
+            ),
           );
         }
         break;
@@ -2422,7 +2476,10 @@ class PiHarnessSession implements HarnessSession {
       // Pi emits the failed assistant `message_end` before `auto_retry_start`
       // or overflow compaction, so hold this error until Pi either recovers or
       // settles with `agent_settled` (pi-facts §10).
-      active.pendingError = piTurnError(optionalString(message.errorMessage));
+      active.pendingError = piTurnError(
+        optionalString(message.errorMessage),
+        this.#config.includedAi,
+      );
       return;
     }
     delete active.pendingError;
@@ -2690,7 +2747,9 @@ class PiHarnessSession implements HarnessSession {
         ...engineDiagnosticSecrets(this.#context.environment),
         this.#context.agentTools.token,
       ].filter(Boolean);
-      const message = redactNetworkCredentials(error.message, secrets);
+      const message = this.#config.includedAi
+        ? includedError(error.message)
+        : redactNetworkCredentials(error.message, secrets);
       const providerCode = message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE)
         ? CHATGPT_WORKSPACE_USAGE_LIMIT_CODE
         : message.includes(CHATGPT_USAGE_LIMIT_CODE)
@@ -2964,8 +3023,18 @@ function piThinkingBlockId(active: ActiveTurn, contentIndex: number): string {
   return `thinking-${active.assistantMessages}-${contentIndex}`;
 }
 
-function piTurnError(errorMessage: string | undefined): OpensteerError {
+function piTurnError(
+  errorMessage: string | undefined,
+  included: boolean | undefined,
+): OpensteerError {
   const message = errorMessage?.trim() || "Pi reported a provider error";
+  if (included && (message.includes("INCLUDED_AI_LIMIT") || message.includes("INCLUDED_AI_ENDED")))
+    return new OpensteerError({
+      code: "harness_error",
+      details: { [piUsageLimitDetailKey]: true },
+      retryable: false,
+      message: message.includes("INCLUDED_AI_LIMIT") ? "INCLUDED_AI_LIMIT" : "INCLUDED_AI_ENDED",
+    });
   const limitReached = piNonRetryableLimitPattern.test(message);
   return new OpensteerError({
     code: "harness_error",
@@ -3046,6 +3115,7 @@ export function piProcessArguments(options: {
 
 /** Pi's `thinkingLevel`, from the "Thinking" option the catalog offered. */
 function piThinkingOption(selection: ModelSelection): string | undefined {
+  if (selection.providerId === includedAiProvider) return "off";
   const thinking = selection.options.thinking;
   return piThinkingLevelOrder.find((level) => level === thinking);
 }
@@ -3191,6 +3261,7 @@ function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
 async function piProcessEnvironment(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
+  included = false,
 ): Promise<Readonly<Record<string, string>>> {
   const base = {
     ...environment,
@@ -3198,6 +3269,18 @@ async function piProcessEnvironment(
     PI_SKIP_VERSION_CHECK: "1",
     PI_TELEMETRY: "0",
   };
+  if (included) {
+    if (providerState.kind !== "isolated") throw new Error("Included AI must be isolated.");
+    const safe = Object.fromEntries(
+      Object.entries(base).filter(
+        ([key]) =>
+          !/^(?:ANTHROPIC_|CLAUDE_|PI_CODING_AGENT_DIR$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$)/u.test(
+            key,
+          ),
+      ),
+    );
+    return { ...safe, ...includedEnvironment(isolatedPiProviderHome(providerState)) };
+  }
   if (providerState.kind !== "isolated") return base;
   return { ...base, PI_CODING_AGENT_DIR: await materializePiProviderHome(providerState) };
 }

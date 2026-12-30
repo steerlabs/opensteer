@@ -66,12 +66,13 @@ export type MainComputerChangeStep =
   "beginning" | "copying" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
 
 /**
- * What the apps read about the main computer; undefined on a Home the Account does not manage. It
- * reads what was recorded and never the clock, so it changes only with a write of the row, and
- * `writeMainComputer` publishes every one of those. Only `pause` may be older, until the next one.
+ * What the apps read about the main computer; undefined on a Home the Account does not manage.
+ * Writes compare before and after at one clock reading so `writeMainComputer` publishes only real
+ * state changes, while `pausedForMs` reflects how long work has been paused when sent.
  */
 export function mainComputerStatus(
   row: MainComputerRow | undefined,
+  now = Date.now(),
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
   const state = moveStanding(row) ?? (row.pausedAt === null ? "ok" : "waiting-to-confirm");
@@ -135,6 +136,9 @@ export function mainComputerStatus(
             : { step: "preparing" },
     target: change?.step ? target : null,
     ...(recorded?.startedAt ? { startedAt: recorded.startedAt } : {}),
+    ...(state === "moving" && row.sealedAt
+      ? { pausedForMs: Math.max(0, Math.trunc(now - row.sealedAt.getTime())) }
+      : {}),
     ...(row.databaseBytes ? { pause: switchPause(row.databaseBytes) } : {}),
     ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && waiting
@@ -229,9 +233,10 @@ async function writeMainComputer<Result>(
   write: (transaction: PersonalMutationTransaction) => Promise<Result>,
 ): Promise<Result> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
-    const before = mainComputerStatus(await readMainComputer(transaction));
+    const now = Date.now();
+    const before = mainComputerStatus(await readMainComputer(transaction), now);
     const result = await write(transaction);
-    const after = mainComputerStatus(await readMainComputer(transaction));
+    const after = mainComputerStatus(await readMainComputer(transaction), now);
     if (after && !isDeepStrictEqual(before, after))
       mutation.change(
         {
@@ -440,7 +445,11 @@ export async function sealMainComputer(
   const sealed = await writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
-      .set({ sealedTransferId: input.transferId, sealedAt: input.at, updatedAt: new Date() })
+      .set({
+        sealedTransferId: input.transferId,
+        sealedAt: sql<Date>`coalesce(sealed_at, ${input.at})`,
+        updatedAt: new Date(),
+      })
       .where("singletonKey", "=", "primary")
       .where("supersededEpoch", "is", null)
       .where((eb) =>

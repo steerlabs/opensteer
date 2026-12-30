@@ -1,5 +1,11 @@
 import { useSecondClock } from "./second-clock.js";
-import { useMessageHistory, useReplyHistory } from "@opensteer/client/react";
+import {
+  cloudComputerDiskWasFull,
+  cloudComputerDiskFullCode,
+  supportEmail,
+} from "@opensteer/control-plane-protocol";
+import { useNavigation } from "@react-navigation/native";
+import { useCloudDiskSettings, useMessageHistory, useReplyHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import { TranscriptRunContext } from "@opensteer/client/react";
@@ -2241,6 +2247,39 @@ function UsageLimitOutcome({ limit }: { readonly limit: ActiveUsageLimit }): Rea
   );
 }
 
+function CloudDiskHelp({ run }: { run: RunEntry }): ReactNode {
+  const scope = useContext(TaskScopeContext);
+  const settings = useCloudDiskSettings(scope?.hostClient ?? null, scope?.threadId ?? null, run);
+  const navigation = useNavigation();
+  const [mailUnavailable, setMailUnavailable] = useState(false);
+  return (
+    <View>
+      {settings && (
+        <Pressable accessibilityRole="link" onPress={() => navigation.navigate("CloudComputer")}>
+          <AppText role="secondaryMedium" tone="default">
+            Cloud Computer settings
+          </AppText>
+        </Pressable>
+      )}
+      <Pressable
+        accessibilityRole="link"
+        onPress={() => {
+          void Linking.openURL(`mailto:${supportEmail}`).catch(() => setMailUnavailable(true));
+        }}
+      >
+        <AppText role="secondaryMedium" tone="default">
+          Email support
+        </AppText>
+      </Pressable>
+      {mailUnavailable ? (
+        <AppText role="caption" tone="muted">
+          Copy the address above to write to us.
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 function RunOutcome(props: {
   /** A conversation says what happened to the reply, not to a run. */
   readonly conversation?: boolean;
@@ -2271,6 +2310,9 @@ function RunOutcome(props: {
             {message}
           </AppText>
         )}
+        {run.error?.code === cloudComputerDiskFullCode && message === cloudComputerDiskWasFull ? (
+          <CloudDiskHelp run={run} />
+        ) : null}
         {unproven && client !== null && threadId !== null ? (
           <View>
             <Pressable

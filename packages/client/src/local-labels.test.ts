@@ -45,6 +45,52 @@ const longHops = [
   { from: "America/Los_Angeles", to: "Asia/Tokyo" },
 ];
 
+describe("agentClockTime after travel and DST", () => {
+  it.each([...shortHops, ...longHops])(
+    "formats step times and workTrace ranges in arrival zone after $from → $to",
+    async ({ from, to }) => {
+      vi.stubEnv("TZ", from);
+      const retained = await import("./host/agent-work-trace.js");
+      // 05:05Z is 9:05 PM Jan 9 in LA, 12:05 AM Jan 10 in NY, 2:05 PM Jan 10 in Tokyo.
+      const midnightIso = "2027-01-10T05:05:00.000Z";
+      const laterIso = "2027-01-10T05:25:00.000Z";
+      const before = retained.agentClockTime(midnightIso);
+      const events = [operation("aop_1", midnightIso), operation("aop_2", laterIso)];
+      const single = retained.workTrace(events.slice(0, 1)).stretches[0]!;
+      const range = retained.workTrace(events).stretches[0]!;
+      expect(single.time).toBe(before);
+      expect(range.time).toBe(`${before}–${retained.agentClockTime(laterIso)}`);
+
+      vi.stubEnv("TZ", to);
+      vi.resetModules();
+      const fresh = await import("./host/agent-work-trace.js");
+      expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(to);
+      const expected = fresh.agentClockTime(midnightIso);
+      expect(expected).not.toBe(before);
+      expect(retained.agentClockTime(midnightIso)).toBe(expected);
+      expect(retained.agentClockTime("not-a-date")).toBe("");
+
+      const expectedTime = fresh.workTrace(events).stretches[0]?.time;
+      expect(expectedTime).toBe(`${expected}–${fresh.agentClockTime(laterIso)}`);
+      expect(retained.workTrace(events).stretches[0]?.time).toBe(expectedTime);
+      // Expanding a visit reads the same history row that was shown before travel.
+      expect(single.time).toBe(retained.agentClockTime(single.steps[0]!.startedAt));
+      expect(range.time).toBe(expectedTime);
+    },
+  );
+
+  it("formats step times accurately across DST spring-forward and fall-back", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    const mod = await import("./host/agent-work-trace.js");
+    // 06:30Z on 2027-03-14 is 1:30 AM EST (before 2 AM jump); 07:30Z is 3:30 AM EDT (after jump).
+    expect(mod.agentClockTime("2027-03-14T06:30:00.000Z")).toMatch(/1:30/u);
+    expect(mod.agentClockTime("2027-03-14T07:30:00.000Z")).toMatch(/3:30/u);
+    // 05:30Z on 2027-11-07 is 1:30 AM EDT; 06:30Z is 1:30 AM EST (repeated hour).
+    expect(mod.agentClockTime("2027-11-07T05:30:00.000Z")).toMatch(/1:30/u);
+    expect(mod.agentClockTime("2027-11-07T06:30:00.000Z")).toMatch(/1:30/u);
+  });
+});
+
 describe("conversationTimeLabel after travel and DST", () => {
   it.each(shortHops)(
     "matches a fresh module across $from → $to including midnight",

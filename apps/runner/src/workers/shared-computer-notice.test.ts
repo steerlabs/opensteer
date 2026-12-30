@@ -156,7 +156,7 @@ describe("sharedComputerNotice", () => {
         expect(notice).toContain(fact);
       expect(notice).not.toContain("cannot reach localhost");
       // Every Run on the computer reads it.
-      expect(notice.length).toBeLessThan(1_500);
+      expect(notice.length).toBeLessThan(1_650);
     },
   );
 

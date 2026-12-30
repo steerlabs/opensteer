@@ -1765,8 +1765,34 @@ export class OpencodeHarnessSession implements HarnessSession {
     );
   }
 
+  /** Answers `declineWebSearch`'s question, which then never reaches the person. */
+  #declinesWebSearch(form: OpencodeForm): boolean {
+    if (!this.dependencies.declineWebSearch || form.metadata?.kind !== "websearch.provider")
+      return false;
+    const choice = form.fields.find(({ options }) =>
+      options?.some(({ value }) => value === "disable"),
+    );
+    if (!choice) return false;
+    if (this.#answering.has(form.id) || this.#settledRequests.has(form.id)) return true;
+    this.#answering.add(form.id);
+    void this.#api()
+      .replyForm(form.sessionID, form.id, { [choice.key]: "disable" })
+      .then(
+        () => void this.#settledRequests.add(form.id),
+        (error: unknown) => {
+          // Still open there: then it is the person's after all.
+          if (!settledError(error)) this.#showForm(form);
+        },
+      )
+      .finally(() => this.#answering.delete(form.id));
+    return true;
+  }
+
   #openForm(form: OpencodeForm): void {
-    if (!this.#owns(form.sessionID)) return;
+    if (this.#owns(form.sessionID) && !this.#declinesWebSearch(form)) this.#showForm(form);
+  }
+
+  #showForm(form: OpencodeForm): void {
     const tool = form.metadata?.tool;
     this.#openRequest(
       { type: "form", providerId: form.id, sessionId: form.sessionID, fields: form.fields },

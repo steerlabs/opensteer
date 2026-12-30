@@ -1,7 +1,12 @@
-import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { isPlayableMedia, opensAsPage, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
   filePieceMaxBytes,
+  pageAddressMaxCount,
+  pageAddressMaxTotal,
+  pageAddressMaxLength,
+  type PageLinks,
   rpcSuccess,
   TranscriptFileContentSchema,
   fileOpenResponse,
@@ -22,6 +27,60 @@ import { AssetService } from "../assets/asset-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
 import { TranscriptFileAccess, type FileActor } from "./transcript-file-access.js";
 import { ComputerWoke, fileUnavailable } from "./rooted-file-reader.js";
+
+/** Read the same bounded text that goes to the viewer. No document URL is available for a local file. */
+function pageLinks(html: string): PageLinks {
+  const targets: string[] = [];
+  let base: string | undefined;
+  // Walk in document order, without entering template contents. A base can follow the first link.
+  const pending: DefaultTreeAdapterMap["node"][] = [parse(html, { scriptingEnabled: false })];
+  let nodes = 0;
+  while (pending.length) {
+    if (++nodes > 500_000) throw new Error("This page grows too large");
+    const node = pending.pop()!;
+    if ("tagName" in node) {
+      const href = node.attrs.find((attr) => attr.name === "href" && !attr.prefix)?.value;
+      if (node.tagName === "base" && node.namespaceURI === "http://www.w3.org/1999/xhtml") {
+        base ??= href;
+      } else if (node.tagName === "a" || node.tagName === "area") {
+        const value =
+          href ?? node.attrs.find((attr) => attr.name === "href" && attr.prefix === "xlink")?.value;
+        if (value !== undefined) targets.push(value);
+      }
+    }
+    if ("childNodes" in node)
+      for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]!);
+  }
+
+  const root = base && URL.parse(base);
+  const webBase = root && /^https?:$/u.test(root.protocol) ? root.href : undefined;
+  let tooLong = (webBase?.length ?? 0) > pageAddressMaxLength;
+  const origin = tooLong ? undefined : webBase;
+  // Keep only the displayed strings. Resolving many short paths can repeat a long base.
+  const addresses = new Set<string>();
+  let more = 0;
+  let remaining = pageAddressMaxTotal;
+  for (const target of targets) {
+    if (target.length > pageAddressMaxLength) {
+      tooLong = true;
+      continue;
+    }
+    const url = URL.parse(target, origin);
+    if (!url || !/^https?:$/u.test(url.protocol) || url.username || url.password) continue;
+    // The URL serializer shows the real ASCII host and escapes directional marks in the path.
+    const address = url.href;
+    if (address.length > pageAddressMaxLength) {
+      tooLong = true;
+      continue;
+    }
+    if (addresses.has(address)) continue;
+    if (addresses.size < pageAddressMaxCount && address.length <= remaining) {
+      addresses.add(address);
+      remaining -= address.length;
+    } else more++;
+  }
+  return { addresses: [...addresses], more, tooLong };
+}
 
 async function onceAwake<T>(read: () => Promise<T>): Promise<T> {
   try {
@@ -90,7 +149,7 @@ export class TranscriptFiles {
         { maxBytes: transcriptFilePreviewMaxBytes },
         signal,
       );
-      let preview: { kind: "download" } | { kind: "text"; text: string; truncated: boolean } = {
+      let preview: Extract<TranscriptFileOpen, { status: "ok" }>["preview"] = {
         kind: "download",
       };
       if (!bytes.includes(0) && !bytes.some((b) => b < 32 && ![9, 10, 12, 13].includes(b))) {
@@ -98,8 +157,9 @@ export class TranscriptFiles {
           const decoder = new TextDecoder("utf-8", { fatal: true });
           const text = decoder.decode(bytes, { stream: metadata.truncated });
           preview = { kind: "text", text, truncated: metadata.truncated };
+          if (opensAsPage(f)) preview.pageLinks = pageLinks(text);
         } catch {
-          /* Binary and invalid UTF-8 are download-only. */
+          /* Invalid UTF-8 stays download-only. If link parsing fails, keep the text. */
         }
       }
       return fileOpenResponse(input).parse({ status: "ok", ...f, preview });

@@ -22,6 +22,7 @@ function client(answer: (url: URL, init: RequestInit) => Response) {
     auth: string | null;
     offers?: string;
     ahead?: string | undefined;
+    aiPlans?: string | undefined;
     body: unknown;
   }[] = [];
   const fetch = (async (input: URL, init: RequestInit) => {
@@ -33,7 +34,11 @@ function client(answer: (url: URL, init: RequestInit) => Response) {
       auth: headers.get("authorization"),
       ...(offers === null
         ? {}
-        : { offers, ahead: headers.get("x-opensteer-copies-ahead") ?? undefined }),
+        : {
+            offers,
+            ahead: headers.get("x-opensteer-copies-ahead") ?? undefined,
+            aiPlans: headers.get("x-opensteer-reads-ai-plans") ?? undefined,
+          }),
       body: typeof init.body === "string" ? JSON.parse(init.body) : (init.body ?? null),
     });
     return answer(input, init);
@@ -79,6 +84,7 @@ describe("MainComputerAccountClient", () => {
         // Beside the body: an earlier Account refuses a lease whose body says more than this.
         offers: "1",
         ahead: "1",
+        aiPlans: "1",
         body: {
           deploymentId,
           hostInstanceId,

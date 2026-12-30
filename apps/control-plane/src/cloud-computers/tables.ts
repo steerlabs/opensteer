@@ -17,7 +17,19 @@ export type BillingStatus =
 export interface CloudComputerTable {
   /** Holds the cloud browser of somebody without a computer; see browser-only.ts. */
   browserOnly: Generated<boolean>;
+  accountStopped: Generated<boolean>;
+  accessChange: Generated<"cut" | "resume" | null>;
   personalLinux: Generated<boolean>;
+  /**
+   * It runs its own browser beside its Home, and has none at the browser service. Said once, with its
+   * first boot answer, and never taken back: the person's sign-ins are in it.
+   */
+  ownBrowser: Generated<boolean>;
+  /**
+   * Given in the preview: it has the browser beside its Home or none, and never one at the browser
+   * service. Said when it is made, and never taken back.
+   */
+  noHostedBrowser: Generated<boolean>;
   timeZone: Generated<string | null>;
   workspaceAllocated: Generated<boolean>;
   diskSnapshots: Generated<boolean>;
@@ -43,6 +55,8 @@ export interface CloudComputerTable {
   sealedHostCredential: string | null;
   claimError: string | null;
   readinessStartedAt: Timestamp;
+  /** An accepted start request, independent of the clock for an outage. */
+  startRequestedAt: Generated<Date | null>;
   phase: CloudComputerReport["phase"];
   providerServerId: string | null;
   providerServerRef: Generated<GoogleComputeServerRef | null>;
@@ -116,6 +130,8 @@ export interface CloudComputerHealthTable {
 
 /** Releases of the public list this Account looked at; see home-releases.ts. */
 export interface HomeReleaseTable {
+  /** Last update alarm by computer for this build, kept out of the release itself. */
+  updateAlarms: ColumnType<Record<string, string>, string | undefined, string>;
   version: string;
   /** Null for one that is held or refused before it was ever named. */
   release: ColumnType<unknown, string | null, string | null>;

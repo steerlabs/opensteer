@@ -11,7 +11,12 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useAgentView, useHostSelector, useMinuteClock } from "@opensteer/client/react";
+import {
+  useAgentView,
+  useHeldTouch,
+  useHostSelector,
+  useMinuteClock,
+} from "@opensteer/client/react";
 import { AgentConnectionIdSchema, type AgentLivePlace, type TabId } from "@opensteer/core";
 import { useHeaderHeight } from "@react-navigation/elements";
 import {
@@ -93,7 +98,8 @@ function AgentView(props: {
   const sides = useCenteredContentInsets();
   const minute = useMinuteClock(true);
   const today = new Date(minute);
-  const view = useAgentView(host, connectionId, { requestId });
+  const [touched, touches] = useHeldTouch();
+  const view = useAgentView(host, connectionId, { requestId, touched });
   const { agents, asks, connection, dock, history } = view;
   const distinction = connection
     ? (connectedAgentDistinctions(agents.connections ?? []).get(connectionId) ?? null)
@@ -253,6 +259,7 @@ function AgentView(props: {
       <AgentDockBar
         disclosure={view.disclosure}
         busy={view.controlBusy}
+        touched={touched}
         distinction={distinction}
         dock={dock}
         // What Stop or Resume came to when it did not go through; a list that could not be read
@@ -271,7 +278,7 @@ function AgentView(props: {
 
   return (
     <Screen edgeToEdge>
-      <ComposerDockLayout avoidKeyboard={false} dock={dockBar}>
+      <ComposerDockLayout avoidKeyboard={false} dock={<View {...touches}>{dockBar}</View>}>
         {(clearance) => (
           <ScrollView
             automaticallyAdjustsScrollIndicatorInsets={false}

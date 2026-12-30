@@ -208,6 +208,7 @@ const HostEnvironmentSchema = z.object({
     ),
   OPENSTEER_MESSAGING_DEMAND_TOKEN: optionalEnrollmentToken,
   OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN: optionalRunnerEnrollmentToken,
+  OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN: optionalRunnerEnrollmentToken,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_LIFETIME_SECONDS: positiveInteger(24 * 60 * 60),
   OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: optionalLocalOwnerClaimToken,
   OPENSTEER_LOCAL_PASSWORD_ENABLED: booleanValue(true),
@@ -380,6 +381,11 @@ export interface HostConfig {
    */
   readonly initialMainRunnerEnrollmentToken?: string | undefined;
   /**
+   * The one-use enrollment of the browser that runs beside a Cloud Computer's Home. The device it
+   * makes can lend that browser and do nothing else.
+   */
+  readonly initialBrowserRunnerEnrollmentToken?: string | undefined;
+  /**
    * How long a Run's execution lease lasts without renewal. It is the grace a
    * Runner has to reconnect after a network blip or a Host restart.
    */
@@ -538,6 +544,9 @@ export function assertHostConfigInvariants(config: HostConfig): void {
   if (config.initialMainRunnerEnrollmentToken !== undefined && !networkedPersonal) {
     throw new Error("A configured Main Runner enrollment is only for a networked Personal Host");
   }
+  if (config.initialBrowserRunnerEnrollmentToken !== undefined && !config.managedHome) {
+    throw new Error("A configured browser enrollment is only for a Cloud Computer's Home");
+  }
   if (config.webDistribution) {
     if (
       config.mode !== "production" ||
@@ -570,6 +579,7 @@ export function assertHostConfigInvariants(config: HostConfig): void {
 
 /** Secrets a production Host never takes from its process environment. */
 const secretsReadFromFilesOnly = new Set<string>([
+  "OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN",
   "OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN",
   "OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET",
 ]);
@@ -589,6 +599,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     "OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN",
     "OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST",
     "OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN",
+    "OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN",
     "OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET",
     "OPENSTEER_PROBLEM_REPORTS_TOKEN",
   ] as const) {
@@ -782,6 +793,12 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
       ? {}
       : {
           initialMainRunnerEnrollmentToken: parsed.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN,
+        }),
+    ...(parsed.OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN === undefined
+      ? {}
+      : {
+          initialBrowserRunnerEnrollmentToken:
+            parsed.OPENSTEER_INITIAL_BROWSER_RUNNER_ENROLLMENT_TOKEN,
         }),
     executionLeaseMs: parsed.OPENSTEER_EXECUTION_LEASE_SECONDS * 1_000,
     maxConcurrentDispatches: parsed.OPENSTEER_MAX_CONCURRENT_DISPATCHES,

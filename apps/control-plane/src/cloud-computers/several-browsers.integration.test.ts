@@ -22,8 +22,10 @@ integration("Several cloud browsers of one computer", () => {
     if (call.path === "/first" && call.body.agentWho) return { provisioned: true };
     return { url: `https://browsers.example/${"browser" in call.body ? call.body.browser : ""}` };
   });
+  const source = vi.fn<() => Promise<{ accountId: string; deploymentId: string }>>();
   const f = cloudComputerFixture({
     workspaces: {
+      browserSourceOwner: source,
       views: async () => new Map(),
       change: async () => {},
       browserController: controller,
@@ -414,6 +416,7 @@ integration("Several cloud browsers of one computer", () => {
     await h.add();
     expect(await h.ask("open", { ...person(), browserId: h.second })).toEqual(url(h.second));
     await runCloudComputerOperator(cloud, ["suspend", h.id, "Its browser is on its way"]);
+    source.mockResolvedValue({ accountId: h.account.id, deploymentId: h.deploymentId });
     const arriving = randomUUID();
     const { key } = await browsers.takeOver(h.id, arriving);
     const { allocation } = await db

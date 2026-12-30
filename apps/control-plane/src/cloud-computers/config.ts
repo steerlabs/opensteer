@@ -1,17 +1,22 @@
+import { includedWindow } from "./included-ai.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { heartbeatUrl } from "@opensteer/shared/heartbeat";
 import {
   CloudComputerHostnameSchema,
+  CloudComputerIdSchema,
   CloudComputerLocationSchema,
   CloudComputerPlanSchema,
   CloudComputerRegionSchema,
 } from "@opensteer/control-plane-protocol";
+import { aiPlanMakers, IncludedEndpoint } from "@opensteer/core";
 import { z } from "zod";
 import { HomeReleaseSchema, RestoreReadSchema } from "./home-releases.js";
 
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
+/** The machines with room for a browser beside the Home. */
+export const ownBrowserMachines = new Set(["e2-standard-2", "n2d-standard-2", "n2-standard-2"]);
 
 /** Resolve settings staged by the Account deployment's optional runtime secret mount. */
 export function withManagedHomeConfigFiles(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -73,6 +78,72 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const payments = sales !== "closed" || has("STRIPE_SECRET_KEY");
   const stripe = (key: string, schema: z.ZodType<string>, unset: string) =>
     payments ? read(key, schema) : unset;
+  // Set: a Cloud Computer costs its person nothing until that day, optionally with a daily
+  // amount for extra computers, and people can get in line for one.
+  const preview = has("PREVIEW_JSON")
+    ? read(
+        "PREVIEW_JSON",
+        json.pipe(
+          z.strictObject({
+            /** Computers made before this day are none of it, and say nothing of it. */
+            from: z.iso.date(),
+            freeUntil: z.iso.date(),
+            extraUsdADay: z.number().int().positive().max(1_000).optional(),
+            /** Where people write to: {CONTACT} in the text they agree to. */
+            contact: z.email(),
+          }),
+        ),
+      )
+    : undefined;
+  const arrivalsOff = has("ARRIVALS_OFF") && read("ARRIVALS_OFF", z.enum(["", "0", "1"])) === "1";
+  if (arrivalsOff && !preview)
+    throw new Error(`${prefix}ARRIVALS_OFF needs ${prefix}PREVIEW_JSON for its day`);
+  // The makers whose plan nobody can newly sign in to on a Cloud Computer made since `from` above,
+  // by their names with commas. Homes hear of a change with their next lease, within five minutes.
+  // It needs that day, so it can't outlive it in silence: without the day the Account won't start.
+  const aiPlansOff = has("AI_PLANS_OFF")
+    ? read(
+        "AI_PLANS_OFF",
+        z
+          .string()
+          .transform((value) =>
+            value
+              .split(",")
+              .map((maker) => maker.trim())
+              .filter(Boolean),
+          )
+          .pipe(z.array(z.enum(aiPlanMakers))),
+      )
+    : [];
+  if (aiPlansOff.length && !preview)
+    throw new Error(`${prefix}AI_PLANS_OFF needs ${prefix}PREVIEW_JSON for its day`);
+  const setTo = (key: string) => has(key) && read(key, z.enum(["true", "false"])) === "true";
+  const personalLinux = setTo("PERSONAL_LINUX");
+  const ownBrowser = setTo("OWN_BROWSER");
+  // Beside a Runner there is no room for it on the Home's machine.
+  if (ownBrowser && !personalLinux)
+    throw new Error(`${prefix}OWN_BROWSER needs ${prefix}PERSONAL_LINUX`);
+  const serverType = read("SERVER_TYPE", CloudComputerLocationSchema);
+  // Everybody who is given one agrees to a text that names their browser.
+  if (ownBrowser && preview && !ownBrowserMachines.has(serverType))
+    throw new Error(
+      `${prefix}OWN_BROWSER needs a ${prefix}SERVER_TYPE with room for it: ${[...ownBrowserMachines].join(", ")}`,
+    );
+  const relay = has("INCLUDED_AI_JSON")
+    ? read(
+        "INCLUDED_AI_JSON",
+        z.union([
+          z.literal(""),
+          json.pipe(
+            IncludedEndpoint.extend({
+              signingSecret: z.string().regex(/^[0-9a-f]{64}$/u),
+            }),
+          ),
+        ]),
+      )
+    : undefined;
+  if (relay && !preview) throw new Error("Included AI needs preview dates");
+  if (relay && !personalLinux) throw new Error("Included AI needs personal Linux computers");
   const region = read("REGION", CloudComputerLocationSchema);
   const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
   const appsDomain = has("APPS_DOMAIN")
@@ -88,23 +159,29 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ),
     domain,
     ...(appsDomain !== undefined ? { appsDomain } : {}),
+    ...(arrivalsOff && preview ? { arrivalsFrom: new Date(preview.from) } : {}),
     appsDomainTrial: appsDomain !== undefined && appsDomainTrial,
     region,
     ...(has("REGION_LABEL")
       ? { regionLabel: read("REGION_LABEL", CloudComputerRegionSchema.shape.label) }
       : {}),
-    serverType: read("SERVER_TYPE", CloudComputerLocationSchema),
+    serverType,
     // This is an Account product contract. The deployment provider, cluster,
     // image allowlist and network policies stay outside the client tree.
-    ...(has("PERSONAL_LINUX") && read("PERSONAL_LINUX", z.enum(["true", "false"])) === "true"
-      ? { personalLinux: true as const }
-      : {}),
+    ...(personalLinux ? { personalLinux: true as const } : {}),
+    // A computer that first starts while this is set runs its own browser and gets none at the
+    // hosted browser service. One that has a browser there keeps it. One given in the preview gets
+    // none there either way: without this it has no browser.
+    ...(ownBrowser ? { ownBrowser: true as const } : {}),
     // Setting zero drains new purchases. Omitting the setting keeps legacy operators on
     // their reserved repository pool. A paid checkout always keeps its recorded mode.
     ...(has("SNAPSHOT_CAPACITY")
       ? { snapshotCapacity: read("SNAPSHOT_CAPACITY", integer(0, 1_000_000)) }
       : {}),
     release,
+    ...(has("RELEASE_HOLDERS_JSON")
+      ? { releaseHolders: read("RELEASE_HOLDERS_JSON", json.pipe(z.array(CloudComputerIdSchema))) }
+      : {}),
     // Set: this Account follows the public list of Betas by itself, up to what this says.
     ...(has("RESTORE_READ_JSON")
       ? { restoreRead: read("RESTORE_READ_JSON", json.pipe(RestoreReadSchema)) }
@@ -150,6 +227,27 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ),
     },
     sales,
+    // Defaults for a new gift. Existing computers keep their own browser setting.
+    ...(preview
+      ? {
+          preview: {
+            ...preview,
+            ...(relay ? { includedAi: true } : {}),
+            ...(ownBrowser ? { ownBrowser: true } : {}),
+          },
+        }
+      : {}),
+    ...(relay && preview
+      ? {
+          includedAi: {
+            ...relay,
+            ...includedWindow(preview),
+          },
+        }
+      : {}),
+    ...(aiPlansOff.length && preview
+      ? { aiPlansOff: { makers: aiPlansOff, from: new Date(preview.from) } }
+      : {}),
     /** Whether Stripe is set up. */
     payments,
     /**

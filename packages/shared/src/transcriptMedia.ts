@@ -13,12 +13,41 @@ export const transcriptMediaTypes = {
   opus: "audio/ogg",
   pdf: "application/pdf",
 } as const;
-export const visualMediaType = "application/vnd.opensteer.visual+html";
+export const visualMediaType = "application/vnd.opensteer.visual+html" as const;
 export function embeddedMediaType(path: string) {
   const extension = /\.([a-z0-9]+)$/iu.exec(path)?.[1]?.toLowerCase();
   return extension && Object.hasOwn(transcriptMediaTypes, extension)
     ? transcriptMediaTypes[extension as keyof typeof transcriptMediaTypes]
     : null;
+}
+const pageMaxBytes = 2 * 1024 * 1024;
+/** A web page among the person's files. It opens as one, and runs nothing. */
+export const opensAsPage = (file: { readonly mediaType: string; readonly sizeBytes: number }) =>
+  file.mediaType === "text/html" && file.sizeBytes > 0 && file.sizeBytes <= pageMaxBytes;
+/** Whether such a page was written to do more than stand there. Data in a script tag does nothing. */
+export const pageHasScripts = (html: string) =>
+  /<script\b(?![^<>]*\btype\s*=\s*["']?[\w/+.-]*(?:json|template))|<[a-z][^<>]*\son[a-z]+\s*=/iu.test(
+    html,
+  );
+export const pageWithoutScripts =
+  "Shown without its scripts. If it should do more, ask your agent to show it in the conversation.";
+export const pageLinkHelp = "Links don't open in here.";
+export function pageLinkSummary(
+  links: {
+    readonly addresses: readonly string[];
+    readonly more: number;
+    readonly tooLong?: boolean | undefined;
+  },
+  truncated: boolean,
+): string {
+  return [
+    truncated ? "Links from the first part of this page." : "",
+    links.more ? `… and ${links.more} more.` : "",
+    links.tooLong ? "Some addresses were too long to show." : "",
+    !links.addresses.length && !links.tooLong ? "No web links found." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 export const isPlayableMedia = (type: string) =>
   Object.values<string>(transcriptMediaTypes).includes(type);

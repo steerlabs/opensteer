@@ -4,7 +4,7 @@ import {
   LinuxWorkspaceChangeRequestSchema,
   restartDetail,
   sizeView,
-  workersDayDetail,
+  updateRestartNotice,
   workersDayTitle,
   workersTitle,
   workersView,
@@ -100,7 +100,8 @@ export function linuxSettings(input: {
   const { id, path, workspace, summary } = input;
   const size = sizeView(workspace, summary === "given");
   const extra = workersView(workspace, summary);
-  if (!size && !extra) return "";
+  const update = updateRestartNotice(workspace);
+  if (!size && !extra && !update) return "";
 
   // The revision its person saw goes along, so a change never lands on a computer that is another.
   const form = (fields: Fields, content: string) => {
@@ -169,14 +170,15 @@ export function linuxSettings(input: {
         .map((usd) => `<option value="${usd}"${usd === now ? " selected" : ""}>$${usd}</option>`)
         .join("");
       const pick = `<label class="field"><select name="usd" aria-label="${escapeHtml(workersDayTitle)}">${options}</select></label><button class="btn" type="submit">Save</button>`;
-      rows.push(setting(workersDayTitle, workersDayDetail, form({ action: "worker-day" }, pick)));
+      rows.push(setting(workersDayTitle, extra.day.detail, form({ action: "worker-day" }, pick)));
     }
     if (extra.warning && extra.change)
       confirmations.push(confirm("Turn off extra computers", extra.warning, extra.change));
   }
   return `<section class="stack" aria-labelledby="${linuxSettingsAnchor}">
     <h2 class="section-title" id="${linuxSettingsAnchor}">Size and extra computers</h2>
-    <ul class="panel">${rows.join("")}</ul>
+    ${rows.length ? `<ul class="panel">${rows.join("")}</ul>` : ""}
+    ${update ? `<p class="lead" role="status">${escapeHtml(update)}</p>` : ""}
     ${confirmations.join("")}
   </section>`;
 }

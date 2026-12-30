@@ -13,21 +13,29 @@ import type { BrowserPageFonts } from "@opensteer/shared/browserPage";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { parseForm, requireExactOrigin } from "../portal/browser-http.js";
-import { browserPagePolicyWithScript, sendBrowserPage } from "../portal/pages.js";
+import { browserPagePolicyWithScript, sendBrowserPage, type SignInLinks } from "../portal/pages.js";
 import type { PortalSession } from "../portal/portal-sessions.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { agreementFor } from "./before-you-start.js";
 import { readLinuxForm } from "./portal-linux-settings.js";
 import {
   cloudComputerActionPortalPath,
+  cloudComputerAgreementBody,
+  cloudComputerAgreePortalPath,
   cloudComputerBillingPortalPath,
   cloudComputerCheckoutBody,
   cloudComputerCheckoutPortalPath,
   cloudComputerLandingBody,
+  cloudComputerLineBody,
+  cloudComputerLinePortalPath,
+  cloudComputerOtherAddressBody,
   cloudComputerPortalPath,
   cloudComputerPaymentBody,
   cloudComputerRefusal,
   cloudComputerSettingsAnchor,
   cloudComputerSetupBody,
+  cloudComputerStartBody,
+  cloudComputerStartPortalPath,
   cloudComputerUnavailableBody,
   cloudComputerWorkspaceAnchor,
   cloudComputerWorkspacePortalPath,
@@ -36,6 +44,7 @@ import {
   type CloudComputerRefusal,
 } from "./portal-pages.js";
 import type { CloudComputerStore } from "./store.js";
+import { waitingLine } from "./waiting-line.js";
 
 /** How often a page still being set up asks the browser to load it again, in seconds. */
 export const cloudComputerPreparingRefreshSeconds = 5;
@@ -51,6 +60,14 @@ const CheckoutFormSchema = z.strictObject({
 const ActionFormSchema = z.strictObject({ id: z.string().max(64) });
 const DeleteFormSchema = z.strictObject({ id: z.string().max(64), confirm: z.string().max(64) });
 const CheckoutQuerySchema = z.object({ checkout: z.uuid().optional() }).loose();
+const AgreeFormSchema = z.strictObject({ version: z.string().max(64) });
+const LineFormSchema = z.strictObject({ action: z.enum(["join", "leave"]) });
+const manageQuery = "manage";
+/** On the link in an invitation's mail. It says only that the person came by one. */
+const invitedQuery = "invited";
+const asks = (request: FastifyRequest, query: string) =>
+  Object.hasOwn((request.query ?? {}) as object, query);
+const cameInvited = (request: FastifyRequest) => asks(request, invitedQuery);
 
 /**
  * The Opensteer website's Cloud Computer pages, over the same store as the Account API.
@@ -64,6 +81,12 @@ export function registerCloudComputerPortal(
     /** The account page, each page's way back. */
     readonly accountPath: string;
     readonly cloudComputers: CloudComputerStore | undefined;
+    /** The page for one that was just started and doesn't answer yet; null for any other. */
+    readonly starting?: (
+      reply: FastifyReply,
+      session: PortalSession,
+      computer: CloudComputerView,
+    ) => Promise<string | null>;
     /** Where this person opens a Home, found by its pinned deployment; null when unknown. */
     readonly openHome?: (
       account: ControlPlaneAccountId,
@@ -76,7 +99,11 @@ export function registerCloudComputerPortal(
       request: FastifyRequest,
       reply: FastifyReply,
     ) => Promise<PortalSession | undefined>;
+    /** The sign-ins offered, for the first page's own buttons. */
+    readonly signIn: Omit<SignInLinks, "returnPath" | "signInPath">;
     readonly signInPath: string;
+    /** Where Opensteer for a person's own computer downloads from. */
+    readonly downloadUrl: string | undefined;
     /** Signing this browser out, where "Switch account" posts. */
     readonly signOutPath: string;
   },
@@ -103,11 +130,109 @@ export function registerCloudComputerPortal(
         title: titles,
       });
     }
+    if (cloudComputers.preview && !session)
+      return sendBrowserPage(reply, {
+        body: cloudComputerStartBody({
+          preview: cloudComputers.preview,
+          signIn: signInTo(cameInvited(request)),
+        }),
+        fonts,
+        title: titles,
+      });
+    if (cloudComputers.preview && session && !purchase) {
+      const account = accountOf(session);
+      if (!asks(request, manageQuery) && (await mustAgree(cloudComputers, account)))
+        return reply.redirect(cloudComputerAgreePortalPath, 303);
+      const [computers, offer] = await Promise.all([
+        cloudComputers.listForAccount(account),
+        cloudComputers.offerFor(account),
+      ]);
+      // While an earlier one is still being deleted, how far that is comes first.
+      const deletion = computers[0]?.deletion;
+      const deleting = deletion !== undefined && !deletion.storedBackupDataRemovedAt;
+      if (!currentComputer(computers) && !deleting && !offer)
+        return cameInvited(request)
+          ? sendBrowserPage(reply, {
+              body: cloudComputerOtherAddressBody({
+                account: pageAccount(session),
+                signIn: signInTo(true),
+              }),
+              fonts,
+              title: titles,
+            })
+          : renderLine(reply, cloudComputers, session);
+    }
     return renderLanding(reply, cloudComputers, session, {
       refusal: null,
+      followStart: !asks(request, manageQuery),
       setupId: purchase?.status === "completed" ? purchase.setupId : null,
       notice: purchase?.status === "completed" ? cloudWords("cloud.web.checkout.paid") : null,
     });
+  });
+
+  // Back from a sign-in on the first page: `/` opens their computer, or shows it being made.
+  app.get(cloudComputerStartPortalPath, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    const page = `${cloudComputerPortalPath}${cameInvited(request) ? `?${invitedQuery}` : ""}`;
+    if (!session) return reply.redirect(page, 303);
+    const current = currentComputer(await cloudComputers.listForAccount(accountOf(session)));
+    // One that waits beside an Opensteer of theirs says so on its own page.
+    return reply.redirect(current && current.status !== "waiting-for-opensteer" ? "/" : page, 303);
+  });
+
+  app.get(cloudComputerAgreePortalPath, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    if (!session) return signIn(reply, cloudComputerAgreePortalPath);
+    const standing = await cloudComputers.beforeStart(accountOf(session));
+    const preview = standing && (await cloudComputers.previewOf(standing.id));
+    if (
+      !preview ||
+      standing.agreedTo === agreementFor(preview.includedAi, preview.ownBrowser).version
+    )
+      return reply.redirect("/", 303);
+    return sendBrowserPage(reply, {
+      body: cloudComputerAgreementBody({ account: pageAccount(session), preview }),
+      fonts,
+      title: titles,
+    });
+  });
+
+  app.post(cloudComputerAgreePortalPath, { bodyLimit: 256 }, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    requireExactOrigin(request, portalOrigin.origin);
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    if (!session) return signIn(reply, cloudComputerAgreePortalPath);
+    const { version } = AgreeFormSchema.parse(parseForm(request.body));
+    const account = accountOf(session);
+    const standing = await cloudComputers.beforeStart(account);
+    if (!standing) return reply.redirect("/", 303);
+    // Nobody agrees to a text they weren't shown: after a new one, the page comes again.
+    const { preview } = cloudComputers;
+    if (version !== agreementFor(preview?.includedAi, standing.ownBrowser).version)
+      return reply.redirect(cloudComputerAgreePortalPath, 303);
+    await cloudComputers.browserOnly.agree(account, version, standing.given);
+    return reply.redirect("/", 303);
+  });
+
+  app.post(cloudComputerLinePortalPath, { bodyLimit: 256 }, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    requireExactOrigin(request, portalOrigin.origin);
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    if (!session) return signIn(reply, cloudComputerPortalPath);
+    const { action } = LineFormSchema.parse(parseForm(request.body));
+    if (cloudComputers.preview)
+      await waitingLine(cloudComputers)?.stand(accountOf(session), action === "join");
+    return reply.redirect(cloudComputerPortalPath, 303);
   });
 
   app.get(cloudComputerCheckoutPortalPath, async (request, reply) => {
@@ -198,6 +323,8 @@ export function registerCloudComputerPortal(
       requireExactOrigin(request, portalOrigin.origin);
       const session = await readSession(request, reply);
       if (!session) return signIn(reply, cloudComputerPortalPath);
+      if (await mustAgree(cloudComputers, accountOf(session)))
+        return reply.redirect(cloudComputerAgreePortalPath, 303);
       const { id, power, request: change } = readLinuxForm(parseForm(request.body));
       try {
         // Every change uses the revision the owner saw. Never retry against a
@@ -206,13 +333,7 @@ export function registerCloudComputerPortal(
       } catch (error) {
         if (!(error instanceof ControlPlaneError)) throw error;
         return renderLanding(reply.code(error.status), cloudComputers, session, {
-          refusal: {
-            sentence:
-              error.code === "conflict"
-                ? "Linux changed or isn’t ready for that request."
-                : "We couldn’t confirm the change to Linux.",
-            next: "Check the latest status before trying again.",
-          },
+          refusal: (state) => workspaceRefusal(error, id, state),
           notice: null,
         });
       }
@@ -243,10 +364,14 @@ export function registerCloudComputerPortal(
         parsed.confirm?.trim().toLowerCase() !== cloudWords("cloud.delete.word")
       )
         return renderLanding(reply.code(400), cloudComputers, session, {
-          refusal: {
+          refusal: (state) => ({
             sentence: cloudWords("cloud.web.typeWord"),
-            next: cloudWords("cloud.delete.body"),
-          },
+            next: cloudWords(
+              state.kind === "computer" && state.computer.given
+                ? "cloud.delete.given"
+                : "cloud.delete.body",
+            ),
+          }),
           notice: null,
         });
       try {
@@ -268,9 +393,14 @@ export function registerCloudComputerPortal(
     store: CloudComputerStore,
     session: PortalSession | undefined,
     input: {
-      readonly refusal: CloudComputerRefusal | null;
+      readonly refusal:
+        | CloudComputerRefusal
+        | null
+        | ((state: CloudComputerLanding) => CloudComputerRefusal | null);
       readonly notice: string | null;
       readonly setupId?: string | null;
+      /** Shows the start of one just resumed, not its settings. */
+      readonly followStart?: boolean;
     },
   ): Promise<string | FastifyReply> {
     let state: CloudComputerLanding;
@@ -287,6 +417,9 @@ export function registerCloudComputerPortal(
       const computers = await store.listForAccount(account);
       const current = currentComputer(computers);
       if (store.salesClosed && computers.length === 0) return unavailable(reply);
+      const starting =
+        current && input.followStart ? await options.starting?.(reply, session, current) : null;
+      if (starting) return starting;
       const setUpNow =
         current && current.id === input.setupId && !current.adoptsDeploymentId ? current : null;
       // Set up before its buyer came back: the same front door opens it at once.
@@ -316,6 +449,7 @@ export function registerCloudComputerPortal(
             kind: "offer",
             plan: await store.offerFor(account),
             deleted: computers[0]?.status === "deleted",
+            ...(computers[0]?.given ? { given: true as const } : {}),
             ...(computers[0]?.deletion ? { deletion: computers[0].deletion } : {}),
           };
     }
@@ -335,11 +469,38 @@ export function registerCloudComputerPortal(
       body: cloudComputerLandingBody({
         account: session ? pageAccount(session) : null,
         state,
+        preview: state.kind === "computer" ? await store.previewOf(state.computer.id) : null,
         ...input,
+        refusal: typeof input.refusal === "function" ? input.refusal(state) : input.refusal,
       }),
       fonts,
       title: titles,
     });
+  }
+
+  async function renderLine(
+    reply: FastifyReply,
+    store: CloudComputerStore,
+    session: PortalSession,
+  ): Promise<string> {
+    const line = waitingLine(store);
+    return sendBrowserPage(reply, {
+      body: cloudComputerLineBody({
+        account: pageAccount(session),
+        downloadUrl: options.downloadUrl ?? null,
+        place: line ? await line.place(accountOf(session)) : "closed",
+      }),
+      fonts,
+      title: titles,
+    });
+  }
+
+  function signInTo(invited: boolean): SignInLinks {
+    return {
+      ...options.signIn,
+      returnPath: `${cloudComputerStartPortalPath}${invited ? `?${invitedQuery}` : ""}`,
+      signInPath: options.signInPath,
+    };
   }
 
   async function open(account: ControlPlaneAccountId, computer: CloudComputerView) {
@@ -402,6 +563,19 @@ export function registerCloudComputerPortal(
   }
 }
 
+/** Whether the text of now comes before this person's computer; see `agreementFor`. */
+export async function mustAgree(
+  store: Pick<CloudComputerStore, "beforeStart" | "preview">,
+  accountId: ControlPlaneAccountId,
+): Promise<boolean> {
+  const { preview } = store;
+  const standing = await store.beforeStart(accountId);
+  return (
+    standing !== null &&
+    standing.agreedTo !== agreementFor(preview?.includedAi, standing.ownBrowser).version
+  );
+}
+
 /** The person's one Cloud Computer: the newest that isn't deleted. */
 function currentComputer(
   computers: readonly CloudComputerView[],
@@ -412,6 +586,35 @@ function currentComputer(
         computer.status !== "deleted",
     ) ?? null
   );
+}
+
+function workspaceRefusal(
+  error: ControlPlaneError,
+  id: string,
+  state: CloudComputerLanding,
+): CloudComputerRefusal | null {
+  const next = "Check the latest status before trying again.";
+  if (error.code !== "conflict")
+    return { sentence: "We couldn’t confirm the change to Linux.", next };
+  const { message } = error;
+  // The refreshed page already shows this sentence beside the computer's status.
+  if (
+    state.kind === "computer" &&
+    state.computer.id === id &&
+    state.computer.status === "ready" &&
+    state.computer.workspace?.trafficNotice === message
+  )
+    return null;
+  // Providers also use conflict for internal details. Only these public limits can be quoted.
+  const known =
+    /^Extra computers can cost up to \$[0-9]{1,4} a day here\. Choose that or less\.$/u.test(
+      message,
+    ) ||
+    /^This computer can have up to [0-9]{1,3} GB of memory here\.$/u.test(message) ||
+    message ===
+      "This computer can't be kept running here. It sleeps when nothing is at work and wakes by itself when you need it." ||
+    message === "We can't measure anybody's traffic right now. Until we can, nothing new starts.";
+  return { sentence: known ? message : "Linux changed or isn’t ready for that request.", next };
 }
 
 /** A refusal the store wrote for people, with what to do next; anything else is thrown on. */

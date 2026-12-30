@@ -1,7 +1,13 @@
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
+import {
+  dispatchRefusal,
+  includedProfile,
+  includedUnavailable,
+  type Policy as IncludedPolicy,
+} from "./included-ai.js";
 import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { sendBackgroundWorkStops } from "./background-work.js";
-import { promptCacheExpiresAt } from "@opensteer/core";
+import { findModel, includedAiProvider, promptCacheExpiresAt } from "@opensteer/core";
 import {
   agentsOffMessage,
   environmentAgentsOff,
@@ -190,6 +196,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
   readonly #executionLeaseMs: number;
   readonly #executionNow: () => number;
   readonly #store: OpensteerStore;
+  readonly #includedPolicy: (id: string) => IncludedPolicy;
   readonly #companyAccountSettled: (id: HarnessInstanceId) => boolean;
   readonly #catalogs: HarnessCatalogRecorder;
   readonly #automationSecrets: Pick<AutomationSecrets, "values"> | undefined;
@@ -250,6 +257,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     ) => void;
     readonly store: OpensteerStore;
     /** `CompanyAccounts.isSettled`. */
+    readonly includedPolicy?: (id: string) => IncludedPolicy;
     readonly companyAccountSettled?: (id: HarnessInstanceId) => boolean;
     readonly catalogs?: HarnessCatalogRecorder;
     readonly automationSecrets?: Pick<AutomationSecrets, "values">;
@@ -278,6 +286,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#executionLeaseMs = options.executionLeaseMs;
     this.#executionNow = options.executionClock?.now ?? (() => Date.now());
     this.#store = options.store;
+    this.#includedPolicy = options.includedPolicy ?? (() => undefined);
     this.#companyAccountSettled = options.companyAccountSettled ?? (() => true);
     this.#catalogs = options.catalogs ?? options.store;
     this.#triggerControlTokens = options.triggerControlTokens;
@@ -421,6 +430,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     if (!harness?.enabled || harness.environmentId !== command.environmentId) {
       throw new CommandDispatchError("The selected AI engine is no longer available.", "failed");
     }
+    if (includedProfile(harness.config)) {
+      const policy = this.#includedPolicy(command.environmentId);
+      if (!policy || policy.ended)
+        throw new CommandDispatchError(includedUnavailable(policy), "failed");
+    }
     // Read after the awaits above, so a Runner that left meanwhile is waited
     // for rather than taken for one that cannot run this engine.
     const identity = this.#runners.identityForEnvironment(command.environmentId);
@@ -491,6 +505,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     }
     if (admitted.kind === "model-unavailable")
       throw new CommandDispatchError(admitted.reason, "failed");
+    const policy = this.#includedPolicy(command.environmentId);
+    const denied = dispatchRefusal(policy, harness, admitted.selection, admitted.model);
+    if (denied) throw new CommandDispatchError(denied, "failed");
     const modelSelection = runModelSelection(admitted.selection, admitted.model);
     if (!ModelSelectionSchema.safeParse(modelSelection).success) {
       throw new CommandDispatchError(
@@ -1353,7 +1370,16 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
               steer.run.modelSelection,
             );
             if (refusal) throw new CommandDispatchError(refusal, "failed");
-            if (!steer.message.content.some((part) => part.type !== "text")) return;
+            const { environmentId, modelSelection } = steer.run;
+            const textOnly = steer.message.content.every((part) => part.type === "text");
+            // Admission pairs the included profile with its own provider. The run keeps that
+            // provider even if its profile or the computer's included policy is later removed.
+            if (
+              textOnly &&
+              modelSelection.providerId !== includedAiProvider &&
+              !this.#includedPolicy(environmentId)
+            )
+              return;
             const harness = await this.#store.getHarnessInstance(steer.run.harnessInstanceId);
             if (!harness?.enabled || harness.environmentId !== steer.run.environmentId) {
               throw new CommandDispatchError(
@@ -1361,6 +1387,24 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
                 "failed",
               );
             }
+            const catalog =
+              this.#includedPolicy(environmentId) || includedProfile(harness.config)
+                ? (this.#runners.cachedHarnessCatalog?.(
+                    environmentId,
+                    harnessInspectionDefinition(harness),
+                  ) ??
+                  (await this.#store.listHarnessCatalogs([environmentId])).find(
+                    (entry) => entry.harnessInstanceId === harness.id,
+                  )?.catalog)
+                : undefined;
+            const denied = dispatchRefusal(
+              this.#includedPolicy(environmentId),
+              harness,
+              modelSelection,
+              catalog?.status === "ready" ? findModel(catalog.models, modelSelection) : undefined,
+            );
+            if (denied) throw new CommandDispatchError(denied, "failed");
+            if (textOnly) return;
             const failure = this.#runners.attachmentInputFailure({
               content: steer.message.content,
               driverKind: harness.driverKind,

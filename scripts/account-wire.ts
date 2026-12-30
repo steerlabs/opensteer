@@ -95,6 +95,10 @@ const wholeReleaseFeed = [
 const beforeCopyAhead = [
   ...wholeReleaseFeed,
   "HostLeaseResponseSchema/oneOf[status=current]/properties/waitingCloudComputer/properties/copyAhead was added where readers refuse unknown fields",
+  // Nor hostReadsAiPlansHeader: the test of given computers asks with it and without.
+  "HostLeaseResponseSchema/oneOf[status=current]/properties/aiPlansOff was added where readers refuse unknown fields",
+  // Sent only in reply to hostReadsIncludedAiHeader.
+  "HostLeaseResponseSchema/oneOf[status=current]/properties/includedAi was added where readers refuse unknown fields",
 ];
 
 /**

@@ -16,6 +16,7 @@ import {
   homeKeptWords,
   isPhoneMachine,
   hostsDeployment,
+  mainDeviceStatus,
   setKeepAwake,
 } from "@opensteer/client/computers";
 import {
@@ -57,7 +58,8 @@ import { IphoneWifiRow } from "./iphone-wifi-row.js";
 import { devicesRoute } from "./device-routes.js";
 import { useThisDevice } from "./this-device.js";
 import { HomeCloudComputerRow } from "../settings/sections/cloud-computer.js";
-import { HomeFacts, useHomeKind } from "./home-facts.js";
+import { HomeFacts, useMainComputerFacts } from "./home-facts.js";
+import { toneDots } from "./device-row-contents.js";
 import { RunAgentsHere } from "./main-computer-card.js";
 import { ThisMacAppsNote } from "../plugins/mac-apps-note.js";
 import { useIsHere } from "./device-permissions.js";
@@ -229,7 +231,8 @@ function DeviceDetail({
   readonly machine: MachineSummary;
   readonly onGone: () => void;
 }) {
-  const homeKind = useHomeKind();
+  const facts = useMainComputerFacts();
+  const homeKind = facts.home;
   const { desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
   const navigate = useNavigate();
   const deploymentName = useDeploymentName();
@@ -315,19 +318,29 @@ function DeviceDetail({
         : confirming?.kind === "remove"
           ? removal
           : null;
-  const asleepDetail = machine.refused ? null : deviceAsleepDetail(machine);
+  const main = home ? mainDeviceStatus(machine, facts) : null;
+  const cloud = main && homeKind.kind === "cloud";
+  const asleepDetail = cloud
+    ? main.tone === "asleep"
+      ? deviceWords("devices.asleep.wakes")
+      : null
+    : machine.refused
+      ? null
+      : deviceAsleepDetail(machine);
   const temporaryDetail = deviceTemporaryDetail(machine);
   // As its status line: a phone with the Opensteer app is as the phone is, whatever its screen.
-  const statusTone = machine.refused
-    ? "offline"
-    : ((phoneHasApp(machine) ? null : screen?.tone) ??
-      (asleepDetail !== null
-        ? "waiting"
-        : machine.status === "online"
-          ? "online"
-          : machine.status === "offline"
-            ? "offline"
-            : "waiting"));
+  const statusTone =
+    main?.tone ??
+    (machine.refused
+      ? "offline"
+      : ((phoneHasApp(machine) ? null : screen?.tone) ??
+        (asleepDetail !== null
+          ? "waiting"
+          : machine.status === "online"
+            ? "online"
+            : machine.status === "offline"
+              ? "offline"
+              : "waiting")));
   const maxDriverGeneration = phoneScreenMaxGeneration(machine);
   const driverGeneration =
     maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;
@@ -619,7 +632,11 @@ function DeviceDetail({
               >
                 <span
                   aria-hidden
-                  className={`computer-status__dot computer-status__dot--${statusTone}`}
+                  className={
+                    main
+                      ? `status-dot status-dot--${toneDots[main.tone]}`
+                      : `computer-status__dot computer-status__dot--${statusTone}`
+                  }
                 />
                 {deviceStatusLine(machine)}
               </span>
@@ -765,7 +782,7 @@ function DeviceDetail({
         {home ? (
           <>
             <HomeFacts machine={machine} />
-            <HomeCloudComputerRow />
+            <HomeCloudComputerRow status={homeKind.personalComputer ? main?.status : undefined} />
             {snapshot.personalSettings ? (
               <section aria-labelledby="device-home-folder" className="settings-group">
                 <h2 className="settings-group__title" id="device-home-folder">

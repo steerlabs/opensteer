@@ -75,7 +75,12 @@ describe("useUsageLimitSteps", () => {
   const steps = (limit: Partial<ActiveUsageLimit> = {}, client = true) =>
     read(() =>
       useUsageLimitSteps({
-        client: client ? ({ setThreadLimitRecovery } as unknown as HostClient) : null,
+        client: client
+          ? ({
+              setThreadLimitRecovery,
+              getSnapshot: () => ({ environments: [] }),
+            } as unknown as HostClient)
+          : null,
         copy,
         limit: { canRespond: true, model, signIn: vi.fn(), switchAccount: null, ...limit },
         open,
@@ -85,6 +90,19 @@ describe("useUsageLimitSteps", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setThreadLimitRecovery.mockResolvedValue({});
+  });
+
+  it("keeps the task paused while either personal choice opens AI settings", async () => {
+    const signIn = vi.fn();
+    const now = steps({ model: { ...model, included: "week" }, signIn });
+    await act(() => now().take("wait"));
+    expect(now().detail).toContain("paused");
+    expect(now().actions.map(({ kind }) => kind)).toEqual(["sign-in", "add-key"]);
+    expect(signIn).not.toHaveBeenCalled();
+    await act(() => now().take("sign-in"));
+    await act(() => now().take("add-key"));
+    expect(signIn).toHaveBeenCalledTimes(2);
+    expect(setThreadLimitRecovery).not.toHaveBeenCalled();
   });
 
   it("schedules the task, and calls it off", async () => {

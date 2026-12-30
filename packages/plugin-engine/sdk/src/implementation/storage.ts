@@ -15,6 +15,11 @@ import {
 import { storageMigrationFailed } from "./storage-migration-error.ts";
 import { makeToolSearchStore } from "./tool-search-store.ts";
 
+/** Every version a database can be at, oldest first. */
+export const pluginEngineStorageVersions: readonly string[] = storageSchemas.map(
+  ({ version }) => version,
+);
+
 /** The version a new database is created at, reported when creating it fails. */
 const latestVersion = storageSchemas.at(-1)?.version;
 
@@ -70,6 +75,22 @@ export const makePluginEngineStorage = (options: { readonly provider: SqlProvide
     /** Every upgrade except the trailing index-only versions, which `migrate` then runs. */
     const migrateTables = upgrade(trailingStorageIndexVersions);
     const migrate = upgrade(new Set());
+    /**
+     * An empty database's tables as one has them that came to `version` from the oldest layout, a
+     * step at a time: with what later versions retired but no step ever took away.
+     */
+    const growTo = (version: string) =>
+      Effect.gen(function* () {
+        const last = storageSchemas.findIndex((entry) => entry.version === version);
+        if (last < 0) return yield* new StorageError();
+        const migrator = yield* client.createMigrator;
+        yield* (yield* migrator.migrateTo(storageSchemas[0].version)).execute;
+        for (let at = 1; at <= last; at += 1) yield* (yield* migrator.up()).execute;
+      }).pipe(
+        sql.withTransaction,
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.mapError((cause) => storageMigrationFailed(cause)),
+      );
     /** The version the database records; none before its first migration. */
     const version = Effect.gen(function* () {
       const migrator = yield* client.createMigrator;
@@ -86,6 +107,7 @@ export const makePluginEngineStorage = (options: { readonly provider: SqlProvide
       checkMigration,
       migrateTables,
       migrate,
+      growTo,
       version,
     };
   });

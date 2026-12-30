@@ -55,29 +55,45 @@ const permission = {
 const form = {
   id: "frm_fixture",
   sessionID: root,
-  title: "Questions",
-  metadata: { kind: "question" },
+  title: scenario === "web-search" ? "Web Search" : "Questions",
+  metadata: { kind: scenario === "web-search" ? "websearch.provider" : "question" },
   fields:
-    scenario === "empty-form-choices"
+    // As OpenCode 2.5.1 asks before its first search.
+    scenario === "web-search"
       ? [
           {
-            key: "q0",
+            key: "choice",
             type: "string",
-            description: "Provide custom answer.",
+            description: "Allow OpenCode to search the web for up-to-date information?",
+            required: true,
             custom: false,
-            options: [],
+            options: [
+              { value: "allow", label: "Allow search via Exa, Tavily" },
+              { value: "choose", label: "Choose another provider" },
+              { value: "disable", label: "Disable web search" },
+            ],
           },
         ]
-      : [
-          {
-            key: "q0",
-            type: "string",
-            description: "Pick a color.",
-            options: [{ label: "Blue", value: "blue" }],
-          },
-          { key: "quantity", type: "number" },
-          { key: "confirmed", type: "boolean" },
-        ],
+      : scenario === "empty-form-choices"
+        ? [
+            {
+              key: "q0",
+              type: "string",
+              description: "Provide custom answer.",
+              custom: false,
+              options: [],
+            },
+          ]
+        : [
+            {
+              key: "q0",
+              type: "string",
+              description: "Pick a color.",
+              options: [{ label: "Blue", value: "blue" }],
+            },
+            { key: "quantity", type: "number" },
+            { key: "confirmed", type: "boolean" },
+          ],
 };
 const shellJob = {
   kind: "shell",
@@ -258,7 +274,7 @@ function begin(id, item) {
   }
 }
 function ask(id, { withForm = false } = {}) {
-  if (scenario === "empty-form-choices") {
+  if (scenario === "empty-form-choices" || scenario === "web-search") {
     forms.set(id, { ...form, sessionID: id });
     emit("form.created", { form: forms.get(id) });
     return;
@@ -434,7 +450,7 @@ function runPrompt(id, item) {
     }, 45);
     return;
   }
-  if (scenario === "empty-form-choices") {
+  if (scenario === "empty-form-choices" || scenario === "web-search") {
     ask(id);
     return;
   }

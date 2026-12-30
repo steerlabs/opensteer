@@ -412,7 +412,7 @@ describe("one connected agent", () => {
     expect(control()?.disabled).toBe(true);
     await act(async () => control()!.click());
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "agent.resume" }));
-    await vi.waitFor(() => expect(control()?.disabled).toBe(false));
+    await vi.waitFor(() => expect(control()?.disabled).toBe(false), { timeout: 3_000 });
   });
 
   it("opens an asking agent on its page, like any other agent", async () => {

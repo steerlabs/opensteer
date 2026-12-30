@@ -11,7 +11,7 @@ export function isNetworkPath(path: string): boolean {
 }
 
 const controls = /\p{Cc}/u;
-const filePath = (path: string): boolean =>
+const filePath = (path: string, encodedPath?: string): boolean =>
   !controls.test(path) &&
   !isNetworkPath(path) &&
   (path.startsWith("/") ||
@@ -19,7 +19,9 @@ const filePath = (path: string): boolean =>
     (path !== "" &&
       !/^[?#\\]|^[a-z][a-z\d+.-]*:/iu.test(path) &&
       !path.split(/[\\/]/u).includes("..") &&
-      (/[\\/]/u.test(path) || /^[^?#]+\.[a-z0-9]+$/iu.test(path))));
+      (/[\\/]/u.test(path) ||
+        // A bare filename can contain an encoded #, but a raw # starts a fragment.
+        (!encodedPath?.includes("#") && /^[^?]+\.[a-z0-9]+$/iu.test(path)))));
 const positive = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
 /** Position syntax is split before the filename is decoded, exactly once. */
@@ -33,7 +35,7 @@ export function parseFileHref(href: string): FileLinkTarget | null {
   } catch {
     return null;
   }
-  if (!filePath(path)) return null;
+  if (!filePath(path, encodedPath)) return null;
   if (!position) return { path };
   const line = Number(position[1] ?? position[4] ?? position[5]);
   const column = position[2] ?? position[6];

@@ -187,6 +187,28 @@ integration("optional Linux workspaces", () => {
     expect(anew.statusCode).toBe(204);
     expect(anew.headers[workspaceStartsAnewHeader]).toBe("1");
   });
+  it("passes daily limits from the provider to the owner's workspace and explains a refused change", async () => {
+    const { id, account, path } = await ready();
+    const workspace: LinuxWorkspace = {
+      ...state,
+      state: "stopped",
+      trafficNotice: "This computer rests until 2027-01-08 00:00 UTC.",
+      trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+      workerDayMostUsd: 5,
+    };
+    views.mockResolvedValueOnce(new Map([[id, workspace]]));
+    const detail = await requestAs(account, "GET", accountCloudComputerPath(id));
+    expect(detail.json().workspace).toEqual(workspace);
+    const message = "Extra computers can cost up to $5 a day here. Choose that or less.";
+    change.mockRejectedValueOnce(new ControlPlaneError("conflict", message));
+    const response = await requestAs(account, "POST", path, {
+      revision: workspace.revision,
+      change: { kind: "worker-day", usd: 10 },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error.message).toBe(message);
+  });
+
   it("forwards worker changes only for the owner and exposes the provider’s worker list", async () => {
     const { id, account, path } = await ready();
     const workerId = crypto.randomUUID();

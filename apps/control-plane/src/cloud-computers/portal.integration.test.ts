@@ -32,6 +32,12 @@ import { CloudComputerStore } from "./store.js";
 import type { StripeBilling, StripeSubscription } from "./stripe.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
+const answer = vi.hoisted(() => vi.fn<typeof fetch>());
+vi.mock("@opensteer/access/host", async (original) => ({
+  ...(await original<typeof import("@opensteer/access/host")>()),
+  createPublicHttpsFetch: () => answer,
+}));
+
 const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
 const integration = url ? describe : describe.skip;
@@ -172,6 +178,7 @@ integration("Cloud Computer website pages", () => {
   });
 
   beforeEach(async () => {
+    answer.mockReset().mockImplementation(async () => Response.json({ ok: true }));
     await resetManagedCloudTables(database);
     for (const mock of Object.values(stripe)) mock.mockClear();
     workspaces.clear();
@@ -262,8 +269,9 @@ integration("Cloud Computer website pages", () => {
     // The website's front door follows the same setup, and opens Opensteer once it's on.
     const front = await page("/", person);
     expect(front.status).toBe(200);
-    expect(front.headers.get("refresh")).toBe("5; url=/");
-    expect(front.body).toContain(escapeHtml("Opensteer opens here when it’s ready."));
+    expect(front.headers.get("refresh")).toBeNull();
+    expect(front.body).toContain(escapeHtml(cloudWords("cloud.first.title")));
+    expect((await page("/state", person)).body).toContain('"making"');
     const again = await page("/cloud-computer/checkout", person);
     expect(again.status).toBe(303);
     expect(again.headers.get("location")).toBe("/cloud-computer");
@@ -542,6 +550,16 @@ integration("Cloud Computer website pages", () => {
       expect((await post(path, owner, invalid)).status).toBe(400);
     expect(change).not.toHaveBeenCalled();
 
+    const trafficNotice = "This computer rests until 2027-01-08 00:00 UTC.";
+    const original = workspaces.get(id)!;
+    workspaces.set(id, { ...original, trafficNotice });
+    change.mockRejectedValueOnce(new ControlPlaneError("conflict", trafficNotice));
+    const resting = await post(path, owner, { ...stop, action: "start" });
+    expect(resting.status).toBe(409);
+    expect(resting.body.split(trafficNotice)).toHaveLength(2);
+    expect(resting.body).not.toContain("Linux changed or isn’t ready for that request.");
+    workspaces.set(id, original);
+    change.mockClear();
     const kept = await post(path, owner, stop);
     expect(kept.status).toBe(303);
     expect(kept.headers.get("location")).toBe("/cloud-computer#linux-workspace");
@@ -618,6 +636,23 @@ integration("Cloud Computer website pages", () => {
       expect((await post(path, owner, { ...twenty, usd })).status, usd).toBe(400);
     expect(change).not.toHaveBeenCalled();
 
+    for (const sentence of [
+      "Extra computers can cost up to $5 a day here. Choose that or less.",
+      "This computer can have up to 32 GB of memory here.",
+      "This computer can't be kept running here. It sleeps when nothing is at work and wakes by itself when you need it.",
+      "We can't measure anybody's traffic right now. Until we can, nothing new starts.",
+    ]) {
+      change.mockRejectedValueOnce(new ControlPlaneError("conflict", sentence));
+      const refused = await post(path, owner, twenty);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toContain(escapeHtml(sentence));
+    }
+    const privateText =
+      "Extra computers can cost up to $5 a day here. Choose that or less. Private provider detail.";
+    change.mockRejectedValueOnce(new ControlPlaneError("conflict", privateText));
+    const unknown = await post(path, owner, twenty);
+    expect(unknown.body).not.toContain("Private provider detail");
+    expect(unknown.body).toContain("Linux changed or isn’t ready for that request.");
     const changed = await post(path, owner, twenty);
     expect(changed.status).toBe(303);
     expect(changed.headers.get("location")).toBe("/cloud-computer#linux-settings");
@@ -629,6 +664,64 @@ integration("Cloud Computer website pages", () => {
     // An older tab shows a computer that is another by now.
     expect((await post(path, owner, { ...twenty, usd: "50" })).status).toBe(409);
     expect(workspaces.get(id)?.workerDayUsd).toBe(20);
+  });
+
+  it("records Resume with the change and stops waiting when suspended", async () => {
+    const person = await signIn();
+    const other = await signIn();
+    await complete(person.id, randomUUID());
+    const [computer] = await cloud.listForAccount(person.id);
+    const id = computer!.id;
+    await heardHome(id, person.id);
+    const start = async () =>
+      (
+        await database
+          .selectFrom("cloudComputers")
+          .select("startRequestedAt")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).startRequestedAt;
+    expect(await start()).toBeNull();
+    expect((await post("/cloud-computer/suspend", person, { id })).status).toBe(303);
+    expect((await post("/cloud-computer/resume", other, { id })).status).toBe(404);
+    expect(await start()).toBeNull();
+    const pressed = Date.now();
+    expect((await post("/cloud-computer/resume", person, { id })).status).toBe(303);
+    expect((await start())?.getTime()).toBeGreaterThanOrEqual(pressed);
+    answer.mockImplementation(async () => new Response("error code: 1033", { status: 530 }));
+    for (const path of ["/cloud-computer", "/"]) {
+      expect((await page(path, person)).body).toContain("Your Cloud Computer is starting");
+      expect((await page(path, other)).body).not.toContain("Your Cloud Computer is starting");
+    }
+    expect((await post("/cloud-computer/suspend", person, { id })).status).toBe(303);
+    expect(await start()).toBeNull();
+    expect((await page("/cloud-computer", person)).body).toContain(
+      "You suspended this Cloud Computer.",
+    );
+  });
+
+  it("shows a new Home's first minutes as its start, and a press only once it has a Home", async () => {
+    const person = await signIn();
+    await complete(person.id, randomUUID());
+    const [computer] = await cloud.listForAccount(person.id);
+    const id = computer!.id;
+    // Suspended and resumed before it was made: its own steps say how far it is.
+    expect((await post("/cloud-computer/suspend", person, { id })).status).toBe(303);
+    expect((await post("/cloud-computer/resume", person, { id })).status).toBe(303);
+    expect(await cloud.startRequestedAt(person.id, id)).toBeNull();
+    expect((await page("/", person)).body).toContain("What should it do first?");
+
+    await heardHome(id, person.id);
+    expect(await cloud.startRequestedAt(person.id, id)).toBeNull();
+    answer.mockImplementation(async () => new Response("error code: 1033", { status: 530 }));
+    const front = async () => (await page("/", person)).body;
+    expect(await front()).toContain("Your Cloud Computer is starting");
+    await database
+      .updateTable("cloudComputers")
+      .set({ bootstrapReceiptAt: new Date(Date.now() - 7 * 60_000) })
+      .where("id", "=", id)
+      .execute();
+    expect(await front()).toContain("Your Cloud Computer isn’t responding");
   });
 
   it("suspends, resumes and deletes only after the typed word, for its owner alone", async () => {

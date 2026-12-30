@@ -318,6 +318,7 @@ export const databaseLockOrder = [
   "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:telemetry_events",
+  "control-plane:cloud_computer_operator_actions",
   // A company sign-in holds its company's row before the Account it opens.
   "control-plane:companies",
   "control-plane:company_domains",
@@ -361,6 +362,7 @@ export const databaseLockOrder = [
   "control-plane:deployment_former_instances",
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
+  "control-plane:cloud_computer_arrivals",
   "control-plane:cloud_computer_invitations",
   "control-plane:admissions",
   "control-plane:stopped_people",

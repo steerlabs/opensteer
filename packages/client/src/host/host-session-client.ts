@@ -476,6 +476,8 @@ export class HttpHostClient {
   readonly #removedTasks = new Set<string>();
   #publishedShell: ReturnType<ScopedPersonalStream["shell"]["getSnapshot"]> | undefined;
   #syncedAttachment: number | undefined;
+  #pauseSnapshot: { attachment: number; startedAt: string | undefined; start: number } | undefined;
+  #shellSnapshot = false;
   readonly #fetch: Fetch;
   /** Each subscription is a reader: what its listener reads stays watched while it is subscribed. */
   readonly #listeners = new Map<() => void, ResourceInterest>();
@@ -2213,6 +2215,7 @@ export class HttpHostClient {
     this.#waitingRequestInstalled = "";
     this.#answeredRequests.clear();
     this.#seenPluginResourceRevision = undefined;
+    this.#pauseSnapshot = undefined;
     this.#resources.reset();
     this.#update({ ...emptySnapshot(this.#tabs), ...keep });
   }
@@ -2549,6 +2552,42 @@ export class HttpHostClient {
     }
     const mainComputerChanged =
       JSON.stringify(this.#snapshot.mainComputer) !== JSON.stringify(shell.mainComputer);
+    const live =
+      !this.#stream.showingSavedStart && this.#stream.ready && connection === "connected";
+    const freshSnapshot = replaced && this.#shellSnapshot;
+    const pauseMs =
+      shell.mainComputer?.state === "moving" ? shell.mainComputer.pausedForMs : undefined;
+    const startedAt = shell.mainComputer?.startedAt;
+    if (freshSnapshot)
+      this.#pauseSnapshot =
+        pauseMs === undefined
+          ? undefined
+          : { attachment: this.#stream.attachment, startedAt, start: performance.now() - pauseMs };
+    const samePause =
+      this.#snapshot.mainComputer?.state === "moving" &&
+      this.#snapshot.mainComputer.startedAt === startedAt;
+    const pauseStart =
+      attached &&
+      this.#pauseSnapshot?.attachment === attachment &&
+      this.#pauseSnapshot.startedAt === startedAt
+        ? this.#pauseSnapshot.start
+        : undefined;
+    const needsFreshPause =
+      attached &&
+      pauseStart === undefined &&
+      pauseMs !== undefined &&
+      shell.mainComputer?.change?.step !== "stopping";
+    const mainComputerPauseStart =
+      pauseMs === undefined || !live
+        ? undefined
+        : attached
+          ? pauseStart
+          : samePause && this.#snapshot.mainComputerPauseStart !== undefined
+            ? this.#snapshot.mainComputerPauseStart
+            : freshSnapshot || state.synchronized
+              ? performance.now() - pauseMs
+              : undefined;
+    const pauseStartChanged = mainComputerPauseStart !== this.#snapshot.mainComputerPauseStart;
     const pendingChanged =
       old?.snapshot?.counts.pendingRequestCount !== shell.counts.pendingRequestCount;
     for (const id of removedUsage) {
@@ -2563,6 +2602,7 @@ export class HttpHostClient {
       visitsChanged ||
       pendingChanged ||
       mainComputerChanged ||
+      pauseStartChanged ||
       browserUsageDrop !== undefined ||
       connection !== this.#snapshot.connection
     ) {
@@ -2594,7 +2634,9 @@ export class HttpHostClient {
               }
             : {}),
           ...(pendingChanged ? { pendingRequestCount: shell.counts.pendingRequestCount } : {}),
-          ...(mainComputerChanged ? { mainComputer: shell.mainComputer } : {}),
+          ...(mainComputerChanged || pauseStartChanged
+            ? { mainComputer: shell.mainComputer, mainComputerPauseStart }
+            : {}),
           ...(visitsChanged
             ? {
                 threadVisits: Object.fromEntries(
@@ -2625,6 +2667,7 @@ export class HttpHostClient {
       // Once for each time the Home is back, so a Home that refuses it is not asked in a loop.
       this.#resendAiSetupFinished();
       if (reattached) this.#noticesMissed();
+      if (needsFreshPause) this.#stream.repairShell();
     } else if (forgot) this.#resources.resume();
     if (state.synchronized) this.#syncWaitingRequests(attached ? "resume" : false);
   }
@@ -3162,7 +3205,11 @@ export class HttpHostClient {
           ),
         };
       case "browser-availability":
-        return { ...snapshot, browserAvailable: data.available };
+        return {
+          ...snapshot,
+          browserAvailable: data.available,
+          ownBrowserStarting: data.ownBrowserStarting,
+        };
     }
     return snapshot;
   }
@@ -6170,9 +6217,16 @@ export class HttpHostClient {
       let message: unknown;
       try {
         message = JSON.parse(data);
-        if (this.#stream.receive(message, wireBytes)) {
-          if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
-          return;
+        const incoming = message as { type?: unknown; subscriptionId?: unknown } | null;
+        this.#shellSnapshot =
+          incoming?.type === "host.snapshot" && incoming.subscriptionId === "shell";
+        try {
+          if (this.#stream.receive(message, wireBytes)) {
+            if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
+            return;
+          }
+        } finally {
+          this.#shellSnapshot = false;
         }
         if (
           message &&

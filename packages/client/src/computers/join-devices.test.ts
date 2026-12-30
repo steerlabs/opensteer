@@ -54,7 +54,19 @@ it("says the computer the agents run on is asleep whenever it doesn't answer", (
   expect(joinDeviceRows([away], null)[0]?.status).toEqual({ label: "Asleep", tone: "offline" });
 });
 
-it("never says a Cloud Computer or a server the agents run on is asleep", () => {
+it("shows the sleeping main computer while joining", () => {
+  const asleep = { ...home, status: "offline" as const, lastSeenAt: null };
+  expect(
+    joinDeviceRows([asleep], null, {
+      home: { kind: "cloud", from: "home" },
+      environments: [
+        { kind: "main", connected: false, can: { executeTasks: true, wakeWorkspace: true } },
+      ],
+    })[0]?.status,
+  ).toEqual({ label: "Asleep", tone: "asleep" });
+});
+
+it("says On or Not responding for an always-on computer", () => {
   const asleep = { ...home, status: "offline" as const, asleepSince: "2026-11-20T10:00:00.000Z" };
   expect(joinDeviceRows([asleep], null, { alwaysOn: true })[0]?.status).toEqual({
     label: "Not responding",

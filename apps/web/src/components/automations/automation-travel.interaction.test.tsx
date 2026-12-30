@@ -577,3 +577,31 @@ it("rejects a non-existent DST spring-forward local time instead of shifting it 
   expect(dispatch).not.toHaveBeenCalled();
   expect(node.querySelector("form")?.textContent).toContain("Choose a date and time.");
 });
+
+it.each(["detail", "edit"] as const)(
+  "%s saves the second 01:30 in New York after conversion from Los Angeles",
+  async (route) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-11-06T14:00:00.000Z"));
+    const { node, read } = await mountReminder({
+      at: "2027-11-09T12:00:00.000Z",
+      route,
+      zone: LA,
+    });
+    if (route === "detail") await act(async () => button(node, "Change time")!.click());
+    const field = () => node.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    const submit = () => act(async () => field().form!.requestSubmit());
+    await setInputValue(field(), "2027-11-06T23:30");
+    vi.stubEnv("TZ", NY);
+    const dispatch = vi.spyOn(client, "dispatch");
+    await submit();
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => button(node, "Convert to Eastern Time")!.click());
+    expect(field().value).toBe("2027-11-07T01:30");
+    await submit();
+    await vi.waitFor(() => expect(field()).toBeNull());
+    expect((await read()).revision.source).toMatchObject({
+      kind: "schedule",
+      schedule: { at: "2027-11-07T06:30:00.000Z", kind: "at" },
+    });
+  },
+);

@@ -9,6 +9,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  lendsOnlyItsBrowser,
   deviceAccess,
   type DeviceSessionBindingProof,
   type RunnerLeaveRequest,
@@ -96,8 +97,8 @@ export async function bindDeviceSession(
 
 /**
  * The device signing this session out removes: the device it is bound to, unless that is the main
- * computer (whose sign-out ends only the session). Null when it removes none, or for a session
- * that is not this person's.
+ * computer or the Home's own browser (whose sign-out ends only the session). Null when it removes
+ * none, or for a session that is not this person's.
  */
 export async function deviceSignedOutWith(
   database: Kysely<DatabaseSchema>,
@@ -115,11 +116,16 @@ export async function deviceSignedOutWith(
   const runner = selfRunnerId
     ? await database
         .selectFrom("runners")
-        .select(["id", "kind", "ownerKind"])
+        .select(["id", "kind", "ownerKind", "allowedModules"])
         .where("id", "=", selfRunnerId)
         .executeTakeFirst()
     : undefined;
-  if (!runner || (runner.kind === "main" && runner.ownerKind === "deployment")) return null;
+  if (
+    !runner ||
+    (runner.kind === "main" && runner.ownerKind === "deployment") ||
+    lendsOnlyItsBrowser(runner.allowedModules)
+  )
+    return null;
   return { deviceId: session.deviceId, runnerId: runner.id };
 }
 
@@ -174,11 +180,13 @@ export async function verifyDeviceLeave(
     throw leaveRefused();
   const runner = await database
     .selectFrom("runners")
-    .select(["publicKeyPem", "ownerUserId", "revokedAt"])
+    .select(["publicKeyPem", "ownerUserId", "revokedAt", "allowedModules"])
     .where("id", "=", runnerId)
     .executeTakeFirst();
   if (runner) {
     if (!verifyDeviceLeaveSignature(runner.publicKeyPem, input)) throw leaveRefused();
+    // The browser beside the Home has nobody at it who could sign out there; it leaves only with the Home.
+    if (lendsOnlyItsBrowser(runner.allowedModules)) throw leaveRefused();
     const owner = await machineOwnershipIn(database, runnerId);
     const ownerId =
       owner?.effectiveOwner ?? runner.ownerUserId ?? (await personalDeploymentOwner(database));

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   anonymousClientAddress as sessionExchangeClientAddress,
   forwardingProxy,
@@ -23,6 +24,13 @@ import type {
   PersonalRemoteAccessService,
   PersonalRemoteSessionExchange,
 } from "./personal-remote-access-service.js";
+
+/**
+ * Goes on to the page itself. What the person wrote on the website while their computer was made
+ * comes behind the `#` of this address, which only their browser reads, and goes on with them.
+ */
+const openHome = 'location.replace("/"+(location.hash.startsWith("#job=")?location.hash:""))';
+const openHomeSource = `'sha256-${createHash("sha256").update(openHome).digest("base64")}'`;
 
 /** Bounds the one exchange body: the largest arm carries a signed grant and a
  * signed route envelope, nothing that grows with deployment size. */
@@ -168,11 +176,11 @@ export function registerSessionExchangeRoute(
             .header("referrer-policy", "no-referrer")
             .header(
               "content-security-policy",
-              "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+              `default-src 'none'; script-src ${openHomeSource}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
             )
             .type("text/html; charset=utf-8")
             .send(
-              '<!doctype html><meta http-equiv="refresh" content="0; url=/"><title>Opening Opensteer</title><a href="/">Open Opensteer</a>',
+              `<!doctype html><script>${openHome}</script><noscript><meta http-equiv="refresh" content="0; url=/"></noscript><title>Opening Opensteer</title><a href="/">Open Opensteer</a>`,
             );
         }
         return reply.header("cache-control", "no-store").redirect("/", 303);

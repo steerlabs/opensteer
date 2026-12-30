@@ -373,7 +373,7 @@ describe("a file too large to attach", () => {
     ]) {
       await reload(place);
       expect(files.items[0]).toMatchObject({
-        error: "This file has to be added again.",
+        error: "This file didn't finish. Remove it and add it again.",
         mention: null,
         retryable: false,
         status: "failed",

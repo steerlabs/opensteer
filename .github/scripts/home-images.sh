@@ -10,6 +10,9 @@ case ${1:-} in -h | --help) printf '%s\n' "$usage"; exit 0 ;; esac
 repo=steerlabs/opensteer
 registry=ghcr.io/steerlabs
 names=(host gateway channel-runtime)
+# The browser a Cloud Computer can run beside its Home. The list names these apart from the others,
+# which tells an Account that this release knows how. Nobody else is given or fetches them.
+browsers=(browser-runtime browser-egress)
 # The builder writes OCI archives, so an image has its digest before anything is pushed.
 buildkit=mirror.gcr.io/moby/buildkit:v0.27.0@sha256:054d632d0d7e94b11cdc6048674773499a5170cf7d8ce0c326daaff6be43c8e0
 fail() { echo "$*" >&2; exit 1; }
@@ -50,7 +53,7 @@ restore_facts() {
 build() {
   local out=$1 name digest images='{}' outputs=()
   mkdir -p "$out/images" "$out/home"
-  for name in "${names[@]}"; do
+  for name in "${names[@]}" "${browsers[@]}"; do
     outputs+=(--set "home-$name.output=type=oci,dest=$out/images/$name.tar")
   done
   docker buildx create --name home-images --driver docker-container --driver-opt "image=$buildkit" > /dev/null
@@ -58,14 +61,17 @@ build() {
     SOURCE_URL="https://github.com/$repo" CACHE_BACKEND=none CACHE_EXPORT=false DOCKERHUB_MIRROR=mirror.gcr.io \
     docker buildx bake --builder home-images --allow "fs.write=$out/images" \
     --file deploy/container/docker-bake.hcl --set 'home-*.platform=linux/amd64' "${outputs[@]}" \
-    "${names[@]/#/home-}"
-  for name in "${names[@]}"; do
+    "${names[@]/#/home-}" "${browsers[@]/#/home-}"
+  for name in "${names[@]}" "${browsers[@]}"; do
     digest=$(digest_of "$out/images/$name.tar")
     images=$(jq -c --arg name "$name" --arg image "$registry/opensteer-home-$name:$VERSION@$digest" \
       '. + {($name): $image}' <<< "$images")
   done
   bash deploy/home/package-installer.sh "$out/home/opensteer-home.sh"
-  write_home "$(jq -c --argjson restore "$(restore_facts)" '{images: ., restore: $restore}' <<< "$images")" "$out/home"
+  write_home "$(jq -c --argjson restore "$(restore_facts)" '
+    (with_entries(select(.key | startswith("browser-")))) as $own |
+    {images: with_entries(select(.key | startswith("browser-") | not)), restore: $restore, ownBrowser: $own}' \
+    <<< "$images")" "$out/home"
 }
 
 promote() {
@@ -99,7 +105,8 @@ promote() {
     gh release download "$INSIDER_TAG" --repo "$repo" --pattern "$name" --dir "$out/home"
     (cd "$out/home" && jq -r --arg name "$name" '.assets[$name] + "  " + $name' "$work/release.json" | shasum -a 256 --check --strict)
   done
-  write_home "$(jq -c '.home | del(.guard)' "$work/release.json")" "$out/home"
+  # No Cloud Computer is given a desktop release, so its list says nothing of a browser beside the Home.
+  write_home "$(jq -c '.home | del(.guard, .ownBrowser)' "$work/release.json")" "$out/home"
 }
 
 # No cross-run artifact lookup. Sign exactly the digests we just checked on this builder.
@@ -113,7 +120,7 @@ stage() {
   # Only a conclusive trial can consume a version. Account holds signed failures.
   jq -e '.guard as $g | any("passed", "migration", "startup", "data", "gateway"; . == $g)' \
     "$home/home.json" >/dev/null || fail "Missing or inconclusive Home trial."
-  jq --arg tag "$TAG" --arg runner "$runner_file" 'if .guard == "passed" then . else del(.runner) end | {
+  jq --arg tag "$TAG" --arg runner "$runner_file" 'if .guard == "passed" then . else del(.runner, .ownBrowser) end | {
     channel:"beta", $tag, version, sourceSha,
     assets: ({"opensteer-home.sh":.installerSha256} +
       if .runner then {($runner):.runner.sha256} else {} end),
@@ -123,13 +130,13 @@ stage() {
     echo "::warning::The Home trial failed. Publishing its signed verdict only."
     return 0
   fi
-  for name in "${names[@]}"; do
-    image=$(jq -er --arg name "$name" '.images[$name]' "$home/home.json")
+  for name in "${names[@]}" "${browsers[@]}"; do
+    image=$(jq -er --arg name "$name" '(.images + .ownBrowser)[$name]' "$home/home.json")
     digest=$(digest_of "$dir/$name.tar")
     [[ $image == "$registry/opensteer-home-$name:$VERSION@$digest" ]] || fail "Another $name image."
   done
   skopeo login --authfile "$work/auth.json" --username "$GITHUB_ACTOR" --password-stdin "${registry%%/*}" <<< "$GH_TOKEN"
-  for name in "${names[@]}"; do
+  for name in "${names[@]}" "${browsers[@]}"; do
     skopeo copy --authfile "$work/auth.json" --preserve-digests "oci-archive:$dir/$name.tar" \
       "docker://$registry/opensteer-home-$name:$VERSION" &
     pids+=("$!")
@@ -141,6 +148,15 @@ stage() {
   for name in "${names[@]}"; do
     digest=$(jq -er --arg name "$name" '.images[$name] | split("@")[1]' "$home/home.json")
     public "$name" "$digest" || fail "Nobody can fetch opensteer-home-$name without a login."
+  done
+  # A new package is private until somebody opens it. That must not stop a Home for everybody else.
+  for name in "${browsers[@]}"; do
+    digest=$(jq -er --arg name "$name" '.ownBrowser[$name] | split("@")[1]' "$home/home.json")
+    public "$name" "$digest" && continue
+    echo "::warning::Nobody can fetch opensteer-home-$name without a login. This release runs no browser beside a Home."
+    jq 'del(.home.ownBrowser)' "$home/release.json" > "$work/release.json"
+    cp "$work/release.json" "$home/release.json"
+    break
   done
 }
 

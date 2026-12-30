@@ -26,6 +26,7 @@ import { restAfterLook } from "./copying.js";
 import {
   ArchiveFormatError,
   CopyLostError,
+  DiskTooFullError,
   SameNameError,
   SealedArchiveError,
   TreeCopyReceiver,
@@ -139,6 +140,64 @@ async function sealedPart(
   sealed.end(gzipSync(Buffer.concat([...plain, Buffer.alloc(1024)])));
   return written;
 }
+
+it("applies no part that would fill the disk, and goes on with it once there is room", async () => {
+  let full = true;
+  const to = await TreeCopyReceiver.open({
+    ...ids,
+    dataKey: key,
+    directories: { "agent-home": there },
+    stateDirectory: join(root, "receiver"),
+    room: {
+      everyBytes: 64 * 1024,
+      free: async () => ({
+        bytes: full ? 0 : Number.POSITIVE_INFINITY,
+        entries: Number.POSITIVE_INFINITY,
+      }),
+    },
+  });
+  // Nothing is in these files, but each takes room.
+  const files = Array.from({ length: 40 }, (_, at) => ({ path: `agent-home/${at}`, text: "" }));
+  const part = await sealedPart(to, [{ path: "agent-home" }, ...files]);
+  expect(part.byteLength).toBeLessThan(64 * 1024);
+  await arrive(to, part);
+  await expect(to.apply()).rejects.toThrow(DiskTooFullError);
+  expect(to.waiting).toBe(1);
+  full = false;
+  await to.apply();
+  expect(await readdir(there)).toHaveLength(40);
+});
+
+it("counts the folders of all parts together, each of them once", async () => {
+  const to = await TreeCopyReceiver.open({
+    ...ids,
+    dataKey: key,
+    directories: { "agent-home": there },
+    stateDirectory: join(root, "receiver"),
+    // Enough for the folders of either part, not of both.
+    rememberedBytes: 30_000,
+    tidiedBytes: 1,
+  });
+  const folders = (letter: string) =>
+    Array.from({ length: 60 }, (_, at) => ({ path: `agent-home/${letter}${at}` }));
+  const modes = join(root, "receiver", "modes.jsonl");
+  await take(to, await sealedPart(to, [{ path: "agent-home" }, ...folders("a")]));
+  const once = (await stat(modes)).size;
+  // The same folders again, as a copy that goes on for days brings them.
+  for (let again = 0; again < 5; again += 1) await take(to, await sealedPart(to, folders("a")));
+  expect((await stat(modes)).size).toBeLessThanOrEqual(3 * once);
+  const others = async () => {
+    for (let again = 0; again < 2; again += 1) await take(to, await sealedPart(to, folders("b")));
+  };
+  await expect(others()).rejects.toThrow("too many files and folders");
+  // Asked for again it is refused again, and nothing stays of any try.
+  const { size } = await stat(modes);
+  for (let again = 0; again < 3; again += 1) {
+    await expect(others()).rejects.toThrow("too many files and folders");
+    expect(to.waiting).toBe(0);
+  }
+  expect((await stat(modes)).size).toBe(size);
+});
 
 /** Whether the disk these tests run on tells `a` from `A`, as Linux does and most Macs don't. */
 const tellsApart = await (async () => {

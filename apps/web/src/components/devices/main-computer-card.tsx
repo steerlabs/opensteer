@@ -14,11 +14,12 @@ import {
   type MainComputerView,
 } from "@opensteer/client/computers";
 import {
+  canRespondToRequests,
   mutationIdempotencyKey,
   signInsAfterSwitch,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useCloudComputer, useHostSelector } from "@opensteer/client/react";
+import { useCloudComputer, useHostSelector, useMinuteClock } from "@opensteer/client/react";
 import { useCallback, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -91,7 +92,12 @@ export function MainComputerSwitchRow() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const signIns = useSignInsAfterSwitch(null);
-  const view = mainComputerSwitch(snapshot.mainComputer, computer, signIns);
+  const views = useCloudComputer(useCloudComputerAccount()).views;
+  const view = mainComputerSwitch(snapshot.mainComputer, computer, signIns, {
+    deploymentId: snapshot.deploymentId,
+    computers: views?.computers,
+    machines: snapshot.machines,
+  });
   if (!view) return null;
   const { cloud, name, now, stops, target } = view;
   const line = here?.line ?? view.line;
@@ -149,6 +155,11 @@ export function MainComputerSwitchRow() {
               type="button"
             >
               {here.action.label}
+            </button>
+          ) : null}
+          {view.blocked && view.line && !here?.action ? (
+            <button className="btn btn--small" disabled title={view.line} type="button">
+              {mainComputerWords("switch.action")}
             </button>
           ) : null}
           {target ? (
@@ -223,7 +234,16 @@ export function MainComputerPausedStatus({ paused }: { readonly paused: MainComp
 /** Above a message box while agents can't work, and for no other time. */
 export function MainComputerHeldNotice() {
   const { deploymentAccess, desktopBridge, snapshot } = useShell();
-  const notice = mainComputerNotice(snapshot);
+  const live = canRespondToRequests(snapshot);
+  const timing =
+    live &&
+    snapshot.mainComputer?.state === "moving" &&
+    snapshot.mainComputer.change?.step !== "stopping" &&
+    snapshot.mainComputer.pausedForMs !== undefined &&
+    snapshot.mainComputerPauseStart !== undefined;
+  const tick = useMinuteClock(timing);
+  void tick;
+  const notice = mainComputerNotice(snapshot, performance.now());
   const resume = useResumeRestore(notice?.restoreId);
   const here = useSwitchHere(desktopBridge, deploymentAccess);
   // Only the person can end what the switch waits for, so it comes first and can't be closed.
@@ -244,7 +264,8 @@ export function MainComputerHeldNotice() {
       action={resume ? { label: "Resume", run: resume.run } : null}
       detail={resume?.error ?? notice.detail}
       icon={
-        snapshot.mainComputer?.state === "waiting-to-confirm" ? (
+        snapshot.mainComputer?.state === "waiting-to-confirm" ||
+        (snapshot.mainComputer?.state === "moving" && !live) ? (
           "pause"
         ) : (
           <span className="spinner" />

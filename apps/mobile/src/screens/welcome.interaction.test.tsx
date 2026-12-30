@@ -1,10 +1,19 @@
 // @vitest-environment happy-dom
-import type {
-  AccountDeploymentDirectoryUnavailable,
-  AccountOpensteer,
+import {
+  AccountDeploymentDirectoryService,
+  type AccountDeploymentDirectoryUnavailable,
+  type AccountOpensteer,
 } from "@opensteer/client/connections";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
-import { DeploymentIdSchema } from "@opensteer/core";
+import {
+  signTestDiscoveryEnvelope,
+  signTestPersonalAccessRoute,
+  testHostAuthorityKeys,
+  testHostDescriptor,
+} from "@opensteer/client/test-support";
+import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
+import { hostKeyFingerprint } from "@opensteer/deployment-authority";
+import { createId, DeploymentIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -181,6 +190,162 @@ describe("Welcome and root states", () => {
     expect(button(text), `Missing ${text}`).toBeDefined();
     await act(async () => button(text)!.click());
   };
+
+  it("takes an Apple sign-in through the website agreement and setup to the same computer", async () => {
+    const root = createRoot(container);
+    const portalOrigin = "https://portal.example.com";
+    const issuer = "https://accounts.example.com";
+    const subject = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+    const deploymentId = createId("deployment");
+    const hostInstanceId = createId("hostInstance");
+    const canonicalOrigin = "https://d-11111111-1111-4111-8111-111111111111.opensteer.test";
+    const keys = testHostAuthorityKeys();
+    const authorityEnvelope = signTestDiscoveryEnvelope(
+      {
+        canonicalOrigin,
+        deploymentId,
+        hostInstanceId,
+        hostKey: { algorithm: "Ed25519" },
+        deploymentShape: { kind: "personal" },
+      },
+      keys,
+    );
+    const address = "https://home.connect.opensteer.test";
+    const route = signTestPersonalAccessRoute(
+      {
+        authority: authorityEnvelope.document,
+        documentVersion: 2,
+        purpose: "opensteer-personal-access-route",
+        route: { generation: 1, kind: "connect", origin: address },
+      },
+      keys,
+    );
+    const entry = {
+      access: "owner",
+      accountLink: { generation: "a".repeat(43), issuer, subject },
+      authorityEnvelope,
+      authority: {
+        canonicalOrigin,
+        deploymentId,
+        hostInstanceId,
+        hostKeyFingerprint: hostKeyFingerprint(keys.spki),
+      },
+      connectRoute: route,
+      connectResourceState: "ready",
+      lastSeenAt: null,
+      generation: 1,
+      epoch: 1,
+      lastBackupAt: null,
+      leaseExpired: false,
+      mainComputer: {
+        kind: "cloud-computer",
+        name: "Cloud Computer",
+        lastSeenAt: "2026-12-01T12:00:00.000Z",
+      },
+      transfer: null,
+      id: deploymentId,
+      lifecycle: "active",
+      name: "Home",
+      reachability: "routed",
+      updatedAt: "2026-12-01T12:00:00.000Z",
+    };
+    const computer = {
+      egress: "assigned",
+      given: true,
+      personalLinux: true,
+      id: `cc_${crypto.randomUUID()}`,
+    };
+    const reason =
+      "Before you start, agree to a few points on the Opensteer website. After that it opens here too.";
+    let listed = false;
+    let ready = false;
+    let view: unknown = { ...computer, deploymentId, status: "needs_attention", reason };
+    const discovery = vi.fn((url: string) => {
+      if (!ready) return new Response(null, { status: 503 });
+      return Response.json(
+        url.endsWith("/personal-access-route")
+          ? route
+          : testHostDescriptor(authorityEnvelope, ["connect-grant"]),
+      );
+    });
+    const directory = new AccountDeploymentDirectoryService({
+      accountOrigin: issuer,
+      authorization: {
+        accountAuthorizationLease: async () => ({
+          authorization: "Bearer account",
+          issuer,
+          subject,
+          signal: new AbortController().signal,
+        }),
+      },
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: async (input) => {
+        const url = String(input);
+        const response = url.startsWith(`${issuer}/v1/account/deployments?`)
+          ? Response.json({ deployments: listed ? [entry] : [], cloudComputers: [view] })
+          : discovery(url);
+        Object.defineProperty(response, "url", { value: url });
+        return response;
+      },
+    });
+    const refreshWelcome = async () => {
+      const { destination, unavailable, syncedDeploymentIds } = await directory.sync();
+      expect(syncedDeploymentIds).toEqual(listed ? [deploymentId] : []);
+      await act(async () =>
+        root.render(
+          render({
+            account: {
+              available: true,
+              detail: null,
+              identity: { issuer, subject, signInProvider: "apple" },
+              status: "signed-in",
+            },
+            mode: "unreachable",
+            portalOrigin,
+            unavailable,
+            ...(destination.kind === "cloud-setup" ? { cloudComputer: "setting-up" as const } : {}),
+            ...(destination.kind === "cloud-stopped"
+              ? { cloudComputer: "stopped" as const, cloudReason: destination.cloudReason ?? "" }
+              : {}),
+            ...(destination.kind === "cant-open" ? { cantOpen: destination.opensteer } : {}),
+          }),
+        ),
+      );
+      return destination;
+    };
+
+    signIn.mockClear();
+    cloudComputer.mockClear();
+    try {
+      await act(async () => root.render(render({ mode: "signed-out", portalOrigin })));
+      await click("Continue with Apple");
+      expect(signIn).toHaveBeenCalledExactlyOnceWith("apple");
+      expect(await refreshWelcome()).toMatchObject({ kind: "cloud-stopped", cloudReason: reason });
+      expect(container.textContent).toContain(reason);
+      await click("See your Cloud Computer");
+      expect(cloudComputer).toHaveBeenCalledOnce();
+      expect(discovery).not.toHaveBeenCalled();
+
+      view = { ...computer, status: "preparing" };
+      expect(await refreshWelcome()).toEqual({ kind: "cloud-setup" });
+      expect(container.querySelector("h1")?.textContent).toBe("Preparing your Cloud Computer");
+      listed = true;
+      view = { ...computer, deploymentId, status: "preparing" };
+      expect.soft(await refreshWelcome()).toEqual({ kind: "cloud-setup" });
+      expect.soft(container.querySelector("h1")?.textContent).toBe("Preparing your Cloud Computer");
+      expect(discovery).toHaveBeenCalled();
+
+      ready = true;
+      view = { ...computer, deploymentId, status: "ready", address };
+      await expect(directory.sync()).resolves.toMatchObject({
+        destination: { kind: "open", opensteer: { deploymentId, kind: "cloud" } },
+        syncedDeploymentIds: [deploymentId],
+      });
+      expect(signIn).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 
   it("welcomes a signed-out phone with Continue with Apple and Continue with Google", async () => {
     const root = createRoot(container);
@@ -616,6 +781,7 @@ describe("Welcome and root states", () => {
       // What else helps, the website's and the desktop app's own, behind its label.
       expect(container.textContent).not.toContain("opensteer.com/help");
       await act(async () => button("Still not working?")!.click());
+      expect(container.textContent).toContain("We haven’t checked your latest files yet.");
       expect(container.textContent).toContain(
         "If this keeps happening, contact support from opensteer.com/help.",
       );

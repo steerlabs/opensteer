@@ -24,6 +24,7 @@ import {
   DeviceIdSchema,
   type AuthSessionId,
   type EnvironmentId,
+  type HarnessInstanceId,
 } from "@opensteer/core";
 import {
   hostApi,
@@ -38,6 +39,7 @@ import {
 import type { HostServerDependencies } from "../server.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { includedProfile } from "../agents/included-ai.js";
 import { harnessView, requireMachineAccessManagement } from "./authority.js";
 export interface AdministrationActor {
   readonly userId: UserId;
@@ -167,6 +169,27 @@ export class AdministrationService {
         message: "Work location not found",
       });
     return environment;
+  }
+  async #admitMutableHarness(
+    actor: AdministrationActor,
+    environmentIdInput: string,
+    harnessInstanceId: HarnessInstanceId,
+  ) {
+    const environment = await this.admitHarnessManagement(actor, environmentIdInput);
+    const current = await this.dependencies.store.getHarnessInstance(harnessInstanceId);
+    if (!current || current.environmentId !== environment.id || current.removedAt) {
+      throw new OpensteerError({
+        code: "not_found",
+        message: "AI engine not found",
+      });
+    }
+    if (includedProfile(current.config)) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Opensteer manages this AI.",
+      });
+    }
+    return { environment, current };
   }
   /**
    * The person's command, or an agent's the command door admitted: `admitted` is the subject the
@@ -471,14 +494,11 @@ export class AdministrationService {
         };
       }
       case "harness.model.configure": {
-        const environment = await this.admitHarnessManagement(actor, command.environmentId);
-        const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
-        if (!current || current.environmentId !== environment.id || current.removedAt) {
-          throw new OpensteerError({
-            code: "not_found",
-            message: "AI engine not found",
-          });
-        }
+        const { environment, current } = await this.#admitMutableHarness(
+          actor,
+          command.environmentId,
+          command.harnessInstanceId,
+        );
         const driver = dependencies.runners
           .identityForEnvironment(environment.id)
           ?.modules.agents?.harnessDrivers.find(
@@ -539,14 +559,11 @@ export class AdministrationService {
       case "harness.extraModels.set":
       case "harness.rename":
       case "harness.enabled.set": {
-        const environment = await this.admitHarnessManagement(actor, command.environmentId);
-        const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
-        if (!current || current.environmentId !== environment.id) {
-          throw new OpensteerError({
-            code: "not_found",
-            message: "AI engine not found",
-          });
-        }
+        const { environment, current } = await this.#admitMutableHarness(
+          actor,
+          command.environmentId,
+          command.harnessInstanceId,
+        );
         const harness = await dependencies.store.updateHarnessInstance({
           administration,
           ...(command.type === "harness.enabled.set"
@@ -576,14 +593,11 @@ export class AdministrationService {
       case "harness.default.set": {
         // Which account of an engine a placement lands on is a stored choice,
         // not a configuration change, so no catalog has gone stale here.
-        const environment = await this.admitHarnessManagement(actor, command.environmentId);
-        const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
-        if (!current || current.environmentId !== environment.id) {
-          throw new OpensteerError({
-            code: "not_found",
-            message: "AI engine not found",
-          });
-        }
+        const { environment } = await this.#admitMutableHarness(
+          actor,
+          command.environmentId,
+          command.harnessInstanceId,
+        );
         const harness = await dependencies.store.setDefaultHarnessInstance({
           administration,
           environmentId: environment.id,
