@@ -389,7 +389,6 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(section("linux-workspace")).toBeUndefined();
     expect(section("points")?.rows.map((candidate) => candidate.label)).toEqual([
       "Works while your computer sleeps",
-      "A browser of its own",
       "A saved copy of each disk",
       "Your computer can join it",
     ]);
@@ -400,12 +399,13 @@ describe("Opensteer Cloud Computer on the phone", () => {
       candidate.footer?.text,
     ]);
     expect(shown.join(" ")).not.toContain("$");
-    expect(shown).toContain("Your agents can use websites there while your computer is off.");
+    expect(shown).not.toContain("Your agents can use websites there while your computer is off.");
+    expect(shown.join(" ")).toContain("can’t promise to bring anything back from one");
     expect(shown.join(" ")).toContain(
       "Only those that work with files on your computer need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
+      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your AI accounts once on your Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",
@@ -851,6 +851,61 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(refreshDirectory).not.toHaveBeenCalled();
   });
 
+  it("lists a browser while what is sold gets one", async () => {
+    const account = new MockCloudComputerAccount("none");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Expected an offer");
+    account.read = async () => ({
+      ok: true,
+      data: { ...result.data, offer: { ...result.data.plan, browser: true } },
+    });
+    await open("none", { account });
+    expect(section("points")?.rows.map(({ label }) => label)).toContain("A browser of its own");
+    expect(section("changes")?.rows[0]?.label).toContain("Sign in to your sites and AI accounts");
+  });
+
+  it("shows no browser row, and no extra computers on Suspend, for one that gets neither", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const result = await account.read();
+    const ready = result.ok ? result.data.computers[0] : undefined;
+    if (!result.ok || ready?.status !== "ready") throw new Error("Expected a ready computer");
+    account.read = async () => ({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: [
+          {
+            ...ready,
+            egress: "pending",
+            given: true,
+            noBrowser: true,
+            personalLinux: true,
+            workspace: LinuxWorkspaceSchema.parse({
+              state: "running",
+              revision: 12,
+              keys: [],
+              alwaysOn: false,
+              activeWorkers: 0,
+              workerLimit: 0,
+            }),
+          },
+        ],
+      },
+    });
+    await open("ready", { account });
+    expect(section("status")?.rows.some(({ key }) => key === "ip")).toBe(false);
+    await press(row("power", "suspend"));
+    expect(state.alerts.at(-1)?.body).toContain("This stops running work and closes sessions.");
+    expect(state.alerts.at(-1)?.body).not.toContain("extra computers");
+  });
+
+  it("names extra computers on Suspend for a computer that has some", async () => {
+    await openWorkspace({}, true);
+    expect(section("status")?.rows.some(({ key }) => key === "ip")).toBe(true);
+    await press(row("power", "suspend"));
+    expect(state.alerts.at(-1)?.body).toContain("erases any extra computers");
+  });
+
   it("suspends after confirming, then resumes", async () => {
     const { act: acted } = await open("ready");
     await press(row("power", "suspend"));
@@ -1193,6 +1248,9 @@ describe("Opensteer Cloud Computer on the phone", () => {
         await press(row("power", "delete"));
         expect(shown()).toContain(
           "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+        );
+        expect(shown()).toContain(
+          "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.",
         );
         expect(shown()).toContain("Your Opensteer account stays.");
         expect(shown()).not.toMatch(/Stripe|subscription|refund|three days|billing|renews/iu);

@@ -5,6 +5,7 @@ import {
   ControlPlaneAccountIdSchema,
   cloudWords,
   personalLinuxStatus,
+  type CloudComputerDeletion,
   type CloudComputerView,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
@@ -160,7 +161,7 @@ export function registerCloudComputerPortal(
               fonts,
               title: titles,
             })
-          : renderLine(reply, cloudComputers, session);
+          : renderLine(reply, cloudComputers, session, computers[0]?.given ? deletion : undefined);
     }
     return renderLanding(reply, cloudComputers, session, {
       refusal: null,
@@ -482,12 +483,14 @@ export function registerCloudComputerPortal(
     reply: FastifyReply,
     store: CloudComputerStore,
     session: PortalSession,
+    deletion?: CloudComputerDeletion,
   ): Promise<string> {
     const line = waitingLine(store);
     return sendBrowserPage(reply, {
       body: cloudComputerLineBody({
         account: pageAccount(session),
         downloadUrl: options.downloadUrl ?? null,
+        ...(deletion ? { deletion } : {}),
         place: line ? await line.place(accountOf(session)) : "closed",
       }),
       fonts,

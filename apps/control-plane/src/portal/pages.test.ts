@@ -638,6 +638,25 @@ describe("the page that deletes an account", () => {
     );
   });
 
+  it.each([false, true])(
+    "shows what to save before deleting a gift with the account (current %s)",
+    (mainComputerCurrent) => {
+      const before = deleteAccountBody({
+        ...base,
+        cloudComputer: true,
+        given: true,
+        mainComputerCurrent,
+      });
+      const warning = escapeHtml(
+        "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.",
+      );
+      expect(before).toContain(warning);
+      expect(before.indexOf(warning)).toBeLessThan(before.indexOf('<form id="delete-account"'));
+      expect(before).not.toContain("To keep a copy of your data");
+      expect(accountDeletedBody({ cloudComputer: true, given: true })).not.toContain(warning);
+    },
+  );
+
   it("describes a given computer separately when deleting the entire account", () => {
     for (const body of [
       deleteAccountBody({ ...base, cloudComputer: true, given: true }),

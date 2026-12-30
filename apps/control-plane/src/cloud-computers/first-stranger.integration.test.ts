@@ -132,12 +132,14 @@ integration("a first Cloud Computer by invitation", () => {
       preview: { ...preview, from: "2098-01-01" },
       release: earlier,
     });
-    const gift = await operator("give", (await f.createAccount()).id);
+    const person = await f.createAccount();
+    const gift = await operator("give", person.id);
     const id = CloudComputerIdSchema.parse((gift as { id: string }).id);
     const { desired, boot } = await provision(id);
     expect((await f.complete(desired)).statusCode).toBe(200);
     expect(await f.fakeHome({ hostname: desired.hostname, boot }).claim()).toBe(true);
     expect(await hostedFor(id)).toHaveLength(1);
+    expect((await cloud.listForAccount(person.id))[0]).not.toHaveProperty("noBrowser");
   });
 
   it.each([true, false])(
@@ -214,9 +216,16 @@ integration("a first Cloud Computer by invitation", () => {
       await expect(cloud.requireAgreed(accountId, deploymentId)).rejects.toMatchObject({
         code: "conflict",
       });
-      expect(await cloud.listForAccount(accountId)).toMatchObject([
-        { id, ...(ownBrowser ? { ownBrowser: true } : {}), status: "needs_attention" },
-      ]);
+      // The apps hear which it is, before the text is agreed to and after.
+      const told = async () => {
+        const [one] = await cloud.listForAccount(accountId);
+        return { id: one?.id, noBrowser: one?.noBrowser, ownBrowser: one?.ownBrowser };
+      };
+      const browserFacts = ownBrowser
+        ? { id, noBrowser: undefined, ownBrowser: true }
+        : { id, noBrowser: true, ownBrowser: undefined };
+      expect(await told()).toEqual(browserFacts);
+      expect(await cloud.listForAccount(accountId)).toMatchObject([{ status: "needs_attention" }]);
       // New gifts get the opposite setting. This guest still sees and accepts their own text.
       const later = { ...preview, ownBrowser: !ownBrowser };
       Object.assign(f.config, { ownBrowser: ownBrowser ? undefined : true, preview: later });
@@ -241,6 +250,7 @@ integration("a first Cloud Computer by invitation", () => {
       expect(agreed.statusCode).toBe(303);
       expect(agreed.headers.location).toBe("/");
       expect(await cloud.browserOnly.agreed(accountId)).toEqual({ terms: version, at: f.now });
+      expect(await told()).toEqual(browserFacts);
       expect(await cloud.heldDeployment(accountId)).toBeNull();
       await cloud.requireAgreed(accountId, deploymentId);
       expect(await appBrowser()).toMatchObject({ usable: false });

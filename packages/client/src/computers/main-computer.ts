@@ -24,12 +24,12 @@ export const mainComputerCopy = {
   label: "Your agents run on",
   "export.title": "Export",
   "export.detail":
-    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+    "Download your tasks and your Agent home folder. Files you keep outside that folder and unsent drafts aren’t included. Save those files separately and copy drafts from each device. Keep the download private. Don’t share it.",
   "export.action": "Download",
   "export.running": "Preparing…",
   "export.phone": "Export from a computer",
   "deletion.exportFirst":
-    "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device. Deleting can’t be undone.",
+    "Export doesn’t include files you keep outside Agent home or unsent drafts. Keep the download private. Don’t share it. Deleting can’t be undone.",
   "switch.cloud": "Cloud Computer",
   "switch.action": "Switch",
   "switch.stop": "Stop switch",

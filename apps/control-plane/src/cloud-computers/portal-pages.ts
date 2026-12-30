@@ -8,6 +8,7 @@ import {
   giftFileDeadline,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
+  cloudComputerSuspendWarning,
   cloudWords,
   CloudComputerReasonCodeSchema,
   type CloudComputerCopyId,
@@ -149,7 +150,7 @@ function row(input: {
   return `<li class="row"><span class="row__icon">${icon(input.icon)}</span><span class="row__text"><span class="row__title">${escapeHtml(input.title)}${dot}</span>${detail}${notice}</span></li>`;
 }
 
-function whatItIs(personalLinux = false): string {
+function whatItIs(personalLinux = false, browser = false): string {
   const linux = personalLinux
     ? row({
         icon: "server",
@@ -158,6 +159,7 @@ function whatItIs(personalLinux = false): string {
       })
     : "";
   return `<ul class="panel">${linux}${points
+    .filter(([, title]) => browser || title !== "cloud.point.ip.title")
     .map(([mark, title, detail]) =>
       row({ icon: mark, title: cloudWords(title), detail: cloudWords(detail) }),
     )
@@ -169,8 +171,9 @@ function price(plan: Plan | null): string {
   return `<p class="lead"><strong>${escapeHtml(cloudComputerPriceLine(plan, "en-US").line)}</strong><br>${escapeHtml(cloudWords("cloud.priceDetail"))}</p>`;
 }
 
-function changes(personalLinux = false): string {
-  return `<h2 class="section-title">${escapeHtml(cloudWords("cloud.changes.title"))}</h2><p class="lead">${escapeHtml(cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail"))}</p>`;
+/** Without a browser there are no sites to sign in to on it. */
+function changes(personalLinux = false, browser = false): string {
+  return `<h2 class="section-title">${escapeHtml(cloudWords("cloud.changes.title"))}</h2><p class="lead">${escapeHtml(cloudWords(personalLinux || !browser ? "cloud.personal.changes" : "cloud.changes.detail"))}</p>`;
 }
 
 function alert(refusal: CloudComputerRefusal | null): string {
@@ -202,14 +205,14 @@ export function cloudComputerLandingBody(input: {
     return page({
       account: null,
       ...lead,
-      content: `${whatItIs(personal)}${price(state.plan)}${changes(personal)}`,
+      content: `${whatItIs(personal, state.plan?.browser)}${price(state.plan)}${changes(personal, state.plan?.browser)}`,
       end: `<a class="btn btn--primary" href="${escapeHtml(state.signInHref)}">${escapeHtml(cloudWords("cloud.web.signIn"))}</a>`,
     });
   if (state.kind === "offer")
     return page({
       account,
       ...lead,
-      content: `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords(state.given ? "cloud.deleted.given" : "cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs(personal)}${price(state.plan)}${changes(personal)}`,
+      content: `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords(state.given ? "cloud.deleted.given" : "cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs(personal, state.plan?.browser)}${price(state.plan)}${changes(personal, state.plan?.browser)}`,
       ...(state.plan
         ? {
             end: `<a class="btn btn--primary" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.checkout"))}</a>`,
@@ -292,7 +295,8 @@ export function cloudComputerLandingBody(input: {
           mono: true,
         })
       : "";
-  const egress = computer.ownBrowser
+  const notHosted = computer.ownBrowser || computer.noBrowser;
+  const egress = notHosted
     ? ""
     : computer.egress === "assigned"
       ? row({
@@ -329,7 +333,7 @@ export function cloudComputerLandingBody(input: {
             : computer.status === "suspended"
               ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
               : `<details class="confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>
-        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.suspend.title"))}</strong> ${escapeHtml(cloudWords(personal ? "cloud.personal.suspendConfirm" : "cloud.suspend.body"))}</p>
+        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.suspend.title"))}</strong> ${escapeHtml(cloudComputerSuspendWarning(computer))}</p>
         <form method="post" action="${cloudComputerActionPortalPath("suspend")}">${hidden}<button class="btn btn--block" type="submit">${escapeHtml(cloudWords("cloud.suspend"))}</button></form></details>`
       }
       <details class="confirm"${input.refusal?.sentence === cloudWords("cloud.web.typeWord") ? " open" : ""}><summary class="btn btn--block btn--danger">${escapeHtml(cloudWords("cloud.delete"))}</summary>
@@ -461,6 +465,8 @@ export function cloudComputerStartBody(input: {
 export function cloudComputerLineBody(input: {
   readonly account: CloudComputerPageAccount;
   readonly downloadUrl: string | null;
+  /** The last refresh may be the first time this person sees the final cleanup date. */
+  readonly deletion?: CloudComputerDeletion;
   /** Their place; null when they aren't in line, `closed` while there is none. */
   readonly place: { readonly number: number } | null | "closed";
 }): string {
@@ -491,10 +497,13 @@ export function cloudComputerLineBody(input: {
       : place
         ? form("leave", cloudWords("cloud.line.leave"), "quiet-btn")
         : form("join", cloudWords("cloud.line.join"), "btn btn--primary btn--large");
+  const actions = place && place !== "closed" ? `${here}${move}` : `${move}${here}`;
+  const receipt = input.deletion ? deletionDates(input.deletion).map(note).join("") : "";
   return frame({
-    ...said,
-    // The one thing to do comes first; the way out is the last thing on the page, and quiet.
-    content: place && place !== "closed" ? `${here}${move}` : `${move}${here}`,
+    ...(receipt ? { title: cloudWords("cloud.title") } : said),
+    content: receipt
+      ? `${receipt}<h2 class="section-title">${escapeHtml(said.title)}</h2><p class="lead">${escapeHtml(said.description)}</p>${actions}`
+      : actions,
     foot: { start: identity({ email, switchAction: account.signOutAction }) },
   });
 }
@@ -603,21 +612,22 @@ function day(iso: string): string {
 }
 
 export function cloudComputerDeletionLines(deletion?: CloudComputerDeletion): string[] {
-  if (!deletion) return [];
+  return deletion ? deletionDates(deletion).concat(cloudWords("cloud.deletion.copies")) : [];
+}
+
+function deletionDates(deletion: CloudComputerDeletion): string[] {
   return (
     [
       ["cloud.deletion.computer", deletion.computerDestroyedAt],
       ["cloud.deletion.backups", deletion.backupsUnreadableAt],
       ["cloud.deletion.storage", deletion.storedBackupDataRemovedAt],
     ] as const
-  )
-    .map(([id, done]) =>
-      cloudWords(done ? "cloud.deletion.done" : "cloud.deletion.pending", {
-        fact: cloudWords(id),
-        date: day(done ?? deletion.requestedAt),
-      }),
-    )
-    .concat(cloudWords("cloud.deletion.copies"));
+  ).map(([id, done]) =>
+    cloudWords(done ? "cloud.deletion.done" : "cloud.deletion.pending", {
+      fact: cloudWords(id),
+      date: day(done ?? deletion.requestedAt),
+    }),
+  );
 }
 
 function deletionNotes(deletion?: CloudComputerDeletion): string {
@@ -837,7 +847,7 @@ export function cloudComputerCheckoutBody(input: {
     account: input.account,
     title: cloudWords(input.renew ? "cloud.plan.restart" : "cloud.web.checkout.title"),
     description: cloudWords("cloud.web.checkout.detail"),
-    content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal)}
+    content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal, input.plan.browser)}
     <form class="form" id="checkout" method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
       ${input.renew ? "" : '<input type="hidden" name="copyAhead" value="1">'}
       ${approval}${clock}

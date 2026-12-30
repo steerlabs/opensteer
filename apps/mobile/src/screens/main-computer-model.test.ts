@@ -199,7 +199,7 @@ describe("the phone's Export", () => {
     const section = exportSection();
     expect(section.title).toBe("Export");
     expect(section.rows.map((row) => row.label)).toEqual([
-      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+      "Download your tasks and your Agent home folder. Files you keep outside that folder and unsent drafts aren’t included. Save those files separately and copy drafts from each device. Keep the download private. Don’t share it.",
     ]);
     expect(section.footer).toEqual({ text: "Export from a computer" });
     expect(JSON.stringify(section)).not.toMatch(/back(ed)? ?up/iu);

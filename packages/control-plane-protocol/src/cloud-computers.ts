@@ -423,6 +423,8 @@ export const cloudComputerBootPath = (id: CloudComputerId) => `/v1/cloud-compute
 
 export const CloudComputerPlanSchema = z.object({
   personalLinux: z.literal(true).optional(),
+  /** On an offer: the computer sold now gets a browser. An earlier Account leaves it out. */
+  browser: z.literal(true).optional(),
   name: z.string().trim().min(1).max(120),
   currency: z.string().regex(/^[a-z]{3}$/u),
   amountMinor: z.number().int().positive(),
@@ -671,6 +673,8 @@ const cloudComputerViewFields = {
   personalLinux: z.literal(true).optional(),
   /** Its Home runs its own browser, which ends when Opensteer moves off it. */
   ownBrowser: z.literal(true).optional(),
+  /** It gets no browser, now or later, so apps show nothing that waits for one. */
+  noBrowser: z.literal(true).optional(),
   id: CloudComputerIdSchema,
   egress: z.enum(["pending", "assigned", "unavailable"]),
   deploymentId: DeploymentIdSchema.optional(),

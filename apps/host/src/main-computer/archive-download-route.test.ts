@@ -1,6 +1,8 @@
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
+import { installHostHttpBoundary } from "../server/host-http-boundary.js";
+import { prepareAgentHomeCopy } from "../transfer/agent-home-handover.js";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -130,6 +132,63 @@ describe("the Opensteer archive download", () => {
     ).toBe(401);
     expect(exports).toEqual([]);
   });
+
+  it.each([
+    {
+      code: "conflict",
+      reason: "workspace-stopped",
+      message: "Linux was stopped manually. Start it in Cloud Computer settings.",
+    },
+    {
+      code: "runner_offline",
+      reason: "workspace-wake-notice",
+      message: "Traffic limit reached. This computer rests until 2027-01-08 00:00 UTC.",
+    },
+    {
+      code: "runner_offline",
+      reason: "workspace-wake-notice",
+      message: "This computer is paused.",
+    },
+    { code: "runner_offline", reason: "other", message: "Private diagnostic" },
+  ] as const)(
+    "reports only confirmed wake refusals before the first archive byte ($message)",
+    async (failure) => {
+      const app = Fastify();
+      apps.push(app);
+      installHostHttpBoundary(app);
+      registerArchiveDownload(
+        app,
+        { authenticateSession: async () => ({ user: { id: owner } }) as never },
+        async () => undefined,
+        async () => true,
+        async () =>
+          prepareAgentHomeCopy(
+            { identityForRunner: () => undefined, isAgentHomeReady: () => false },
+            "run_linux" as RunnerId,
+            new AbortController().signal,
+            async () => {
+              throw new OpensteerError(failure);
+            },
+          ),
+      );
+      const response = await app.inject({ method: "POST", url: archiveDownloadPath });
+      if (failure.reason === "other") {
+        expect(response.statusCode).toBe(500);
+        expect(response.body).not.toMatch(/Private diagnostic|stopped|paused|UTC/u);
+        return;
+      }
+      expect(response.statusCode).toBe(409);
+      expect(response.headers["content-type"]).toContain("application/json");
+      expect(response.headers["content-disposition"]).toBeUndefined();
+      expect(response.headers["cache-control"]).toBe("no-store");
+      const { error } = response.json<{ error: { code: string; message: string } }>();
+      expect(error.code).toBe("conflict");
+      expect(error.message).toContain(failure.message);
+      expect(error.message).toContain("saved files");
+      expect(error.message).toContain("download");
+      if (!failure.message.includes("UTC")) expect(error.message).not.toContain("UTC");
+    },
+  );
 
   it("handles an immediate export failure without an uncaught stream error", async () => {
     const app = Fastify();

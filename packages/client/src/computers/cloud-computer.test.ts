@@ -1,4 +1,4 @@
-import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import { CloudComputerIdSchema, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   AccountCloudComputerClient,
@@ -784,7 +784,54 @@ describe("what the Account reports about a Cloud Computer", () => {
     );
   });
 
-  it("promises only the files of one that had its own browser, which ended with the switch", () => {
+  it("shows nothing about a browser for a computer that gets none, and a row for any other", () => {
+    const ready = {
+      id,
+      egress: "pending",
+      status: "ready",
+      address: "https://k7q2.cloud.opensteer.example",
+    } as const;
+    expect(cloudComputerDetail({ ...ready, noBrowser: true }).browserIp).toBeNull();
+    // An earlier Account says nothing of it.
+    expect(cloudComputerDetail(ready).browserIp).toMatchObject({ label: "Not set up yet" });
+  });
+
+  it("names extra computers on Suspend unless it is known that there are none", () => {
+    const given = { id, egress: "pending", given: true, personalLinux: true } as const;
+    const ready = {
+      ...given,
+      status: "ready",
+      address: "https://k7q2.cloud.opensteer.example",
+    } as const;
+    const workspace = (workerLimit: number, activeWorkers = 0): LinuxWorkspace => ({
+      revision: 1,
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      activeWorkers,
+      workerLimit,
+    });
+    const said = (view: Parameters<typeof cloudComputerDetail>[0]) =>
+      cloudComputerDetail(view).suspendWarning;
+    expect(said({ ...ready, workspace: workspace(0) })).toBe(
+      "This stops running work and closes sessions. You can lose unsaved work. Connected agents lose access until you resume.",
+    );
+    const closed = { ...given, status: "needs_attention", reason: "Agree first." } as const;
+    expect(said(closed)).not.toContain("extra computers");
+    const { given: _given, ...paid } = closed;
+    for (const view of [
+      { ...ready, workspace: workspace(2) },
+      { ...ready, workspace: workspace(0, 1) },
+      ready,
+      paid,
+    ])
+      expect(said(view)).toContain("erases any extra computers");
+  });
+
+  it.each([
+    ["had its own browser, which ended with the switch", { ownBrowser: true }],
+    ["never had a browser", { noBrowser: true }],
+  ] as const)("promises only the files of one that %s", (_, browser) => {
     const left = {
       id,
       egress: "assigned",
@@ -792,7 +839,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       reason: "Opensteer moved to another computer.",
       reasonCode: "cloud-computer-billing-problem",
       left: true,
-      ownBrowser: true,
+      ...browser,
       lapseDeletesAt: "2027-01-08T12:00:00.000Z",
     } as const;
     for (const fields of [{ canResubscribe: true }, { given: true, canReturn: true }] as const) {
