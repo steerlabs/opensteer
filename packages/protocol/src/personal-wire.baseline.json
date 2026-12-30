@@ -144302,6 +144302,24 @@
     "type"
    ]
   },
+  "host frame host.parts": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "host.parts"
+    },
+    "count": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 1024
+    }
+   },
+   "required": [
+    "type",
+    "count"
+   ]
+  },
   "host frame host.send.result": {
    "type": "object",
    "properties": {

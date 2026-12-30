@@ -1156,7 +1156,7 @@ describe("personal connection admission", () => {
       realtimeLiveness: {
         idleMs: 15_000,
         deadlineMs: 6_000,
-        openDeadlineMs: [3_000, 6_000, 12_000],
+        openDeadlineMs: [15_000, 3_000, 6_000],
         retryAtMostMs: 1_000,
       },
       webSocketFactory: () => {
@@ -1174,7 +1174,7 @@ describe("personal connection admission", () => {
       client.connection.retry();
       await vi.advanceTimersByTimeAsync(120_000);
       const held = closed.map((at, index) => at - opened[index]!);
-      expect(held.slice(0, 6)).toEqual([3_000, 6_000, 12_000, 3_000, 6_000, 12_000]);
+      expect(held.slice(0, 6)).toEqual([15_000, 3_000, 6_000, 15_000, 3_000, 6_000]);
       const pauses = opened.slice(1).map((at, index) => at - closed[index]!);
       expect(Math.max(...pauses)).toBeLessThanOrEqual(1_000);
       // A Home that stays away is asked less often in the end.

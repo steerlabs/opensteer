@@ -21,8 +21,9 @@ export interface RealtimeLiveness {
   readonly writingIdleMs?: number;
   /**
    * How long an attempt may take to open. One number doubles with each attempt. Several are taken in
-   * turn, over and over: a short one is soon there when a dead line returns, a long one lets a slow
-   * line finish its handshake.
+   * turn, over and over, one further each time nothing came back: the first is for a line not known
+   * to be dead, a short one is soon there when a dead line returns, a long one lets a slow line
+   * finish its handshake.
    */
   readonly openDeadlineMs?: number | readonly number[];
   /** The longest pause between attempts in the first minutes of an outage. */

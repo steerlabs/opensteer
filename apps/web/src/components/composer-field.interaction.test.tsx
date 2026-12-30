@@ -10,13 +10,18 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 /** The editor's code is on its way until this opens. */
 const line = vi.hoisted(() => {
-  let arrive = () => {};
-  return { arrived: new Promise<void>((resolve) => (arrive = resolve)), arrive: () => arrive() };
+  const state = { arrived: Promise.resolve(), arrive: () => {}, wait: () => {} };
+  state.wait = () => {
+    state.arrived = new Promise<void>((resolve) => (state.arrive = resolve));
+  };
+  state.wait();
+  return state;
 });
-vi.mock("./composer-editor.js", async (original) => {
+const late = vi.hoisted(() => async (original: () => Promise<unknown>) => {
   await line.arrived;
-  return original();
+  return (await original()) as object;
 });
+vi.mock("./composer-editor.js", late);
 
 let root: Root;
 afterEach(() => {
@@ -74,4 +79,39 @@ it("takes and sends a message before the editor's code is here, and hands its wo
     expect(node.querySelector("textarea")).toBeNull();
   });
   expect(composerField(node).textContent).toBe("Second, still being written");
+});
+
+it("leaves the focus where the person put it when the editor comes after they left the field", async () => {
+  vi.resetModules();
+  line.wait();
+  vi.doMock("./composer-editor.js", late);
+  const { Composer: Fresh } = await import("./composer.js");
+  const node = document.body.appendChild(document.createElement("div"));
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  const { connection } = controlledClientSession();
+  root = createRoot(node);
+  await act(async () =>
+    root.render(
+      <Fresh
+        autoFocus
+        connection={connection}
+        onSend={async () => undefined}
+        placeholder="Reply…"
+      />,
+    ),
+  );
+  const field = node.querySelector("textarea")!;
+  expect(document.activeElement).toBe(field);
+  type(field, "A draft");
+  act(() => elsewhere.focus());
+  await act(async () => {
+    line.arrive();
+    await vi.dynamicImportSettled();
+  });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(node.querySelector("textarea")).toBeNull();
+  });
+  expect(composerField(node).textContent).toBe("A draft");
+  expect(document.activeElement).toBe(elsewhere);
 });

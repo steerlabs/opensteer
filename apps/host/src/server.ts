@@ -438,6 +438,7 @@ import {
   createContext as createHostApiContext,
   installPersonalVersionGate,
   registerHostApi,
+  asksForParts,
   socketSends,
 } from "./server/host-api-registration.js";
 import { unversionedRoute } from "./server/unversioned-route.js";
@@ -4406,6 +4407,7 @@ export async function createHostServer(
           accountGrantId,
           socket,
           dispatchSend: socketSends(app, request),
+          sendsParts: asksForParts(request),
           logFailure: (error) =>
             request.log.warn(
               {

@@ -60,6 +60,16 @@ export const personalClientFrameMaxBytes = 32 * 1024;
  * `host.sends`. One from before says nothing, and the app goes on over HTTP.
  */
 export const socketSendsParameter = "opensteer_sends";
+/**
+ * An app asks in its socket's URL for large messages in parts, and a Home that does so says
+ * `host.parts` with a count of 0. A browser tells a page nothing of a message until all of it is
+ * here, so on a weak line a large one is many seconds of silence. Each part is a sign of life.
+ */
+export const socketPartsParameter = "opensteer_parts";
+/** The characters in one part: half a second at 300 kbit/s. */
+export const socketPartLength = 16 * 1024;
+/** The same where the socket compresses the message, which a small part would undo. */
+export const socketCompressedPartLength = 64 * 1024;
 export const personalChangesFrameMaxBytes = 512 * 1024;
 export const personalLiveFrameMaxBytes = 16 * 1024;
 export const personalShellFrameMaxBytes = 128 * 1024;

@@ -16,6 +16,8 @@ type FieldProps = ComponentProps<typeof Editor>;
 export function ComposerField(props: FieldProps) {
   const [editor, setEditor] = useState(ComposerEditor.here);
   const plain = useRef<HTMLTextAreaElement | null>(null);
+  /** The focus the plain field was asked to take is taken once; after that it is the person's. */
+  const focusTaken = useRef(false);
   const focused = useRef(false);
   const change = () => {
     const field = plain.current;
@@ -36,9 +38,17 @@ export function ComposerField(props: FieldProps) {
     };
   }, [editor]);
   return editor ? (
-    <ComposerEditor {...props} autoFocus={props.autoFocus === true || focused.current} />
+    <ComposerEditor
+      {...props}
+      autoFocus={focused.current || (props.autoFocus === true && !focusTaken.current)}
+    />
   ) : (
-    <PlainField {...props} field={plain} onLeave={change} />
+    <PlainField
+      {...props}
+      field={plain}
+      onFocus={() => (focusTaken.current = true)}
+      onLeave={change}
+    />
   );
 }
 
@@ -51,6 +61,7 @@ function PlainField({
   onChange,
   onClick,
   onCompositionStart,
+  onFocus,
   onKeyDown,
   onLeave,
   onPaste,
@@ -59,6 +70,7 @@ function PlainField({
   value,
 }: FieldProps & {
   readonly field: React.RefObject<HTMLTextAreaElement | null>;
+  readonly onFocus: () => void;
   readonly onLeave: () => void;
 }) {
   useLayoutEffect(() => {
@@ -79,6 +91,7 @@ function PlainField({
         onChange={(event) => onChange(event.target.value, "user")}
         onClick={onClick}
         onCompositionStart={onCompositionStart}
+        onFocus={onFocus}
         onKeyDown={(event) => {
           // An input method keeps its own Enter and Backspace.
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;

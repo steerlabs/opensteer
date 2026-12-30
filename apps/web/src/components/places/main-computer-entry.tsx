@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { cantOpenWords, mainComputerWords } from "@opensteer/client/computers";
 import { useCloudComputerStore } from "@opensteer/client/react";
-import { cloudComputerAccountFor } from "../settings/sections/cloud-computer.js";
+import { cloudComputerAccountFor } from "../cloud-computer-account.js";
 import {
   desktopRefusalStands,
   type DeploymentAccessSnapshot,

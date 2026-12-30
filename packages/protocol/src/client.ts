@@ -484,6 +484,15 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
   }),
   /** This socket takes `client.send`. Said first, and only to an app that asked in the URL. */
   z.object({ ...clientMessageBase, type: z.literal("host.sends") }),
+  /**
+   * The next `count` messages of this socket are the text of one, cut in pieces, with nothing in
+   * between. With 0 it only says that this Home does so. Only for an app that asked in the URL.
+   */
+  z.object({
+    ...clientMessageBase,
+    type: z.literal("host.parts"),
+    count: z.int().min(0).max(1_024),
+  }),
   /** The answer HTTP would give to that `client.send`. */
   z.object({
     ...clientMessageBase,

@@ -42,8 +42,13 @@ const updateVariable = "OPENSTEER_UPDATE_PERSONAL_WIRE";
  * would reach an app that cannot read it.
  */
 // Sent only after a client.workspace binding on an attached workspace-v1 socket.
-// The two of `client.send` go only to an app that asked for them in its socket's URL.
-const optInFrames = new Set<string>(["host.workspace", "host.sends", "host.send.result"]);
+// The two of `client.send`, and `host.parts`, go only to an app that asked for them in its socket's URL.
+const optInFrames = new Set<string>([
+  "host.workspace",
+  "host.sends",
+  "host.send.result",
+  "host.parts",
+]);
 
 const retiredHostFrames = new Set([
   "host.events",
