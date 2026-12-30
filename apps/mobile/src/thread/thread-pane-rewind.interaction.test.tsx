@@ -1068,7 +1068,7 @@ describe("native phone Edit from here durability", () => {
       uploaderId: h.userId,
       messageId: null,
       createdAt: "2026-12-29T08:00:00.000Z",
-      expiresAt: "2026-12-30T08:00:00.000Z",
+      expiresAt: "2099-12-30T08:00:00.000Z",
     });
 
     await h.drafts.writeDraft(h.deploymentId, h.userId, h.threadId, "Start");
@@ -1148,7 +1148,7 @@ describe("native phone Edit from here durability", () => {
         uploaderId: h.userId,
         messageId: null,
         createdAt: "2026-12-29T08:00:00.000Z",
-        expiresAt: "2026-12-30T08:00:00.000Z",
+        expiresAt: "2099-12-30T08:00:00.000Z",
       });
     });
     await flushTicks();
@@ -1365,7 +1365,7 @@ describe("native phone Edit from here durability", () => {
       uploaderId: h.userId,
       messageId: null,
       createdAt: "2026-12-29T08:00:00.000Z",
-      expiresAt: "2026-12-30T08:00:00.000Z",
+      expiresAt: "2099-12-30T08:00:00.000Z",
     });
 
     const source = h.makeSource({
