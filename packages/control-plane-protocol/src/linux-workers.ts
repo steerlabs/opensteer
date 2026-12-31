@@ -35,9 +35,9 @@ interface WorkersDay {
 
 export const workersDayTitle = "At most a day";
 export const workersDayDetail =
-  "At the limit nothing stops. Commands then wait or take turns on this computer.";
+  "At the limit nothing stops. No new extra computer starts, and when none is left, commands take turns on this computer.";
 const limitedDayDetail =
-  "At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.";
+  "At the limit no new extra computer starts. Running ones still take commands, but end within an hour. When none is left, commands take turns on this computer.";
 
 function workersDay(usd: number, maximum?: number): WorkersDay {
   const choices = new Set([5, 10, 20, 50, 100, usd]);

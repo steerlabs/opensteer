@@ -14,7 +14,7 @@ If you have several computers,
 choose **Cloud Computer** for work you want to continue while your laptop is
 asleep. You return to the same personal computer each time. Your projects,
 installed apps and settings stay on disk when Linux stops.
-Heavy commands run on [extra computers](#extra-computers-for-heavy-work).
+Agents can run heavy commands on [extra computers](#extra-computers-for-heavy-work).
 
 For internet traffic, a day is 30 GB, up and down together, and begins at
 midnight UTC. At the limit your computer rests until the next day begins.
@@ -408,19 +408,32 @@ you also delete its Linux disk.
 A test suite, a large build or a type check can use every processor. Agents
 send such a command away with `pcc run -- <command>`. It gets a temporary
 computer of its own and works on a copy of the project, with its installed
-packages. When it ends, the files it changed in the project come back, or none
-of them if something went wrong. The agent is told of that even where its
-command line hides what `pcc run` prints. Files in `/tmp` that the command or
-its script names go along, and what it writes there comes back too. One that is
-named nowhere is missing there. Other files stay there and are erased. The
-command can read the rest of your home, but cannot reach servers or databases
-running on your computer. You can use the same command yourself.
+packages. You can use the same command yourself. The command can read the
+rest of your home but cannot reach servers or databases on your computer.
+Name each input in `/tmp` on the command line.
+
+The command returns no files unless you name them. To keep a build, use
+`pcc run --bring dist -- npm run build`. Repeat `--bring PATH` before `--`
+for each output in the project or `/tmp`. A folder comes back whole, including
+unchanged files. Each path is replaced separately. An interruption can leave
+some paths updated and others unchanged. Check the messages for each path
+even when the command exits with an error. The command names the previous
+versions it saved. Review those backups and remove them when you no longer
+need them. Once the worker copy is gone you cannot request more files from it.
 
 Extra computers are included up to a limit a day. If you see **At most a day**,
 you can change it there, in Opensteer on your Mac or PC (**Settings → Account → Cloud
 Computer**) or on the Cloud Computer page of the Opensteer website, which also
 works on a phone. An agent sees with `pcc status` what is left of it, and
 cannot change it.
+
+When `pcc run` gets no extra computer, it
+starts nothing and returns 75. Agents then run the command on your own computer,
+one heavy command at a time. When the command itself exits 75, `pcc run`
+reports its status and returns 255.
+
+If `pcc run --help` doesn't list `--bring`, your computer still has older tools
+that work differently. Restart it once and check again.
 
 The computer itself has a size, too. It wishes a larger one once its memory
 or its processors ran short, and a smaller one after quiet days. You or an
@@ -456,17 +469,18 @@ doesn't start here. A refusal shows the current choices when available.
 If a connection drops during the command, check what happened before trying
 again. The command may already have changed something elsewhere.
 
-After an ordinary run its temporary computer stays for about two minutes, so
-your next commands can start at once. Of several that worked together, each
-stays. A command with a memory request releases its computer when done.
+After an ordinary run its temporary computer usually stays for about two
+minutes, so your next commands can start at once. Of several that worked
+together, each stays. One ordered for a memory request ends with its command.
 
 On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
 Cloud Computer** with **Extra computers for heavy work**. While it is off,
-heavy commands without a memory request take turns on your computer.
+`pcc run` starts nothing and returns 75, and heavy commands run on your computer.
 
 Turning it off, or shutting down your computer, ends the commands still running
-there. Your files stay as they are, and the results of those commands are lost.
+there. Files that already came back stay, and files left there are lost. What a
+command did elsewhere is not undone.
 
-A temporary computer belongs to you alone but is not isolated from you: a
-command there can read your files and sign-ins like a program running here. It
-cannot change them: only the project's changed files come back.
+A temporary computer belongs to you alone. Commands there can read your
+files and sign-ins like programs running here. Choose which files to bring
+back with care.

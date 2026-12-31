@@ -935,7 +935,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const picker = page.querySelector<HTMLSelectElement>("#linux-workers-day select")!;
     expect([...picker.options].map(({ value }) => value)).toEqual(["5", "8"]);
     expect(page.querySelector("#linux-workers-day")?.textContent).toContain(
-      "what runs ends an hour later",
+      "Running ones still take commands, but end within an hour.",
     );
   });
 

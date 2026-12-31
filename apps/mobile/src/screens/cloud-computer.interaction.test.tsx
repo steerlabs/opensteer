@@ -1669,7 +1669,7 @@ describe("Mobile Linux workspace settings", () => {
     expect(linuxKeys()).not.toContain("start");
     expect(linux("workers")).toMatchObject({
       detail:
-        "There is a daily limit. At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.",
+        "There is a daily limit. At the limit no new extra computer starts. Running ones still take commands, but end within an hour. When none is left, commands take turns on this computer.",
     });
     expect(JSON.stringify(linux("always-on"))).not.toContain("Start your computer");
     await update({ trafficToday: undefined, trafficNotice: undefined });

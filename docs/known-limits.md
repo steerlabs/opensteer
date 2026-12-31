@@ -56,8 +56,9 @@ Computer yourself, you also delete that disk.
 An Ubuntu Cloud Computer has no screen of its own. Agents work there with the
 shell and the Cloud Browser, and cannot control desktop apps on it.
 
-[Workers](linux-workspace.md#workers) use your computer’s files and sign-ins
-directly. Stopping a worker does not undo changes it made to those files.
+An [extra computer](linux-workspace.md#extra-computers-for-heavy-work) that an
+agent reserves and opens over SSH uses your computer’s files and sign-ins
+directly, not a copy. Stopping it does not undo changes it made to those files.
 
 Restoring a disk returns it to the time of its snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
 use their own backup and restore process.
@@ -90,11 +91,13 @@ release its Opensteer account names.
 
 ## Interrupted work
 
-While a command runs on an extra computer (`pcc run`), others can work in the same
-project. If both change a file, the version on your computer stays, and the command's
-version is put aside and named. If a program keeps a file open and writes to it just as a
-new version arrives, that part can be lost. An edit made while the project is being copied
-can reach the command in one file and not yet in another.
+With `pcc run --bring PATH`, each named file or folder replaces the whole path
+on your computer. Each replacement stands even if a later one cannot finish.
+The command prints where it kept the previous version,
+including edits made here during the run. Pause other writers until the return
+finishes. A program with a file open can keep writing to the saved version.
+Inputs are read at different times. Large ignored folders can be read over the
+network while the command runs. See [extra computers](linux-workspace.md#extra-computers-for-heavy-work).
 
 [Stopping an agent](connecting-an-agent.md) leaves completed actions in place. A
 [plugin](plugins-and-custom-ui.md) it made rests with it until you resume the agent.

@@ -52,7 +52,7 @@ import { LostCommands, lossesVariable } from "../workers/lost-commands.js";
 import { RunMemory } from "../workers/run-memory.js";
 import {
   liveFolderNotice,
-  pccRunTakesFolder,
+  pccRunReturnsNamedFiles,
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "../workers/shared-computer-notice.js";
@@ -5854,7 +5854,7 @@ export class RunnerRuntime {
             context.accessMode !== "approval-required" &&
             sharedComputerNotice(
               this.#extraComputers.enabled(),
-              pccRunTakesFolder(),
+              pccRunReturnsNamedFiles(),
               liveFolderNotice(),
             ),
           pluginNotice,
