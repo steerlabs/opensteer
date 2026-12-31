@@ -5127,6 +5127,66 @@ describe("RunnerRuntime", () => {
     },
   );
 
+  it.each(["being prepared", "being handed over", "starting"] as const)(
+    "gives a message to no engine that was %s when its account was signed in to",
+    async (moment) => {
+      const { close, end, sessions, signIn, startMessage } = await signInAtWork();
+      const executed = vi.spyOn(HeldHarnessSession.prototype, "execute");
+      const resume = vi.spyOn(CredentialProxy.prototype, "resume");
+      const { mkdir } = fsPromises;
+      let signedIn = false;
+      const signInOnce = async () => {
+        if (signedIn) return;
+        signedIn = true;
+        await signIn();
+      };
+      // An engine is matched with the message before its account's shared folder is made.
+      const folder = vi.spyOn(fsPromises, "mkdir").mockImplementation(async (path, options) => {
+        if (moment === "being prepared" && resume.mock.calls.length > 0) await signInOnce();
+        return mkdir(path, options);
+      });
+      syncBuiltinESMExports();
+      const start = FakeHarnessDriver.prototype.create;
+      const create = vi
+        .spyOn(FakeHarnessDriver.prototype, "create")
+        .mockImplementation(async function (this: FakeHarnessDriver, input) {
+          const adapter = await start.call(this, input);
+          return {
+            ...adapter,
+            startSession: async (context) => {
+              const session = await adapter.startSession(context);
+              if (moment === "starting") await signInOnce();
+              return session;
+            },
+          };
+        });
+      try {
+        await startMessage();
+        if (moment !== "starting") {
+          await end(sessions[0]!, completedRun);
+          if (moment === "being handed over")
+            Object.assign(sessions[0]!, { rebind: () => signInOnce() });
+          await startMessage();
+        }
+        expect(signedIn).toBe(true);
+        expect(sessions).toHaveLength(2);
+        expect(sessions[0]!.stop).toHaveBeenCalledOnce();
+        expect(executed.mock.contexts).toEqual(
+          moment === "starting" ? [sessions[1]] : [sessions[0], sessions[1]],
+        );
+        // The limit that engine meets is the new login's, so it keeps its own reset.
+        await end(sessions[1]!, limitedRun);
+        await startMessage();
+        expect(sessions).toHaveLength(2);
+        await end(sessions[1]!, completedRun);
+      } finally {
+        for (const spy of [create, executed, folder, resume]) spy.mockRestore();
+        syncBuiltinESMExports();
+        await close();
+      }
+    },
+  );
+
   it("counts a limit against the login its engine started with, however long its Run had waited", async () => {
     const { close, end, events, sessions, signIn, startMessage } = await signInAtWork();
     const startRelay = BrowserCdpRelay.prototype.start;

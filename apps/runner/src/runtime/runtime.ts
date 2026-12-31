@@ -5355,6 +5355,20 @@ export class RunnerRuntime {
     // Settles once a stopped Run's grace has passed and its processes have
     // been ended for it, so no wait on the engine outlasts that.
     const halted = this.#haltAfterGrace(active);
+    /** Ends the engine this Run started, and what the engine reached the Host through. */
+    const endOwnEngine = async () => {
+      const ended = await this.#endEngineSession({
+        opening,
+        scope: active.containmentScope,
+        session: active.session,
+        sharedEngineProcess,
+      });
+      this.#background.retire(active.containmentScope, ended.proven);
+      await browserCdpRelay?.close().catch(() => undefined);
+      await credentialProxy?.close().catch(() => undefined);
+      await machineAccessSetup?.close().catch(() => undefined);
+      return ended;
+    };
     const step = async <T>(
       name: string,
       work: () => T | Promise<T>,
@@ -5639,331 +5653,363 @@ export class RunnerRuntime {
           reason: "Stopped because the task’s engine settings changed.",
         });
       }
-      // An engine that may live on keeps its Thread from running anything else.
-      if (this.#uncontainedThreads.has(context.threadId)) {
-        throw new OpensteerError({
-          code: "conflict",
-          message:
-            "Stopping could not be confirmed. Something from the previous Run may still be running on that device.",
-          reason: "previous-stop-unconfirmed",
-          retryable: false,
-        });
-      }
-      if (warmEngine) {
-        warmEngine.authority.credentials = credentials;
-        warmEngine.credentialProxy.resume();
-        warmEngine.browserCdpRelay.resume();
-        browserCdpRelay = warmEngine.browserCdpRelay;
-        credentialProxy = warmEngine.credentialProxy;
-      }
-      // A warm engine's proxy and relay carry whichever Run holds it now.
-      const authority = warmEngine?.authority ?? { credentials };
-      const current = (): RunCredentials => {
-        if (!authority.credentials) throw new Error("No Run holds this engine");
-        return authority.credentials;
-      };
-      const browserStart = warmEngine
-        ? Promise.resolve(warmEngine.browserCdpUrl)
-        : step("Starting browser relay", () => {
-            const relay = new BrowserCdpRelay({
-              hostTransport: this.#hostTransport,
-              mode: "run",
-              token: () => current().run,
-            });
-            browserCdpRelay = relay;
-            return relay.start();
+      const signedInAgain = () =>
+        signInRevision !== this.#signInRevision(context.harnessInstanceId);
+      let engineStart: "cold" | "warm";
+      let environment: Readonly<Record<string, string>>;
+      let executionStop: AbortController;
+      let launch: MachineAccessSetup | undefined;
+      for (;;) {
+        // An engine that may live on keeps its Thread from running anything else.
+        if (this.#uncontainedThreads.has(context.threadId)) {
+          throw new OpensteerError({
+            code: "conflict",
+            message:
+              "Stopping could not be confirmed. Something from the previous Run may still be running on that device.",
+            reason: "previous-stop-unconfirmed",
+            retryable: false,
           });
-      // The proxy holds the Host token and gives the engine a loopback-only secret.
-      const proxyStart = warmEngine
-        ? Promise.resolve(warmEngine.proxied)
-        : step("Starting local proxy", () => {
-            const proxy = new CredentialProxy({
-              hostTransport: this.#hostTransport,
-              routes: { "agent-tools": { token: () => current().run } },
-            });
-            credentialProxy = proxy;
-            return proxy.start();
-          });
-      // A Run stopped before it waits for these must not leave a failed start unhandled.
-      void Promise.allSettled([browserStart, proxyStart]);
-      this.#runMemory?.started(context.runId);
-      signal.throwIfAborted();
-      const warmLifetime = warmKey && !warmEngine ? new AbortController() : undefined;
-      // The engine hears of a stop only from here, and only once its
-      // processes are noted, so what it orphans as it exits is still found
-      // and ended. Its lifetime is the Runner's to end, not the Run's: a warm
-      // engine outlives its Run.
-      const engineLifetime = warmEngine?.lifetime ?? warmLifetime ?? new AbortController();
-      const executionStop = new AbortController();
-      {
-        const { signal } = active.abort;
-        const stopEngine = () => {
-          void this.#containment
-            .note(active.containmentScope)
-            .catch(() => undefined)
-            .finally(() => {
-              executionStop.abort(signal.reason);
-              if (!active.interrupted || !active.session || !warmKey)
-                engineLifetime.abort(signal.reason);
-              void active.session?.interrupt().catch(() => undefined);
-            });
-        };
-        signal.addEventListener("abort", stopEngine, { once: true });
-        unlinkEngineLifetime = () => signal.removeEventListener("abort", stopEngine);
-        if (signal.aborted) stopEngine();
-      }
-      const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
-      if (warmScope) active.containmentScope = warmScope;
-      let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
-        machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
-          ? machineAccessPlan.reason
-          : undefined;
-      const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
-        await Promise.allSettled([
-          browserStart,
-          proxyStart,
-          // A warm engine keeps the launch directory it started with; its key
-          // says this Run's routes are the same. A new engine gets its own.
-          !warmEngine && machineAccess && machineAccessRoutes
-            ? (async () => {
-                const wrapModelCommand = await step("Preparing machine access command", () =>
-                  this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
-                    accessMode: context.accessMode,
-                    ...attachmentContext,
-                    environment: baseEnvironment,
-                    providerState,
-                    workspacePath: workingDirectory,
-                    writableRoots,
-                  }),
-                );
-                const outcome = await step("Starting machine access", () =>
-                  setupMachineAccess({
-                    environment: baseEnvironment,
-                    ...(this.#logger ? { logger: this.#logger } : {}),
-                    plan: machineAccessRoutes,
-                    privateStateRoot: this.#dataDirectory,
-                    ...(machineAccess.validationHook
-                      ? { validationHook: machineAccess.validationHook }
-                      : {}),
-                    hostTransport: this.#hostTransport,
-                    // The setup probe runs where the harness will run, so what it
-                    // proves is what the harness finds.
-                    workspacePath: workingDirectory,
-                    wrapModelCommand,
-                    wrapProcessLaunch: this.#containment.wrap(
-                      active.containmentScope,
-                      (launch) => launch,
-                    ),
-                  }),
-                );
-                if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
-                return outcome;
-              })()
-            : Promise.resolve(undefined),
-          step("Preparing shared engine", () =>
-            this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
-          ),
-        ]);
-      if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
-      if (proxiedResult.status === "rejected") throw proxiedResult.reason;
-      if (machineAccessResult.status === "rejected") throw machineAccessResult.reason;
-      if (sharedEngineResult.status === "rejected") throw sharedEngineResult.reason;
-      const browserCdpUrl = browserCdpResult.value;
-      const proxied = proxiedResult.value;
-      const machineAccessOutcome = machineAccessResult.value;
-      const sharedEngine = sharedEngineResult.value;
-      if (machineAccessOutcome && !isMachineAccessSetup(machineAccessOutcome)) {
-        machineAccessUnavailable = machineAccessOutcome.reason;
-      }
-      if (browserCdpRelay) active.browserCdpRelay = browserCdpRelay;
-      if (credentialProxy) active.credentialProxy = credentialProxy;
-      const launch = warmEngine ? warmEngine.machineAccess : machineAccessSetup;
-      if (launch) active.machineAccessRelay = launch.relay;
-      // The harness starts through the exact seam the probe went through, and
-      // every process it starts carries this Run's scope.
-      const wrapProcessLaunch = this.#containment.wrap(
-        active.containmentScope,
-        launch?.wrapProcessLaunch ?? ((input) => input),
-        asked,
-      );
-      this.#keptUnits?.began(context.threadId, context.runId);
-      const runVariables = {
-        OPENSTEER_AGENT_WORKSPACE: workingDirectory,
-        OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
-        OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
-        [taskVariable]: context.threadId,
-        ...(this.#lostCommands ? { [lossesVariable]: this.#lostCommands.directory } : {}),
-      };
-      const environment = Object.freeze({
-        ...(launch?.environment ?? baseEnvironment),
-        ...runVariables,
-      });
-      // The containment wrapper adds the scope to `environment` at launch; an
-      // engine that serves several Runs from one process sets it per command.
-      const commandEnvironment = Object.freeze({
-        ...(launch?.environment.PATH ? { PATH: launch.environment.PATH } : {}),
-        ...runVariables,
-        [executionScopeVariable]: this.#containment.scope(active.containmentScope),
-      });
-      const machineAccessContext = context.machineAccess;
-      if (context.voiceCall && !adapter.capabilities.voiceCalls)
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "voice-engine-unsupported",
-          message: "This engine does not support voice calls.",
-        });
-      active.environment = environment;
-      active.proxiedSecret = proxied.secret;
-      const redaction = warmScope ? this.#runRedactionContext(active) : undefined;
-      const sessionContext = {
-        ...(context.title ? { title: context.title } : {}),
-        ...(this.#hostKeepsBackgroundWork
-          ? {
-              onModelChanged: ({ from, to }: { from: string; to: string }) =>
-                void this.#connection
-                  ?.send({
-                    type: "runner.model-changed",
-                    threadId: context.threadId,
-                    runId: context.runId,
-                    from: ModelIdSchema.parse(from),
-                    to: ModelIdSchema.parse(to),
-                  })
-                  .catch(() => undefined),
-            }
-          : {}),
-        ...(warmScope && redaction && this.#hostKeepsBackgroundWork
-          ? {
-              onBackgroundWork: this.#background.bind(
-                warmScope,
-                context,
-                (text) =>
-                  sanitizeRunDiagnosticText(
-                    text.replaceAll("\u0000", "\uFFFD"),
-                    redaction,
-                    suppressedRunFailureMessage,
-                  ),
-                () => this.#containment.listeningPort(warmScope),
-              ),
-            }
-          : {}),
-        ...(active.voiceCall ? { voiceCall: active.voiceCall } : {}),
-        ...attachmentContext,
-        accessMode: context.accessMode,
-        agentTools: {
-          ...context.agentTools,
-          token: proxied.secret,
-          url: proxied.urls["agent-tools"],
-        },
-        commandEnvironment,
-        environment,
-        environmentId: context.environmentId,
-        history: context.history,
-        historyWindow: context.historyWindow,
-        ...(context.nativeFork ? { nativeFork: context.nativeFork } : {}),
-        initialContext: context.initialContext,
-        harnessInstanceId: context.harnessInstanceId,
-        instructions: instructions ?? undefined,
-        protocolLogDirectory: protocolLogDirectory(this.#dataDirectory),
-        // Setup that was skipped or failed leaves nothing reachable, and the
-        // model is told so, with the reason, rather than left with an earlier
-        // Run's inventory.
-        machineAccessNotice: [
-          launch && machineAccessRoutes
-            ? machineAccessRoutes.notice
-            : renderMachineAccessNotice(
-                {
-                  callerMachineName: machineAccessContext.callerMachineName,
-                  // Still said with nothing reachable: which computer this is, and for a Run
-                  // away from the Home, that the Agent home is not on it.
-                  ...(machineAccessContext.callerIsHome !== undefined
-                    ? { callerIsHome: machineAccessContext.callerIsHome }
-                    : {}),
-                  ...(machineAccessContext.live !== undefined
-                    ? { live: machineAccessContext.live }
-                    : {}),
-                  machines: [],
-                  omittedMachines:
-                    machineAccessContext.machines.length + machineAccessContext.omittedMachines,
-                },
-                machineAccessUnavailable,
-              ),
-          diskNotice,
-          // Codex reads only in this mode, and elsewhere each command waits for the person.
-          this.#extraComputers &&
-            context.accessMode !== "approval-required" &&
-            sharedComputerNotice(
-              this.#extraComputers.enabled(),
-              pccRunReturnsNamedFiles(),
-              liveFolderNotice(),
-            ),
-          pluginNotice,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        ...(mcpServers.off.length > 0 ? { mcpServersOff: mcpServers.off } : {}),
-        modelSelection: context.modelSelection,
-        personalContext: context.personalContext,
-        personLineage: context.personLineage,
-        imageStore: this.#imageStore,
-        platformGuide: context.agentTools.instructions,
-        providerState,
-        runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
-        sharedEngine,
-        signal: engineLifetime.signal,
-        skills,
-        threadId: context.threadId,
-        threadStateDirectory,
-        workspacePath: workingDirectory,
-        wrapProcessLaunch,
-        writableRoots,
-      };
-      if (!context.providerSessionReference) assertFreshProviderSessionContext(sessionContext);
-      const engineStart = warmEngine ? "warm" : "cold";
-      if (warmEngine) {
-        const session = warmEngine.session;
-        await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
-        active.session = session;
-      } else {
-        active.session = await step("Starting AI engine", () => {
-          signInRevision = this.#signInRevision(context.harnessInstanceId);
-          opening = context.providerSessionReference
-            ? adapter.resumeSession(context.providerSessionReference, sessionContext)
-            : adapter.startSession(sessionContext);
-          return Promise.race([
-            opening,
-            halted.then(() => Promise.reject(active.abort.signal.reason)),
-          ]);
-        });
-        if (warmKey && warmScope && warmLifetime && browserCdpRelay && credentialProxy) {
-          warmEngine = {
-            authority,
-            browserCdpRelay,
-            browserCdpUrl,
-            credentialProxy,
-            harnessInstanceId: context.harnessInstanceId,
-            // The next Run continues the conversation this session now holds.
-            // A launch that failed its probe matches no Run's plan, so the
-            // next Run with routes tries again on an engine of its own.
-            key: warmKeyFor(
-              active.session.providerSessionReference,
-              machineAccessLaunchIdentity(
-                machineAccessRoutes && !machineAccessSetup
-                  ? { reason: "probe-failed" }
-                  : machineAccessPlan,
-              ),
-            ),
-            lifetime: warmLifetime,
-            machineAccess: machineAccessSetup,
-            proxied,
-            scope: warmScope,
-            session: active.session,
-            threadId: context.threadId,
-          };
-          if (releaseRunPlugins) {
-            this.#pluginPackageLeases.set(warmScope, releaseRunPlugins);
-            releaseRunPlugins = undefined;
-          }
         }
+        if (warmEngine) {
+          warmEngine.authority.credentials = credentials;
+          warmEngine.credentialProxy.resume();
+          warmEngine.browserCdpRelay.resume();
+          browserCdpRelay = warmEngine.browserCdpRelay;
+          credentialProxy = warmEngine.credentialProxy;
+        }
+        // A warm engine's proxy and relay carry whichever Run holds it now.
+        const authority = warmEngine?.authority ?? { credentials };
+        const current = (): RunCredentials => {
+          if (!authority.credentials) throw new Error("No Run holds this engine");
+          return authority.credentials;
+        };
+        const browserStart = warmEngine
+          ? Promise.resolve(warmEngine.browserCdpUrl)
+          : step("Starting browser relay", () => {
+              const relay = new BrowserCdpRelay({
+                hostTransport: this.#hostTransport,
+                mode: "run",
+                token: () => current().run,
+              });
+              browserCdpRelay = relay;
+              return relay.start();
+            });
+        // The proxy holds the Host token and gives the engine a loopback-only secret.
+        const proxyStart = warmEngine
+          ? Promise.resolve(warmEngine.proxied)
+          : step("Starting local proxy", () => {
+              const proxy = new CredentialProxy({
+                hostTransport: this.#hostTransport,
+                routes: { "agent-tools": { token: () => current().run } },
+              });
+              credentialProxy = proxy;
+              return proxy.start();
+            });
+        // A Run stopped before it waits for these must not leave a failed start unhandled.
+        void Promise.allSettled([browserStart, proxyStart]);
+        this.#runMemory?.started(context.runId);
+        signal.throwIfAborted();
+        const warmLifetime = warmKey && !warmEngine ? new AbortController() : undefined;
+        // The engine hears of a stop only from here, and only once its
+        // processes are noted, so what it orphans as it exits is still found
+        // and ended. Its lifetime is the Runner's to end, not the Run's: a warm
+        // engine outlives its Run.
+        const engineLifetime = warmEngine?.lifetime ?? warmLifetime ?? new AbortController();
+        executionStop = new AbortController();
+        {
+          const { signal } = active.abort;
+          const stopEngine = () => {
+            void this.#containment
+              .note(active.containmentScope)
+              .catch(() => undefined)
+              .finally(() => {
+                executionStop.abort(signal.reason);
+                if (!active.interrupted || !active.session || !warmKey)
+                  engineLifetime.abort(signal.reason);
+                void active.session?.interrupt().catch(() => undefined);
+              });
+          };
+          signal.addEventListener("abort", stopEngine, { once: true });
+          unlinkEngineLifetime = () => signal.removeEventListener("abort", stopEngine);
+          if (signal.aborted) stopEngine();
+        }
+        const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
+        if (warmScope) active.containmentScope = warmScope;
+        let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
+          machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
+            ? machineAccessPlan.reason
+            : undefined;
+        const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
+          await Promise.allSettled([
+            browserStart,
+            proxyStart,
+            // A warm engine keeps the launch directory it started with; its key
+            // says this Run's routes are the same. A new engine gets its own.
+            !warmEngine && machineAccess && machineAccessRoutes
+              ? (async () => {
+                  const wrapModelCommand = await step("Preparing machine access command", () =>
+                    this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
+                      accessMode: context.accessMode,
+                      ...attachmentContext,
+                      environment: baseEnvironment,
+                      providerState,
+                      workspacePath: workingDirectory,
+                      writableRoots,
+                    }),
+                  );
+                  const outcome = await step("Starting machine access", () =>
+                    setupMachineAccess({
+                      environment: baseEnvironment,
+                      ...(this.#logger ? { logger: this.#logger } : {}),
+                      plan: machineAccessRoutes,
+                      privateStateRoot: this.#dataDirectory,
+                      ...(machineAccess.validationHook
+                        ? { validationHook: machineAccess.validationHook }
+                        : {}),
+                      hostTransport: this.#hostTransport,
+                      // The setup probe runs where the harness will run, so what it
+                      // proves is what the harness finds.
+                      workspacePath: workingDirectory,
+                      wrapModelCommand,
+                      wrapProcessLaunch: this.#containment.wrap(
+                        active.containmentScope,
+                        (launch) => launch,
+                      ),
+                    }),
+                  );
+                  if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
+                  return outcome;
+                })()
+              : Promise.resolve(undefined),
+            step("Preparing shared engine", () =>
+              this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
+            ),
+          ]);
+        if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
+        if (proxiedResult.status === "rejected") throw proxiedResult.reason;
+        if (machineAccessResult.status === "rejected") throw machineAccessResult.reason;
+        if (sharedEngineResult.status === "rejected") throw sharedEngineResult.reason;
+        const browserCdpUrl = browserCdpResult.value;
+        const proxied = proxiedResult.value;
+        const machineAccessOutcome = machineAccessResult.value;
+        const sharedEngine = sharedEngineResult.value;
+        if (machineAccessOutcome && !isMachineAccessSetup(machineAccessOutcome)) {
+          machineAccessUnavailable = machineAccessOutcome.reason;
+        }
+        if (browserCdpRelay) active.browserCdpRelay = browserCdpRelay;
+        if (credentialProxy) active.credentialProxy = credentialProxy;
+        launch = warmEngine ? warmEngine.machineAccess : machineAccessSetup;
+        if (launch) active.machineAccessRelay = launch.relay;
+        // The harness starts through the exact seam the probe went through, and
+        // every process it starts carries this Run's scope.
+        const wrapProcessLaunch = this.#containment.wrap(
+          active.containmentScope,
+          launch?.wrapProcessLaunch ?? ((input) => input),
+          asked,
+        );
+        this.#keptUnits?.began(context.threadId, context.runId);
+        const runVariables = {
+          OPENSTEER_AGENT_WORKSPACE: workingDirectory,
+          OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
+          OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
+          [taskVariable]: context.threadId,
+          ...(this.#lostCommands ? { [lossesVariable]: this.#lostCommands.directory } : {}),
+        };
+        environment = Object.freeze({
+          ...(launch?.environment ?? baseEnvironment),
+          ...runVariables,
+        });
+        // The containment wrapper adds the scope to `environment` at launch; an
+        // engine that serves several Runs from one process sets it per command.
+        const commandEnvironment = Object.freeze({
+          ...(launch?.environment.PATH ? { PATH: launch.environment.PATH } : {}),
+          ...runVariables,
+          [executionScopeVariable]: this.#containment.scope(active.containmentScope),
+        });
+        const machineAccessContext = context.machineAccess;
+        if (context.voiceCall && !adapter.capabilities.voiceCalls)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "voice-engine-unsupported",
+            message: "This engine does not support voice calls.",
+          });
+        active.environment = environment;
+        active.proxiedSecret = proxied.secret;
+        const redaction = warmScope ? this.#runRedactionContext(active) : undefined;
+        const sessionContext = {
+          ...(context.title ? { title: context.title } : {}),
+          ...(this.#hostKeepsBackgroundWork
+            ? {
+                onModelChanged: ({ from, to }: { from: string; to: string }) =>
+                  void this.#connection
+                    ?.send({
+                      type: "runner.model-changed",
+                      threadId: context.threadId,
+                      runId: context.runId,
+                      from: ModelIdSchema.parse(from),
+                      to: ModelIdSchema.parse(to),
+                    })
+                    .catch(() => undefined),
+              }
+            : {}),
+          ...(warmScope && redaction && this.#hostKeepsBackgroundWork
+            ? {
+                onBackgroundWork: this.#background.bind(
+                  warmScope,
+                  context,
+                  (text) =>
+                    sanitizeRunDiagnosticText(
+                      text.replaceAll("\u0000", "\uFFFD"),
+                      redaction,
+                      suppressedRunFailureMessage,
+                    ),
+                  () => this.#containment.listeningPort(warmScope),
+                ),
+              }
+            : {}),
+          ...(active.voiceCall ? { voiceCall: active.voiceCall } : {}),
+          ...attachmentContext,
+          accessMode: context.accessMode,
+          agentTools: {
+            ...context.agentTools,
+            token: proxied.secret,
+            url: proxied.urls["agent-tools"],
+          },
+          commandEnvironment,
+          environment,
+          environmentId: context.environmentId,
+          history: context.history,
+          historyWindow: context.historyWindow,
+          ...(context.nativeFork ? { nativeFork: context.nativeFork } : {}),
+          initialContext: context.initialContext,
+          harnessInstanceId: context.harnessInstanceId,
+          instructions: instructions ?? undefined,
+          protocolLogDirectory: protocolLogDirectory(this.#dataDirectory),
+          // Setup that was skipped or failed leaves nothing reachable, and the
+          // model is told so, with the reason, rather than left with an earlier
+          // Run's inventory.
+          machineAccessNotice: [
+            launch && machineAccessRoutes
+              ? machineAccessRoutes.notice
+              : renderMachineAccessNotice(
+                  {
+                    callerMachineName: machineAccessContext.callerMachineName,
+                    // Still said with nothing reachable: which computer this is, and for a Run
+                    // away from the Home, that the Agent home is not on it.
+                    ...(machineAccessContext.callerIsHome !== undefined
+                      ? { callerIsHome: machineAccessContext.callerIsHome }
+                      : {}),
+                    ...(machineAccessContext.live !== undefined
+                      ? { live: machineAccessContext.live }
+                      : {}),
+                    machines: [],
+                    omittedMachines:
+                      machineAccessContext.machines.length + machineAccessContext.omittedMachines,
+                  },
+                  machineAccessUnavailable,
+                ),
+            diskNotice,
+            // Codex reads only in this mode, and elsewhere each command waits for the person.
+            this.#extraComputers &&
+              context.accessMode !== "approval-required" &&
+              sharedComputerNotice(
+                this.#extraComputers.enabled(),
+                pccRunReturnsNamedFiles(),
+                liveFolderNotice(),
+              ),
+            pluginNotice,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          ...(mcpServers.off.length > 0 ? { mcpServersOff: mcpServers.off } : {}),
+          modelSelection: context.modelSelection,
+          personalContext: context.personalContext,
+          personLineage: context.personLineage,
+          imageStore: this.#imageStore,
+          platformGuide: context.agentTools.instructions,
+          providerState,
+          runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
+          sharedEngine,
+          signal: engineLifetime.signal,
+          skills,
+          threadId: context.threadId,
+          threadStateDirectory,
+          workspacePath: workingDirectory,
+          wrapProcessLaunch,
+          writableRoots,
+        };
+        if (!context.providerSessionReference) assertFreshProviderSessionContext(sessionContext);
+        engineStart = warmEngine ? "warm" : "cold";
+        try {
+          if (!warmEngine) {
+            active.session = await step("Starting AI engine", () => {
+              signInRevision = this.#signInRevision(context.harnessInstanceId);
+              opening = context.providerSessionReference
+                ? adapter.resumeSession(context.providerSessionReference, sessionContext)
+                : adapter.startSession(sessionContext);
+              return Promise.race([
+                opening,
+                halted.then(() => Promise.reject(active.abort.signal.reason)),
+              ]);
+            });
+          } else if (!signedInAgain()) {
+            const { session } = warmEngine;
+            await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
+            active.session = session;
+          }
+        } catch (error) {
+          if (active.abort.signal.aborted || !signedInAgain()) throw error;
+        }
+        // Nothing is awaited from here until the engine has the message, so no sign-in comes between.
+        if (active.session && !signedInAgain()) {
+          if (warmKey && warmScope && warmLifetime && browserCdpRelay && credentialProxy) {
+            warmEngine = {
+              authority,
+              browserCdpRelay,
+              browserCdpUrl,
+              credentialProxy,
+              harnessInstanceId: context.harnessInstanceId,
+              // The next Run continues the conversation this session now holds.
+              // A launch that failed its probe matches no Run's plan, so the
+              // next Run with routes tries again on an engine of its own.
+              key: warmKeyFor(
+                active.session.providerSessionReference,
+                machineAccessLaunchIdentity(
+                  machineAccessRoutes && !machineAccessSetup
+                    ? { reason: "probe-failed" }
+                    : machineAccessPlan,
+                ),
+              ),
+              lifetime: warmLifetime,
+              machineAccess: machineAccessSetup,
+              proxied,
+              scope: warmScope,
+              session: active.session,
+              threadId: context.threadId,
+            };
+            if (releaseRunPlugins) {
+              this.#pluginPackageLeases.set(warmScope, releaseRunPlugins);
+              releaseRunPlugins = undefined;
+            }
+          }
+          break;
+        }
+        // Signed in to again while this engine was prepared: another one takes the message.
+        unlinkEngineLifetime();
+        if (warmEngine) {
+          const retired = warmEngine;
+          warmEngine = undefined;
+          await this.#retireWarmEngine(retired, {
+            reason: "Stopped because its AI account was signed in to again.",
+          });
+        } else if (!(await endOwnEngine()).proven)
+          throw new Error("The engine of the former sign-in could not be stopped");
+        active.containmentScope = runExecutionId(context);
+        opening = browserCdpRelay = credentialProxy = machineAccessSetup = undefined;
+        delete active.session;
+        delete active.browserCdpRelay;
+        delete active.credentialProxy;
+        delete active.machineAccessRelay;
       }
       if (
         context.providerSessionReference &&
@@ -6168,19 +6214,10 @@ export class RunnerRuntime {
           engineLastResort = ended.proven ? undefined : ended.lastResort;
         } else if (!kept) {
           // Without a reusable session, this execution owns the entire scope.
-          const ended = await this.#endEngineSession({
-            opening,
-            scope: active.containmentScope,
-            session: active.session,
-            sharedEngineProcess,
-          });
+          const ended = await endOwnEngine();
           termination = ended.termination;
           engineStopping = ended.proven ? undefined : ended.engineStopping;
           engineLastResort = ended.proven ? undefined : ended.lastResort;
-          this.#background.retire(active.containmentScope, ended.proven);
-          await browserCdpRelay?.close().catch(() => undefined);
-          await credentialProxy?.close().catch(() => undefined);
-          await machineAccessSetup?.close().catch(() => undefined);
           if (!ended.proven && releaseRunPlugins) {
             this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
             releaseRunPlugins = undefined;
