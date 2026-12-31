@@ -8,7 +8,7 @@ import { createId, ModelSelectionSchema } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   HostClientRequestError,
   HttpHostClient,
@@ -24,7 +24,9 @@ import { TranscriptHostClientContext } from "./attachments/message-attachments.j
 import { TranscriptMessage } from "./agent-activity.js";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { rewrite, textareaView } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
 
+beforeAll(loadTheRest);
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 
@@ -129,6 +131,7 @@ function render(
   client: HostClient,
   inputs: WaitingInput[],
   options: {
+    component?: typeof WaitingInputs;
     disabled?: boolean;
     paused?: boolean;
     resumable?: boolean;
@@ -137,6 +140,7 @@ function render(
     placements?: readonly ThreadPlacementOption[];
   } = {},
 ) {
+  const Inputs = options.component ?? WaitingInputs;
   const host = client.connection
     ? client
     : ({
@@ -146,7 +150,7 @@ function render(
       } as unknown as HostClient);
   return (
     <MemoryRouter>
-      <WaitingInputs
+      <Inputs
         client={host}
         disabled={options.disabled ?? false}
         inputs={inputs}
@@ -912,4 +916,65 @@ describe("WaitingInputs", () => {
       client.dispose();
     }
   });
+});
+
+async function openBeforeEditorLoads() {
+  vi.resetModules();
+  const line = Promise.withResolvers<void>();
+  vi.doMock("./composer-editor.js", async (original) => {
+    await line.promise;
+    return original<typeof import("./composer-editor.js")>();
+  });
+  const { WaitingInputs: component } = await import("./waiting-inputs.js");
+  const { loadTheRest } = await import("./later.js");
+  onTestFinished(async () => {
+    line.resolve();
+    await loadTheRest();
+    vi.doUnmock("./composer-editor.js");
+  });
+
+  const body = "Run the tests";
+  const editor = fakeEditor(body);
+  const client = { editWaitingMessage: async () => editor } as unknown as HostClient;
+  const container = mount(
+    render(client, inputsOf([item("mine", body, { canEdit: true })]), { component }),
+  );
+  // Chromium and WebKit start at zero for a prefilled textarea. Happy DOM starts at the end.
+  container.addEventListener(
+    "focus",
+    (event) => {
+      if (event.target instanceof HTMLTextAreaElement) event.target.setSelectionRange(0, 0);
+    },
+    { capture: true, once: true },
+  );
+  await clickWords(container, "mine");
+  return { editor, input: container.querySelector("textarea")! };
+}
+
+it("appends typing to a queued message before the editor loads", async () => {
+  const { editor, input } = await openBeforeEditorLoads();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([
+    input.value.length,
+    input.value.length,
+  ]);
+  act(() => {
+    input.setRangeText(" and lint", input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press(input, "Enter");
+  expect(editor.save).toHaveBeenCalledWith([{ type: "text", text: "Run the tests and lint" }], 0);
+});
+
+it("prevents the browser from opening a file dropped on a queued edit before the editor loads", async () => {
+  const { input } = await openBeforeEditorLoads();
+  const dataTransfer = { types: ["Files"], files: [new File(["notes"], "notes.txt")] };
+  for (const type of ["dragover", "drop"]) {
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      dataTransfer,
+    });
+    act(() => void input.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(input.value).toBe("Run the tests");
 });

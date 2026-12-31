@@ -11,7 +11,7 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   waitingInputs,
   type HostClient,
@@ -20,7 +20,9 @@ import {
 } from "@opensteer/client/host";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { textareaView } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
 
+beforeAll(loadTheRest);
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 

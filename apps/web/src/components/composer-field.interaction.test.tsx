@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { composerField } from "./composer-editor.test-support.js";
 import type { ComposerEditorControl } from "./composer-editor.js";
+// Transform the composer's dependencies during collection. Each test imports a fresh copy below.
+import "./composer.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
