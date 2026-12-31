@@ -1,16 +1,15 @@
 import {
   asksWithoutRow,
   requestScope,
+  requestsWaitingOn,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { requestOrigin, type Request } from "@opensteer/core";
-import { useCallback, useEffect, useState } from "react";
-import { useLocation } from "react-router";
-import { focusedRequest } from "./agent-view.js";
+import { useCallback, useState } from "react";
 import { useShell } from "./app-shell.js";
-import { RequestStack, useDockedRequests } from "./input-surface.js";
+import { later } from "./later.js";
 
 const homeScope = requestScope({ kind: "home" });
 const selectHomeAsks = (snapshot: HostSnapshot): readonly Request[] =>
@@ -47,12 +46,9 @@ export function AutomationAsks({ threadId }: { readonly threadId: string }) {
 const sameRequests = (left: readonly Request[], right: readonly Request[]) =>
   left.length === right.length && left.every((request, index) => request === right[index]);
 
-function AsksInPlace({
-  label,
-  page = false,
-  scope,
-  select,
-}: {
+const AskCards = later(async () => (await import("./ask-cards.js")).AskCards);
+
+function AsksInPlace(props: {
   readonly label: string;
   /** Whether they stand on a page about something, which stays what the person looks at. */
   readonly page?: boolean;
@@ -60,25 +56,25 @@ function AsksInPlace({
   readonly select: (snapshot: HostSnapshot) => readonly Request[];
 }) {
   const { hostClient } = useShell();
-  const location = useLocation();
-  const requests = useHostSelector(hostClient, select, sameRequests);
-  const items = useDockedRequests(hostClient, scope, requests, false);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const focus = focusedRequest(location.state);
-  useEffect(() => setChosen(focus), [focus, location.key]);
-  if (items.length === 0) return null;
-  const openId =
-    items.find((item) => item.surface.request.id === chosen)?.surface.request.id ??
-    items[0]!.surface.request.id;
-  return (
-    <section aria-label={label} className="asks-in-place" data-page-asks={page || undefined}>
-      <RequestStack
-        disabled={false}
-        items={items}
-        onOpen={setChosen}
-        openId={openId}
-        scope={scope}
-      />
-    </section>
+  const requests = useHostSelector(hostClient, props.select, sameRequests);
+  // The cards also hold what is asked by work this task handed out, with nothing of its own to ask.
+  const waiting = useHostSelector(
+    hostClient,
+    useCallback(
+      (snapshot: HostSnapshot) =>
+        requestsWaitingOn(snapshot.waitingRequests, props.scope).length > 0,
+      [props.scope],
+    ),
   );
+  // Kept once there was one: a card says how it went after its request is gone.
+  const [asked, setAsked] = useState(false);
+  if ((requests.length > 0 || waiting) && !asked) setAsked(true);
+  return asked ? (
+    <AskCards
+      label={props.label}
+      page={props.page ?? false}
+      requests={requests}
+      scope={props.scope}
+    />
+  ) : null;
 }

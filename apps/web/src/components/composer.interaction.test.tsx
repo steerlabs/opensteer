@@ -2,9 +2,13 @@
 import { act, type ComponentProps } from "react";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Composer, type ComposerSubmission } from "./composer.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
@@ -69,6 +73,61 @@ describe("composer connection transitions", () => {
     expect(field.value).toBe("");
     expect(node.querySelector('[aria-label="Send message"]')).toBeNull();
     expect(node.textContent).not.toContain("Reconnect");
+  });
+
+  it("keeps an Enter pressed while its AI is still being read, and sends it once", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const send = vi.fn(async (_body: string, _submission: ComposerSubmission) => undefined);
+    const { connection } = controlledClientSession();
+    const render = (state: "reading" | "ready" | "none") =>
+      act(async () =>
+        root.render(
+          <Composer
+            connection={connection}
+            disabled={state !== "ready"}
+            gettingReady={state === "reading"}
+            onSend={send}
+            placeholder="Ask…"
+          />,
+        ),
+      );
+    const press = (key: string) =>
+      act(async () => {
+        composerField(node).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    const write = (text: string) => act(async () => rewrite(composerField(node), text));
+    const words = () => textareaView(composerField(node)).value;
+
+    await render("reading");
+    await write("Early");
+    await press("Enter");
+    await press("Enter");
+    expect(send).not.toHaveBeenCalled();
+    expect(words()).toBe("Early");
+    expect(node.textContent).toContain("Sends as soon as it can.");
+    await render("ready");
+    expect(send).toHaveBeenCalledExactlyOnceWith("Early", expect.anything());
+    expect(words()).toBe("");
+    expect(node.textContent).not.toContain("Sends as soon as it can.");
+
+    // Changed words, Escape, and an AI that turns out not to be there: nothing goes by itself.
+    send.mockClear();
+    const drops: (() => Promise<void>)[] = [
+      () => write("Written on"),
+      () => press("Escape"),
+      () => render("none"),
+    ];
+    for (const drop of drops) {
+      await render("reading");
+      await write("Not yet");
+      await press("Enter");
+      await drop();
+      await render("ready");
+      expect(send).not.toHaveBeenCalled();
+      expect(words()).not.toBe("");
+    }
   });
 
   it("turns Stop off while the main computer is asleep, says why, and still takes a message", async () => {

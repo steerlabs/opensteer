@@ -44,7 +44,7 @@ import { DeviceLabel } from "./computers/device-label.js";
 import { useScrollEdges } from "./workspace/scroll-edges.js";
 import { tabGroupStyle } from "./workspace/tab-group.js";
 import { ContactAvatar, TaskMark, TaskState } from "./workspace/task-mark.js";
-import { TaskOriginLine } from "./agent-work.js";
+import { TaskOriginLine } from "./task-origin-line.js";
 import type { SentencePart } from "@opensteer/client/host";
 
 /** What search can find, as the sidebar holds it. */

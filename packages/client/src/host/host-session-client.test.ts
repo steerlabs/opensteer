@@ -1145,6 +1145,48 @@ describe("personal connection admission", () => {
     }
   });
 
+  it("takes its opening deadlines in turn, and keeps trying often through the first minutes", async () => {
+    vi.useFakeTimers();
+    const opened: number[] = [];
+    const closed: number[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: () => new Promise(() => {}),
+      random: () => 1,
+      realtimeLiveness: {
+        idleMs: 15_000,
+        deadlineMs: 6_000,
+        openDeadlineMs: [15_000, 3_000, 6_000],
+        retryAtMostMs: 1_000,
+      },
+      webSocketFactory: () => {
+        opened.push(Date.now());
+        return {
+          readyState: 0,
+          binaryType: "arraybuffer" as const,
+          close: () => void closed.push(Date.now()),
+          send: vi.fn(),
+          addEventListener: vi.fn(),
+        };
+      },
+    });
+    try {
+      client.connection.retry();
+      await vi.advanceTimersByTimeAsync(120_000);
+      const held = closed.map((at, index) => at - opened[index]!);
+      expect(held.slice(0, 6)).toEqual([15_000, 3_000, 6_000, 15_000, 3_000, 6_000]);
+      const pauses = opened.slice(1).map((at, index) => at - closed[index]!);
+      expect(Math.max(...pauses)).toBeLessThanOrEqual(1_000);
+      // A Home that stays away is asked less often in the end.
+      await vi.advanceTimersByTimeAsync(600_000);
+      const late = opened.at(-1)! - closed[opened.length - 2]!;
+      expect(late).toBeGreaterThan(5_000);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("resets the attach deadline on valid frames before synchronization up to a 2x total cap", async () => {
     vi.useFakeTimers();
     let socket!: MockPersonalSocket;

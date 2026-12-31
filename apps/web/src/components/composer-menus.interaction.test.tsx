@@ -3,9 +3,13 @@ import type { HostSnapshot } from "@opensteer/client/host";
 import type { FileSearchAnswer, HarnessCommand } from "@opensteer/protocol";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Composer } from "./composer.js";
 import { composerField, composerText, typeInto } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;

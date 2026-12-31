@@ -16,7 +16,7 @@ import { useCloudComputer } from "@opensteer/client/react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useState } from "react";
 import { useShell } from "./app-shell.js";
-import { cloudComputerAccountFor } from "./settings/sections/cloud-computer.js";
+import { cloudComputerAccountFor } from "./cloud-computer-account.js";
 
 /** This device's memory of the Cloud Computer suggestion; storage can be missing or blocked. */
 function readMemory(): CloudSuggestionMemory | null {

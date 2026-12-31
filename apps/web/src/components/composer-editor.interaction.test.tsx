@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Composer } from "./composer.js";
 import {
   ComposerEditor,
@@ -18,6 +18,10 @@ import {
   selectSource,
   typeInto,
 } from "./composer-editor.test-support.js";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;

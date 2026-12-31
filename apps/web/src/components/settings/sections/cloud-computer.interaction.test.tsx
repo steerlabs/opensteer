@@ -33,7 +33,8 @@ import { ShellContext } from "../../app-shell.js";
 import { SettingsDestination } from "../primitives.js";
 import { SettingsNavigation } from "../settings-navigation.js";
 import * as files from "../../file-actions.js";
-import { cloudComputerAccountFor, CloudComputerPage, cloudComputerPath } from "./cloud-computer.js";
+import { cloudComputerAccountFor } from "../../cloud-computer-account.js";
+import { CloudComputerPage, cloudComputerPath } from "./cloud-computer.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;

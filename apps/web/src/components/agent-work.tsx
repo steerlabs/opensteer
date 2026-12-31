@@ -14,7 +14,6 @@ import {
   agentClockTime,
   type WorkTraceStep,
   type WorkTraceStretch,
-  type SentencePart,
 } from "@opensteer/client/host";
 import { useConnectedAgents, useOperationCalls } from "@opensteer/client/react";
 import type { Request } from "@opensteer/core";
@@ -35,14 +34,6 @@ export function agentActionLabel(
   distinction?: string,
 ) {
   return isolatedPlainSentence(agentActionParts(key, agent, distinction));
-}
-
-export function TaskOriginLine({ parts }: { readonly parts: readonly SentencePart[] | undefined }) {
-  return parts ? (
-    <span className="side-task__origin">
-      <SentenceText parts={parts} />
-    </span>
-  ) : null;
 }
 
 interface HistorySource {

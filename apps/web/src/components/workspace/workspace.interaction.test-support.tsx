@@ -28,6 +28,10 @@ import { AppRoutes } from "../../app-routes.js";
 import type { AppShell } from "../app-shell.js";
 import { PopUpProvider } from "../pop-up.js";
 import { composerField, rewrite } from "../composer-editor.test-support.js";
+import { loadTheRest } from "../later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 /**
  * The workspace contract over the moving mock world: each selection action

@@ -89,6 +89,25 @@ img.ProseMirror-separator {
   overflow-wrap: anywhere;
 }
 
+/* The plain field that stands in until the editor's code is here, drawn as the editor is. */
+.composer-editor__field--plain {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  resize: none;
+  field-sizing: content;
+}
+
+.composer-editor__field--plain::placeholder {
+  color: var(--muted-dim);
+  opacity: 1;
+}
+
 .composer-editor__field p {
   margin: 0;
 }

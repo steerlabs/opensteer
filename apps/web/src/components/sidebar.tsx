@@ -15,7 +15,7 @@ import {
   resolveCustomReminderDraft,
   type CustomReminderDraft,
 } from "@opensteer/client/host";
-import { TaskOriginLine } from "./agent-work.js";
+import { TaskOriginLine } from "./task-origin-line.js";
 import { popUpError, popUpOutcome, runAction } from "./use-action.js";
 import { workspaceBrowsers } from "@opensteer/client/host";
 import { placeByKey } from "@opensteer/client/host";

@@ -31,6 +31,7 @@ function attach(
   reauthenticate?: () => Promise<AuthenticatedHostSession["session"] | null>,
   credentialKind: AuthenticatedHostSession["credentialKind"] = "browser-cookie",
   serves?: ServedApiVersions,
+  sendsParts = false,
 ) {
   const now = Date.now();
   const session = {
@@ -64,6 +65,7 @@ function attach(
     probeMachines: () => {},
     ...(reauthenticate ? { reauthenticate } : {}),
     ...(serves ? { serves } : {}),
+    sendsParts,
   });
   return { session, socket, closeSession, registerConnection };
 }
@@ -99,6 +101,23 @@ it("sends a notice as it is: only a scope's whole cut is compressed", () => {
     { compress: false },
     expect.any(Function),
   );
+});
+
+it("sends a large message in parts to an app that asked, and whole to any other", () => {
+  const nonce = "a" + "😀".repeat(20_000);
+  const sent = (asked: boolean) => {
+    const { socket, registerConnection } = attach(minute, undefined, undefined, undefined, asked);
+    void registerConnection.mock.calls[0]![0].sink.send({ type: "host.pong", nonce });
+    return socket.send.mock.calls.map(([data]) => String(data));
+  };
+  const whole = JSON.stringify({ type: "host.pong", nonce });
+  expect(sent(false)).toEqual([whole]);
+  const [head, ...parts] = sent(true);
+  expect(JSON.parse(head!)).toEqual({ type: "host.parts", count: parts.length });
+  expect(parts.join("")).toBe(whole);
+  expect(Math.max(...parts.map((part) => part.length))).toBeLessThanOrEqual(16 * 1024);
+  // Each travels as UTF-8 of its own, so none may end in the middle of a character.
+  expect(parts.every((part) => Buffer.from(part).toString() === part)).toBe(true);
 });
 
 it("keeps a realtime socket open past its handshake deadline when use renewed the session", async () => {

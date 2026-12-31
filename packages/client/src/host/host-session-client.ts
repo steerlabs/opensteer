@@ -65,6 +65,7 @@ import {
   personalShellSettledTasks,
   readScopedHostMessage,
   ScopedClientMessageSchema,
+  socketPartsParameter,
   socketSendsParameter,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -408,6 +409,15 @@ export class HttpHostClient {
   #handshakeDiagnosticAfter = 0;
   readonly #realtimeLiveness: HttpHostClientOptions["realtimeLiveness"];
   #lastRealtimeFrameAt = 0;
+  /** The last frame carried a piece of a reply being written. */
+  #writing = false;
+  /** This socket's Home sends large messages in parts (`host.parts`), so silence is silence. */
+  #sendsParts = false;
+  /**
+   * Attempts and connections in a row that ended because nothing came back. A line that closed or
+   * refused spoke, and one never tried is not known to be dead: both leave this at zero.
+   */
+  #silences = 0;
   #attachDeadline: Timer | undefined;
   #openDeadline: Timer | undefined;
   readonly #reportRealtimeFrame: HttpHostClientOptions["reportRealtimeFrame"];
@@ -5872,6 +5882,9 @@ export class HttpHostClient {
     const fail = (error: unknown) => {
       if (this.#connectionFailed !== fail) return;
       close();
+      const silent = error instanceof HostTransportError && error.code;
+      if (silent === "timed-out") this.#silences++;
+      else if (silent !== "cancelled") this.#silences = 0;
       const failure = classifyClientFailure(error);
       attempt.fail?.(failure);
       closed.resolve(failure);
@@ -5883,6 +5896,8 @@ export class HttpHostClient {
       ...(this.#realtimeLiveness ? { liveness: this.#realtimeLiveness } : {}),
       close,
       lastProgressAt: () => this.#lastRealtimeFrameAt,
+      // Only a Home that sends parts may be asked sooner: silence from another can be a large message.
+      writing: () => this.#writing && this.#sendsParts,
       reconnectOnForeground: () =>
         this.#backgroundShellGeneration !== this.#stream.shell.getSnapshot().generation,
       probe: async (signal) => {
@@ -5938,8 +5953,10 @@ export class HttpHostClient {
     return new Promise<void>((resolve, reject) => {
       const abort = () => {
         if (this.#probe?.nonce === nonce) this.#probe = undefined;
-        if (signal.reason instanceof HostTransportError && signal.reason.code === "timed-out")
+        if (signal.reason instanceof HostTransportError && signal.reason.code === "timed-out") {
           this.#socketCloseReason = "Liveness probe unanswered";
+          this.#silences++;
+        }
         reject(signal.reason);
       };
       const finish = () => {
@@ -6127,17 +6144,20 @@ export class HttpHostClient {
     }
     this.#socket = socket;
     this.#lastRealtimeFrameAt = Date.now();
+    this.#writing = false;
+    this.#sendsParts = false;
+    if (attempt.attempt === 0) this.#silences = 0;
     const liveness = this.#realtimeLiveness;
     const attachDeadlineMs = liveness
       ? Math.min(realtimeAttachDeadlineMs, liveness.idleMs + liveness.deadlineMs)
       : realtimeAttachDeadlineMs;
+    const openWithin = liveness?.openDeadlineMs;
     const openDeadlineMs =
-      liveness?.openDeadlineMs !== undefined
-        ? Math.min(
-            Math.max(liveness.openDeadlineMs, 25_000),
-            liveness.openDeadlineMs * 2 ** Math.min(attempt.attempt, 3),
-          )
-        : attachDeadlineMs;
+      openWithin === undefined
+        ? attachDeadlineMs
+        : typeof openWithin === "number"
+          ? Math.min(Math.max(openWithin, 25_000), openWithin * 2 ** Math.min(attempt.attempt, 3))
+          : (openWithin[this.#silences % openWithin.length] ?? attachDeadlineMs);
     const maxAttachDurationMs = attachDeadlineMs * 2;
     let attachStartedAt = 0;
     const armAttachDeadline = () => {
@@ -6166,6 +6186,7 @@ export class HttpHostClient {
       if (this.#socket !== socket || handshakeFailed) return;
       clearTimeout(this.#openDeadline);
       this.#openDeadline = undefined;
+      this.#silences = 0;
       attachStartedAt = Date.now();
       armAttachDeadline();
       let waited: ReturnType<typeof setTimeout> | undefined;
@@ -6197,21 +6218,45 @@ export class HttpHostClient {
         },
       );
     });
-    socket.addEventListener("message", ({ data }) => {
-      if (this.#socket !== socket || handshakeFailed || typeof data !== "string") return;
+    let parts: string[] = [];
+    let partsBytes = 0;
+    let partsLeft = 0;
+    const tooLarge = (wireBytes: number) => {
+      this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
+      this.#socketFailed(
+        new HostTransportError("unreachable", {
+          reason: "unreadable-frame",
+          kind: "protocol",
+          provenance: "protocol",
+        }),
+        "Invalid Host protocol frame",
+      );
+    };
+    socket.addEventListener("message", ({ data: received }) => {
+      if (this.#socket !== socket || handshakeFailed || typeof received !== "string") return;
       this.#framesReceived++;
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
-      const wireBytes = utf8ByteLength(data);
+      let data = received;
+      if (partsLeft > 0) {
+        // Counted as they come: nothing past the limit is kept or joined.
+        partsBytes += utf8ByteLength(received);
+        if (partsBytes > personalDetailFrameMaxBytes) {
+          parts = [];
+          tooLarge(partsBytes);
+          return;
+        }
+        parts.push(received);
+        if (--partsLeft > 0) {
+          if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
+          return;
+        }
+        data = parts.join("");
+        parts = [];
+      }
+      const wireBytes = partsBytes || utf8ByteLength(data);
+      partsBytes = 0;
       if (wireBytes > personalDetailFrameMaxBytes) {
-        this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
-        this.#socketFailed(
-          new HostTransportError("unreachable", {
-            reason: "unreadable-frame",
-            kind: "protocol",
-            provenance: "protocol",
-          }),
-          "Invalid Host protocol frame",
-        );
+        tooLarge(wireBytes);
         return;
       }
       let message: unknown;
@@ -6220,6 +6265,8 @@ export class HttpHostClient {
         const incoming = message as { type?: unknown; subscriptionId?: unknown } | null;
         this.#shellSnapshot =
           incoming?.type === "host.snapshot" && incoming.subscriptionId === "shell";
+        if (incoming?.type !== "host.parts")
+          this.#writing = incoming?.type === "host.text" || incoming?.type === "host.live";
         try {
           if (this.#stream.receive(message, wireBytes)) {
             if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
@@ -6237,7 +6284,10 @@ export class HttpHostClient {
         )
           throw readScopedHostMessage(message).error;
         const notice = HostToClientMessageSchema.safeParse(message);
-        if (notice.success) {
+        if (notice.success && notice.data.type === "host.parts") {
+          this.#sendsParts = true;
+          partsLeft = notice.data.count;
+        } else if (notice.success) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           this.#applyNotice(notice.data);
         }
@@ -6548,7 +6598,8 @@ export class HttpHostClient {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     // A phone asks. Elsewhere HTTP and the socket do not die in silence.
     if (path === "/v1/realtime" && this.#realtimeLiveness)
-      url.searchParams.set(socketSendsParameter, "1");
+      for (const asked of [socketSendsParameter, socketPartsParameter])
+        url.searchParams.set(asked, "1");
     return setApiVersionQuery(url).toString();
   }
 

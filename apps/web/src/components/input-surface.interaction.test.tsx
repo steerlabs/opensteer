@@ -13,7 +13,7 @@ import { controlledClientSession, testHostConnection } from "@opensteer/client/t
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clientLoginId,
   createId,
@@ -24,6 +24,7 @@ import {
 } from "@opensteer/core";
 import { MemoryRouter } from "react-router";
 import { deriveSurface, TabStore } from "@opensteer/client/host";
+import { AutomationAsks } from "./asks-in-place.js";
 import { InputSurface, RequestStack } from "./input-surface.js";
 import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
@@ -31,6 +32,10 @@ import { clearLocalDraftsAndSetup } from "./places/place-account.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
+import { loadTheRest } from "./later.js";
+
+// What these tests are about comes after the first download.
+beforeAll(loadTheRest);
 
 const noPlaces = vi.hoisted(() => ({
   activeTasks: [],
@@ -1450,6 +1455,38 @@ it.each(["live", "durable"] as const)(
     );
   },
 );
+
+it("asks on an automation's page what the work it handed out asks, with no question of its own", async () => {
+  const automation = createId("thread");
+  const asked = request({
+    kind: "choice",
+    options: [{ id: "allow", hint: "allow-once", label: "Allow" }],
+    risk: "medium",
+    title: "Read memory source?",
+  });
+  const { reviewedRevision, ...pending } = asked;
+  const waiting = WaitingRequestSchema.parse({
+    assignments: [],
+    subagent: null,
+    presentation: {
+      threadId: automation,
+      workerThread: { id: asked.originatingThreadId, title: "Background worker" },
+    },
+    request: { ...pending, mode: "live" },
+  });
+  noPlaces.waitingRequests = [{ ...waiting, request: { ...waiting.request, reviewedRevision } }];
+  const node = document.body.appendChild(document.createElement("div"));
+  root = createRoot(node);
+  await act(async () =>
+    root.render(
+      <MemoryRouter>
+        <AutomationAsks threadId={automation} />
+      </MemoryRouter>,
+    ),
+  );
+  expect(node.textContent).toContain("Background worker");
+  expect(node.textContent).toContain("Read memory source?");
+});
 
 describe("a command an agent proposed", () => {
   const part = {

@@ -436,6 +436,146 @@ describe("session recovery owner", () => {
     connection.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("says it is reconnecting, not that the computer is asleep, in the first minute of a cut line", async () => {
+    vi.useFakeTimers();
+    const closed = Promise.withResolvers<ClientFailure>();
+    let cut = false;
+    const connection = createConnectionController({
+      liveness: { idleMs: 15_000, deadlineMs: 6_000, reconnectingMs: 60_000 },
+      driver: {
+        connect: async () => {
+          if (cut) throw new HostTransportError("unreachable");
+          return { ...lease(), closed: closed.promise };
+        },
+      },
+    });
+    connection.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.getSnapshot().phase).toBe("ready");
+    cut = true;
+    closed.resolve(classifyClientFailure(new HostTransportError("unreachable")));
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(connection.getSnapshot()).toMatchObject({
+      showInterruption: true,
+      issue: { code: "connection", reason: "reconnecting" },
+    });
+    // A computer that is really gone is said to be, once an attempt after that has failed too.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(connection.getSnapshot().issue).toMatchObject({ reason: "unreachable" });
+    connection.dispose();
+  });
+  describe("while a reply is being written", () => {
+    const liveness = {
+      idleMs: 15_000,
+      deadlineMs: 6_000,
+      writingIdleMs: 4_000,
+      sayWhenUnanswered: true,
+    } as const;
+    function writing(answerAfterMs: number | null, life?: ClientLifecycle) {
+      let progressAt = 0,
+        written = true;
+      const connect = vi.fn(async () => {
+        progressAt = Date.now();
+        return {
+          ...lease(),
+          lastProgressAt: () => progressAt,
+          writing: () => written,
+          probe: () =>
+            new Promise<void>((resolve) => {
+              probes.push(Date.now());
+              if (answerAfterMs !== null)
+                setTimeout(() => {
+                  progressAt = Date.now();
+                  resolve();
+                }, answerAfterMs);
+            }),
+        };
+      });
+      const probes: number[] = [];
+      const connection = createConnectionController({
+        liveness,
+        random: () => 0,
+        ...(life ? { lifecycle: life } : {}),
+        driver: { connect },
+      });
+      connection.start();
+      return {
+        connect,
+        connection,
+        probes,
+        text: () => {
+          progressAt = Date.now();
+        },
+        ended: () => {
+          written = false;
+        },
+      };
+    }
+
+    it("replaces a line that went dead, and says so, ten seconds after its last text", async () => {
+      vi.useFakeTimers();
+      const { connect, connection, probes } = writing(null);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(probes).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_999);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(connection.getSnapshot().showInterruption).toBe(false);
+      const said: boolean[] = [];
+      connection.subscribe(() => said.push(connection.getSnapshot().showInterruption));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(said).toContain(true);
+      connection.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("says at the same moment that the device is offline, where a last frame hid it at first", async () => {
+      vi.useFakeTimers();
+      const life = lifecycle();
+      const { connection, text } = writing(null, life.port);
+      await vi.advanceTimersByTimeAsync(0);
+      life.network("offline", "changed");
+      await vi.advanceTimersByTimeAsync(100);
+      text();
+      await vi.advanceTimersByTimeAsync(9_800);
+      expect(connection.getSnapshot().showInterruption).toBe(false);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(connection.getSnapshot()).toMatchObject({
+        showInterruption: true,
+        issue: { reason: "offline" },
+      });
+      connection.dispose();
+    });
+
+    it("keeps a line that takes almost the whole wait to answer, and says nothing", async () => {
+      vi.useFakeTimers();
+      const { connect, connection } = writing(5_900);
+      const said: boolean[] = [];
+      connection.subscribe(() => said.push(connection.getSnapshot().showInterruption));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(said).not.toContain(true);
+      connection.dispose();
+    });
+
+    it("asks nothing while text keeps coming, and seldom once the reply is finished", async () => {
+      vi.useFakeTimers();
+      const { connection, ended, probes, text } = writing(300);
+      for (let i = 0; i < 20; i++) {
+        await vi.advanceTimersByTimeAsync(3_000);
+        text();
+      }
+      expect(probes).toHaveLength(0);
+      ended();
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(probes).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes).toHaveLength(1);
+      connection.dispose();
+    });
+  });
   it("keeps a slow socket that delivers frames while its pong is late, and ends a probe in background", async () => {
     vi.useFakeTimers();
     const life = lifecycle();

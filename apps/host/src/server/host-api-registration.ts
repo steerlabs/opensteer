@@ -17,7 +17,11 @@ import {
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { OpensteerError, unsupportedVersionReason } from "@opensteer/core";
 import { attachmentMaxBytes, presenceHeader } from "@opensteer/core";
-import { socketSendsParameter, type ScopedClientMessage } from "@opensteer/protocol/personal-sync";
+import {
+  socketPartsParameter,
+  socketSendsParameter,
+  type ScopedClientMessage,
+} from "@opensteer/protocol/personal-sync";
 import {
   apiCurrentQueryParameter,
   apiVersionQueryParameter,
@@ -619,6 +623,10 @@ export function socketSends(app: FastifyInstance, handshake: FastifyRequest) {
     return { status: answer.statusCode, body: answer.body };
   };
 }
+
+/** Whether the app asked in its URL for large messages in parts. */
+export const asksForParts = (handshake: FastifyRequest): boolean =>
+  new URL(handshake.url, "http://localhost").searchParams.has(socketPartsParameter);
 
 export function carryWebSocketVersion(request: FastifyRequest): void {
   if (request.headers.upgrade?.toLowerCase() !== "websocket") return;

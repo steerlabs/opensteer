@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from "react-router";
 import { MockHostClient } from "@opensteer/client/mock";
 import { useWorkspaceNavigation, type WorkspaceNavigation } from "./navigation.js";
-import { openWorkspaceWebLink } from "./start-page.js";
+import { openWorkspaceWebLink } from "./open-page.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { TabIdSchema } from "@opensteer/core";
 import {

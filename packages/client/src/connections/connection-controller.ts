@@ -92,6 +92,8 @@ export interface ConnectionLease {
   readonly closed: Promise<ClientFailure>;
   readonly liveness?: RealtimeLiveness;
   lastProgressAt?(): number;
+  /** The last thing heard was a reply being written (`RealtimeLiveness.writingIdleMs`). */
+  writing?(): boolean;
   reconnectOnForeground?(): boolean;
   probe(signal: AbortSignal): Promise<void>;
   close(): void;
@@ -126,6 +128,8 @@ export interface ConnectionControllerOptions {
 }
 
 const defaultOfflineBackoffBaseMs = 1_500;
+/** Attempts that `RealtimeLiveness.retryAtMostMs` holds for: some minutes of an outage. */
+const soonAttempts = 24;
 /** How long a Home that said why it goes is said to be away for that. */
 const homeLeavingMs = 60_000;
 export const defaultOfflineBackoffMaximumMs = 15_000;
@@ -167,6 +171,8 @@ class SessionConnectionController implements ConnectionController {
   #leaving: { readonly why: HomeLeaving; readonly end: ReturnType<typeof setTimeout> } | null =
     null;
   #recovery = 0;
+  /** `RealtimeLiveness.reconnectingMs` after the connection was last lost. */
+  #reconnectingUntil = 0;
   #retryNotBefore = 0;
   #unreadable = 0;
 
@@ -547,6 +553,8 @@ class SessionConnectionController implements ConnectionController {
       (!failure.retryable &&
         ((failure.provenance === "host" && ["forbidden", "not_found"].includes(failure.code)) ||
           failure.reason === "identity-mismatch"));
+    if (this.#lease && this.#state.phase === "ready")
+      this.#reconnectingUntil = Date.now() + (this.#options.liveness?.reconnectingMs ?? 0);
     const epoch = this.#state.epoch + 1;
     this.#cancel(accessLost, failure.reason === "unreadable-frame");
     if (!this.#desired || this.#state.epoch !== epoch) return;
@@ -574,7 +582,10 @@ class SessionConnectionController implements ConnectionController {
     this.#waiting({
       phase: "recovering",
       network: this.#osNetwork,
-      issue: this.#connectionIssue(failure.kind === "transport", this.#osNetwork),
+      issue: this.#connectionIssue(
+        failure.kind === "transport" && Date.now() >= this.#reconnectingUntil,
+        this.#osNetwork,
+      ),
       ...(explicit ? { showInterruption: true } : {}),
     });
     if (this.#state.epoch !== epoch || this.#suspended()) return;
@@ -588,8 +599,16 @@ class SessionConnectionController implements ConnectionController {
       : offline
         ? (this.#options.backoff?.offlineMaximumMs ?? defaultOfflineBackoffMaximumMs)
         : (this.#options.backoff?.maximumMs ?? 12_000);
+    const soon =
+      this.#unreadable === 0 && !offline && this.#attempt < soonAttempts
+        ? (this.#options.liveness?.retryAtMostMs ?? maximum)
+        : maximum;
     const delay =
-      Math.min(maximum, base * 2 ** Math.min(Math.max(this.#attempt++, this.#unreadable - 1), 16)) *
+      Math.min(
+        maximum,
+        soon,
+        base * 2 ** Math.min(Math.max(this.#attempt++, this.#unreadable - 1), 16),
+      ) *
       (0.5 + (this.#options.random ?? Math.random)() * 0.5);
     this.#retryNotBefore = Date.now() + delay;
     this.#retry = setTimeout(() => {
@@ -638,12 +657,19 @@ class SessionConnectionController implements ConnectionController {
   #scheduleIdleProbe(): void {
     if (this.#options.idleProbes === false || this.#idle || !this.#lease || this.#suspended())
       return;
-    const idleMs =
-      this.#lease.liveness?.idleMs ?? this.#options.liveness?.idleMs ?? realtimeIdleProbeMs;
-    const last = Math.max(this.#lastProbeAt, this.#lease.lastProgressAt?.() ?? Date.now());
-    const remaining = Math.max(1, idleMs - (Date.now() - last));
+    const left = () => {
+      const last = Math.max(this.#lastProbeAt, this.#lease?.lastProgressAt?.() ?? Date.now());
+      return this.#idleMs() - (Date.now() - last);
+    };
+    // A reply may start meanwhile, which shortens the wait: looked at again by then.
+    const writingIdleMs = (this.#lease.liveness ?? this.#options.liveness)?.writingIdleMs;
+    const remaining = Math.max(1, Math.min(left(), writingIdleMs ?? Infinity));
     this.#idle = setTimeout(() => {
       this.#idle = null;
+      if (writingIdleMs !== undefined && !this.#probe && left() > 0) {
+        this.#scheduleIdleProbe();
+        return;
+      }
       if (this.#probe) {
         void this.#probe.finally(() => this.#scheduleIdleProbe());
         return;
@@ -655,6 +681,15 @@ class SessionConnectionController implements ConnectionController {
     }, remaining);
     unrefTimer(this.#idle);
   }
+  /** The silence after which a socket is asked whether it is still there. */
+  #idleMs(): number {
+    const liveness = this.#lease?.liveness ?? this.#options.liveness;
+    return (
+      (this.#lease?.writing?.() === true ? liveness?.writingIdleMs : undefined) ??
+      liveness?.idleMs ??
+      realtimeIdleProbeMs
+    );
+  }
   #checkLease(followsNetwork = false, force = false): void {
     this.#probeFollowsNetwork ||= followsNetwork;
     const lease = this.#lease,
@@ -665,7 +700,7 @@ class SessionConnectionController implements ConnectionController {
       !force &&
       !followsNetwork &&
       lease.lastProgressAt &&
-      Date.now() - lease.lastProgressAt() < (liveness?.idleMs ?? realtimeIdleProbeMs)
+      Date.now() - lease.lastProgressAt() < this.#idleMs()
     )
       return;
     const probe = new AbortController();
@@ -696,13 +731,16 @@ class SessionConnectionController implements ConnectionController {
       .catch((error) => {
         if (error === probeAnsweredByProgress || error === probeSuspended) return;
         if (this.#controller === controller) {
+          const unanswered =
+            liveness?.sayWhenUnanswered === true &&
+            Date.now() - sentAt >= connectionInterruptionHoldMs;
           if (this.#osNetwork === "offline") {
-            this.#failed(classifyClientFailure(error));
+            this.#failed(classifyClientFailure(error), unanswered);
           } else if (this.#probeFollowsNetwork) {
             this.#publish({ pathRevision: this.#state.pathRevision + 1 });
             this.#restart(false);
           } else {
-            this.#failed(classifyClientFailure(error));
+            this.#failed(classifyClientFailure(error), unanswered);
             this.#restart(false);
           }
         }

@@ -13,7 +13,7 @@ import { Popover } from "../popover.js";
 import { usePopUps } from "../pop-up.js";
 import { act, failureWords } from "../use-action.js";
 import { TaskMark } from "./task-mark.js";
-import { TaskOriginLine } from "../agent-work.js";
+import { TaskOriginLine } from "../task-origin-line.js";
 
 /** At most this many tasks move back at once, so a long list does not flood a slow link. */
 const moveBackConcurrency = 4;

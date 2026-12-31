@@ -14,7 +14,30 @@ export interface RealtimeLiveness {
   readonly idleMs: number;
   readonly deadlineMs: number;
   readonly urgentDeadlineMs?: number;
-  readonly openDeadlineMs?: number;
+  /**
+   * In place of `idleMs` where the last thing heard was a reply being written: text comes many times
+   * a second, so its silence says more than that of a socket with nothing to tell.
+   */
+  readonly writingIdleMs?: number;
+  /**
+   * How long an attempt may take to open. One number doubles with each attempt. Several are taken in
+   * turn, over and over, one further each time nothing came back: the first is for a line not known
+   * to be dead, a short one is soon there when a dead line returns, a long one lets a slow line
+   * finish its handshake.
+   */
+  readonly openDeadlineMs?: number | readonly number[];
+  /** The longest pause between attempts in the first minutes of an outage. */
+  readonly retryAtMostMs?: number;
+  /**
+   * A line that left a question unanswered has kept the person waiting already: they are told as it
+   * is given up, not `connectionInterruptionHoldMs` later.
+   */
+  readonly sayWhenUnanswered?: boolean;
+  /**
+   * How long after a connection was lost, attempts that get no answer still read as reconnecting. A
+   * phone without a line can't tell its own silence from that of a computer asleep.
+   */
+  readonly reconnectingMs?: number;
   readonly diagnosticCooldownMs?: number;
 }
 

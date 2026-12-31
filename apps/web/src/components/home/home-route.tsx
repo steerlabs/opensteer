@@ -6,6 +6,7 @@ import {
   blockedChoiceReason,
   companyRefuses,
   enqueueDraft,
+  isPlacementPending,
   localRow,
   managerStart,
   managerWords,
@@ -37,7 +38,7 @@ import {
   managerDraftId,
   useDraftPick,
 } from "../composer-drafts.js";
-import { HeldStarts } from "../agent-activity.js";
+import { later } from "../later.js";
 import { startTaskCommand, storageUnavailable } from "../../host/message-outbox.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
@@ -69,6 +70,8 @@ import { TaskPlace } from "./task-place.js";
 import { TasksHome } from "./tasks-home.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 import { ComposerNoticeArea, ComposerNotice } from "../composer-notices.js";
+
+const HeldStarts = later(async () => (await import("../agent-activity.js")).HeldStarts);
 
 type ComposerSuggestion = {
   readonly key: number;
@@ -425,6 +428,20 @@ function NewTaskComposer({
   });
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
+  // The AI is named before it is known whether it can run: a message sent meanwhile waits for that.
+  const { reconnecting, resourcesLoaded, resourcesUnreadable, startingEnvironmentIds } = settings;
+  const gettingReady =
+    startingSelection === null &&
+    !wake &&
+    (canCreate || snapshot.can === null) &&
+    isPlacementPending({
+      placement: execution.blockedPlacement,
+      reconnecting,
+      resourcesLoaded,
+      resourcesUnreadable,
+      selectionEnvironmentId: execution.blocked?.environmentId,
+      startingEnvironmentIds,
+    });
   const inputRef = useRef<HTMLElement | null>(null);
   const [leaving, setLeaving] = useState(false);
   // While these words are the ones leaving, they are not what waits.
@@ -607,7 +624,7 @@ function NewTaskComposer({
   );
   return (
     <>
-      {userId ? (
+      {userId && startEntries.length > 0 ? (
         <HeldStarts
           client={hostClient}
           entries={startEntries}
@@ -730,6 +747,7 @@ function NewTaskComposer({
                 }
               : null
           }
+          gettingReady={gettingReady}
           sendBlocked={sendBlocked}
           sendLabel={manager ? managerWords.start : "Start task"}
           variant={manager ? "conversation" : "work"}

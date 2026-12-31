@@ -1,14 +1,20 @@
-import { ConnectAgentHere } from "../settings/sections/external-agents.js";
 import { hostsDeployment, isPhoneMachine, isServiceMachine } from "@opensteer/client/computers";
 import { companyRefuses, unwrapRpcResult } from "@opensteer/client/host";
 import type { AuthSessionSummary } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useEffect, useState } from "react";
 import { useShell } from "../app-shell.js";
-import { AddDeviceDialog } from "../devices/add-device-dialog.js";
 import { useNewPhoneSignIn } from "../first-run/phone-setup.js";
 import { Icon, type IconName } from "../icon.js";
+import { later } from "../later.js";
 import { useSignInInvitePending } from "../sign-in-invite.js";
+
+const ConnectAgentHere = later(
+  async () => (await import("../settings/sections/external-agents.js")).ConnectAgentHere,
+);
+const AddDeviceDialog = later(
+  async () => (await import("../devices/add-device-dialog.js")).AddDeviceDialog,
+);
 
 type Kind = "phone" | "mac";
 

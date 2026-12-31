@@ -1,7 +1,7 @@
 import { resolveHostHomeKind } from "@opensteer/core";
 import { useSyncExternalStore } from "react";
 import { useCloudComputerStore } from "@opensteer/client/react";
-import { useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
+import { useCloudComputerAccount } from "../cloud-computer-account.js";
 import { agentsRunOn, homeKind, type AgentsRunOnView } from "@opensteer/client/computers";
 import type { ClientConnection } from "@opensteer/client/connections";
 import type { HostSnapshot } from "@opensteer/client/host";

@@ -3,6 +3,8 @@ import { lazy, Suspense } from "react";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter } from "react-router";
 import { AppRoutes } from "./app-routes.js";
+export { fetchPageFor } from "./app-routes.js";
+import { loadTheRest } from "./components/later.js";
 import {
   HostAccessOnboarding,
   PasswordRecovery,
@@ -63,6 +65,9 @@ const McpAuthorizationLaunch = lazy(() =>
   })),
 );
 
+/** Long enough for the first page to have read what it shows. */
+const restAfterMs = 1_000;
+
 const autoOidcAttemptKey = "opensteer.oidc.auto-attempt";
 const autoOidcAttemptWindowMs = 2 * 60 * 1_000;
 
@@ -119,6 +124,13 @@ function AppScreens({
     () => (desktopBridge ? subscribePluginSignInReturns(desktopBridge, hostClient) : undefined),
     [desktopBridge, hostClient],
   );
+  // Signed in, with the first page on screen: now what it left out, before anybody asks for it.
+  const signedIn = snapshot.session === "authenticated";
+  useEffect(() => {
+    if (!signedIn) return;
+    const start = setTimeout(() => void loadTheRest(), restAfterMs);
+    return () => clearTimeout(start);
+  }, [signedIn]);
   const [onboardingError, setOnboardingError] = useState<string | null>(null);
   const [onboardingPending, setOnboardingPending] = useState(false);
   const autoOidcStarted = useRef(false);

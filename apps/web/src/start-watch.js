@@ -16,11 +16,10 @@
       element.textContent = text;
       return element;
     };
-    const card = add(
-      add(document.getElementById("root"), "main", "onboarding"),
-      "section",
-      "onboarding__card",
-    );
+    const root = document.getElementById("root");
+    // The start picture has nothing left to wait for.
+    root.replaceChildren();
+    const card = add(add(root, "main", "onboarding"), "section", "onboarding__card");
     add(card, "h1", "onboarding__title", "Opensteer couldn’t load");
     add(card, "p", "onboarding__body", "Check your connection, then reload.");
     const reload = add(card, "button", "btn btn--primary onboarding__primary", "Reload");

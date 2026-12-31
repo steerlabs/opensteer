@@ -108,7 +108,7 @@ import {
 import { DeploymentIdSchema } from "@opensteer/core";
 import { cantOpenWords, currentCloudComputer } from "@opensteer/client/computers";
 import { CloudHomeSelectionProvider, useCloudHomeSelection } from "./cloud-home-selection.js";
-import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
+import { cloudComputerAccountFor } from "../components/cloud-computer-account.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { desktopConnectFailure } from "./desktop-connect-failure.js";
 

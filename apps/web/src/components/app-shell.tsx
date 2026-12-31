@@ -20,7 +20,6 @@ import {
 } from "../desktop/web-links.js";
 import { TaskPreview } from "./workspace/task-preview.js";
 import type { TaskPreviewLink } from "@opensteer/client/host";
-import { openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
 import { RequestIdSchema, type ExecutionPreferences, type NotificationView } from "@opensteer/core";
 import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
@@ -113,11 +112,10 @@ import {
 } from "./workspace/workspace-context.js";
 import { WorkspaceLayout } from "./workspace/workspace-layout.js";
 import { AppIconProvider } from "./computer-apps/app-icons.js";
-import { PlaceStage } from "./workspace/place-stage.js";
 import { usePlaceSuccession } from "./workspace/place-succession.js";
 import { TabCloserProvider } from "./workspace/tab-closer.js";
 import { ShortcutsHelp, useWorkspaceShortcuts } from "./workspace/shortcuts.js";
-import { useNewTab } from "./workspace/start-page.js";
+import { openWorkspaceWebLink, useNewTab } from "./workspace/open-page.js";
 import {
   canonicalPlaceSearch,
   isSetupPath,
@@ -141,7 +139,6 @@ import {
   deviceNotificationsOn,
   migrateStoredDeviceNotificationsToDesktop,
 } from "./devices/device-preferences.js";
-import { FinishSetup, SetUpThisMac } from "./devices/set-up-this-mac.js";
 import { CompanyEndedNotice } from "./company/company-lazy.js";
 import { DeviceConnected } from "./devices/device-connected.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
@@ -150,20 +147,33 @@ import {
   usePersistedPaneSize,
   type PaneSizeRange,
 } from "./pane-resize-handle.js";
-import {
-  AccountSignInAside,
-  AccountSignInDialog,
-  type AddHarnessAccount,
-} from "./account-sign-in-dialog.js";
+import type { AddHarnessAccount } from "./account-sign-in-dialog.js";
 import { usePopUps, useStandingPopUp } from "./pop-up.js";
 import { act, presentFailure, type ReportFailure, popUpError } from "./use-action.js";
-import { PluginConnectWindow, type PluginConnectInput } from "./plugins/plugin-connect.js";
+import type { PluginConnectInput } from "./plugins/plugin-connect.js";
+import { later } from "./later.js";
 import { openAppLink } from "./apps/app-links.js";
 import { browserHere, useBrowserHereFor } from "./computers/here.js";
 import { thisComputerRunnerId } from "./this-computer.js";
 import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { StandingAsks } from "./task-news.js";
+
+/** The page, app or phone beside the conversation. A phone opens on the conversation alone. */
+export const PlaceStage = later(
+  async () => (await import("./workspace/place-stage.js")).PlaceStage,
+);
+const SetUpThisMac = later(async () => (await import("./devices/set-up-this-mac.js")).SetUpThisMac);
+const FinishSetup = later(async () => (await import("./devices/set-up-this-mac.js")).FinishSetup);
+const PluginConnectWindow = later(
+  async () => (await import("./plugins/plugin-connect.js")).PluginConnectWindow,
+);
+const AccountSignInAside = later(
+  async () => (await import("./account-sign-in-dialog.js")).AccountSignInAside,
+);
+const AccountSignInDialog = later(
+  async () => (await import("./account-sign-in-dialog.js")).AccountSignInDialog,
+);
 
 const taskDoneWords = {
   done: {

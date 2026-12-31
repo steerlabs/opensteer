@@ -44,7 +44,7 @@ import {
   usePinWorking,
 } from "./occupant-marks.js";
 import { PlaceMark } from "./place-mark.js";
-import { useNewTab } from "./start-page.js";
+import { useNewTab } from "./open-page.js";
 import { useTabCloser } from "./tab-closer.js";
 import { TabGroupEditor, tabGroupStyle } from "./tab-group.js";
 import { TabMenu } from "./tab-menu.js";

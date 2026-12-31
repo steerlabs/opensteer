@@ -42,11 +42,8 @@ import type { PendingSubmission } from "../host/message-outbox.js";
 import { mutationIdempotencyKey, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { collectComposerTokens, type ComposerSnapshot } from "@opensteer/client/references";
 import { pickablePlaces } from "@opensteer/client/composer-shelf";
-import {
-  ComposerEditor,
-  type ComposerChange,
-  type ComposerEditorControl,
-} from "./composer-editor.js";
+import type { ComposerChange, ComposerEditorControl } from "./composer-editor.js";
+import { ComposerField } from "./composer-field.js";
 import {
   useReferencePicker,
   type ComposerFiles,
@@ -211,6 +208,11 @@ interface ComposerProps {
   recipient?: ComposerRecipient | null;
   /** Why nothing can be sent or attached right now; the draft stays editable. */
   sendBlocked?: string | null | undefined;
+  /**
+   * What it runs on is still being read, which passes by itself. Enter pressed meanwhile is kept,
+   * and sends once as soon as that is known.
+   */
+  gettingReady?: boolean;
   /** Each new value joins the draft once, ahead of what is there. */
   restore?: ComposerRestore | null;
   /** Shows the stop affordance while a run is executing. */
@@ -277,6 +279,7 @@ export function Composer({
   restore = null,
   running = false,
   sendBlocked: blocked = null,
+  gettingReady = false,
   sendLabel = "Send message",
   stopLabel = "Stop the run",
   stopping: runStopping = false,
@@ -343,6 +346,8 @@ export function Composer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   /** The editable element: where focus goes back to. */
   const fieldRef = useRef<HTMLElement | null>(null);
+  /** The same, known to a render: the editor takes the plain field's place once it is here. */
+  const [shownField, setShownField] = useState<HTMLElement | null>(null);
   const microphoneRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const mic = microphoneRef.current;
@@ -648,9 +653,15 @@ export function Composer({
   ) => {
     const body = text.trim();
     const carried = staged.items;
-    if (disabled || readOnly || submittingRef.current || !canSend) return;
+    if (readOnly || submittingRef.current) return;
     if (!body && carried.length === 0 && !explicitPlaces) return;
-    if (staged.renew()) return;
+    // Not all of it is there yet, or a file the Home no longer holds goes up again: kept as it is.
+    if (disabled || !canSend || staged.renew()) {
+      context?.freeze();
+      setPress({ kept: boxNow(body), delivery });
+      return;
+    }
+    setPress(null);
     // Words never go on without the files meant to travel with them.
     const parts = carried.flatMap((item) => (item.part ? [item.part] : []));
     // A file too large to attach is in the task's folder: the words name it there.
@@ -747,6 +758,59 @@ export function Composer({
       return;
     }
   };
+
+  const boxNow = (text: string): Box => ({
+    text,
+    quote,
+    files: staged.items.map(({ localId }) => localId),
+    places: chips.map(({ key, part }) => ({ key, part })),
+  });
+  /**
+   * Send pressed before everything was there: exactly what stood in the box then goes, once, when
+   * all of it is. If any of it fails or changes nothing goes, and `unsent` says why.
+   */
+  const [press, setPress] = useState<
+    | { readonly kept: Box; readonly delivery: ComposerSubmission["delivery"] }
+    | { readonly unsent: string }
+    | null
+  >(null);
+  const settlePress = useEffectEvent(() => {
+    if (!press) return;
+    if ("unsent" in press) {
+      if (!hasContent) setPress(null);
+      return;
+    }
+    const { kept, delivery } = press;
+    const unsent = !sameBox(kept, boxNow(displayedText.trim()))
+      ? context?.error && chips.length < kept.places.length
+        ? "Not sent: something attached couldn’t be added."
+        : "Not sent: the message changed."
+      : staged.items.some(({ status }) => status === "failed")
+        ? "Not sent: a file didn’t upload."
+        : readOnly || sendBlocked !== null || (disabled && !gettingReady)
+          ? "Not sent: it couldn’t be sent just then."
+          : null;
+    if (unsent !== null) setPress({ unsent });
+    else if (canSend && !dictating)
+      void submit(connection?.getSnapshot().scope ?? null, kept.text, delivery);
+  });
+  useEffect(
+    () => settlePress(),
+    [
+      canSend,
+      chips,
+      context?.error,
+      dictating,
+      disabled,
+      displayedText,
+      gettingReady,
+      press,
+      quote,
+      readOnly,
+      sendBlocked,
+      staged.items,
+    ],
+  );
 
   const latestSubmit = useRef(submit);
   latestSubmit.current = submit;
@@ -877,6 +941,10 @@ export function Composer({
       void dictation?.stop(owner);
       return true;
     }
+    if (event.key === "Escape" && press && "kept" in press) {
+      setPress(null);
+      return true;
+    }
     if (event.key === "Escape" && onEscape) {
       onEscape();
       return true;
@@ -966,6 +1034,7 @@ export function Composer({
     contextThing(chips),
     placeholder,
     hasText,
+    shownField,
   );
 
   // Sent while a turn runs, a message reaches the agent where it is; its menu can make it wait.
@@ -1085,11 +1154,12 @@ export function Composer({
     (element: HTMLElement | null) => {
       fieldRef.current = element;
       if (inputRef) inputRef.current = element;
+      if (element) setShownField(element);
     },
     [inputRef],
   );
   const field = (
-    <ComposerEditor
+    <ComposerField
       autoFocus={autoFocus === true}
       className="composer__input"
       fieldAttributes={fieldAttributes}
@@ -1224,6 +1294,11 @@ export function Composer({
       ) : null}
       {sendBlocked !== null && !settingsRequired ? (
         <ComposerNotice about="blocked" title={sendBlocked} />
+      ) : press ? (
+        <ComposerNotice
+          about="blocked"
+          title={"unsent" in press ? press.unsent : "Sends as soon as it can."}
+        />
       ) : null}
       <ComposerShelf
         disabled={disabled || readOnly}
@@ -1389,6 +1464,29 @@ function StopButton({
   );
 }
 
+/** What a message is made of, as it stands in the composer. */
+interface Box {
+  readonly text: string;
+  readonly quote: ComposerQuote | null;
+  readonly files: readonly string[];
+  readonly places: readonly Pick<ContextChip, "key" | "part">[];
+}
+
+/** Whether the box still holds what it held; a place being read then may have been read since. */
+function sameBox(before: Box, now: Box): boolean {
+  return (
+    before.text === now.text &&
+    before.quote === now.quote &&
+    before.files.length === now.files.length &&
+    before.files.every((file, index) => file === now.files[index]) &&
+    before.places.length === now.places.length &&
+    before.places.every(({ key, part }, index) => {
+      const place = now.places[index]!;
+      return key === place.key && (part === null || part === place.part);
+    })
+  );
+}
+
 /** The words as the field shows them, each reference as its label: what the line must fit. */
 function shownText(text: string): string {
   if (!text.includes("](")) return text;
@@ -1484,6 +1582,7 @@ function useFittedPlaceholder(
   thing: "app" | "page" | "phone" | null,
   fallback: string,
   hasText: boolean,
+  shownField: HTMLElement | null,
 ): string {
   const lead = recipient?.lead ?? null;
   const name = recipient?.name ?? null;
@@ -1528,7 +1627,7 @@ function useFittedPlaceholder(
       fonts?.removeEventListener("loadingdone", measure);
       stopResize?.();
     };
-  }, [fallback, fieldRef, hasText, lead, name, thing]);
+  }, [fallback, fieldRef, hasText, lead, name, shownField, thing]);
   if (
     fitted.fallback === fallback &&
     fitted.lead === lead &&

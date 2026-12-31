@@ -11,6 +11,8 @@ import {
   personalClientFrameMaxBytes,
   personalSocketBudget,
   ScopedClientMessageSchema,
+  socketCompressedPartLength,
+  socketPartLength,
   type ScopedClientMessage,
 } from "@opensteer/protocol/personal-sync";
 import { unsupportedVersionCloseCode, type HostToClientMessage } from "@opensteer/protocol";
@@ -50,6 +52,18 @@ const attachVersion = z.object({
   apiVersion: z.int().positive(),
 });
 
+/** The text in pieces of at most `length`, none of which ends in the middle of a character. */
+function partsOf(text: string, length: number): string[] {
+  const parts: string[] = [];
+  for (let from = 0; from < text.length;) {
+    let to = Math.min(text.length, from + length);
+    if (to < text.length && text.codePointAt(to - 1)! > 0xffff) to--;
+    parts.push(text.slice(from, to));
+    from = to;
+  }
+  return parts;
+}
+
 export function attachPersonalSocket(options: {
   socket: WebSocket;
   logFailure: (error: unknown) => void;
@@ -78,6 +92,8 @@ export function attachPersonalSocket(options: {
         message: Extract<ScopedClientMessage, { type: "client.send" }>,
       ) => Promise<{ readonly status: number; readonly body: string }>)
     | null;
+  /** The app asked for large messages in parts (`socketPartsParameter`). */
+  sendsParts?: boolean;
   /** The app versions this Host serves; its own window unless a test states another. */
   serves?: ServedApiVersions;
 }) {
@@ -126,7 +142,18 @@ export function attachPersonalSocket(options: {
     return new Promise((resolve, reject) => {
       const aborted = () => reject(signal.reason);
       signal.addEventListener("abort", aborted, { once: true });
-      socket.send(data, { compress: type === "host.snapshot" }, (error) => {
+      const compress = type === "host.snapshot";
+      const parts = options.sendsParts
+        ? partsOf(data, compress ? socketCompressedPartLength : socketPartLength)
+        : [data];
+      // All in one go, so that no other message comes between them.
+      if (parts.length > 1) {
+        socket.send(JSON.stringify({ type: "host.parts", count: parts.length }), {
+          compress: false,
+        });
+        for (const part of parts.slice(0, -1)) socket.send(part, { compress });
+      }
+      socket.send(parts.at(-1)!, { compress }, (error) => {
         signal.removeEventListener("abort", aborted);
         if (error) reject(error);
         else resolve(true);
@@ -263,6 +290,8 @@ export function attachPersonalSocket(options: {
           return;
         }
         if (options.dispatchSend) void sink.send({ type: "host.sends" }).catch(() => undefined);
+        if (options.sendsParts)
+          void sink.send({ type: "host.parts", count: 0 }).catch(() => undefined);
         options.refreshOwner();
         if (message.interests.includes("machine")) options.probeMachines();
         if (message.expectedSessionId && message.expectedSessionId !== session.id) {
