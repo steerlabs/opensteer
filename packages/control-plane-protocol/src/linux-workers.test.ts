@@ -72,7 +72,7 @@ it("offers the current daily amount and choices through the Account maximum", ()
   const given = workersView({ ...limited, workersTodayUsd: 1.2 }, "given");
   expect(given?.day).toBeUndefined();
   expect(given?.detail).toBe(
-    "There is a daily limit. At the limit nothing new starts, and what runs ends an hour later. Until the next day, commands take turns on this computer.",
+    "There is a daily limit. At the limit no new extra computer starts. Running ones still take commands, but end within an hour. When none is left, commands take turns on this computer.",
   );
   expect(workersView({ ...off, workerDayMostUsd: 7 }, "given")?.detail).not.toContain(
     "daily limit",

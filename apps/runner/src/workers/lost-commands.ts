@@ -101,13 +101,13 @@ function lossText({ program, ran }: Pick<z.infer<typeof noteSchema>, "program" |
   return (
     ran
       ? [
-          `\`pcc run\` lost ${command}: the other computer never said how it ended.`,
+          `\`pcc run\` lost ${command}: it may have run, but did not end cleanly.`,
           "What you have of its output may be cut off, and no output is no result.",
-          "No file changed here. What it did elsewhere may have happened. It was not started again.",
+          "Check stderr, the files it returned and any other effects. It was not started again. If the result is missing and repeating the command is safe, run it again.",
         ]
       : [
           `\`pcc run\` did not start ${command}.`,
-          "It got no computer of the size you asked for, or your project did not get there.",
+          "Check stderr and `pcc status` for the reason and whether an extra computer is available.",
           "No output is no result.",
         ]
   ).join(" ");

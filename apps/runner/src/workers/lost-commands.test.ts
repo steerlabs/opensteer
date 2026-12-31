@@ -45,11 +45,15 @@ it("tells a task of each command without an answer, until the Home has it", asyn
     threadId: task,
     wakes: true,
   });
+  expect(tell.mock.lastCall![0].text).toContain("files it returned");
+  expect(tell.mock.lastCall![0].text).not.toContain("No file changed here");
   const second = await leave({ task, program: "vitest", ran: false });
   await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(2));
   expect(tell.mock.lastCall![0].text).toMatch(
     /^`pcc run` did not start `vitest`\. .*no result\.$/iu,
   );
+  expect(tell.mock.lastCall![0].text).toContain("extra computer");
+  expect(tell.mock.lastCall![0].text).not.toContain("size you asked for");
   // Both wait for the Home, and each is told only once.
   expect((await readdir(directory)).sort()).toEqual([`${first}.json`, `${second}.json`].sort());
   await lost.acknowledge(first);

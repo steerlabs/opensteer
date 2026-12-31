@@ -69,7 +69,7 @@ describe("size and extra computers on the website", () => {
   it("explains the daily limit beside the permitted amounts or the switch", () => {
     const limited = { workerDayMostUsd: 10 };
     const html = settings(limited);
-    expect(html).toContain("At the limit nothing new starts");
+    expect(html).toContain("At the limit no new extra computer starts");
     expect(html).toContain('<option value="10" selected>');
     expect(html).not.toContain('<option value="20"');
     const given = settings(limited, "given");
