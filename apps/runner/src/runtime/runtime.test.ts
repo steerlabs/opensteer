@@ -5012,95 +5012,103 @@ describe("RunnerRuntime", () => {
     },
   );
 
-  it.each(["completed", "usage-limit"] as const)(
-    "keeps no engine a sign-in found at work, nor the limit its former login met (%s)",
-    async (ending) => {
-      const registry = new HarnessRegistry();
-      const environmentId = createId("environment");
-      const sessions: HeldHarnessSession[] = [];
-      const driver = new FakeHarnessDriver("sign-in-at-work-test", () => {
-        const session = Object.assign(new HeldHarnessSession(), {
-          releaseForReuse: async () => true,
-        });
-        vi.spyOn(session, "stop");
-        sessions.push(session);
-        return session;
+  /** One task whose engine is kept between messages, on an account that can be signed in to. */
+  async function signInAtWork() {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const sessions: HeldHarnessSession[] = [];
+    const driver = new FakeHarnessDriver("sign-in-at-work-test", () => {
+      const session = Object.assign(new HeldHarnessSession(), {
+        releaseForReuse: async () => true,
       });
-      registry.registerDriver({
-        ...catalogDriver(driver.kind),
-        create: async (context) => ({
-          ...(await driver.create(context)),
-          capabilities: { ...driver.capabilities, warmReuse: true },
-        }),
-        authenticate: async () => ({ status: "ready" }),
-      });
-      const containment = new ExecutionContainment({
-        bootId: "sign-in-at-work-test",
-        dataDirectory: testPrivateStateRoot,
-        listProcesses: async () => [],
-      });
-      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
-      const put = vi.spyOn(WarmEnginePool.prototype, "put");
-      const runtime = configuredRuntime({ environmentId, registry, containment });
-      const events: { readonly type: string; readonly data: unknown }[] = [];
-      const first = executeCommand(environmentId, driver.kind);
-      const harness = { ...first.context.harness, id: first.context.harnessInstanceId };
-      let messages = 0;
-      const startMessage = async () => {
+      vi.spyOn(session, "stop");
+      sessions.push(session);
+      return session;
+    });
+    registry.registerDriver({
+      ...catalogDriver(driver.kind),
+      create: async (context) => ({
+        ...(await driver.create(context)),
+        capabilities: { ...driver.capabilities, warmReuse: true },
+      }),
+      authenticate: async () => ({ status: "ready" }),
+    });
+    const containment = new ExecutionContainment({
+      bootId: "sign-in-at-work-test",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+    const put = vi.spyOn(WarmEnginePool.prototype, "put");
+    const runtime = configuredRuntime({ environmentId, registry, containment });
+    const events: { readonly type: string; readonly data: unknown }[] = [];
+    const first = executeCommand(environmentId, driver.kind);
+    const harness = { ...first.context.harness, id: first.context.harnessInstanceId };
+    await runtime.reconcileHarnesses([harness]);
+    let messages = 0;
+    return {
+      events,
+      sessions,
+      signIn: () =>
+        runtime.handleHarnessAuthentication({ action: "start", harness, methodId: "device-code" }),
+      startMessage: async () => {
         messages += 1;
         const next = executeCommand(environmentId, driver.kind);
+        const { runId } = next.context;
         await runtime.handleCommand(
           {
             ...next,
             context: {
               ...first.context,
               ...(messages > 1 ? { providerSessionReference: "held-provider-session" } : {}),
-              runId: next.context.runId,
+              runId,
             },
           },
           {
             send: async (message) => {
-              if (message.type === "runner.event") events.push(message.event);
+              if (message.type !== "runner.event") return;
+              events.push(message.event);
+              const throughOrdinal = message.event.ordinal;
+              queueMicrotask(() =>
+                runtime.acknowledge([{ runId, sessionBound: true, throughOrdinal }]),
+              );
             },
           },
         );
         await vi.waitFor(() =>
           expect(events.filter(({ type }) => type === "run.started")).toHaveLength(messages),
         );
-      };
-      const end = async (session: HeldHarnessSession, event: HarnessEvent) => {
+      },
+      end: async (session: HeldHarnessSession, event: HarnessEvent) => {
         session.publish(event);
         await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(messages));
-      };
-      const completed: HarnessEvent = { data: { status: "completed" }, type: "run.completed" };
+        await vi.waitFor(() => expect(events.at(-1)!.type).toBe(event.type));
+      },
+      close: async () => {
+        await runtime.close();
+        put.mockRestore();
+      },
+    };
+  }
+  const completedRun: HarnessEvent = { data: { status: "completed" }, type: "run.completed" };
+  const limitedRun = runFailedEvent({
+    code: harnessUsageLimitFailureCode,
+    message: "Usage limit reached. Resets in 98h28m30s",
+    retryable: true,
+  });
+
+  it.each(["completed", "usage-limit"] as const)(
+    "keeps no engine a sign-in found at work, nor the limit its former login met (%s)",
+    async (ending) => {
+      const { close, end, events, sessions, signIn, startMessage } = await signInAtWork();
       try {
-        await runtime.reconcileHarnesses([harness]);
         await startMessage();
         const signedInAt = Date.now();
-        await runtime.handleHarnessAuthentication({
-          action: "start",
-          harness,
-          methodId: "device-code",
-        });
+        await signIn();
         // The work under way goes on; only the task's next message needs the new login.
         expect(sessions[0]!.stop).not.toHaveBeenCalled();
-        await end(
-          sessions[0]!,
-          ending === "completed"
-            ? completed
-            : runFailedEvent({
-                code: harnessUsageLimitFailureCode,
-                message: "Usage limit reached. Resets in 98h28m30s",
-                retryable: true,
-              }),
-        );
+        await end(sessions[0]!, ending === "completed" ? completedRun : limitedRun);
         if (ending === "usage-limit") {
-          await vi.waitFor(() =>
-            expect(events.at(-1)).toMatchObject({
-              data: { usageLimitResetAt: expect.any(String) },
-              type: "run.failed",
-            }),
-          );
           const { usageLimitResetAt } = events.at(-1)!.data as { usageLimitResetAt: string };
           expect(Date.parse(usageLimitResetAt)).toBeGreaterThanOrEqual(signedInAt);
           expect(Date.parse(usageLimitResetAt)).toBeLessThanOrEqual(Date.now());
@@ -5108,17 +5116,39 @@ describe("RunnerRuntime", () => {
         await startMessage();
         expect(sessions[0]!.stop).toHaveBeenCalledOnce();
         expect(sessions).toHaveLength(2);
-        await end(sessions[1]!, completed);
+        await end(sessions[1]!, completedRun);
         // An engine of the login still in place goes on serving the task.
         await startMessage();
-        await end(sessions[1]!, completed);
+        await end(sessions[1]!, completedRun);
         expect(sessions).toHaveLength(2);
       } finally {
-        await runtime.close();
-        put.mockRestore();
+        await close();
       }
     },
   );
+
+  it("counts a limit against the login its engine started with, however long its Run had waited", async () => {
+    const { close, end, events, sessions, signIn, startMessage } = await signInAtWork();
+    const startRelay = BrowserCdpRelay.prototype.start;
+    const relay = vi
+      .spyOn(BrowserCdpRelay.prototype, "start")
+      .mockImplementationOnce(async function (this: BrowserCdpRelay) {
+        await signIn();
+        return startRelay.call(this);
+      });
+    try {
+      await startMessage();
+      expect(relay).toHaveBeenCalled();
+      await end(sessions[0]!, limitedRun);
+      expect(events.at(-1)).toMatchObject(limitedRun);
+      await startMessage();
+      expect(sessions).toHaveLength(1);
+      await end(sessions[0]!, completedRun);
+    } finally {
+      relay.mockRestore();
+      await close();
+    }
+  });
 
   it("starts a task's next message with the MCP servers chosen since, and ends nothing before it", async () => {
     const registry = new HarnessRegistry();
@@ -9368,6 +9398,59 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it.each([false, true])(
+    "reports a sign-in only once the Host has what ended before it (connection lost: %s)",
+    async (lost) => {
+      const signedIn = deferred<{ status: "ready" }>();
+      const fixture = await journalRuntime(undefined, {}, async () => ({
+        status: "pending",
+        challenge: {
+          kind: "device-code",
+          userCode: "CODE",
+          verificationUrl: "https://example.test/device",
+        },
+        cancel: async () => undefined,
+        result: signedIn.promise,
+      }));
+      const { runtime, execute, session } = fixture;
+      const { harness, harnessInstanceId, runId } = execute.context;
+      const target = { driverKind: harness.driverKind, harnessInstanceId };
+      const outbound: RunnerOperationalReport[] = [];
+      const sink: RunnerMessageSink = { send: async (message) => void outbound.push(message) };
+      const status = async () =>
+        (await runtime.handleHarnessAuthentication({ action: "read", ...target })).state.status;
+      try {
+        await runtime.handleCommand(execute, sink);
+        await waitUntil(() => hasEvent(outbound, "run.started"));
+        await runtime.handleHarnessAuthentication({
+          action: "start",
+          harness: { ...harness, id: harnessInstanceId },
+          methodId: "device-code",
+        });
+        session.publish(
+          runFailedEvent({
+            code: harnessUsageLimitFailureCode,
+            message: "Usage limit reached. Resets in 98h28m30s",
+            retryable: true,
+          }),
+        );
+        await waitUntil(() => hasEvent(outbound, "run.failed"));
+        if (lost) await runtime.connectionLost(sink);
+        const evict = vi.spyOn(WarmEnginePool.prototype, "evict");
+        signedIn.resolve({ status: "ready" });
+        await vi.waitFor(() => expect(evict).toHaveBeenCalledOnce());
+        await evict.mock.results[0]!.value;
+        evict.mockRestore();
+        expect(await status()).toBe("pending");
+        if (lost) await runtime.attach(fixture.attachAnswer(0), sink);
+        runtime.acknowledge([{ runId, sessionBound: true, throughOrdinal: 1 }]);
+        await vi.waitFor(async () => expect(await status()).toBe("ready"));
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   it("keeps the connection open through a pending terminal spill and its ACK", async () => {
     const fixture = await journalRuntime(undefined, { journalShutdownDrainMs: 2_000 });
     const { runtime, execute, session, directory } = fixture;
@@ -12404,12 +12487,21 @@ function configuredRuntime(
 
 type RunnerEvent = Extract<RunnerOperationalReport, { type: "runner.event" }>["event"];
 
-async function journalRuntime(executionClock?: ManualClock, options?: JournalRuntimeOptions) {
+async function journalRuntime(
+  executionClock?: ManualClock,
+  options?: JournalRuntimeOptions,
+  authenticate?: HarnessDriver["authenticate"],
+) {
   const root = await mkdtemp(join(testPrivateStateRoot, "journal-"));
   const environmentId = createId("environment");
   const registry = new HarnessRegistry();
   const session = new HeldHarnessSession();
-  registry.registerDriver(new FakeHarnessDriver("test-driver", () => session));
+  registry.registerDriver(
+    Object.assign(
+      new FakeHarnessDriver("test-driver", () => session),
+      authenticate && { authenticate },
+    ),
+  );
   const execute = executeCommand(environmentId);
   const runtime = configuredRuntime({
     ...options,

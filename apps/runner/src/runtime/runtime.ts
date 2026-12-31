@@ -640,6 +640,8 @@ const liveFlushIntervalMs = 50;
 const settledJournalRetentionMs = 24 * 60 * 60_000;
 const maxSettledJournalBytes = 64 * 1_024 * 1_024;
 const maxJournalReadFailures = 3;
+/** How long a finished sign-in waits for the Host to have what ended before it. */
+const signInOutcomeWaitMs = 10_000;
 const heldReportMs = 250;
 const journalReadRetryMs = 50;
 const liveMaxPendingBytes = 32 * 1_024;
@@ -832,7 +834,7 @@ export class RunnerRuntime {
    */
   readonly #settledRuns = new Map<RunId, ActiveRun & { readonly settledAt: number }>();
   readonly #journalCleanups = new Set<Promise<void>>();
-  #checkTerminalJournalDrain: (() => void) | undefined;
+  readonly #journalDrainChecks = new Set<() => void>();
   /** The connection Runs report on, once the Host has reattached them to it. */
   #connection: RunnerMessageSink | null = null;
   #replayBudget: RunReplayBudget | undefined;
@@ -2848,6 +2850,14 @@ export class RunnerRuntime {
       else {
         this.#signInRevisions.set(harnessInstanceId, this.#signInRevision(harnessInstanceId) + 1);
         await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
+        // The Host ends the limits it knows of at a sign-in, so it hears of the former login's first.
+        await this.#journalsDrained(
+          () =>
+            !this.#hasUndeliveredOutcome(
+              ({ command }) => command.context.harnessInstanceId === harnessInstanceId,
+            ),
+          signInOutcomeWaitMs,
+        );
       }
       if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
       startupSignal?.throwIfAborted();
@@ -4459,7 +4469,7 @@ export class RunnerRuntime {
             }
             if (ack.sessionBound) journal.sessionBound = null;
             this.#releaseIfSettled(active);
-            this.#checkTerminalJournalDrain?.();
+            this.#checkJournalDrains();
           }
         })
         .catch((error: unknown) => this.#logJournalError(active, error))
@@ -4707,7 +4717,7 @@ export class RunnerRuntime {
         if (current()) {
           delivery.failed = true;
           for (const item of delivery.live.splice(0)) item.done();
-          this.#checkTerminalJournalDrain?.();
+          this.#checkJournalDrains();
         }
       } finally {
         delete delivery.sending;
@@ -4751,7 +4761,7 @@ export class RunnerRuntime {
     const { journal } = active;
     journal.discarded = true;
     this.#stopJournalDelivery(active);
-    this.#checkTerminalJournalDrain?.();
+    this.#checkJournalDrains();
     const cleanup = journal.queue
       .run(() => journal.events.dispose())
       .catch((error: unknown) => this.#logJournalError(active, error))
@@ -4831,7 +4841,7 @@ export class RunnerRuntime {
     if (this.#connection === sink) {
       this.#connection = null;
       this.#replayBudget = undefined;
-      this.#checkTerminalJournalDrain?.();
+      this.#checkJournalDrains();
       for (const active of [...this.#runs.values(), ...this.#settledRuns.values()]) {
         this.#stopJournalDelivery(active);
       }
@@ -4847,26 +4857,42 @@ export class RunnerRuntime {
     this.#stopWorkForShutdown();
     const connection = this.#connection;
     if (!connection || this.#journalShutdownDrainMs <= 0) return;
-    const drained = Promise.withResolvers<void>();
-    const check = () => {
-      if (
+    await this.#journalsDrained(
+      () =>
         this.#connection !== connection ||
-        ![...this.#runs.values(), ...this.#settledRuns.values()].some(
-          ({ journal }) =>
-            !journal.discarded &&
-            !journal.delivery?.failed &&
-            (journal.terminalPending || (journal.terminal && !journal.events.empty)),
-        )
-      )
-        drained.resolve();
+        !this.#hasUndeliveredOutcome(({ journal }) => !journal.delivery?.failed),
+      this.#journalShutdownDrainMs,
+    );
+  }
+
+  /** Whether a Run among these has ended without the Host having its outcome yet. */
+  #hasUndeliveredOutcome(among: (active: ActiveRun) => boolean): boolean {
+    return [...this.#runs.values(), ...this.#settledRuns.values()].some(
+      (active) =>
+        !active.journal.discarded &&
+        (active.journal.terminalPending ||
+          (active.journal.terminal && !active.journal.events.empty)) &&
+        among(active),
+    );
+  }
+
+  /** Waits for `drained`, within a bound. It is asked again whenever a journal moves on. */
+  async #journalsDrained(drained: () => boolean, withinMs: number): Promise<void> {
+    if (drained()) return;
+    const done = Promise.withResolvers<void>();
+    const check = () => {
+      if (drained()) done.resolve();
     };
-    this.#checkTerminalJournalDrain = check;
-    check();
+    this.#journalDrainChecks.add(check);
     try {
-      await settlesWithin([drained.promise], this.#journalShutdownDrainMs);
+      await settlesWithin([done.promise], withinMs);
     } finally {
-      if (this.#checkTerminalJournalDrain === check) this.#checkTerminalJournalDrain = undefined;
+      this.#journalDrainChecks.delete(check);
     }
+  }
+
+  #checkJournalDrains(): void {
+    for (const check of this.#journalDrainChecks) check();
   }
 
   #stopWorkForShutdown(): void {
@@ -5312,7 +5338,8 @@ export class RunnerRuntime {
     // The kernel's count of kills for memory as this Run starts: only a kill counted after it can
     // be this Run's. One synchronous read of a small kernel file, where there is one; no statement.
     const memoryKillsSince = this.#memoryKills?.mark();
-    const signInRevision = this.#signInRevision(context.harnessInstanceId);
+    /** The sign-in this Run's engine started with. The Run may have waited long before that. */
+    let signInRevision = 0;
     let consumptionError: unknown;
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
     // An engine this Run took from the warm pool, or one it may leave there.
@@ -5580,6 +5607,7 @@ export class RunnerRuntime {
           ? workspace.instructionsBeyondWorkingFolder
           : workspace.instructions) ?? null;
       const workspacePath = workingDirectory;
+      signInRevision = this.#signInRevision(context.harnessInstanceId);
       const warmKeyFor = (providerSessionReference: string | null, machineAccessLaunch: string) =>
         warmEngineKey({
           warmSelection: adapter.capabilities.warmSelection,
@@ -5897,6 +5925,7 @@ export class RunnerRuntime {
         active.session = session;
       } else {
         active.session = await step("Starting AI engine", () => {
+          signInRevision = this.#signInRevision(context.harnessInstanceId);
           opening = context.providerSessionReference
             ? adapter.resumeSession(context.providerSessionReference, sessionContext)
             : adapter.startSession(sessionContext);
@@ -6204,7 +6233,7 @@ export class RunnerRuntime {
             "This Run ran out of memory and was stopped. What it did before then stays as it is.",
           );
         }
-        // Signed in again since this Run started: the limit was the former login's, and ended with it.
+        // Signed in again since this engine started: the limit was the former login's, and ended with it.
         if (
           terminal.type === "run.failed" &&
           terminal.data.code === harnessUsageLimitFailureCode &&
@@ -6297,7 +6326,7 @@ export class RunnerRuntime {
       } finally {
         if (active.journal.terminalPending) {
           delete active.journal.terminalPending;
-          this.#checkTerminalJournalDrain?.();
+          this.#checkJournalDrains();
         }
       }
       active.voiceCall?.end();
@@ -6693,7 +6722,7 @@ export class RunnerRuntime {
     } finally {
       if (terminal) {
         delete journal.terminalPending;
-        this.#checkTerminalJournalDrain?.();
+        this.#checkJournalDrains();
       }
     }
     void this.#pumpJournal(active);
