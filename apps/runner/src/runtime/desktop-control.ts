@@ -31,12 +31,13 @@ export type DesktopRunnerReady = z.infer<typeof DesktopRunnerReadySchema>;
 
 // Covers the desktop’s final activity read and its 30-second shutdown deadline.
 const holdMs = 40_000;
-// So long awake without having slept, nobody will release it any more: a hypervisor gives up its
-// suspend after five minutes. The clock this counts on stands still while the computer sleeps.
+// So long after it was asked to sleep, a Runner that saw no sleep and heard no release works again.
+// The clock this counts on stands still while the computer sleeps.
 const sleeplessMs = 15 * 60_000;
 /**
- * Grows by as long as the computer slept, and by nothing else: this process's own clock stands
- * still meanwhile, and nobody sets the one that counts since the computer's start.
+ * Grows by as long as the computer slept: this process's own clock stands still meanwhile, the one
+ * that counts since the computer's start does not. A machine that was frozen from outside may show
+ * nothing here. Then only a release or `sleeplessMs` ends the sleep.
  */
 const slept = () => uptime() * 1000 - performance.now();
 
@@ -49,7 +50,8 @@ export async function startDesktopRunnerControl(
   /** Leaves the Home for a sleep of the whole computer, with this Runner in its memory, and returns. */
   power?: {
     readonly sleep: () => Promise<void>;
-    readonly wake: () => void;
+    /** `slept` only when the computer was seen to have slept, not when the sleep came to nothing. */
+    readonly wake: (slept: boolean) => void;
     readonly canUpdate?: () => boolean;
     readonly canRestartForUpdate?: () => boolean;
     readonly update?: () => void;
@@ -58,12 +60,14 @@ export async function startDesktopRunnerControl(
   const token = randomUUID();
   let until = 0;
   let sleeping: NodeJS.Timeout | undefined;
+  let before = 0;
+  const hasSlept = () => slept() - before > 2_000;
   const release = () => {
     until = 0;
     if (!sleeping) return;
     clearInterval(sleeping);
     sleeping = undefined;
-    power?.wake();
+    power?.wake(hasSlept());
   };
   const held = () => sleeping !== undefined || performance.now() < until;
   const idleHeaders = () => ({
@@ -116,22 +120,24 @@ export async function startDesktopRunnerControl(
       response.writeHead(204).end();
       return;
     }
-    // Only under a hold: nothing runs here, and nothing new is taken until the wake.
-    if (power && request.url === "/sleep" && held()) {
-      clearInterval(sleeping);
-      const before = slept();
+    // Only under a hold: nothing runs here, and nothing new is taken until the wake. Asking again
+    // never makes that longer.
+    if (power && request.url === "/sleep" && held() && !sleeping) {
+      before = slept();
       const since = performance.now();
       // Whoever asked for the sleep releases it, also when none came: how long a hypervisor takes
       // to freeze a computer nobody can say. After the wake it asks the Account first, on a network
       // that is only coming back, so the Runner sees by itself that it slept.
-      sleeping = setInterval(() => {
-        if (slept() - before > 2_000 || performance.now() - since >= sleeplessMs) release();
+      const attempt = setInterval(() => {
+        if (hasSlept() || performance.now() - since >= sleeplessMs) release();
       }, 250);
-      sleeping.unref();
+      attempt.unref();
+      sleeping = attempt;
+      // One that was released meanwhile has no say any more, also not over a newer hold.
       void power.sleep().then(
-        () => response.writeHead(204).end(),
+        () => response.writeHead(sleeping === attempt ? 204 : 409).end(),
         () => {
-          release();
+          if (sleeping === attempt) release();
           response.writeHead(409).end();
         },
       );

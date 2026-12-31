@@ -489,8 +489,8 @@ export async function runRunnerDaemon(
         workspace
           ? {
               sleep: () => running.sleep(),
-              wake: () => {
-                runtime?.woke();
+              wake: (slept) => {
+                if (slept) runtime?.woke();
                 running.wakeFromSleep();
               },
               canUpdate: () =>
