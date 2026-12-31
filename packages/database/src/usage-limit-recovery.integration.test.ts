@@ -34,6 +34,7 @@ import { stopTask, taskStopScope } from "./task-stop.js";
 import { TriggerStore } from "./trigger-store.js";
 import {
   describeStore,
+  pendingEvent,
   testContinuationIdentity,
   testModelSelection,
   testReadyHarnessCatalog,
@@ -46,6 +47,7 @@ import {
   backfillUsageLimitResetAt,
   endUsageLimitsAtSignIn,
   listLimitRecoveryCandidates,
+  repairUsageLimitReset,
 } from "./usage-limit-recovery-store.js";
 
 const hour = 60 * 60_000;
@@ -1257,6 +1259,120 @@ describeStore("signing in to an account again", (it) => {
     expect((await elsewhere.read()).usageLimitResetAt?.toISOString()).toBe(elsewhere.resetAt);
     // Ended already: another sign-in changes nothing.
     expect(await endUsageLimitsAtSignIn(undated.database, undated.harnessInstance.id)).toEqual([]);
+  });
+});
+
+describeStore("a reset dated by a computer whose clock is wrong", (it) => {
+  /** A Run's usage limit as its Runner reports it, on a clock that is `skew` off the Host's. */
+  const report = async (f: StoreFixture, name: string, skew: number, resetIn: number) => {
+    const task = await f.startRunFixture(name);
+    const emittedMs = Date.now() + skew;
+    const { nextRunnerOrdinal: ordinal } = await f.database
+      .selectFrom("runs")
+      .select("nextRunnerOrdinal")
+      .where("id", "=", task.run.id)
+      .executeTakeFirstOrThrow();
+    const before = Date.now();
+    await f.store.commitRunnerEvent({
+      environmentId: task.environmentId,
+      runnerId: task.runnerId,
+      runnerBootId: task.runnerBootId,
+      event: {
+        ...pendingEvent({
+          environmentId: task.environmentId,
+          threadId: task.threadId,
+          runId: task.run.id,
+          bindingGeneration: task.bindingGeneration,
+          ordinal,
+          type: "run.failed",
+          data: {
+            code: harnessUsageLimitFailureCode,
+            message: "Usage limit reached. Resets in 98h28m30s",
+            retryable: true,
+            status: "failed",
+            usageLimitResetAt: iso(emittedMs + resetIn),
+          },
+        }),
+        emittedAt: iso(emittedMs),
+      },
+    });
+    const { candidates } = await listLimitRecoveryCandidates(f.database);
+    const candidate = candidates.find(({ threadId }) => threadId === task.threadId)!;
+    return { before, candidate, emittedMs, task };
+  };
+
+  it.for([-3 * hour, 3 * hour])(
+    "takes a limit that ended as it was reported for ended now (clock off by %i ms)",
+    async (skew, { storeFixture: f }) => {
+      const { before, candidate, task } = await report(f, "ended", skew, -20);
+      const resetMs = candidate.usageLimitResetAt.getTime();
+      expect(resetMs).toBeGreaterThanOrEqual(before);
+      expect(resetMs).toBeLessThanOrEqual(Date.now());
+      expect(candidate.usageLimitResetAt > candidate.latestRunDispatchedAt).toBe(true);
+      const { resumedImmediately } = await f.store.setThreadLimitRecovery({
+        threadId: task.threadId,
+        requestedBy: task.userId,
+        runId: task.run.id,
+        resetAt: iso(resetMs),
+        autoResume: true,
+        idempotencyKey: "resume",
+      });
+      expect(resumedImmediately).toBe(true);
+    },
+  );
+
+  it("keeps the reset of a limit that goes on", async ({ storeFixture: f }) => {
+    const { candidate, emittedMs } = await report(f, "goes-on", -3 * hour, 98 * hour);
+    expect(candidate.usageLimitResetAt.getTime()).toBe(emittedMs + 98 * hour);
+  });
+
+  /** As a Host kept it that took the Runner's date as it came: before the Run was dispatched. */
+  const keptBefore = async (f: StoreFixture, name: string) => {
+    const task = await limitedTask(f, name);
+    const { run } = await task.send("Build it");
+    const resetAt = iso(Date.now() - 3 * hour);
+    await task.fail(run.id, { failure: { usageLimitResetAt: resetAt } });
+    return { ...task, resetAt, run };
+  };
+  const resumed = (
+    f: StoreFixture,
+    task: Awaited<ReturnType<typeof keptBefore>>,
+    resetAt: string,
+  ) =>
+    f.store.setThreadLimitRecovery({
+      threadId: task.thread.id,
+      requestedBy: task.userId,
+      runId: task.run.id,
+      resetAt,
+      autoResume: true,
+      idempotencyKey: `resume-${resetAt}`,
+    });
+
+  it("repairs one that was kept, once in a row", async ({ storeFixture: f }) => {
+    const task = await keptBefore(f, "kept");
+    await expect(resumed(f, task, task.resetAt)).rejects.toMatchObject({ code: "bad_request" });
+    const repair = (runId: RunId) =>
+      repairUsageLimitReset(f.database, { threadId: task.thread.id, runId });
+    expect(await repair(task.run.id)).toBe(true);
+    const [candidate] = (await listLimitRecoveryCandidates(f.database)).candidates;
+    expect(candidate!.usageLimitResetAt > candidate!.latestRunDispatchedAt).toBe(true);
+    expect(await repair(task.run.id)).toBe(false);
+    const { resumedImmediately } = await resumed(f, task, iso(+candidate!.usageLimitResetAt));
+    expect(resumedImmediately).toBe(true);
+    // The account still has no room, and its reset is as old as before: it is not tried without end.
+    const next = (await task.runs()).at(-1)!;
+    await task.fail(next.id, { failure: { usageLimitResetAt: task.resetAt } });
+    expect(await repair(next.id)).toBe(false);
+  });
+
+  it("ends one that was kept at the next sign-in", async ({ storeFixture: f }) => {
+    const task = await keptBefore(f, "kept-sign-in");
+    const before = Date.now();
+    expect(await endUsageLimitsAtSignIn(f.database, task.harnessInstance.id)).toEqual([
+      task.thread.id,
+    ]);
+    expect((await task.read()).usageLimitResetAt!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(await endUsageLimitsAtSignIn(f.database, task.harnessInstance.id)).toEqual([]);
   });
 });
 

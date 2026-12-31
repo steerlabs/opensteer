@@ -201,6 +201,7 @@ import {
   backfillUsageLimitResetAt,
   endUsageLimitsAtSignIn,
   listLimitRecoveryCandidates,
+  repairUsageLimitReset,
 } from "@opensteer/database/usage-limit-recovery";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
@@ -6989,6 +6990,7 @@ export async function createHostRuntime(
         list: () => listLimitRecoveryCandidates(store.database),
         autoArm: (input) => autoArmUsageLimitRecovery(store.database, input),
         autoDisarm: (input) => autoDisarmUsageLimitRecovery(store.database, input),
+        repairReset: (input) => repairUsageLimitReset(store.database, input),
         admit: async (input) => {
           const resumed = await admitUsageLimitResume(store.database, input);
           if (resumed) coordinator.wake();

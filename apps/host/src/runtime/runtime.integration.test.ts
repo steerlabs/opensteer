@@ -1595,7 +1595,11 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
-  it("goes on with a task its AI account's limit stopped once the account is signed in to again", async () => {
+  it.each([
+    "once the account is signed in to again",
+    "when its reset is dated before the Run it stopped",
+  ])("goes on with a task its AI account's limit stopped %s", async (reason) => {
+    const signsIn = reason === "once the account is signed in to again";
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-limit-sign-in-integration-"));
     const hostPort = await freePort();
     const origin = `http://127.0.0.1:${hostPort}`;
@@ -1660,6 +1664,11 @@ integration("Host vertical slice", () => {
         modelSelection: testModelSelection,
         title: "Stopped on a limit",
       });
+      if (!signsIn)
+        await runtime.store.notificationState.setUsageLimitRecoveryPolicy({
+          userId: ownerId,
+          policy: { autoResume: true },
+        });
       const firstExecution = waitForRunnerExecution(runnerSocket);
       const { run } = await runtime.store.enqueueThreadInput({
         content: [{ text: "Build it", type: "text" }],
@@ -1669,14 +1678,22 @@ integration("Host vertical slice", () => {
         source: { kind: "human" },
         threadId: thread.id,
       });
-      const resetAt = new Date(Date.now() + 98 * 3_600_000).toISOString();
-      answerRun(runnerSocket, await firstExecution, {
+      const resetAt = new Date(Date.now() + (signsIn ? 98 : -3) * 3_600_000).toISOString();
+      const dispatched = await firstExecution;
+      const repairedExecution = signsIn ? undefined : waitForRunnerExecution(runnerSocket);
+      answerRun(runnerSocket, dispatched, {
         code: harnessUsageLimitFailureCode,
         message: "Individual quota reached.",
         retryable: false,
         status: "failed",
         usageLimitResetAt: resetAt,
       });
+      if (repairedExecution) {
+        const { command } = await repairedExecution;
+        expect(command.context.threadId).toBe(thread.id);
+        expect(command.context.runId).not.toBe(run!.id);
+        return;
+      }
       const limitReset = async () =>
         (
           await runtime!.store.database

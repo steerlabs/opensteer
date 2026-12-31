@@ -78,9 +78,17 @@ function home(tasks: LimitRecoveryCandidate[], initialPolicy = { autoResume: fal
     change(input.threadId, null);
     return true;
   });
+  const repairReset = vi.fn(async (_input: { threadId: string; runId: string }) => false);
   const onError = vi.fn();
-  const service = new UsageLimitRecoveryService({ list, autoArm, autoDisarm, admit, onError });
-  return { admit, autoArm, autoDisarm, list, onError, policy, service, tasks };
+  const service = new UsageLimitRecoveryService({
+    list,
+    autoArm,
+    autoDisarm,
+    repairReset,
+    admit,
+    onError,
+  });
+  return { admit, autoArm, autoDisarm, list, onError, policy, repairReset, service, tasks };
 }
 
 beforeEach(() => vi.useFakeTimers({ now }));
@@ -128,10 +136,15 @@ it("schedules tasks under the standing choice, and leaves the rest alone", async
   const lateFailure = task(-minute, undefined, {
     latestRunDispatchedAt: new Date(now - 5 * minute),
   });
-  const { admit, autoArm, service } = home([waiting, called, child, old, ended, lateFailure], {
-    autoResume: true,
-  });
+  const { admit, autoArm, repairReset, service } = home(
+    [waiting, called, child, old, ended, lateFailure],
+    { autoResume: true },
+  );
   await service.start();
+  expect(repairReset).toHaveBeenCalledExactlyOnceWith({
+    threadId: ended.threadId,
+    runId: ended.latestRunId,
+  });
   expect(autoArm.mock.calls.map(([input]) => input.threadId)).toEqual([
     lateFailure.threadId,
     waiting.threadId,

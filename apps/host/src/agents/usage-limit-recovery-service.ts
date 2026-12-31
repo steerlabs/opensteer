@@ -22,6 +22,10 @@ export interface UsageLimitRecoveryServiceOptions {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Promise<boolean>;
+  readonly repairReset: (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+  }) => Promise<boolean>;
   readonly admit: (input: {
     readonly threadId: ThreadId;
     readonly requestedBy: UserId;
@@ -74,10 +78,14 @@ export class UsageLimitRecoveryService {
     let failed = false;
     for (const task of candidates) {
       const { threadId, usageLimitResetAt: reset, latestRunId: runId } = task;
-      // A window that had already ended when the Home dispatched the Run would retry without end.
-      if (reset <= task.latestRunDispatchedAt) continue;
       const resetAt = reset.toISOString();
       try {
+        // A window that had already ended when the Home dispatched the Run would retry without end.
+        // A repair changes the schedule, which brings the next pass.
+        if (reset <= task.latestRunDispatchedAt) {
+          await this.#options.repairReset({ threadId, runId });
+          continue;
+        }
         const autoArmed =
           task.limitRecovery?.autoResume === true &&
           task.limitRecovery.requestId === autoUsageLimitRecoveryRequestId;

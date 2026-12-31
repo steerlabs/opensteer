@@ -8,6 +8,7 @@ import {
   usageLimitContinuationCause,
   type EnvironmentId,
   type HarnessInstanceId,
+  type RunFailure,
   type RunId,
   type Sequence,
   type Thread,
@@ -188,6 +189,44 @@ async function recordUsageLimitReset(
   await publishTranscriptRun(tx, mutation, run.id);
   await projectThreadState(tx, thread.id, new Date(), true);
   mutation.react({ type: "usageLimitRecoveryChanged" });
+}
+
+/** Ends the limit that stopped this Run at `endedAt`, for a schedule that waits on it too. */
+async function endUsageLimit(
+  tx: Tx,
+  mutation: PersonalMutation,
+  limited: NonNullable<Awaited<ReturnType<typeof lockLimitedThread>>>,
+  endedAt: Date,
+): Promise<void> {
+  const { limitRecovery } = limited.thread;
+  const resetAt = endedAt.toISOString();
+  if (limitRecovery?.autoResume)
+    await tx
+      .updateTable("threads")
+      .set({ limitRecovery: jsonValue<ThreadLimitRecovery>({ ...limitRecovery, resetAt }) })
+      .where("id", "=", limited.thread.id)
+      .execute();
+  await recordUsageLimitReset(tx, mutation, limited, resetAt);
+}
+
+/** How long a Runner may take to send a failure once it has dated it. */
+const reportDelayMs = 5_000;
+
+/**
+ * A Runner says that a limit has ended by dating its reset to the moment it reports the failure.
+ * Both times are from the Runner's clock, so they are compared with each other only, and the end
+ * is kept as `now`, on the Host's clock, which also dates the dispatch and the schedule.
+ */
+export function usageLimitFailureOnHostClock<Failure extends RunFailure>(
+  failure: Failure,
+  emittedAt: string,
+  now: Date,
+): Failure {
+  if (failure.code !== harnessUsageLimitFailureCode || !failure.usageLimitResetAt) return failure;
+  const endedFor = Date.parse(emittedAt) - Date.parse(failure.usageLimitResetAt);
+  return endedFor >= 0 && endedFor <= reportDelayMs
+    ? { ...failure, usageLimitResetAt: now.toISOString() }
+    : failure;
 }
 
 const runDispatchedMs = (run: { readonly dispatchedAt: Date | null; readonly createdAt: Date }) =>
@@ -722,6 +761,37 @@ export async function backfillUsageLimitResetAt(
 }
 
 /**
+ * Ends a limit whose recorded reset is no later than the dispatch of the Run it stopped, as of when
+ * the Host recorded that failure. False when the Run before met a limit too: such a reset says
+ * nothing of when the account has room again, so the task is tried once and not without end.
+ */
+export async function repairUsageLimitReset(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly threadId: ThreadId; readonly runId: RunId },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx, mutation) => {
+    const limited = await lockLimitedThread(tx, input);
+    const resetAt = limited?.thread.usageLimitResetAt;
+    if (!limited || !resetAt) return false;
+    const dispatchedMs = runDispatchedMs(limited.run);
+    const { completedAt } = limited.run;
+    if (resetAt.getTime() > dispatchedMs || !completedAt || completedAt.getTime() <= dispatchedMs)
+      return false;
+    const [, previous] = await tx
+      .selectFrom("runs")
+      .select("failure")
+      .where("threadId", "=", input.threadId)
+      .where("maintenance", "is", null)
+      .orderBy("runOrdinal", "desc")
+      .limit(2)
+      .execute();
+    if (previous?.failure?.code === harnessUsageLimitFailureCode) return false;
+    await endUsageLimit(tx, mutation, limited, completedAt);
+    return true;
+  });
+}
+
+/**
  * Ends the limit of every task that waits on this account, once it is signed in to again: a limit
  * belongs to the login that met it, and only a new Run can tell whether this one has room. A task
  * scheduled to go on at the reset goes on now; any other is ready for the person to resume.
@@ -755,17 +825,13 @@ export async function endUsageLimitsAtSignIn(
   for (const task of limited) {
     const changed = await commitPersonalMutation(database, async (tx, mutation) => {
       const current = await lockLimitedThread(tx, task);
-      const { usageLimitResetAt, limitRecovery } = current?.thread ?? {};
+      if (!current) return false;
       const now = new Date();
-      if (!current || (usageLimitResetAt && usageLimitResetAt <= now)) return false;
-      const resetAt = now.toISOString();
-      if (limitRecovery?.autoResume)
-        await tx
-          .updateTable("threads")
-          .set({ limitRecovery: jsonValue<ThreadLimitRecovery>({ ...limitRecovery, resetAt }) })
-          .where("id", "=", task.threadId)
-          .execute();
-      await recordUsageLimitReset(tx, mutation, current, resetAt);
+      const resetMs = current.thread.usageLimitResetAt?.getTime();
+      // Ended already. A reset no later than the Run's dispatch does not say so.
+      if (resetMs && resetMs <= now.getTime() && resetMs > runDispatchedMs(current.run))
+        return false;
+      await endUsageLimit(tx, mutation, current, now);
       return true;
     });
     if (changed) ended.push(task.threadId);
