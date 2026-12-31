@@ -718,10 +718,18 @@ export async function admitUsageLimitResume(
 }
 
 /**
+ * How long after a failure a reading still counts its repeat as an immediate one. An older failure
+ * keeps the reset the reading names, so at most one uncounted repeat fits in each such span. Well
+ * under `MAX_USAGE_LIMIT_OVERDUE_ARM_MS`, so a limit ended as of its failure is still scheduled.
+ */
+const immediateRepeatSpanMs = 60 * 60_000;
+
+/**
  * Gives tasks that failed without a reset time the one their account's own reading reports: the
  * last of the exhausted windows that stop the model each task uses, dated against when the Home
- * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`). A reset that
- * has passed as the reading arrives ends the limit as of the failure, so its immediate repeat counts.
+ * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`). For a recent
+ * failure, a reset that has passed as the reading arrives ends the limit as of that failure, so its
+ * immediate repeat counts.
  */
 export async function backfillUsageLimitResetAt(
   database: Kysely<DatabaseSchema>,
@@ -789,18 +797,17 @@ export async function backfillUsageLimitResetAt(
         resetMs <= runDispatchedMs(current.run)
       )
         return false;
-      if (resetMs - usageResetGraceMs > Date.now()) {
-        await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
-        return true;
-      }
+      const now = Date.now();
       const { completedAt } = current.run;
-      if (
-        !completedAt ||
-        completedAt.getTime() <= runDispatchedMs(current.run) ||
-        (await immediateRepeatsSpent(tx, runId))
-      )
-        return false;
-      await endUsageLimit(tx, mutation, current, completedAt);
+      if (resetMs - usageResetGraceMs <= now) {
+        if (!completedAt || (await immediateRepeatsSpent(tx, runId))) return false;
+        if (now - completedAt.getTime() <= immediateRepeatSpanMs) {
+          if (completedAt.getTime() <= runDispatchedMs(current.run)) return false;
+          await endUsageLimit(tx, mutation, current, completedAt);
+          return true;
+        }
+      }
+      await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
       return true;
     });
     if (changed) updated.push(threadId);
