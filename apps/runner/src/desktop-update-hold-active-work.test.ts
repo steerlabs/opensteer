@@ -234,6 +234,52 @@ it("holds every background update while the Home has yet to hear that something 
   expect(checked).toHaveBeenCalledOnce();
 });
 
+it.runIf(process.platform === "linux")(
+  "leaves what tasks left running on a Cloud Computer to its own look at what really works",
+  async () => {
+    const directory = await temporaryDirectory();
+    let ready: DesktopRunnerReady | undefined;
+    vi.spyOn(ExecutionContainment.prototype, "reapEarlierBoots").mockResolvedValue("proven");
+    vi.spyOn(ExecutionContainment.prototype, "terminate").mockResolvedValue("proven");
+    vi.spyOn(BackgroundWork.prototype, "canRestart").mockReturnValue(false);
+    vi.spyOn(BackgroundWork.prototype, "holdsComputer").mockReturnValue(true);
+    vi.spyOn(RunnerRuntime.prototype, "runsQuietMs").mockReturnValue(30_000);
+    const runs = vi.spyOn(RunnerRuntime.prototype, "executionLeaseRunIds").mockReturnValue([]);
+    const checked = vi.fn();
+    vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(async () => {
+      const left = await holdDesktopRunnerIdle(ready!);
+      expect(left).not.toBeNull();
+      await left?.release();
+      // A task at work holds it as ever.
+      runs.mockReturnValue([createId("run")]);
+      expect(await holdDesktopRunnerIdle(ready!)).toBeNull();
+      checked();
+    });
+    await runRunnerDaemon(
+      {
+        OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+        OPENSTEER_HOST_URL: "http://127.0.0.1:4400",
+        OPENSTEER_LOCAL_WORKSPACE_REGISTRY_PATH: join(directory, "registry.json"),
+        OPENSTEER_LOCAL_WORKSPACE_ROOT: join(directory, "workspaces"),
+        OPENSTEER_NODE_EXECUTABLE: process.execPath,
+        OPENSTEER_RUNNER_DATA_DIR: directory,
+        OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+        OPENSTEER_RUNNER_KIND: "local",
+        OPENSTEER_RUNNER_MODULES: "agents",
+        OPENSTEER_RUNNER_NAME: "Cloud Computer",
+        OPENSTEER_RUNNER_WORKSPACE_MODE: "pcc",
+      },
+      undefined,
+      {
+        onStarted: (control) => {
+          ready = control;
+        },
+      },
+    );
+    expect(checked).toHaveBeenCalledOnce();
+  },
+);
+
 it("distinguishes a port-listening server from an active background job", () => {
   const tracker = new BackgroundWork(() => undefined);
   const binding = { threadId: createId("thread"), runId: createId("run") };

@@ -93,6 +93,10 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  backfillUsageLimitResetAt,
+  endUsageLimitsAtSignIn,
+} from "@opensteer/database/usage-limit-recovery";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
@@ -1595,7 +1599,13 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
-  it("goes on with a task its AI account's limit stopped once the account is signed in to again", async () => {
+  it.each([
+    "once the account is signed in to again",
+    "when its reset is dated before the Run it stopped",
+    "when its account's reading names a reset that has passed",
+  ])("goes on with a task its AI account's limit stopped %s", async (reason) => {
+    const signsIn = reason === "once the account is signed in to again";
+    const byReading = reason === "when its account's reading names a reset that has passed";
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-limit-sign-in-integration-"));
     const hostPort = await freePort();
     const origin = `http://127.0.0.1:${hostPort}`;
@@ -1660,6 +1670,11 @@ integration("Host vertical slice", () => {
         modelSelection: testModelSelection,
         title: "Stopped on a limit",
       });
+      if (!signsIn)
+        await runtime.store.notificationState.setUsageLimitRecoveryPolicy({
+          userId: ownerId,
+          policy: { autoResume: true },
+        });
       const firstExecution = waitForRunnerExecution(runnerSocket);
       const { run } = await runtime.store.enqueueThreadInput({
         content: [{ text: "Build it", type: "text" }],
@@ -1669,14 +1684,89 @@ integration("Host vertical slice", () => {
         source: { kind: "human" },
         threadId: thread.id,
       });
-      const resetAt = new Date(Date.now() + 98 * 3_600_000).toISOString();
-      answerRun(runnerSocket, await firstExecution, {
+      const resetAt = new Date(Date.now() + (signsIn ? 98 : -3) * 3_600_000).toISOString();
+      const dispatched = await firstExecution;
+      const repairedExecution = signsIn ? undefined : waitForRunnerExecution(runnerSocket);
+      answerRun(runnerSocket, dispatched, {
         code: harnessUsageLimitFailureCode,
         message: "Individual quota reached.",
         retryable: false,
         status: "failed",
-        usageLimitResetAt: resetAt,
+        ...(byReading ? {} : { usageLimitResetAt: resetAt }),
       });
+      if (repairedExecution) {
+        const failEnded = (execution: Awaited<typeof repairedExecution>) =>
+          answerRun(runnerSocket!, execution, {
+            code: harnessUsageLimitFailureCode,
+            message: "Individual quota reached.",
+            retryable: false,
+            status: "failed",
+            ...(byReading ? {} : { usageLimitResetAt: new Date().toISOString() }),
+          });
+        const runs = () =>
+          runtime!.store.database
+            .selectFrom("runs")
+            .select("status")
+            .where("threadId", "=", thread.id)
+            .orderBy("runOrdinal")
+            .execute();
+        /** Dispatched, failed, reset and told of it, a minute apart, for the Run at `index`. */
+        const read = async (index: number) => {
+          await waitForCondition(async () => (await runs())[index]?.status === "failed");
+          if (!byReading) return;
+          const { database } = runtime!.store;
+          const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+          const { id } = await database
+            .selectFrom("runs")
+            .select("id")
+            .where("threadId", "=", thread.id)
+            .orderBy("runOrdinal", "desc")
+            .limit(1)
+            .executeTakeFirstOrThrow();
+          await database
+            .updateTable("runs")
+            .set({ createdAt: ago(3), completedAt: ago(2) })
+            .where("id", "=", id)
+            .execute();
+          await database
+            .updateTable("runAttempts")
+            .set({ dispatchedAt: ago(3) })
+            .where("runId", "=", id)
+            .execute();
+          await backfillUsageLimitResetAt(database, {
+            environmentId,
+            harnessInstanceId: harness.id,
+            usage: {
+              limitReached: false,
+              observedAt: ago(1.5).toISOString(),
+              windows: [{ label: "5h", resetsAt: ago(1).toISOString(), usedPercent: 100 }],
+            },
+          });
+        };
+        await read(0);
+        const repaired = await repairedExecution;
+        expect(repaired.command.context.threadId).toBe(thread.id);
+        expect(repaired.command.context.runId).not.toBe(run!.id);
+        const secondRepeat = waitForRunnerExecution(runnerSocket);
+        failEnded(repaired);
+        await read(1);
+        failEnded(await secondRepeat);
+        await read(2);
+        const threeFailed = Array.from({ length: 3 }, () => ({ status: "failed" }));
+        // The Home's next start goes by what is recorded of the Runs.
+        stopAuthenticationResponder();
+        stopCatalogResponder();
+        runnerSocket.close();
+        await runtime.close();
+        runtime = await createHostRuntime(
+          testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+        );
+        await runtime.listen();
+        expect(await runs()).toEqual(threeFailed);
+        await endUsageLimitsAtSignIn(runtime.store.database, harness.id);
+        await waitForCondition(async () => (await runs()).length === 4);
+        return;
+      }
       const limitReset = async () =>
         (
           await runtime!.store.database

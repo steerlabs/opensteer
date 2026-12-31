@@ -508,11 +508,16 @@ describe("VoiceController", () => {
     f.dispose();
   });
 
-  it.each(["local", "main"] as const)(
-    "uses the computer from a hidden Voice history before asking to start on a different account (%s)",
-    async (kind) => {
+  it.each([
+    ["local", false],
+    ["local", true],
+    ["main", false],
+    ["main", true],
+  ] as const)(
+    "uses the computer from a hidden Voice history before asking to start on a different account (%s, in a browser %s)",
+    async (kind, inBrowser) => {
       const authorize = vi.fn(async () => true);
-      const f = setup({ input: { authorize } });
+      const f = setup({ input: { authorize, inBrowser } });
       const snapshot = f.host.getSnapshot();
       const id = ThreadIdSchema.parse(snapshot.voiceThreadId);
       const linux = {
@@ -546,6 +551,9 @@ describe("VoiceController", () => {
       expect(f.controller.getSnapshot().workspaceHint).toContain(
         kind === "main" ? "Wake computer" : "Start Linux",
       );
+      const hint = f.controller.getSnapshot().workspaceHint;
+      expect(hint?.includes("Cloud Computer page on the Opensteer website")).toBe(inBrowser);
+      expect(hint?.includes("Settings → Account → Opensteer Cloud Computer")).toBe(!inBrowser);
       expect(f.controller.getSnapshot().notice?.message).toBe(
         f.controller.getSnapshot().workspaceHint,
       );

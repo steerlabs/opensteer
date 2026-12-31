@@ -362,9 +362,9 @@ For a new task, pick your Cloud Computer. On mobile, open the picker in
 
 - Opening a task that runs on it wakes the computer, so that it is up by the
   time you send. So does **New task** with the computer picked, on a phone
-  once you tap the text box. If you only look, it
-  sleeps again after about two minutes. A task you send sooner waits in the
-  queue and starts once the computer connects, so you can close the app.
+  once you tap the text box. If you only look, it can sleep again after the
+  usual quiet minutes. A task you send before it is up waits in the queue and
+  starts once the computer connects, so you can close the app.
 - An app or page that comes back by itself, after a restart or a reload, wakes
   nothing. Returning to a task on your phone also lets it sleep. Clicking or
   tapping the message box wakes the computer, even in a task left open. If you

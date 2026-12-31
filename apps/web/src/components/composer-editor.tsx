@@ -212,7 +212,7 @@ export function ComposerEditor({
     fieldRef?.(view.dom);
     if (focusPending.current && !readOnly) takeFocus(view);
     return () => {
-      // Taken out to be put back, or for a new editor in its place: whoever writes stays in it.
+      // If React runs this effect again, return focus only if the view still had it.
       if (view.hasFocus()) focusPending.current = true;
       fieldRef?.(null);
     };

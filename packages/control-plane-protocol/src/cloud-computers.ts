@@ -675,6 +675,8 @@ const cloudComputerViewFields = {
   ownBrowser: z.literal(true).optional(),
   /** It gets no browser, now or later, so apps show nothing that waits for one. */
   noBrowser: z.literal(true).optional(),
+  /** Given, and an Opensteer has run on it, also where `deploymentId` no longer says so. */
+  ranBefore: z.literal(true).optional(),
   id: CloudComputerIdSchema,
   egress: z.enum(["pending", "assigned", "unavailable"]),
   deploymentId: DeploymentIdSchema.optional(),

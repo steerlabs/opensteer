@@ -6,6 +6,9 @@ import {
   startDesktopRunnerControl,
 } from "./desktop-control.js";
 
+const uptime = vi.hoisted(() => vi.fn(() => 0));
+vi.mock("node:os", async (load) => ({ ...(await load<typeof import("node:os")>()), uptime }));
+
 it("atomically grants an idle hold and releases it if an update is abandoned", async () => {
   let idle = false;
   const control = await startDesktopRunnerControl(() => idle);
@@ -80,12 +83,14 @@ it("says on /idle and /hold when only automation scripts have run", async () => 
   }
 });
 
-it("sleeps only under a hold, takes nothing until the wake, and wakes by itself if no sleep came", async () => {
+it("sleeps only under a hold, takes nothing until the wake or a release, and sees the wake or that none came by itself", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance", "Date"] });
+  let slept = 0;
+  uptime.mockImplementation(() => (performance.now() + slept) / 1000);
   const said: string[] = [];
   const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
     sleep: async () => void said.push("sleep"),
-    wake: () => said.push("wake"),
+    wake: (slept) => said.push(slept ? "wake" : "release"),
   });
   const post = async (path: string) =>
     (
@@ -105,30 +110,92 @@ it("sleeps only under a hold, takes nothing until the wake, and wakes by itself 
     expect(await post("/hold")).toBe(409);
     expect(await post("/release")).toBe(204);
     expect(control.held()).toBe(false);
-    expect(said).toEqual(["sleep", "wake"]);
+    expect(said).toEqual(["sleep", "release"]);
     // An ordinary release wakes nobody.
     expect(await post("/hold")).toBe(204);
     expect(await post("/release")).toBe(204);
     expect(said).toHaveLength(2);
     expect(await post("/hold")).toBe(204);
     expect(await post("/sleep")).toBe(204);
-    vi.advanceTimersByTime(180_000);
-    expect(control.held()).toBe(false);
-    expect(said).toEqual(["sleep", "wake", "sleep", "wake"]);
-    // Back from a real sleep it waits for nobody: only the wall clock went on.
-    expect(await post("/hold")).toBe(204);
-    expect(await post("/sleep")).toBe(204);
-    vi.advanceTimersByTime(30_000);
-    expect(control.held()).toBe(true);
+    // However long the hypervisor takes, and whoever sets the clock meanwhile.
+    vi.advanceTimersByTime(14 * 60_000);
     vi.setSystemTime(Date.now() + 60_000);
     vi.advanceTimersByTime(250);
+    expect(control.held()).toBe(true);
+    expect(said).toHaveLength(3);
+    // Back from a real sleep it waits for nobody.
+    slept += 60_000;
+    vi.advanceTimersByTime(250);
     expect(control.held()).toBe(false);
-    expect(said).toHaveLength(6);
+    expect(said.splice(0)).toEqual(["sleep", "release", "sleep", "wake"]);
     expect(await post("/release")).toBe(204);
-    expect(said).toHaveLength(6);
+    expect(said).toEqual([]);
+    // A release right after the wake can come before the Runner has looked.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    slept += 60_000;
+    expect(await post("/release")).toBe(204);
+    expect(said.splice(0)).toEqual(["sleep", "wake"]);
+    // Awake for so long that nobody will come any more, however often somebody asks meanwhile.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(14 * 60_000);
+    expect(await post("/sleep")).toBe(409);
+    vi.advanceTimersByTime(60_000 - 250);
+    expect(control.held()).toBe(true);
+    vi.advanceTimersByTime(250);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "release"]);
   } finally {
     control.close();
     vi.useRealTimers();
+  }
+});
+
+it("answers no to a sleep that was released meanwhile, and leaves a newer hold alone", async () => {
+  const leaving: PromiseWithResolvers<void>[] = [];
+  const wake = vi.fn();
+  const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
+    sleep: () => {
+      const left = Promise.withResolvers<void>();
+      leaving.push(left);
+      return left.promise;
+    },
+    wake,
+  });
+  const post = async (path: string) =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  const sleep = async () => {
+    expect(await post("/hold")).toBe(204);
+    return post("/sleep");
+  };
+  try {
+    let first = sleep();
+    await vi.waitFor(() => expect(leaving).toHaveLength(1));
+    expect(await post("/release")).toBe(204);
+    leaving[0]!.resolve();
+    expect(await first).toBe(409);
+    expect(control.held()).toBe(false);
+
+    first = sleep();
+    await vi.waitFor(() => expect(leaving).toHaveLength(2));
+    expect(await post("/release")).toBe(204);
+    const second = sleep();
+    await vi.waitFor(() => expect(leaving).toHaveLength(3));
+    leaving[1]!.reject(new Error("no"));
+    expect(await first).toBe(409);
+    expect(control.held()).toBe(true);
+    expect(wake).toHaveBeenCalledTimes(2);
+    leaving[2]!.resolve();
+    expect(await second).toBe(204);
+    expect(control.held()).toBe(true);
+  } finally {
+    control.close();
   }
 });
 
@@ -151,7 +218,8 @@ it("goes on working when it could not leave for a sleep", async () => {
     expect(await post("/hold")).toBe(204);
     expect(await post("/sleep")).toBe(409);
     expect(control.held()).toBe(false);
-    expect(wake).toHaveBeenCalledOnce();
+    // Nothing slept, so nothing of what was before is forgotten.
+    expect(wake).toHaveBeenCalledExactlyOnceWith(false);
   } finally {
     control.close();
   }

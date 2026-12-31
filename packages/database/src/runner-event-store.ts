@@ -94,6 +94,7 @@ import {
   drainRunFinish,
   settleFinishChildren,
 } from "./run-finalization.js";
+import { usageLimitFailureOnHostClock } from "./usage-limit-recovery-store.js";
 import {
   runAssignmentAcceptsWork,
   assignmentActivityEventsForRun,
@@ -1923,7 +1924,15 @@ export async function commitRunnerEvent(
                 : event.type === "run.failed"
                   ? "failed"
                   : "interrupted",
-            ...(event.type === "run.failed" ? { failure: event.data } : {}),
+            ...(event.type === "run.failed"
+              ? {
+                  failure: usageLimitFailureOnHostClock(
+                    event.data,
+                    event.emittedAt,
+                    mutation.state.now,
+                  ),
+                }
+              : {}),
             ...(event.type === "run.interrupted" && event.data.cause
               ? { interruptedCause: event.data.cause }
               : {}),

@@ -739,7 +739,7 @@ it("shows just the Account's wake notice and keeps the draft for a retry", async
   expect(document.body.textContent).not.toContain(reset);
 });
 
-it("directs a web user to the apps with Account controls after a manual stop", async () => {
+it("directs a web user to the website after a manual stop", async () => {
   const { button, create, wake } = await selectSleepingComputer();
   wake.mockResolvedValueOnce({
     ok: false,
@@ -747,8 +747,10 @@ it("directs a web user to the apps with Account controls after a manual stop", a
   });
   await click(button);
   expect(document.body.textContent).toContain("Linux was stopped manually");
-  expect(document.body.textContent).toContain("desktop or mobile app");
-  expect(document.body.textContent).toContain("Opensteer Cloud Computer");
+  expect(document.body.textContent).toContain(
+    "Open your Cloud Computer page on the Opensteer website.",
+  );
+  expect(document.body.textContent).not.toContain("desktop or mobile app");
   expect(document.body.textContent).toContain("Start Linux");
   expect(document.body.textContent).not.toContain("Try again");
   expect(composerField(document.body).textContent).toContain("Check this branch");

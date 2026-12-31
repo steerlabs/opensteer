@@ -824,6 +824,10 @@ describe("what the Account reports about a Cloud Computer", () => {
       { ...ready, workspace: workspace(0, 1) },
       ready,
       paid,
+      // It ran before and only needs attention now, so nobody knows what it has.
+      { ...closed, deploymentId: mockCloudComputerDeploymentId },
+      // Its Opensteer was given up for a new one, which takes the id away.
+      { ...closed, ranBefore: true as const },
     ])
       expect(said(view)).toContain("erases any extra computers");
   });

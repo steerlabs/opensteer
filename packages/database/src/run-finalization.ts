@@ -1,5 +1,5 @@
 import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
-import { scheduleDelegatedRecovery } from "./usage-limit-recovery-store.js";
+import { immediateRepeatsSpent, scheduleDelegatedRecovery } from "./usage-limit-recovery-store.js";
 import { deleteTerminalRunReceipts } from "./personal-runner-receipts.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { refreshRequestState } from "./request-persistence.js";
@@ -914,6 +914,14 @@ async function finalizeRunOutcome(
           })()
         : input.failure
       : null;
+  // A limit that has ended lets the task go on at once. Past the limit on that, its end is unknown.
+  if (
+    normalizedFailure?.code === harnessUsageLimitFailureCode &&
+    normalizedFailure.usageLimitResetAt &&
+    Date.parse(normalizedFailure.usageLimitResetAt) <= input.completedAt.getTime() &&
+    (await immediateRepeatsSpent(transaction, run.id))
+  )
+    normalizedFailure = { ...normalizedFailure, usageLimitResetAt: null };
   if (
     normalizedFailure &&
     !personWaited &&

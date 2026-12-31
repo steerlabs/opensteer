@@ -76,7 +76,7 @@ export function sharedComputerNotice(
     "One person's tasks share this computer as one user: `pkill node` ends others' programs too.",
     liveFolder || (workers && returnsNamedFiles ? heavyAway : heavyInTurn),
     "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails: `systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",
-    "The computer sleeps when no program or container runs. cron and timers do not wake it, an automation does (opensteer:automations).",
+    "The computer can sleep after quiet minutes, whatever is open. cron and timers do not wake it, an automation does (opensteer:automations). Slow or silent work (a bot, `sleep 3600 && job`) needs `pcc keep-awake -- <command>`.",
     "Link a dev server in your reply, e.g. http://localhost:5173 with its port. For a terminal plugin (opensteer:plugins) use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. `-O` keeps websites from typing into it. Editor: `code-server`.",
     // Left to themselves, agents nearly all take :99, and the second one types into the first one's window.
     // Ended by its process: a later shell has no $N, and `pkill -f "Xvfb :"` would end everybody's.

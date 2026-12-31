@@ -1,4 +1,5 @@
 import { useSecondClock } from "../second-clock.js";
+import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { HostToComeContext } from "../desktop/host-to-come.js";
 import {
   useCallback,
@@ -60,6 +61,7 @@ export function useVoiceRuntime(
       screen,
       media: createBrowserVoiceMediaPort(),
       createId: () => crypto.randomUUID(),
+      inBrowser: desktopBridge() === null,
       onStart: async () => {
         const owner = dictating.current?.getSnapshot().owner;
         if (owner) await dictating.current?.stop(owner);

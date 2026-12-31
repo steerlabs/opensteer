@@ -338,6 +338,9 @@ export const cloudComputerCopy = {
     "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever {kept} are still on it. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   "cloud.given.removal":
     "It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
+  // The website's, for one whose Opensteer moved to another computer.
+  "cloud.given.leftRemoval":
+    "We keep it until {date}, and longer if you haven’t told us in writing that you have your files. After that, we can delete the computer, its disks and their copies. This takes a while.",
   // An operator gave it, and nobody pays for it.
   "cloud.given": "Opensteer gave you this Cloud Computer. There is nothing to pay.",
   "cloud.given.ended": "Opensteer ended this Cloud Computer.",
@@ -443,11 +446,14 @@ export function personalLinuxStatus(
     case "running":
       if (workspace.device === "online" && !workspace.connectionPendingUpdate)
         return { label: "Running", reason: cloudWords("cloud.personal.ready"), tone: "good" };
-      if (workspace.device === "available" || workspace.device === "expired")
+      if (
+        !workspace.connectionPendingUpdate &&
+        (workspace.device === "available" || workspace.device === "expired")
+      )
         return {
           label: "Finish connecting",
           reason:
-            "Ubuntu is running. Review the connection in Cloud Computer settings to run tasks here.",
+            "Ubuntu is running. To try connecting again, choose Retry setup in Cloud Computer settings or on the Opensteer website.",
           tone: "attention",
         };
       if (workspace.device === "offline")
@@ -482,14 +488,18 @@ export function personalComputerPower(workspace: LinuxWorkspace, canRestart = fa
 
 /**
  * What suspending ends. Extra computers are named unless this one is known to have none: its
- * workspace says so, or it was given and hasn't opened yet. An unread workspace still warns.
+ * workspace says so, or it was given and no Opensteer ever ran on it. An unread workspace still
+ * warns.
  */
 export function cloudComputerSuspendWarning(computer: CloudComputerView): string {
   if (!computer.personalLinux) return cloudWords("cloud.suspend.body");
   const workspace = computer.status === "ready" ? computer.workspace : undefined;
   const alone = workspace
     ? workspace.workerLimit === 0 && workspace.activeWorkers === 0
-    : computer.given === true && computer.status !== "ready";
+    : computer.given === true &&
+      computer.status !== "ready" &&
+      !computer.deploymentId &&
+      !computer.ranBefore;
   return cloudWords(alone ? "cloud.personal.suspendConfirmAlone" : "cloud.personal.suspendConfirm");
 }
 

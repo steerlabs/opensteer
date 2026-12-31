@@ -112,9 +112,11 @@ function PlainField({
     };
   }, [field]);
   useLayoutEffect(() => {
-    if (!focusPending.current || readOnly) return;
+    const input = field.current;
+    if (!focusPending.current || readOnly || !input) return;
     focusPending.current = false;
-    field.current?.focus();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
   }, [field, readOnly]);
   useLayoutEffect(() => {
     fieldRef?.(field.current);
@@ -182,6 +184,10 @@ function PlainField({
       coordsAt: () => null,
     };
   }, [composing, field]);
+  // Let the composer handle files without letting the browser open them over the draft.
+  const preventFileDrop = (event: React.DragEvent<HTMLTextAreaElement>) => {
+    if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+  };
   return (
     <div className="composer-editor">
       <textarea
@@ -209,6 +215,8 @@ function PlainField({
           composing.current = true;
           onCompositionStart?.();
         }}
+        onDragOver={preventFileDrop}
+        onDrop={preventFileDrop}
         onFocus={onFocus}
         onKeyDown={(event) => {
           // An input method keeps its own Enter and Backspace.
