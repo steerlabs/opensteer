@@ -292,8 +292,27 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your sites and AI accounts once on your Cloud Computer.",
+      "If Opensteer runs on one of your computers, everything in it is copied to your Cloud Computer while you work: tasks, messages, automations, connected apps and your agents’ files. You switch when you like, in Devices. Sign in to your AI accounts once on your Cloud Computer.",
     );
+  });
+
+  it("lists a browser only while what is sold gets one, and promises nothing from a copy", async () => {
+    const account = scene("none");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Expected an offer");
+    const without = await mount(bridgeFor(account));
+    expect(without.textContent).not.toContain("A browser of its own");
+    expect(without.textContent).toContain("A saved copy of each disk");
+    expect(without.textContent).toContain("can’t promise to bring anything back from one");
+    expect(without.textContent).not.toContain("support can bring back");
+    const selling = scene("none");
+    vi.spyOn(selling, "read").mockResolvedValue({
+      ok: true,
+      data: { ...result.data, offer: { ...result.data.plan, browser: true } },
+    });
+    const withBrowser = await mount(bridgeFor(selling));
+    expect(withBrowser.textContent).toContain("A browser of its own");
+    expect(withBrowser.textContent).toContain("Sign in to your sites and AI accounts once");
   });
 
   it("says Not available yet, and offers no checkout, while the Account sells none", async () => {
@@ -436,6 +455,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     options: {
       given?: boolean;
       ownBrowser?: boolean;
+      noBrowser?: boolean;
       silent?: boolean;
       disk?: string;
       other?: boolean;
@@ -473,6 +493,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
             ...computer,
             ...(options.given && { given: true as const }),
             ...(options.ownBrowser && { ownBrowser: true as const, egress: "pending" as const }),
+            ...(options.noBrowser && { noBrowser: true as const, egress: "pending" as const }),
             ...(options.silent && { silent: true as const }),
             ...(!options.noUbuntu && {
               personalLinux: true as const,
@@ -532,6 +553,41 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).not.toMatch(/Browser IP|This computer has no browser until then/u);
   });
 
+  it("asks for no attention, and names no extra computers, for one that gets neither", async () => {
+    const guest = await currentCloud({ given: true, noBrowser: true });
+    expect(guest.page.textContent).not.toMatch(
+      /Browser IP|This computer has no browser until then/u,
+    );
+    // No browser, no profiles, and no empty card where they were.
+    expect(guest.page.textContent).not.toContain("Browser profiles");
+    expect(guest.page.querySelector("#cloud-computer-status")).toBeNull();
+    for (const card of guest.page.querySelectorAll(".card"))
+      expect(card.textContent?.trim()).not.toBe("");
+    const attention = (page: HTMLElement) =>
+      page.querySelector("#cloud-details")?.outerHTML.replace(/<div[^]*$/u, "");
+    const own = await currentCloud({ given: true, ownBrowser: true });
+    expect(attention(guest.page)).toBe(attention(own.page));
+    expect(own.page.textContent).toContain("Browser profiles");
+    await guest.update({
+      activeWorkers: 0,
+      workers: [],
+      workerLimit: 0,
+      workerAccess: { revision: 2, limit: 0 },
+    });
+    await act(async () => button(guest.page, "Suspend").click());
+    const dialog = document.querySelector('[role="dialog"]')?.textContent;
+    expect(dialog).toContain("This stops running work and closes sessions.");
+    expect(dialog).not.toContain("extra computers");
+  });
+
+  it("names extra computers on Suspend for a computer that has some", async () => {
+    const { page } = await currentCloud();
+    await act(async () => button(page, "Suspend").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "erases any extra computers",
+    );
+  });
+
   it("shows the Ubuntu left behind after a move without a hosted IP or its alert", async () => {
     const account = scene("suspended");
     const result = await account.read();
@@ -557,7 +613,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       },
     });
     const page = await mount(bridgeFor(account));
-    expect(page.textContent).toContain("with its files as you left them");
+    expect(page.textContent).toContain("with whatever files are still on it");
     expect(page.textContent).not.toMatch(/Browser IP|This computer has no browser until then/u);
   });
 
@@ -642,6 +698,9 @@ describe("Opensteer Cloud Computer on desktop", () => {
     );
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       "We delete your Cloud Computer, its disks and their copies. This takes a while.",
+    );
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.",
     );
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       "Your Opensteer account stays.",
@@ -877,7 +936,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const picker = page.querySelector<HTMLSelectElement>("#linux-workers-day select")!;
     expect([...picker.options].map(({ value }) => value)).toEqual(["5", "8"]);
     expect(page.querySelector("#linux-workers-day")?.textContent).toContain(
-      "what runs ends an hour later",
+      "Running ones still take commands, but end within an hour.",
     );
   });
 

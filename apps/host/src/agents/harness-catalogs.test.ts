@@ -302,6 +302,64 @@ describe("harness catalog convergence", () => {
         await owner.close();
       }
     });
+    it.each([
+      ["signed out", signIn, 1],
+      ["ready", readyCatalog(), 1],
+      ["failing, once more", errorCatalog(), 2],
+      ["failing without an answer, once more", null, 2],
+      ["failed after it was ready, once more", errorCatalog(), 1],
+      ["awaited by a message", signIn, 3],
+      ["still preparing", { ...signIn, status: "preparing" as const }, 3],
+    ])(
+      "looks at an engine of a computer that sleeps when idle only when owed: %s",
+      async (name, catalog, looks) => {
+        const time = manual();
+        const retained = name.startsWith("failed after");
+        const stored = convergence({
+          capturedAt: new Date(time.clock.now()),
+          stored: retained || catalog === null ? readyCatalog() : catalog,
+        });
+        // As the registry counts them.
+        let failures = retained ? 1 : 0;
+        stored.inspectHarnesses.mockImplementation(async () => {
+          if (catalog === null) throw new Error("The engine did not answer");
+          failures = catalog.status === "error" ? failures + 1 : 0;
+          return [catalog];
+        });
+        const owner = createHarnessCatalogConvergence({
+          catalogs: stored.catalogs,
+          runners: {
+            connectionGenerationFor: () => 1,
+            harnessFailedOnce: () => failures === 1,
+            resetHarnessCatalogBackoff: () => (failures = 0),
+            inspectHarnesses: stored.inspectHarnesses,
+          },
+          captureTimeoutMs: 1_000,
+          connectedEnvironmentIds: async () => [harnessEnvironmentId],
+          sleepsWhenIdle: () => true,
+          awaited: () => new Set(name.startsWith("awaited") ? [harnessInstanceId] : []),
+          onCommitted: vi.fn(),
+          onError: vi.fn(),
+          clock: time.clock,
+        });
+        try {
+          if (!retained) owner.owe(harnessInstanceId);
+          else owner.wake();
+          await owner.settled();
+          for (const minutes of [10, 45, 45]) {
+            time.advance(minutes * 60_000);
+            await owner.settled();
+            // Another computer's clock runs the same pass.
+            owner.wake();
+            await owner.settled();
+          }
+          if (looks < 3) expect(stored.inspectHarnesses).toHaveBeenCalledTimes(looks);
+          else expect(stored.inspectHarnesses.mock.calls.length).toBeGreaterThanOrEqual(looks);
+        } finally {
+          await owner.close();
+        }
+      },
+    );
     it("re-arms a long deadline when a manual refresh starts a new failure sequence", async () => {
       const time = manual();
       const stored = convergence({
@@ -1254,6 +1312,29 @@ describe("mutation-owned harness catalog reconciliation", () => {
       expect(reconcileHarnesses).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(reconcileHarnesses).toHaveBeenCalledTimes(2);
+    } finally {
+      await owner.close();
+      vi.useRealTimers();
+    }
+  });
+  it("stops asking a computer that sleeps when idle once a few tries have failed", async () => {
+    vi.useFakeTimers();
+    const reconcileHarnesses = vi.fn(async () => {
+      throw new Error("The computer did not answer");
+    });
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: convergence({}).catalogs,
+      onError: vi.fn(),
+      runners: { isAvailable: () => true, connectionGenerationFor: () => 1, reconcileHarnesses },
+      sleepsWhenIdle: () => true,
+    });
+    try {
+      owner.schedule(harnessEnvironmentId);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(reconcileHarnesses).toHaveBeenCalledTimes(4);
+      owner.schedule(harnessEnvironmentId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reconcileHarnesses).toHaveBeenCalledTimes(5);
     } finally {
       await owner.close();
       vi.useRealTimers();

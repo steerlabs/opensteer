@@ -45,7 +45,7 @@ describe("Export in Settings › Account", () => {
     try {
       const node = await render();
       expect(node.textContent).toContain(
-        "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.",
+        "Download your tasks and your Agent home folder. Files you keep outside that folder and unsent drafts aren’t included. Save those files separately and copy drafts from each device. Keep the download private. Don’t share it.",
       );
       // Export is the one copy a person keeps: nothing offers a backup.
       expect(node.textContent).not.toMatch(/back(ed)? ?up/iu);

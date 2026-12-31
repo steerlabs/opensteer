@@ -56,6 +56,7 @@ import { googleServiceAccountVerifier } from "./provisioner-verifier.js";
 import { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { createControlPlaneServer } from "../server/server.js";
 import type { BrowserControllerPort } from "./cloud-browser.js";
+import { cloudDepartureClosed } from "./arrivals.js";
 import { CloudComputerClaims } from "./claim.js";
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
@@ -121,6 +122,7 @@ const identity = CloudComputerIdentitySchema.parse({
 export function cloudComputerFixture(
   options: {
     arrivalsFrom?: Date;
+    departuresFrom?: Date;
     preview?: NonNullable<CloudComputerConfig["preview"]>;
     snapshotCapacity?: number;
     personalLinux?: true;
@@ -421,6 +423,7 @@ export function cloudComputerFixture(
         cipher,
         (id) => cloud.prepareCopies(id),
         config.arrivalsFrom,
+        config.departuresFrom,
       ),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
       freshBoot: async (computerId) => {
@@ -453,7 +456,7 @@ export function cloudComputerFixture(
           }),
         },
         portalOrigin,
-        ...(options.preview
+        ...(options.preview || options.departuresFrom
           ? {
               portalSessions,
               personalRemoteAccount: new PersonalRemoteAccountService({
@@ -464,6 +467,7 @@ export function cloudComputerFixture(
                   Buffer.alloc(32, 11).toString("base64url"),
                 ),
                 mayOpen: cloud.requireAgreed.bind(cloud),
+                departureClosed: (tx, id) => cloudDepartureClosed(tx, config.departuresFrom, id),
               }),
             }
           : {}),

@@ -182,7 +182,7 @@ export const problemTable = {
     severity: "needs-you",
     knownBy: "home",
     words: "An update did not install. Opensteer kept the version it had.",
-    next: "Nothing was lost. Opensteer tries again with its next update.",
+    next: "Opensteer tries again with its next update.",
     fields: ["updateTarget", "updateResult"],
   },
   "home.service_unhealthy": {
@@ -294,7 +294,7 @@ export const updateResultText = {
   },
   "not-retried": {
     words: "An update did not start on this Home. Opensteer kept the version it had.",
-    next: "Nothing was lost. Opensteer waits for a newer release, or for its operator to try this one again.",
+    next: "Opensteer waits for a newer release, or for its operator to try this one again.",
   },
 } as const satisfies Partial<
   Record<z.infer<typeof UpdateResultSchema>, Pick<ProblemDefinition, "words" | "next">>

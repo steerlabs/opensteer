@@ -22,6 +22,7 @@ import {
   cloudComputerPriceLine,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
+  cloudComputerSuspendWarning,
   cloudWords,
   localTrafficReset,
   personalLinuxStatus,
@@ -33,6 +34,8 @@ export type CloudComputerTone = "neutral" | "good" | "attention" | "bad";
 /** The plan as a person reads it: its price in its own currency, with its interval. */
 export interface CloudComputerPlanView {
   readonly personalLinux?: true;
+  /** What is sold now gets a browser. */
+  readonly browser?: true;
   readonly name: string;
   readonly price: string;
   /** "$20.00 a month", or the price alone when the plan has no interval. */
@@ -47,6 +50,7 @@ export function cloudComputerPlanView(
     name: plan.name,
     ...cloudComputerPriceLine(plan, locale),
     ...(plan.personalLinux ? { personalLinux: true } : {}),
+    ...(plan.browser ? { browser: true } : {}),
   };
 }
 
@@ -75,6 +79,8 @@ export interface CloudComputerDetail {
   readonly given?: true;
   readonly silent?: true;
   readonly personalLinux?: true;
+  /** It gets no browser, so it has no browser profiles either. */
+  readonly noBrowser?: true;
   readonly canResubscribe?: true;
   readonly workspace?: LinuxWorkspace;
   readonly id: CloudComputerView["id"];
@@ -102,6 +108,8 @@ export interface CloudComputerDetail {
   /** The Account's setup steps while preparing; null when it reports none. */
   readonly steps: readonly CloudComputerStepView[] | null;
   readonly canSuspend: boolean;
+  /** What suspending ends, for its confirmation. */
+  readonly suspendWarning: string;
   readonly canResume: boolean;
   /** False while a deletion waits on the payment provider: only that state shows. */
   readonly canDelete: boolean;
@@ -181,7 +189,8 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
               : { label: "Deleted", tone: "neutral", reason: null };
   const deletionPending =
     view.status === "needs_attention" && view.reasonCode === "cloud-computer-deletion-pending";
-  const browserIp: CloudComputerBrowserIpView | null = view.ownBrowser
+  const notHosted = view.ownBrowser || view.noBrowser;
+  const browserIp: CloudComputerBrowserIpView | null = notHosted
     ? null
     : view.egress === "assigned"
       ? {
@@ -207,6 +216,7 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     ...(view.given ? { given: true as const } : {}),
     ...(view.status === "ready" && view.silent ? { silent: true as const } : {}),
     ...(view.personalLinux ? { personalLinux: true } : {}),
+    ...(view.noBrowser ? { noBrowser: true as const } : {}),
     ...(view.canResubscribe ? { canResubscribe: true } : {}),
     ...(view.status === "ready" && view.workspace
       ? { workspace: workspaceDetail(view.workspace, locale) }
@@ -232,6 +242,7 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
           }))
         : null,
     canSuspend: !deletionPending && (view.status === "ready" || view.status === "needs_attention"),
+    suspendWarning: cloudComputerSuspendWarning(view),
     // Its person brings back a given one that Opensteer left, and only the operator one that ended.
     canResume:
       view.status === "suspended" &&

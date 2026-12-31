@@ -282,7 +282,13 @@ export class CloudComputerStore {
   }
 
   get #sellable() {
-    return this.#offerValid && this.#newPlacements ? this.plan : null;
+    if (!this.#offerValid || !this.#newPlacements) return null;
+    const { config, workspaces } = this.#options;
+    // A paid computer runs its own browser where its machine has room, or gets a hosted one.
+    const browser =
+      workspaces?.browserController !== undefined ||
+      (config.ownBrowser === true && ownBrowserMachines.has(config.serverType));
+    return { ...this.plan, ...(browser ? { browser: true as const } : {}) };
   }
 
   /** The plan a checkout would sell to anybody now: null while Stripe hasn't confirmed it, and
@@ -395,6 +401,7 @@ export class CloudComputerStore {
             ...(one.deploymentId ? { deploymentId: one.deploymentId } : {}),
             ...(one.personalLinux ? { personalLinux: true } : {}),
             ...(one.ownBrowser ? { ownBrowser: true } : {}),
+            ...(one.noBrowser ? { noBrowser: true } : {}),
             ...(one.region ? { region: one.region } : {}),
             status: "needs_attention",
             reason: cloudWords("cloud.agreeFirst"),
@@ -5642,6 +5649,7 @@ function view(
     ...(given ? { given: true as const } : {}),
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
     ...(row.ownBrowser ? { ownBrowser: true as const } : {}),
+    ...(row.noHostedBrowser && !row.ownBrowser ? { noBrowser: true as const } : {}),
     ...(!given &&
     row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&

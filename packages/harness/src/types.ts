@@ -939,6 +939,8 @@ export type HarnessAuthenticationStart =
       readonly challenge: HarnessAuthenticationChallenge;
       readonly result: Promise<HarnessAuthenticationResult>;
       readonly submit?: (value: string) => Promise<void>;
+      /** Once ready: takes the next key of the same account, unseen by whatever runs on it. */
+      readonly renew?: (value: string) => Promise<void>;
       readonly status: "pending";
     };
 

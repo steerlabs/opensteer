@@ -1,4 +1,4 @@
-import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import { CloudComputerIdSchema, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   AccountCloudComputerClient,
@@ -780,11 +780,58 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
     expect(left.status.reason).toBe("Opensteer moved to another computer.");
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with whatever browser and files are still on it. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 
-  it("promises only the files of one that had its own browser, which ended with the switch", () => {
+  it("shows nothing about a browser for a computer that gets none, and a row for any other", () => {
+    const ready = {
+      id,
+      egress: "pending",
+      status: "ready",
+      address: "https://k7q2.cloud.opensteer.example",
+    } as const;
+    expect(cloudComputerDetail({ ...ready, noBrowser: true }).browserIp).toBeNull();
+    // An earlier Account says nothing of it.
+    expect(cloudComputerDetail(ready).browserIp).toMatchObject({ label: "Not set up yet" });
+  });
+
+  it("names extra computers on Suspend unless it is known that there are none", () => {
+    const given = { id, egress: "pending", given: true, personalLinux: true } as const;
+    const ready = {
+      ...given,
+      status: "ready",
+      address: "https://k7q2.cloud.opensteer.example",
+    } as const;
+    const workspace = (workerLimit: number, activeWorkers = 0): LinuxWorkspace => ({
+      revision: 1,
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      activeWorkers,
+      workerLimit,
+    });
+    const said = (view: Parameters<typeof cloudComputerDetail>[0]) =>
+      cloudComputerDetail(view).suspendWarning;
+    expect(said({ ...ready, workspace: workspace(0) })).toBe(
+      "This stops running work and closes sessions. You can lose unsaved work. Connected agents lose access until you resume.",
+    );
+    const closed = { ...given, status: "needs_attention", reason: "Agree first." } as const;
+    expect(said(closed)).not.toContain("extra computers");
+    const { given: _given, ...paid } = closed;
+    for (const view of [
+      { ...ready, workspace: workspace(2) },
+      { ...ready, workspace: workspace(0, 1) },
+      ready,
+      paid,
+    ])
+      expect(said(view)).toContain("erases any extra computers");
+  });
+
+  it.each([
+    ["had its own browser, which ended with the switch", { ownBrowser: true }],
+    ["never had a browser", { noBrowser: true }],
+  ] as const)("promises only the files of one that %s", (_, browser) => {
     const left = {
       id,
       egress: "assigned",
@@ -792,13 +839,13 @@ describe("what the Account reports about a Cloud Computer", () => {
       reason: "Opensteer moved to another computer.",
       reasonCode: "cloud-computer-billing-problem",
       left: true,
-      ownBrowser: true,
+      ...browser,
       lapseDeletesAt: "2027-01-08T12:00:00.000Z",
     } as const;
     for (const fields of [{ canResubscribe: true }, { given: true, canReturn: true }] as const) {
       const { lapse, browserIp } = cloudComputerDetail({ ...left, ...fields }, "en-US");
       expect(browserIp).toBeNull();
-      expect(lapse).toContain("back to it, with its files as you left them.");
+      expect(lapse).toContain("back to it, with whatever files are still on it.");
       expect(lapse).not.toContain("browser");
     }
   });
@@ -838,7 +885,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     const left = cloudComputerDetail({ ...given, canReturn: true }, "en-US");
     expect(left.canResume).toBe(true);
     expect(left.lapse).toBe(
-      "Resume is only available during free use. If you resume, Opensteer can move back to it, with its browser and files as you left them. You can ask for your files until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
+      "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever browser and files are still on it. You can ask for your files until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
     );
     // An operator holds it, or an earlier Account doesn't know how.
     const held = cloudComputerDetail(given, "en-US");

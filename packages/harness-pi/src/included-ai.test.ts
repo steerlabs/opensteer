@@ -1,13 +1,21 @@
-import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   includedEnvironment,
+  includedKey,
   storeIncluded,
   assertIncludedChoice,
   includedError,
 } from "./included-ai.js";
+import { includedGrant, relayCertificate as certificate } from "./test-fixtures/included-grant.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, writeFile: vi.fn(fs.writeFile) };
+});
+
+afterEach(() => void vi.useRealTimers());
 
 it("checks both title and task selections and keeps grant text out of errors", () => {
   const model = { providerId: "opensteer-included", modelId: "claude-haiku-5-5" };
@@ -24,38 +32,6 @@ it("checks both title and task selections and keeps grant text out of errors", (
   expect(includedError("INCLUDED_AI_LIMIT")).toBe("INCLUDED_AI_LIMIT");
   expect(includedError("INCLUDED_AI_ENDED")).toBe("INCLUDED_AI_ENDED");
 });
-
-// The private half is discarded. No connection or shared trust store is needed.
-function certificate(san = "IP:10.0.0.1", ca = false, subject = "/O=Relay") {
-  return execFileSync(
-    "openssl",
-    [
-      "req",
-      "-new",
-      "-x509",
-      "-config",
-      "/dev/null",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-nodes",
-      "-keyout",
-      "/dev/null",
-      "-days",
-      "1",
-      "-subj",
-      subject,
-      "-addext",
-      "basicConstraints=critical,CA:" + (ca ? "TRUE" : "FALSE"),
-      "-addext",
-      "keyUsage=critical," + (ca ? "keyCertSign" : "digitalSignature"),
-      "-addext",
-      "subjectAltName=" + san,
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-  );
-}
 
 it.runIf(process.platform === "linux")(
   "keeps only a rotating grant in a tmpfs Pi profile",
@@ -115,5 +91,63 @@ it.runIf(process.platform === "linux")(
     expect(await read("auth.json")).toContain(token);
     expect(await read("auth.json")).not.toContain(data.token);
     expect(() => includedEnvironment("some other account")).toThrow();
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "lets whatever comes after a long sleep wait for the newest key",
+  async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const profile = "slept";
+    // Nothing to wait for before the first key: its hand-over looks at the engine itself.
+    await includedKey(profile);
+    await storeIncluded(profile, includedGrant("a"));
+    await includedKey(profile);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect(() => includedEnvironment(profile)).toThrow("Waiting for included AI");
+    const opened: string[] = [];
+    const uses = ["title", "look", "message"].map(async (use) => {
+      await includedKey(profile);
+      const { PI_CODING_AGENT_DIR: home } = includedEnvironment(profile);
+      expect(await readFile(join(home, "auth.json"), "utf8")).toContain("b".repeat(43));
+      opened.push(use);
+    });
+    await new Promise(setImmediate);
+    expect(opened).toEqual([]);
+    await storeIncluded(profile, includedGrant("b"));
+    await Promise.all(uses);
+    expect(opened).toHaveLength(3);
+    // A stopped Run doesn't wait on.
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    const stop = new AbortController();
+    const stopped = includedKey(profile, stop.signal);
+    stop.abort();
+    await stopped;
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "ends a hand-over that a sleep cut off before the next one",
+  async () => {
+    const profile = "cut off";
+    await storeIncluded(profile, includedGrant("b"));
+    const write = vi.mocked(writeFile).getMockImplementation()!;
+    const asleep = Promise.withResolvers<void>();
+    const cutOff = Promise.withResolvers<void>();
+    vi.mocked(writeFile).mockImplementationOnce(async (...file) => {
+      cutOff.resolve();
+      await asleep.promise;
+      return write(...file);
+    });
+    const older = storeIncluded(profile, includedGrant("c"));
+    await cutOff.promise;
+    const newer = storeIncluded(profile, includedGrant("d"));
+    // Time enough for the newer one, were it not to wait.
+    for (let turn = 0; turn < 100; turn++) await readFile("/dev/null");
+    asleep.resolve();
+    await expect(storeIncluded(profile, "broken")).rejects.toThrow("Invalid included AI lease.");
+    await Promise.all([older, newer]);
+    const { PI_CODING_AGENT_DIR: home } = includedEnvironment(profile);
+    expect(await readFile(join(home, "auth.json"), "utf8")).toContain("d".repeat(43));
   },
 );

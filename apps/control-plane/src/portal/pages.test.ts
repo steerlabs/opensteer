@@ -565,7 +565,7 @@ describe("the account page", () => {
       '<form method="post" action="/deployments/dep_1/connect"><button class="btn btn--primary" type="submit">Open Opensteer</button></form>',
     );
     expect(words(page)).toContain(
-      "Sign out of this browser Your phone and computers stay signed in.",
+      "Sign out of this website Your apps stay signed in, on every device.",
     );
     expect(page).toContain('href="/account/delete">Delete account…</a>');
     expect(page).not.toContain("Plan");
@@ -588,6 +588,8 @@ describe("the account page", () => {
     expect(words(accountBody({ ...base, opensteer: null }))).toContain(
       "Your agents don’t run anywhere yet",
     );
+    // Somebody with only a browser isn't asked about agents.
+    expect(words(accountBody({ ...base, browser: true, opensteer: null }))).not.toContain("agents");
     expect(accountBody({ ...base, opensteer: opensteer({ cant: "asleep" }) })).not.toContain(
       "Open Opensteer",
     );
@@ -637,6 +639,25 @@ describe("the page that deletes an account", () => {
       "Nothing was deleted. | This browser signed in again since that page opened. Check the account below before you delete it.",
     );
   });
+
+  it.each([false, true])(
+    "shows what to save before deleting a gift with the account (current %s)",
+    (mainComputerCurrent) => {
+      const before = deleteAccountBody({
+        ...base,
+        cloudComputer: true,
+        given: true,
+        mainComputerCurrent,
+      });
+      const warning = escapeHtml(
+        "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.",
+      );
+      expect(before).toContain(warning);
+      expect(before.indexOf(warning)).toBeLessThan(before.indexOf('<form id="delete-account"'));
+      expect(before).not.toContain("To keep a copy of your data");
+      expect(accountDeletedBody({ cloudComputer: true, given: true })).not.toContain(warning);
+    },
+  );
 
   it("describes a given computer separately when deleting the entire account", () => {
     for (const body of [
@@ -714,6 +735,29 @@ describe("the page that deletes an account", () => {
     expect(deleteAccountBody(base)).not.toContain("Cloud Computer");
     expect(accountDeletedBody()).not.toContain("Linux workspace");
     expect(deleteAccountBody(base)).not.toContain("Linux workspace");
+  });
+
+  it.each([
+    { browser: true, cloudComputer: false },
+    { browser: true, cloudComputer: true },
+    { browser: false, cloudComputer: true },
+    { browser: false, cloudComputer: false },
+  ])("says what goes for somebody with %o", (has) => {
+    const before = words(deleteAccountBody({ ...base, ...has }));
+    const after = words(accountDeletedBody(has));
+    const said = (page: string, sentence: string) => page.includes(sentence);
+    expect(
+      said(
+        before,
+        "Your cloud browser is deleted with it, including its tabs, bookmarks, history and sign-ins.",
+      ),
+    ).toBe(has.browser);
+    expect(said(after, "Your cloud browser is being deleted too. You can close this tab.")).toBe(
+      has.browser,
+    );
+    expect(said(before, "Your Cloud Computer is deleted with it.")).toBe(has.cloudComputer);
+    expect(said(after, "Cloud Computer")).toBe(has.cloudComputer);
+    expect(after).toContain("You can close this tab.");
   });
 });
 

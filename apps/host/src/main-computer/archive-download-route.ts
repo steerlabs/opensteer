@@ -47,6 +47,32 @@ export function registerArchiveDownload(
         .then(() => exportArchive(body))
         .catch((error: unknown) => {
           request.log.warn({ err: error }, "The Opensteer archive download failed");
+          // Fastify stages the archive headers on both reply and the raw response.
+          // Clear both before the first byte so it can send the wake refusal as JSON.
+          if (
+            !reply.raw.headersSent &&
+            error instanceof OpensteerError &&
+            error.code === "folder_unavailable"
+          ) {
+            const wake = error.cause;
+            if (
+              wake instanceof OpensteerError &&
+              ((wake.code === "conflict" && wake.reason === "workspace-stopped") ||
+                (wake.code === "runner_offline" && wake.reason === "workspace-wake-notice"))
+            ) {
+              reply.removeHeader("content-disposition");
+              reply.raw.removeHeader("content-disposition");
+              reply.removeHeader("content-type");
+              reply.raw.removeHeader("content-type");
+              body.destroy(
+                new OpensteerError({
+                  code: "conflict",
+                  message: `${wake.message} This didn’t change your saved files. Try the download again when Linux is running.`,
+                }),
+              );
+              return;
+            }
+          }
           body.destroy(error instanceof Error ? error : new Error(String(error)));
         });
     });

@@ -648,10 +648,7 @@ describe("the main computer while it is asleep", () => {
     waiting: "Sends when you sign in on Tim's MacBook Pro",
     help: {
       label: "Not near it?",
-      tips: [
-        "Your tasks and files are safe on it.",
-        "Your agents start again as soon as you sign in there with this same account.",
-      ],
+      tips: ["Your agents start again as soon as you sign in there with this same account."],
     },
   };
 

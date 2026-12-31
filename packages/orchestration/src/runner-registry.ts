@@ -541,6 +541,7 @@ interface PendingCatalog {
   }) => void;
 }
 interface PendingHarnessAuthentication {
+  readonly renewal: boolean;
   readonly driverKind: HarnessId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly reject: (error: unknown) => void;
@@ -1989,6 +1990,15 @@ export class RunnerRegistry {
       : undefined;
   }
 
+  /** Its last answer was a failure, the first in a row. */
+  harnessFailedOnce(environmentId: EnvironmentId, id: HarnessInstanceId): boolean {
+    const last = this.#byEnvironment.get(environmentId)?.catalogCache.get(id);
+    return (
+      (last?.catalog.status === "error" || last?.catalog.status === "unavailable") &&
+      last.ttlMs === unsettledHarnessCatalogCacheTtlMs
+    );
+  }
+
   resetHarnessCatalogBackoff(environmentId: EnvironmentId, id: HarnessInstanceId): void {
     const cache = this.#byEnvironment.get(environmentId)?.catalogCache;
     const status = cache?.get(id)?.catalog.status;
@@ -2372,6 +2382,8 @@ export class RunnerRegistry {
       }
     >["request"],
     signal: AbortSignal,
+    /** Another key for the same account: what was last read of it stays true. */
+    renewal = false,
   ): Promise<HarnessAuthenticationState> {
     const connection = this.#byEnvironment.get(environmentId);
     if (!connection) {
@@ -2399,6 +2411,7 @@ export class RunnerRegistry {
     connection.pendingHarnessAuthentications.set(requestId, {
       driverKind: target.driverKind,
       harnessInstanceId: target.harnessInstanceId,
+      renewal,
       reject: pending.reject,
       resolve: pending.resolve,
     });
@@ -2418,7 +2431,7 @@ export class RunnerRegistry {
         signal,
         "This computer didn't answer in time. Try again.",
       );
-      connection.catalogCache.delete(target.harnessInstanceId);
+      if (!renewal) connection.catalogCache.delete(target.harnessInstanceId);
       return state;
     } finally {
       connection.pendingHarnessAuthentications.delete(requestId);
@@ -4073,8 +4086,8 @@ export class RunnerRegistry {
       }
       case "runner.harness-authentication": {
         // The sign-in changed the account whether or not anyone still waits.
-        connection.catalogCache.delete(message.harnessInstanceId);
         const pending = connection.pendingHarnessAuthentications.get(message.requestId);
+        if (!pending?.renewal) connection.catalogCache.delete(message.harnessInstanceId);
         // Past its deadline the Host stops waiting while the Runner finishes:
         // a late answer is expected, and ending the connection over it would
         // abort every Run on the computer.

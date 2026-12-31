@@ -7,7 +7,7 @@ import {
 import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
-import { cloudArrivalRefusal } from "../cloud-computers/arrivals.js";
+import { cloudArrivalRefusal, cloudDepartureClosed } from "../cloud-computers/arrivals.js";
 import { issueCloudBrowser } from "../cloud-computers/cloud-browser.js";
 import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
@@ -65,8 +65,11 @@ export function cloudComputerTransfers(
   cipher: CloudComputerSecretCipher,
   prepareCopies: (computerId: CloudComputerId) => Promise<boolean> = async () => false,
   arrivalsFrom?: Date,
+  departuresFrom?: Date,
 ): TransferCloudComputers {
   return {
+    departureClosed: (tx, deploymentId) => cloudDepartureClosed(tx, departuresFrom, deploymentId),
+
     async isAdoptingTarget(
       tx: Tx,
       accountId: ControlPlaneAccountId,

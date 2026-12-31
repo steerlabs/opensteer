@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
+  includedAiModel,
+  includedAiProvider,
   heldToolCallTimeoutMs,
   ModelSelectionSchema,
   createId,
@@ -55,6 +57,7 @@ import {
   type PiMcpConnection,
   type PiToolAnswer,
 } from "./index.js";
+import { includedGrant } from "./test-fixtures/included-grant.js";
 import { PiHarnessConfigSchema, TESTED_PI_VERSION } from "./config.js";
 import { runPiCommand } from "./process.js";
 
@@ -758,6 +761,132 @@ describe("Pi sessions", () => {
       await f.adapter.close();
       await observer.done;
     }
+  });
+  describe.runIf(process.platform === "linux")("with an included key", () => {
+    /** An engine that ran before the computer slept longer than its key lasts. */
+    async function slept() {
+      const f = await setup({
+        config: { includedAi: true },
+        modelSelection: { modelId: includedAiModel, options: {}, providerId: includedAiProvider },
+        scenario: "included",
+      });
+      const started = await testDriver().authenticate(
+        {
+          config: { includedAi: true },
+          environment: f.context.environment,
+          providerState: f.context.providerState,
+          signal: f.context.signal,
+          sourceId: "anthropic",
+          workingDirectory: f.context.workspacePath,
+        },
+        { methodId: "pi-api-key" },
+      );
+      if (started.status !== "pending") throw new Error("Expected a key prompt");
+      await started.submit!(includedGrant("a"));
+      const session = await f.adapter.startSession(f.context);
+      const observer = observe(session.events);
+      await session.execute(f.turn("Before the sleep"));
+      // The wait ends only when a test says so.
+      const waited = new AbortController();
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const door = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => (ms === 20_000 ? waited.signal : timeout(ms)));
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      onTestFinished(async () => {
+        vi.useRealTimers();
+        door.mockRestore();
+        await f.adapter.close();
+        await observer.done;
+      });
+      return {
+        ...f,
+        observer,
+        renew: () => started.renew!(includedGrant("b")),
+        session,
+        waited,
+        waiting: () => vi.waitFor(() => expect(door).toHaveBeenCalledWith(20_000)),
+        prompts: async () =>
+          (await f.capture()).filter((entry) => JSON.stringify(entry).includes("after the sleep")),
+      };
+    }
+
+    it("keeps an engine's next message until the key is valid again", async () => {
+      const f = await slept();
+      const next = f.session.execute(f.turn("Go on after the sleep"));
+      await f.waiting();
+      // A round trip through the file system, with the message still held here.
+      expect(await f.prompts()).toEqual([]);
+      expect(await f.prompts()).toEqual([]);
+      await f.renew();
+      await next;
+      expect(await f.prompts()).not.toEqual([]);
+    });
+
+    it("stops a message that waits for the key at once, and keeps its engine", async () => {
+      const f = await slept();
+      const stop = new AbortController();
+      const next = f.session.execute({
+        ...f.turn("Go on after the sleep"),
+        signal: stop.signal,
+      });
+      await f.waiting();
+      stop.abort();
+      await next;
+      expect(await f.prompts()).toEqual([]);
+      await f.observer.waitFor("run.interrupted");
+      await f.renew();
+      await f.session.execute(f.turn("Once more after the sleep"));
+      expect(await f.prompts()).not.toEqual([]);
+    });
+
+    it("ends a message no key came for without sending it, and keeps its engine", async () => {
+      const f = await slept();
+      const next = f.session.execute(f.turn("Go on after the sleep"));
+      await f.waiting();
+      f.waited.abort();
+      await next;
+      expect(await f.prompts()).toEqual([]);
+      expect((await f.observer.waitFor("run.failed")).data).toMatchObject({
+        message: expect.stringContaining("Included AI could not finish this task."),
+      });
+      await f.renew();
+      await f.session.execute(f.turn("Once more after the sleep"));
+      expect(await f.prompts()).not.toEqual([]);
+    });
+
+    it.each(["look", "title", "start"])("ends a stopped %s that waits for the key", async (use) => {
+      const f = await slept();
+      const stop = new AbortController();
+      const context = { ...f.context, signal: stop.signal };
+      const launched = (await f.capture()).length;
+      const used =
+        use === "look"
+          ? testDriver().inspect({
+              config: { includedAi: true },
+              environment: context.environment,
+              providerState: context.providerState,
+              signal: stop.signal,
+              sourceId: "anthropic",
+              workingDirectory: context.workspacePath,
+            })
+          : use === "title"
+            ? f.adapter.generateText!({
+                context: { ...context, scratchDirectory: context.threadStateDirectory },
+                modelSelection: context.modelSelection,
+                prompt: "Name this",
+                signal: stop.signal,
+              })
+            : f.adapter.startSession({ ...context, threadId: createId("thread") });
+      const ended = Promise.allSettled([used]);
+      await f.waiting();
+      stop.abort();
+      const [end] = await ended;
+      if (use === "title") expect(end).toMatchObject({ value: { ok: false, failure: "timeout" } });
+      else expect(end.status).toBe("rejected");
+      expect(await f.capture()).toHaveLength(launched);
+    });
   });
   it("starts the process the Runner's way and proves the extension loaded", async () => {
     const fixture = await setup();
@@ -2024,6 +2153,7 @@ describe("Pi configuration", () => {
 // ---------------------------------------------------------------------------
 
 interface SetupOptions {
+  readonly config?: { readonly includedAi: true };
   /** Pass `null` to omit injected connectMcpServer and exercise direct HTTP MCP mode. */
   readonly connectMcpServer?: PiMcpConnect | null;
   readonly executable?: string;
@@ -2156,7 +2286,7 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
   });
   const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
   const adapter = await driver.create({
-    config: {},
+    config: options.config ?? {},
     instanceId: harnessInstanceId,
     ...(options.log ? { log: options.log } : {}),
     sourceId: options.sourceId ?? "anthropic",

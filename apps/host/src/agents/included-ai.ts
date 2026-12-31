@@ -18,7 +18,7 @@ import {
 } from "@opensteer/core";
 import { personalDeploymentOwner, type OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
-import type { HarnessInstanceCatalog } from "@opensteer/protocol";
+import { keyRenewalCapability, type HarnessInstanceCatalog } from "@opensteer/protocol";
 import type { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import {
   harnessInspectionDefinition,
@@ -258,14 +258,25 @@ interface Options {
   readonly changed: () => void;
 }
 
-/** One in-flight delivery per Home, only to the managed personal Linux Runner. */
+/**
+ * One in-flight delivery per Home, only to the managed personal Linux Runner. The first on each
+ * start of that Runner is a sign-in, which keeps its computer awake. Every key after it takes the
+ * last one's place unseen, so an awake computer always holds a valid one and may still sleep.
+ */
 export function includedDelivery(options: Options) {
   const { store, environmentId, authentication, runners, current } = options;
   let busy = false;
   let again = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  /** The account, the Runner's start and the access the computer holds a key for. */
   let ready: string | undefined;
+  /** What the delivery under way signs in to. */
+  let signingIn: string | undefined;
+  let renewalsFailed = 0;
+  let signInsFailed = 0;
+  /** A sign-in that failed, and when the next may keep the computer awake again. */
+  let failed: { readonly identity: string; readonly until: number } | undefined;
   const deliver = async () => {
     const policy = current();
     const runner = runners.identityForEnvironment(environmentId);
@@ -302,11 +313,34 @@ export function includedDelivery(options: Options) {
       }));
     if (!row.enabled || !same()) return;
     const signal = AbortSignal.timeout(30_000);
+    const renews = runner.capabilities.includes(keyRenewalCapability);
+    const { token: _token, ...access } = IncludedGrant.parse(JSON.parse(policy.grant));
+    const life = renews ? runner.bootId : runner.connectionGeneration;
+    const identity = JSON.stringify([row.id, row.runtimeRevision, life, access]);
+    if (renews && ready === identity) {
+      const { status } = await runners.manageHarnessAuthentication(
+        environmentId,
+        {
+          action: "submit",
+          driverKind: row.driverKind,
+          harnessInstanceId: row.id,
+          value: policy.grant,
+        },
+        signal,
+        true,
+      );
+      if (same() && status !== "ready") throw new Error();
+      return;
+    }
+    if (renews && failed?.identity === identity && Date.now() < failed.until) {
+      retryAt(failed.until);
+      return;
+    }
+    if (renews) signingIn = identity;
     const target = {
       environment: { id: environmentId, kind: "main" as const },
       harness: harnessInspectionDefinition(row),
     };
-    const identity = [row.id, row.runtimeRevision, runner.connectionGeneration].join("/");
     if (ready !== identity) await options.definitions.syncDefinitions(environmentId, signal);
     if (!same()) return;
     const next = async () => {
@@ -344,7 +378,11 @@ export function includedDelivery(options: Options) {
     ready = identity;
     options.changed();
   };
-  function wake() {
+  function retryAt(at: number) {
+    clearTimeout(retry);
+    if (!closed) retry = setTimeout(start, Math.max(0, at - Date.now()));
+  }
+  function start() {
     if (closed) return;
     clearTimeout(retry);
     if (busy) {
@@ -352,22 +390,43 @@ export function includedDelivery(options: Options) {
       return;
     }
     busy = true;
+    signingIn = undefined;
     void deliver()
+      .then(() => {
+        if (signingIn === undefined) renewalsFailed = 0;
+        else if (ready === signingIn) signInsFailed = 0;
+      })
       .catch(() => {
         // A failed sign-in can carry the secret. Do not log it or hand it to the reporter.
-        ready = undefined;
-        if (!closed && current()?.grant) retry = setTimeout(wake, 15_000);
+        let wait = 15_000;
+        if (signingIn === undefined) {
+          // Trying again costs the computer nothing. If that doesn't help, a new sign-in may.
+          if (++renewalsFailed >= 3) ready = undefined;
+        } else {
+          ready = undefined;
+          // These keep it awake: soon they are too far apart for that.
+          wait *= 2 ** Math.min(signInsFailed++, 8);
+          failed = { identity: signingIn, until: Date.now() + wait };
+        }
+        if (current()?.grant) retryAt(Date.now() + wait);
       })
       .finally(() => {
         busy = false;
         if (again) {
           again = false;
-          wake();
+          start();
         }
       });
   }
   return {
-    wake,
+    /** The computer connected. */
+    wake() {
+      signInsFailed = 0;
+      failed = undefined;
+      start();
+    },
+    /** The lease was renewed, and with it the key. */
+    renewed: start,
     close() {
       closed = true;
       clearTimeout(retry);

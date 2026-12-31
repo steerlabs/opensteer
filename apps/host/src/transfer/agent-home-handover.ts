@@ -268,6 +268,7 @@ export async function prepareAgentHomeCopy(
           error instanceof OpensteerError
             ? error.message
             : "Opensteer couldn’t wake your computer to copy Agent home. Start it and try again.",
+          error instanceof OpensteerError ? error : undefined,
         );
     }
   }
@@ -318,8 +319,8 @@ export interface AgentHomePull {
   ) => Promise<RunnerHomeFileResult>;
 }
 
-function unavailable(message: string): OpensteerError {
-  return new OpensteerError({ code: "folder_unavailable", message });
+function unavailable(message: string, cause?: OpensteerError): OpensteerError {
+  return new OpensteerError({ code: "folder_unavailable", message, cause });
 }
 
 /**

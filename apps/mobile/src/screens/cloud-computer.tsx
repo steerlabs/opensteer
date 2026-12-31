@@ -234,17 +234,13 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
     onOpen: (deploymentId) => void open(deploymentId, "home"),
     onSettings: (deploymentId, page) => void open(deploymentId, page),
     onSuspend: (computer) =>
-      Alert.alert(
-        cloudWords("cloud.suspend.title"),
-        cloudWords(computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body"),
-        [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: cloudWords("cloud.suspend"),
-            onPress: () => act({ action: "suspend", id: computer.id }),
-          },
-        ],
-      ),
+      Alert.alert(cloudWords("cloud.suspend.title"), computer.suspendWarning, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: cloudWords("cloud.suspend"),
+          onPress: () => act({ action: "suspend", id: computer.id }),
+        },
+      ]),
     onResume: (computer) => act({ action: "resume", id: computer.id }),
     onDelete: (computer) => {
       setTyped("");
@@ -371,10 +367,11 @@ const points = [
   ["cloud.point.mac.title", "cloud.point.mac.detail"],
 ] as const;
 
-function whatItIs(personalLinux: boolean): NativeSettingsSection {
+function whatItIs(personalLinux: boolean, browser = false): NativeSettingsSection {
+  const shown = points.filter(([title]) => browser || title !== "cloud.point.ip.title");
   const features = personalLinux
-    ? ([["cloud.personal.install", "cloud.personal.installDetail"], ...points] as const)
-    : points;
+    ? ([["cloud.personal.install", "cloud.personal.installDetail"], ...shown] as const)
+    : shown;
   return {
     key: "points",
     title: "",
@@ -387,7 +384,8 @@ function whatItIs(personalLinux: boolean): NativeSettingsSection {
   };
 }
 
-function changes(personalLinux: boolean): NativeSettingsSection {
+/** Without a browser there are no sites to sign in to on it. */
+function changes(personalLinux: boolean, browser = false): NativeSettingsSection {
   return {
     key: "changes",
     title: cloudWords("cloud.changes.title"),
@@ -395,7 +393,9 @@ function changes(personalLinux: boolean): NativeSettingsSection {
       {
         key: "changes",
         kind: "text",
-        label: cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail"),
+        label: cloudWords(
+          personalLinux || !browser ? "cloud.personal.changes" : "cloud.changes.detail",
+        ),
       },
     ],
   };
@@ -540,7 +540,7 @@ export function cloudComputerSections(props: {
             },
           ]
         : []),
-      whatItIs(personalLinux),
+      whatItIs(personalLinux, screen.plan?.browser),
       // A price only where the stores' rules allow it; "Not available yet" is not a price.
       ...(screen.plan && !phoneShowsCloudComputerPrice
         ? []
@@ -560,7 +560,7 @@ export function cloudComputerSections(props: {
               ],
             },
           ]),
-      changes(personalLinux),
+      changes(personalLinux, screen.plan?.browser),
       ...(screen.plan ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))] : []),
     ];
   if (screen.kind === "preparing")
@@ -582,7 +582,7 @@ export function cloudComputerSections(props: {
           text: `${cloudWords("cloud.step.machineDetail")} ${cloudWords("cloud.preparing.footer")}`,
         },
       },
-      changes(personalLinux),
+      changes(personalLinux, true),
     ];
   const { computer } = screen;
   const busy = props.pending !== null;

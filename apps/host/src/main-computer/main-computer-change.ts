@@ -995,7 +995,13 @@ export class MainComputerChange {
         if (current && stepOf(current) === "beginning") {
           if (current.ahead && current.target.kind === "cloud-computer")
             await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
-          await this.#ports.state.writeChange(null);
+          await this.#ports.state.writeChange(
+            null,
+            // Of files that only went ahead nobody waits for an answer.
+            current.ahead
+              ? undefined
+              : { reason: "write-failed", at: new Date(this.#now()).toISOString() },
+          );
         }
       });
       throw error;

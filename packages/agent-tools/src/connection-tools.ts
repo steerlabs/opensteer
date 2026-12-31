@@ -98,7 +98,7 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
       ...(connectionStateAreas(grant).includes("devices")
         ? ["Choose a computer with opensteer_state (devices), or omit computerId for the Home."]
         : []),
-      "For heavy work on a Cloud Computer, ask the agent to use pcc run -- <command>. It can use an extra computer or wait for a turn locally.",
+      "An agent on a Cloud Computer may have extra computers for heavy work. Its own instructions there say whether and how to use them.",
       "Use taskId with opensteer_task_wait or opensteer_task_read.",
     ].join(" ");
   const { apps, phones } = connectionComputerKinds(grant);

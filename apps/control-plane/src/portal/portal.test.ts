@@ -244,7 +244,7 @@ async function signedInPortal(input: {
             preview: input.preview ?? null,
             previewOf: async () => input.preview ?? null,
             beforeStart: async () => input.agreedTo?.() ?? null,
-            ...(input.admissions ? { browserOnly: input.admissions } : {}),
+            browserOnly: { has: async () => false, ...input.admissions },
             salesClosed: input.salesClosed === true,
             plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
           } as never,
@@ -1371,7 +1371,7 @@ describe("the account page", () => {
     expect(response.body).toContain("Studio");
     expect(response.body).not.toContain("Sam’s Mac mini");
     expect(response.body).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
-    expect(response.body).toContain("Sign out of this browser");
+    expect(response.body).toContain("Sign out of this website");
     expect(response.body).toContain('href="/account/delete"');
     expect(issueSessionGrant).not.toHaveBeenCalled();
     await app.close();

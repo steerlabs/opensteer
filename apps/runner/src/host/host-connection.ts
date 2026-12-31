@@ -50,6 +50,7 @@ import {
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
   runnerPlannedStopCapability,
+  keyRenewalCapability,
   runnerUpdateStopCapability,
   runnerPowerStateCapability,
   triggerStopGenerationCapability,
@@ -1417,7 +1418,7 @@ export class ReconnectingHostConnection {
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
         ...(this.#integrationsModule?.macApps ? [macPluginAppsCapability] : []),
         runnerPlannedStopCapability,
-        ...(this.#sleepsWhenIdle ? [runnerUpdateStopCapability] : []),
+        ...(this.#sleepsWhenIdle ? [runnerUpdateStopCapability, keyRenewalCapability] : []),
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents
           ? ([
@@ -2414,6 +2415,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
   #lastReconcileDesiredFingerprint: string | undefined;
   readonly #catalogResponses = new Map<Promise<void>, ReadonlySet<HarnessInstanceId>>();
   readonly #authenticationResponses = new Set<Promise<void>>();
+  /** Renewed keys on their way into place, which keep nobody waiting and no computer awake. */
+  readonly #keyRenewals = new Set<Promise<void>>();
   readonly #modelServerResponses = new Set<Promise<void>>();
   readonly #mcpServerResponses = new Set<Promise<void>>();
   readonly #commandResponses = new Set<Promise<void>>();
@@ -2724,6 +2727,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
         this.#initialSettings,
         ...this.#catalogResponses.keys(),
         ...this.#authenticationResponses,
+        ...this.#keyRenewals,
         ...this.#modelServerResponses,
         ...this.#mcpServerResponses,
         ...this.#voiceResponses,
@@ -2943,6 +2947,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
       throw new Error("Runner has too many pending harness authentication requests");
     }
     const target = harnessAuthenticationTarget(message.request);
+    const responses = this.#options.agents.runtime.renewsKey(message.request)
+      ? this.#keyRenewals
+      : this.#authenticationResponses;
     const response = this.#options.agents.runtime
       .handleHarnessAuthentication(message.request, this.#signal)
       .catch((error: unknown) => ({
@@ -2960,8 +2967,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
           type: "runner.harness-authentication",
         });
       })
-      .finally(() => this.#authenticationResponses.delete(response));
-    this.#authenticationResponses.add(response);
+      .finally(() => responses.delete(response));
+    responses.add(response);
     void response.catch(() => this.#options.fail("Harness authentication response failed"));
   }
 

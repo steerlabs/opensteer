@@ -6,7 +6,7 @@ import { HarnessIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
   liveFolderNotice,
-  pccRunTakesFolder,
+  pccRunReturnsNamedFiles,
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "./shared-computer-notice.js";
@@ -21,26 +21,27 @@ describe("sharedComputerEnvironment", () => {
 });
 
 describe("sharedComputerNotice", () => {
-  it("says how a heavy command waits its turn, and names a worker only where one can be had", () => {
+  it("says how a heavy command waits its turn where `pcc run` is off or an older one", () => {
     const alone = sharedComputerNotice(false, false);
-    expect(alone).toContain("`flock -o /tmp/heavy <command>`");
+    expect(alone).toContain("`flock -o ~/.heavy <command>`");
     expect(alone).toContain("exit code 137");
     expect(alone).not.toContain("pcc run");
-    const shared = sharedComputerNotice(true, false);
-    expect(shared).toContain("`flock -o /tmp/heavy <command>`");
-    expect(shared).toContain("with this computer's files");
-    expect(shared).not.toContain("on a copy of this project");
+    // Older tools bring changes home by themselves, so these words would be wrong there.
+    expect(sharedComputerNotice(true, false)).toBe(alone);
   });
 
-  it("names one command for heavy work where the computer's pcc run takes the folder along", () => {
-    for (const workers of [false, true]) {
-      const notice = sharedComputerNotice(workers, true);
-      expect(notice).toContain("`pcc run -- <command>`");
-      expect(notice).toContain("with its installed packages");
-      expect(notice).toContain("Name each /tmp file it needs");
-      expect(notice).toContain("exit code 137");
-      expect(notice).not.toContain("flock");
-    }
+  it("says what comes back from another computer, and what to do when none is to be had", () => {
+    const notice = sharedComputerNotice(true, true);
+    expect(notice).toContain("`pcc run -- <command>`");
+    expect(notice).toContain("with its installed packages");
+    expect(notice).toContain("come back only if named: `pcc run --bring dist -- ");
+    expect(notice).toContain("Name each /tmp file it needs");
+    expect(notice).toContain("exit code 137");
+    expect(notice).toContain("Exit 75: nothing ran. Don't wait, use `flock -o ~/.heavy <command>`");
+  });
+
+  it("names no other computer where the person has them off", () => {
+    expect(sharedComputerNotice(false, true)).toBe(sharedComputerNotice(false, false));
   });
 
   it("keeps its own words where there is anything but a short text", () => {
@@ -78,15 +79,15 @@ describe("sharedComputerNotice", () => {
       const file = join(folder, "live.md");
       const words = "One folder on all machines, not a copy.";
       for (const workers of [false, true]) {
-        for (const takesFolder of [false, true]) {
-          const before = sharedComputerNotice(workers, takesFolder);
+        for (const named of [false, true]) {
+          const before = sharedComputerNotice(workers, named);
           rmSync(file, { force: true });
           expect(liveFolderNotice(file)).toBeUndefined();
-          expect(sharedComputerNotice(workers, takesFolder, liveFolderNotice(file))).toBe(before);
+          expect(sharedComputerNotice(workers, named, liveFolderNotice(file))).toBe(before);
           writeFileSync(file, "\n");
-          expect(sharedComputerNotice(workers, takesFolder, liveFolderNotice(file))).toBe(before);
+          expect(sharedComputerNotice(workers, named, liveFolderNotice(file))).toBe(before);
           writeFileSync(file, `${words}\n`);
-          const notice = sharedComputerNotice(workers, takesFolder, liveFolderNotice(file));
+          const notice = sharedComputerNotice(workers, named, liveFolderNotice(file));
           expect(notice).toContain(words);
           expect(notice).toContain("One person's tasks share this computer");
           expect(notice).not.toMatch(
@@ -100,39 +101,29 @@ describe("sharedComputerNotice", () => {
   });
 
   it("names the memory option for a known need and asks the agent to report it", () => {
-    for (const workers of [false, true]) {
-      const notice = sharedComputerNotice(workers, true);
-      expect(notice).toContain("pcc run --memory-gib 32 -- <command>");
-      expect(notice).toContain("pcc run --help");
-      expect(notice).toContain("pcc status");
-      expect(notice).toContain("8 GiB");
-      expect(notice).toContain("serial");
-      expect(notice).toContain("tell the person");
-      expect(notice).toContain("except to a file also changed here");
-    }
+    const notice = sharedComputerNotice(true, true);
+    expect(notice).toContain("pcc run --memory-gib 32 -- <command>");
+    expect(notice).toContain("pcc status");
+    expect(notice).toContain("tell the person");
     expect(sharedComputerNotice(true, false)).not.toContain("--memory-gib");
   });
 
   it("sends small type checks away only where another computer is to be had", () => {
-    // Without one, pcc run lets them wait here for one another.
     expect(sharedComputerNotice(true, true)).toContain("A type check, a build");
     expect(sharedComputerNotice(true, true)).toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).not.toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).toContain("a large typecheck");
-    expect(sharedComputerNotice(false, true)).toContain("16 GB");
-    expect(sharedComputerNotice(false, true)).toContain("pnpm -r --workspace-concurrency=1");
-    expect(sharedComputerNotice(false, true)).toContain(
-      "If extra computers are off, it waits its turn here",
-    );
   });
 
   it("goes by what the computer has, because an old one keeps its pcc for months", () => {
     const directory = mkdtempSync(join(tmpdir(), "guest-"));
     try {
-      writeFileSync(join(directory, "pcc.py"), "");
-      expect(pccRunTakesFolder(directory)).toBe(false);
+      expect(pccRunReturnsNamedFiles(directory)).toBe(false);
+      writeFileSync(join(directory, "pcc.py"), 'run.add_argument("--clean")');
       writeFileSync(join(directory, "pcc_run.py"), "");
-      expect(pccRunTakesFolder(directory)).toBe(true);
+      expect(pccRunReturnsNamedFiles(directory)).toBe(false);
+      writeFileSync(join(directory, "pcc.py"), 'run.add_argument("--bring")');
+      expect(pccRunReturnsNamedFiles(directory)).toBe(true);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }
@@ -140,8 +131,8 @@ describe("sharedComputerNotice", () => {
 
   it.each([false, true])(
     "says in a few lines what is different here (new pcc run: %s)",
-    (takesFolder) => {
-      const notice = sharedComputerNotice(true, takesFolder);
+    (named) => {
+      const notice = sharedComputerNotice(true, named);
       for (const fact of [
         "systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`",
         "`ttyd -W -O -i 127.0.0.1 ",
@@ -150,13 +141,15 @@ describe("sharedComputerNotice", () => {
         "cron and timers do not wake it",
         "http://localhost:5173",
         "`docker` needs `sudo`",
+        'Xvfb :$N -screen 0 1280x800x24 & echo "DISPLAY=:$N, process $!"`',
+        "End only yours: `kill PROCESS`",
         "Over 20 agents at once? First `pcc size big`.",
         "`pkill node` ends others' programs too",
       ])
         expect(notice).toContain(fact);
       expect(notice).not.toContain("cannot reach localhost");
       // Every Run on the computer reads it.
-      expect(notice.length).toBeLessThan(1_650);
+      expect(notice.length).toBeLessThan(1_950);
     },
   );
 

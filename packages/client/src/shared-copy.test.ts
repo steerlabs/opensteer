@@ -17,7 +17,8 @@ it("uses the approved names in shared customer copy", () => {
     for (const [id, value] of Object.entries(copy)) {
       if (
         /\bOpensteer Account\b/u.test(value) ||
-        /\b(?:external agents?|outside agents?|device data|live tabs)\b/iu.test(value)
+        // "Files outside Agent home" names the folder, not somebody else's agent.
+        /\b(?:external agents?|outside agents?(?! home\b)|device data|live tabs)\b/iu.test(value)
       )
         violations.push(`${id}: ${value}`);
     }

@@ -171,6 +171,31 @@ async function harness(
 /** What Stop names: the switch or the copying a person's app shows. */
 const shown = (state: MemoryMainComputerState) => mainComputerStatus(state.row)!.startedAt;
 
+it("says that Opensteer stayed when the Account refuses a move at its start", async () => {
+  const { change, state, account, steps, writes } = await harness();
+  const begin = vi
+    .spyOn(account, "beginTransfer")
+    .mockRejectedValue(
+      new AccountRequestError({ request: "Transfer begin returned HTTP 409", status: 409 }),
+    );
+  await change.start(mac);
+  await change.idle({ attempts: 1 });
+  expect(mainComputerStatus(state.row)).toMatchObject({
+    state: "ok",
+    change: null,
+    stayed: { reason: "write-failed" },
+  });
+  // Nothing paused, nothing written, and it isn't asked again.
+  expect([steps, writes, state.row!.sealedAt]).toEqual([[], [], null]);
+  expect(begin).toHaveBeenCalledTimes(1);
+
+  begin.mockRestore();
+  await change.start(mac);
+  await change.idle();
+  expect(mainComputerStatus(state.row)).not.toHaveProperty("stayed");
+  expect(account.transfer?.state).toBe("ready");
+});
+
 describe("a move whose files travel first", () => {
   const cloud = { kind: "cloud-computer", computerId: "cc_1" } as const;
   /** The copies as the targets' computers bring them on. */

@@ -1,6 +1,7 @@
 import type {
   CloudComputerPreparationStep,
   CloudComputerReasonCode,
+  CloudComputerView,
   LinuxWorkspace,
 } from "./cloud-computers.js";
 
@@ -13,6 +14,8 @@ const linuxErasure =
 const linuxDeletionWarning = `${linuxErasure} Save any work you need to another computer first.`;
 const deletionBilling =
   "The Cloud Computer’s subscription is cancelled, normally within a minute, and won’t renew. The rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.";
+const saveBeforeDeleting =
+  "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.";
 const deletionCopy =
   "We delete your Cloud Computer, its disks and their copies. This takes a while.";
 const deletionPaymentDetails =
@@ -121,7 +124,10 @@ export const cloudComputerCopy = {
   "cloud.personal.suspend":
     "Suspend Opensteer and stop all work on this Cloud Computer. To keep your other devices connected, choose Shut down instead.",
   "cloud.personal.suspendConfirm":
-    "This stops running work, closes sessions and erases all extra computers. You can lose unsaved work. Connected agents lose access until you resume.",
+    "This stops running work, closes sessions and erases any extra computers. You can lose unsaved work. Connected agents lose access until you resume.",
+  // For a computer that has no extra ones.
+  "cloud.personal.suspendConfirmAlone":
+    "This stops running work and closes sessions. You can lose unsaved work. Connected agents lose access until you resume.",
   "cloud.personal.delete":
     "Your Ubuntu computer, its installed apps, files and extra computers will be deleted. Save any work you need to another computer first.",
   "cloud.plan.restart": "Restart subscription",
@@ -164,7 +170,7 @@ export const cloudComputerCopy = {
   "cloud.point.ip.detail": "Your agents can use websites there while your computer is off.",
   "cloud.point.backup.title": "A saved copy of each disk",
   "cloud.point.backup.detail":
-    "If something breaks, Opensteer support can bring back its files and apps as they were in that copy.",
+    "Opensteer saves copies of its disks, but can’t promise to bring anything back from one. Keep a copy of important work elsewhere, too.",
   "cloud.point.mac.title": "Your computer can join it",
   "cloud.point.mac.detail":
     "Add your computer as one of its devices, with its own browser and apps.",
@@ -255,7 +261,8 @@ export const cloudComputerCopy = {
   "cloud.deleting": "Deleting…",
   "cloud.delete.title": "Delete Cloud Computer?",
   "cloud.delete.body": `${linuxDeletionWarning} ${deletionDetails}`,
-  "cloud.delete.given": `${deletionCopy} This can’t be undone. Your Opensteer account stays.`,
+  "cloud.delete.saveFirst": saveBeforeDeleting,
+  "cloud.delete.given": `${saveBeforeDeleting} ${deletionCopy} This can’t be undone. Your Opensteer account stays.`,
   "cloud.delete.givenWithAccount": deletionCopy,
   "cloud.delete.linux": linuxDeletionWarning,
   "cloud.delete.details": deletionDetails,
@@ -325,10 +332,10 @@ export const cloudComputerCopy = {
   "cloud.lapse.deletes.app": `We can delete the computer, its disks and their copies from {date}. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   // Opensteer moved to another computer: why it is off, and how long it waits.
   "cloud.left.reason": "Opensteer moved to another computer.",
-  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its {kept} as you left them. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
+  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with whatever {kept} are still on it. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   "cloud.left.kept.app": `It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   "cloud.left.kept.given":
-    "Resume is only available during free use. If you resume, Opensteer can move back to it, with its {kept} as you left them. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
+    "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever {kept} are still on it. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   "cloud.given.removal":
     "It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   // An operator gave it, and nobody pays for it.
@@ -473,6 +480,19 @@ export function personalComputerPower(workspace: LinuxWorkspace, canRestart = fa
   };
 }
 
+/**
+ * What suspending ends. Extra computers are named unless this one is known to have none: its
+ * workspace says so, or it was given and hasn't opened yet. An unread workspace still warns.
+ */
+export function cloudComputerSuspendWarning(computer: CloudComputerView): string {
+  if (!computer.personalLinux) return cloudWords("cloud.suspend.body");
+  const workspace = computer.status === "ready" ? computer.workspace : undefined;
+  const alone = workspace
+    ? workspace.workerLimit === 0 && workspace.activeWorkers === 0
+    : computer.given === true && computer.status !== "ready";
+  return cloudWords(alone ? "cloud.personal.suspendConfirmAlone" : "cloud.personal.suspendConfirm");
+}
+
 /** Hide an old observation when another setting or newer state takes priority. */
 export function linuxIdleBlockerDetail(
   workspace: LinuxWorkspace,
@@ -547,13 +567,14 @@ export function cloudComputerLapseSentence(
     readonly given?: true | undefined;
     readonly lapseDeletesAt?: string | undefined;
     readonly left?: true | undefined;
+    readonly noBrowser?: true | undefined;
     readonly ownBrowser?: true | undefined;
   },
   day: (iso: string) => string,
 ): string | null {
   if (!computer.lapseDeletesAt) return null;
-  // Its own browser ended when Opensteer left, so only its files are as they were.
-  const kept = computer.ownBrowser ? "files" : "browser and files";
+  // Its own browser ended when Opensteer left, or it had none: only its files are as they were.
+  const kept = computer.ownBrowser || computer.noBrowser ? "files" : "browser and files";
   if (computer.canReturn)
     return cloudWords("cloud.left.kept.given", { date: day(computer.lapseDeletesAt), kept });
   if (computer.given)

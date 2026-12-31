@@ -22,7 +22,7 @@ const grantByScope: Readonly<Record<string, ConsentGrant>> = {
   offline_access: { icon: "key", text: "Stay signed in until you sign out" },
   [browserAppScope]: {
     icon: "cloud",
-    text: "Open and use your cloud browser, signed in to your sites as you left it",
+    text: "Open and use your cloud browser, with the sites you’re signed in to there",
   },
   "deployments:read": { icon: "stack", text: "See your Opensteer" },
   "deployments:write": { icon: "plus", text: "Set up and change your Opensteer" },
