@@ -14426,7 +14426,7 @@ it.each([true, false])(
       await runtime.handleCommand(command, { send: async () => undefined });
       await waitUntil(() => driver.contexts.length === 1);
       for (const words of [
-        "The computer sleeps when",
+        "The computer can sleep",
         "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
       ])
         expect(driver.contexts[0]!.machineAccessNotice?.includes(words)).toBe(cloudComputer);
