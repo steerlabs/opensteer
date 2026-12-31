@@ -1454,8 +1454,7 @@ describeStore("limits that have ended by the time they are reported", (it) => {
   );
 
   it.for([
-    ["within the rollover grace", 1_000],
-    ["later than that", 60_000],
+    ["a minute after it", 60_000],
     ["just under an hour after it", 29.5 * 60_000],
   ] as const)(
     "count the same when a reading names a reset that passed after the failure (%s)",
@@ -1500,6 +1499,32 @@ describeStore("limits that have ended by the time they are reported", (it) => {
       );
     },
   );
+
+  it("wait for the rollover grace of a reset that a reading names within it", async ({
+    storeFixture: f,
+  }) => {
+    const task = await standingTask(f, "reading-in-grace");
+    const { id } = (await task.runs()).at(-1)!;
+    const now = Date.now();
+    await f.database
+      .updateTable("runs")
+      .set({ createdAt: new Date(now - 3_000) })
+      .where("id", "=", id)
+      .execute();
+    await task.fail(id, { endedAt: now - 2_000 });
+    await backfillUsageLimitResetAt(f.database, {
+      environmentId: task.environmentId,
+      harnessInstanceId: task.harnessInstance.id,
+      usage: {
+        limitReached: false,
+        observedAt: iso(now - 1_500),
+        windows: [{ label: "5h", resetsAt: iso(now - 1_000), usedPercent: 100 }],
+      },
+    });
+    expect((await task.read()).usageLimitResetAt!.getTime()).toBe(now - 1_000 + usageResetGraceMs);
+    expect(await schedulerPass(f, task)).toBe(false);
+    expect(await task.runs()).toHaveLength(1);
+  });
 
   it("keep the reset a reading names over an hour after the failure, and count what follows", async ({
     storeFixture: f,

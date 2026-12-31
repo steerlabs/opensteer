@@ -17,11 +17,7 @@ import {
   type UsageLimitRecoveryPolicy,
   type UserId,
 } from "@opensteer/core";
-import {
-  usageLimitResumesAt,
-  usageResetGraceMs,
-  type HarnessObservedUsage,
-} from "@opensteer/protocol";
+import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/protocol";
 import { sql, type Expression, type Kysely, type Transaction } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import { getHarnessCatalog } from "./harness-store.js";
@@ -727,9 +723,9 @@ const immediateRepeatSpanMs = 60 * 60_000;
 /**
  * Gives tasks that failed without a reset time the one their account's own reading reports: the
  * last of the exhausted windows that stop the model each task uses, dated against when the Home
- * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`). For a recent
- * failure, a reset that has passed as the reading arrives ends the limit as of that failure, so its
- * immediate repeat counts.
+ * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`). Until
+ * that grace is over the task waits for it. Once it is over as the reading arrives, a recent failure
+ * ends the limit as of that failure, so its immediate repeat counts.
  */
 export async function backfillUsageLimitResetAt(
   database: Kysely<DatabaseSchema>,
@@ -799,7 +795,7 @@ export async function backfillUsageLimitResetAt(
         return false;
       const now = Date.now();
       const { completedAt } = current.run;
-      if (resetMs - usageResetGraceMs <= now) {
+      if (resetMs <= now) {
         if (!completedAt || (await immediateRepeatsSpent(tx, runId))) return false;
         if (now - completedAt.getTime() <= immediateRepeatSpanMs) {
           if (completedAt.getTime() <= runDispatchedMs(current.run)) return false;

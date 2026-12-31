@@ -1710,19 +1710,38 @@ integration("Host vertical slice", () => {
             .where("threadId", "=", thread.id)
             .orderBy("runOrdinal")
             .execute();
-        /** The reading taken as the Run at `index` failed, told a moment later. */
+        /** Dispatched, failed, reset and told of it, a minute apart, for the Run at `index`. */
         const read = async (index: number) => {
           await waitForCondition(async () => (await runs())[index]?.status === "failed");
-          if (byReading)
-            await backfillUsageLimitResetAt(runtime!.store.database, {
-              environmentId,
-              harnessInstanceId: harness.id,
-              usage: {
-                limitReached: false,
-                observedAt: new Date(Date.now() - 1_000).toISOString(),
-                windows: [{ label: "5h", resetsAt: new Date().toISOString(), usedPercent: 100 }],
-              },
-            });
+          if (!byReading) return;
+          const { database } = runtime!.store;
+          const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+          const { id } = await database
+            .selectFrom("runs")
+            .select("id")
+            .where("threadId", "=", thread.id)
+            .orderBy("runOrdinal", "desc")
+            .limit(1)
+            .executeTakeFirstOrThrow();
+          await database
+            .updateTable("runs")
+            .set({ createdAt: ago(3), completedAt: ago(2) })
+            .where("id", "=", id)
+            .execute();
+          await database
+            .updateTable("runAttempts")
+            .set({ dispatchedAt: ago(3) })
+            .where("runId", "=", id)
+            .execute();
+          await backfillUsageLimitResetAt(database, {
+            environmentId,
+            harnessInstanceId: harness.id,
+            usage: {
+              limitReached: false,
+              observedAt: ago(1.5).toISOString(),
+              windows: [{ label: "5h", resetsAt: ago(1).toISOString(), usedPercent: 100 }],
+            },
+          });
         };
         await read(0);
         const repaired = await repairedExecution;
