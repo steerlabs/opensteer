@@ -39,7 +39,8 @@ import {
 } from "@opensteer/client/host";
 import { TranscriptMessage } from "./agent-activity.js";
 import { useStagedAttachments } from "./attachments/use-staged-attachments.js";
-import { ComposerEditor, type ComposerEditorControl } from "./composer-editor.js";
+import type { ComposerEditorControl } from "./composer-editor.js";
+import { ComposerField } from "./composer-field.js";
 import { personalReferenceCandidates, useReferencePicker } from "./composer-reference-picker.js";
 import { Icon, type IconName } from "./icon.js";
 import { EditedMark } from "./message-revisions.js";
@@ -894,7 +895,7 @@ function InPlaceEditor({
       <InlineFailure>{added.notice}</InlineFailure>
       <div className="waiting-edit__entry">
         {picker.list}
-        <ComposerEditor
+        <ComposerField
           autoFocus
           className="waiting-edit__field"
           fieldAttributes={{
