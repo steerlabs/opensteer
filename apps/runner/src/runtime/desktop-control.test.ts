@@ -83,7 +83,7 @@ it("says on /idle and /hold when only automation scripts have run", async () => 
   }
 });
 
-it("sleeps only under a hold, takes nothing until the wake or a release, and sees the wake by itself", async () => {
+it("sleeps only under a hold, takes nothing until the wake or a release, and sees the wake or that none came by itself", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance", "Date"] });
   let slept = 0;
   uptime.mockImplementation(() => (performance.now() + slept) / 1000);
@@ -118,7 +118,7 @@ it("sleeps only under a hold, takes nothing until the wake or a release, and see
     expect(await post("/hold")).toBe(204);
     expect(await post("/sleep")).toBe(204);
     // However long the hypervisor takes, and whoever sets the clock meanwhile.
-    vi.advanceTimersByTime(20 * 60_000);
+    vi.advanceTimersByTime(14 * 60_000);
     vi.setSystemTime(Date.now() + 60_000);
     vi.advanceTimersByTime(250);
     expect(control.held()).toBe(true);
@@ -130,6 +130,14 @@ it("sleeps only under a hold, takes nothing until the wake or a release, and see
     expect(said).toEqual(["sleep", "wake", "sleep", "wake"]);
     expect(await post("/release")).toBe(204);
     expect(said).toHaveLength(4);
+    // Awake for so long that nobody will come any more.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(15 * 60_000 - 250);
+    expect(control.held()).toBe(true);
+    vi.advanceTimersByTime(250);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "wake", "sleep", "wake", "sleep", "wake"]);
   } finally {
     control.close();
     vi.useRealTimers();

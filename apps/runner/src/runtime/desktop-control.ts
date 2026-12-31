@@ -31,6 +31,9 @@ export type DesktopRunnerReady = z.infer<typeof DesktopRunnerReadySchema>;
 
 // Covers the desktop’s final activity read and its 30-second shutdown deadline.
 const holdMs = 40_000;
+// So long awake without having slept, nobody will release it any more: a hypervisor gives up its
+// suspend after five minutes. The clock this counts on stands still while the computer sleeps.
+const sleeplessMs = 15 * 60_000;
 /**
  * Grows by as long as the computer slept, and by nothing else: this process's own clock stands
  * still meanwhile, and nobody sets the one that counts since the computer's start.
@@ -117,11 +120,12 @@ export async function startDesktopRunnerControl(
     if (power && request.url === "/sleep" && held()) {
       clearInterval(sleeping);
       const before = slept();
+      const since = performance.now();
       // Whoever asked for the sleep releases it, also when none came: how long a hypervisor takes
       // to freeze a computer nobody can say. After the wake it asks the Account first, on a network
       // that is only coming back, so the Runner sees by itself that it slept.
       sleeping = setInterval(() => {
-        if (slept() - before > 2_000) release();
+        if (slept() - before > 2_000 || performance.now() - since >= sleeplessMs) release();
       }, 250);
       sleeping.unref();
       void power.sleep().then(
