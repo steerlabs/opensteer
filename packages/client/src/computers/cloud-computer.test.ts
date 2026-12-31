@@ -780,7 +780,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     expect(left).toMatchObject({ left: true, canResubscribe: true, canResume: false });
     expect(left.status.reason).toBe("Opensteer moved to another computer.");
     expect(left.lapse).toBe(
-      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
+      "It’s kept until Jan 8, 2027. Restart the subscription before then and Opensteer moves back to it, with whatever browser and files are still on it. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. If your Cloud Computer includes a Linux workspace (Ubuntu), its files, installed software and extra computers are deleted too.",
     );
   });
 
@@ -845,7 +845,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     for (const fields of [{ canResubscribe: true }, { given: true, canReturn: true }] as const) {
       const { lapse, browserIp } = cloudComputerDetail({ ...left, ...fields }, "en-US");
       expect(browserIp).toBeNull();
-      expect(lapse).toContain("back to it, with its files as you left them.");
+      expect(lapse).toContain("back to it, with whatever files are still on it.");
       expect(lapse).not.toContain("browser");
     }
   });
@@ -885,7 +885,7 @@ describe("what the Account reports about a Cloud Computer", () => {
     const left = cloudComputerDetail({ ...given, canReturn: true }, "en-US");
     expect(left.canResume).toBe(true);
     expect(left.lapse).toBe(
-      "Resume is only available during free use. If you resume, Opensteer can move back to it, with its browser and files as you left them. You can ask for your files until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
+      "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever browser and files are still on it. You can ask for your files until January 8, 2027 at 12:00 UTC. After that, we can delete the computer, its disks and their copies. This takes a while.",
     );
     // An operator holds it, or an earlier Account doesn't know how.
     const held = cloudComputerDetail(given, "en-US");
