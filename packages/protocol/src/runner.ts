@@ -1676,6 +1676,12 @@ export const runnerPlannedStopCapability = "runner-planned-stop-v1" as const;
 /** A stop for a Runner update, only when both peers understand the reason. */
 export const runnerUpdateStopCapability = "runner-update-stop-v1" as const;
 
+/**
+ * The Runner takes another key for an account it already holds one for as a bare `submit`, which
+ * is no work: it keeps no computer awake and changes nothing that would have to be read again.
+ */
+export const keyRenewalCapability = "key-renewal-v1" as const;
+
 export const RunnerStoppingSchema = z.strictObject({
   ...fencedMessageBase,
   requestId: CorrelationIdSchema,

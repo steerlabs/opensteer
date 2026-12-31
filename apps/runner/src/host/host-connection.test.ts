@@ -3470,6 +3470,43 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("counts a sign-in under way, and not another key for the same account", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const answer = Promise.withResolvers<never>();
+    const handled = vi
+      .spyOn(runner.runtime, "handleHarnessAuthentication")
+      .mockReturnValue(answer.promise);
+    const renews = vi.spyOn(runner.runtime, "renewsKey").mockReturnValue(true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const submit = {
+        type: "host.harness-authentication",
+        request: {
+          action: "submit",
+          driverKind,
+          harnessInstanceId: createId("harnessInstance"),
+          value: "key",
+        },
+      };
+      host.send(1, { ...submit, requestId: "renewal" });
+      await vi.waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(runner.connection.idleForUpdate()).toBe(true));
+      renews.mockReturnValue(false);
+      host.send(1, { ...submit, requestId: "sign-in" });
+      await vi.waitFor(() => expect(handled).toHaveBeenCalledTimes(2));
+      expect(runner.connection.idleForUpdate()).toBe(false);
+    } finally {
+      answer.reject(new Error("over"));
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("counts a file somebody opens there, and not the building of an interface", async () => {
     const host = await fakeAgentsHost({ acceptsHomeFiles: true });
     const runner = engineRecheckRunner(host.url, () => true);

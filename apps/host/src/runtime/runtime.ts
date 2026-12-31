@@ -29,6 +29,7 @@ import {
   attemptStopStateCapability,
   CorrelationIdSchema,
   pluginSyncCapability,
+  runnerUpdateStopCapability,
   triggerStopGenerationCapability,
 } from "@opensteer/protocol";
 import {
@@ -70,6 +71,7 @@ import {
   endUnfoundedBackgroundWork,
   followEngineModel,
   mainRunnerEnvironment,
+  type PendingCommandRow,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
@@ -4866,9 +4868,34 @@ export async function createHostRuntime(
         // Observation cannot fail registration or convergence after its commit.
       }
     }
+    // Only a Cloud Computer's Runner says it.
+    const sleepsWhenIdle = (environmentId: EnvironmentId) =>
+      runners
+        .identityForEnvironment(environmentId)
+        ?.capabilities.includes(runnerUpdateStopCapability) === true;
+    // Read from what could start now, so whatever held a message needs to tell nobody that it ended.
+    let startable: readonly PendingCommandRow[] = [];
+    const awaited = () =>
+      new Set(
+        startable.flatMap(({ environmentId, runHarnessInstanceId: account }) =>
+          environmentId &&
+          account &&
+          runners.harnessWait(environmentId, account)?.status === "authentication-required"
+            ? [account]
+            : [],
+        ),
+      );
+    let lastAwaited: ReadonlySet<HarnessInstanceId> = new Set();
+    const onStartable = (commands: readonly PendingCommandRow[]) => {
+      startable = commands;
+      const before = lastAwaited;
+      lastAwaited = awaited();
+      if ([...lastAwaited].some((id) => !before.has(id))) catalogConvergence?.wake();
+    };
     // Single per-environment owner for desired-profile reconciliation across
     // startup (selective and legacy), administration mutations, and recovery.
     administrationCatalogs = new HarnessCatalogReconciliationOwner({
+      sleepsWhenIdle,
       catalogs: harnessCatalogs,
       reconcileTimeoutMs: harnessCatalogCaptureTimeoutMs,
       runners,
@@ -4888,6 +4915,8 @@ export async function createHostRuntime(
         administrationCatalogs!.ensureReconciled(environmentId, signal),
       runners,
       captureTimeoutMs: harnessCatalogCaptureTimeoutMs,
+      sleepsWhenIdle,
+      awaited,
       connectedEnvironmentIds: async () => {
         return (await store.listEnvironments())
           .map((environment) => environment.id)
@@ -5090,6 +5119,8 @@ export async function createHostRuntime(
         void naming?.request(threadId);
       },
       askToSignIn: async (runId, account) => {
+        // The message may wait for an answer that nobody has looked at for a long time.
+        catalogConvergence?.wake();
         try {
           return await openHomeAuthAsk(runId, "signed-out", { account });
         } catch (error) {
@@ -5123,7 +5154,10 @@ export async function createHostRuntime(
     let reportDispatchError: (error: unknown, commandId: string) => void = (error, commandId) =>
       console.error("Runner command dispatch failed", commandId, error);
     const coordinator = new ExecutionCoordinator({
-      ...(managedWorkspace ? { onPending: managedWorkspace.onPending } : {}),
+      onPending: (commands, signal) => {
+        onStartable(commands);
+        managedWorkspace?.onPending(commands, signal);
+      },
       dispatcher,
       dispatcherId: `host:${process.pid}`,
       maxConcurrentDispatches: config.maxConcurrentDispatches,
@@ -6803,7 +6837,7 @@ export async function createHostRuntime(
                 .then(() => naming?.reconcile())
                 .catch(reportThreadNamingError);
             }
-            included?.wake();
+            included?.renewed();
           },
           onAiPlansOff: (plans) => {
             if (plans.join() === aiPlansOff.join()) return;

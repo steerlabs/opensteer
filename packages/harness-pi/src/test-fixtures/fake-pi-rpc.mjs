@@ -447,6 +447,19 @@ function availableModels() {
     }));
   }
   return [
+    ...(scenario === "included"
+      ? [
+          {
+            contextWindow: 200_000,
+            id: "claude-haiku-5-5",
+            input: ["text"],
+            maxTokens: 32_000,
+            name: "Claude Haiku 5.5",
+            provider: "anthropic",
+            reasoning: false,
+          },
+        ]
+      : []),
     {
       contextWindow: 200_000,
       id: "claude-opus-4-8",
