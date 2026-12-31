@@ -443,11 +443,14 @@ export function personalLinuxStatus(
     case "running":
       if (workspace.device === "online" && !workspace.connectionPendingUpdate)
         return { label: "Running", reason: cloudWords("cloud.personal.ready"), tone: "good" };
-      if (workspace.device === "available" || workspace.device === "expired")
+      if (
+        !workspace.connectionPendingUpdate &&
+        (workspace.device === "available" || workspace.device === "expired")
+      )
         return {
           label: "Finish connecting",
           reason:
-            "Ubuntu is running. Review the connection in Cloud Computer settings to run tasks here.",
+            "Ubuntu is running. To try connecting again, choose Retry setup in Cloud Computer settings or on the Opensteer website.",
           tone: "attention",
         };
       if (workspace.device === "offline")

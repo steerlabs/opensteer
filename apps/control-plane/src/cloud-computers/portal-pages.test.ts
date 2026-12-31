@@ -397,6 +397,31 @@ describe("Cloud Computer website pages", () => {
     expect(active).not.toContain("If your Cloud Computer includes a Linux workspace (Ubuntu)");
   });
 
+  it("offers another try at connecting only where the apps do, with what it allows", () => {
+    const consent = words(cloudWords("cloud.personal.retryConfirm"));
+    for (const device of ["available", "expired"] as const) {
+      const html = linux("running", { device }, true);
+      expect(html).toContain(">Retry setup</summary>");
+      expect(html).toContain(consent);
+      expect(html).toContain('name="action" value="connect">Allow and try again</button>');
+      expect(html).toContain(
+        "choose Retry setup in Cloud Computer settings or on the Opensteer website",
+      );
+    }
+    for (const html of [
+      linux("running", { device: "online" }, true),
+      linux("running", { device: "offline" }, true),
+      linux("running", { device: "connecting" }, true),
+      linux("running", { device: "expired", connectionPendingUpdate: true }, true),
+      linux("stopped", { device: "available" }, true),
+      linux("available", { device: "available" }, true),
+      linux("running", { device: "available" }),
+    ]) {
+      expect(html).not.toContain('value="connect"');
+      expect(html).not.toContain("Retry setup");
+    }
+  });
+
   it("offers sign-in with the price when signed out, and never a checkout form", () => {
     const body = cloudComputerLandingBody({
       account: null,

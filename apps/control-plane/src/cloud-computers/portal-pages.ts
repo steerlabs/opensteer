@@ -531,7 +531,7 @@ const linuxTitles = {
   failed: "Linux needs attention",
 } as const;
 
-/** Power only. Connection approvals and keys stay in the app. */
+/** Power, and another try at connecting a person's own Ubuntu. Keys stay in the app. */
 function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false): string {
   const { state, revision, activeWorkers, alwaysOn } = workspace;
   const power = personal ? personalComputerPower(workspace) : null;
@@ -557,7 +557,7 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
     notice: workspace.trafficNotice,
     tone: failed ? "warn" : pending ? "busy" : state === "running" ? "ok" : "muted",
   });
-  const form = (action: "start" | "stop", label: string) =>
+  const form = (action: "start" | "stop" | "connect", label: string) =>
     `<form method="post" action="${cloudComputerWorkspacePortalPath}">
       <input type="hidden" name="id" value="${escapeHtml(id)}">
       <input type="hidden" name="revision" value="${revision}">
@@ -587,6 +587,16 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
         <p class="lead"><strong>Save your work first.</strong> This closes programs and SSH sessions. You can lose unsaved work. Linux tasks wait until you start it again.</p>
         ${warning}${form("stop", "Confirm stop")}</details>`;
   }
+  // Where the apps offer it, and with their words.
+  const connect =
+    power &&
+    state === "running" &&
+    !workspace.connectionPendingUpdate &&
+    (workspace.device === "available" || workspace.device === "expired")
+      ? `<details class="confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.personal.retry"))}</summary>
+        <p class="lead">${escapeHtml(cloudWords("cloud.personal.retryConfirm"))}</p>
+        ${form("connect", "Allow and try again")}</details>`
+      : "";
   const appSetup = setup && workspace.device === "available" && !workspace.connectionPendingUpdate;
   const guide = personal
     ? ""
@@ -600,7 +610,7 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
   return `<section class="stack" aria-labelledby="linux-workspace">
     <h2 class="section-title" id="linux-workspace">${personal ? escapeHtml(cloudWords("cloud.personal.power")) : "Linux workspace"}</h2>
     ${personal ? note(linuxIdleBlockerDetail(workspace, true) ?? null) : `<ul class="panel">${status}</ul>`}
-    ${start}${stop}
+    ${connect}${start}${stop}
     <a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>
     <p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>
   </section>`;
