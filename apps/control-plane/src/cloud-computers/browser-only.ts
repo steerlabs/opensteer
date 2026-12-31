@@ -343,6 +343,17 @@ export class BrowserOnly {
       ? ({ refused: "computer" } as const)
       : this.access(accountId);
   }
+  /** Whether a browser of this kind goes with the person's Account, also while they are stopped. */
+  async has(accountId: ControlPlaneAccountId) {
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where("accountId", "=", accountId)
+      .where("browserOnly", "=", true)
+      .where("deletionRequestedAt", "is", null)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
   #erase(accountId: ControlPlaneAccountId) {
     return this.#db.transaction().execute(async (tx) => {
       const computer = await this.#computer(tx, accountId, true);

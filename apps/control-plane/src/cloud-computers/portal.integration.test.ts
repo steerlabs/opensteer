@@ -5,6 +5,7 @@ import { request as httpRequest } from "node:http";
 import { runInNewContext } from "node:vm";
 import {
   cloudComputerStripeWebhookPath,
+  CloudComputerIdSchema,
   cloudWords,
   ControlPlaneAccountIdSchema,
   type CloudComputerId,
@@ -23,10 +24,13 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { CloudComputerSecretCipher } from "./secret-cipher.js";
+import { portalDeleteAccountPath } from "../portal/portal.js";
 import { PortalSessionStore } from "../portal/portal-sessions.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { createControlPlaneServer } from "../server/server.js";
+import { newBrowserOnlyDeployment } from "./browser-fleet.js";
 import { loadCloudComputerConfig } from "./config.js";
+import { givenBilling } from "./given.js";
 import { cloudComputerPreparingRefreshSeconds } from "./portal-routes.js";
 import { CloudComputerStore } from "./store.js";
 import type { StripeBilling, StripeSubscription } from "./stripe.js";
@@ -773,6 +777,80 @@ integration("Cloud Computer website pages", () => {
     expect(refused.body).toContain(escapeHtml(cloudWords("cloud.reason.deleted")));
     expect(refused.body).toContain(escapeHtml(cloudWords("cloud.web.next.other")));
   });
+
+  it.each([
+    { browser: true, computer: false },
+    { browser: true, computer: true },
+    { browser: false, computer: true },
+    { browser: false, computer: false },
+  ])("says what an Account's deletion takes from somebody with %o", async (has) => {
+    const person = await signIn();
+    const neighbor = await signIn();
+    // Somebody else's browser is never said.
+    await giveOnlyBrowser(neighbor.id);
+    if (has.computer) await complete(person.id, randomUUID());
+    if (has.browser) await giveOnlyBrowser(person.id);
+    const before = await page(portalDeleteAccountPath, person);
+    expect(before.status).toBe(200);
+    expect(before.body.includes("Your cloud browser is deleted with it")).toBe(has.browser);
+    expect(before.body.includes("Your Cloud Computer is deleted with it")).toBe(has.computer);
+
+    const confirm = /name="confirm" value="([^"]+)"/u.exec(before.body)![1]!;
+    const after = await post(portalDeleteAccountPath, person, { confirm });
+    expect(after.status, after.body).toBe(200);
+    expect(after.body).toContain("Your Opensteer account is deleted");
+    expect(after.body.includes("Your cloud browser is being deleted too.")).toBe(has.browser);
+    expect(after.body.includes("finishing your Cloud Computer")).toBe(has.computer);
+    expect(await cloud.browserOnly.has(person.id)).toBe(false);
+    expect(await cloud.browserOnly.has(neighbor.id)).toBe(true);
+  });
+
+  it("says a stopped browser goes with the Account, and not one already deleted", async () => {
+    const person = await signIn();
+    const id = await giveOnlyBrowser(person.id);
+    const said = async () =>
+      (await page(portalDeleteAccountPath, person)).body.includes("Your cloud browser");
+    await database
+      .updateTable("cloudComputers")
+      .set({ state: "suspended", operatorSuspension: "stopped" })
+      .where("id", "=", id)
+      .execute();
+    expect(await said()).toBe(true);
+    await cloud.browserOnly.delete(person.id);
+    expect(await said()).toBe(false);
+  });
+
+  /** Somebody with a browser and no computer, as `BrowserOnly` writes them. */
+  async function giveOnlyBrowser(accountId: ControlPlaneAccountId) {
+    const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
+    const now = new Date();
+    await database
+      .insertInto("cloudComputers")
+      .values({
+        ...givenBilling(),
+        id,
+        accountId,
+        browserOnly: true,
+        state: "active",
+        billingStatus: "active",
+        bootstrapReceiptAt: now,
+        deploymentId: newBrowserOnlyDeployment(),
+        phase: "deleted",
+        tombstonedAt: now,
+        billingSettledAt: now,
+        generation: 1,
+        hostname: `${id.replace("_", "-")}.invalid`,
+        region: "none",
+        serverType: "none",
+        release: "{}",
+        billingCurrency: "usd",
+        readinessStartedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    return id;
+  }
 
   async function signIn() {
     const id = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);

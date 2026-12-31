@@ -603,7 +603,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
 
   async function renderAccount(reply: FastifyReply, session: PortalSession): Promise<string> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-    const { computers, opensteers } = await destinationFor(accountId);
+    const [{ computers, opensteers }, browser] = await Promise.all([
+      destinationFor(accountId),
+      dependencies.cloudComputers?.browserOnly.has(accountId) ?? false,
+    ]);
     const computer = computers?.find((candidate) => candidate.status !== "deleted");
     const plan = dependencies.cloudComputers?.plan;
     return sendBrowserPage(reply, {
@@ -611,6 +614,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         account: signedIn(session),
         ...(session.signInProvider ? { signInProvider: session.signInProvider } : {}),
         opensteer: opensteers.length > 1 ? "choose" : (opensteers[0] ?? null),
+        browser,
         connectPath: portalPersonalConnectPath,
         cloud:
           computer && plan
@@ -639,9 +643,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     again?: "failed" | "signed-in-again",
   ): Promise<string> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-    const [owned, computers, deletionView] = await Promise.all([
+    const [owned, computers, browser, deletionView] = await Promise.all([
       dependencies.store.ownedDeployments(accountId),
       dependencies.cloudComputers?.listForAccount(accountId) ?? [],
+      // `listForAccount` leaves out whoever has a browser and no computer.
+      dependencies.cloudComputers?.browserOnly.has(accountId) ?? false,
       dependencies.store.accountDeletionView(accountId),
     ]);
     const live = computers.filter((computer) => computer.status !== "deleted");
@@ -669,6 +675,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           .map((deployment) => deployment.name),
         cloudComputer: live.length > 0,
         given: live.length > 0 && live.every((computer) => computer.given),
+        browser,
       }),
       fonts,
       title: "Delete your account · Opensteer",
@@ -1115,6 +1122,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const live = ((await dependencies.cloudComputers?.listForAccount(accountId)) ?? []).filter(
           (computer) => computer.status !== "deleted",
         );
+        const browser = (await dependencies.cloudComputers?.browserOnly.has(accountId)) ?? false;
         try {
           await dependencies.accountDeletion.delete(accountId);
         } catch (error) {
@@ -1126,6 +1134,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         appendSetCookie(reply, clearSessionCookie());
         return sendBrowserPage(reply, {
           body: accountDeletedBody({
+            browser,
             cloudComputer: live.length > 0,
             given: live.length > 0 && live.every((computer) => computer.given),
           }),

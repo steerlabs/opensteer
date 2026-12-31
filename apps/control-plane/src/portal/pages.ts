@@ -997,6 +997,8 @@ export function accountBody(input: {
   readonly signInProvider?: AccountSignInProvider;
   /** The Opensteer the agents run on; null with none yet, `choose` with more than one. */
   readonly opensteer: Opensteer | "choose" | null;
+  /** The person has a browser that Opensteer runs for them, without a Cloud Computer. */
+  readonly browser?: boolean;
   readonly connectPath: (id: string) => string;
   readonly cloud: {
     readonly plan: string;
@@ -1012,7 +1014,10 @@ export function accountBody(input: {
       : ""
   }</span></div>`;
   let place: string;
-  if (input.opensteer === null) {
+  if (input.opensteer === null && input.browser) {
+    // They came for the browser alone, and have never heard of agents.
+    place = "";
+  } else if (input.opensteer === null) {
     place = `<div class="row"><span class="row__icon">${icon("laptop")}</span><span class="row__text"><span class="row__title">Your agents don’t run anywhere yet</span></span><span class="row__trailing"><a class="btn" href="/">Choose where</a></span></div>`;
   } else if (input.opensteer === "choose") {
     place = `<div class="row"><span class="row__icon">${icon("laptop")}</span><span class="row__text"><span class="row__title">Your agents run on more than one computer</span></span><span class="row__trailing"><a class="btn" href="/">Open Opensteer</a></span></div>`;
@@ -1028,7 +1033,7 @@ export function accountBody(input: {
   const cloud = input.cloud
     ? `<div class="row"><span class="row__icon">${icon("cloud")}</span><span class="row__text">${input.cloud.billingHref ? '<span class="row__detail">Plan</span>' : ""}<span class="row__title">${escapeHtml(input.cloud.plan)}${input.cloud.renews ? ` · ${escapeHtml(input.cloud.renews)}` : ""}</span><a class="row__detail" href="${escapeHtml(input.cloud.pageHref)}">Cloud Computer settings</a></span>${input.cloud.billingHref ? `<span class="row__trailing"><a class="btn" href="${escapeHtml(input.cloud.billingHref)}">Manage billing</a></span>` : ""}</div>`
     : "";
-  const leave = `<div class="panel"><div class="row"><span class="row__text"><span class="row__title">Sign out of this browser</span><span class="row__detail">Your phone and computers stay signed in.</span></span><span class="row__trailing"><form method="post" action="${escapeHtml(input.account.signOutAction)}"><button class="btn" type="submit">Sign out</button></form></span></div><div class="row"><span class="row__text"><span class="row__title">Delete account</span><span class="row__detail">You’ll see what goes before anything is deleted.</span></span><span class="row__trailing"><a class="btn btn--danger" href="${escapeHtml(input.deleteHref)}">Delete account…</a></span></div></div>`;
+  const leave = `<div class="panel"><div class="row"><span class="row__text"><span class="row__title">Sign out of this website</span><span class="row__detail">Your apps stay signed in, on every device.</span></span><span class="row__trailing"><form method="post" action="${escapeHtml(input.account.signOutAction)}"><button class="btn" type="submit">Sign out</button></form></span></div><div class="row"><span class="row__text"><span class="row__title">Delete account</span><span class="row__detail">You’ll see what goes before anything is deleted.</span></span><span class="row__trailing"><a class="btn btn--danger" href="${escapeHtml(input.deleteHref)}">Delete account…</a></span></div></div>`;
   return frame({
     title: "Account",
     content: `<div class="panel">${who}${place}${cloud}</div>${leave}`,
@@ -1117,6 +1122,8 @@ export function deleteAccountBody(input: {
   /** The person has their own Cloud Computer, which is deleted with the account. */
   readonly cloudComputer?: boolean;
   readonly given?: boolean;
+  /** The person has a browser that Opensteer runs for them, without a Cloud Computer. */
+  readonly browser?: boolean;
   /** True when Opensteer still runs on a computer, which can export a copy first. */
   readonly mainComputerCurrent?: boolean;
 }): string {
@@ -1171,6 +1178,15 @@ export function deleteAccountBody(input: {
           fact("x", "Your account itself is deleted at once.", "gone"),
         ]
       : []),
+    ...(input.browser
+      ? [
+          fact(
+            "x",
+            "Your cloud browser is deleted with it, including its tabs, bookmarks, history and sign-ins.",
+            "gone",
+          ),
+        ]
+      : []),
     fact("signOut", "Every device is signed out."),
   ];
   const again =
@@ -1200,14 +1216,17 @@ export function accountDeletedBody(
     /** A Cloud Computer was deleted with it; Opensteer finishes its deletion after the account. */
     readonly cloudComputer?: boolean;
     readonly given?: boolean;
+    /** So was a browser that Opensteer ran for the person, without a Cloud Computer. */
+    readonly browser?: boolean;
   } = {},
 ): string {
+  const browser = input.browser ? "Your cloud browser is being deleted too. " : "";
   return statusPageBody({
     detail: input.cloudComputer
       ? input.given
-        ? `${cloudWords("cloud.delete.givenWithAccount")} You can close this tab.`
-        : `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} ${cloudWords("cloud.deletion.copies")} ${cloudWords("cloud.delete.paymentDetails")} You can close this tab.`
-      : "You can close this tab.",
+        ? `${cloudWords("cloud.delete.givenWithAccount")} ${browser}You can close this tab.`
+        : `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} ${cloudWords("cloud.deletion.copies")} ${cloudWords("cloud.delete.paymentDetails")} ${browser}You can close this tab.`
+      : `${browser}You can close this tab.`,
     mark: "check",
     title: "Your Opensteer account is deleted",
     tone: "ok",
