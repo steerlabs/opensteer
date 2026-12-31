@@ -180,6 +180,30 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(() => arrivals("1", "2030-02-30")).toThrow(/PREVIEW_JSON/u);
     expect(() => arrivals("yes")).toThrow(/ARRIVALS_OFF/u);
     expect(arrivals("1", "2030-01-08")).toEqual(new Date("2030-01-08T00:00:00Z"));
+    expect(config.cloudComputers?.departuresFrom).toBeUndefined();
+    const departures = (flag: string, from?: string) =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_DEPARTURES_OFF: flag,
+        ...(from
+          ? {
+              OPENSTEER_CLOUD_COMPUTER_PREVIEW_JSON: JSON.stringify({
+                from,
+                contact: "help@example.com",
+                freeUntil: "2026-03-04",
+              }),
+            }
+          : {}),
+      }).cloudComputers;
+    expect(departures("", "2026-01-05")?.departuresFrom).toBeUndefined();
+    expect(departures("0")?.departuresFrom).toBeUndefined();
+    expect(() => departures("1")).toThrow(/PREVIEW_JSON/u);
+    expect(() => departures("yes")).toThrow(/DEPARTURES_OFF/u);
+    expect(departures("1", "2026-01-05")).toMatchObject({
+      departuresFrom: new Date("2026-01-05T00:00:00Z"),
+    });
+    // Neither setting turns the other on.
+    expect(departures("1", "2026-01-05")?.arrivalsFrom).toBeUndefined();
     expect(config.cloudComputers?.heartbeatUrl).toBeUndefined();
     const restoreRead = {
       database: "0001_initial",

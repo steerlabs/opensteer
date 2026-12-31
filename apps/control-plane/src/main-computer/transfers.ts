@@ -92,6 +92,8 @@ export type TransferClaimer =
  * a target.
  */
 export interface TransferCloudComputers {
+  /** Whether this Deployment has to stay on its Cloud Computer (`cloudDepartureClosed`). */
+  departureClosed?(tx: Tx, deploymentId: DeploymentId): Promise<boolean>;
   /** Whether `computerId` is this account's computer waiting to adopt this Deployment. */
   isAdoptingTarget(
     tx: Tx,
@@ -283,6 +285,7 @@ export class DeploymentTransferService {
           "That Cloud Computer is not waiting for this Opensteer",
           "main-computer-target-unavailable",
         );
+      if (request.target.kind === "device") await this.#requireDeparture(tx, current.id);
       // The target fetches the archive at the Deployment's Connect address; without one no claim
       // could succeed and the source would stay sealed for nothing. Its tunnel comes up on its own,
       // so this computer asks again later rather than taking it as a no.
@@ -533,6 +536,15 @@ export class DeploymentTransferService {
     });
   }
 
+  /** Refuses a move to a computer of the owner's own that has not begun (`departureClosed`). */
+  async #requireDeparture(tx: Tx, deploymentId: DeploymentId): Promise<void> {
+    if (await this.#cloudComputers?.departureClosed?.(tx, deploymentId))
+      throw refusal(
+        "Moving Opensteer to your own computer isn't available for this Cloud Computer.",
+        "main-computer-target-unavailable",
+      );
+  }
+
   /** "Start new": removes a lost Opensteer once its main computer's lease has lapsed. */
   abandon(
     accountId: ControlPlaneAccountId,
@@ -542,6 +554,8 @@ export class DeploymentTransferService {
     return abandonDeployment(this.#database, accountId, deploymentId, {
       ...(connectLifecycle ? { connectLifecycle } : {}),
       ...(this.#freshBoot ? { freshBoot: this.#freshBoot } : {}),
+      departureClosed: async (tx, id) =>
+        (await this.#cloudComputers?.departureClosed?.(tx, id)) ?? false,
       now: this.#now,
     });
   }
@@ -609,6 +623,7 @@ export class DeploymentTransferService {
       const open = await openTransfer(tx, deploymentId);
       if (open && open.kind !== "restore")
         throw refusal("Another move of this Opensteer is open", "main-computer-transfer-open");
+      if (!open) await this.#requireDeparture(tx, deploymentId);
       const id = open?.id ?? `dtr_${crypto.randomUUID()}`;
       if (!open)
         await tx

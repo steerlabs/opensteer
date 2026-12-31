@@ -98,6 +98,13 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const arrivalsOff = has("ARRIVALS_OFF") && read("ARRIVALS_OFF", z.enum(["", "0", "1"])) === "1";
   if (arrivalsOff && !preview)
     throw new Error(`${prefix}ARRIVALS_OFF needs ${prefix}PREVIEW_JSON for its day`);
+  // Set: an Opensteer stays on the Cloud Computers this covers (`cloudDepartureClosed`). It neither
+  // moves to a computer of its person's own nor is left for a new one, except for the Accounts that
+  // `arrivals <account> on` allows.
+  const departuresOff =
+    has("DEPARTURES_OFF") && read("DEPARTURES_OFF", z.enum(["", "0", "1"])) === "1";
+  if (departuresOff && !preview)
+    throw new Error(`${prefix}DEPARTURES_OFF needs ${prefix}PREVIEW_JSON for its day`);
   // The makers whose plan nobody can newly sign in to on a Cloud Computer made since `from` above,
   // by their names with commas. Homes hear of a change with their next lease, within five minutes.
   // It needs that day, so it can't outlive it in silence: without the day the Account won't start.
@@ -160,6 +167,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     domain,
     ...(appsDomain !== undefined ? { appsDomain } : {}),
     ...(arrivalsOff && preview ? { arrivalsFrom: new Date(preview.from) } : {}),
+    ...(departuresOff && preview ? { departuresFrom: new Date(preview.from) } : {}),
     appsDomainTrial: appsDomain !== undefined && appsDomainTrial,
     region,
     ...(has("REGION_LABEL")

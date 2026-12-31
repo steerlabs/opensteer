@@ -1,4 +1,5 @@
 import { sweepComputerAccess } from "../cloud-computers/access.js";
+import { cloudDepartureClosed } from "../cloud-computers/arrivals.js";
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { followHomeReleases } from "../cloud-computers/home-release-follower.js";
@@ -202,6 +203,7 @@ export async function startControlPlane(
         config.personalAccountLinkOperationKey,
       ),
       ...(cloudComputers ? { mayOpen: cloudComputers.requireAgreed.bind(cloudComputers) } : {}),
+      departureClosed: (tx, id) => cloudDepartureClosed(tx, cloud?.departuresFrom, id),
     });
     const portalSessions = new PortalSessionStore(database);
     const hostedOAuthBrokerStore = config.hostedOAuth
@@ -280,6 +282,7 @@ export async function startControlPlane(
               cloudCipher,
               (id) => cloudComputers.prepareCopies(id),
               cloud?.arrivalsFrom,
+              cloud?.departuresFrom,
             ),
           }
         : {}),
@@ -312,6 +315,7 @@ export async function startControlPlane(
             abandonDeployment(database, accountId, deploymentId, {
               connectLifecycle,
               ...(freshBoot ? { freshBoot } : {}),
+              departureClosed: (tx, id) => cloudDepartureClosed(tx, cloud?.departuresFrom, id),
             }),
           transfers: deploymentTransfers,
         },

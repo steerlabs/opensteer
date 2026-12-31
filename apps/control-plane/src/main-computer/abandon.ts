@@ -11,7 +11,6 @@ import type { DeploymentId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { lockAccountDeploymentCapacity } from "../account/account-deployment-capacity.js";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
-import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -26,6 +25,11 @@ export interface AbandonDeploymentOptions {
    * own to report; the Opensteer is already gone.
    */
   readonly freshBoot?: (computerId: string) => Promise<void>;
+  /** Whether this Opensteer has to stay on its Cloud Computer (`cloudDepartureClosed`). */
+  readonly departureClosed?: (
+    tx: Transaction<ControlPlaneDatabaseSchema>,
+    deploymentId: DeploymentId,
+  ) => Promise<boolean>;
   readonly now?: () => Date;
 }
 
@@ -38,7 +42,7 @@ type Decision =
  * Removes an Opensteer whose main computer is gone for good ("Start new"), so the account is not
  * stranded by one-Opensteer-per-account.
  *
- * Refuses where the Account cannot tell, or while a transfer is open; answers `lease-active`
+ * Refuses where the Account cannot tell, where `departureClosed`, or while a transfer is open; answers `lease-active`
  * while the old main computer still holds it (`mainComputerHoldsUntil`), so a computer that is
  * merely in use is never left behind. All of that is decided in one locked transaction, which
  * also takes the Host's credential away so it can never renew, and records the Connect revoke it
@@ -52,7 +56,9 @@ export async function abandonDeployment(
 ): Promise<AccountDeploymentAbandonResponse> {
   const now = options.now ?? (() => new Date());
   const decide = () =>
-    database.transaction().execute((tx) => decideAbandon(tx, accountId, deploymentId, now()));
+    database
+      .transaction()
+      .execute((tx) => decideAbandon(tx, accountId, deploymentId, now(), options.departureClosed));
   let decision = await decide();
   if (decision.step === "revoke-connect") {
     if (!options.connectLifecycle) throw connectActiveRefusal();
@@ -72,6 +78,7 @@ async function decideAbandon(
   accountId: ControlPlaneAccountId,
   deploymentId: DeploymentId,
   now: Date,
+  departureClosed: AbandonDeploymentOptions["departureClosed"],
 ): Promise<Decision> {
   await lockConnectSession(tx, deploymentId);
   await lockAccountDeploymentCapacity(tx, accountId);
@@ -99,6 +106,21 @@ async function decideAbandon(
     // FOR UPDATE: Deleting the Deployment cascades to this Connect resource.
     .forUpdate()
     .executeTakeFirst();
+
+  // One decided before the setting came on has lost its credential for good: it finishes, or its
+  // owner would be left with neither Opensteer.
+  const credential = await tx
+    .selectFrom("deploymentCredentials")
+    .select("tokenHash")
+    .where("deploymentId", "=", deploymentId)
+    .executeTakeFirst();
+  const decided = credential?.tokenHash === abandonedCredential(deploymentId);
+  if (!decided && (await departureClosed?.(tx, deploymentId)))
+    throw new ControlPlaneError(
+      "conflict",
+      "Starting a new Opensteer isn't available while yours is on this Cloud Computer.",
+      { reason: "main-computer-target-unavailable" },
+    );
 
   const connect = await tx
     .selectFrom("deploymentConnect")
@@ -132,7 +154,7 @@ async function decideAbandon(
   // asking, it is refused and waits.
   await tx
     .updateTable("deploymentCredentials")
-    .set({ tokenHash: hashCredential(createHostCredential()), rotatedAt: now })
+    .set({ tokenHash: abandonedCredential(deploymentId), rotatedAt: now })
     .where("deploymentId", "=", deploymentId)
     .execute();
   if (resource && resource.state !== "revoked") {
@@ -216,6 +238,14 @@ async function decideAbandon(
   }
 
   return { step: "deleted", waitingComputers: waitingComputers.map((row) => row.id) };
+}
+
+/**
+ * What stands in place of an abandoned Opensteer's credential hash. No credential hashes to it, so
+ * none is accepted again, and only this decision writes it.
+ */
+function abandonedCredential(deploymentId: DeploymentId): string {
+  return `abandoned:${deploymentId}`;
 }
 
 /** The Account cannot tell that this Opensteer is lost (`mainComputerHoldsUntil`). */
