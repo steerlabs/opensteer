@@ -188,6 +188,31 @@ describe("usageLimitRecoveryModel", () => {
     expect(plain(limited({ resetAt: today })?.timing)).toBe("Resets 5:28 PM");
   });
 
+  it("names the account only while its own reading says it is out", () => {
+    const signedIn = (usedPercent: number) =>
+      placement({
+        observedConnections: [
+          {
+            accountLabel: "new@example.com",
+            connectionSlot: "primary",
+            label: "ChatGPT",
+            status: "connected",
+            usage: {
+              limitReached: usedPercent >= 100,
+              observedAt: new Date(now).toISOString(),
+              windows: [{ label: "weekly", resetsAt: later, usedPercent }],
+            },
+          },
+        ],
+      });
+    const title = (usedPercent: number, at = now) =>
+      limited({ placements: [signedIn(usedPercent)], now: at })?.title;
+    expect(title(100)).toBe("ChatGPT usage limit reached for new@example.com");
+    // Somebody signed in to another account since: the limit is not this one's.
+    expect(title(20)).toBe("ChatGPT usage limit reached");
+    expect(title(100, Date.parse(later))).toBe("ChatGPT usage limit reached");
+  });
+
   it("says when a scheduled task goes on, and with what", () => {
     const model = limited({ scheduled: true });
     expect(model).toMatchObject({ scheduled: true, resumeActionLabel: "Cancel auto-resume" });

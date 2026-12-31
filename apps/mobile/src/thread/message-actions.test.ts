@@ -53,6 +53,18 @@ describe("what holding a message offers", () => {
     ).toEqual(["Fork from here", "Reply", "Report…"]);
   });
 
+  it("offers to edit and fork a task from a person's own message, with words or only files", () => {
+    const history = { onEdit: () => undefined, onFork: () => undefined };
+    expect(titles(history)).toEqual([
+      "Edit from here",
+      "Fork from here",
+      "Copy",
+      "Select",
+      "Share…",
+    ]);
+    expect(titles({ ...history, worded: false })).toEqual(["Edit from here", "Fork from here"]);
+  });
+
   it("lets an agent's message be reported, and never a person's own", () => {
     expect(titles({ reportId: "message" })).toContain("Report…");
     expect(titles({})).not.toContain("Report…");

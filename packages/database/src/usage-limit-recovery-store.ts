@@ -23,7 +23,7 @@ import { getHarnessCatalog } from "./harness-store.js";
 import { assertPersonMayContinue } from "./resource-access.js";
 import type { DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
 import { readMainComputer } from "./main-computer-store.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { publishTranscriptRun } from "./execution-changes.js";
 import {
   findCommandByIdempotency,
@@ -171,6 +171,23 @@ async function lockLimitedThread(
   return run.id === input.runId && run.harnessInstanceId === thread.harnessInstanceId
     ? { thread, run }
     : null;
+}
+
+/** Records when the limit that stopped this Run ends, for its turn, its task and the scheduler. */
+async function recordUsageLimitReset(
+  tx: Tx,
+  mutation: PersonalMutation,
+  { thread, run }: NonNullable<Awaited<ReturnType<typeof lockLimitedThread>>>,
+  resetAt: string,
+): Promise<void> {
+  await tx
+    .updateTable("runs")
+    .set({ failure: jsonValue({ ...run.failure!, usageLimitResetAt: resetAt }) })
+    .where("id", "=", run.id)
+    .execute();
+  await publishTranscriptRun(tx, mutation, run.id);
+  await projectThreadState(tx, thread.id, new Date(), true);
+  mutation.react({ type: "usageLimitRecoveryChanged" });
 }
 
 const runDispatchedMs = (run: { readonly dispatchedAt: Date | null; readonly createdAt: Date }) =>
@@ -696,22 +713,62 @@ export async function backfillUsageLimitResetAt(
         resetMs <= runDispatchedMs(current.run)
       )
         return false;
-      await tx
-        .updateTable("runs")
-        .set({
-          failure: jsonValue({
-            ...current.run.failure!,
-            usageLimitResetAt: new Date(resetMs).toISOString(),
-          }),
-        })
-        .where("id", "=", runId)
-        .execute();
-      await publishTranscriptRun(tx, mutation, runId);
-      await projectThreadState(tx, threadId, new Date(), true);
-      mutation.react({ type: "usageLimitRecoveryChanged" });
+      await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
       return true;
     });
     if (changed) updated.push(threadId);
   }
   return updated;
+}
+
+/**
+ * Ends the limit of every task that waits on this account, once it is signed in to again: a limit
+ * belongs to the login that met it, and only a new Run can tell whether this one has room. A task
+ * scheduled to go on at the reset goes on now; any other is ready for the person to resume.
+ */
+export async function endUsageLimitsAtSignIn(
+  database: Kysely<DatabaseSchema>,
+  harnessInstanceId: HarnessInstanceId,
+): Promise<readonly ThreadId[]> {
+  const limited = await database
+    .selectFrom("threads")
+    .innerJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom("runs")
+          .select("runs.id")
+          .whereRef("runs.threadId", "=", "threads.id")
+          .orderBy("runs.runOrdinal", "desc")
+          .limit(1)
+          .as("latest"),
+      (join) => join.onTrue(),
+    )
+    .select(["threads.id as threadId", "latest.id as runId"])
+    .where("threads.removedAt", "is", null)
+    .where("threads.doneAt", "is", null)
+    .where("threads.harnessInstanceId", "=", harnessInstanceId)
+    .where("threads.status", "=", "failed")
+    .where("threads.failureCode", "=", harnessUsageLimitFailureCode)
+    .orderBy("threads.id")
+    .execute();
+  const ended: ThreadId[] = [];
+  for (const task of limited) {
+    const changed = await commitPersonalMutation(database, async (tx, mutation) => {
+      const current = await lockLimitedThread(tx, task);
+      const { usageLimitResetAt, limitRecovery } = current?.thread ?? {};
+      const now = new Date();
+      if (!current || (usageLimitResetAt && usageLimitResetAt <= now)) return false;
+      const resetAt = now.toISOString();
+      if (limitRecovery?.autoResume)
+        await tx
+          .updateTable("threads")
+          .set({ limitRecovery: jsonValue<ThreadLimitRecovery>({ ...limitRecovery, resetAt }) })
+          .where("id", "=", task.threadId)
+          .execute();
+      await recordUsageLimitReset(tx, mutation, current, resetAt);
+      return true;
+    });
+    if (changed) ended.push(task.threadId);
+  }
+  return ended;
 }

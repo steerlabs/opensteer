@@ -7,6 +7,7 @@ import {
   type ModelSelection,
 } from "@opensteer/core";
 import {
+  clampConnectionLabel,
   harnessObservedUsageLabelMaxLength,
   harnessObservedUsageMaxWindows,
   usageWindowHasReset,
@@ -30,6 +31,7 @@ const TokenFileSchema = z.object({
 // Antigravity 1.5 writes OAuth tokens to `antigravity-oauth-token` without an
 // OAuth client secret, so we use its access token directly while it is valid.
 const CliTokenFileSchema = z.object({
+  id_token_email: z.string().optional(),
   token: z.object({
     access_token: z.string().min(1),
     expiry: z.string().optional(),
@@ -502,6 +504,19 @@ async function resolveAccessToken(input: {
     accessToken: refreshed.access_token,
     ...(token.project_id ? { projectId: token.project_id } : {}),
   };
+}
+
+/** The Google account the CLI is signed in to, as its own token file names it. */
+export async function readAntigravityAccountLabel(
+  cliTokenPath: string,
+): Promise<string | undefined> {
+  try {
+    const file = CliTokenFileSchema.parse(JSON.parse(await readFile(cliTokenPath, "utf8")));
+    return clampConnectionLabel(file.id_token_email);
+  } catch {
+    // Signed in by an older CLI, which kept another file that names nobody.
+    return undefined;
+  }
 }
 
 /** Reads Google's account quota without exposing or retaining OAuth credentials. */

@@ -26,13 +26,23 @@ function useMessageActions(options: MessageOptions): {
   readonly selecting: boolean;
   readonly stopSelecting: () => void;
 } {
-  const { code, onActivity, onFork, onReply, reportId, selectable, text, whole } = options;
+  const { code, onActivity, onEdit, onFork, onReply, reportId, selectable, text, whole } = options;
   const [selecting, setSelecting] = useState(false);
   const worded = text !== "";
   const actions = useMemo(
     () =>
-      messageActions({ code, onActivity, onFork, onReply, reportId, selectable, whole, worded }),
-    [code, onActivity, onFork, onReply, reportId, selectable, whole, worded],
+      messageActions({
+        code,
+        onActivity,
+        onEdit,
+        onFork,
+        onReply,
+        reportId,
+        selectable,
+        whole,
+        worded,
+      }),
+    [code, onActivity, onEdit, onFork, onReply, reportId, selectable, whole, worded],
   );
   const act = useCallback(
     (id: string): void => {
@@ -42,6 +52,9 @@ function useMessageActions(options: MessageOptions): {
           return;
         case "activity":
           onActivity?.();
+          return;
+        case "edit":
+          onEdit?.();
           return;
         case "fork":
           onFork?.();
@@ -66,7 +79,7 @@ function useMessageActions(options: MessageOptions): {
           return;
       }
     },
-    [onActivity, onFork, onReply, reportId, text, whole],
+    [onActivity, onEdit, onFork, onReply, reportId, text, whole],
   );
   return { act, actions, selecting, stopSelecting: () => setSelecting(false) };
 }
@@ -161,11 +174,12 @@ export function WaitingHold(props: {
   );
 }
 
-/** The same actions under what a hold has to leave alone: a task's selectable words, a visual. */
+/**
+ * The same actions under what a hold has to leave alone: a task's selectable words, a visual, a
+ * person's files sent with no words.
+ */
 export function MessageMore(
-  props: Pick<MessageOptions, "onActivity" | "onFork" | "onReply" | "text"> & {
-    readonly reportId: string;
-  },
+  props: Pick<MessageOptions, "onActivity" | "onEdit" | "onFork" | "onReply" | "reportId" | "text">,
 ): ReactNode {
   const { act, actions } = useMessageActions({ ...props, selectable: true });
   return <MessageMenu actions={actions} onAction={act} />;

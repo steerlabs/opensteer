@@ -777,7 +777,14 @@ vi.mock("./message-hold.js", async () => {
           {messageActions(props).map((action) => (
             <button
               key={action.id}
-              onClick={() => (action.id === "reply" ? props.onReply : props.onActivity)?.()}
+              onClick={() =>
+                new Map<string, (() => void) | undefined>([
+                  ["activity", props.onActivity],
+                  ["edit", props.onEdit],
+                  ["fork", props.onFork],
+                  ["reply", props.onReply],
+                ]).get(action.id)?.()
+              }
             >
               {action.title}
             </button>

@@ -12,6 +12,8 @@ import {
 import type { RunEntry, ThreadSummary, TranscriptEntry } from "./client.js";
 import { placementForSelection } from "./model-catalog.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
+import { usageLimitReached } from "./usage-notice.js";
+import { observedAccountConnection } from "./connection-usage.js";
 
 export { CHATGPT_USAGE_URL, CHATGPT_WORKSPACE_ADMIN_REQUEST };
 
@@ -178,6 +180,11 @@ export function usageLimitRecoveryModel(input: {
   const resuming = scheduled && resetPassed;
 
   const at = resetMs === null ? null : resetTime(resetMs, now);
+  // Somebody else may be signed in by now, so only the account's own reading puts its name here.
+  const account =
+    placement && !resetPassed && usageLimitReached(placement, thread.modelSelection, now)
+      ? observedAccountConnection(placement.observedConnections)?.accountLabel
+      : undefined;
   const held =
     heldCount > 0 ? ` with your ${heldCount} held message${heldCount > 1 ? "s" : ""}` : "";
   return {
@@ -188,7 +195,7 @@ export function usageLimitRecoveryModel(input: {
     needsOwnAi: free && !ownAi,
     title: free
       ? freeModelUsedUp.title
-      : `${chatGptKind === null ? (placement?.engineName ?? thread.harnessLabel) : "ChatGPT"} usage limit reached`,
+      : `${chatGptKind === null ? (placement?.engineName ?? thread.harnessLabel) : "ChatGPT"} usage limit reached${account ? ` for ${account}` : ""}`,
     timing:
       at === null
         ? null

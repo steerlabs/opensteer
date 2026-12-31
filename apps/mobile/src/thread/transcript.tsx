@@ -1889,35 +1889,12 @@ function ForkSource({ source }: { source: { title: string; open: () => void } })
   );
 }
 
-function HistoryActions({ message }: { message: MessageEntry }) {
-  const actions = useMessageHistory(message);
-  if (!actions) return null;
-  const { fork } = actions;
-  return (
-    <View style={styles.history}>
-      {message.author.kind === "human" ? (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => actions.edit(message)}>
-          <AppText role="caption" tone="muted">
-            Edit from here
-          </AppText>
-        </Pressable>
-      ) : null}
-      {fork ? (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => fork(message.id)}>
-          <AppText role="caption" tone="muted">
-            Fork from here
-          </AppText>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
 /**
  * The reader's own message, still on this phone or delivered, in one tree, so
  * delivery is a change of state in place. Its status stands under it, and
  * Edit, Delete, Don't send or Send again where it may be taken back: on a long
- * press of its words and, for a refusal or files alone, under it.
+ * press of its words and, for a refusal or files alone, under it. So are Edit
+ * from here and Fork from here once it is delivered.
  */
 function OwnMessage(props: {
   readonly bubble: ReactNode;
@@ -1931,6 +1908,14 @@ function OwnMessage(props: {
   const computer = useClientConnectionName(connection);
   const away = useMainComputerAway(connection);
   const { entry } = props;
+  const history = useMessageHistory(entry);
+  const { onEdit, onFork } = useMemo(() => {
+    const fork = history?.fork;
+    return {
+      onEdit: history ? () => history.edit(entry) : undefined,
+      onFork: fork ? () => fork(entry.id) : undefined,
+    };
+  }, [entry, history]);
   const delivery = entry.localDelivery;
   const key = entry.clientSendKey ?? entry.id;
   const since = useMemo(() => Date.parse(entry.createdAt), [entry.createdAt]);
@@ -1991,6 +1976,8 @@ function OwnMessage(props: {
       ) : (
         <MessageHold
           delivery={hold}
+          onEdit={onEdit}
+          onFork={onFork}
           previewBottomEndRadius={props.corner ? radius.xs : undefined}
           previewRadius={bubble.radius}
           text={entry.body}
@@ -1998,7 +1985,9 @@ function OwnMessage(props: {
           {props.bubble}
         </MessageHold>
       )}
-      {!props.waiting ? <HistoryActions message={entry} /> : null}
+      {props.bubble === null && !props.waiting && onEdit ? (
+        <MessageMore onEdit={onEdit} onFork={onFork} text="" />
+      ) : null}
     </MessageDelivery>
   );
 }
@@ -2473,8 +2462,6 @@ const styles = StyleSheet.create({
     marginLeft: -markEdge,
     marginTop: -space[6],
   },
-  // Words, not glyphs: apart by both their touch slops, so neither takes the other's tap.
-  history: { columnGap: space[16], flexDirection: "row", flexWrap: "wrap" },
   mark: { alignItems: "center", height: touchTarget, justifyContent: "center", width: touchTarget },
   /**
    * Reply actions sit 32 points apart, centre to centre (a 28-point button and
@@ -2487,8 +2474,8 @@ const styles = StyleSheet.create({
   replyUsed: { marginTop: space[6] },
   replyColumn: { gap: bubble.gap },
   partRow: { alignItems: "flex-end", flexDirection: "row", gap: space[8] },
-  /** Words take Messages' share of the column; what needs its width takes it, less the mark. */
-  bubbleHold: { flexShrink: 1, maxWidth: bubble.maxWidth },
+  /** Words take their share of the column; what needs its width takes it, less the mark. */
+  bubbleHold: { flexShrink: 1, maxWidth: bubble.theirsMaxWidth },
   wideHold: { flex: 1 },
   codeBubble: { paddingHorizontal: 0, paddingVertical: 0 },
   partCopy: {
@@ -2562,12 +2549,17 @@ const styles = StyleSheet.create({
     gap: space[4],
     padding: space[12],
   },
-  inputColumn: { alignItems: "flex-end", alignSelf: "flex-end", gap: space[4], maxWidth: "82%" },
+  inputColumn: {
+    alignItems: "flex-end",
+    alignSelf: "flex-end",
+    gap: space[4],
+    maxWidth: bubble.mineMaxWidth,
+  },
   mineColumn: {
     alignItems: "flex-end",
     alignSelf: "flex-end",
     gap: space[4],
-    maxWidth: bubble.maxWidth,
+    maxWidth: bubble.mineMaxWidth,
   },
   ownStack: { alignItems: "flex-end", gap: space[4] },
   updateColumn: {
