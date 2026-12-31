@@ -211,7 +211,11 @@ export function ComposerEditor({
     }
     fieldRef?.(view.dom);
     if (focusPending.current && !readOnly) takeFocus(view);
-    return () => fieldRef?.(null);
+    return () => {
+      // Taken out to be put back, or for a new editor in its place: whoever writes stays in it.
+      if (view.hasFocus()) focusPending.current = true;
+      fieldRef?.(null);
+    };
   }, [editor]);
 
   useLayoutEffect(() => {

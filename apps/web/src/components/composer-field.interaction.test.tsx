@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { controlledClientSession } from "@opensteer/client/test-support";
-import { act } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { composerField } from "./composer-editor.test-support.js";
@@ -251,4 +251,45 @@ it("leaves the field to an input method that has begun a word, and comes once it
     await act(async () => {});
     expect(node.querySelector("textarea")).toBeNull();
   });
+});
+
+it("never takes away a field the person went into after the editor was here", async () => {
+  const { node, ComposerField } = await early();
+  function Draft() {
+    const [value, setValue] = useState("");
+    return <ComposerField fieldAttributes={{}} onChange={setValue} value={value} />;
+  }
+  await act(async () => root.render(<Draft />));
+  let entered!: HTMLElement;
+  // React may draw later than it is told to, as on a slow computer: here, when `act` ends.
+  await act(async () => {
+    line.arrive();
+    await vi.dynamicImportSettled();
+    entered = node.querySelector("textarea") ?? composerField(node);
+    entered.focus();
+    if (entered instanceof HTMLTextAreaElement) {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        entered,
+        "Half a",
+      );
+      entered.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  expect(entered.isConnected).toBe(true);
+  expect(document.activeElement).toBe(entered);
+});
+
+it("keeps the focus in the editor when React puts it back a second time", async () => {
+  const { node, ComposerField } = await early();
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <ComposerField fieldAttributes={{}} onChange={() => {}} value="" />
+      </StrictMode>,
+    ),
+  );
+  act(() => node.querySelector("textarea")!.focus());
+  await arrive();
+  await vi.waitFor(() => expect(node.querySelector("textarea")).toBeNull());
+  expect(document.activeElement).toBe(composerField(node));
 });

@@ -6,6 +6,7 @@ import {
   useState,
   type ComponentProps,
 } from "react";
+import { flushSync } from "react-dom";
 import type { ComposerSelection, ComposerSnapshot } from "@opensteer/client/references";
 import type { ComposerEditor as Editor, ComposerEditorControl } from "./composer-editor.js";
 import { later } from "./later.js";
@@ -37,7 +38,9 @@ export function ComposerField(props: FieldProps) {
     const writing = field !== null && document.activeElement === field;
     if (writing && (field.value !== "" || window.matchMedia("(pointer: coarse)").matches)) return;
     focused.current = writing;
-    setEditor(true);
+    // At once, with what was just read: React would draw it a moment later, and by then the person
+    // may be in the field and writing, and it would go from under their hands.
+    flushSync(() => setEditor(true));
   };
   useEffect(() => {
     if (editor) return;
@@ -129,7 +132,8 @@ function PlainField({
   useEffect(() => {
     const settled = previewing.current && previewed === null;
     previewing.current = previewed !== null;
-    if (settled) onLeave();
+    // After this effect: React cannot draw at once from inside one.
+    if (settled) queueMicrotask(onLeave);
   });
   useImperativeHandle(ref, (): ComposerEditorControl => {
     const readSnapshot = (): ComposerSnapshot => {
