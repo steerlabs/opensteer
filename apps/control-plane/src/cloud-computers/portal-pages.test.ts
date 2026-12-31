@@ -175,6 +175,11 @@ describe("Cloud Computer website pages", () => {
     expect(alone).toContain(
       "We delete your Cloud Computer, its disks and their copies. This takes a while.",
     );
+    expect(alone).toContain(
+      words(
+        "Save your files to another computer first. Export in Settings doesn’t include Ubuntu files outside Agent home or unsent drafts. Keep the download private. Don’t share it.",
+      ),
+    );
     expect(alone).toContain("This can’t be undone.");
     expect(alone).toContain("Your Opensteer account stays.");
     expect(alone).not.toMatch(/Stripe|subscription|refund|three days|Manage billing|>Plan</i);
@@ -426,7 +431,7 @@ describe("Cloud Computer website pages", () => {
   it("says before buying what moves and what you do again", () => {
     const body = cloudComputerCheckoutBody({
       account,
-      plan,
+      plan: { ...plan, browser: true },
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal: null,
     });
@@ -437,6 +442,15 @@ describe("Cloud Computer website pages", () => {
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
+    // No browser on it, no sites to sign in to there.
+    const without = cloudComputerCheckoutBody({
+      account,
+      plan,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      refusal: null,
+    });
+    expect(without).toContain("Sign in to your AI accounts once on your Cloud Computer.");
+    expect(without).not.toContain("your sites");
   });
 
   it("asks for one explicit click to buy, carrying the request id", () => {
@@ -666,6 +680,89 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain("https://a.home.example.test");
     expect(body).not.toContain(cloudWords("cloud.ip.title"));
     expect(body).not.toContain(words(cloudWords("cloud.ip.pendingDetail")));
+  });
+
+  it("shows no browser row, and no extra computers on Suspend, for one that gets neither", () => {
+    const row = words(cloudWords("cloud.ip.pendingDetail"));
+    const alone = words(cloudWords("cloud.personal.suspendConfirmAlone"));
+    const withExtras = words(cloudWords("cloud.personal.suspendConfirm"));
+    const body = (computer: object) =>
+      cloudComputerLandingBody({
+        account,
+        state: {
+          kind: "computer",
+          plan,
+          openAction: null,
+          computer: {
+            id,
+            given: true,
+            personalLinux: true,
+            egress: "pending",
+            status: "ready",
+            address: "https://a.home.example.test",
+            ...computer,
+          },
+        },
+        refusal: null,
+        notice: null,
+      });
+    const workspace = (workerLimit: number, activeWorkers = 0) => ({
+      workspace: {
+        revision: 7,
+        state: "running",
+        alwaysOn: false,
+        keys: [],
+        activeWorkers,
+        workerLimit,
+      },
+    });
+    const guest = body({ noBrowser: true, ...workspace(0) });
+    expect(guest).toContain("https://a.home.example.test");
+    expect(guest).not.toContain(cloudWords("cloud.ip.title"));
+    expect(guest).not.toContain(row);
+    expect(guest).toContain(alone);
+    expect(guest).not.toMatch(/extra computers/iu);
+    // Its person hasn't agreed yet, so it never opened.
+    const waiting = { status: "needs_attention", reason: "Agree first.", address: undefined };
+    expect(body({ noBrowser: true, ...waiting })).toContain(alone);
+    // Everybody else keeps the row and the warning, also when the workspace can't be read now.
+    for (const other of [workspace(2), workspace(0, 1), {}]) {
+      expect(body(other)).toContain(row);
+      expect(body(other)).toContain(withExtras);
+      expect(body(other)).not.toContain(alone);
+    }
+    expect(body({ ...waiting, given: undefined })).toContain(withExtras);
+  });
+
+  it("lists a browser only while what is sold gets one, and promises nothing from a copy", () => {
+    const browser = cloudWords("cloud.point.ip.title");
+    const body = (offer: typeof plan | (typeof plan & { browser: true }) | null) => [
+      cloudComputerLandingBody({
+        account: null,
+        state: { kind: "signed-out", plan: offer, signInHref: "/sign-in" },
+        refusal: null,
+        notice: null,
+      }),
+      cloudComputerLandingBody({
+        account,
+        state: { kind: "offer", plan: offer, deleted: true, given: true },
+        refusal: null,
+        notice: null,
+      }),
+    ];
+    for (const html of [...body(null), ...body(plan)]) {
+      expect(html).not.toContain(browser);
+      expect(html).toContain("Sign in to your AI accounts once on your Cloud Computer.");
+      expect(html).not.toContain("your sites");
+      expect(html).toContain(words(cloudWords("cloud.point.awake.title")));
+      expect(html).toContain("A saved copy of each disk");
+      expect(html).toContain(words("can’t promise to bring anything back from one"));
+      expect(html).not.toContain("support can bring back");
+    }
+    for (const html of body({ ...plan, browser: true })) {
+      expect(html).toContain(browser);
+      expect(html).toContain("Sign in to your sites and AI accounts once");
+    }
   });
 
   it("shows a ready computer's address, browser IP, billing and confirmed power actions", () => {

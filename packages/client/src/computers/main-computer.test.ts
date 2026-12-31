@@ -635,18 +635,32 @@ describe("Run your agents here, on a computer's own page", () => {
 });
 
 describe("the words people see", () => {
-  it("explain how to keep unsent drafts before exporting or deleting", () => {
+  it("name the folder in Export, the exclusions and the privacy warning before deletion", () => {
     const detail =
-      "Download a copy of your Opensteer. Unsent drafts aren’t included; save them separately on each device.";
+      "Download your tasks and your Agent home folder. Files you keep outside that folder and unsent drafts aren’t included. Save those files separately and copy drafts from each device. Keep the download private. Don’t share it.";
+    // A signed-in Mac can have no Cloud Computer. Its own files stay put.
+    for (const words of [
+      mainComputerCopy["export.detail"],
+      mainComputerCopy["deletion.exportFirst"],
+    ]) {
+      expect(words).not.toMatch(/Ubuntu|to another computer/iu);
+    }
     expect(mainComputerCopy["export.detail"]).toBe(detail);
-    expect(mainComputerCopy["deletion.exportFirst"]).toBe(`${detail} Deleting can’t be undone.`);
+    expect(mainComputerCopy["deletion.exportFirst"]).toBe(
+      "Export doesn’t include files you keep outside Agent home or unsent drafts. Keep the download private. Don’t share it. Deleting can’t be undone.",
+    );
   });
 
-  it("never say link, remote access, Home, server, Terminal, transfer or archive, and never shout", () => {
+  it("avoid internal terms and never shout", () => {
     const banned =
       /\b(link|remote access|private network|place|pair|home|server|terminal|recovery key|epoch|lease|transfer|archive|deployment|seal)\b/iu;
     for (const [id, words] of Object.entries(mainComputerCopy)) {
-      expect(words, id).not.toMatch(banned);
+      // Agent home is the folder the person sees in Files.
+      const copy =
+        id === "export.detail" || id === "deletion.exportFirst"
+          ? words.replace("Agent home", "")
+          : words;
+      expect(copy, id).not.toMatch(banned);
       expect(words, id).not.toContain("!");
     }
   });

@@ -40,7 +40,7 @@ import { postgresTools } from "./postgres-tools.test-support.js";
 
 // Each test saves a whole Home's database and reads it in, some three times: on a slow or busy
 // computer that is more than the usual half minute of work.
-vi.setConfig({ testTimeout: 120_000 });
+vi.setConfig({ testTimeout: 240_000 });
 
 const closing: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -162,6 +162,7 @@ async function setup() {
   /**
    * Until no transaction on this server is older than what was written here. Others test beside this
    * one, and a look sends again whatever came after the oldest that was open at the look before.
+   * Tests that copy whole databases keep theirs open for longer than 20 seconds on a busy machine.
    */
   const settled = async () => {
     const [mine] = await source.query<{ id: string }>("select pg_current_xact_id()::text as id");
@@ -172,7 +173,7 @@ async function setup() {
             `select pg_snapshot_xmin(pg_current_snapshot()) > '${mine!.id}'::xid8 as over`,
           ),
         ).toEqual([{ over: true }]),
-      { timeout: 20_000, interval: 50 },
+      { timeout: 100_000, interval: 50 },
     );
   };
   /** The same through the files of a move. */

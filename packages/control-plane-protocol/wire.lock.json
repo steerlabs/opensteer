@@ -3075,6 +3075,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -3275,6 +3279,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -3443,6 +3451,10 @@
                   "const": true
                 },
                 "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "noBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -4044,6 +4056,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -4241,6 +4257,10 @@
                   "const": true
                 },
                 "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "noBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -4444,6 +4464,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -4601,6 +4625,10 @@
             "type": "boolean",
             "const": true
           },
+          "browser": {
+            "type": "boolean",
+            "const": true
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -4637,6 +4665,10 @@
             "type": "object",
             "properties": {
               "personalLinux": {
+                "type": "boolean",
+                "const": true
+              },
+              "browser": {
                 "type": "boolean",
                 "const": true
               },
@@ -4690,6 +4722,10 @@
             "type": "object",
             "properties": {
               "personalLinux": {
+                "type": "boolean",
+                "const": true
+              },
+              "browser": {
                 "type": "boolean",
                 "const": true
               },
@@ -12292,6 +12328,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -12492,6 +12532,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -12660,6 +12704,10 @@
                   "const": true
                 },
                 "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "noBrowser": {
                   "type": "boolean",
                   "const": true
                 },
@@ -13261,6 +13309,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -13461,6 +13513,10 @@
                   "type": "boolean",
                   "const": true
                 },
+                "noBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^cc_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -13658,6 +13714,10 @@
                   "const": true
                 },
                 "ownBrowser": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "noBrowser": {
                   "type": "boolean",
                   "const": true
                 },

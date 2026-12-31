@@ -66,6 +66,8 @@ integration("a small Home and a personal Linux main computer", () => {
   beforeEach(async () => {
     await f.cloud.checkOffer();
     expect(f.cloud.offer?.personalLinux).toBe(true);
+    // Nothing here would give a buyer a browser, so the offer names none.
+    expect(f.cloud.offer).not.toHaveProperty("browser");
     setup.mockClear();
     arrive.mockClear();
     arrive.mockImplementation(async () => true);
@@ -694,6 +696,9 @@ integration("a computer that runs its own browser", () => {
     expect(managedHome).toMatchObject({ personalLinux: true, ownBrowser: true });
     // The apps hear it too, which say what a switch leaves behind.
     expect(await f.cloud.show(id)).toMatchObject({ ownBrowser: true });
+    expect(await f.cloud.show(id)).not.toHaveProperty("noBrowser");
+    expect(f.cloud.offer).toMatchObject({ browser: true });
+    expect(f.cloud.plan).not.toHaveProperty("browser");
     expect(await claim()).toEqual([]);
     expect(await placement()).toBeNull();
     expect(await standing()).toBeUndefined();
@@ -743,6 +748,8 @@ integration("a computer that runs its own browser", () => {
       const { managedHome, claim } = await boot();
       expect(managedHome).not.toHaveProperty("ownBrowser");
       expect(await claim()).toEqual(["first"]);
+      // The browser service's counts as well.
+      expect(f.cloud.offer).toMatchObject({ browser: true });
     },
   );
 

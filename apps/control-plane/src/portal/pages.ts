@@ -1157,7 +1157,7 @@ export function deleteAccountBody(input: {
           fact(
             "x",
             input.given
-              ? "Your Cloud Computer is deleted with it. Save any work you need to another computer first."
+              ? `Your Cloud Computer is deleted with it. ${cloudWords("cloud.delete.saveFirst")}`
               : `Your Cloud Computer is deleted with it. ${cloudWords("cloud.delete.linux")}`,
             "gone",
           ),
@@ -1180,7 +1180,9 @@ export function deleteAccountBody(input: {
         ? `<div class="alert" role="alert"><p class="alert__title">Nothing was deleted.</p><p class="lead">This browser signed in again since that page opened. Check the account below before you delete it.</p></div>`
         : "";
   const exportHint = input.mainComputerCurrent
-    ? `<p class="lead">To keep a copy of your data, export it in Opensteer on your computer first.</p>`
+    ? input.cloudComputer && input.given
+      ? `<p class="lead">To export, open Settings → Account on a computer and choose Download.</p>`
+      : `<p class="lead">To keep a copy of your data, export it in Opensteer on your computer first.</p>`
     : "";
   return frame({
     title: "Delete your Opensteer account?",

@@ -7,6 +7,7 @@ export {
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
+  cloudComputerSuspendWarning,
   cloudWords,
   growthTitle,
   personalLinuxStatus,

@@ -223,7 +223,7 @@ export function CloudComputerPage() {
               </div>
             </Notice>
           ) : null}
-          <WhatItIs personalLinux={personalLinux} />
+          <WhatItIs browser={screen.plan?.browser} personalLinux={personalLinux} />
           <SettingsGroup heading={null} headingId="cloud-computer-price">
             <SettingsRow
               className="cloud-computer__price"
@@ -238,7 +238,12 @@ export function CloudComputerPage() {
             headingId="cloud-computer-changes"
           >
             <SettingsRow
-              title={cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail")}
+              title={cloudWords(
+                // Without a browser there are no sites to sign in to on it.
+                personalLinux || !screen.plan?.browser
+                  ? "cloud.personal.changes"
+                  : "cloud.changes.detail",
+              )}
             />
           </SettingsGroup>
           {elsewhere ? (
@@ -338,13 +343,20 @@ export function CloudComputerPage() {
   );
 }
 
-function WhatItIs({ personalLinux = false }: { readonly personalLinux?: boolean }) {
+function WhatItIs({
+  browser = false,
+  personalLinux = false,
+}: {
+  /** What is sold now gets a browser. */
+  readonly browser?: boolean | undefined;
+  readonly personalLinux?: boolean;
+}) {
   const points = [
     ["moon", "cloud.point.awake.title", "cloud.point.awake.detail"],
     ...(personalLinux
       ? ([["terminal", "cloud.personal.install", "cloud.personal.installDetail"]] as const)
       : []),
-    ["globe", "cloud.point.ip.title", "cloud.point.ip.detail"],
+    ...(browser ? ([["globe", "cloud.point.ip.title", "cloud.point.ip.detail"]] as const) : []),
     ["shield", "cloud.point.backup.title", "cloud.point.backup.detail"],
     ["laptop", "cloud.point.mac.title", "cloud.point.mac.detail"],
   ] as const;
@@ -462,6 +474,7 @@ function ComputerStatus({
     computer.personalLinux && computer.workspace?.state === "available" ? null : computer.workspace;
   const showStatus =
     !here || !computer.personalLinux || !workspace || computer.silent || computer.lapse;
+  const showProfiles = here && !computer.noBrowser;
   const statusNotice =
     showStatus && computer.personalLinux ? computer.workspace?.trafficNotice : undefined;
   const busy = pending !== null;
@@ -530,7 +543,7 @@ function ComputerStatus({
           ) : null}
         </div>
       )}
-      {here ? <CloudProfiles /> : details}
+      {here ? showProfiles && <CloudProfiles /> : details}
     </SettingsGroup>
   );
   return (
@@ -557,7 +570,7 @@ function ComputerStatus({
           ready={computer.status.tone === "good"}
         />
       ) : null}
-      {status}
+      {(showStatus || showProfiles) && status}
       {workspace ? (
         <LinuxWorkspaceSettings
           key={`${computer.id}:${workspace.revision}`}
@@ -694,11 +707,7 @@ function ComputerStatus({
             </>
           }
         >
-          <p>
-            {cloudWords(
-              computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body",
-            )}
-          </p>
+          <p>{computer.suspendWarning}</p>
         </Dialog>
       ) : null}
       {confirming === "delete" ? (
