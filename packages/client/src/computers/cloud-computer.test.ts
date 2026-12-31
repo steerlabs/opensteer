@@ -827,7 +827,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       // It ran before and only needs attention now, so nobody knows what it has.
       { ...closed, deploymentId: mockCloudComputerDeploymentId },
       // Its Opensteer was given up for a new one, which takes the id away.
-      { ...closed, ranBefore: true },
+      { ...closed, ranBefore: true as const },
     ])
       expect(said(view)).toContain("erases any extra computers");
   });

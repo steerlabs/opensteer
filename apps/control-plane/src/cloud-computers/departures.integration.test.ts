@@ -66,11 +66,14 @@ integration("an Opensteer that has to stay on its Cloud Computer", () => {
     await f.report(desired, { ...observed, phase: "provisioning", observedIdentity: null });
     const boot = CloudComputerSnapshotBootSchema.parse((await f.boot(desired)).json());
     await f.complete(desired);
-    await f.report(desired, {
+    // The boot moved it on: a report about the state before it is not recorded.
+    const booted = (await f.getDesired(id, "google"))!;
+    const ready = await f.report(booted, {
       ...observed,
       phase: "ready",
       bootDiskRef: GoogleComputeDiskRefSchema.parse(`${machine}/19`),
     });
+    expect(ready.json()).toEqual({ recorded: true });
     const home = f.fakeHome({ hostname: desired.hostname, boot });
     expect(await home.claim()).toBe(true);
     const authorization = bearer(home.state.hostCredential!);
