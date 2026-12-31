@@ -1200,8 +1200,11 @@ describe("while Cloud Computers are given away", () => {
       ),
     );
     expect(waiting).toContain(">Switch account</button>");
-    // Nobody can buy one here, so the page names no other way to have an Opensteer.
-    expect(waiting).not.toMatch(/own Mac or Linux server|Download it/u);
+    expect(waiting).toContain(
+      escapeHtml(
+        "Opensteer also runs on your own Mac or Linux server today, for free. Your AI can work there while it’s awake.",
+      ),
+    );
     expect(line).not.toHaveBeenCalled();
     expect((await press("join", "https://elsewhere.test")).statusCode).not.toBe(303);
     expect(line).not.toHaveBeenCalled();
@@ -1210,8 +1213,10 @@ describe("while Cloud Computers are given away", () => {
     const page = await at(portal, "/cloud-computer");
     expect(page.body).toContain("You’re number 214");
     expect(page.body).toContain("we write to sam@example.test");
-    expect(page.body).toMatch(/<button class="quiet-btn"[^>]*>Give up my place</u);
-    expect(page.body).not.toContain("Download it");
+    // The way out is no button to press, and comes last.
+    expect(page.body).toMatch(
+      /Download it<\/a><\/p><form [^>]*><button class="quiet-btn"[^>]*>Give up my place</u,
+    );
     await press("leave");
     expect(line).toHaveBeenLastCalledWith(accountId, "computer", false);
     await portal.app.close();

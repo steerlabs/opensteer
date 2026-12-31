@@ -117,10 +117,6 @@ integration("Cloud Computer website pages", () => {
       workspaces.set(id, { ...current, revision: current.revision + 1, workerDayUsd: usd });
       return;
     }
-    if (request.change.kind === "connect") {
-      workspaces.set(id, { ...current, revision: current.revision + 1, device: "connecting" });
-      return;
-    }
     const { autoWake: _sleeping, ...workspace } = current;
     workspaces.set(id, {
       ...workspace,
@@ -547,6 +543,7 @@ integration("Cloud Computer website pages", () => {
     expect(sleeping.body).toContain("Keep Linux stopped");
     expect(sleeping.body).toContain('name="revision" value="7"');
     for (const invalid of [
+      { ...stop, action: "connect" },
       { ...stop, action: "authorize" },
       { ...stop, action: "stop-workers" },
       { ...stop, publicKey: "unused" },
@@ -605,61 +602,6 @@ integration("Cloud Computer website pages", () => {
     );
     expect((await post(path, owner, { ...stop, revision: "9" })).status).toBe(303);
     expect((await page("/cloud-computer", owner)).body).toContain("Stopping Linux");
-  });
-
-  it("tries connecting again for its owner alone, and once however often it is pressed", async () => {
-    const owner = await signIn();
-    const other = await signIn();
-    offer.personalLinux = true;
-    offer.snapshotCapacity = 1;
-    await cloud.checkOffer();
-    const requestId = randomUUID();
-    await cloud.checkout(owner.id, requestId, true);
-    await complete(owner.id, requestId);
-    const [computer] = await cloud.listForAccount(owner.id);
-    const id = computer!.id;
-    const { generation, now } = await heardHome(id, owner.id);
-    await database
-      .updateTable("cloudComputers")
-      .set({ workspaceAllocated: true })
-      .where("id", "=", id)
-      .execute();
-    await database
-      .insertInto("cloudComputerHealth")
-      .values({ computerId: id, receivedAt: now, workspaceGeneration: generation, report: "{}" })
-      .execute();
-    workspaces.set(id, {
-      state: "running",
-      device: "expired",
-      revision: 7,
-      alwaysOn: false,
-      keys: [],
-      activeWorkers: 0,
-      workerLimit: 0,
-    });
-    const path = "/cloud-computer/workspace";
-    const connect = { id, revision: "7", action: "connect" };
-    expect((await page("/cloud-computer", owner)).body).toContain('value="connect"');
-    expect((await post(path, { cookie: "" }, connect)).headers.get("location")).toBe(
-      "/auth/sign-in?return=%2Fcloud-computer",
-    );
-    expect((await post(path, owner, connect, { origin: publicOrigin.origin })).status).toBe(403);
-    expect((await post(path, other, connect)).status).toBe(404);
-    expect(change).not.toHaveBeenCalled();
-    expect((await post(path, owner, { ...connect, revision: "6" })).status).toBe(409);
-    expect(workspaces.get(id)).toMatchObject({ revision: 7, device: "expired" });
-
-    const pressed = await Promise.all([post(path, owner, connect), post(path, owner, connect)]);
-    expect(pressed.map(({ status }) => status).toSorted()).toEqual([303, 409]);
-    expect(pressed.find(({ status }) => status === 303)!.headers.get("location")).toBe(
-      "/cloud-computer#linux-workspace",
-    );
-    expect(change).toHaveBeenLastCalledWith(expect.anything(), id, {
-      revision: 7,
-      change: { kind: "connect" },
-    });
-    expect(workspaces.get(id)).toMatchObject({ revision: 8, device: "connecting" });
-    expect((await page("/cloud-computer", owner)).body).not.toContain('value="connect"');
   });
 
   it("changes the daily limit for its owner alone, from its own page", async () => {

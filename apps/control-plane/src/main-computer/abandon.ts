@@ -15,7 +15,7 @@ import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { keepsLease, leaseRunOut, mainComputerHoldsUntil } from "./lease.js";
+import { leaseRunOut, mainComputerHoldsUntil } from "./lease.js";
 
 export interface AbandonDeploymentOptions {
   readonly connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">;
@@ -111,20 +111,10 @@ async function decideAbandon(
   // owner would be left with neither Opensteer.
   const credential = await tx
     .selectFrom("deploymentCredentials")
-    .select(["tokenHash", "rotatedAt"])
+    .select("tokenHash")
     .where("deploymentId", "=", deploymentId)
     .executeTakeFirst();
-  // An earlier Account left a random hash instead of the mark. It replaced the credential after the
-  // lease had run out and owed the revoke of Connect. Every other new credential comes with a lease
-  // that ends later, except where a lapsed Cloud Computer is deleted: that asks for its deletion
-  // and lets go of its Opensteer, so the setting no longer covers it.
-  const decidedEarlier =
-    credential !== undefined &&
-    resource !== undefined &&
-    (resource.state === "revoked" || resource.operationKind === "revoke") &&
-    keepsLease(deployment) &&
-    leaseRunOut(deployment.leaseExpiresAt, credential.rotatedAt);
-  const decided = credential?.tokenHash === abandonedCredential(deploymentId) || decidedEarlier;
+  const decided = credential?.tokenHash === abandonedCredential(deploymentId);
   if (!decided && (await departureClosed?.(tx, deploymentId)))
     throw new ControlPlaneError(
       "conflict",

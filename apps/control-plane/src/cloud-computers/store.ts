@@ -235,8 +235,6 @@ export class CloudComputerStore {
   readonly #options: StoreOptions;
   readonly #now: () => Date;
   #offerValid = false;
-  /** Whether a computer sold now would run its own browser, as `checkOffer` last saw it. */
-  #offerOwnBrowser = false;
   #newPlacements = false;
   #nextWorkspaceWarningAt = 0;
 
@@ -285,9 +283,11 @@ export class CloudComputerStore {
 
   get #sellable() {
     if (!this.#offerValid || !this.#newPlacements) return null;
-    // A paid computer runs its own browser where it can, or gets a hosted one.
+    const { config, workspaces } = this.#options;
+    // A paid computer runs its own browser where its machine has room, or gets a hosted one.
     const browser =
-      this.#options.workspaces?.browserController !== undefined || this.#offerOwnBrowser;
+      workspaces?.browserController !== undefined ||
+      (config.ownBrowser === true && ownBrowserMachines.has(config.serverType));
     return { ...this.plan, ...(browser ? { browser: true as const } : {}) };
   }
 
@@ -402,7 +402,6 @@ export class CloudComputerStore {
             ...(one.personalLinux ? { personalLinux: true } : {}),
             ...(one.ownBrowser ? { ownBrowser: true } : {}),
             ...(one.noBrowser ? { noBrowser: true } : {}),
-            ...(one.ranBefore ? { ranBefore: true } : {}),
             ...(one.region ? { region: one.region } : {}),
             status: "needs_attention",
             reason: cloudWords("cloud.agreeFirst"),
@@ -556,12 +555,6 @@ export class CloudComputerStore {
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
       await this.#options.stripe.validateOffer(this.#options.config.stripePriceId, this.plan);
       await this.#options.stripe.validatePortal(this.#options.config.stripePortalConfigurationId);
-      const { config } = this.#options;
-      // Its machine needs the room for it, and the release it would be given has to know it.
-      this.#offerOwnBrowser =
-        config.ownBrowser === true &&
-        ownBrowserMachines.has(config.serverType) &&
-        (await findHomeRelease(this.#db, config))?.ownBrowser === true;
       this.#offerValid = true;
       this.#newPlacements = await this.#canPlacePersonalComputer().catch(() => false);
     } catch (error) {
@@ -5657,7 +5650,6 @@ function view(
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
     ...(row.ownBrowser ? { ownBrowser: true as const } : {}),
     ...(row.noHostedBrowser && !row.ownBrowser ? { noBrowser: true as const } : {}),
-    ...(given && row.everReady ? { ranBefore: true as const } : {}),
     ...(!given &&
     row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&

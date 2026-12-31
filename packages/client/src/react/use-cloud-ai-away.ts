@@ -1,7 +1,7 @@
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
 import { toExecutionComputer } from "../host/execution-computers.js";
-import { cloudAiAsleep, cloudAiOffline, cloudAiOfflineInBrowser } from "../host/setup-ai.js";
+import { cloudAiAsleep, cloudAiOffline } from "../host/setup-ai.js";
 import { useClientConnection } from "./use-client-connection.js";
 import { useWorkspaceWake } from "./use-workspace-wake.js";
 
@@ -12,8 +12,6 @@ import { useWorkspaceWake } from "./use-workspace-wake.js";
 export function useCloudAiAway(
   client: HostClient,
   environment: EnvironmentSummary | null,
-  /** Whether this is a browser tab, where the website stands in for the apps' Account settings. */
-  inBrowser = false,
 ): { readonly text: string; readonly action?: { label: string; run: () => void } } | null {
   const { scope } = useClientConnection(client.connection);
   const away =
@@ -25,11 +23,9 @@ export function useCloudAiAway(
     away && toExecutionComputer(away, undefined, null, new Date()),
     null,
     clientScopeKey(scope),
-    undefined,
-    inBrowser,
   );
   if (!away) return null;
-  if (!wake) return { text: inBrowser ? cloudAiOfflineInBrowser : cloudAiOffline };
+  if (!wake) return { text: cloudAiOffline };
   const text = wake.resting ? cloudAiAsleep : wake.message;
   if (!text) return null;
   return {

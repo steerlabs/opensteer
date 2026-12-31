@@ -26,19 +26,11 @@ const number = z
   .pipe(z.int().nonnegative());
 const at = { id: CloudComputerIdSchema, revision: number };
 
-/** Each change of Linux that this website's forms can ask for. Keys stay in the app. */
+/** Each change of Linux that this website's forms can ask for. Keys and connections stay in the app. */
 const FormSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...at,
-    action: z.enum([
-      "start",
-      "stop",
-      "connect",
-      "resize",
-      "keep-size",
-      "allow-growth",
-      "end-growth",
-    ]),
+    action: z.enum(["start", "stop", "resize", "keep-size", "allow-growth", "end-growth"]),
   }),
   z.strictObject({
     ...at,
@@ -75,7 +67,7 @@ export function readLinuxForm(form: unknown) {
   };
   return {
     id,
-    power: asked.action === "start" || asked.action === "stop" || asked.action === "connect",
+    power: asked.action === "start" || asked.action === "stop",
     request: LinuxWorkspaceChangeRequestSchema.parse({ revision, change: change() }),
   };
 }

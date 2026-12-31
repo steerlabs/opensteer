@@ -1,6 +1,5 @@
 import type { EnvironmentSummary, HostClient } from "@opensteer/client/host";
 import { useCloudAiAway } from "@opensteer/client/react";
-import { desktopBridge } from "../../../desktop/desktop-bridge.js";
 
 /** Why nobody can sign in to an AI on a Cloud Computer right now, and the way to wake it. */
 export function CloudAiAway({
@@ -12,7 +11,7 @@ export function CloudAiAway({
   readonly client: HostClient;
   readonly environment: EnvironmentSummary | null;
 }) {
-  const away = useCloudAiAway(client, environment, desktopBridge() === null);
+  const away = useCloudAiAway(client, environment);
   if (!away) return null;
   return (
     <p className={className} role="status">

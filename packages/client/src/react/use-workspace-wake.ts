@@ -199,10 +199,9 @@ interface WakeNotice {
   readonly action?: { label: string; run: () => void };
 }
 
-const settingsInApp =
+// A web tab can request a wake through Home but has no Account controls.
+const workspaceSettings =
   "In the desktop or mobile app, sign in and open Opensteer Cloud Computer under Account settings.";
-// A web tab can request a wake through Home but has no Account controls: the website has them.
-const settingsInBrowser = "Open your Cloud Computer page on the Opensteer website.";
 
 /**
  * What a new task's composer says of a computer that is away and can be woken. A task sent to one
@@ -220,10 +219,7 @@ export function useWorkspaceWake(
     readonly home: ExecutionComputer | undefined;
     readonly select: (id: string) => void;
   },
-  /** Whether this is a browser tab, not the desktop or mobile app. */
-  inBrowser = false,
 ): WakeNotice | null {
-  const workspaceSettings = inBrowser ? settingsInBrowser : settingsInApp;
   const [attempt, setAttempt] = useState<WakeAttempt | null>(null);
   const request = useRef<WakeAttempt | null>(null);
   const current =

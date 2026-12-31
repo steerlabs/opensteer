@@ -6,8 +6,6 @@ import {
   accountTransferClaimPath,
   cloudComputerDeleteConfirmation,
   CloudComputerSnapshotBootSchema,
-  cloudComputerSuspendWarning,
-  cloudWords,
   ConnectOperationIdSchema,
   ControlPlaneErrorResponseSchema,
   GoogleComputeDiskRefSchema,
@@ -66,14 +64,11 @@ integration("an Opensteer that has to stay on its Cloud Computer", () => {
     await f.report(desired, { ...observed, phase: "provisioning", observedIdentity: null });
     const boot = CloudComputerSnapshotBootSchema.parse((await f.boot(desired)).json());
     await f.complete(desired);
-    // The boot moved it on: a report about the state before it is not recorded.
-    const booted = (await f.getDesired(id, "google"))!;
-    const ready = await f.report(booted, {
+    await f.report(desired, {
       ...observed,
       phase: "ready",
       bootDiskRef: GoogleComputeDiskRefSchema.parse(`${machine}/19`),
     });
-    expect(ready.json()).toEqual({ recorded: true });
     const home = f.fakeHome({ hostname: desired.hostname, boot });
     expect(await home.claim()).toBe(true);
     const authorization = bearer(home.state.hostCredential!);
@@ -157,15 +152,7 @@ integration("an Opensteer that has to stay on its Cloud Computer", () => {
   const startNew = (person: Person, home: Home) =>
     f.requestAs(person, "POST", accountDeploymentAbandonPath(home.deploymentId));
   /** The Cloud Computer hasn't been heard for longer than its lease. */
-  const silent = async (home: Home) => {
-    await endLease(f.database, home.deploymentId, f.now);
-    // It got its credential long before that.
-    await f.database
-      .updateTable("deploymentCredentials")
-      .set({ rotatedAt: new Date(+f.now - 24 * 60 * 60_000) })
-      .where("deploymentId", "=", home.deploymentId)
-      .execute();
-  };
+  const silent = (home: Home) => endLease(f.database, home.deploymentId, f.now);
   const records = (home: Home) =>
     Promise.all([
       f.database
@@ -215,23 +202,6 @@ integration("an Opensteer that has to stay on its Cloud Computer", () => {
     expect((await startNew(person, home)).statusCode).toBe(409);
     await allow(person, "on");
     expect((await startNew(person, home)).json()).toEqual({ status: "abandoned" });
-  });
-
-  it("still warns of extra computers on Suspend after a new start", async () => {
-    const person = await f.createAccount();
-    const id = await give(person);
-    expect(await f.cloud.show(id, person.id)).not.toHaveProperty("ranBefore");
-    const home = await homeOn(id);
-    await silent(home);
-    await allow(person, "on");
-    expect((await startNew(person, home)).json()).toEqual({ status: "abandoned" });
-
-    const left = await f.cloud.show(id, person.id);
-    expect(left).toMatchObject({ given: true, ranBefore: true });
-    expect(left).not.toHaveProperty("deploymentId");
-    expect(cloudComputerSuspendWarning({ ...left, personalLinux: true })).toBe(
-      cloudWords("cloud.personal.suspendConfirm"),
-    );
   });
 
   it("starts a new one once its person asked for the deletion of the computer", async () => {
@@ -322,35 +292,6 @@ integration("an Opensteer that has to stay on its Cloud Computer", () => {
     await allow(person, "off");
     expect((await startNew(person, home)).json()).toEqual({ status: "abandoned" });
   });
-
-  it.each(["still up", "taken down"])(
-    "finishes a new start that an earlier Account decided, with its tunnel %s",
-    async (tunnel) => {
-      const person = await f.createAccount();
-      const home = await homeOn(await give(person));
-      await connect(home);
-      await silent(home);
-      await allow(person, "on");
-      const down = vi
-        .spyOn(f.connectProvider, "delete")
-        .mockRejectedValue(new Error("unreachable"));
-      expect((await startNew(person, home)).statusCode).toBeGreaterThanOrEqual(400);
-      down.mockRestore();
-      // That Account put a random hash where this one puts its mark.
-      await f.database
-        .updateTable("deploymentCredentials")
-        .set({ tokenHash: hashCredential(`osc_${randomBytes(32).toString("base64url")}`) })
-        .where("deploymentId", "=", home.deploymentId)
-        .execute();
-      if (tunnel === "taken down") {
-        await f.connectLifecycle.settleHandoff(home.deploymentId);
-        expect(await resource(home)).toMatchObject({ state: "revoked" });
-      }
-
-      await allow(person, "off");
-      expect((await startNew(person, home)).json()).toEqual({ status: "abandoned" });
-    },
-  );
 
   it("refuses to start a new one after its person disconnected it", async () => {
     const person = await f.createAccount();

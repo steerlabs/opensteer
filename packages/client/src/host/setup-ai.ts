@@ -18,9 +18,6 @@ export function noPlanSignsIn({ aiPlansOff }: Pick<EnvironmentSummary, "aiPlansO
 export const cloudAiAsleep = "Your Cloud Computer is asleep. Wake it to sign in to an AI.";
 export const cloudAiOffline =
   "Your Cloud Computer is offline. In the desktop or mobile app, open Settings → Account → Cloud Computer to check startup or start Linux.";
-/** The same in a browser, which has no Account settings of its own. */
-export const cloudAiOfflineInBrowser =
-  "Your Cloud Computer is offline. Open your Cloud Computer page on the Opensteer website to check its status.";
 
 /**
  * A plan a person pays for, named the way they know it, and the engine and
