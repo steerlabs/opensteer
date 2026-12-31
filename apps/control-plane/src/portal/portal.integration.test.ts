@@ -690,7 +690,7 @@ integration("Opensteer web portal", () => {
     });
     expect(account.statusCode).toBe(200);
     expect(account.body).toContain("portal-owner@example.test");
-    expect(account.body).toContain("Sign out of this browser");
+    expect(account.body).toContain("Sign out of this website");
   });
 
   it("goes straight to the provider the website's welcome chose", async () => {
