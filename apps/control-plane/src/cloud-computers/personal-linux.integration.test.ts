@@ -809,3 +809,35 @@ integration("a computer that runs its own browser", () => {
     expect(await standing()).toContain("none of them can be made anew");
   });
 });
+
+integration("an offer without a browser service", () => {
+  const f = cloudComputerFixture({
+    snapshotCapacity: 1,
+    personalLinux: true,
+    ownBrowser: true,
+    workspaces: {
+      checkPersonalLinuxCapacity: async () => true,
+      setupPersonalLinux: async () => true,
+      change: async () => {},
+      views: async () => new Map(),
+      wake: async () => {},
+      verifyPermit: async () => true,
+    },
+  });
+
+  it("promises a browser only while the release that is given out can run one", async () => {
+    const { ownBrowser: _ownBrowser, ...older } = f.config.release;
+    Object.assign(f.config, { release: older, serverType: "e2-standard-2" });
+    await f.cloud.checkOffer();
+    expect(f.cloud.offer).not.toBeNull();
+    expect(f.cloud.offer).not.toHaveProperty("browser");
+
+    Object.assign(f.config, { release: { ...older, ownBrowser: true } });
+    await f.cloud.checkOffer();
+    expect(f.cloud.offer).toMatchObject({ browser: true });
+
+    Object.assign(f.config, { serverType: "e2-medium" });
+    await f.cloud.checkOffer();
+    expect(f.cloud.offer).not.toHaveProperty("browser");
+  });
+});
