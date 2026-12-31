@@ -460,8 +460,10 @@ export async function runRunnerDaemon(
       desktopControl = await startDesktopRunnerControl(
         (allowBackground = "none") =>
           earlierBootsContained &&
+          // What a task left running on a Cloud Computer counts there by what it really uses, like
+          // any other program. It sleeps in memory and goes on after the wake.
           running.idleForUpdate(
-            workspace ? "none" : allowBackground === "refused" ? "any" : allowBackground,
+            workspace || allowBackground === "refused" ? "any" : allowBackground,
           ) &&
           (workspace
             ? runtime?.activeWatchActivationIds().length === 0 &&
@@ -487,7 +489,10 @@ export async function runRunnerDaemon(
         workspace
           ? {
               sleep: () => running.sleep(),
-              wake: () => running.wakeFromSleep(),
+              wake: (slept) => {
+                if (slept) runtime?.woke();
+                running.wakeFromSleep();
+              },
               canUpdate: () =>
                 mayExchange() && running.idleForUpdate() && runtime?.canRestart() === true,
               canRestartForUpdate: () =>

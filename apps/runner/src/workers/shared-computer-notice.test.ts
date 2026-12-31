@@ -148,8 +148,9 @@ describe("sharedComputerNotice", () => {
       ])
         expect(notice).toContain(fact);
       expect(notice).not.toContain("cannot reach localhost");
+      expect(notice).toContain("needs `pcc keep-awake -- <command>`");
       // Every Run on the computer reads it.
-      expect(notice.length).toBeLessThan(1_950);
+      expect(notice.length).toBeLessThan(2_050);
     },
   );
 

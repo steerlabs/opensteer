@@ -1260,11 +1260,17 @@ export class RunnerRuntime {
   }
 
   /**
-   * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
-   * person who started writing and left. A computer that just started may have a person waiting.
+   * It woke for an automation's look, and nobody has asked anything of it since. After a wake
+   * without a look somebody may be waiting.
    */
   onlyLooked(): boolean {
-    return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);
+    return this.#ranScripts && this.#runs.size === 0 && this.#askedAt === undefined;
+  }
+
+  /** The whole computer slept, with this in its memory. */
+  woke(): void {
+    this.#ranScripts = false;
+    this.#askedAt = undefined;
   }
 
   /** Somebody opened a file here, and may open the next. */
