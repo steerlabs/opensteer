@@ -3223,6 +3223,43 @@ describe("Runner connection registry", () => {
         }
       },
     );
+    it("keeps what it read of an account through its next key, and not through a sign-in", async () => {
+      const { answer, catalogs, environmentId, peer, registry } = await attached();
+      const harness = definition(createId("harnessInstance"));
+      const { signal } = new AbortController();
+      const first = registry.inspectHarnesses(environmentId, [harness], signal);
+      await waitFor(() => catalogs().length === 1);
+      await answer(0);
+      await first;
+      for (const renewal of [true, false]) {
+        const sent = peer.messages.length;
+        const handed = registry.manageHarnessAuthentication(
+          environmentId,
+          {
+            action: "submit",
+            driverKind: harness.driverKind,
+            harnessInstanceId: harness.id,
+            value: "key",
+          },
+          signal,
+          renewal,
+        );
+        await waitFor(() => peer.messages.length > sent);
+        const request = peer.messages[sent]!;
+        if (request.type !== "host.harness-authentication") throw new Error("Expected the key");
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          driverKind: harness.driverKind,
+          harnessInstanceId: harness.id,
+          requestId: request.requestId,
+          state: { status: "ready" },
+          type: "runner.harness-authentication",
+        });
+        await handed;
+        expect(registry.cachedHarnessCatalog(environmentId, harness) !== undefined).toBe(renewal);
+      }
+      await registry.close();
+    });
     it("collapses concurrent identical inspections into one round trip", async () => {
       const { answer, catalogs, environmentId, registry } = await attached();
       const harnesses = [definition(createId("harnessInstance"))];

@@ -397,6 +397,7 @@ interface HarnessAuthenticationEntry {
   readonly stoppingFailed?: boolean;
   readonly cancel?: () => Promise<void>;
   readonly submit?: (value: string) => Promise<void>;
+  readonly renew?: ((value: string) => Promise<void>) | undefined;
 }
 
 /**
@@ -706,6 +707,8 @@ export class RunnerRuntime {
   readonly #harnessAuthenticationStartupsByInstance = new Map<string, Promise<void>>();
   readonly #harnessAuthentications = new Map<string, HarnessAuthenticationEntry>();
   readonly #signInListeners = new Set<(id: HarnessInstanceId) => void>();
+  /** The accounts signed in here whose next key simply takes the place of the last. */
+  readonly #keyRenewals = new Map<string, (value: string) => Promise<void>>();
   readonly #harnessMaintenance = new Set<HarnessInstanceId>();
   readonly #driverMaintenance = new Set<HarnessId>();
   readonly #driverInstallationFacts = new Map<HarnessId, HarnessInstallation>();
@@ -1210,7 +1213,8 @@ export class RunnerRuntime {
       this.#triggerPrograms.size === 0 &&
       (allowBackground === "any" || !this.#background.holdsComputer(allowBackground === "none")) &&
       this.#backgroundText.size === 0 &&
-      this.#harnessAuthenticationStartups.size === 0 &&
+      // Also one that waits for its code: only this process can finish it.
+      !this.hasActiveAuthenticationAttempts() &&
       this.#installationTasks.size === 0 &&
       // Stopped, or put to sleep, during one, this computer could lose the sign-in.
       signInRenewalsUnderWay().length === 0
@@ -2491,6 +2495,20 @@ export class RunnerRuntime {
     return elapsed >= 0 ? elapsed : undefined;
   }
 
+  /** Another key for an account that holds one, which is no work of anybody's. */
+  renewsKey(
+    request: Extract<
+      HostToRunnerMessage,
+      { readonly type: "host.harness-authentication" }
+    >["request"],
+  ): boolean {
+    return (
+      request.action === "submit" &&
+      this.#keyRenewals.has(request.harnessInstanceId) &&
+      this.#harnessAuthentications.get(request.harnessInstanceId)?.submit === undefined
+    );
+  }
+
   async handleHarnessAuthentication(
     request: Extract<
       HostToRunnerMessage,
@@ -2549,6 +2567,14 @@ export class RunnerRuntime {
           state: { status: "not-started" as const },
         };
       });
+    }
+    if (request.action === "submit" && this.renewsKey(request)) {
+      await this.#keyRenewals.get(request.harnessInstanceId)!(request.value);
+      return {
+        driverKind: request.driverKind,
+        harnessInstanceId: request.harnessInstanceId,
+        state: { status: "ready" },
+      };
     }
     if (request.action === "submit") {
       const existing = await this.#liveAuthentication(request.harnessInstanceId);
@@ -2755,6 +2781,7 @@ export class RunnerRuntime {
             status: "pending",
           },
           ...(started.submit ? { submit: started.submit } : {}),
+          renew: started.renew,
         };
         this.#harnessAuthentications.set(harness.id, entry);
         void started.result.then(
@@ -2833,6 +2860,7 @@ export class RunnerRuntime {
     // With no session, registration will read the sign-in age. Replaying
     // an old notification would discard that fresh observation.
     if (accountReady) {
+      if (entry.renew) this.#keyRenewals.set(harnessInstanceId, entry.renew);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
   }
@@ -2871,6 +2899,7 @@ export class RunnerRuntime {
 
   /** Cancels one interaction and forgets it only once its process is gone. */
   async #discardAuthentication(harnessInstanceId: string, awaitStartup = false): Promise<void> {
+    if (awaitStartup) this.#keyRenewals.delete(harnessInstanceId);
     const existing = this.#harnessAuthentications.get(harnessInstanceId);
     const startup = this.#harnessAuthenticationStartupsByInstance.get(harnessInstanceId);
     if (!existing) {

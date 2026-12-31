@@ -320,7 +320,11 @@ describe("ReconnectingHostConnection planned stop notification", () => {
       await stopping;
       expect(said()).toEqual(says);
       const stop = host.received.find((frame) => frame.type === "runner.stopping");
-      if (updating) expect(host.descriptors[0]?.capabilities).toContain("runner-update-stop-v1");
+      // As a Home reads them, which drops every word it doesn't know.
+      if (updating)
+        expect(host.descriptors[0]?.capabilities).toEqual(
+          expect.arrayContaining(["runner-update-stop-v1", "key-renewal-v1"]),
+        );
       expect(stop?.updating).toBe(updating);
     } finally {
       abort.abort();

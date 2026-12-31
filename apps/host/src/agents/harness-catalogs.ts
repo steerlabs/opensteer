@@ -30,6 +30,7 @@ interface HarnessCatalogSource {
 /** A read of some profiles. Nothing it does can retire one. */
 export interface HarnessCatalogInspector extends HarnessCatalogSource {
   resetHarnessCatalogBackoff?(environmentId: EnvironmentId, id: HarnessInstanceId): void;
+  harnessFailedOnce?(environmentId: EnvironmentId, id: HarnessInstanceId): boolean;
   cachedHarnessCatalog?(
     environmentId: EnvironmentId,
     harness: HarnessInspectionDefinitions[number],
@@ -246,10 +247,14 @@ export function createHarnessCatalogConvergence(options: {
   ) => void;
   readonly onError: (error: unknown) => void;
   readonly clock?: Clock;
+  readonly sleepsWhenIdle?: (environmentId: EnvironmentId) => boolean;
+  readonly awaited?: () => ReadonlySet<HarnessInstanceId>;
 }) {
   // Each owed profile carries the number of the invalidation that owes it, so a
   // pass clears only the debt it started with, never a newer one.
   const owed = new Map<HarnessInstanceId, number>();
+  // Looks in a row that brought no answer, which only a computer that sleeps when idle counts.
+  const missed = new Map<HarnessInstanceId, number>();
   let invalidations = 0;
   let scheduledAt: number | undefined;
   // A pass arms from what it read; a retry recorded after that read must run it again.
@@ -269,9 +274,17 @@ export function createHarnessCatalogConvergence(options: {
   async function pass() {
     const started = new Map(owed);
     const reinspect = new Set(started.keys());
+    const discharge = (id: HarnessInstanceId) => {
+      if (started.has(id) && owed.get(id) === started.get(id)) owed.delete(id);
+    };
+    const connectedEnvironmentIds = await options.connectedEnvironmentIds();
+    const { awaited, sleepsWhenIdle } = options;
     const convergence = await reconcileHarnessCatalogs({
       catalogs: options.catalogs,
-      connectedEnvironmentIds: await options.connectedEnvironmentIds(),
+      connectedEnvironmentIds,
+      ...(sleepsWhenIdle && connectedEnvironmentIds.some(sleepsWhenIdle)
+        ? { sleepsWhenIdle, awaited: awaited?.(), missed }
+        : {}),
       ...(options.ensureReconciled ? { ensureReconciled: options.ensureReconciled } : {}),
       reinspect,
       runners: options.runners,
@@ -281,8 +294,15 @@ export function createHarnessCatalogConvergence(options: {
       // Discharged per profile as each capture commits, so one Runner's
       // failure in this pass leaves only its own profiles owed.
       onRecorded: (ids) => {
-        for (const id of ids)
-          if (started.has(id) && owed.get(id) === started.get(id)) owed.delete(id);
+        for (const id of ids) {
+          missed.delete(id);
+          discharge(id);
+        }
+      },
+      onMissed: (id) => {
+        const misses = (missed.get(id) ?? 0) + 1;
+        missed.set(id, misses);
+        if (misses > 1) discharge(id);
       },
     });
     scheduledAt = convergence.staleAt?.getTime() ?? Infinity;
@@ -290,6 +310,7 @@ export function createHarnessCatalogConvergence(options: {
   }
   // A manual refresh or sign-in can shorten a retry while the old timer is armed.
   const unsubscribe = options.catalogs.onUnsettledCatalog?.((environmentId, catalog) => {
+    missed.delete(catalog.harnessInstanceId);
     const now = options.clock?.now() ?? Date.now();
     const retryAt =
       options.runners.harnessCatalogRetryAt?.(environmentId, catalog) ??
@@ -301,6 +322,7 @@ export function createHarnessCatalogConvergence(options: {
     /** A recapture after invalidation failed: the next pass asks for it regardless. */
     owe(harnessInstanceId: HarnessInstanceId) {
       owed.set(harnessInstanceId, ++invalidations);
+      missed.delete(harnessInstanceId);
       drain.wake();
     },
     settled: () => drain.settled(),
@@ -724,6 +746,7 @@ export class HarnessCatalogReconciliationOwner {
   readonly #retryMaxMs: number;
   readonly #retryTimers = new Map<EnvironmentId, ScheduledReconciliationRetry>();
   readonly #runners: HarnessCatalogReconciliationRunner;
+  readonly #sleepsWhenIdle: (environmentId: EnvironmentId) => boolean;
   readonly #activeInspected = new Map<
     EnvironmentId,
     Set<Map<HarnessInstanceId, HarnessInstanceCatalog>>
@@ -740,6 +763,8 @@ export class HarnessCatalogReconciliationOwner {
     readonly retryBaseMs?: number;
     readonly retryMaxMs?: number;
     readonly runners: HarnessCatalogReconciliationRunner;
+    /** There a failure is tried again a few times only: every try keeps it awake. */
+    readonly sleepsWhenIdle?: (environmentId: EnvironmentId) => boolean;
   }) {
     this.#catalogs = options.catalogs;
     this.#onCommitted = options.onCommitted;
@@ -748,6 +773,7 @@ export class HarnessCatalogReconciliationOwner {
     this.#retryBaseMs = options.retryBaseMs ?? defaultReconciliationRetryBaseMs;
     this.#retryMaxMs = options.retryMaxMs ?? defaultReconciliationRetryMaxMs;
     this.#runners = options.runners;
+    this.#sleepsWhenIdle = options.sleepsWhenIdle ?? (() => false);
   }
 
   schedule(
@@ -1030,6 +1056,10 @@ export class HarnessCatalogReconciliationOwner {
       return;
     }
     const attempt = this.#retryAttempts.get(environmentId) ?? 0;
+    if (attempt >= 3 && this.#sleepsWhenIdle(environmentId)) {
+      this.#retryAttempts.delete(environmentId);
+      return;
+    }
     this.#retryAttempts.set(environmentId, attempt + 1);
     let delayMs = Math.min(this.#retryMaxMs, this.#retryBaseMs * 2 ** Math.min(attempt, 10));
     // A legacy Runner can answer every probe with an error without confirming reconciliation.
@@ -1400,6 +1430,11 @@ export async function inspectHarnessCatalogsAfterUsageLimit(options: {
  * Sign-in required is settled: only an explicit refresh, profile change, sign-in
  * action or Runner invalidation may ask it again, never this pass.
  *
+ * Every look counts as use where a computer sleeps when nobody uses it. There this pass never
+ * looks by the clock, except at an engine still preparing, one a message waits for, and once more
+ * after a first failure: its Runner connecting, an opened model list and a message whose saved
+ * answer is too old each ask themselves.
+ *
  * Returns when the next catalog needs looking at, so the caller can arm a
  * deadline instead of polling.
  */
@@ -1413,6 +1448,12 @@ export async function reconcileHarnessCatalogs(options: {
   readonly runners: HarnessCatalogInspector;
   readonly signal: AbortSignal;
   readonly now?: number;
+  readonly sleepsWhenIdle?: (environmentId: EnvironmentId) => boolean;
+  /** The profiles whose sign-in a message waits for. */
+  readonly awaited?: ReadonlySet<HarnessInstanceId> | undefined;
+  /** How often in a row a look brought no answer; `onMissed` counts one more. */
+  readonly missed?: ReadonlyMap<HarnessInstanceId, number>;
+  readonly onMissed?: (harnessInstanceId: HarnessInstanceId) => void;
   /** Profiles a Runner invalidated whose recapture is still owed, whatever is stored. */
   readonly reinspect?: ReadonlySet<HarnessInstanceId>;
   readonly onCommitted?: (
@@ -1460,7 +1501,22 @@ export async function reconcileHarnessCatalogs(options: {
       capturedAt + harnessCatalogRetryMs
     );
   };
+  const givenUp = (id: HarnessInstanceId) => (options.missed?.get(id) ?? 0) > 1;
+  const rests = (
+    environmentId: EnvironmentId,
+    id: HarnessInstanceId,
+    status?: HarnessInstanceCatalog["status"],
+  ) =>
+    options.sleepsWhenIdle?.(environmentId) === true &&
+    status !== "preparing" &&
+    !options.awaited?.has(id) &&
+    (givenUp(id) || options.runners.harnessFailedOnce?.(environmentId, id) !== true);
+  const miss = (environmentId: EnvironmentId, definitions: HarnessInspectionDefinitions) => {
+    if (options.sleepsWhenIdle?.(environmentId))
+      for (const { id } of definitions) options.onMissed?.(id);
+  };
   const lookAgain = (environmentId: EnvironmentId, catalog: HarnessInstanceCatalog) => {
+    if (rests(environmentId, catalog.harnessInstanceId, catalog.status)) return;
     const at = deadline(environmentId, catalog, now);
     if (at !== null) lookAgainAt(at);
   };
@@ -1471,6 +1527,8 @@ export async function reconcileHarnessCatalogs(options: {
     const record = captured.get(harness.id);
     if (options.reinspect?.has(harness.id)) {
       options.runners.resetHarnessCatalogBackoff?.(harness.environmentId, harness.id);
+    } else if (rests(harness.environmentId, harness.id, record?.catalog.status)) {
+      continue;
     } else if (record?.environmentId === harness.environmentId) {
       const capturedAt = record.capturedAt.getTime();
       const at = deadline(harness.environmentId, record.catalog, capturedAt, record.retained);
@@ -1497,7 +1555,8 @@ export async function reconcileHarnessCatalogs(options: {
           lookAgain(environmentId, catalog);
         }
         if (!verified.reconciled) {
-          lookAgainAt(now + harnessCatalogRetryMs);
+          miss(environmentId, definitions);
+          if (definitions.some(({ id }) => !givenUp(id))) lookAgainAt(now + harnessCatalogRetryMs);
           return;
         }
         remaining = definitions.filter((definition) => !verified.inspectedIds.has(definition.id));
@@ -1522,6 +1581,9 @@ export async function reconcileHarnessCatalogs(options: {
       options.onCommitted?.(environmentId, catalogs);
     }),
   );
+  [...pending].forEach(([environmentId, definitions], index) => {
+    if (results[index]?.status === "rejected") miss(environmentId, definitions);
+  });
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );

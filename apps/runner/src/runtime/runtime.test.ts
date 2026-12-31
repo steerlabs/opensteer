@@ -4567,11 +4567,76 @@ describe("RunnerRuntime", () => {
       ).resolves.toMatchObject({ state: { status: "pending" } });
       expect(runtime.hasActiveAuthenticationAttempts()).toBe(true);
       expect(runtime.canRestart()).toBe(false);
+      // A quiet Cloud Computer must not switch off while the code is being typed.
+      expect(runtime.idleForUpdate()).toBe(false);
 
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(Date.now() + 15 * 60_000 + 1);
       expect(runtime.hasActiveAuthenticationAttempts()).toBe(false);
       expect(runtime.canRestart()).toBe(true);
+      expect(runtime.idleForUpdate()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await runtime.close();
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("takes another key for the same account without any work", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-key-renewal-"));
+    const registry = new HarnessRegistry();
+    const driverKind = HarnessIdSchema.parse("key-renewal-test");
+    const result = Promise.withResolvers<{ status: "ready" }>();
+    let stored = Promise.withResolvers<void>();
+    const renew = vi.fn(() => stored.promise);
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      authenticate: async () => ({
+        cancel: async () => undefined,
+        challenge: { inputLabel: "Key", kind: "secret-input" },
+        renew,
+        result: result.promise,
+        status: "pending",
+        submit: async () => result.resolve({ status: "ready" }),
+      }),
+    });
+    const runtime = configuredRuntime({
+      environmentId: createId("environment"),
+      privateStateDirectory: join(temporaryRoot, "private"),
+      registry,
+    });
+    const signedIn = vi.fn();
+    runtime.subscribeHarnessSignIn(signedIn);
+    const harness = harnessDefinition(driverKind, "Renewed", 1);
+    const submit = {
+      action: "submit" as const,
+      driverKind,
+      harnessInstanceId: harness.id,
+      value: "key",
+    };
+    try {
+      await runtime.handleHarnessAuthentication({ action: "start", harness, methodId: "key" });
+      expect(runtime.renewsKey(submit)).toBe(false);
+      await runtime.handleHarnessAuthentication(submit);
+      await vi.waitFor(() => expect(signedIn).toHaveBeenCalledTimes(1));
+      expect(renew).not.toHaveBeenCalled();
+      // Long after the sign-in itself is forgotten.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      expect(runtime.renewsKey(submit)).toBe(true);
+      const renewing = runtime.handleHarnessAuthentication({ ...submit, value: "next" });
+      expect(renew).toHaveBeenCalledWith("next");
+      expect(runtime.idleForUpdate()).toBe(true);
+      stored.resolve();
+      await expect(renewing).resolves.toMatchObject({ state: { status: "ready" } });
+      stored = Promise.withResolvers();
+      stored.reject(new Error("No room"));
+      await expect(runtime.handleHarnessAuthentication(submit)).rejects.toThrow("No room");
+      // Nothing is read again, and the account can still be renewed.
+      expect(signedIn).toHaveBeenCalledTimes(1);
+      expect(runtime.renewsKey(submit)).toBe(true);
+      await runtime.handleHarnessAuthentication({ action: "remove", harness });
+      expect(runtime.renewsKey(submit)).toBe(false);
     } finally {
       vi.useRealTimers();
       await runtime.close();

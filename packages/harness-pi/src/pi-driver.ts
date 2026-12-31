@@ -3,6 +3,7 @@ import {
   assertIncludedChoice,
   includedEnvironment,
   includedError,
+  includedKey,
   storeIncluded,
 } from "./included-ai.js";
 import {
@@ -384,23 +385,27 @@ export class PiHarnessDriver implements HarnessDriver {
       if (!row.credentials.includes("api-key")) {
         throw new OpensteerError({ code: "bad_request", message: "Unknown Pi setup method" });
       }
-      return secretInputAuthentication({
+      const storeKey = (key: string) => {
+        if (row.sourceId !== "anthropic") throw new Error("Wrong account for included AI.");
+        return storeIncluded(isolatedPiProviderHome(context.providerState), key);
+      };
+      const start = secretInputAuthentication({
         cancelledDetail: "The API key was not entered",
         engineLabel: "Pi",
         inputLabel: `${row.label} API key`,
         requiredMessage: `${row.label} API key is required`,
         signal: context.signal,
         store: async (key) => {
-          if (config.includedAi) {
-            if (row.sourceId !== "anthropic") throw new Error("Wrong account for included AI.");
-            await storeIncluded(isolatedPiProviderHome(context.providerState), key);
-            return;
-          }
+          if (config.includedAi) return storeKey(key);
           await materializePiProviderHome(context.providerState);
           await writePiCredential(context.providerState, row.authKey, { key, type: "api_key" });
         },
         storeFailedDetail: `The ${row.label} API key could not be stored`,
       });
+      // Pi reads the key file again for every request, so what runs goes on with the new key.
+      return config.includedAi && start.status === "pending"
+        ? { ...start, renew: async (key) => storeKey(key) }
+        : start;
     }
     if (selection.methodId === piDeviceCodeSetupMethodId) {
       if (!row.credentials.includes("device-code")) {
@@ -441,7 +446,7 @@ export class PiHarnessDriver implements HarnessDriver {
     const environment = await piProcessEnvironment(
       context.environment,
       context.providerState,
-      config.includedAi,
+      config.includedAi && context.signal,
     );
     const version = await readPiVersion(
       this.#dependencies,
@@ -613,7 +618,7 @@ class PiHarnessAdapter implements HarnessAdapter {
       const environment = await piProcessEnvironment(
         context.environment,
         context.providerState,
-        this.#config.includedAi,
+        this.#config.includedAi && signal,
       );
       // Background text signs in through the profile's own Pi agent folder and
       // loads nothing else from it: no tools, extensions, skills, prompt
@@ -907,6 +912,11 @@ class PiHarnessSession implements HarnessSession {
         message: "Pi session already has an active turn",
       });
     }
+    // The engine may be older than the computer's last sleep.
+    const includedHome =
+      this.#config.includedAi && isolatedPiProviderHome(this.#context.providerState);
+    if (includedHome)
+      await includedKey(includedHome, AbortSignal.any([this.#context.signal, run.signal]));
     const first = run.inputs[0];
     const slash = slashInput(first);
     const prompt = inputsToPiPrompt(run.inputs, run, run.attachments);
@@ -1006,6 +1016,8 @@ class PiHarnessSession implements HarnessSession {
         await active.completion.promise;
         return;
       }
+      // No key came: this ends here, and nothing goes out with the old one.
+      if (includedHome) includedEnvironment(includedHome);
       const compact =
         slash && first && run.inputs.length === 1 && !images.length
           ? /^\/compact(?:\s+([\s\S]*))?$/u.exec(
@@ -1321,7 +1333,7 @@ class PiHarnessSession implements HarnessSession {
     const environment = await piProcessEnvironment(
       context.environment,
       context.providerState,
-      this.#config.includedAi,
+      this.#config.includedAi && context.signal,
     );
     assertIncludedChoice(this.#config.includedAi, context.modelSelection);
     if (context.providerState.kind === "isolated" && this.#row.sourceId === piCompatibleSourceId) {
@@ -3261,7 +3273,8 @@ function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
 async function piProcessEnvironment(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
-  included = false,
+  /** For included AI: what ends the wait for its key. */
+  included?: AbortSignal,
 ): Promise<Readonly<Record<string, string>>> {
   const base = {
     ...environment,
@@ -3279,7 +3292,10 @@ async function piProcessEnvironment(
           ),
       ),
     );
-    return { ...safe, ...includedEnvironment(isolatedPiProviderHome(providerState)) };
+    const home = isolatedPiProviderHome(providerState);
+    await includedKey(home, included);
+    included.throwIfAborted();
+    return { ...safe, ...includedEnvironment(home) };
   }
   if (providerState.kind !== "isolated") return base;
   return { ...base, PI_CODING_AGENT_DIR: await materializePiProviderHome(providerState) };

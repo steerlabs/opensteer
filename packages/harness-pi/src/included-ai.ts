@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { mkdtemp, rename, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,6 +30,21 @@ export function includedError(message: string) {
 // Only the runner keeps this map. A new process waits for the Home to deliver
 // another grant. Never fall back to the person's persistent or ambient Pi home.
 const homes = new Map<string, { home: string; expires: number }>();
+const stores = new Map<string, Promise<void>>();
+const renewed = new EventEmitter().setMaxListeners(0);
+const renewalWaitMs = 20_000;
+
+/**
+ * The one door to a key that has run out, as it has once the computer slept longer than it lasts:
+ * the Home hands over the newest as soon as this Runner is back, so whatever came first waits.
+ * A profile that never held one waits for nothing.
+ */
+export async function includedKey(profile: string, signal?: AbortSignal) {
+  const expired = () => (homes.get(profile)?.expires ?? Infinity) <= Date.now();
+  const limit = AbortSignal.any([AbortSignal.timeout(renewalWaitMs), ...(signal ? [signal] : [])]);
+  while (expired() && !limit.aborted)
+    await once(renewed, profile, { signal: limit }).catch(() => undefined);
+}
 
 export function includedEnvironment(profile: string) {
   const entry = homes.get(profile);
@@ -38,7 +54,17 @@ export function includedEnvironment(profile: string) {
   return { PI_CODING_AGENT_DIR: home, NODE_EXTRA_CA_CERTS: join(home, "relay.pem") };
 }
 
+/** One at a time: one that a sleep cut off ends before the next, never over it. */
 export async function storeIncluded(profile: string, input: string) {
+  const stored = (stores.get(profile) ?? Promise.resolve()).then(() => store(profile, input));
+  stores.set(
+    profile,
+    stored.catch(() => undefined),
+  );
+  await stored;
+}
+
+async function store(profile: string, input: string) {
   let grant;
   try {
     grant = IncludedGrant.parse(JSON.parse(input));
@@ -92,4 +118,5 @@ export async function storeIncluded(profile: string, input: string) {
   );
   await put("auth.json", JSON.stringify({ anthropic: { type: "api_key", key: grant.token } }));
   homes.set(profile, { home, expires });
+  renewed.emit(profile);
 }
