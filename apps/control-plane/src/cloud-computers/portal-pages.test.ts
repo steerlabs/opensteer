@@ -732,6 +732,8 @@ describe("Cloud Computer website pages", () => {
       expect(body(other)).not.toContain(alone);
     }
     expect(body({ ...waiting, given: undefined })).toContain(withExtras);
+    expect(body({ ...waiting, deploymentId: "dep_ran_before" })).toContain(withExtras);
+    expect(body({ ...waiting, ranBefore: true })).toContain(withExtras);
   });
 
   it("lists a browser only while what is sold gets one, and promises nothing from a copy", () => {

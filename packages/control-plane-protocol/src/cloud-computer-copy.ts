@@ -482,14 +482,18 @@ export function personalComputerPower(workspace: LinuxWorkspace, canRestart = fa
 
 /**
  * What suspending ends. Extra computers are named unless this one is known to have none: its
- * workspace says so, or it was given and hasn't opened yet. An unread workspace still warns.
+ * workspace says so, or it was given and no Opensteer ever ran on it. An unread workspace still
+ * warns.
  */
 export function cloudComputerSuspendWarning(computer: CloudComputerView): string {
   if (!computer.personalLinux) return cloudWords("cloud.suspend.body");
   const workspace = computer.status === "ready" ? computer.workspace : undefined;
   const alone = workspace
     ? workspace.workerLimit === 0 && workspace.activeWorkers === 0
-    : computer.given === true && computer.status !== "ready";
+    : computer.given === true &&
+      computer.status !== "ready" &&
+      !computer.deploymentId &&
+      !computer.ranBefore;
   return cloudWords(alone ? "cloud.personal.suspendConfirmAlone" : "cloud.personal.suspendConfirm");
 }
 
