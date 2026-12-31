@@ -29,6 +29,7 @@ import {
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { firstTaskBelongsHere } from "../../account/sign-in-stands.js";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useShell } from "../app-shell.js";
 import {
   composerDraftKeyFor,
@@ -420,12 +421,19 @@ function NewTaskComposer({
       ? ownKeyOnly
       : undefined;
   const activeComputer = execution.computers.selected;
-  const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
-    opens: "new",
-    target,
-    home: execution.computers.options.find((item) => item.home),
-    select: pickComputer,
-  });
+  const wake = useWorkspaceWake(
+    hostClient,
+    activeComputer,
+    chosenEnvironmentId,
+    scopeKey,
+    {
+      opens: "new",
+      target,
+      home: execution.computers.options.find((item) => item.home),
+      select: pickComputer,
+    },
+    desktopBridge() === null,
+  );
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   // The AI is named before it is known whether it can run: a message sent meanwhile waits for that.

@@ -148,7 +148,7 @@ export function voiceAccount(snapshot: HostSnapshot): VoiceAccount | null {
   );
 }
 
-function workspaceIssue(snapshot: HostSnapshot): VoiceNotice | null {
+function workspaceIssue(snapshot: HostSnapshot, inBrowser = false): VoiceNotice | null {
   if (!snapshot.voiceThreadId || removedConversation(snapshot)) return null;
   const thread = snapshot.threads.find(({ id }) => id === snapshot.voiceThreadId);
   const computer = thread?.environmentId ?? historyComputer(snapshot);
@@ -163,11 +163,19 @@ function workspaceIssue(snapshot: HostSnapshot): VoiceNotice | null {
   // Only name a computer when this conversation is known to belong to it.
   if (!computer) return notice("check-history");
   const unavailable = notice("workspace-offline");
-  if (offline.kind !== "main") return unavailable;
+  if (offline.kind !== "main")
+    return inBrowser
+      ? {
+          ...unavailable,
+          message:
+            "Linux is offline. Check agent access in Devices. If Linux is stopped, open your Cloud Computer page on the Opensteer website and choose Start Linux, then try Voice again.",
+        }
+      : unavailable;
   return {
     ...unavailable,
-    message:
-      "Your Cloud Computer is offline. Open Settings → Account → Opensteer Cloud Computer and choose Wake computer or Start computer, then try Voice again.",
+    message: inBrowser
+      ? "Your Cloud Computer is offline. Open your Cloud Computer page on the Opensteer website and choose Wake computer or Start computer, then try Voice again."
+      : "Your Cloud Computer is offline. Open Settings → Account → Opensteer Cloud Computer and choose Wake computer or Start computer, then try Voice again.",
   };
 }
 
@@ -223,6 +231,8 @@ export interface VoiceControllerInput extends VoiceTimers {
   readonly screen?: AppScreen;
   readonly media: VoiceMediaPort | null;
   readonly createId: () => string;
+  /** Whether this is a browser tab, where the website stands in for the apps' Account settings. */
+  readonly inBrowser?: boolean;
   readonly authorize?: (account: VoiceAccount) => Promise<boolean>;
   readonly onStart?: () => void | Promise<void>;
   /** Semantic provider seam, also usable by offline implementations and tests. */
@@ -636,7 +646,7 @@ export class VoiceController {
       return previous.result;
     }
     const available = voiceAccount(snapshot) !== null;
-    const issue = available ? null : workspaceIssue(snapshot);
+    const issue = available ? null : workspaceIssue(snapshot, this.#input.inBrowser);
     const result = {
       available,
       workspaceHint: issue?.kind === "workspace-offline" ? issue.message : null,
@@ -668,7 +678,7 @@ export class VoiceController {
     const kind = this.#snapshot.notice?.kind;
     const stale =
       (kind === "workspace-offline" && !availability.workspaceHint) ||
-      (kind === "check-history" && workspaceIssue(snapshot)?.kind !== kind);
+      (kind === "check-history" && workspaceIssue(snapshot, this.#input.inBrowser)?.kind !== kind);
     this.#publish({ ...availability, ...(stale ? { notice: null } : {}) });
     const session = this.#session;
     if (!session) return;
@@ -895,7 +905,9 @@ export class VoiceController {
   #end(session: VoiceSession, reason?: VoiceNoticeKind): Promise<void> {
     if (this.#session !== session) return Promise.resolve();
     const issue =
-      reason === "no-account" ? workspaceIssue(this.#input.hostClient.getSnapshot()) : null;
+      reason === "no-account"
+        ? workspaceIssue(this.#input.hostClient.getSnapshot(), this.#input.inBrowser)
+        : null;
     this.#session = null;
     session.abort.abort();
     session.releaseThread?.();
