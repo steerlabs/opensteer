@@ -179,7 +179,7 @@ async function recordUsageLimitReset(
   tx: Tx,
   mutation: PersonalMutation,
   { thread, run }: NonNullable<Awaited<ReturnType<typeof lockLimitedThread>>>,
-  resetAt: string,
+  resetAt: string | null,
 ): Promise<void> {
   await tx
     .updateTable("runs")
@@ -207,6 +207,38 @@ async function endUsageLimit(
       .where("id", "=", limited.thread.id)
       .execute();
   await recordUsageLimitReset(tx, mutation, limited, resetAt);
+}
+
+/** How many times in a row a task goes on at once after a limit that had ended when it was met. */
+const maxImmediateRepeats = 2;
+
+/**
+ * Whether the Runs right before this one were all stopped by limits that had ended by the time the
+ * Host recorded them, as many as may be repeated at once. A Run that ended otherwise, a limit with
+ * a later or no known reset, and a sign-in, which dates the reset after the failure, start anew.
+ */
+export async function immediateRepeatsSpent(tx: Tx, runId: RunId): Promise<boolean> {
+  const previous = await tx
+    .selectFrom("runs as run")
+    .innerJoin("runs as previous", "previous.threadId", "run.threadId")
+    .select(["previous.status", "previous.failure", "previous.completedAt"])
+    .where("run.id", "=", runId)
+    .where("previous.maintenance", "is", null)
+    .whereRef("previous.runOrdinal", "<", "run.runOrdinal")
+    .orderBy("previous.runOrdinal", "desc")
+    .limit(maxImmediateRepeats)
+    .execute();
+  return (
+    previous.length === maxImmediateRepeats &&
+    previous.every(
+      ({ completedAt, failure, status }) =>
+        status === "failed" &&
+        failure?.code === harnessUsageLimitFailureCode &&
+        failure.usageLimitResetAt &&
+        completedAt &&
+        Date.parse(failure.usageLimitResetAt) <= completedAt.getTime(),
+    )
+  );
 }
 
 /** How long a Runner may take to send a failure once it has dated it. */
@@ -749,7 +781,8 @@ export async function backfillUsageLimitResetAt(
         !current ||
         current.run.failure!.usageLimitResetAt ||
         !isDeepStrictEqual(current.thread.modelSelection, modelSelection) ||
-        resetMs <= runDispatchedMs(current.run)
+        resetMs <= runDispatchedMs(current.run) ||
+        (resetMs <= Date.now() && (await immediateRepeatsSpent(tx, runId)))
       )
         return false;
       await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
@@ -762,8 +795,7 @@ export async function backfillUsageLimitResetAt(
 
 /**
  * Ends a limit whose recorded reset is no later than the dispatch of the Run it stopped, as of when
- * the Host recorded that failure. False when the Run before met a limit too: such a reset says
- * nothing of when the account has room again, so the task is tried once and not without end.
+ * the Host recorded that failure. Once its immediate repeats are spent, the reset counts as unknown.
  */
 export async function repairUsageLimitReset(
   database: Kysely<DatabaseSchema>,
@@ -777,15 +809,10 @@ export async function repairUsageLimitReset(
     const { completedAt } = limited.run;
     if (resetAt.getTime() > dispatchedMs || !completedAt || completedAt.getTime() <= dispatchedMs)
       return false;
-    const [, previous] = await tx
-      .selectFrom("runs")
-      .select("failure")
-      .where("threadId", "=", input.threadId)
-      .where("maintenance", "is", null)
-      .orderBy("runOrdinal", "desc")
-      .limit(2)
-      .execute();
-    if (previous?.failure?.code === harnessUsageLimitFailureCode) return false;
+    if (await immediateRepeatsSpent(tx, input.runId)) {
+      await recordUsageLimitReset(tx, mutation, limited, null);
+      return false;
+    }
     await endUsageLimit(tx, mutation, limited, completedAt);
     return true;
   });

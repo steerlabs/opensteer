@@ -93,6 +93,7 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { endUsageLimitsAtSignIn } from "@opensteer/database/usage-limit-recovery";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
@@ -1689,9 +1690,41 @@ integration("Host vertical slice", () => {
         usageLimitResetAt: resetAt,
       });
       if (repairedExecution) {
-        const { command } = await repairedExecution;
-        expect(command.context.threadId).toBe(thread.id);
-        expect(command.context.runId).not.toBe(run!.id);
+        const failEnded = (execution: Awaited<typeof repairedExecution>) =>
+          answerRun(runnerSocket!, execution, {
+            code: harnessUsageLimitFailureCode,
+            message: "Individual quota reached.",
+            retryable: false,
+            status: "failed",
+            usageLimitResetAt: new Date().toISOString(),
+          });
+        const repaired = await repairedExecution;
+        expect(repaired.command.context.threadId).toBe(thread.id);
+        expect(repaired.command.context.runId).not.toBe(run!.id);
+        const secondRepeat = waitForRunnerExecution(runnerSocket);
+        failEnded(repaired);
+        failEnded(await secondRepeat);
+        const runs = () =>
+          runtime!.store.database
+            .selectFrom("runs")
+            .select("status")
+            .where("threadId", "=", thread.id)
+            .orderBy("runOrdinal")
+            .execute();
+        const threeFailed = Array.from({ length: 3 }, () => ({ status: "failed" }));
+        await waitForCondition(async () => (await runs())[2]?.status === "failed");
+        // The Home's next start goes by what is recorded of the Runs.
+        stopAuthenticationResponder();
+        stopCatalogResponder();
+        runnerSocket.close();
+        await runtime.close();
+        runtime = await createHostRuntime(
+          testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+        );
+        await runtime.listen();
+        expect(await runs()).toEqual(threeFailed);
+        await endUsageLimitsAtSignIn(runtime.store.database, harness.id);
+        await waitForCondition(async () => (await runs()).length === 4);
         return;
       }
       const limitReset = async () =>
