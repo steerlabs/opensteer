@@ -231,3 +231,24 @@ it("keeps the height around the field while the editor takes its place", async (
   expect(held[0]).toBe("91px");
   expect(box.style.minHeight).toBe("");
 });
+
+it("leaves the field to an input method that has begun a word, and comes once it gave up", async () => {
+  const { node, ComposerField } = await early();
+  await act(async () =>
+    root.render(<ComposerField fieldAttributes={{}} onChange={() => {}} value="" />),
+  );
+  const field = node.querySelector("textarea")!;
+  const compose = (type: string) =>
+    act(async () => void field.dispatchEvent(new CompositionEvent(type, { bubbles: true })));
+  act(() => field.focus());
+  await compose("compositionstart");
+  await arrive();
+  await act(async () => {});
+  expect(node.querySelector("textarea")).toBe(field);
+  expect(document.activeElement).toBe(field);
+  await compose("compositionend");
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(node.querySelector("textarea")).toBeNull();
+  });
+});

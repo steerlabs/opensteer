@@ -69,13 +69,11 @@ it("renews a draft file before sending after its reservation expires", async () 
 
   const now = Date.now;
   vi.spyOn(Date, "now").mockImplementation(() => now() + attachmentUploadLifetimeMs + 1000);
-  await act(async () => button().click());
-  await vi.waitFor(() =>
-    expect(send.mock.calls.length + uploadAttachment.mock.calls.length).toBe(2),
-  );
-  expect(send).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(savedId()).toBe(second));
+  // One press: the file goes up again, and the message follows by itself, once.
   await act(async () => button().click());
   await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(uploadAttachment).toHaveBeenCalledTimes(2);
   expect(send.mock.calls[0]![1].attachments).toMatchObject([{ artifactId: second }]);
+  await act(async () => {});
+  expect(send).toHaveBeenCalledOnce();
 });

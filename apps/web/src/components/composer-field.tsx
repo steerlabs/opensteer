@@ -29,9 +29,11 @@ export function ComposerField(props: FieldProps) {
   const focused = useRef(false);
   /** Dictation shows words the draft does not have: the editor would not show them. */
   const previewing = useRef(false);
+  /** An input method holds a word the field does not have yet: it would go with the field. */
+  const composing = useRef(false);
   const change = () => {
     const field = plain.current;
-    if (!ComposerEditor.here() || previewing.current) return;
+    if (!ComposerEditor.here() || previewing.current || composing.current) return;
     const writing = field !== null && document.activeElement === field;
     if (writing && (field.value !== "" || window.matchMedia("(pointer: coarse)").matches)) return;
     focused.current = writing;
@@ -55,6 +57,7 @@ export function ComposerField(props: FieldProps) {
   ) : (
     <PlainField
       {...props}
+      composing={composing}
       field={plain}
       onFocus={() => (focusTaken.current = true)}
       onLeave={change}
@@ -71,6 +74,7 @@ export function ComposerField(props: FieldProps) {
 function PlainField({
   autoFocus = false,
   className,
+  composing,
   field,
   fieldAttributes,
   fieldRef,
@@ -88,6 +92,7 @@ function PlainField({
   ref,
   value,
 }: FieldProps & {
+  readonly composing: React.RefObject<boolean>;
   readonly field: React.RefObject<HTMLTextAreaElement | null>;
   readonly onFocus: () => void;
   readonly onLeave: () => void;
@@ -120,7 +125,6 @@ function PlainField({
   const previewed = preview?.of === value ? preview.text : null;
   const latest = useRef({ onChange, value });
   latest.current = { onChange, value };
-  const composing = useRef(false);
   // The editor may be here since dictation began: it comes in once the words are settled.
   useEffect(() => {
     const settled = previewing.current && previewed === null;
@@ -173,7 +177,7 @@ function PlainField({
       caretRun: () => null,
       coordsAt: () => null,
     };
-  }, [field]);
+  }, [composing, field]);
   return (
     <div className="composer-editor">
       <textarea
@@ -182,6 +186,7 @@ function PlainField({
           .filter(Boolean)
           .join(" ")}
         onBlur={() => {
+          composing.current = false;
           onBlur?.();
           // Once the press that took the focus away has landed on what it was meant for.
           setTimeout(onLeave, 0);
@@ -191,7 +196,11 @@ function PlainField({
           onChange(event.target.value, "user");
         }}
         onClick={onClick}
-        onCompositionEnd={() => (composing.current = false)}
+        onCompositionEnd={() => {
+          composing.current = false;
+          // Given up, it leaves the field empty: the editor may come now.
+          setTimeout(onLeave, 0);
+        }}
         onCompositionStart={() => {
           composing.current = true;
           onCompositionStart?.();
