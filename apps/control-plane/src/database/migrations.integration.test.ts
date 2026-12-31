@@ -1124,6 +1124,8 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0097_computer_access_before_upgrade",
     ]);
 
+    const ledger = await sql`select name from public.browser_schema_migrations`.execute(database);
+    expect(ledger.rows).toEqual([{ name: "browser_signup_v1" }]);
     const starts = await sql`
       select id from public.cloud_computers where start_requested_at is not null
     `.execute(database);

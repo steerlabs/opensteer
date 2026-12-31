@@ -552,6 +552,73 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
     expect(await known()).toEqual([used.address]);
   });
 
+  it("forgets unused invitations after 30 days and keeps both waiting list places", async () => {
+    await places(10);
+    const [first, next, used, absent] = [
+      await guest(),
+      await guest(),
+      await guest(),
+      await guest(),
+    ];
+    const door = cloud.browserOnly;
+    const lines = ["browser", "computer"] as const;
+    for (const person of [first, next]) {
+      f.now = new Date(+f.now + 1000);
+      for (const line of lines) await door.line(person.account.id, line, true);
+    }
+    await only("invite", "14", next.address, used.address, absent.address);
+    expect(await used.enter()).toMatchObject({ access: "ready" });
+    // Computer invitations retain their existing dates while somebody waits.
+    await db
+      .updateTable("admissions")
+      .set({ invitedAt: f.now, invitedUntil: new Date(+f.now + 14 * day) })
+      .where("what", "=", "computer")
+      .where("email", "=", next.address)
+      .execute();
+    const rows = () =>
+      db.selectFrom("admissions").selectAll().orderBy("email").orderBy("what").execute();
+    const before = await rows();
+    f.now = new Date(+f.now + (14 + 29) * day);
+    await door.sweep();
+    expect(await rows()).toEqual(before);
+    const list = await only("list");
+    expect(list).toMatchObject({
+      invited: [],
+      waiting: [{ address: first.address }, { address: next.address }],
+    });
+    const access = await door.access(next.account.id);
+    expect(access).toMatchObject({ access: "invitation", waiting: true, number: 2 });
+    // A row in use waits for the next pass. The other address is due now.
+    f.now = new Date(+f.now + day);
+    await f.other.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("admissions")
+        .select("email")
+        .where("email", "=", next.address)
+        .orderBy("what")
+        .forNoKeyUpdate()
+        .execute();
+      await door.sweep();
+      expect(await rows()).toEqual(before.filter((row) => row.email !== absent.address));
+    });
+    f.now = new Date(+f.now + day);
+    await door.sweep();
+    expect(await rows()).toEqual(
+      before
+        .filter((row) => row.email !== absent.address)
+        .map((row) =>
+          row.email === next.address && row.what === "browser"
+            ? { ...row, invitedAt: null, invitedUntil: null }
+            : row,
+        ),
+    );
+    expect(await only("list")).toEqual({ ...(list as object), asOf: f.now });
+    expect(await door.access(next.account.id)).toEqual(access);
+    for (const line of lines)
+      expect(await door.place(next.account.id, line)).toMatchObject({ number: 2 });
+    await expect(only("uninvite", next.address)).rejects.toMatchObject(none);
+  });
+
   it("keeps a waiting list of proven addresses, in the order they came, until each is in or leaves", async () => {
     const [first, second, third] = [await guest(), await guest(), await guest()];
     const join = (person: Guest, yes: boolean) =>

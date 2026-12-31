@@ -87,8 +87,16 @@ if [[ -n $live ]]; then
   status=0
   git merge-base --is-ancestor "$live" "$source" || status=$?
   if ((status == 1)); then
-    echo "Live Account runs $live, which $source does not contain; leaving it."
-    exit 0
+    status=0
+    git merge-base --is-ancestor "$source" "$live" || status=$?
+    if ((status == 0)); then
+      echo "Live Account runs $live, newer than $source. leaving it."
+      exit 0
+    fi
+    if ((status == 1)); then
+      echo "Live Account $live and requested source $source have diverged" >&2
+      exit 1
+    fi
   fi
   ((status == 0)) || { echo "Cannot compare $source with live $live" >&2; exit 1; }
 fi

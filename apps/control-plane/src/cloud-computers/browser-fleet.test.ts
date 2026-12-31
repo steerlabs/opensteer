@@ -8,6 +8,7 @@ import {
   newBrowserOnlyDeployment,
   newClaim,
   secondFleet,
+  publicFleet,
 } from "./browser-fleet.js";
 import {
   controllerBodies,
@@ -130,4 +131,34 @@ it.each([
   expect(second.mock.calls.map(([call]) => call)).toEqual([
     { path: "/endpoint/read", body: { endpointId: "px1" } },
   ]);
+});
+
+it("keeps public browsers and managed exits on their own service", async () => {
+  const third = vi.fn<BrowserControllerPort>(async () => ({ ok: true }));
+  const send = wayTo(publicFleet, third);
+  expect(fleetOfMain(newBrowserOnlyDeployment(publicFleet))).toBe(publicFleet);
+  expect(fleetOfMain("browser-only:t-" + uuid())).toBe("t");
+  for (const main of [true, false]) {
+    const browser = newBrowserId(publicFleet, main);
+    expect(browser).toMatch(main ? /^p-/u : /^x-p-/u);
+    for (const path of paths) {
+      const request = { path, body: requests[path](browser) } as ControllerRequest;
+      const { first, second, ways } = services();
+      for (const way of ways) await way(request);
+      if ("browser" in request.body) {
+        expect(first).not.toHaveBeenCalled();
+        expect(second).not.toHaveBeenCalled();
+      }
+      const expected = ["/stop", "/close", "/end"].includes(path);
+      expect(await send(request)).toEqual(expected ? { ok: true } : { waiting: "opening" });
+      expect(third).toHaveBeenCalledTimes(Number(expected));
+      third.mockClear();
+      for (const mark of [firstFleet, secondFleet, "q"]) {
+        expect(
+          await send({ path, body: requests[path](newBrowserId(mark, main)) } as ControllerRequest),
+        ).toEqual({ waiting: "opening" });
+      }
+      expect(third).not.toHaveBeenCalled();
+    }
+  }
 });

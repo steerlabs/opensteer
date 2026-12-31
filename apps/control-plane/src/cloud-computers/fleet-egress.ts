@@ -5,7 +5,12 @@ import type { Kysely, Transaction } from "kysely";
 import { z } from "zod";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { firstFleet, secondFleet, type BrowserFleet } from "./browser-fleet.js";
+import {
+  firstFleet,
+  secondFleet,
+  publicDeploymentPrefix,
+  type BrowserFleet,
+} from "./browser-fleet.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
 
 type Db = Kysely<ControlPlaneDatabaseSchema>;
@@ -146,7 +151,12 @@ export class FleetEgress {
         .where("accountId", "is not", null)
         .where("deletionRequestedAt", "is", null)
         .where((eb) =>
-          this.#second ? eb("browserOnly", "=", true) : eb("tombstonedAt", "is", null),
+          this.#second
+            ? eb.and([
+                eb("browserOnly", "=", true),
+                eb("deploymentId", "not like", publicDeploymentPrefix + "%"),
+              ])
+            : eb("tombstonedAt", "is", null),
         )
         .forNoKeyUpdate()
         .executeTakeFirst();

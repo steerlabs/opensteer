@@ -10,6 +10,8 @@ import type { CloudComputerReport } from "@opensteer/control-plane-protocol";
  * only with its alert.
  */
 export const accountEvents = {
+  "account.browser_signup.counts": "info",
+  "account.browser_signup.refused": "info",
   /** A person paid and has no working Cloud Computer. Pages. */
   "account.cloud_computer.not_ready": "error",
   /** The provisioner recorded a failed setup. */
@@ -43,12 +45,22 @@ export const accountEvents = {
   "account.home_release.refused": "warn",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
+  /** One person's cloud browser was stopped from `/stop`. */
+  "account.browser_stop.applied": "warn",
+  /** A `/stop` press from an allowlisted owner was refused (throttled with a count). */
+  "account.browser_stop.refused": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;
 export type AccountEvent = keyof typeof accountEvents;
 
 export interface AccountEventFields {
   readonly company?: string;
   readonly accountId?: string;
+  readonly actorAccountId?: string;
+  readonly count?: number;
+  readonly newLastHour?: number;
+  readonly peopleIn?: number;
+  readonly waiting?: number;
+  readonly stopsLastHour?: number;
   readonly computerId?: string;
   readonly code?: string;
   readonly phase?: string;

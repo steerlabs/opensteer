@@ -63,6 +63,9 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
                                           the 30 days start with the later event.
                                           Check for extensions and open file requests before acting.
                                           Run the listed commands without the browser-only prefix.
+    signup <open|closed> <places> <per-hour> <version> [--drop-waiting=N]
+                                          Switching terms with people waiting requires the exact
+                                          number of places to remove. Keep the version to keep the line.
     terms <version>                       the version of the terms whoever comes in agrees to
     set <places> <browsers-each> <days>   for how many people there is room, and how many browsers
                                           (1 to 8) each may have, and how long they may stay, who
@@ -187,6 +190,34 @@ async function listAccess(store: BrowserOnly) {
   return { ...list, asOf, giftDates, giftsToTakeBack, giftsToDelete };
 }
 
+function signupOptions(args: readonly string[]) {
+  const [state, places, perHour, terms, drop] = args;
+  const limit = z
+    .string()
+    .regex(/^[0-9]{1,6}$/u)
+    .transform(Number)
+    .pipe(z.number().max(100_000));
+  if (args.length > 5 || (state !== "open" && state !== "closed"))
+    throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+  const dropWaiting =
+    drop === undefined
+      ? undefined
+      : Number(
+          z
+            .string()
+            .regex(/^--drop-waiting=[1-9][0-9]{0,9}$/u)
+            .parse(drop)
+            .split("=")[1],
+        );
+  return {
+    state,
+    places: limit.parse(places),
+    perHour: limit.parse(perHour),
+    terms: BrowserTermsSchema.parse(terms),
+    dropWaiting,
+  };
+}
+
 async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly string[]) {
   const [person] = args;
   const number = (value: string | undefined, min: number, max: number) =>
@@ -200,6 +231,10 @@ async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly stri
           : [one],
       );
     if (people.length) return store.invite(people, number(person, 1, 90));
+  }
+  if (what === "signup") {
+    const { state, places, perHour, terms, dropWaiting } = signupOptions(args);
+    return store.configureSignup(state === "open", places, perHour, terms, dropWaiting);
   }
   if (what === "set" && args.length === 3)
     return store.set(number(args[0], 0, 100_000), number(args[1], 1, 8), number(args[2], 1, 3_660));
@@ -224,7 +259,8 @@ async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly stri
 }
 
 /** A command's name and, where supplied, its opaque target. Never store the argument list. */
-export function operatorAction([verb, subject, detail]: readonly string[]) {
+export function operatorAction(args: readonly string[]) {
+  const [verb, subject, detail] = args;
   if (!verb || !/^[a-z][a-z-]{0,39}$/u.test(verb))
     throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
   if (
@@ -244,6 +280,13 @@ export function operatorAction([verb, subject, detail]: readonly string[]) {
   if (verb === "browser-only") {
     if (!subject || !/^[a-z-]{1,20}$/u.test(subject))
       throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+    if (subject === "signup") {
+      const { state, places, perHour, dropWaiting } = signupOptions(args.slice(2));
+      return (
+        `browser-only signup ${state} ${places} ${perHour}` +
+        (dropWaiting ? ` --drop-waiting=${dropWaiting}` : "")
+      );
+    }
     const id = ControlPlaneAccountIdSchema.safeParse(detail).data;
     return [verb, subject, id].filter(Boolean).join(" ");
   }

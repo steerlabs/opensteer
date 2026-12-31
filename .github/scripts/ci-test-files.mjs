@@ -38,6 +38,7 @@ export const realBrowserTests = [
   "apps/browser-runtime/tests/standard-clients-own-pages.test.ts",
   "apps/browser-runtime/tests/standard-clients.test.ts",
   "apps/control-plane/src/auth/sign-in-return.chromium.test.ts",
+  "apps/control-plane/src/cloud-computers/browser-stop.chromium.test.ts",
   "apps/control-plane/src/portal/asks-again.chromium.test.ts",
   "apps/control-plane/src/portal/handoff-origin.chromium.test.ts",
   "apps/host/src/server/home-entry.chromium.test.ts",

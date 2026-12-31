@@ -195,8 +195,11 @@ spec:
               // The managed Home and hosted-apps offers and the owner's native browser apps are optional.
               // Mount only keys configured in the secret.
               for (const [key, value] of Object.entries(document)) {
+                const publicBrowser = /^OPENSTEER_PUBLIC_BROWSER_(?:CONTROLLER_(?:URL|CA|CERT|KEY)|DOMAIN|DOOR)$/.test(key);
+                if (publicBrowser && (typeof value !== "string" || !value.trim())) continue;
                 if (
-                  (!/^OPENSTEER_CLOUD_COMPUTER_[A-Z0-9_]+$/.test(key) &&
+                  (!publicBrowser &&
+                    !/^OPENSTEER_CLOUD_COMPUTER_[A-Z0-9_]+$/.test(key) &&
                     !/^OPENSTEER_HOSTED_APPS_[A-Z0-9_]+$/.test(key) &&
                     key !== "OPENSTEER_ACCOUNT_BROWSER_APPS") ||
                   key.endsWith("_FILE")
