@@ -338,6 +338,9 @@ export const cloudComputerCopy = {
     "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever {kept} are still on it. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   "cloud.given.removal":
     "It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
+  // The website's, for one whose Opensteer moved to another computer.
+  "cloud.given.leftRemoval":
+    "We keep it until {date}, and longer if you haven’t told us in writing that you have your files. After that, we can delete the computer, its disks and their copies. This takes a while.",
   // An operator gave it, and nobody pays for it.
   "cloud.given": "Opensteer gave you this Cloud Computer. There is nothing to pay.",
   "cloud.given.ended": "Opensteer ended this Cloud Computer.",

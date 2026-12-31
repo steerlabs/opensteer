@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   cloudComputerCheckoutBody,
   cloudComputerLandingBody,
+  cloudComputerLineBody,
   cloudComputerRefusal,
   cloudComputerSetupBody,
   cloudComputerStartBody,
@@ -36,6 +37,7 @@ function linux(
   fields: Partial<LinuxWorkspace> = {},
   personal = false,
   silent = false,
+  given = false,
 ) {
   return cloudComputerLandingBody({
     account,
@@ -47,6 +49,7 @@ function linux(
         id,
         ...(personal ? { personalLinux: true } : {}),
         ...(silent ? { silent: true } : {}),
+        ...(given ? { given: true } : {}),
         egress: "assigned",
         status: "ready",
         address: "https://a.home.example.test",
@@ -94,7 +97,13 @@ describe("Cloud Computer website pages", () => {
     expect(paid).toContain("Restart the subscription");
     const given = body({ given: true });
     expect(given).toContain(words(cloudWords("cloud.given")));
-    expect(given).toContain("It’s kept until January 23, 2027 at 12:00 UTC.");
+    expect(given).toContain(
+      "We keep it until January 23, 2027 at 12:00 UTC, and longer if you haven’t told us in writing that you have your files.",
+    );
+    // Free use ended, and Opensteer never moved.
+    const ended = body({ given: true, left: undefined, reason: "Free use ended." });
+    expect(ended).toContain("It’s kept until January 23, 2027 at 12:00 UTC.");
+    expect(ended).not.toContain("in writing");
     for (const absent of ["$29", "/cloud-computer/billing", "Restart", "/cloud-computer/resume"])
       expect(given).not.toContain(absent);
     // Opensteer left it, and nobody took it back: the words say Resume, and the button is there.
@@ -113,6 +122,34 @@ describe("Cloud Computer website pages", () => {
     expect(left).toContain("with whatever files are still on it");
     expect(left).not.toContain(cloudWords("cloud.ip.title"));
     expect(left).not.toContain(words(cloudWords("cloud.ip.pendingDetail")));
+  });
+
+  it("names the free Opensteer on one's own computer in line, unless nobody can buy", () => {
+    const line = (salesClosed: boolean) =>
+      cloudComputerLineBody({
+        account,
+        downloadUrl: "https://download.test/app",
+        place: { number: 214 },
+        salesClosed,
+      });
+    expect(line(false)).toContain(
+      words(
+        "Opensteer also runs on your own Mac or Linux server today, for free. Your AI can work there while it’s awake.",
+      ),
+    );
+    // The way out is no button to press, and comes last.
+    expect(line(false)).toMatch(
+      /own Mac or Linux server.*Download it<\/a><\/p><form [^>]*><button class="quiet-btn"[^>]*>Give up my place</u,
+    );
+    expect(line(true)).toContain("You’re number 214");
+    expect(line(true)).toContain(">Give up my place</button>");
+    expect(line(true)).not.toMatch(/own Mac or Linux server|Download it/u);
+  });
+
+  it("sends nobody with a given computer to the apps for more settings", () => {
+    const more = "sign in with this account in the Opensteer desktop or mobile app";
+    expect(linux("running", {}, true)).toContain(more);
+    expect(linux("running", {}, true, false, true)).not.toContain(more);
   });
 
   it("says until when a given one is free, and never that its running time costs anything", () => {

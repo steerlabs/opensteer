@@ -490,6 +490,7 @@ export function registerCloudComputerPortal(
       body: cloudComputerLineBody({
         account: pageAccount(session),
         downloadUrl: options.downloadUrl ?? null,
+        salesClosed: store.salesClosed,
         ...(deletion ? { deletion } : {}),
         place: line ? await line.place(accountOf(session)) : "closed",
       }),

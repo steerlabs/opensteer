@@ -274,7 +274,11 @@ export function cloudComputerLandingBody(input: {
               title: cloudWords("cloud.status.suspended"),
               detail: [
                 cloudComputerReason(computer),
-                cloudComputerLapseSentence(computer, computer.given ? giftFileDeadline : day),
+                computer.given && computer.left && !computer.canReturn && computer.lapseDeletesAt
+                  ? cloudWords("cloud.given.leftRemoval", {
+                      date: giftFileDeadline(computer.lapseDeletesAt),
+                    })
+                  : cloudComputerLapseSentence(computer, computer.given ? giftFileDeadline : day),
               ]
                 .filter(Boolean)
                 .join(" "),
@@ -347,7 +351,7 @@ export function cloudComputerLandingBody(input: {
     ...lead,
     content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
-    ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux" })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
+    ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal, computer.given)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux" })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     ${
       computer.given
         ? note(
@@ -467,6 +471,8 @@ export function cloudComputerLineBody(input: {
   readonly downloadUrl: string | null;
   /** The last refresh may be the first time this person sees the final cleanup date. */
   readonly deletion?: CloudComputerDeletion;
+  /** While nobody can buy one, the page names no other way to have an Opensteer. */
+  readonly salesClosed: boolean;
   /** Their place; null when they aren't in line, `closed` while there is none. */
   readonly place: { readonly number: number } | null | "closed";
 }): string {
@@ -474,11 +480,13 @@ export function cloudComputerLineBody(input: {
   const { email } = account;
   const form = (action: "join" | "leave", label: string, kind: string) =>
     `<form method="post" action="${cloudComputerLinePortalPath}"><button class="${kind}" type="submit" name="action" value="${action}">${escapeHtml(label)}</button></form>`;
-  const here = `<p class="lead">${escapeHtml(cloudWords("cloud.line.here"))}${
-    input.downloadUrl
-      ? ` <a href="${escapeHtml(input.downloadUrl)}" target="_blank" rel="noopener">Download it</a>`
-      : ""
-  }</p>`;
+  const here = input.salesClosed
+    ? ""
+    : `<p class="lead">${escapeHtml(cloudWords("cloud.line.here"))}${
+        input.downloadUrl
+          ? ` <a href="${escapeHtml(input.downloadUrl)}" target="_blank" rel="noopener">Download it</a>`
+          : ""
+      }</p>`;
   const said =
     place === "closed"
       ? { title: cloudWords("cloud.line.title"), description: cloudWords("cloud.line.closed") }
@@ -532,7 +540,12 @@ const linuxTitles = {
 } as const;
 
 /** Power, and another try at connecting a person's own Ubuntu. Keys stay in the app. */
-function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false): string {
+function linuxWorkspace(
+  id: string,
+  workspace: LinuxWorkspace,
+  personal = false,
+  given = false,
+): string {
   const { state, revision, activeWorkers, alwaysOn } = workspace;
   const power = personal ? personalComputerPower(workspace) : null;
   const resting = workspace.trafficToday?.rest;
@@ -612,7 +625,7 @@ function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false)
     ${personal ? note(linuxIdleBlockerDetail(workspace, true) ?? null) : `<ul class="panel">${status}</ul>`}
     ${connect}${start}${stop}
     <a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>
-    <p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>
+    ${personal && given ? "" : `<p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>`}
   </section>`;
 }
 

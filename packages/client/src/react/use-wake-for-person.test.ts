@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { localTrafficReset } from "../computers/cloud-computer-copy.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
-import type { HostClient } from "../host/client.js";
+import type { EnvironmentSummary, HostClient } from "../host/client.js";
 import type { ExecutionComputer } from "../host/execution-computers.js";
+import { useCloudAiAway } from "./use-cloud-ai-away.js";
 import { useWakeForPerson, useWorkspaceWake } from "./use-workspace-wake.js";
 
 let root: ReturnType<typeof createRoot>;
@@ -193,4 +194,52 @@ it("shows our own sentence in useWorkspaceWake for unknown or blank wake failure
     expect(state.view?.message).toContain("Couldn't confirm the wake request.");
     expect(state.view?.message).not.toContain(error.message.trim() || "Raw");
   }
+});
+
+it("points to the apps' own settings, and to the website only in a browser", async () => {
+  const messages: (string | null | undefined)[] = [];
+  for (const inBrowser of [undefined, true]) {
+    const state: { view: ReturnType<typeof useWorkspaceWake> } = { view: null };
+    function Picker() {
+      state.view = useWorkspaceWake(client, asleep, environmentId, scopeKey, undefined, inBrowser);
+      return null;
+    }
+    await act(async () => root.render(createElement(Picker)));
+    wake.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "conflict", reason: "workspace-stopped", message: "Stopped." },
+    });
+    await act(async () => state.view?.action?.run());
+    messages.push(state.view?.message);
+  }
+  expect(messages).toEqual([
+    "Linux was stopped manually. In the desktop or mobile app, sign in and open Opensteer Cloud Computer under Account settings. Choose Start Linux.",
+    "Linux was stopped manually. Open your Cloud Computer page on the Opensteer website. Choose Start Linux.",
+  ]);
+});
+
+it("sends a person to check an offline Cloud Computer in the app they are in", async () => {
+  const snapshot = { scope: connectionScope };
+  const connected = {
+    connection: { getSnapshot: () => snapshot, subscribe: () => () => undefined },
+  } as unknown as HostClient;
+  const offline = {
+    environmentId,
+    kind: "main",
+    managedWorkspace: true,
+    connected: false,
+    can: {},
+  } as unknown as EnvironmentSummary;
+  const texts: (string | undefined)[] = [];
+  for (const inBrowser of [undefined, true]) {
+    function Away() {
+      texts.push(useCloudAiAway(connected, offline, inBrowser)?.text);
+      return null;
+    }
+    await act(async () => root.render(createElement(Away)));
+  }
+  expect(texts).toEqual([
+    "Your Cloud Computer is offline. In the desktop or mobile app, open Settings → Account → Cloud Computer to check startup or start Linux.",
+    "Your Cloud Computer is offline. Open your Cloud Computer page on the Opensteer website to check its status.",
+  ]);
 });
