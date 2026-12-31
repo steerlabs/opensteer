@@ -287,6 +287,8 @@ export function warmEngineKey(input: {
   readonly machineAccessLaunch: string;
   /** Which of the person's own MCP servers the engine started with, and signed in to which. */
   readonly mcpServersRevision: number;
+  /** Which sign-in to its account the engine started with. It never changes login while it runs. */
+  readonly signInRevision: number;
   readonly providerSessionReference: string | null;
   /** The skill catalog the engine was started with; an engine reads it at startup. */
   readonly skills: HarnessSkillPlan | undefined;
@@ -306,6 +308,7 @@ export function warmEngineKey(input: {
         context.providerSessionId,
         input.providerSessionReference,
         input.mcpServersRevision,
+        input.signInRevision,
         context.providerSessionStateLayout,
         input.workspacePath,
         input.instructions,

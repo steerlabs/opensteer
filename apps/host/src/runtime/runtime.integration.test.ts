@@ -28,8 +28,10 @@ import {
   HarnessIdSchema,
   ModelSelectionSchema,
   createId,
+  harnessUsageLimitFailureCode,
   noBrowserSessionId,
   type EnvironmentId,
+  type RunFailure,
   type ThreadId,
 } from "@opensteer/core";
 import {
@@ -1591,6 +1593,129 @@ integration("Host vertical slice", () => {
     );
     stopAuthenticationResponder();
     stopCatalogResponder();
+  });
+
+  it("goes on with a task its AI account's limit stopped once the account is signed in to again", async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-limit-sign-in-integration-"));
+    const hostPort = await freePort();
+    const origin = `http://127.0.0.1:${hostPort}`;
+    runtime = await createHostRuntime(
+      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+    );
+    await runtime.listen();
+    await initializeOwnerSession(origin);
+    const environmentId = hostingEnvironmentId;
+    const runnerConnection = await openRunnerSocket(
+      `ws://127.0.0.1:${hostPort}/internal/v1/runners`,
+    );
+    runnerSocket = runnerConnection.socket;
+    await enrollRunnerSocket(
+      runnerSocket,
+      agentsRunnerDescriptor({
+        bootId: `rbt_${randomUUID()}`,
+        capabilities: ["filesystem"],
+        environmentIds: [environmentId],
+        harnessDrivers: [
+          {
+            accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+            driverKind: "codex",
+            readiness: "configured",
+            sources: [openAiSource],
+          },
+        ],
+        name: "Limited runner",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+        workspaceBackings: ["local-directory"],
+        localStorage: null,
+      }),
+      runnerToken,
+      runnerConnection.challenge,
+    );
+    const methodId = "device-code";
+    const stopCatalogResponder = respondToHarnessInspections(runnerSocket, (harness) => ({
+      ...readyCodexCatalog(harness),
+      setupMethods: [{ kind: "device-code" as const, label: "Sign in", methodId }],
+    }));
+    const stopAuthenticationResponder = respondToHarnessAuthentication(runnerSocket, {
+      status: "ready",
+    });
+    try {
+      const ownerId = await administratorId(runtime.store);
+      await vi.waitFor(() => personalSettings(runtime!.store.database), {
+        timeout: 5_000,
+        interval: 25,
+      });
+      const harness = await seededHarness(runtime.store, environmentId);
+      await waitForCondition(
+        async () =>
+          (await runtime?.store.getHarnessCatalog(environmentId, harness.id))?.status === "ready",
+      );
+      const { thread } = await runtime.store.createThread({
+        createdBy: ownerId,
+        environmentId,
+        harnessInstanceId: harness.id,
+        idempotencyKey: "limit-sign-in-thread",
+        modelSelection: testModelSelection,
+        title: "Stopped on a limit",
+      });
+      const firstExecution = waitForRunnerExecution(runnerSocket);
+      const { run } = await runtime.store.enqueueThreadInput({
+        content: [{ text: "Build it", type: "text" }],
+        idempotencyKey: "limit-sign-in-turn",
+        policy: "queue",
+        requestedBy: ownerId,
+        source: { kind: "human" },
+        threadId: thread.id,
+      });
+      const resetAt = new Date(Date.now() + 98 * 3_600_000).toISOString();
+      answerRun(runnerSocket, await firstExecution, {
+        code: harnessUsageLimitFailureCode,
+        message: "Individual quota reached.",
+        retryable: false,
+        status: "failed",
+        usageLimitResetAt: resetAt,
+      });
+      const limitReset = async () =>
+        (
+          await runtime!.store.database
+            .selectFrom("threads")
+            .select("usageLimitResetAt")
+            .where("id", "=", thread.id)
+            .executeTakeFirstOrThrow()
+        ).usageLimitResetAt?.toISOString();
+      await waitForCondition(async () => (await limitReset()) === resetAt);
+      await runtime.store.setThreadLimitRecovery({
+        autoResume: true,
+        idempotencyKey: "limit-sign-in-schedule",
+        requestedBy: ownerId,
+        resetAt,
+        runId: run!.id,
+        threadId: thread.id,
+      });
+
+      const nextExecution = waitForRunnerExecution(runnerSocket);
+      const signIn = await testRpcData(
+        origin,
+        "commands.dispatch",
+        {
+          environmentId,
+          harnessInstanceId: harness.id,
+          idempotencyKey: "limit-sign-in",
+          methodId,
+          type: "harness.authentication.begin",
+        },
+        { headers: authorization(accessToken) },
+      );
+      expect(signIn).toMatchObject({ authentication: { status: "ready" } });
+      const { command } = await nextExecution;
+      expect(command.context.threadId).toBe(thread.id);
+      expect(command.context.runId).not.toBe(run!.id);
+    } finally {
+      stopAuthenticationResponder();
+      stopCatalogResponder();
+    }
   });
 
   it("projects and broadcasts a non-retryable Runner dispatch rejection, and the task goes on", async () => {
@@ -3989,10 +4114,11 @@ function waitForRunnerExecution(socket: WebSocket): Promise<
   });
 }
 
-/** Accepts a Run and answers it, as a Runner whose engine works does. */
+/** Accepts a Run and answers it, as a Runner whose engine works does, or fails it. */
 function answerRun(
   socket: WebSocket,
   dispatched: Awaited<ReturnType<typeof waitForRunnerExecution>>,
+  failure?: RunFailure,
 ): void {
   const fence = runnerFence(dispatched);
   const { commandId, context, correlationId } = dispatched.command;
@@ -4026,7 +4152,9 @@ function answerRun(
       content: [{ text: "Done.", type: "text" }],
       messageId: createId("message"),
     }),
-    event(2, "run.completed", { status: "completed" }),
+    failure
+      ? event(2, "run.failed", { ...failure })
+      : event(2, "run.completed", { status: "completed" }),
   ])
     socket.send(JSON.stringify({ ...fence, ...message }));
 }
@@ -4358,8 +4486,11 @@ function runnerFence(message: RunnerConnectionFence): RunnerConnectionFence {
   };
 }
 
-/** Answers every AI-engine sign-in request the way an idle Runner would. */
-function respondToHarnessAuthentication(socket: WebSocket): () => void {
+/** Answers every AI-engine sign-in request with one state: by default, an idle Runner's. */
+function respondToHarnessAuthentication(
+  socket: WebSocket,
+  state: { readonly status: "not-started" | "ready" } = { status: "not-started" },
+): () => void {
   const receive = (frame: WebSocket.RawData) => {
     const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
     if (message.type !== "host.harness-authentication") return;
@@ -4370,7 +4501,7 @@ function respondToHarnessAuthentication(socket: WebSocket): () => void {
         driverKind: "harness" in request ? request.harness.driverKind : request.driverKind,
         harnessInstanceId: "harness" in request ? request.harness.id : request.harnessInstanceId,
         requestId: message.requestId,
-        state: { status: "not-started" },
+        state,
         type: "runner.harness-authentication",
       }),
     );

@@ -144,7 +144,7 @@ import {
   parseAntigravityResetAt,
   sanitizeAntigravityFailureMessage,
 } from "./turn-outcome.js";
-import { readAntigravityUsage } from "./usage.js";
+import { readAntigravityAccountLabel, readAntigravityUsage } from "./usage.js";
 
 const initializeDeadlineMs = 20_000;
 const inactivityTimeoutMs = 15 * 60_000;
@@ -1262,10 +1262,14 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         signal: context.signal,
         tokenPath: launch.profile.tokenPath,
       }).catch(() => undefined);
+      const accountLabel = source.authMethod.startsWith("oauth-")
+        ? await readAntigravityAccountLabel(launch.profile.cliTokenPath)
+        : undefined;
       return {
         commands: catalog.get(sessionId),
         connections: [
           {
+            ...(accountLabel ? { accountLabel } : {}),
             authKind: source.authKind,
             connectionSlot: primaryConnectionSlot,
             label: source.label,

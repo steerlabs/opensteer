@@ -33,6 +33,7 @@ import {
   harnessKindRecord,
   harnessRuntimeVersion,
   harnessSessionBrokenFailureCode,
+  harnessUsageLimitFailureCode,
   requestChoiceTextMaxLength,
   requestLabelMaxLength,
   requestTextMaxLength,
@@ -52,6 +53,7 @@ import {
 import {
   BoundedEventStream,
   backgroundTextResult,
+  runFailedEvent,
   runTitleProcess,
   HarnessSteerDeliveryUnknownError,
   HarnessRegistry,
@@ -5004,6 +5006,114 @@ describe("RunnerRuntime", () => {
         if (!change.endsWith("signin")) expect(recycled).toEqual([]);
       } finally {
         signedIn.resolve({ status: "ready" });
+        await runtime.close();
+        put.mockRestore();
+      }
+    },
+  );
+
+  it.each(["completed", "usage-limit"] as const)(
+    "keeps no engine a sign-in found at work, nor the limit its former login met (%s)",
+    async (ending) => {
+      const registry = new HarnessRegistry();
+      const environmentId = createId("environment");
+      const sessions: HeldHarnessSession[] = [];
+      const driver = new FakeHarnessDriver("sign-in-at-work-test", () => {
+        const session = Object.assign(new HeldHarnessSession(), {
+          releaseForReuse: async () => true,
+        });
+        vi.spyOn(session, "stop");
+        sessions.push(session);
+        return session;
+      });
+      registry.registerDriver({
+        ...catalogDriver(driver.kind),
+        create: async (context) => ({
+          ...(await driver.create(context)),
+          capabilities: { ...driver.capabilities, warmReuse: true },
+        }),
+        authenticate: async () => ({ status: "ready" }),
+      });
+      const containment = new ExecutionContainment({
+        bootId: "sign-in-at-work-test",
+        dataDirectory: testPrivateStateRoot,
+        listProcesses: async () => [],
+      });
+      vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+      const put = vi.spyOn(WarmEnginePool.prototype, "put");
+      const runtime = configuredRuntime({ environmentId, registry, containment });
+      const events: { readonly type: string; readonly data: unknown }[] = [];
+      const first = executeCommand(environmentId, driver.kind);
+      const harness = { ...first.context.harness, id: first.context.harnessInstanceId };
+      let messages = 0;
+      const startMessage = async () => {
+        messages += 1;
+        const next = executeCommand(environmentId, driver.kind);
+        await runtime.handleCommand(
+          {
+            ...next,
+            context: {
+              ...first.context,
+              ...(messages > 1 ? { providerSessionReference: "held-provider-session" } : {}),
+              runId: next.context.runId,
+            },
+          },
+          {
+            send: async (message) => {
+              if (message.type === "runner.event") events.push(message.event);
+            },
+          },
+        );
+        await vi.waitFor(() =>
+          expect(events.filter(({ type }) => type === "run.started")).toHaveLength(messages),
+        );
+      };
+      const end = async (session: HeldHarnessSession, event: HarnessEvent) => {
+        session.publish(event);
+        await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(messages));
+      };
+      const completed: HarnessEvent = { data: { status: "completed" }, type: "run.completed" };
+      try {
+        await runtime.reconcileHarnesses([harness]);
+        await startMessage();
+        const signedInAt = Date.now();
+        await runtime.handleHarnessAuthentication({
+          action: "start",
+          harness,
+          methodId: "device-code",
+        });
+        // The work under way goes on; only the task's next message needs the new login.
+        expect(sessions[0]!.stop).not.toHaveBeenCalled();
+        await end(
+          sessions[0]!,
+          ending === "completed"
+            ? completed
+            : runFailedEvent({
+                code: harnessUsageLimitFailureCode,
+                message: "Usage limit reached. Resets in 98h28m30s",
+                retryable: true,
+              }),
+        );
+        if (ending === "usage-limit") {
+          await vi.waitFor(() =>
+            expect(events.at(-1)).toMatchObject({
+              data: { usageLimitResetAt: expect.any(String) },
+              type: "run.failed",
+            }),
+          );
+          const { usageLimitResetAt } = events.at(-1)!.data as { usageLimitResetAt: string };
+          expect(Date.parse(usageLimitResetAt)).toBeGreaterThanOrEqual(signedInAt);
+          expect(Date.parse(usageLimitResetAt)).toBeLessThanOrEqual(Date.now());
+        }
+        await startMessage();
+        expect(sessions[0]!.stop).toHaveBeenCalledOnce();
+        expect(sessions).toHaveLength(2);
+        await end(sessions[1]!, completed);
+        // An engine of the login still in place goes on serving the task.
+        await startMessage();
+        await end(sessions[1]!, completed);
+        expect(sessions).toHaveLength(2);
+      } finally {
         await runtime.close();
         put.mockRestore();
       }
@@ -12407,6 +12517,7 @@ it("invalidates warm engines when the pinned package set changes, regardless of 
     instructions: null,
     machineAccessLaunch: "",
     mcpServersRevision: 0,
+    signInRevision: 0,
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "",

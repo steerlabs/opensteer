@@ -2,7 +2,7 @@
 export interface MessageAction {
   readonly group: number;
   readonly id:
-    "activity" | "copy" | "copy-whole" | "fork" | "reply" | "report" | "select" | "share";
+    "activity" | "copy" | "copy-whole" | "edit" | "fork" | "reply" | "report" | "select" | "share";
   /** The system's own symbol for each; iOS draws SF Symbols by name. */
   readonly image:
     | "arrow.triangle.branch"
@@ -11,6 +11,7 @@ export interface MessageAction {
     | "doc.on.doc"
     | "flag"
     | "list.bullet"
+    | "pencil"
     | "selection.pin.in.out"
     | "square.and.arrow.up";
   readonly title: string;
@@ -21,6 +22,8 @@ export interface MessageActionOptions {
   readonly code?: boolean | undefined;
   /** Given, Run details opens what the reply did on the way. */
   readonly onActivity?: (() => void) | undefined;
+  /** Given, Edit from here takes the person's own message back to the composer. */
+  readonly onEdit?: (() => void) | undefined;
   /** Given, Fork from here copies the task up to this message. */
   readonly onFork?: (() => void) | undefined;
   /** Given, Reply quotes the message into this conversation's composer. */
@@ -38,6 +41,9 @@ export interface MessageActionOptions {
 export function messageActions(options: MessageActionOptions): readonly MessageAction[] {
   const wordless = options.worded === false;
   return [
+    ...(options.onEdit === undefined
+      ? []
+      : [{ group: 0, id: "edit", image: "pencil", title: "Edit from here" } as const]),
     ...(options.onFork === undefined
       ? []
       : [

@@ -17,8 +17,12 @@ export const bubble = {
   /** Between bubbles of one group, and between groups. */
   gap: 4,
   groupGap: 10,
-  /** The share of the column a bubble of words may take. */
-  maxWidth: "70%",
+  /**
+   * The share of the column a bubble of words may take. Wider than Messages' 70%, as a reply here
+   * is often a paragraph or more, and short of the whole, so the side a bubble is on still shows.
+   */
+  mineMaxWidth: "82%",
+  theirsMaxWidth: "90%",
   padX: 14,
   padY: 10,
   /** On the continuous curve, which makes a one-line bubble a capsule. */

@@ -14,6 +14,36 @@ afterEach(async () => {
   );
 });
 
+/**
+ * The part of the CLI a catalog read needs. Like the real one, `--login` keeps who signed in beside
+ * the token; here the code names them.
+ */
+const engine = `
+const { join } = require("node:path");
+const at = (name) => process.argv[process.argv.indexOf(name) + 1];
+const tokenFile = join(at("--gemini-dir"), at("--app-data-dir"), "antigravity-oauth-token");
+if (!process.argv.includes("--login")) {
+  const { createInterface } = require("node:readline");
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) return;
+    const result =
+      method === "initialize"
+        ? {
+            agentCapabilities: { auth: { logout: {} }, sessionCapabilities: { resume: {} } },
+            agentInfo: { name: "Antigravity ACP Server", version: "1.5.16" },
+            authMethods: [{ id: "oauth-personal", name: "Google" }],
+            protocolVersion: 1,
+          }
+        : method === "session/new"
+          ? { sessionId: "11111111-1111-4111-8111-111111111111", configOptions: [] }
+          : {};
+    process.stdout.write(JSON.stringify({ id, jsonrpc: "2.0", result }) + "\\n");
+  });
+  return;
+}
+`;
+
 async function setupCodeLogin(behavior: "succeed" | "fail" | "hang") {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-antigravity-login-"));
   temporaryDirectories.push(directory);
@@ -26,6 +56,7 @@ async function setupCodeLogin(behavior: "succeed" | "fail" | "hang") {
     executable,
     `#!/usr/bin/env node
 const fs = require("node:fs");
+${engine}
 const capture = {
   args: process.argv.slice(2),
   display: process.env.DISPLAY ?? null,
@@ -48,6 +79,11 @@ process.stdin.on("data", (chunk) => {
 });
 process.stdin.on("end", () => {
   fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(capture));
+  fs.writeFileSync(tokenFile, JSON.stringify({
+    // Ended, so the catalog reads no quota from Google.
+    token: { access_token: "fixture", expiry: "2026-01-01T00:00:00Z" },
+    id_token_email: capture.stdin.trim() + "@example.com",
+  }));
   process.exit(${JSON.stringify(behavior)} === "succeed" ? 0 : 1);
 });
 `,
@@ -112,6 +148,20 @@ describe("Antigravity 1.5 --login code authentication process", () => {
     expect(captured.waylandDisplay).toBeNull();
     expect(captured.sshConnection).toBe("127.0.0.1 0 127.0.0.1 0");
     expect(captured.stdin).toBe("4/0AbcDef_123\n");
+  });
+
+  it("names the Google account it is signed in to, and the next one after another sign-in", async () => {
+    const { context, driver } = await setupCodeLogin("succeed");
+    for (const person of ["first", "second"]) {
+      const started = await driver.authenticate(context, { methodId: "oauth-personal" });
+      if (started.status !== "pending") throw new Error("The sign-in asked for no code");
+      await started.submit!(person);
+      await expect(started.result).resolves.toEqual({ status: "ready" });
+      await expect(driver.inspect(context)).resolves.toMatchObject({
+        connections: [{ accountLabel: `${person}@example.com`, status: "connected" }],
+        status: "ready",
+      });
+    }
   });
 
   it("reports failure when the --login process exits non-zero", async () => {

@@ -44,6 +44,7 @@ import {
   autoArmUsageLimitRecovery,
   autoDisarmUsageLimitRecovery,
   backfillUsageLimitResetAt,
+  endUsageLimitsAtSignIn,
   listLimitRecoveryCandidates,
 } from "./usage-limit-recovery-store.js";
 
@@ -1198,6 +1199,64 @@ describeStore("the schedule after a usage limit", (it) => {
     expect(
       await learn([{ label: "weekly", resetsAt: iso(Date.now() + 5 * hour), usedPercent: 100 }]),
     ).toEqual([]);
+  });
+});
+
+describeStore("signing in to an account again", (it) => {
+  it("ends the limit its former login met, and goes on only with what was to go on", async ({
+    storeFixture,
+  }) => {
+    for (const choice of ["scheduled", "undecided", "called off"] as const) {
+      const task = await stoppedTask(storeFixture, Date.now() + 74 * hour, {
+        name: `sign-in-${choice.replace(" ", "-")}`,
+        held: ["Then test it"],
+      });
+      if (choice !== "undecided") await task.set(choice === "scheduled", `choose-${choice}`);
+      const before = Date.now();
+      expect(await endUsageLimitsAtSignIn(task.database, task.harnessInstance.id)).toEqual([
+        task.thread.id,
+      ]);
+      const { limitRecovery, status, usageLimitResetAt } = await task.read();
+      expect(status).toBe("failed");
+      expect(usageLimitResetAt!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(usageLimitResetAt!.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(limitRecovery?.autoResume ?? null).toBe(
+        choice === "undecided" ? null : choice === "scheduled",
+      );
+      const resetAt = usageLimitResetAt!.toISOString();
+      const { candidates } = await listLimitRecoveryCandidates(task.database);
+      // After the Run began, or the scheduler would take the limit for one that had ended before it.
+      const candidate = candidates.find(({ threadId }) => threadId === task.thread.id)!;
+      expect(candidate.usageLimitResetAt > candidate.latestRunDispatchedAt).toBe(true);
+      expect(
+        await admitUsageLimitResume(task.database, {
+          threadId: task.thread.id,
+          requestedBy: task.userId,
+          runId: task.run.id,
+          resetAt,
+        }),
+      ).toBe(choice === "scheduled");
+      if (choice !== "scheduled") await task.set(true, `resume-${choice}`, { resetAt });
+      // What waited goes first, whoever let the task go on.
+      expect((await task.runs()).at(-1)).toMatchObject({ seedInputId: task.held[0] });
+    }
+  });
+
+  it("lets a limit nobody could date be resumed, and leaves other accounts' tasks alone", async ({
+    storeFixture,
+  }) => {
+    const undated = await limitedTask(storeFixture, "undated");
+    const { run } = await undated.send("Build it");
+    await undated.fail(run.id, { endedAt: Date.now() - 60_000 });
+    expect((await undated.read()).usageLimitResetAt).toBeNull();
+    const elsewhere = await stoppedTask(storeFixture, Date.now() + hour, { name: "elsewhere" });
+    expect(await endUsageLimitsAtSignIn(undated.database, undated.harnessInstance.id)).toEqual([
+      undated.thread.id,
+    ]);
+    expect((await undated.read()).usageLimitResetAt).toBeInstanceOf(Date);
+    expect((await elsewhere.read()).usageLimitResetAt?.toISOString()).toBe(elsewhere.resetAt);
+    // Ended already: another sign-in changes nothing.
+    expect(await endUsageLimitsAtSignIn(undated.database, undated.harnessInstance.id)).toEqual([]);
   });
 });
 

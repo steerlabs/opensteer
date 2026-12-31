@@ -56,6 +56,8 @@ import { TaskScopeContext } from "./task-line.js";
 import { AppCard } from "./app-card.js";
 import { AppFrame } from "./app-frame.js";
 import { color } from "../theme.js";
+import type { MobileClient } from "../client/mobile-client.js";
+import { MobileClientProvider } from "../ui/mobile-client-context.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
 
 // Exercise the actual native renderer's state and hierarchy with DOM hosts.
@@ -197,10 +199,14 @@ vi.mock("react-native-reanimated", () => ({
     ),
   },
   LayoutAnimationConfig: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  useAnimatedStyle: () => ({}),
+  useSharedValue: (value: unknown) => ({ value }),
+  withTiming: (value: unknown) => value,
 }));
 vi.mock("../ui/reduce-motion.js", () => ({ useReduceMotion: () => true }));
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,
+  duration: {},
   bubblePop: undefined,
   bubbleRise: undefined,
   enter: undefined,
@@ -246,14 +252,24 @@ vi.mock("./settings/engine-mark.js", () => ({
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 // The native menu's Activity item, as `messageActions` titles it.
 vi.mock("./message-hold.js", () => ({
-  MessageHold: (props: { children: ReactNode; onActivity?: () => void }) => (
+  MessageHold: (props: {
+    children: ReactNode;
+    onActivity?: () => void;
+    onEdit?: () => void;
+    onFork?: () => void;
+  }) => (
     <>
       {props.children}
-      {props.onActivity ? <button onClick={props.onActivity}>Run details</button> : null}
+      <menu>
+        {props.onActivity ? <button onClick={props.onActivity}>Run details</button> : null}
+        {props.onEdit ? <button onClick={props.onEdit}>Edit from here</button> : null}
+        {props.onFork ? <button onClick={props.onFork}>Fork from here</button> : null}
+      </menu>
     </>
   ),
-  MessageMore: (props: { reportId: string; onFork?: () => void }) => (
-    <i data-message-more={props.reportId}>
+  MessageMore: (props: { reportId?: string; onEdit?: () => void; onFork?: () => void }) => (
+    <i data-message-more={props.reportId ?? "own"}>
+      {props.onEdit ? <button onClick={props.onEdit}>Edit from here</button> : null}
       {props.onFork ? <button onClick={props.onFork}>Fork from here</button> : null}
     </i>
   ),
@@ -347,7 +363,11 @@ function PaneRow(
   );
 }
 
-function setup(conversation = false, surfaces: TranscriptSurfaces | null = null) {
+function setup(
+  conversation = false,
+  surfaces: TranscriptSurfaces | null = null,
+  viewerUserId: string | null = null,
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -392,7 +412,7 @@ function setup(conversation = false, surfaces: TranscriptSurfaces | null = null)
                   onOpenStep={onOpenStep}
                   onOpenThread={onOpenThread}
                   spacingTop={0}
-                  viewerUserId={null}
+                  viewerUserId={viewerUserId}
                 />,
               )}
             </TranscriptSurfacesContext>
@@ -724,6 +744,62 @@ describe("native transcript prose", () => {
       expect(fork).toHaveBeenCalledWith(note.id, false);
     },
   );
+
+  it("edits and forks from a person's own message in its held menu, with nothing under its words", () => {
+    const viewer = createId("user");
+    const { container, render } = setup(false, null, viewer);
+    const history = { fork: vi.fn(), edit: vi.fn() };
+    const own: MessageEntry = {
+      ...note,
+      author: { displayName: "Person", kind: "human", principalId: "person", userId: viewer },
+      body: "Build it",
+      id: "own",
+      messageKind: "input",
+      runId: null,
+    };
+    const app = { selection: { hostClient: null } };
+    const client = {
+      getSnapshot: () => app,
+      subscribe: () => () => undefined,
+    } as unknown as MobileClient;
+    const draw = (entry: MessageEntry, value: typeof history | null = history) =>
+      render([entry], {}, true, (row) => (
+        <MobileClientProvider client={client}>
+          <TaskHistoryContext value={value}>{row}</TaskHistoryContext>
+        </MobileClientProvider>
+      ));
+    draw(own);
+    const actions = () => [...container.querySelectorAll("button")];
+    expect(actions().map(({ textContent }) => textContent)).toEqual([
+      "Edit from here",
+      "Fork from here",
+    ]);
+    expect(actions().every((action) => action.closest("menu"))).toBe(true);
+    press(container, "Edit from here");
+    expect(history.edit).toHaveBeenCalledExactlyOnceWith(own);
+    press(container, "Fork from here");
+    expect(history.fork).toHaveBeenCalledExactlyOnceWith(own.id);
+
+    // Files alone have no words to hold, so the same menu stands under them.
+    const files: MessageEntry = {
+      ...own,
+      attachments: [
+        { type: "artifact", artifactId: "photo", mediaType: "image/png", name: "photo.png" },
+      ],
+      body: "",
+    };
+    draw(files);
+    expect(container.querySelector("menu")).toBeNull();
+    expect(container.querySelector('[data-message-more="own"]')?.textContent).toBe(
+      "Edit from hereFork from here",
+    );
+    // A chat is neither edited nor copied.
+    for (const entry of [own, files]) {
+      draw(entry, null);
+      expect(actions()).toEqual([]);
+      expect(container.querySelector("[data-message-more]")).toBeNull();
+    }
+  });
 
   it("never shows what a failed Run wrote on the way as its answer", () => {
     const { container, render, onOpenActivity } = setup(true);

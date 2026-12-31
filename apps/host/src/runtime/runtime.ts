@@ -199,6 +199,7 @@ import {
   autoArmUsageLimitRecovery,
   autoDisarmUsageLimitRecovery,
   backfillUsageLimitResetAt,
+  endUsageLimitsAtSignIn,
   listLimitRecoveryCandidates,
 } from "@opensteer/database/usage-limit-recovery";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
@@ -5458,10 +5459,14 @@ export async function createHostRuntime(
       runners,
     });
     harnessAuthenticationCoordinator.onAuthenticated((_environmentId, harnessInstanceId) => {
-      if (!store.requests.mayNeedHomeAuth(harnessInstanceId)) return;
-      void settleAccountRequests(harnessInstanceId, { includeUsageLimit: true }).catch(
-        reportMutationFailure,
-      );
+      void (async () => {
+        // A task with an open question waits on that, so its question is settled first.
+        if (store.requests.mayNeedHomeAuth(harnessInstanceId))
+          await settleAccountRequests(harnessInstanceId, { includeUsageLimit: true }).catch(
+            reportMutationFailure,
+          );
+        await endUsageLimitsAtSignIn(database, harnessInstanceId);
+      })().catch(reportMutationFailure);
     });
     companyAccounts = new CompanyAccounts({
       store,

@@ -707,6 +707,8 @@ export class RunnerRuntime {
   readonly #harnessAuthenticationStartupsByInstance = new Map<string, Promise<void>>();
   readonly #harnessAuthentications = new Map<string, HarnessAuthenticationEntry>();
   readonly #signInListeners = new Set<(id: HarnessInstanceId) => void>();
+  /** How often each account was signed in to here, so work of a former login can be told apart. */
+  readonly #signInRevisions = new Map<HarnessInstanceId, number>();
   /** The accounts signed in here whose next key simply takes the place of the last. */
   readonly #keyRenewals = new Map<string, (value: string) => Promise<void>>();
   readonly #harnessMaintenance = new Set<HarnessInstanceId>();
@@ -2843,7 +2845,10 @@ export class RunnerRuntime {
               error: error instanceof Error ? error.message : String(error),
             }),
         );
-      else await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
+      else {
+        this.#signInRevisions.set(harnessInstanceId, this.#signInRevision(harnessInstanceId) + 1);
+        await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
+      }
       if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
       startupSignal?.throwIfAborted();
     }
@@ -2863,6 +2868,10 @@ export class RunnerRuntime {
       if (entry.renew) this.#keyRenewals.set(harnessInstanceId, entry.renew);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
+  }
+
+  #signInRevision(harnessInstanceId: HarnessInstanceId): number {
+    return this.#signInRevisions.get(harnessInstanceId) ?? 0;
   }
 
   #failAuthentication(
@@ -5303,6 +5312,7 @@ export class RunnerRuntime {
     // The kernel's count of kills for memory as this Run starts: only a kill counted after it can
     // be this Run's. One synchronous read of a small kernel file, where there is one; no statement.
     const memoryKillsSince = this.#memoryKills?.mark();
+    const signInRevision = this.#signInRevision(context.harnessInstanceId);
     let consumptionError: unknown;
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
     // An engine this Run took from the warm pool, or one it may leave there.
@@ -5579,6 +5589,7 @@ export class RunnerRuntime {
           instructions: everyInstruction,
           machineAccessLaunch,
           mcpServersRevision: mcpServers.revision,
+          signInRevision,
           providerSessionReference,
           skills,
           homeSkillsDigest: homeSkills.digest,
@@ -6193,6 +6204,16 @@ export class RunnerRuntime {
             "This Run ran out of memory and was stopped. What it did before then stays as it is.",
           );
         }
+        // Signed in again since this Run started: the limit was the former login's, and ended with it.
+        if (
+          terminal.type === "run.failed" &&
+          terminal.data.code === harnessUsageLimitFailureCode &&
+          signInRevision !== this.#signInRevision(context.harnessInstanceId)
+        )
+          terminal = {
+            ...terminal,
+            data: { ...terminal.data, usageLimitResetAt: new Date().toISOString() },
+          };
         if (
           terminal.type === "run.failed" &&
           !terminal.data.ownerMessage &&
