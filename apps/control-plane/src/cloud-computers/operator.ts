@@ -85,7 +85,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     delete <person>                       their browsers and everything in them, for good
     pause | unpause                       the same as stop for everybody, and nobody comes in
   arrivals <account-id-or-email> on|off
-    Allow this Account to bring an Opensteer into the cloud, or remove its exception.
+    Allow this Account to move an Opensteer into the cloud and out of it, or remove its exception.
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
     Who may buy a Cloud Computer.
   give <account-id-or-email> | give <email> <the same email>

@@ -93,6 +93,11 @@ interface PersonalAccountLinkPurgeResult {
   readonly purged: number;
 }
 
+type DepartureClosed = (
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  deploymentId: DeploymentId,
+) => Promise<boolean>;
+
 /**
  * Account-side authority for linking an already-running Personal Host and for
  * minting short-lived, Host-consumed remote session capabilities.
@@ -105,6 +110,7 @@ export class PersonalRemoteAccountService {
 
   readonly #mayOpen:
     ((accountId: ControlPlaneAccountId, deploymentId: DeploymentId) => Promise<void>) | undefined;
+  readonly #departureClosed: DepartureClosed | undefined;
 
   constructor(input: {
     readonly auth: ControlPlaneAuth;
@@ -116,8 +122,11 @@ export class PersonalRemoteAccountService {
       accountId: ControlPlaneAccountId,
       deploymentId: DeploymentId,
     ) => Promise<void>;
+    /** Whether this Opensteer has to stay on its Cloud Computer (`cloudDepartureClosed`). */
+    readonly departureClosed?: DepartureClosed | undefined;
   }) {
     this.#mayOpen = input.mayOpen;
+    this.#departureClosed = input.departureClosed;
     this.#auth = input.auth;
     this.#database = input.database;
     this.#issuer = input.issuer.origin;
@@ -698,6 +707,13 @@ export class PersonalRemoteAccountService {
         ) {
           throw new ControlPlaneError("forbidden", "Personal Host authority fence is stale");
         }
+        if (await this.#departureClosed?.(transaction, challenge.reservedDeploymentId))
+          throw new ControlPlaneError(
+            "conflict",
+            "Leaving this account isn't available while Opensteer is on this Cloud Computer.",
+            // The one reason for which every Home drops the step and keeps its link.
+            { reason: "connect-resource-active" },
+          );
         const connectResource = await transaction
           .selectFrom("deploymentConnectResources")
           .select("state")
