@@ -1453,6 +1453,53 @@ describeStore("limits that have ended by the time they are reported", (it) => {
     },
   );
 
+  it.for([
+    ["within the rollover grace", 1_000],
+    ["later than that", 60_000],
+  ] as const)(
+    "count the same when a reading names a reset that passed after the failure (%s)",
+    async ([, step], { storeFixture: f }) => {
+      const task = await standingTask(f, `immediate-reading-${step}`);
+      /** Dispatched, failed, reset and told of it, one step apart; the next pass follows. */
+      const fails = async (resetIn = -step) => {
+        const { id } = (await task.runs()).at(-1)!;
+        const now = Date.now();
+        await f.database
+          .updateTable("runs")
+          .set({ createdAt: new Date(now - 3 * step) })
+          .where("id", "=", id)
+          .execute();
+        await task.fail(id, { endedAt: now - 2 * step });
+        await backfillUsageLimitResetAt(f.database, {
+          environmentId: task.environmentId,
+          harnessInstanceId: task.harnessInstance.id,
+          usage: {
+            limitReached: false,
+            observedAt: iso(now + resetIn - 1),
+            windows: [{ label: "5h", resetsAt: iso(now + resetIn), usedPercent: 100 }],
+          },
+        });
+        return schedulerPass(f, task);
+      };
+      expect(await fails()).toBe(true);
+      expect(await fails()).toBe(true);
+      expect(await fails()).toBe(false);
+      expect(await task.runs()).toHaveLength(3);
+      expect((await task.read()).usageLimitResetAt).toBeNull();
+      await endUsageLimitsAtSignIn(f.database, task.harnessInstance.id);
+      expect(await schedulerPass(f, task)).toBe(true);
+      expect(await fails()).toBe(true);
+      expect(await fails()).toBe(true);
+      // A reset still to come is waited for, however often the task went on at once.
+      const before = Date.now();
+      expect(await fails(hour)).toBe(false);
+      const { usageLimitResetAt } = await task.read();
+      expect(usageLimitResetAt!.getTime()).toBeGreaterThanOrEqual(
+        before + hour + usageResetGraceMs,
+      );
+    },
+  );
+
   it("count anew after a Run that got on, and leave a later reset as it is", async ({
     storeFixture: f,
   }) => {

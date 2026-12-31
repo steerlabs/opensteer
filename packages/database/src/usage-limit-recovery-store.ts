@@ -17,7 +17,11 @@ import {
   type UsageLimitRecoveryPolicy,
   type UserId,
 } from "@opensteer/core";
-import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/protocol";
+import {
+  usageLimitResumesAt,
+  usageResetGraceMs,
+  type HarnessObservedUsage,
+} from "@opensteer/protocol";
 import { sql, type Expression, type Kysely, type Transaction } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import { getHarnessCatalog } from "./harness-store.js";
@@ -716,7 +720,8 @@ export async function admitUsageLimitResume(
 /**
  * Gives tasks that failed without a reset time the one their account's own reading reports: the
  * last of the exhausted windows that stop the model each task uses, dated against when the Home
- * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`).
+ * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`). A reset that
+ * has passed as the reading arrives ends the limit as of the failure, so its immediate repeat counts.
  */
 export async function backfillUsageLimitResetAt(
   database: Kysely<DatabaseSchema>,
@@ -781,11 +786,21 @@ export async function backfillUsageLimitResetAt(
         !current ||
         current.run.failure!.usageLimitResetAt ||
         !isDeepStrictEqual(current.thread.modelSelection, modelSelection) ||
-        resetMs <= runDispatchedMs(current.run) ||
-        (resetMs <= Date.now() && (await immediateRepeatsSpent(tx, runId)))
+        resetMs <= runDispatchedMs(current.run)
       )
         return false;
-      await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
+      if (resetMs - usageResetGraceMs > Date.now()) {
+        await recordUsageLimitReset(tx, mutation, current, new Date(resetMs).toISOString());
+        return true;
+      }
+      const { completedAt } = current.run;
+      if (
+        !completedAt ||
+        completedAt.getTime() <= runDispatchedMs(current.run) ||
+        (await immediateRepeatsSpent(tx, runId))
+      )
+        return false;
+      await endUsageLimit(tx, mutation, current, completedAt);
       return true;
     });
     if (changed) updated.push(threadId);

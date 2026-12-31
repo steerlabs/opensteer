@@ -93,7 +93,10 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { endUsageLimitsAtSignIn } from "@opensteer/database/usage-limit-recovery";
+import {
+  backfillUsageLimitResetAt,
+  endUsageLimitsAtSignIn,
+} from "@opensteer/database/usage-limit-recovery";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
@@ -1599,8 +1602,10 @@ integration("Host vertical slice", () => {
   it.each([
     "once the account is signed in to again",
     "when its reset is dated before the Run it stopped",
+    "when its account's reading names a reset that has passed",
   ])("goes on with a task its AI account's limit stopped %s", async (reason) => {
     const signsIn = reason === "once the account is signed in to again";
+    const byReading = reason === "when its account's reading names a reset that has passed";
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-limit-sign-in-integration-"));
     const hostPort = await freePort();
     const origin = `http://127.0.0.1:${hostPort}`;
@@ -1687,7 +1692,7 @@ integration("Host vertical slice", () => {
         message: "Individual quota reached.",
         retryable: false,
         status: "failed",
-        usageLimitResetAt: resetAt,
+        ...(byReading ? {} : { usageLimitResetAt: resetAt }),
       });
       if (repairedExecution) {
         const failEnded = (execution: Awaited<typeof repairedExecution>) =>
@@ -1696,14 +1701,8 @@ integration("Host vertical slice", () => {
             message: "Individual quota reached.",
             retryable: false,
             status: "failed",
-            usageLimitResetAt: new Date().toISOString(),
+            ...(byReading ? {} : { usageLimitResetAt: new Date().toISOString() }),
           });
-        const repaired = await repairedExecution;
-        expect(repaired.command.context.threadId).toBe(thread.id);
-        expect(repaired.command.context.runId).not.toBe(run!.id);
-        const secondRepeat = waitForRunnerExecution(runnerSocket);
-        failEnded(repaired);
-        failEnded(await secondRepeat);
         const runs = () =>
           runtime!.store.database
             .selectFrom("runs")
@@ -1711,8 +1710,30 @@ integration("Host vertical slice", () => {
             .where("threadId", "=", thread.id)
             .orderBy("runOrdinal")
             .execute();
+        /** The reading taken as the Run at `index` failed, told a moment later. */
+        const read = async (index: number) => {
+          await waitForCondition(async () => (await runs())[index]?.status === "failed");
+          if (byReading)
+            await backfillUsageLimitResetAt(runtime!.store.database, {
+              environmentId,
+              harnessInstanceId: harness.id,
+              usage: {
+                limitReached: false,
+                observedAt: new Date(Date.now() - 1_000).toISOString(),
+                windows: [{ label: "5h", resetsAt: new Date().toISOString(), usedPercent: 100 }],
+              },
+            });
+        };
+        await read(0);
+        const repaired = await repairedExecution;
+        expect(repaired.command.context.threadId).toBe(thread.id);
+        expect(repaired.command.context.runId).not.toBe(run!.id);
+        const secondRepeat = waitForRunnerExecution(runnerSocket);
+        failEnded(repaired);
+        await read(1);
+        failEnded(await secondRepeat);
+        await read(2);
         const threeFailed = Array.from({ length: 3 }, () => ({ status: "failed" }));
-        await waitForCondition(async () => (await runs())[2]?.status === "failed");
         // The Home's next start goes by what is recorded of the Runs.
         stopAuthenticationResponder();
         stopCatalogResponder();
