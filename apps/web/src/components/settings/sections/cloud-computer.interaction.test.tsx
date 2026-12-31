@@ -612,7 +612,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       },
     });
     const page = await mount(bridgeFor(account));
-    expect(page.textContent).toContain("with its files as you left them");
+    expect(page.textContent).toContain("with whatever files are still on it");
     expect(page.textContent).not.toMatch(/Browser IP|This computer has no browser until then/u);
   });
 

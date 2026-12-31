@@ -110,7 +110,7 @@ describe("Cloud Computer website pages", () => {
       ownBrowser: true,
       egress: "pending",
     });
-    expect(left).toContain("with its files as you left them");
+    expect(left).toContain("with whatever files are still on it");
     expect(left).not.toContain(cloudWords("cloud.ip.title"));
     expect(left).not.toContain(words(cloudWords("cloud.ip.pendingDetail")));
   });

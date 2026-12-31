@@ -332,10 +332,10 @@ export const cloudComputerCopy = {
   "cloud.lapse.deletes.app": `We can delete the computer, its disks and their copies from {date}. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   // Opensteer moved to another computer: why it is off, and how long it waits.
   "cloud.left.reason": "Opensteer moved to another computer.",
-  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its {kept} as you left them. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
+  "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with whatever {kept} are still on it. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   "cloud.left.kept.app": `It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while. You can’t count on getting anything back. ${linuxErasure}`,
   "cloud.left.kept.given":
-    "Resume is only available during free use. If you resume, Opensteer can move back to it, with its {kept} as you left them. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
+    "Resume is only available during free use. If you resume, Opensteer can move back to it, with whatever {kept} are still on it. You can ask for your files until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   "cloud.given.removal":
     "It’s kept until {date}. After that, we can delete the computer, its disks and their copies. This takes a while.",
   // An operator gave it, and nobody pays for it.

@@ -110,10 +110,7 @@ export function cantOpenText(
         waiting: `Sends when you sign in on ${within}`,
         help: {
           label: "Not near it?",
-          tips: [
-            "Your tasks and files are safe on it.",
-            "Your agents start again as soon as you sign in there with this same account.",
-          ],
+          tips: ["Your agents start again as soon as you sign in there with this same account."],
         },
       };
     case "computer-unreachable":
@@ -139,7 +136,6 @@ export function cantOpenText(
         help: {
           label: "Still not working?",
           tips: [
-            "Your tasks and files are safe on it.",
             "Check that it’s on and connected to the internet.",
             "Check that Opensteer is running on it.",
           ],
