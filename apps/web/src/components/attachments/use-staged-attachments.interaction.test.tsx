@@ -493,6 +493,37 @@ describe("a file too large to attach", () => {
   });
 });
 
+const unsupportedImage = "This image type (image/gif) is not supported. Use PNG, JPEG, or WebP.";
+
+it.each([
+  {
+    failure: new HostClientRequestError({
+      code: "conflict",
+      message: unsupportedImage,
+      status: 409,
+    }),
+    expected: unsupportedImage,
+  },
+  {
+    failure: new HostClientRequestError({
+      code: "bad_request",
+      reason: "invalid-request",
+      message: "Request is invalid: mediaType",
+      status: 400,
+    }),
+    expected: "Couldn’t upload this file.",
+  },
+  { failure: new Error("Failed to read blob"), expected: "Couldn’t upload this file." },
+])("shows only the upload guidance for $failure.message", async ({ failure, expected }) => {
+  vi.mocked(stageAttachment).mockRejectedValueOnce(failure);
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["gif"], "photo.gif", { type: "image/gif" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]?.error).toBe(expected);
+});
+
 it("identifies the full main computer and lets the same attachment try again", async () => {
   vi.mocked(stageAttachment)
     .mockRejectedValueOnce(

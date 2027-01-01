@@ -19,6 +19,7 @@ import {
   fileMention,
   FileNotTaken,
   fileNotTakenText,
+  homeFailureText,
   mutationIdempotencyKey,
   attachmentDiskFullMessage,
   attachmentReservationExpiry,
@@ -509,7 +510,7 @@ class StagedFiles {
                 ? error.message
                 : failure.reason === "disk-full"
                   ? attachmentDiskFullMessage
-                  : uploadFailure(),
+                  : homeFailureText(error, uploadFailure()),
             retryable:
               !(error instanceof UploadPreparationError) &&
               (failure.provenance !== "host" ||

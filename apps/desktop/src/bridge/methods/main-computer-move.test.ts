@@ -64,6 +64,8 @@ describe("moving Opensteer to this Mac over the bridge", () => {
     expect(desktopRefusalWords(refusal)).toBe(message);
     for (const error of [
       new Error("Could not read the local record"),
+      new AccountRequestError({ code: null, status: 409, message: "Unexpected response" }),
+      new AccountRequestError({ code: "conflict", status: 503, message: "Service unavailable" }),
       new AccountRequestError({ code: null, status: 503, message: "Service unavailable" }),
     ]) {
       moves.startNewHere.mockRejectedValueOnce(error);
