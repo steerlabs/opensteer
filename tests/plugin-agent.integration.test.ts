@@ -18,6 +18,7 @@ import {
 } from "../packages/database/src/index.js";
 import { seedRetainedPackage } from "../packages/database/src/plugin-publication.test-support.js";
 import { traceQueries } from "../apps/host/src/runtime/trace-queries.test-support.js";
+import { OperationOutcomeUnknown } from "../apps/host/src/agent-work/agent-work-service.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import * as engineProcess from "../apps/host/src/plugins/engine-process.js";
 import * as processNamespaces from "@opensteer/shared/processNamespace";
@@ -1545,5 +1546,29 @@ test("the hosting Mac stops a plugin call in flight and refuses new agent work",
     wired.waitingForPlugin = undefined;
     wired.hostingMacStopped = false;
     await wired.service.agentWork({ stopped: false }, ownerContext);
+  }
+});
+test.each([
+  { error: new OperationOutcomeUnknown(), status: "unknown" },
+  { error: new Error("Plugin read failed before dispatch"), status: "failed" },
+])("a connected plugin read keeps its $status receipt on retry", async ({ error, status }) => {
+  const caller = await connect("full-access", "read");
+  const key = randomUUID();
+  const invoke = () => call(caller, "plugin_call", readCall, true, key);
+  const execute = vi.spyOn(wired.executions, "execute").mockRejectedValueOnce(error);
+  try {
+    const first = await invoke();
+    expect(first).toMatchObject({ status, operationId: expect.any(String) });
+    expect(
+      await database
+        .selectFrom("agentOperations")
+        .select(["effect", "state", "outcome", "resultSummary"])
+        .where("id", "=", AgentOperationIdSchema.parse(first.operationId))
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ effect: "read", state: status, outcome: status, resultSummary: null });
+    expect(await invoke()).toMatchObject({ status, operationId: first.operationId });
+    expect(execute).toHaveBeenCalledOnce();
+  } finally {
+    execute.mockRestore();
   }
 });

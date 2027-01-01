@@ -1696,13 +1696,15 @@ export class AgentWorkService {
             { ...base, status: "refused", ...(ending ? { ending } : {}) },
           );
         }
-        // A read has no change to lose. A write needs a refusal before dispatch
-        // or a definite answer. A later refusal cannot undo an earlier step.
+        // Even a read-only plugin call can lose its answer after dispatch. Preserve the
+        // executor's explicit uncertainty. A write needs a refusal before dispatch or a
+        // definite answer. A later refusal cannot undo an earlier step.
         const definite =
           (!sent && (error instanceof OpensteerError || error instanceof ToolBlockedError)) ||
           (progress === "submitted" && isConfirmedCommandFailure(error));
         const outcome =
-          operation.effect === "read" || (!ended && !signal.aborted && definite)
+          !(error instanceof OperationOutcomeUnknown) &&
+          (operation.effect === "read" || (!ended && !signal.aborted && definite))
             ? "failed"
             : "unknown";
         // Unknown work has no result, even when history can name its page.
