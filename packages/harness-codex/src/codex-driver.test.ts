@@ -4970,6 +4970,46 @@ describe("one Codex app-server per account", () => {
     }
   });
 
+  it("asks a parked sibling to retire when Stop cannot get a turn id or close", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opensteer-codex-parked-"));
+    temporaryDirectories.push(dir);
+    const answers = join(dir, "answers");
+    await writeFile(answers, "");
+    const fixture = await setup("reasoning", {
+      requestTimeoutMs: 5_000,
+      threadCloseMaxMs: 80,
+      serverArguments: ["--unique-threads", `--hold-turn-start-file=${answers}`],
+    });
+    try {
+      const parked = await fixture.adapter.startSession(taskContext(fixture, "parked"));
+      const events = observe(parked.events);
+      await parked.execute(fixture.turn("Finished"));
+      await events.waitFor("run.completed");
+      expect(await parked.releaseForReuse!()).toBe(true);
+      await rm(answers);
+
+      const active = await fixture.adapter.startSession(taskContext(fixture, "active"));
+      const execution = active.execute(fixture.turn("Cut short"));
+      await vi.waitFor(async () =>
+        expect(await fixture.capture()).toContainEqual({
+          fakeTurnStartHeld: active.providerSessionReference,
+        }),
+      );
+      const stopped = vi.fn();
+      const stop = active.stop().then(stopped);
+      await vi.waitFor(() => expect(parked.engineDraining?.aborted).toBe(true));
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(1);
+      expect(processAlive(pids[0]!)).toBe(true);
+      expect(stopped).not.toHaveBeenCalled();
+      await parked.stop();
+      await Promise.all([stop, execution]);
+      expect(processAlive(pids[0]!)).toBe(false);
+    } finally {
+      await fixture.adapter.close();
+    }
+  });
+
   it("waits for an in-flight turn/start reply and interrupts it once before unsubscribing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opensteer-codex-turn-start-"));
     const turnStartRelease = join(dir, "turn-start-release");

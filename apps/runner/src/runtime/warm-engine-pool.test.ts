@@ -216,6 +216,35 @@ it("ends no program for a computer full of Runs, only where there is no room for
   expect(retired).toEqual(["idle", "build_1"]);
 });
 
+it("releases only idle sessions without background work when their shared engine drains", async () => {
+  const server = new AbortController();
+  const retired: string[] = [];
+  const pool = new WarmEnginePool({
+    maxIdle: 8,
+    pinned: (engine) => engine.scope === "background",
+    retire: async (engine) => void retired.push(engine.threadId),
+  });
+  const park = (threadId: string, engineDraining = server.signal) =>
+    pool.put({ threadId, scope: threadId, session: { engineDraining, usable: true } } as never);
+  try {
+    await park("idle");
+    await park("taken");
+    await park("background");
+    await park("elsewhere", new AbortController().signal);
+    const taken = pool.take("taken" as never);
+    server.abort();
+    expect(await taken).toMatchObject({ threadId: "taken" });
+    // The process can start draining between releaseForReuse and parking.
+    await park("late");
+    expect([...retired]).toEqual(["idle", "late"]);
+    expect(pool.size).toBe(2);
+    expect(pool.has("background" as never)).toBe(true);
+    expect(pool.has("elsewhere" as never)).toBe(true);
+  } finally {
+    await pool.close();
+  }
+});
+
 it("pins work across idle deadlines and cache churn but still yields to memory pressure", async () => {
   vi.useFakeTimers();
   const retire = vi.fn(async () => undefined);

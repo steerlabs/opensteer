@@ -132,7 +132,8 @@ export class CodexAppServer {
   /** Owners that need process exit as a fallback for missing close evidence. */
   readonly #waitingForExit = new Set<CodexThreadOwner>();
   readonly #ending = new Deferred<void>();
-  #draining = false;
+  readonly #draining = new AbortController();
+  readonly draining: AbortSignal = this.#draining.signal;
   /** Its stderr tail outlives a session, so what a session held is redacted for the process's life. */
   readonly #redactions = new Set<string>();
   /** Active `thread/unsubscribe` calls still awaiting `thread/closed`, keyed by threadId. */
@@ -203,7 +204,7 @@ export class CodexAppServer {
         // unanswered turn/interrupt decides nothing: the unload's own evidence decides.
         if (method === "turn/interrupt" && (!owner || owner.stopping)) return;
         // Refuse new work, without invalidating the other owners' conversations.
-        server.#draining = true;
+        server.#draining.abort();
         server.#closeIfDrained();
         owner?.requestTimedOut(error);
       },
@@ -247,7 +248,7 @@ export class CodexAppServer {
 
   /** A draining process still serves existing conversations, but takes no new work. */
   get accepting(): boolean {
-    return !this.#draining && this.usable;
+    return !this.draining.aborted && this.usable;
   }
 
   /** Whether an existing session can continue. */
@@ -334,7 +335,7 @@ export class CodexAppServer {
     for (const [key, current] of this.#rpcLogOwners) {
       if (current === owner) this.#rpcLogOwners.delete(key);
     }
-    if (this.#draining) {
+    if (this.draining.aborted) {
       this.#closeIfDrained();
       return;
     }
@@ -506,8 +507,8 @@ export class CodexAppServer {
   /** Never close under another owner, including one still opening its conversation. */
   drain(owner: CodexThreadOwner): void {
     if (!this.#attached.has(owner)) return;
-    this.#draining = true;
     this.#waitingForExit.add(owner);
+    this.#draining.abort();
     this.#closeIfDrained();
   }
 

@@ -1781,6 +1781,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     return this.#server?.dedicated === false ? "shared" : "own";
   }
 
+  get engineDraining(): AbortSignal | undefined {
+    return this.#server?.dedicated ? undefined : this.#server?.draining;
+  }
+
   /** A last-resort Stop has the same scope and proof requirements as an ordinary Stop. */
   async retireEngine(_reason: string): Promise<void> {
     const server = this.#server;
