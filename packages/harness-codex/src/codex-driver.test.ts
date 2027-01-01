@@ -4270,7 +4270,8 @@ describe("one Codex app-server per account", () => {
       });
       expect(copy.providerSessionReference).not.toBe(source.providerSessionReference);
       expect(source.usable).toBe(true);
-      const stopping = copy.stop();
+      const stopped = vi.fn();
+      const stopping = copy.stop().then(stopped);
       await held.release("thread/fork");
       await vi.waitFor(async () =>
         expect(await fixture.capture()).toContainEqual({
@@ -4283,6 +4284,7 @@ describe("one Codex app-server per account", () => {
       const pids = await runServerPids(fixture);
       expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
+      expect(stopped).not.toHaveBeenCalled();
       await source.stop();
       await stopping;
       expect(processAlive(pids[0]!)).toBe(false);
@@ -4323,40 +4325,70 @@ describe("one Codex app-server per account", () => {
     }
   });
 
-  it("settles a refused resume without waiting for another conversation to finish", async () => {
-    const fixture = await setup("resume-active-writer", { serverArguments: ["--unique-threads"] });
-    try {
-      const live = await fixture.adapter.startSession(taskContext(fixture, "live"));
-      const observer = observe(live.events);
-      const execution = live.execute(fixture.turn("Still working"));
-      const approval = await observer.waitFor("request.opened");
-      const refused = fixture.adapter
-        .resumeSession("busy", taskContext(fixture, "busy"))
-        .catch((error: unknown) => error);
-      let outcome: unknown;
-      void refused.then((value) => {
-        outcome = value;
-      });
-      await vi.waitFor(() => expect(outcome).toMatchObject({ code: "conflict" }));
-      expect(isOpenStopProven(outcome)).toBe(true);
-      await live.resolveRequest(approval.data.request.id, {
-        kind: "choice",
-        optionId: "allow-once",
-      });
-      const input = await waitForOccurrence(observer, "request.opened", 2);
-      await live.resolveRequest(input.data.request.id, {
-        answers: { environment: ["Staging"], ticket: ["example"] },
-        kind: "form",
-      });
-      await execution;
-      await observer.waitFor("run.completed");
-      expect(live.usable).toBe(true);
-      expect(await runServerPids(fixture)).toHaveLength(1);
-      await live.stop();
-    } finally {
-      await fixture.adapter.close();
-    }
-  });
+  it.each(["start", "fork", "resume"])(
+    "settles a refused %s without waiting for another conversation to finish",
+    async (operation) => {
+      const fixture = await setup(
+        operation === "resume" ? "resume-active-writer" : `refuse-${operation}`,
+        { serverArguments: ["--unique-threads"] },
+      );
+      try {
+        const live = await fixture.adapter.startSession(taskContext(fixture, "live"));
+        const observer = observe(live.events);
+        const execution = live.execute(fixture.turn("Still working"));
+        const approval = await observer.waitFor("request.opened");
+        const context = taskContext(fixture, "busy");
+        if (operation === "fork") {
+          const fallback = await fixture.adapter.startSession({
+            ...context,
+            nativeFork: { reference: live.providerSessionReference, turnId: "kept" },
+          });
+          expect(fallback.providerSessionReference).not.toBe(live.providerSessionReference);
+          const sent = await fixture.capture();
+          expect(sent.filter((m) => m.method === "thread/fork")).toHaveLength(1);
+          expect(sent.filter((m) => m.method === "thread/start")).toHaveLength(2);
+          let stopped = false;
+          void fallback.stop().then(() => {
+            stopped = true;
+          });
+          await vi.waitFor(() => expect(stopped).toBe(true));
+        } else {
+          const opening =
+            operation === "resume"
+              ? fixture.adapter.resumeSession("busy", context)
+              : fixture.adapter.startSession(context);
+          let outcome: unknown;
+          void opening.catch((error: unknown) => {
+            outcome = error;
+          });
+          await vi.waitFor(() =>
+            expect(outcome).toMatchObject(
+              operation === "resume"
+                ? { code: "conflict" }
+                : { code: "harness_error", details: { method: "thread/start", rpcCode: -32603 } },
+            ),
+          );
+          expect(isOpenStopProven(outcome)).toBe(true);
+        }
+        await live.resolveRequest(approval.data.request.id, {
+          kind: "choice",
+          optionId: "allow-once",
+        });
+        const input = await waitForOccurrence(observer, "request.opened", 2);
+        await live.resolveRequest(input.data.request.id, {
+          answers: { environment: ["Staging"], ticket: ["example"] },
+          kind: "form",
+        });
+        await execution;
+        await observer.waitFor("run.completed");
+        expect(live.usable).toBe(true);
+        expect(await runServerPids(fixture)).toHaveLength(1);
+        await live.stop();
+      } finally {
+        await fixture.adapter.close();
+      }
+    },
+  );
 
   async function threadConfigs(fixture: Fixture): Promise<JsonRecord[]> {
     return (await fixture.capture()).flatMap((message) =>

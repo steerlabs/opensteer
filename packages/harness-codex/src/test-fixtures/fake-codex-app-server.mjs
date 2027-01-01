@@ -816,6 +816,10 @@ function handleClientMethod(message) {
       break;
     case "thread/fork": {
       requireInitialized(message);
+      if (scenario === "refuse-fork") {
+        send({ id: message.id, error: { code: -32603, message: "Cannot fork this conversation" } });
+        break;
+      }
       const id = "codex-copy";
       loadThread(id, message);
       const last = scenario === "fork-ignored" ? "later" : message.params.lastTurnId;
@@ -824,6 +828,13 @@ function handleClientMethod(message) {
     }
     case "thread/start": {
       requireInitialized(message);
+      if (scenario === "refuse-start" && threads.size > 0) {
+        send({
+          id: message.id,
+          error: { code: -32603, message: "Cannot start this conversation" },
+        });
+        break;
+      }
       let threadId = reusedThreadId;
       if (message.params.ephemeral) {
         threadId = `codex-title-${randomUUID()}`;

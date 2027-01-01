@@ -2509,15 +2509,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const fork = !resume && this.#context.nativeFork;
     let forked;
     if (fork) {
-      this.#unclaimedLoads++;
-      const answer = await client
-        .request("thread/fork", {
-          ...params,
-          threadId: fork.reference,
-          lastTurnId: fork.turnId,
-          excludeTurns: false,
-        })
-        .catch(() => undefined);
+      const answer = await this.#requestThreadLoad(client, "thread/fork", {
+        ...params,
+        threadId: fork.reference,
+        lastTurnId: fork.turnId,
+        excludeTurns: false,
+      }).catch(() => undefined);
       // Older servers can silently ignore lastTurnId. Never start a turn on an unverified copy.
       if (
         isRecord(answer) &&
@@ -2544,13 +2541,10 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       }
       if (!forked) this.#assertOpening();
     }
-    // A failed fork can fall back to thread/start. Its uncertain result still
-    // prevents reuse, even after the fallback conversation has been claimed.
-    if (!forked && !resume) this.#unclaimedLoads++;
     const rawResult =
       resume && prior
         ? await this.#resumeNativeThread(server, client, prior, params)
-        : (forked ?? (await client.request("thread/start", params)));
+        : (forked ?? (await this.#requestThreadLoad(client, "thread/start", params)));
     const result = requireObject(rawResult, `${method} result`);
     const thread = requireObject(result.thread, `${method} result.thread`);
     const reference = validateProviderReference(
@@ -2589,6 +2583,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#providerSessionReference = reference;
   }
 
+  /** A load stays outstanding until we claim its thread or receive an explicit refusal.
+   * A timeout leaves it outstanding even if a fallback opens another conversation. */
+  async #requestThreadLoad(
+    client: CodexStdioClient,
+    method: "thread/start" | "thread/fork" | "thread/resume",
+    params: JsonObject,
+  ): Promise<unknown> {
+    this.#unclaimedLoads++;
+    try {
+      return await client.request(method, params);
+    } catch (error) {
+      if (isCodexThreadRpcError(error, [method])) this.#unclaimedLoads--;
+      throw error;
+    }
+  }
+
   /**
    * Mirrors T3 Code's `resumeNativeThread` state machine:
    * - `"archived"` -> auto-calls `thread/unarchive` and retries `thread/resume`.
@@ -2608,12 +2618,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     for (;;) {
       const closeWatcher = server.watchThreadClosed(prior);
       try {
-        this.#unclaimedLoads++;
-        return await client.request("thread/resume", params);
+        return await this.#requestThreadLoad(client, "thread/resume", params);
       } catch (error) {
-        // An explicit refusal settled this attempt. The requested thread is
-        // already claimed, so normal unload can prove it gone. Timeouts cannot.
-        if (isCodexResumeRpcError(error)) this.#unclaimedLoads--;
         if (!unarchived && isCodexResumeArchivedError(error)) {
           unarchived = true;
           closeWatcher.dispose();
@@ -8349,7 +8355,7 @@ const codexResumeActiveWriterPattern = /\balready\s+has\s+an\s+active\s+writer\b
 const codexBrokenResumePattern =
   /\bno\s+rollout\s+found\b|\brollout\b[^.\n]*\b(?:not\s+found|missing|corrupt(?:ed)?|invalid|unreadable|truncated|malformed|damaged)\b|\b(?:corrupt(?:ed)?|missing|invalid|unreadable|malformed|damaged)\s+rollout\b|\bfailed\s+to\s+(?:read|load|parse|open|deserialize)\b[^.\n]*\brollout\b|\b(?:thread|session|conversation)\s+(?:(?:id\s+)?\S+\s+)?(?:not\s+found|does\s+not\s+exist)\b|\bthread\s+not\s+found:|\binvalid_encrypted_content\b/iu;
 
-function isCodexResumeRpcError(
+function isCodexThreadRpcError(
   error: unknown,
   methods: readonly string[] = ["thread/resume"],
 ): error is OpensteerError {
@@ -8363,19 +8369,19 @@ function isCodexResumeRpcError(
 }
 
 export function isCodexResumeArchivedError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeArchivedPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeArchivedPattern.test(error.message);
 }
 
 export function isCodexResumeClosingError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeClosingPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeClosingPattern.test(error.message);
 }
 
 export function isCodexActiveWriterError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeActiveWriterPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeActiveWriterPattern.test(error.message);
 }
 
 export function isBrokenCodexResumeRpcError(error: unknown): error is OpensteerError {
-  if (!isCodexResumeRpcError(error, ["thread/resume", "thread/unarchive"])) return false;
+  if (!isCodexThreadRpcError(error, ["thread/resume", "thread/unarchive"])) return false;
   if (
     codexResumeActiveWriterPattern.test(error.message) ||
     codexResumeArchivedPattern.test(error.message) ||
