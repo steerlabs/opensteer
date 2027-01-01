@@ -41,6 +41,7 @@ import { PluginSyncManager, type PluginSyncPort } from "./skills/plugin-sync.js"
 import { cleanupPriorAutomationScripts } from "./agent/script-executor.js";
 import { cleanupPriorRunJournals } from "./runtime/run-journal.js";
 import { JsonRunnerLogger } from "./runtime/logger.js";
+import { setAsideLegacyUploads } from "./folders/brought-files.js";
 import { AgentHomeManager, cleanupPriorRunInstructions } from "./folders/agent-home.js";
 import { MachineFactsSampler, type MachineFactsSource } from "./machine-facts.js";
 import { verifyNodeExecutable } from "./runtime/node-executable.js";
@@ -311,6 +312,7 @@ export async function runRunnerDaemon(
   try {
     // A losing contender must leave the current owner's readiness intact.
     await readiness?.initialize();
+    await setAsideLegacyUploads(join(config.dataDirectory, "brought-files"));
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
       environmentless: !config.modules.includes("agents"),

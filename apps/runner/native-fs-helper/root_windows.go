@@ -29,6 +29,19 @@ type filesystemRoot struct {
 	volumeID    string
 }
 
+func renameExclusive(source, target string) error {
+	from, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	// Neither replacement nor a cross-volume copy is allowed.
+	return windows.MoveFileEx(from, to, 0)
+}
+
 type windowsFileIDInfo struct {
 	VolumeSerialNumber uint64
 	FileID             [16]byte

@@ -15,10 +15,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { BroughtFiles } from "./brought-files.js";
 
 vi.mock("node:fs/promises", { spy: true });
+
+const helperBinary = fileURLToPath(
+  new URL("../../native-fs-helper/opensteer-native-fs", import.meta.url),
+);
+const uploadsIn = (directory: string) => new BroughtFiles(directory, helperBinary);
 
 it.each(["replacement", "same timestamp", "edit", "name-only receipt"])(
   "checks the placed file before reusing a completed upload (%s)",
@@ -36,8 +42,8 @@ it.each(["replacement", "same timestamp", "edit", "name-only receipt"])(
         sizeBytes: original.byteLength,
         uploadId: randomUUID(),
       };
-      const send = () => new BroughtFiles(incoming).put({ ...piece, read: async () => original });
-      const check = () => new BroughtFiles(incoming).put({ ...piece, read: null });
+      const send = () => uploadsIn(incoming).put({ ...piece, read: async () => original });
+      const check = () => uploadsIn(incoming).put({ ...piece, read: null });
       const yesterday = Math.floor(Date.now() / 1_000) - 86_400;
       if (change === "same timestamp") {
         // The last piece is already on disk. Give both files exactly the same modification time.
@@ -77,7 +83,7 @@ it("keeps both long names within the disk limit, with the extension", async () =
   try {
     const uploads = join(base, "Uploads");
     await mkdir(uploads);
-    const files = new BroughtFiles(join(base, "incoming"));
+    const files = uploadsIn(join(base, "incoming"));
     const name = `${"a".repeat(250)}.jpeg`;
     const send = (text: string) =>
       files.put({
@@ -103,7 +109,7 @@ it("never sweeps the beginning of a resumed file while its last piece is arrivin
   const base = await mkdtemp(join(tmpdir(), "brought-resume-"));
   try {
     const incoming = join(base, "incoming");
-    const files = new BroughtFiles(incoming);
+    const files = uploadsIn(incoming);
     const piece = {
       folder: async () => base,
       name: "movie.mov",
@@ -111,7 +117,7 @@ it("never sweeps the beginning of a resumed file while its last piece is arrivin
       sizeBytes: 6,
       uploadId: randomUUID(),
     };
-    await new BroughtFiles(incoming).put({ ...piece, read: async () => Buffer.from("abc") });
+    await uploadsIn(incoming).put({ ...piece, read: async () => Buffer.from("abc") });
     expect(await files.put({ ...piece, read: null })).toEqual({ received: 3, name: null });
     const yesterday = Date.now() / 1_000 - 86_401;
     await utimes(join(incoming, piece.uploadId + ".part"), yesterday, yesterday);
@@ -131,8 +137,8 @@ it("never sweeps the beginning of a resumed file while its last piece is arrivin
   }
 });
 
-it.each(["open", "short write", "last byte"])(
-  "only retries a full destination when no complete copy remains (%s)",
+it.each(["open", "short write", "last byte", "sync", "publish"])(
+  "keeps the upload ready to retry after a private copy fails (%s)",
   async (failure) => {
     const base = await mkdtemp(join(tmpdir(), "brought-full-"));
     try {
@@ -154,9 +160,13 @@ it.each(["open", "short write", "last byte"])(
       vi.mocked(link).mockRejectedValueOnce(crossDevice);
       if (failure === "open") {
         vi.mocked(open).mockRejectedValueOnce(full);
-      } else {
+      } else if (failure !== "publish") {
         vi.mocked(open).mockImplementationOnce(async (...args) => {
           const copy = await open(...args);
+          if (failure === "sync") {
+            vi.spyOn(copy, "sync").mockRejectedValueOnce(full);
+            return copy;
+          }
           vi.spyOn(copy, "writeFile").mockImplementationOnce(async (data) => {
             await copy.writeFile(data);
             if (failure === "short write") await copy.truncate(2);
@@ -165,21 +175,18 @@ it.each(["open", "short write", "last byte"])(
           return copy;
         });
       }
-      const attempt = new BroughtFiles(incoming).put(piece);
-      if (failure === "last byte") {
-        await expect(attempt).rejects.toThrow("Could not confirm");
-        expect(await new BroughtFiles(incoming).put(piece)).toEqual({ name: null, received: 0 });
-        expect(await readFile(join(uploads, piece.name), "utf8")).toBe("abcdef");
-        expect(await readdir(uploads)).toEqual([piece.name]);
-        return;
+      if (failure === "publish") {
+        const files = new BroughtFiles(incoming, join(base, "missing-helper"));
+        await expect(files.put(piece)).rejects.toThrow("Could not safely place");
+      } else {
+        await expect(uploadsIn(incoming).put(piece)).rejects.toBe(full);
       }
-      await expect(attempt).rejects.toBe(full);
       expect(await readdir(uploads)).toEqual([]);
 
       // Someone took the name before the status check and repeated last piece arrived.
       await writeFile(join(uploads, piece.name), "keep");
-      vi.mocked(link).mockRejectedValueOnce(crossDevice).mockRejectedValueOnce(crossDevice);
-      const retry = new BroughtFiles(incoming);
+      vi.mocked(link).mockRejectedValueOnce(crossDevice);
+      const retry = uploadsIn(incoming);
       const read = vi.fn(async () => Buffer.from("def"));
       const placed = { name: "film 2.mov", received: 6 };
       expect(
@@ -193,6 +200,48 @@ it.each(["open", "short write", "last byte"])(
     } finally {
       vi.mocked(link).mockReset();
       vi.mocked(open).mockReset();
+      await rm(base, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["success", "failure"])(
+  "keeps a name taken during a cross-disk copy (%s)",
+  async (outcome) => {
+    const base = await mkdtemp(join(tmpdir(), "brought-copy-"));
+    try {
+      const incoming = join(base, "incoming");
+      await mkdir(incoming);
+      const uploadId = randomUUID();
+      await writeFile(join(incoming, uploadId + ".part"), "abcdef");
+      const name = "letter.txt";
+      const target = join(base, name);
+      vi.mocked(link).mockRejectedValue(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+      vi.mocked(open).mockImplementationOnce(async (...args) => {
+        const copy = await open(...args);
+        vi.spyOn(copy, "writeFile").mockImplementationOnce(async (data) => {
+          await writeFile(target, "mine");
+          if (outcome === "failure") throw new Error("copy stopped");
+          await copy.writeFile(data);
+        });
+        return copy;
+      });
+      const attempt = uploadsIn(incoming).put({
+        folder: async () => base,
+        name,
+        uploadId,
+        sizeBytes: 6,
+        offset: 0,
+        read: null,
+      });
+      if (outcome === "failure") await expect(attempt).rejects.toThrow("copy stopped");
+      else {
+        expect(await attempt).toEqual({ name: "letter 2.txt", received: 6 });
+        expect(await readFile(join(base, "letter 2.txt"), "utf8")).toBe("abcdef");
+      }
+      expect(await readFile(target, "utf8")).toBe("mine");
+    } finally {
+      vi.mocked(link).mockReset();
       await rm(base, { recursive: true, force: true });
     }
   },
@@ -215,12 +264,12 @@ it("places only one file if the hard link succeeded before an error was reported
       throw Object.assign(new Error("lost reply"), { code: "EIO" });
     });
     const placed = { received: 3, name: piece.name };
-    expect(await new BroughtFiles(incoming).put(piece)).toEqual(placed);
+    expect(await uploadsIn(incoming).put(piece)).toEqual(placed);
     // An inconclusive receipt check must not forget the placement either.
     const unreadable = Object.assign(new Error("cannot check"), { code: "EIO" });
     vi.mocked(lstat).mockRejectedValueOnce(unreadable);
-    await expect(new BroughtFiles(incoming).put(piece)).rejects.toBe(unreadable);
-    expect(await new BroughtFiles(incoming).put({ ...piece, read: null })).toEqual(placed);
+    await expect(uploadsIn(incoming).put(piece)).rejects.toBe(unreadable);
+    expect(await uploadsIn(incoming).put({ ...piece, read: null })).toEqual(placed);
     expect(await readFile(join(base, piece.name), "utf8")).toBe("abc");
     expect(await readdir(base)).toHaveLength(2);
   } finally {
@@ -242,7 +291,7 @@ it("never resumes from a published file after an interruption before the receipt
     await link(partial, target);
     await writeFile(target, "def");
 
-    const result = await new BroughtFiles(incoming).put({
+    const result = await uploadsIn(incoming).put({
       folder: async () => base,
       name,
       offset: 0,
@@ -272,7 +321,7 @@ it.each(["older Runner", "same length", "shorter"])(
         sizeBytes: 3,
         uploadId: randomUUID(),
       };
-      const send = () => new BroughtFiles(incoming).put(piece);
+      const send = () => uploadsIn(incoming).put(piece);
       const target = join(base, piece.name);
       if (change === "older Runner") {
         await mkdir(incoming);
@@ -289,7 +338,7 @@ it.each(["older Runner", "same length", "shorter"])(
       await rm(target);
 
       if (change === "shorter") {
-        const status = await new BroughtFiles(incoming).put({ ...piece, read: null });
+        const status = await uploadsIn(incoming).put({ ...piece, read: null });
         expect(status).toEqual({ received: 0, name: null });
       }
       const result = await send();
