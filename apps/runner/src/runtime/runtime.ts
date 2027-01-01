@@ -55,6 +55,7 @@ import {
   pccRunReturnsNamedFiles,
   sharedComputerEnvironment,
   sharedComputerNotice,
+  keepEnvironment,
 } from "../workers/shared-computer-notice.js";
 import fsPromises, { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -158,7 +159,7 @@ import {
   type ProviderContinuationIdentityProjector,
 } from "@opensteer/runner-client";
 import { ReplyFolders } from "../folders/reply-folders.js";
-import { KeptUnits, taskVariable } from "./kept-units.js";
+import { KeptUnits, ownsKeptListener, taskVariable } from "./kept-units.js";
 import { BackgroundWork } from "./background-work.js";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
@@ -1296,6 +1297,7 @@ export class RunnerRuntime {
 
   /** Never borrow the scope of another task on this computer, even on a shared engine. */
   async ownsPreviewListener(threadId: ThreadId, pid: number): Promise<boolean> {
+    if (await ownsKeptListener(threadId, pid)) return true;
     const scopes = () => {
       const ids = new Set<string>();
       const idle = this.#warm.idleScope(threadId);
@@ -5814,7 +5816,10 @@ export class RunnerRuntime {
           asked,
         );
         this.#keptUnits?.began(context.threadId, context.runId);
+        const shared =
+          context.accessMode !== "approval-required" ? this.#extraComputers : undefined;
         const runVariables = {
+          ...(shared ? keepEnvironment() : {}),
           OPENSTEER_AGENT_WORKSPACE: workingDirectory,
           OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
           OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
@@ -5916,13 +5921,8 @@ export class RunnerRuntime {
                 ),
             diskNotice,
             // Codex reads only in this mode, and elsewhere each command waits for the person.
-            this.#extraComputers &&
-              context.accessMode !== "approval-required" &&
-              sharedComputerNotice(
-                this.#extraComputers.enabled(),
-                pccRunReturnsNamedFiles(),
-                liveFolderNotice(),
-              ),
+            shared &&
+              sharedComputerNotice(shared.enabled(), pccRunReturnsNamedFiles(), liveFolderNotice()),
             pluginNotice,
           ]
             .filter(Boolean)

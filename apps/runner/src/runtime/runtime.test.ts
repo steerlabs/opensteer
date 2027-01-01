@@ -92,6 +92,7 @@ import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { thoughtHoldMs } from "./held-for-readers.js";
+import * as keptUnits from "./kept-units.js";
 import { getCurrentTest } from "vitest/suite";
 import {
   AgentHomeManager,
@@ -340,6 +341,24 @@ describe("RunnerRuntime", () => {
       }
     },
   );
+
+  it("recognizes a kept listener even when no engine is warm", async () => {
+    const runtime = configuredRuntime({
+      environmentId: createId("environment"),
+      registry: new HarnessRegistry(),
+    });
+    const thread = createId("thread");
+    const kept = vi
+      .spyOn(keptUnits, "ownsKeptListener")
+      .mockImplementation(async (id, pid) => id === thread && pid === 42);
+    try {
+      expect(await runtime.ownsPreviewListener(thread, 42)).toBe(true);
+      expect(await runtime.ownsPreviewListener(createId("thread"), 42)).toBe(false);
+    } finally {
+      kept.mockRestore();
+      await runtime.close();
+    }
+  });
 
   it("lets a sign-in renewal under way finish before it ends the engines", async () => {
     const registry = new HarnessRegistry();
@@ -14430,6 +14449,12 @@ it.each([true, false])(
         "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
       ])
         expect(driver.contexts[0]!.machineAccessNotice?.includes(words)).toBe(cloudComputer);
+      const keep =
+        cloudComputer && process.platform === "linux"
+          ? `env XDG_RUNTIME_DIR=/run/user/${process.getuid!()} systemd-run --user -E PATH -E OPENSTEER_TASK`
+          : undefined;
+      expect(driver.contexts[0]!.environment.OPENSTEER_KEEP).toBe(keep);
+      expect(driver.contexts[0]!.commandEnvironment.OPENSTEER_KEEP).toBe(keep);
     } finally {
       await runtime.close();
     }

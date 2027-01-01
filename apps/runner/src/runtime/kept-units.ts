@@ -330,9 +330,25 @@ function isUnitName(name: string): boolean {
 }
 
 async function unitOf(pid: number | "self") {
-  const cgroup = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "");
+  const cgroup = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => null);
+  if (cgroup === null) return null;
   const name = userUnit.exec(cgroup)?.[1];
   return name && isUnitName(name) ? name : undefined;
+}
+
+/** Check the current process, never the last unit list: a PID can be reused. */
+async function keptUnitOf(pid: number, threadId: ThreadId, own: string | null | undefined) {
+  const environment = await readFile(`/proc/${pid}/environ`, "latin1").catch(() => "");
+  const name = await unitOf(pid);
+  if (!name || own === null || name === own) return;
+  const fields = environment.split("\0");
+  if (fields.some((field) => field.startsWith(executionScopeVariable + "="))) return;
+  const tasks = fields.filter((field) => field.startsWith(taskVariable + "="));
+  return tasks.length === 1 && tasks[0] === taskVariable + "=" + threadId ? name : undefined;
+}
+
+export async function ownsKeptListener(threadId: ThreadId, pid: number) {
+  return process.platform === "linux" && !!(await keptUnitOf(pid, threadId, await unitOf("self")));
 }
 
 /**
@@ -343,15 +359,13 @@ export async function listUnits(): Promise<readonly Unit[] | undefined> {
   const { incomplete, processes } = await listLinuxProcesses(taskVariable);
   if (incomplete) return;
   const own = await unitOf("self");
+  if (own === null) return;
   const units = new Map<string, NamedUnit & { readonly pids: number[] }>();
   for (const { pid, scope } of processes) {
     const task = ThreadIdSchema.safeParse(scope);
     if (!task.success) continue;
-    const environment = await readFile(`/proc/${pid}/environ`, "latin1").catch(() => undefined);
-    if (environment === undefined || `\0${environment}`.includes(`\0${executionScopeVariable}=`))
-      continue;
-    const name = await unitOf(pid);
-    if (!name || name === own) continue;
+    const name = await keptUnitOf(pid, task.data, own);
+    if (!name) continue;
     const unit = units.get(`${task.data} ${name}`) ?? { name, threadId: task.data, pids: [] };
     unit.pids.push(pid);
     units.set(`${task.data} ${name}`, unit);

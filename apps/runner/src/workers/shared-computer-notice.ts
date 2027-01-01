@@ -60,6 +60,15 @@ const heavyAway = [
 const heavyInTurn =
   '`flock -o ~/.heavy <command>` starts a heavy command (a test suite, a large typecheck or build) once no other task\'s heavy command runs. Side by side they miss test time limits or run out of memory ("Killed", exit code 137).';
 
+/** A shell command prefix made only of fixed words and the current Linux uid. */
+export function keepEnvironment(): Readonly<Record<string, string>> {
+  return process.platform === "linux"
+    ? {
+        OPENSTEER_KEEP: `env XDG_RUNTIME_DIR=/run/user/${process.getuid!()} systemd-run --user -E PATH -E OPENSTEER_TASK`,
+      }
+    : {};
+}
+
 /**
  * What a Run on a cloud computer cannot see for itself: that other tasks share it, where a heavy
  * command goes, what outlives the Run, and that nobody sits in front of the computer. A test suite
@@ -75,7 +84,7 @@ export function sharedComputerNotice(
     "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
     "One person's tasks share this computer as one user: `pkill node` ends others' programs too.",
     liveFolder || (workers && returnsNamedFiles ? heavyAway : heavyInTurn),
-    "Jobs left with `nohup` or `tmux` can end after your reply (you are told). To keep one use `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`. If it fails: `systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",
+    "`nohup` or `tmux` jobs can end after your reply. To keep one use `$OPENSTEER_KEEP --unit=<name> <command>` (systemd-run with this task's name, so links open). Variables: `-E PORT=5173`. Failure: `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show <name> -p Result` (`oom-kill`: out of memory). Enabled services in ~/.config/systemd/user start at boot.",
     "The computer can sleep after quiet minutes, whatever is open. cron and timers do not wake it, an automation does (opensteer:automations). Slow or silent work (a bot, `sleep 3600 && job`) needs `pcc keep-awake -- <command>`.",
     "Link a dev server in your reply, e.g. http://localhost:5173 with its port. For a terminal plugin (opensteer:plugins) use `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`. `-O` keeps websites from typing into it. Editor: `code-server`.",
     // Left to themselves, agents nearly all take :99, and the second one types into the first one's window.

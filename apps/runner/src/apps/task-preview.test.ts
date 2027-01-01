@@ -161,3 +161,25 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+
+it.runIf(process.platform === "linux")(
+  "rejects a peer with a different Linux uid before task lookup",
+  async () => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    const owns = vi.fn(async () => true);
+    const uid = vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+    try {
+      if (!address || typeof address === "string") throw new Error("Missing port");
+      await expect(
+        connectTaskPreview(address.port, owns, AbortSignal.timeout(5000)),
+      ).rejects.toMatchObject({ name: "PreviewOffline" });
+      expect(owns).not.toHaveBeenCalled();
+    } finally {
+      uid.mockRestore();
+      server.close();
+    }
+  },
+);
