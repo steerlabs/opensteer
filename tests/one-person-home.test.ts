@@ -42,6 +42,11 @@ const otherProducts: readonly { readonly file: string; readonly line: string }[]
   { file: "packages/database/src/schema.ts", line: "organizationId: string | null;" },
   // Claude's and Perplexity's settings are called this in their apps.
   { file: "packages/client/src/host/agent-setup.ts", line: "Organization settings" },
+  // Claude's own sentence when an account may not use its subscription here.
+  {
+    file: "packages/core/src/home-auth-failure.ts",
+    line: "OAuth authentication is currently not allowed for this organization",
+  },
   // Sigstore's public list of its certificates names who made each one.
   {
     file: "apps/control-plane/src/cloud-computers/sigstore-trusted-root.json",

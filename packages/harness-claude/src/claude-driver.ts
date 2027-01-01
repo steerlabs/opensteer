@@ -1485,7 +1485,7 @@ const claudeReplies = {
   cloud_credential_error: "unauthorized",
   ExpiredTokenException: "unauthorized",
   UnrecognizedClientException: "unauthorized",
-  oauth_org_not_allowed: "organization",
+  oauth_org_not_allowed: "account",
   billing_error: "billing",
   model_not_found: "model",
   rate_limit: "rate",
@@ -1501,7 +1501,7 @@ function claudeReply(status: number | null | undefined, type: string | undefined
   if (status != null) {
     if (status >= 500 && status < 600) return "temporary";
     if (status === 403) {
-      if (type === "oauth_org_not_allowed") return "organization";
+      if (type === "oauth_org_not_allowed") return "account";
       if (
         type === "cloud_credential_error" ||
         type === "ExpiredTokenException" ||
@@ -1559,7 +1559,7 @@ async function inspectCloudTolerantly(
             ? detail.split(":", 1)[0]
             : undefined;
     const reply = claudeReply(status, type, detail);
-    if (reply === "unauthorized" || reply === "plan" || reply === "organization") return "refused";
+    if (reply === "unauthorized" || reply === "plan" || reply === "account") return "refused";
     // The Runner retries inspection errors. Only a missing local credential
     // chain should prompt in the absence of a provider response.
     if (
@@ -7288,7 +7288,7 @@ function claudeRefusal(
       retryable: false,
     };
   }
-  if (reply === "unauthorized" || reply === "organization" || reply === "plan") {
+  if (reply === "unauthorized" || reply === "account" || reply === "plan") {
     let message: string;
     if (credential === "api-key") {
       message =
@@ -7296,7 +7296,7 @@ function claudeRefusal(
     } else if (credential === "cloud-identity") {
       message =
         "The provider rejected this computer’s cloud credentials. Renew them and try again.";
-    } else if (reply === "organization") {
+    } else if (reply === "account") {
       message = claudeOrganizationRefusal;
     } else if (reply === "plan") {
       message =

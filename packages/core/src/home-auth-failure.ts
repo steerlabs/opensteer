@@ -22,7 +22,7 @@ export function providerErrorType(message: string): string | undefined {
 export function accountAccessRefusal(message: string, type: string | undefined) {
   // Generic permission types only repeat the status. The provider can still name a reason.
   if (type && type !== "permission_error" && type !== "forbidden") {
-    if (type === "oauth_org_not_allowed" || type === "deactivated_workspace") return "organization";
+    if (type === "oauth_org_not_allowed" || type === "deactivated_workspace") return "account";
     if (type === "usage_not_included" || type === "subscription_expired") return "plan";
     return undefined;
   }
@@ -31,7 +31,7 @@ export function accountAccessRefusal(message: string, type: string | undefined) 
       message,
     )
   )
-    return "organization";
+    return "account";
   if (
     /\b(?:subscription|plan) (?:has )?(?:ended|expired|(?:does not|doesn['’]t) (?:include|support) (?:Claude Code|Codex))\b|to use Codex with your ChatGPT plan, upgrade/iu.test(
       message,
