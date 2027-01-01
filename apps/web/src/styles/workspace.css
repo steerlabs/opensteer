@@ -3615,8 +3615,12 @@
 }
 
 .workspace--work:not(.workspace--phone-stage)
-  :is(.transcript, .composer-dock, .request-stack, .tasks-home__scroll) {
+  :is(.composer-dock, .request-stack, .tasks-home__scroll) {
   padding-inline: var(--pane-inset);
+}
+
+.workspace--work:not(.workspace--phone-stage) .transcript {
+  padding-inline: calc(var(--pane-inset) + var(--transcript-side));
 }
 
 /* Keep short blocks aligned with prose. Only content wider than the reading column

@@ -91,6 +91,7 @@ export async function startControlPlane(
   // The store reports billing attention before the server and its logger exist.
   let logger: Parameters<typeof logAccountEvent>[0] | undefined;
   let secondDatabase: typeof database | undefined;
+  let publicDatabase: typeof database | undefined;
   try {
     await migrateControlPlaneToLatest(database);
     const cloud = config.cloudComputers;
@@ -114,6 +115,11 @@ export async function startControlPlane(
     // All that its browser service's calls and passes get. The others' connections stay theirs.
     if (workspaces?.secondBrowserController)
       secondDatabase = createControlPlaneDatabase({
+        connectionString: config.databaseUrl,
+        maxConnections: 1,
+      });
+    if (typeof workspaces?.publicBrowserController === "function")
+      publicDatabase = createControlPlaneDatabase({
         connectionString: config.databaseUrl,
         maxConnections: 1,
       });
@@ -176,6 +182,7 @@ export async function startControlPlane(
         ? new CloudComputerStore(database, {
             ...(workspaces ? { workspaces } : {}),
             secondDatabase,
+            publicDatabase,
             config: cloud,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
@@ -425,6 +432,9 @@ export async function startControlPlane(
     runBilling = () => {
       if (!billingPass && cloudComputers && cloud) {
         // A heartbeat only after a pass that ran here, start to end, with nothing failing.
+        const refused = cloudComputers.browserOnly.takeRefusals();
+        if (refused)
+          logAccountEvent(server.log, "account.browser_signup.refused", { count: refused });
         let failed = false;
         const passError = (error: unknown) => {
           failed = true;
@@ -625,6 +635,7 @@ export async function startControlPlane(
           // Last, since it may wait for an answer from the Internet. It ends with a write.
           await releasePass;
           await secondDatabase?.destroy();
+          await publicDatabase?.destroy();
           await database.destroy();
         })();
         return closePromise;
@@ -632,6 +643,7 @@ export async function startControlPlane(
     };
   } catch (error) {
     await secondDatabase?.destroy();
+    await publicDatabase?.destroy();
     await database.destroy();
     throw error;
   }

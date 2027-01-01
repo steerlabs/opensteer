@@ -35,6 +35,7 @@ import {
   createId,
   noBrowserSessionId,
   nonTerminalRunStatuses,
+  taskLineageMaxDepth,
   utf8Prefix,
   workOwnerKey,
   type WorkOwnerKey,
@@ -1254,8 +1255,12 @@ export async function authorizedPlaceThreadIds(
 }
 
 /**
- * Who acts in a place, for each binding still live there: a Run of a task (with the tasks of its
- * delegation lineage, nearest first), or a connected agent's open work, which has no task.
+ * Who acts in a place, for each binding still live there: a Run, as the task the person finds its
+ * work under, or a connected agent's open work, which has no task.
+ *
+ * A Run's way up is the delegation it serves and the ones above that, then, from the first task
+ * no delegation leads on from, the tasks it is placed in: an automation's own task runs for nobody,
+ * inside the task that made it. The nearest of them in the sidebar (or a Voice Thread) is the owner.
  */
 export interface PlaceActor {
   readonly agentBindingId: string;
@@ -1264,7 +1269,7 @@ export interface PlaceActor {
   /** The acting Run; null for an agent working directly. */
   readonly runId: RunId | null;
   readonly generation: number;
-  /** The tasks the work is in, the owner's first; empty for an agent. */
+  /** The Run's own task, then each one above it, nearest first; empty for an agent. */
   readonly lineageThreadIds: readonly ThreadId[];
 }
 
@@ -1291,14 +1296,14 @@ export async function resolvePlaceActors(
       }>`
     with recursive lineage as (
       select r.id as run_id, r.thread_id, r.assignment_id, r.binding_generation as generation,
-        0 as depth, array[]::text[] as path
+        0 as depth
       from runs r where r.id in (${sql.join(runIds)})
         and r.status in (${sql.join(nonTerminalRunStatuses)}) and r.binding_generation is not null
         and not exists (select 1 from grants g where g.run_id = r.id and g.binding_generation = r.binding_generation and g.status = 'revoked')
       union all
-      select l.run_id, d.parent_thread_id, d.parent_assignment_id, l.generation, l.depth + 1, l.path || d.id::text
-      from lineage l join delegations d on d.id = l.assignment_id
-      where not d.id::text = any(l.path)
+      select l.run_id, coalesce(d.parent_thread_id, t.parent_thread_id), d.parent_assignment_id, l.generation, l.depth + 1
+      from lineage l join threads t on t.id = l.thread_id left join delegations d on d.id = l.assignment_id
+      where coalesce(d.parent_thread_id, t.parent_thread_id) is not null and l.depth < ${taskLineageMaxDepth}
     )
     select distinct on (l.run_id) l.run_id, l.thread_id, t.created_by as owner_id, l.generation,
       array(select l2.thread_id from lineage l2 where l2.run_id = l.run_id order by l2.depth) as lineage_thread_ids
@@ -2723,8 +2728,9 @@ export async function browserSessionOpenerForBinding(
     agentBindingIds: [agentBindingId],
     ownerIds: [ownerId],
   });
-  const owner = actors[0]?.owner;
-  return owner?.kind === "task" ? { kind: "task", threadId: owner.threadId, runId } : null;
+  // The Run's own task, as every tab it opens names, not the sidebar task it is shown as.
+  const threadId = actors[0]?.lineageThreadIds[0];
+  return threadId ? { kind: "task", threadId, runId } : null;
 }
 
 /** Fence pending attempts before accepting Runtime streams after Host restart. */

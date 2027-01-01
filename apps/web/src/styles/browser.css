@@ -797,6 +797,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-6);
+  min-width: 0;
 }
 
 .surface-chip {
@@ -912,7 +913,8 @@ a.surface-chip:hover {
 }
 
 /* What a reply used: its places' icons, each cut out of the one before it, and how many there are.
-   A single place is named instead. */
+   A single place is named instead, its name cut at the pill's width: a length, because a percentage
+   in it would let a long page title set the width of the line the pill leads. */
 .reply-places {
   --pill: var(--surface-raised);
   position: relative;
@@ -920,7 +922,7 @@ a.surface-chip:hover {
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
-  max-width: min(24rem, 100%);
+  max-width: 24rem;
   height: 28px;
   padding: 0 var(--space-10) 0 var(--space-4);
   border: 0;

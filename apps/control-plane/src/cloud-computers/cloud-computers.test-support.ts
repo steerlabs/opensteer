@@ -128,6 +128,7 @@ export function cloudComputerFixture(
     personalLinux?: true;
     ownBrowser?: true;
     maxConnections?: number;
+    browserWaitingLimit?: number;
     sales?: "invited" | "closed";
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
     browserApps?: readonly import("./browser-app.js").BrowserApp[];
@@ -456,7 +457,7 @@ export function cloudComputerFixture(
           }),
         },
         portalOrigin,
-        ...(options.preview || options.departuresFrom
+        ...(options.preview || options.departuresFrom || options.browserWaitingLimit !== undefined
           ? {
               portalSessions,
               personalRemoteAccount: new PersonalRemoteAccountService({

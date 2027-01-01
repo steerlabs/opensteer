@@ -49,6 +49,7 @@ const optionalMethods = Object.entries({
   machine: true,
   register: true,
   secondBrowserController: false,
+  publicBrowserController: false,
   setAccountStopped: true,
   setupPersonalLinux: true,
   sshWake: true,

@@ -36,6 +36,7 @@ function fixture({
     writeFileSync(path.join(root, "apps/control-plane/src/database/migrations.ts"), "additive");
   }
   const newer = commit("newer");
+  const sibling = git("commit-tree", "HEAD^{tree}", "-p", older, "-m", "another change");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   const kubectl = path.join(bin, "kubectl");
@@ -132,7 +133,14 @@ esac
       calls: file("calls"),
     };
   };
-  return { root, older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return {
+    root,
+    older,
+    newer,
+    sibling,
+    run,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
 }
 
 test("rolls a descendant of the live source out with the pinned image and its revision", () => {
@@ -191,6 +199,18 @@ test("a rerun of an older source leaves the newer live Account alone", () => {
   }
 });
 
+test("rejects divergent revisions even with identical trees, before any write", () => {
+  const f = fixture();
+  try {
+    const result = f.run(f.newer, { live: f.sibling });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /diverged/);
+    assert.doesNotMatch(result.calls, /apply|rollout/);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("a failed rollout restores the serving release and fails the job", () => {
   const f = fixture({ rollout: 1 });
   try {
@@ -240,6 +260,7 @@ test("refuses unpinned images and live sources it cannot compare", () => {
     assert.equal(f.run(f.newer, { ref: "registry.example/control-plane:latest" }).status, 1);
     const unknown = f.run(f.newer, { live: "b".repeat(40) });
     assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /Cannot compare/);
     assert.doesNotMatch(unknown.calls, /apply/);
   } finally {
     f.cleanup();

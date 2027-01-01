@@ -66,6 +66,8 @@ export interface WorkspaceProvider {
   /** The browser service of people without a Cloud Computer. Left out while there is none, or it
    * could not be set up: their browsers wait, and nobody else's notices. */
   secondBrowserController?: import("./cloud-browser.js").BrowserControllerPort;
+  /** Open sign-up only. This service chooses its own exits. */
+  publicBrowserController?: import("./cloud-browser.js").BrowserControllerPort;
   /** Personal Linux must be ready for general enrollment before checkout.
    * The snapshot ceiling counts both existing and reserved Homes. */
   checkPersonalLinuxCapacity?(limit: number): Promise<boolean>;

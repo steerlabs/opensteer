@@ -31,6 +31,32 @@ const studio: AccountDeploymentDirectoryEntry["mainComputer"] = {
 };
 
 describe("public portal routes", () => {
+  it("offers the two configured browser sign-ins with a return to the list", async () => {
+    const router = createPortalRouter({
+      accountDeletion: {} as never,
+      auth: {} as never,
+      portalSessions: {} as never,
+      store: {} as never,
+      cloudComputers: {
+        browserOnly: { signupOffer: async () => ({ open: true, terms: "v1" }) },
+      } as never,
+      portalOrigin: new URL("https://portal.test"),
+      publicOrigin: new URL("https://accounts.test"),
+      googleSignIn: true,
+      appleSignIn: true,
+      companySignIn: true,
+    });
+    const app = Fastify();
+    router.register(app);
+    const page = await app.inject({ url: "/browser", headers: { host: "portal.test" } });
+    for (const provider of ["apple", "google"])
+      expect(page.body).toContain(
+        `href="/auth/sign-in?provider=${provider}&amp;return=%2Fbrowser"`,
+      );
+    expect(page.body).not.toContain("company sign-in");
+    await app.close();
+  });
+
   it("guards routes, renders safe links, and validates fragments against DeploymentId", async () => {
     const router = createPortalRouter({
       accountDeletion: {} as never,

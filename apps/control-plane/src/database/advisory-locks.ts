@@ -31,6 +31,17 @@ export async function lockDeploymentOrigin(
 }
 
 /**
+ * One after the other into the line for a browser, so that its limit holds. Only joining takes it:
+ * a stop, the brake and coming in never wait for people who join.
+ */
+export async function lockBrowserWaitingList(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+): Promise<void> {
+  const key = "browser-waiting-list";
+  await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(transaction);
+}
+
+/**
  * Identity of the pinned Connect session lock. `connect-lifecycle.ts` holds it
  * at session scope across a provider call; anything that must observe a settled
  * Connect resource takes the same key at transaction scope.

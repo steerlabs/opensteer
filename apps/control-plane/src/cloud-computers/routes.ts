@@ -538,12 +538,26 @@ export function registerCloudComputerRoutes(
 
   if (options.browserApps) {
     const limit = new BootRateLimit(120);
+    const changes = new MinuteCounters(20);
+    const sources = new MinuteCounters(120);
     registerBrowserAppRoutes(app, {
       authenticator,
       browsers: store.browsers,
       browserOnly: store.browserOnly,
       ...options.browserApps,
-      allow: (accountId, request) => limit.allow(accountId, request),
+      allow: (accountId, request) => {
+        if (!limit.allow(accountId, request)) return false;
+        if (
+          !["/v1/cloud-browser/enter", "/v1/cloud-browser/waiting"].includes(
+            request.routeOptions.url ?? "",
+          )
+        )
+          return true;
+        if (sources.allow(requestSourceAddress(request) ?? request.ip) && changes.allow(accountId))
+          return true;
+        store.browserOnly.refuseSignup();
+        return false;
+      },
     });
   }
 
@@ -769,7 +783,7 @@ export class BootRateLimit {
   }
 }
 
-class MinuteCounters {
+export class MinuteCounters {
   readonly #counts = new Map<string, number>();
   #resetAt = 0;
 

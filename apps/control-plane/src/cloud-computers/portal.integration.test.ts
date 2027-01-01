@@ -73,6 +73,7 @@ const config = loadCloudComputerConfig({
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
   OPENSTEER_CLOUD_COMPUTER_SALES: "open",
+  OPENSTEER_CLOUD_COMPUTER_BROWSER_WAITING_LIMIT: "1",
   OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
   OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
   OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
@@ -142,6 +143,9 @@ integration("Cloud Computer website pages", () => {
       verifyPermit: async () => false,
       wake: async () => {},
       setupPersonalLinux,
+      secondBrowserController: async () => {
+        throw new Error("No browser opens here");
+      },
       checkPersonalLinuxCapacity: async () => true,
     },
     backupKeyVault: testBackupVault(),
@@ -172,6 +176,7 @@ integration("Cloud Computer website pages", () => {
       }),
       cloudComputers: {
         store: cloud,
+        websiteOrigin: new URL("https://site.example.test"),
         stripeWebhookSecret: webhookSecret,
         verifyProvisioner: async () => {
           throw new ControlPlaneError("unauthorized", "Not used");
@@ -208,6 +213,167 @@ integration("Cloud Computer website pages", () => {
   afterAll(async () => {
     await app?.close();
     await database.destroy();
+  });
+
+  const requirements = escapeHtml(
+    "Requires a Mac with Apple silicon and macOS 26. For now it's for people in the United States, 18 and over.",
+  );
+
+  it("offers browser sign-in on the portal and returns there before joining", async () => {
+    expect((await page("/browser", { host: publicOrigin.host })).status).toBe(404);
+    const start = await page("/browser");
+    expect(start.status).toBe(200);
+    expect(start.headers.get("cache-control")).toBe("no-store");
+    expect(start.body).toContain('href="/auth/sign-in?provider=google&amp;return=%2Fbrowser"');
+    expect(start.body.slice(0, start.body.indexOf("Continue with Google"))).toContain(requirements);
+    expect(start.body).not.toContain("personal Gmail");
+    expect(start.body).not.toContain('value="join"');
+    expect((await page("/browser/privacy")).headers.get("location")).toBe(
+      "https://site.example.test/cloud/privacy",
+    );
+    const other = await signIn();
+    expect((await page("/browser", other)).body).not.toContain('value="join"');
+    for (const session of [other, { cookie: "" }])
+      expect((await post("/browser", session, { action: "join", account: other.id })).status).toBe(
+        303,
+      );
+    expect((await cloud.browserOnly.list()).waiting).toEqual([]);
+  });
+
+  it("shows the browser address and privacy first, keeps one place and lets the person leave", async () => {
+    const person = await signIn("google");
+    const email = `${person.id}@example.test`;
+    const start = await page("/browser", person);
+    const join = start.body.indexOf('value="join"');
+    expect(join).toBeGreaterThan(0);
+    for (const text of [requirements, email, "Use another account", 'href="/browser/privacy"'])
+      expect(start.body.slice(0, join)).toContain(text);
+    expect(start.body).toContain(`name="account" value="${person.id}"`);
+    expect(start.body).not.toContain('name="terms"');
+    const fields = { action: "join", account: person.id };
+    for (let i = 0; i < 2; i++) {
+      const sent = await post("/browser", person, fields);
+      expect(sent.status).toBe(303);
+      expect(sent.headers.get("location")).toBe("/browser");
+      const joined = await page("/browser", person);
+      expect(joined.body).toContain(escapeHtml("You're number 1"));
+      expect(joined.body).toContain('value="leave"');
+      expect(joined.body).not.toContain('value="join"');
+    }
+    expect((await cloud.browserOnly.list()).waiting).toEqual([
+      { address: email, since: expect.any(Date) },
+    ]);
+    expect(await cloud.listForAccount(person.id)).toEqual([]);
+    await post("/browser", person, { ...fields, action: "leave" });
+    expect((await page("/browser", person)).body).toContain('value="join"');
+    expect(await database.selectFrom("admissions").selectAll().execute()).toEqual([]);
+  });
+
+  it("accepts verified addresses without restricting the email domain", async () => {
+    const work = await signIn("google");
+    const personal = await signIn("google");
+    await database
+      .updateTable("users")
+      .set({ email: `${personal.id.toLowerCase()}@gmail.com` })
+      .where("id", "=", personal.id)
+      .execute();
+    const notYet = "You can wait in line with this address, but for now";
+    for (const person of [work, personal]) {
+      const joining = await page("/browser", person);
+      expect(joining.body).not.toContain(notYet);
+      expect(joining.body).not.toContain("invitations");
+      await post("/browser", person, { action: "join", account: person.id });
+      const waiting = await page("/browser", person);
+      expect(waiting.body).toContain(escapeHtml("You're number 1"));
+      expect(waiting.body).not.toContain(notYet);
+      await post("/browser", person, { action: "leave", account: person.id });
+    }
+  });
+
+  it("keeps the browser list limit across the app and the page, even for simultaneous joins", async () => {
+    const appUser = await signIn("google");
+    const webUser = await signIn("apple");
+    await cloud.browserOnly.line(webUser.id, "computer", true);
+    const fields = { action: "join", account: webUser.id };
+    await Promise.all([
+      cloud.browserOnly.wait(appUser.id, true),
+      post("/browser", webUser, fields),
+    ]);
+    const waiting = () => cloud.browserOnly.list().then((result) => result.waiting);
+    expect(await waiting()).toHaveLength(1);
+    const appFirst = (await cloud.browserOnly.access(appUser.id)).waiting;
+    const [first, next] = appFirst ? [appUser, webUser] : [webUser, appUser];
+    const full = await page("/browser", next);
+    expect(full.body).toContain("The waiting list is full.");
+    expect(full.body).not.toContain('value="join"');
+    await cloud.browserOnly.wait(next.id, true);
+    await post("/browser", next, { action: "join", account: next.id });
+    expect(await waiting()).toEqual([
+      { address: `${first.id}@example.test`, since: expect.any(Date) },
+    ]);
+    await post("/browser", first, { action: "leave", account: first.id });
+    expect((await page("/browser", next)).body).toContain('value="join"');
+    await post("/browser", next, { action: "join", account: next.id });
+    expect(await cloud.browserOnly.access(next.id)).toMatchObject({ waiting: true, number: 1 });
+    expect(await cloud.browserOnly.place(webUser.id, "computer")).toMatchObject({ number: 1 });
+  });
+
+  it("reserves a browser place until an invitation is used or the person leaves", async () => {
+    const first = await signIn("google");
+    const next = await signIn("apple");
+    const list = cloud.browserOnly;
+    await list.terms("test");
+    await list.set(2, 1, 14);
+    expect(await list.wait(first.id, true)).toMatchObject({ waiting: true });
+    await list.invite([first.id], 7);
+    expect(await list.wait(next.id, true)).toMatchObject({ waiting: false });
+    await list.uninvite(first.id);
+    expect(await list.access(first.id)).toMatchObject({ number: 1 });
+    await list.invite([first.id], 7);
+    await list.enter(first.id, "test");
+    expect(await list.wait(next.id, true)).toMatchObject({ number: 1 });
+  });
+
+  it("keeps browser invitations and places with the account on the page", async () => {
+    const guest = await signIn("apple");
+    const other = await signIn("google");
+    const email = `${guest.id}@example.test`;
+    await cloud.browserOnly.terms("test");
+    await cloud.browserOnly.set(2, 1, 14);
+    await cloud.browserOnly.invite([email], 7);
+    const mine = await page("/browser", other);
+    expect((await page(`/browser?email=${email}`, other)).body).toBe(mine.body);
+    expect(mine.body).not.toContain(email);
+    const stale = { action: "join", account: guest.id };
+    await post("/browser", other, stale);
+    expect((await cloud.browserOnly.list()).waiting).toEqual([]);
+    for (const as of [guest, other]) {
+      const foreign = await post(
+        "/browser",
+        as,
+        { action: "join", account: as.id },
+        { origin: publicOrigin.origin },
+      );
+      expect(foreign.status).toBe(403);
+    }
+    expect((await page("/browser", guest)).body).toContain(escapeHtml("Open Browser on your Mac"));
+    await post("/browser", guest, stale);
+    expect(await cloud.browserOnly.enter(guest.id, "test")).toMatchObject({ access: "ready" });
+    const ready = await page("/browser", guest);
+    expect(ready.body).toContain("You already have Browser.");
+    expect(ready.body).not.toContain('value="join"');
+    await post("/browser", guest, stale);
+    expect((await cloud.browserOnly.list()).waiting).toEqual([]);
+  });
+
+  it("keeps a Cloud Computer owner out of the browser line", async () => {
+    const person = await signIn("google");
+    await complete(person.id, randomUUID());
+    const owner = await page("/browser", person);
+    expect(owner.body).toContain("already has an Opensteer Cloud Computer");
+    expect(owner.body).not.toContain('value="join"');
+    await post("/browser", person, { action: "join", account: person.id });
+    expect((await cloud.browserOnly.list()).waiting).toEqual([]);
   });
 
   it("is served only on the portal host, and shows the price and sign-in when signed out", async () => {
@@ -910,7 +1076,7 @@ integration("Cloud Computer website pages", () => {
     return id;
   }
 
-  async function signIn() {
+  async function signIn(provider?: "apple" | "google") {
     const id = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
     const now = new Date();
     await database
@@ -926,6 +1092,12 @@ integration("Cloud Computer website pages", () => {
       })
       .execute();
     const session = await (await auth.$context).internalAdapter.createSession(id);
+    if (provider)
+      await database
+        .updateTable("authSessions")
+        .set({ signInProvider: provider })
+        .where("id", "=", session.id)
+        .execute();
     const created = await portalSessions.signIn({ accountId: id, accountSessionId: session.id });
     return { id, cookie: `__Host-opensteer.portal=${encodeURIComponent(created.token)}` };
   }

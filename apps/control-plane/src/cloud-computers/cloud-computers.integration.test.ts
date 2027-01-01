@@ -1021,6 +1021,25 @@ integration("Cloud Computer Account service", () => {
     });
   });
 
+  it("reports computer findings and runs the ordinary sweep even when signup work fails", async () => {
+    const { id } = await buy();
+    const billing = createBillingStore();
+    const onError = vi.fn();
+    const onFinding = vi.fn();
+    const sweep = vi.spyOn(billing.browserOnly, "sweep");
+    const cleanupError = new Error("cleanup");
+    const countError = new Error("counts");
+    vi.spyOn(billing.browserOnly, "sweepSignup").mockRejectedValueOnce(cleanupError);
+    const counts = vi.spyOn(billing.browserOnly, "counts").mockRejectedValueOnce(countError);
+    expect(await billing.reconcileBilling(onError, { onFinding, notReadyAfterMs: 0 })).toBe(true);
+    expect(sweep).toHaveBeenCalledOnce();
+    expect(onFinding).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "account.cloud_computer.not_ready", computerId: id }),
+    );
+    expect(onFinding).toHaveBeenCalledBefore(counts);
+    expect(onError.mock.calls).toEqual([[cleanupError], [countError]]);
+  });
+
   it("reconciles a subscription and reports findings with one pooled connection", async () => {
     const { id } = await buy();
     stripe.subscription.mockClear();

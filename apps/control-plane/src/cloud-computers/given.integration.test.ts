@@ -1183,6 +1183,32 @@ integration("the operator's command as it is shipped", () => {
     ),
   };
 
+  it("checks the public service before setting positive signup capacity", async () => {
+    const change = (places: string) => ["browser-only", "signup", "open", places, "5", "v1"];
+    const settings = { ...env, OPENSTEER_ACCOUNT_WORKSPACE_API: "1" };
+    const load = vi.fn(async () => ({
+      apiVersion: 1,
+      open: async () => ({ ...provider, publicBrowserController: async () => ({}) }),
+    }));
+    await expect(operateCloudComputers(change("2"), env)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await operateCloudComputers(change("0"), settings, load)).toMatchObject({
+      places: 0,
+      publicOpen: true,
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(await operateCloudComputers(change("2"), settings, load)).toMatchObject({
+      places: 2,
+      perHour: 5,
+    });
+    expect(load).toHaveBeenCalledOnce();
+    expect(operatorAction(change("2"))).toBe("browser-only signup open 2 5");
+    expect(
+      operatorAction(["browser-only", "signup", "closed", "0", "3", "v2", "--drop-waiting=4"]),
+    ).toBe("browser-only signup closed 0 3 --drop-waiting=4");
+  });
+
   it("keeps only the action and opaque target from the command", () => {
     for (const read of [
       "list",

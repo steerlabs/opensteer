@@ -1,4 +1,14 @@
 import { mustAgree, registerCloudComputerPortal } from "../cloud-computers/portal-routes.js";
+import { BrowserTermsSchema } from "../cloud-computers/browser-only.js";
+import {
+  browserSignupBody,
+  browserSignupBusyBody,
+  browserSignupPath,
+  browserSignupPrivacyPath,
+} from "./browser-signup.js";
+import { MinuteCounters } from "../cloud-computers/routes.js";
+import { requestSourceAddress } from "../server/request-source-address.js";
+import { registerBrowserStopPortal } from "../cloud-computers/browser-stop-portal.js";
 import {
   cloudComputerAgreePortalPath,
   cloudComputerBillingPortalPath,
@@ -119,6 +129,17 @@ const SignInQuerySchema = z.strictObject({
   silent: z.literal("1").optional(),
   return: z.string().max(maximumReturnPathLength).optional(),
 });
+const BrowserSignupFormSchema = z.union([
+  z.strictObject({ action: z.enum(["join", "leave"]), account: ControlPlaneAccountIdSchema }),
+  z.strictObject({
+    action: z.literal("signup"),
+    account: ControlPlaneAccountIdSchema,
+    adult: z.literal("yes"),
+    usResident: z.literal("yes"),
+    agree: z.literal("yes"),
+    terms: BrowserTermsSchema,
+  }),
+]);
 const CallbackQuerySchema = z.object({
   code: z.string().min(1).max(2_048).optional(),
   error: z.string().max(256).optional(),
@@ -156,8 +177,10 @@ interface PortalDependencies {
   readonly appReviewSignIn?: boolean;
   /** Present when this Account offers Cloud Computers. */
   readonly cloudComputers?: CloudComputerStore;
+  readonly browserAppName?: string | undefined;
   /** Asks a Cloud Computer's address whether it answers; replaceable for tests. */
   readonly fetchHome?: typeof fetch;
+  readonly websiteOrigin?: URL;
   /** Where the computer app downloads from; without it no page offers a download. */
   readonly desktopDownloadUrl?: string;
   readonly iosAppUrl?: string;
@@ -239,10 +262,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   async function readSession(
     request: FastifyRequest,
     reply: FastifyReply,
+    recordedOnly = false,
   ): Promise<PortalSession | undefined> {
     const token = readCookie(request, sessionCookieName);
     if (!token) return undefined;
-    const session = await portalSessions.read(token);
+    const session = await portalSessions.read(token, undefined, recordedOnly);
     if (!session) {
       appendSetCookie(reply, clearSessionCookie());
       return undefined;
@@ -773,6 +797,99 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         }
       };
 
+      const admission = dependencies.cloudComputers?.browserOnly;
+      if (admission) {
+        const name = dependencies.browserAppName ?? "Browser";
+        app.get(browserSignupPrivacyPath, async (request, reply) => {
+          guard(request);
+          if (!admission.legacyPage && !(await admission.signupOffer()))
+            return reply.callNotFound();
+          const website = dependencies.websiteOrigin ?? "https://opensteer.com";
+          return reply.redirect(new URL("/cloud/privacy", website).href, 302);
+        });
+
+        const reads = new MinuteCounters(600);
+        app.get(browserSignupPath, async (request, reply) => {
+          guard(request);
+          if (!reads.allow(requestSourceAddress(request) ?? request.ip)) return busy(reply, 429);
+          const signup = await admission.signupOffer();
+          if (!signup && !admission.legacyPage) return reply.callNotFound();
+          const session = await readSession(request, reply, true);
+          const signIn = {
+            name,
+            apple: dependencies.appleSignIn === true,
+            google: dependencies.googleSignIn === true,
+            signInPath: portalSignInPath,
+            ...(signup
+              ? { signup, website: dependencies.websiteOrigin ?? new URL("https://opensteer.com") }
+              : {}),
+          };
+          let body: string;
+          if (session?.signInProvider) {
+            const { accountId } = session;
+            const access = await admission.access(accountId);
+            const full =
+              !signup &&
+              access.access === "invitation" &&
+              !access.waiting &&
+              (await admission.waitingFull());
+            if (signup && access.waiting) void reply.header("refresh", "30");
+            body = browserSignupBody({ ...signIn, person: { accountId, access, full } });
+          } else {
+            body = browserSignupBody(signIn);
+          }
+          return sendBrowserPage(reply, {
+            body,
+            fonts,
+            title: signup ? `${name} · Opensteer` : `${name} waiting list · Opensteer`,
+          });
+        });
+
+        const addresses = new MinuteCounters(1_200);
+        const people = new MinuteCounters(20);
+        const signups = new MinuteCounters(120);
+        const busy = (reply: FastifyReply, status: 429 | 503) => {
+          admission.refuseSignup();
+          void reply.status(status).header("retry-after", status === 429 ? "60" : "5");
+          const title = `${name} waiting list · Opensteer`;
+          return sendBrowserPage(reply, { body: browserSignupBusyBody(name), fonts, title });
+        };
+        app.post(browserSignupPath, { bodyLimit: 256 }, async (request, reply) => {
+          guard(request);
+          void reply.header("cache-control", "no-store");
+          requireExactOrigin(request, origin.origin);
+          if (!addresses.allow(requestSourceAddress(request) ?? request.ip))
+            return busy(reply, 429);
+          if (!admission.legacyPage && !(await admission.signupOffer()))
+            return reply.callNotFound();
+          const session = await readSession(request, reply, true);
+          if (!session?.signInProvider) return reply.redirect(browserSignupPath, 303);
+          if (!people.allow(session.accountId)) return busy(reply, 429);
+          const form = BrowserSignupFormSchema.parse(parseForm(request.body));
+          // A second tab may have switched accounts since the person saw this address.
+          if (form.account === session.accountId)
+            try {
+              if (form.action === "signup") {
+                if (!signups.allow(requestSourceAddress(request) ?? request.ip))
+                  return busy(reply, 429);
+                if (
+                  !(await admission.signup(session.accountId, session.signInProvider, {
+                    terms: form.terms,
+                    adult: true,
+                    usResident: true,
+                  }))
+                )
+                  admission.refuseSignup();
+              } else await admission.line(session.accountId, "browser", form.action === "join");
+            } catch (error) {
+              if (error instanceof ControlPlaneError && error.code === "unavailable")
+                return busy(reply, 503);
+              throw error;
+            }
+          return reply.redirect(browserSignupPath, 303);
+        });
+      }
+
       registerCloudComputerPortal(app, {
         accountPath: portalAccountPath,
         cloudComputers: dependencies.cloudComputers,
@@ -806,6 +923,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           companySignIn: dependencies.companySignIn === true,
           googleSignIn: dependencies.googleSignIn === true,
         },
+        signInPath: portalSignInPath,
+        signOutPath: portalSignOutPath,
+      });
+
+      registerBrowserStopPortal(app, {
+        auth,
+        cloudComputers: dependencies.cloudComputers,
+        fonts,
+        ownsRequest: (request) => requestHostname(request) === origin.host,
+        portalOrigin: origin,
+        portalSessions,
+        sessionCookieName,
         signInPath: portalSignInPath,
         signOutPath: portalSignOutPath,
       });

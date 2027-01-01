@@ -19,13 +19,16 @@ const startup = vi.hoisted(() => ({
   second: { destroy: vi.fn(async () => {}) },
   migrate: vi.fn(async () => {}),
   auth: vi.fn(),
-  store:
-    vi.fn<
-      (
-        database: unknown,
-        options: { workspaces?: WorkspaceProvider; secondDatabase?: unknown },
-      ) => void
-    >(),
+  store: vi.fn<
+    (
+      database: unknown,
+      options: {
+        workspaces?: WorkspaceProvider;
+        secondDatabase?: unknown;
+        publicDatabase?: unknown;
+      },
+    ) => void
+  >(),
   reachedStore: new Error("Reached the Cloud Computer store"),
 }));
 vi.mock("../database/database.js", () => ({
@@ -216,6 +219,7 @@ describe("Account workspace extension", () => {
       checkPersonalLinuxCapacity: true,
       machine: true,
       secondBrowserController: true,
+      publicBrowserController: true,
       setAccountStopped: true,
       setupPersonalLinux: true,
       sshWake: true,
@@ -339,6 +343,27 @@ describe("Account workspace extension", () => {
       const [, options] = await mounted(none);
       expect(options.workspaces).not.toHaveProperty("secondBrowserController");
       expect(options.secondDatabase).toBeUndefined();
+    }
+  });
+
+  it("uses the optional signup service only when the extension provides it", async () => {
+    for (const value of [null, "unknown", undefined, async () => "answer"]) {
+      startup.store.mockClear();
+      await expect(
+        start(async () => ({
+          apiVersion: 1,
+          open: async () => ({ ...provider, register() {}, publicBrowserController: value }),
+        })),
+      ).rejects.toBe(startup.reachedStore);
+      const [, options] = startup.store.mock.calls[0]!;
+      expect(options.secondDatabase).toBeUndefined();
+      if (typeof value === "function") {
+        expect(await options.workspaces!.publicBrowserController!({} as never)).toBe("answer");
+        expect(options.publicDatabase).toBe(startup.second);
+      } else {
+        expect(options.workspaces).not.toHaveProperty("publicBrowserController");
+        expect(options.publicDatabase).toBeUndefined();
+      }
     }
   });
 

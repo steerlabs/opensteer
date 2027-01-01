@@ -9861,6 +9861,51 @@ it.each(["Guest", "saved-profile"])(
   },
 );
 
+it("records a page a Run makes as its own task's, not as the sidebar task's it is shown as", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const verifier = new FakeTicketVerifier();
+  const engine = new BrowserRuntime({
+    launcher: new FakeLauncher(new FakeLaunchedBrowser(new FakeContext([new FakePage()]))),
+    runtimeId: "runtime-1",
+    ticketVerifier: verifier,
+    sessionFilesRoot: testSessionFilesRoot(),
+  });
+  cleanups.push(() => engine.shutdown());
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    core: { runtime: engine, verifier, sink: new FakeSink() },
+  });
+  const ownerId = createId("user");
+  const memory = memoryTabs();
+  const repository = new MemoryBrowserRepository(ownerId);
+  const service = freshService({
+    keys,
+    runtime,
+    repository,
+    surfaceState: true,
+    tabRestoreVersion: true,
+    tabs: memory.store,
+  });
+  const runId = createId("run");
+  const nested = createId("thread");
+  const sidebar = createId("thread");
+  const agent = { ownerId, agentBindingId: `run:${runId}` };
+  vi.spyOn(repository, "resolvePlaceActors").mockResolvedValue([
+    {
+      ...agent,
+      runId,
+      owner: { kind: "task", threadId: sidebar },
+      generation: 1,
+      lineageThreadIds: [nested, sidebar],
+    },
+  ] as never);
+  const { session } = await service.openAgentSession({ ...agent, fresh: true });
+  const cdp = await service.attachCdpForAgent({ ...agent, sessionId: session.id }, () => undefined);
+  const recordPage = vi.spyOn(memory.store, "recordPage");
+  await cdp.request({ method: "Target.createTarget", parameters: { url: "https://new.test/" } });
+  // A script may reach only what its own task opened, and its task is the nested one.
+  expect(recordPage.mock.calls.map(([write]) => write.openedBy)).toEqual([{ taskId: nested }]);
+});
+
 it("lets the runtime sleep an unviewed leftover only after its Run's durable hold ends", async () => {
   const context = new FakeContext([new FakePage()]);
   const verifier = new FakeTicketVerifier();
