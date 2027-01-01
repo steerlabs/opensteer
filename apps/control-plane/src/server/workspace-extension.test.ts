@@ -9,7 +9,7 @@ import type {
 import type { ControlPlaneConfig } from "../config.js";
 import type { createControlPlaneDatabase } from "../database/database.js";
 import { ControlPlaneError } from "./errors.js";
-import { startControlPlane } from "./runtime.js";
+import { hasBrowserController, startControlPlane } from "./runtime.js";
 import { workspaceDependencies, WorkspaceExtensionError } from "./workspace-extension.js";
 
 // Stop once the real startup sequence hands the provider to the store. No
@@ -321,6 +321,14 @@ describe("Account workspace extension", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("enables browser polling and app routes for each controller on its own", () => {
+    expect(hasBrowserController(provider)).toBe(false);
+    const controller = async () => ({});
+    expect(hasBrowserController({ ...provider, browserController: controller })).toBe(true);
+    expect(hasBrowserController({ ...provider, secondBrowserController: controller })).toBe(true);
+    expect(hasBrowserController({ ...provider, publicBrowserController: controller })).toBe(true);
   });
 
   it("gives a second browser service one connection of its own, and starts without one that is none", async () => {

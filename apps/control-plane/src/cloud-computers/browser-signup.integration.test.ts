@@ -7,7 +7,7 @@ import { opensteerAccountNativeOAuthClients } from "@opensteer/core";
 import { sql } from "kysely";
 import { beforeEach, expect, it, vi } from "vitest";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
-import { browserSignupSql } from "./browser-signup-migration.js";
+import * as migration from "./browser-signup-migration.js";
 import { CloudComputerStore } from "./store.js";
 import { runCloudComputerOperator } from "./operator.js";
 import { fleetOf, firstFleet, publicFleet, secondFleet } from "./browser-fleet.js";
@@ -330,7 +330,8 @@ integration("public browser admission", () => {
   });
 
   it("starts on the installed browser schema without changing its ledger, lock or people", async () => {
-    expect(createHash("sha256").update(browserSignupSql).digest("hex")).toBe(
+    expect(Object.keys(migration)).toEqual(["browserSignupSql"]);
+    expect(createHash("sha256").update(migration.browserSignupSql).digest("hex")).toBe(
       "ee9dffd0e6c10c5595376e967108aaa0a24296a3453a3cb7d92de4f65d47512c",
     );
     await operator(cloud, 0);
@@ -385,6 +386,42 @@ integration("public browser admission", () => {
     expect((await door.data(b.id)).place).toMatchObject({ number: 1 });
     await b.post({ action: "leave" });
     expect((await door.data(b.id)).place).toBeNull();
+  });
+
+  it("requires both legacy counts before switching to signup", async () => {
+    const old = new CloudComputerStore(db, {
+      ...f.cloudOptions,
+      config: { ...f.cloudOptions.config, browserWaitingLimit: 10 },
+    }).browserOnly;
+    const a = await person(),
+      b = await person(),
+      c = await person();
+    await old.terms("prior");
+    await old.set(2, 1, 56);
+    await old.wait(a.id, true);
+    await old.wait(b.id, true);
+    await old.wait(c.id, true);
+    await old.invite([a.id], 7);
+    const change = (...extra: string[]) =>
+      runCloudComputerOperator(cloud, [
+        "browser-only",
+        "signup",
+        "closed",
+        "0",
+        "5",
+        consent.terms,
+        ...extra,
+      ]);
+    await expect(change()).rejects.toThrow("--drop-legacy=1,2");
+    expect((await a.access()).access).toBe("invited");
+    expect((await b.access()).waiting).toBe(true);
+    await old.wait(c.id, false);
+    await expect(change("--drop-legacy=1,2")).rejects.toThrow("--drop-legacy=1,1");
+    await expect(change("--drop-legacy=0,1")).rejects.toThrow("--drop-legacy=1,1");
+    await change("--drop-legacy=1,1");
+    expect((await a.access()).access).toBe("invitation");
+    expect((await b.access()).waiting).toBe(false);
+    await change();
   });
 
   it("preserves places across closing and requires an exact count to discard them on new terms", async () => {

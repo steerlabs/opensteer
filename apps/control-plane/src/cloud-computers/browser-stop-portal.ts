@@ -464,7 +464,11 @@ function stopResultBody(input: {
       : "";
   return frame({
     title: input.alreadyStopped ? "Already stopped" : "Stopped",
-    description: "Their windows are closed. Nothing was deleted.",
+    description: input.deleting
+      ? "Deletion is in progress."
+      : input.stillRunning
+        ? "Their windows may still be open."
+        : "Their windows are closed. Nothing was deleted.",
     content: `<p class="lead">${escapeHtml(browserLine)}</p><div class="moves"><a class="btn btn--primary btn--large" href="${browserStopPortalPath}">Back to list</a>${refresh}</div>`,
     foot: {
       start: identity({ email: input.account.email, switchAction: input.account.signOutAction }),

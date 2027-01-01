@@ -138,13 +138,7 @@ integration("owner /stop page for cloud browsers", () => {
     cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
   } satisfies StripeBilling;
 
-  const auth = createControlPlaneAuth(database, {
-    publicOrigin,
-    authSecret,
-    googleClientId: "test-google-client",
-    googleClientSecret: "test-google-secret",
-    browserApps: [computerApp],
-  });
+  let auth: ReturnType<typeof createControlPlaneAuth>;
   const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 7).toString("base64url"));
   const cloudConfig = loadCloudComputerConfig(
     cloudEnv(`${ownerAccountId}:google:${ownerProviderSub}`),
@@ -419,6 +413,13 @@ integration("owner /stop page for cloud browsers", () => {
 
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
+    auth = createControlPlaneAuth(database, {
+      publicOrigin,
+      authSecret,
+      googleClientId: "test-google-client",
+      googleClientSecret: "test-google-secret",
+      browserApps: [computerApp],
+    });
     server = await createControlPlaneServer(
       {
         auth,
@@ -861,7 +862,7 @@ integration("owner /stop page for cloud browsers", () => {
       confirm: confirmIn(staleEmail.body),
     });
     expect(stopped.status, stopped.body).toBe(200);
-    expect(stopped.body).toContain("Their windows are closed");
+    expect(stopped.body).toContain("Stopped");
     expect(await cloud.browserOnly.isStopped(target.id)).toBe(true);
 
     // No email address in ANY log line!
@@ -963,6 +964,8 @@ integration("owner /stop page for cloud browsers", () => {
       { confirm: confirmDelBrowser },
     );
     expect(stoppedDelBrowser.status).toBe(200);
+    expect(stoppedDelBrowser.body).toContain("Deletion is in progress.");
+    expect(stoppedDelBrowser.body).not.toContain("Nothing was deleted.");
     expect(await cloud.browserOnly.isStopped(deletingBrowserTarget.id)).toBe(true);
 
     // Account just being deleted (fenced): still stops and keeps stopped_people.
@@ -1117,7 +1120,8 @@ integration("owner /stop page for cloud browsers", () => {
       );
       const stopped = await stopViaPage(owner.cookie, target.id, target.email);
       expect(stopped.status).toBe(200);
-      expect(stopped.body).toContain("Their windows are closed");
+      expect(stopped.body).toContain("Their windows may still be open.");
+      expect(stopped.body).not.toContain("Their windows are closed");
       expect(stopped.body).toContain("still running, we keep asking");
 
       await drainBrowsers();
@@ -1144,6 +1148,7 @@ integration("owner /stop page for cloud browsers", () => {
         accept: "text/html",
       });
       expect(detailEnded.body).toContain("Their browser: has ended");
+      expect(detailEnded.body).toContain("Their windows are closed. Nothing was deleted.");
       const listEnded = await request({ path: "/stop", cookie: owner.cookie, accept: "text/html" });
       expect(listEnded.body).not.toContain("Their browser is still running");
     } finally {

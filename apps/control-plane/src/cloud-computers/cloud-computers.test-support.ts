@@ -170,13 +170,7 @@ export function cloudComputerFixture(
   const billingAttention = vi.fn<(message: string) => void>();
   let now = new Date();
   let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
-  const auth = createControlPlaneAuth(database, {
-    publicOrigin,
-    authSecret,
-    googleClientId: "test-client",
-    googleClientSecret: "test-secret",
-    ...(options.browserApps ? { browserApps: options.browserApps } : {}),
-  });
+  let auth: ReturnType<typeof createControlPlaneAuth>;
   const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url"));
   const vault = testBackupVault();
   const eraseKey = vi.fn(vault.destroy);
@@ -412,6 +406,13 @@ export function cloudComputerFixture(
   let transfers: DeploymentTransferService;
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
+    auth = createControlPlaneAuth(database, {
+      publicOrigin,
+      authSecret,
+      googleClientId: "test-client",
+      googleClientSecret: "test-secret",
+      ...(options.browserApps ? { browserApps: options.browserApps } : {}),
+    });
     const keys = createLocalJWKSet({
       keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
     });
@@ -770,7 +771,9 @@ export function cloudComputerFixture(
     get app() {
       return app;
     },
-    auth,
+    get auth() {
+      return auth;
+    },
     cipher,
     vault,
     eraseKey,

@@ -63,7 +63,9 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
                                           the 30 days start with the later event.
                                           Check for extensions and open file requests before acting.
                                           Run the listed commands without the browser-only prefix.
-    signup <open|closed> <places> <per-hour> <version> [--drop-waiting=N]
+    signup <open|closed> <places> <per-hour> <version> [--drop-waiting=N | --drop-legacy=I,W]
+                                          First signup ends I open invitations and W old waiting places.
+                                          Confirm both counts if either is nonzero.
                                           Switching terms with people waiting requires the exact
                                           number of places to remove. Keep the version to keep the line.
     terms <version>                       the version of the terms whoever comes in agrees to
@@ -199,8 +201,15 @@ function signupOptions(args: readonly string[]) {
     .pipe(z.number().max(100_000));
   if (args.length > 5 || (state !== "open" && state !== "closed"))
     throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
+  const legacy = drop?.startsWith("--drop-legacy=")
+    ? z
+        .string()
+        .regex(/^--drop-legacy=(0|[1-9][0-9]{0,9}),(0|[1-9][0-9]{0,9})$/u)
+        .parse(drop)
+        .split("=")[1]
+    : undefined;
   const dropWaiting =
-    drop === undefined
+    drop === undefined || legacy !== undefined
       ? undefined
       : Number(
           z
@@ -215,6 +224,7 @@ function signupOptions(args: readonly string[]) {
     perHour: limit.parse(perHour),
     terms: BrowserTermsSchema.parse(terms),
     dropWaiting,
+    legacy,
   };
 }
 
@@ -233,8 +243,8 @@ async function runBrowserOnly(store: BrowserOnly, [what, ...args]: readonly stri
     if (people.length) return store.invite(people, number(person, 1, 90));
   }
   if (what === "signup") {
-    const { state, places, perHour, terms, dropWaiting } = signupOptions(args);
-    return store.configureSignup(state === "open", places, perHour, terms, dropWaiting);
+    const { state, places, perHour, terms, dropWaiting, legacy } = signupOptions(args);
+    return store.configureSignup(state === "open", places, perHour, terms, dropWaiting, legacy);
   }
   if (what === "set" && args.length === 3)
     return store.set(number(args[0], 0, 100_000), number(args[1], 1, 8), number(args[2], 1, 3_660));
@@ -281,10 +291,11 @@ export function operatorAction(args: readonly string[]) {
     if (!subject || !/^[a-z-]{1,20}$/u.test(subject))
       throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
     if (subject === "signup") {
-      const { state, places, perHour, dropWaiting } = signupOptions(args.slice(2));
+      const { state, places, perHour, dropWaiting, legacy } = signupOptions(args.slice(2));
       return (
         `browser-only signup ${state} ${places} ${perHour}` +
-        (dropWaiting ? ` --drop-waiting=${dropWaiting}` : "")
+        (dropWaiting ? ` --drop-waiting=${dropWaiting}` : "") +
+        (legacy ? ` --drop-legacy=${legacy}` : "")
       );
     }
     const id = ControlPlaneAccountIdSchema.safeParse(detail).data;

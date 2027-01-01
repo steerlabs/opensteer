@@ -55,7 +55,6 @@ integration("The service owner's native browser apps", () => {
     publicOrigin,
   } = f;
   const store = f.directory;
-  const authenticator = new ControlPlaneAuthenticator(f.auth, db, publicOrigin);
   const calls = (path: ControllerRequest["path"]) =>
     controller.mock.calls.map(([call]) => call).filter((call) => call.path === path);
   type Person = Awaited<ReturnType<typeof f.buy>>["account"];
@@ -426,6 +425,7 @@ integration("The service owner's native browser apps", () => {
     const { account } = await owner();
     const app = await signIn(account);
     const native = bearer(app.access_token);
+    const authenticator = new ControlPlaneAuthenticator(f.auth, db, publicOrigin);
     // Every route asks the same one question, with the scope it needs or none.
     for (const needed of [undefined, ...controlPlaneOAuthScopes])
       await expect(
