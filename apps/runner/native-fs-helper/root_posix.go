@@ -22,6 +22,10 @@ type filesystemRoot struct {
 	fd          int
 }
 
+func renameExclusive(source, target string) error {
+	return publishReply(unix.AT_FDCWD, source, unix.AT_FDCWD, target)
+}
+
 var fsyncDirectory = unix.Fsync
 
 func openFilesystemRoot(path string, requireMountBoundary bool) (*filesystemRoot, error) {

@@ -137,6 +137,20 @@ func main() {
 	}
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
+		case "rename-exclusive":
+			if len(os.Args) != 4 {
+				os.Exit(1)
+			}
+			err := renameExclusive(os.Args[2], os.Args[3])
+			switch {
+			case err == nil:
+				fmt.Print("placed")
+			case errors.Is(err, os.ErrExist):
+				fmt.Print("exists")
+			default:
+				os.Exit(1)
+			}
+			return
 		case "reply-tree":
 			if runReplyTree(os.Args[2:]) != nil {
 				os.Exit(1)

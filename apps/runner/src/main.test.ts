@@ -6,7 +6,18 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync, statSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -173,6 +184,42 @@ describe("Runner machine access wiring", () => {
     expect(options.validationHook).toBe(harnessLaunchValidationHook);
     expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
   });
+});
+
+it("sets aside bare upload IDs before connecting and keeps earlier files and receipts", async () => {
+  const directory = await temporaryDirectory();
+  const incoming = join(directory, "brought-files");
+  await mkdir(incoming);
+  const id = randomUUID();
+  const other = randomUUID();
+  const visible = join(directory, "letter.txt");
+  await writeFile(visible, "edited");
+  await link(visible, join(incoming, id));
+  await writeFile(join(incoming, other), "partial");
+  await writeFile(join(incoming, id + ".done"), "receipt");
+  await writeFile(join(incoming, other + ".part"), "current");
+  const connect = vi
+    .spyOn(ReconnectingHostConnection.prototype, "run")
+    .mockImplementationOnce(async () => {
+      const names = await readdir(incoming);
+      expect(names).not.toContain(id);
+      expect(names).not.toContain(other);
+      expect(await readFile(visible, "utf8")).toBe("edited");
+      expect(await readFile(join(incoming, id + ".done"), "utf8")).toBe("receipt");
+      expect(await readFile(join(incoming, other + ".part"), "utf8")).toBe("current");
+      expect(
+        (await Promise.all(names.map((name) => readFile(join(incoming, name), "utf8")))).sort(),
+      ).toEqual(["current", "edited", "partial", "receipt"]);
+    });
+  await runRunnerDaemon({
+    ...configEnvironment(),
+    OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+    OPENSTEER_NODE_EXECUTABLE: process.execPath,
+    OPENSTEER_RUNNER_DATA_DIR: directory,
+    OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+    OPENSTEER_RUNNER_MODULES: "agents",
+  });
+  expect(connect).toHaveBeenCalledOnce();
 });
 
 it("leaves an older Runner's readiness alone when its lease is renewing", async () => {

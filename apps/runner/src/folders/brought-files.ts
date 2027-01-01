@@ -1,23 +1,37 @@
+import { randomUUID } from "node:crypto";
 import { constants, createReadStream, type BigIntStats } from "node:fs";
 import {
   link,
   lstat,
   mkdir,
+  mkdtemp,
   open,
   readdir,
   readFile,
   rename,
   rm,
+  rmdir,
   stat,
   truncate,
   writeFile,
 } from "node:fs/promises";
 import { extname, join, parse } from "node:path";
+import { z } from "zod";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
+import { renameExclusive } from "./rename-exclusive.js";
 
 /** An upload nobody goes on with is kept this long, and so is the answer to a finished one. */
 const keptMs = 24 * 60 * 60_000;
 const publishing = ".publishing";
+
+/** Under the startup lock, retire names an older Runner could resume through a published link. */
+export async function setAsideLegacyUploads(directory: string): Promise<void> {
+  const uploadId = z.uuid();
+  for (const name of (await readdir(directory).catch(ifMissing)) ?? []) {
+    if (uploadId.safeParse(name).success)
+      await rename(join(directory, name), join(directory, name + "." + randomUUID() + ".legacy"));
+  }
+}
 
 /** A name alone cannot distinguish a replacement carrying an older modification time. */
 function receipt(name: string, file: BigIntStats): string {
@@ -43,10 +57,12 @@ export interface BroughtPiece {
  */
 export class BroughtFiles {
   readonly #directory: string;
+  readonly #helper: string;
   /** Pieces of one upload take turns: two at once would both append at the same place. */
   readonly #turns = new Map<string, Promise<unknown>>();
 
-  constructor(directory: string) {
+  constructor(directory: string, helper: string) {
+    this.#helper = helper;
     this.#directory = directory;
   }
 
@@ -87,7 +103,7 @@ export class BroughtFiles {
     // if the person then deletes the visible name and leaves just one link again.
     const source = path + publishing;
     await rename(partial, source);
-    const placed = await place(source, partial, destination, name, sizeBytes);
+    const placed = await place(source, partial, destination, name, sizeBytes, this.#helper);
     await rm(source, { force: true });
     await writeFile(marker, receipt(placed.name, placed.file), { mode: 0o600 });
     return { received, name: placed.name };
@@ -158,10 +174,12 @@ async function place(
   folder: string,
   name: string,
   sizeBytes: number,
+  helper: string,
 ) {
   const original = await lstat(source, { bigint: true });
   if (original.size !== BigInt(sizeBytes)) throw new RangeError("The upload is incomplete.");
-  for (let count = 1; ; count++) {
+  let count = 1;
+  for (; ; count++) {
     const chosen = count === 1 ? name : numberedName(name, count);
     const target = join(folder, chosen);
     try {
@@ -176,30 +194,40 @@ async function place(
         if (await sameFile(target, original)) return { name: chosen, file: original };
         throw error;
       }
+      break;
     }
-    // Another disk, or one without hard links. Read the copy's identity through the handle
-    // that wrote it, even if somebody replaces the name while the copy is finishing.
-    const copy = await open(target, "wx").catch(async (error: unknown) => {
-      if (codeOf(error) === "EEXIST") return null;
-      await rename(source, partial);
-      throw error;
-    });
-    if (!copy) continue;
+  }
+
+  // Only the private copy can become public now. The original stays safe to retry.
+  let directory: string | undefined;
+  try {
+    directory = await mkdtemp(join(folder, ".upload-"));
+    const path = join(directory, "file");
+    const copy = await open(path, "wx");
+    let file: BigIntStats;
     try {
-      await copy.writeFile(createReadStream(source)).catch(async (error: unknown) => {
-        // Only undo our own short write. The last byte may have made it, or
-        // someone may already have replaced the file.
-        const file = await copy.stat({ bigint: true });
-        if (file.size >= original.size || !(await sameFile(target, file)))
-          throw new Error("Could not confirm whether the file was placed.", { cause: error });
-        await rm(target);
-        await rename(source, partial);
-        throw error;
-      });
-      return { name: chosen, file: await copy.stat({ bigint: true }) };
+      await copy.writeFile(createReadStream(source));
+      await copy.sync();
+      file = await copy.stat({ bigint: true });
+      if (file.size !== original.size) throw new RangeError("The upload is incomplete.");
     } finally {
       await copy.close();
     }
+    // The destination itself may have no hard links.
+    for (; ; count++) {
+      const chosen = count === 1 ? name : numberedName(name, count);
+      const target = join(folder, chosen);
+      const result = await renameExclusive(helper, path, target);
+      if (result === "exists") continue;
+      if (result === "placed" || (await sameFile(target, file))) return { name: chosen, file };
+      throw new Error("Could not safely place the upload in this folder.");
+    }
+  } catch (error) {
+    if (directory) await rm(join(directory, "file"), { force: true }).catch(() => undefined);
+    await rename(source, partial);
+    throw error;
+  } finally {
+    if (directory) await rmdir(directory).catch(() => undefined);
   }
 }
 

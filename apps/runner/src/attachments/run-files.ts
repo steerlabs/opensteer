@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { NativeFsHelper } from "@opensteer/shared/files/native-fs-helper";
@@ -21,6 +21,7 @@ import {
   type ComputerAppFiles,
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
+import { renameExclusive } from "../folders/rename-exclusive.js";
 import { attachmentFileName } from "./attachment-cache.js";
 import { ComputerAppError, type ComputerAppValue } from "../computer-apps/provider.js";
 
@@ -101,27 +102,54 @@ export class RunFiles {
   /** One regular file under `root`, no link on the way to it followed. */
   async #read(root: string, absolute: string, signal: AbortSignal) {
     const expectedRootIdentity = await this.#native.directoryIdentity({ root, path: "." }, signal);
-    const download = await this.#native.filesDownload(
-      {
-        root,
-        expectedRootIdentity,
-        pathSegmentsBase64: relative(root, absolute)
-          .split(sep)
-          .map((part) => Buffer.from(part).toString("base64url")),
-        offset: 0,
-        length: 0,
-      },
-      signal,
-    );
+    const source = {
+      root,
+      expectedRootIdentity,
+      pathSegmentsBase64: relative(root, absolute)
+        .split(sep)
+        .map((part) => Buffer.from(part).toString("base64url")),
+    };
+    const download = await this.#native.filesDownload({ ...source, offset: 0, length: 0 }, signal);
     if (download.length > runFileMaxBytes) {
       download.stream.destroy();
       throw new RunFileError("Choose a file smaller than 2 GiB.");
     }
     return {
+      source: {
+        ...source,
+        expectedFileRevision: download.metadata.revision,
+        offset: 0,
+        maxBytes: 1,
+      },
       body: download.stream,
       size: download.length,
       name: attachmentFileName(basename(absolute)),
     };
+  }
+  async #removeExport(
+    path: string,
+    source: Parameters<NativeFsHelper["filesReadRange"]>[0],
+    signal: AbortSignal,
+  ) {
+    const before = await lstat(path, { bigint: true });
+    // Check the open file's revision, including its identity and change time, inside the same root.
+    await this.#native.filesReadRange(source, signal);
+    // Claim the name before unlinking. If another export won the race, put it back exclusively.
+    const parent = dirname(path);
+    const claimed = join(parent, ".export-" + randomUUID());
+    await rename(path, claimed);
+    const after = await lstat(claimed, { bigint: true });
+    if (
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.mtimeNs !== after.mtimeNs
+    ) {
+      await renameExclusive(this.options.helperBinary, claimed, path);
+      return;
+    }
+    await rm(claimed);
+    if (parent !== source.root) await rmdir(parent);
   }
   #authorization(transfer: RunFileTransfer, method: "GET" | "PUT") {
     const proof = this.options.proof?.(transfer.id, method);
@@ -295,25 +323,24 @@ export class RunFiles {
           mediaType: info.mediaType,
           sizeBytes: info.sizeBytes,
         };
+        let path: string | undefined;
         if ("transfers" in files) {
           if (files.transfers.length !== 1)
             throw new RunFileError("Export needs one file transfer.");
           await this.upload(files.transfers[0]!, { ...file, name: metadata.name }, linked);
-          return metadata;
-        }
-        if (!access) throw new RunFileError("Export files from a running task.");
-        return {
-          ...metadata,
-          path: await this.install(
+        } else {
+          if (!access) throw new RunFileError("Export files from a running task.");
+          path = await this.install(
             { ...file, name: metadata.name },
             join(access.directory, "exports"),
             linked,
-          ),
-        };
+          );
+        }
+        // Cleanup is best effort once the destination has accepted the file.
+        await this.#removeExport(info.file, file.source, linked).catch(() => undefined);
+        return path === undefined ? metadata : { ...metadata, path };
       } finally {
         file.body.destroy();
-        await rm(info.file, { force: true }).catch(() => undefined);
-        if (dirname(info.file) !== root) await rmdir(dirname(info.file)).catch(() => undefined);
       }
     };
     const work = move === "send" ? send : receive;

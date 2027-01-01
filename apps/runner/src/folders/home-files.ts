@@ -271,7 +271,10 @@ export class HomeFilesHandler {
       timeoutMilliseconds: 60_000,
     });
     this.#packer = new AgentHomePacker({ dataDirectory: options.dataDirectory });
-    this.#brought = new BroughtFiles(join(options.dataDirectory, "brought-files"));
+    this.#brought = new BroughtFiles(
+      join(options.dataDirectory, "brought-files"),
+      options.helperBinary,
+    );
     this.#copy = new AgentHomeCopy(options.dataDirectory);
   }
 

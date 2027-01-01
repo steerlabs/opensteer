@@ -5,6 +5,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -17,6 +18,7 @@ import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { runFileMaxBytes } from "@opensteer/protocol";
 import { RunFiles, stagedFileName } from "./run-files.js";
+import { NativeFsHelper } from "@opensteer/shared/files/native-fs-helper";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
 const roots: string[] = [];
@@ -216,6 +218,60 @@ it("gives a plugin copies of a task's files by path, and takes the ones it hands
     ),
   ).rejects.toMatchObject({ code: "failed" });
 });
+
+it.each(["upload failure", "install failure", "replacement", "edit", "replacement during cleanup"])(
+  "keeps the plugin export on %s",
+  async (change) => {
+    const { files: base, root, access } = await fixture();
+    const files = new RunFiles({
+      ...base.options,
+      port: { withRunFiles: async (_execution, _signal, work) => await work(access) },
+    });
+    const folders = { given: join(root, "given"), taken: join(root, "plugin") };
+    const file = join(folders.taken, "export");
+    const remote = change === "upload failure";
+    if (remote) vi.spyOn(files, "upload").mockRejectedValueOnce(new Error("offline"));
+    else if (change === "replacement during cleanup") {
+      const read = NativeFsHelper.prototype.filesReadRange;
+      vi.spyOn(NativeFsHelper.prototype, "filesReadRange").mockImplementationOnce(async function (
+        this: NativeFsHelper,
+        ...args
+      ) {
+        const checked = await read.call(this, ...args);
+        await rename(file, file + ".old");
+        await writeFile(file, "later");
+        return checked;
+      });
+    } else {
+      const install = files.install.bind(files);
+      vi.spyOn(files, "install").mockImplementationOnce(async (...args) => {
+        if (change === "install failure") throw new Error("full");
+        const path = await install(...args);
+        if (change === "replacement") await rename(file, file + ".old");
+        await writeFile(file, "later");
+        return path;
+      });
+    }
+    const result = files.callPlugin(
+      sentFiles([], remote ? { transfers: [{}] } : undefined),
+      "receive",
+      folders,
+      access.signal,
+      async () => {
+        await writeFile(file, "first");
+        return { file, name: "photo.jpg", mediaType: "image/jpeg", sizeBytes: 5 };
+      },
+    );
+    if (change.endsWith("failure")) {
+      await expect(result).rejects.toMatchObject({ code: "failed" });
+      expect(await readFile(file, "utf8")).toBe("first");
+    } else {
+      const taken = (await result) as { path: string };
+      expect(await readFile(taken.path, "utf8")).toBe("first");
+      expect(await readFile(file, "utf8")).toBe("later");
+    }
+  },
+);
 
 it("delivers each selected file even when their names coincide on the plugin's disk", async () => {
   const { files: base, root, workspace, access } = await fixture();
