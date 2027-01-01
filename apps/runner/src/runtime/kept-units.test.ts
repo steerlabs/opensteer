@@ -6,7 +6,7 @@ import { keptServicesMaxItems } from "@opensteer/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { linuxPrograms, listLinuxProcesses } from "./execution-containment.js";
-import { KeptUnits, listUnits } from "./kept-units.js";
+import { KeptUnits, listUnits, ownsKeptListener, taskVariable } from "./kept-units.js";
 
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("./execution-containment.js", { spy: true });
@@ -235,16 +235,43 @@ it("ends the named service of that task alone, and calls it ended only once it i
   expect(tell).toHaveBeenCalledOnce();
 });
 
+function mockProcess(
+  environment: string,
+  group: string,
+  own: string | null = "0::/system.slice/runner.service",
+) {
+  vi.mocked(readFile).mockImplementation(async (path) => {
+    if (path === "/proc/self/cgroup" && own !== null) return own;
+    if (path === "/proc/42/environ") return environment;
+    if (path === "/proc/42/cgroup") return group;
+    throw new Error("unreadable");
+  });
+}
+
+it("keeps the unit list unknown when the Runner's own cgroup cannot be read", async () => {
+  vi.mocked(listLinuxProcesses).mockResolvedValueOnce({ processes: [] });
+  mockProcess("", "", null);
+  try {
+    expect(await listUnits()).toBeUndefined();
+  } finally {
+    vi.mocked(readFile).mockReset();
+  }
+});
+
 async function listed(path: string) {
   vi.mocked(listLinuxProcesses).mockResolvedValueOnce({
     processes: [{ pid: 42, ppid: 1, identity: "42", scope: first }],
   });
-  vi.mocked(readFile)
-    .mockResolvedValueOnce("0::/system.slice/runner.service\n")
-    .mockResolvedValueOnce("")
-    .mockResolvedValueOnce("0::/user.slice/user-1000.slice/user@1000.service/" + path + "\n");
+  mockProcess(
+    taskVariable + "=" + first,
+    "0::/user.slice/user-1000.slice/user@1000.service/" + path + "\n",
+  );
   vi.mocked(linuxPrograms).mockResolvedValueOnce(new Map());
-  return listUnits();
+  try {
+    return await listUnits();
+  } finally {
+    vi.mocked(readFile).mockReset();
+  }
 }
 
 it("lists the service or scope directly below the user's slices", async () => {
@@ -466,3 +493,38 @@ it("says that there are more services than its list holds, and waits for none as
   await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
   await kept.close();
 });
+
+it.runIf(process.platform === "linux")(
+  "checks the current task and user unit again for every listener",
+  async () => {
+    const service = "studio.service";
+    const group = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/" + service;
+    const env = taskVariable + "=" + first;
+    const check = async (
+      environment: string,
+      unit = group,
+      own: string | null = "runner.service",
+    ) => {
+      mockProcess(
+        environment,
+        unit,
+        own === null ? null : "0::/user.slice/user-1000.slice/user@1000.service/app.slice/" + own,
+      );
+      try {
+        return await ownsKeptListener(first, 42);
+      } finally {
+        vi.mocked(readFile).mockReset();
+      }
+    };
+    expect(await check(env)).toBe(true);
+    // The service ended. The same PID now belongs to another task.
+    expect(await check(taskVariable + "=" + second)).toBe(false);
+    expect(await check("PATH=/bin")).toBe(false);
+    expect(await check(env, group, service)).toBe(false);
+    expect(await check(env, "0::/system.slice/postgresql.service")).toBe(false);
+    expect(await check(env, "0::/system.slice/opensteer.service")).toBe(false);
+    expect(await check(env + "\0OPENSTEER_EXECUTION_SCOPE=other")).toBe(false);
+    expect(await check(env + "\0" + env)).toBe(false);
+    expect(await check(env, group, null)).toBe(false);
+  },
+);

@@ -134,7 +134,8 @@ describe("sharedComputerNotice", () => {
     (named) => {
       const notice = sharedComputerNotice(true, named);
       for (const fact of [
-        "systemd-run --user -E PATH -E OPENSTEER_TASK --unit=<name> <command>`",
+        "`$OPENSTEER_KEEP --unit=<name> <command>`",
+        "`-E PORT=5173`",
         "`ttyd -W -O -i 127.0.0.1 ",
         "systemctl --user show <name> -p Result",
         "oom-kill",

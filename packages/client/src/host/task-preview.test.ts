@@ -25,6 +25,8 @@ it("identifies only an explicit dev address inside a task and keeps its path, qu
     "127.1:3000",
     "http://localhost:65536",
     "localhost:80",
+    "localhost:5432",
+    "http://169.254.169.254:8080/",
     "localhost:3000//example.test",
     "http://localhost:3000\\@evil.test",
     "localhost:3000.evil",
