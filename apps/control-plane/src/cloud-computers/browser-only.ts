@@ -231,6 +231,7 @@ export class BrowserOnly {
           .where((eb) => eb.or([eb("waitingSince", "is not", null), eb("invitedUntil", ">", now)]))
           .select(["waitingSince", "invitedUntil", "enteredAt"])
           .select(stillWaits(what).as("stillWaits"))
+          .orderBy("email")
           .forNoKeyUpdate()
           .execute();
         let invitations = 0;
