@@ -228,7 +228,7 @@ const codexComputerUseOutputTokenLimit = 10_000;
 
 const codexAuthenticationTimeoutMs = 10 * 60_000;
 
-/** The longest a stopped conversation has to close before its process is ended instead. */
+/** How long to wait for a conversation to close before leaving a shared server to drain. */
 const codexThreadCloseMaxMs = 10_000;
 
 // Codex answers turn/steer with this JSON-RPC code for every precondition it
@@ -1743,24 +1743,28 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         session.#server?.detach(session);
         throw error;
       }
-      // A stop that began during open runs under #stopPromise; awaiting it
-      // waits for #unload / retire to settle on the same evidence.
       const stop = (session.#stopPromise ??= session.#stop(false));
-      try {
-        await stop;
-      } catch (stopError) {
-        const server = session.#server;
+      const server = session.#server;
+      const retireEngine =
+        server && !server.dedicated ? (reason: string) => session.retireEngine(reason) : undefined;
+      const stopped = stop.catch((stopError: unknown) => {
+        server?.detach(session);
         throw new HarnessStopUnprovenError(
           "Codex session could not be proven stopped during startup",
-          {
-            cause: stopError,
-            retireEngine:
-              server && !server.dedicated ? (reason) => session.retireEngine(reason) : undefined,
-          },
+          { cause: stopError, retireEngine },
         );
-      } finally {
-        session.#server?.detach(session);
-      }
+      });
+      // An unanswered load can leave Stop waiting for the last sibling to finish.
+      // Bound only the caller's wait. Stop keeps the session attached until it has proof.
+      if (retireEngine) {
+        await withTimeout(stopped, threadCloseMaxMs, {
+          timeoutError: () =>
+            new HarnessStopUnprovenError(
+              error instanceof Error ? error.message : "Codex session failed to open",
+              { cause: error, retireEngine },
+            ),
+        });
+      } else await stopped;
       throw markOpenStopProven(error);
     }
   }

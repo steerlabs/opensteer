@@ -36,6 +36,7 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  HarnessStopUnprovenError,
   isOpenStopProven,
   threadTitlePrompt,
   type HarnessAdapter,
@@ -4324,6 +4325,71 @@ describe("one Codex app-server per account", () => {
       await fixture.adapter.close();
     }
   });
+
+  it.each([
+    ["thread/start", "no reply"],
+    ["thread/resume", "no reply"],
+    ["thread/start", "-32001"],
+  ] as const)(
+    "reports an unconfirmed stop for %s with %s while a sibling keeps working",
+    async (method, reply) => {
+      const held = reply === "no reply" ? await heldRequests(method) : undefined;
+      const fixture = await setup("conversation", {
+        environmentOverrides: held ? { FAKE_CODEX_HOLD: held.environment } : {},
+        serverArguments: ["--unique-threads", ...(held ? [] : ["--timeout-start"])],
+        requestTimeoutMs: 250,
+        threadCloseMaxMs: 100,
+      });
+      try {
+        const live =
+          method === "thread/start"
+            ? await fixture.adapter.resumeSession("live", taskContext(fixture, "live"))
+            : await fixture.adapter.startSession(taskContext(fixture, "live"));
+        const observer = observe(live.events);
+        const execution = live.execute(fixture.turn("[hold]"));
+        await observer.waitFor("run.started");
+
+        const context = taskContext(fixture, "opening");
+        const opening =
+          method === "thread/start"
+            ? fixture.adapter.startSession(context)
+            : fixture.adapter.resumeSession("saved", context);
+        let outcome: unknown;
+        void opening.catch((error: unknown) => {
+          outcome = error;
+        });
+        await vi.waitFor(() => expect(outcome).toBeInstanceOf(HarnessStopUnprovenError), {
+          timeout: 2_000,
+        });
+        expect(isOpenStopProven(outcome)).toBe(false);
+        const failure = outcome as HarnessStopUnprovenError;
+        expect(failure.cause).toMatchObject({
+          code: "timeout",
+          details: { method, ...(held ? { timeoutMs: 250 } : { rpcCode: -32001 }) },
+          message: failure.message,
+        });
+        const retired = vi.fn();
+        const retirement = failure.retireEngine!("Stop still unconfirmed").then(retired);
+        await steerOf(live)({ input: humanInput("Finish") });
+        await execution;
+        await observer.waitFor("run.completed");
+        const pids = await runServerPids(fixture);
+        expect(pids).toHaveLength(1);
+        expect(processAlive(pids[0]!)).toBe(true);
+        expect(retired).not.toHaveBeenCalled();
+        const sent = await fixture.capture();
+        for (const rpc of ["thread/start", "thread/resume", "turn/start"]) {
+          expect(sent.filter((frame) => frame.method === rpc)).toHaveLength(1);
+        }
+        await live.stop();
+        await retirement;
+        expect(processAlive(pids[0]!)).toBe(false);
+      } finally {
+        await held?.release(method);
+        await fixture.adapter.close();
+      }
+    },
+  );
 
   it.each(["start", "fork", "resume"])(
     "settles a refused %s without waiting for another conversation to finish",

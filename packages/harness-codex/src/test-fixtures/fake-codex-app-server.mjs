@@ -828,6 +828,10 @@ function handleClientMethod(message) {
     }
     case "thread/start": {
       requireInitialized(message);
+      if (process.argv.includes("--timeout-start")) {
+        send({ id: message.id, error: { code: -32001, message: "Start timed out" } });
+        break;
+      }
       if (scenario === "refuse-start" && threads.size > 0) {
         send({
           id: message.id,
