@@ -493,7 +493,7 @@ describe("a file too large to attach", () => {
   });
 });
 
-it("explains a full Home disk and lets the same attachment try again", async () => {
+it("identifies the full main computer and lets the same attachment try again", async () => {
   vi.mocked(stageAttachment)
     .mockRejectedValueOnce(
       new HostClientRequestError({
@@ -510,7 +510,7 @@ it("explains a full Home disk and lets the same attachment try again", async () 
   await act(async () => files.add([new File(["abc"], "notes.txt", { type: "text/plain" })]));
   await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
   expect(files.items[0]).toMatchObject({
-    error: expect.stringContaining("space"),
+    error: "Free up space on your main computer, then try again.",
     retryable: true,
   });
   await act(async () => files.retry(files.items[0]!.localId));
