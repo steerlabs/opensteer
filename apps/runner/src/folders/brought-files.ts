@@ -87,7 +87,7 @@ export class BroughtFiles {
     // if the person then deletes the visible name and leaves just one link again.
     const source = path + publishing;
     await rename(partial, source);
-    const placed = await place(source, destination, name, sizeBytes);
+    const placed = await place(source, partial, destination, name, sizeBytes);
     await rm(source, { force: true });
     await writeFile(marker, receipt(placed.name, placed.file), { mode: 0o600 });
     return { received, name: placed.name };
@@ -95,16 +95,13 @@ export class BroughtFiles {
 
   /** The name a finished upload got, while its file is where it was put, as it was put there. */
   async #stillThere(marker: string, sizeBytes: number, folder: () => Promise<string>) {
-    const saved = await readFile(marker, "utf8").catch((error: unknown) => {
-      if (codeOf(error) === "ENOENT") return null;
-      throw error;
-    });
+    const saved = await readFile(marker, "utf8").catch(ifMissing);
     if (saved === null) return null;
     // A filename cannot contain NUL. Receipts from older Runners hold only the name.
     const separator = saved.indexOf("\0");
     if (separator > 0) {
       const name = saved.slice(0, separator);
-      const file = await lstat(join(await folder(), name), { bigint: true }).catch(() => null);
+      const file = await lstat(join(await folder(), name), { bigint: true }).catch(ifMissing);
       if (file?.isFile() && file.size === BigInt(sizeBytes) && saved === receipt(name, file))
         return name;
     }
@@ -155,7 +152,13 @@ function numberedName(name: string, count: number): string {
 }
 
 /** Puts the whole file into the folder as `name`, or `name 2` where one of that name is. */
-async function place(source: string, folder: string, name: string, sizeBytes: number) {
+async function place(
+  source: string,
+  partial: string,
+  folder: string,
+  name: string,
+  sizeBytes: number,
+) {
   const original = await lstat(source, { bigint: true });
   if (original.size !== BigInt(sizeBytes)) throw new RangeError("The upload is incomplete.");
   for (let count = 1; ; count++) {
@@ -165,31 +168,70 @@ async function place(source: string, folder: string, name: string, sizeBytes: nu
       await link(source, target);
       return { name: chosen, file: original };
     } catch (error) {
-      if (codeOf(error) === "EEXIST") continue;
+      const code = codeOf(error);
+      if (code === "EEXIST") continue;
+      // Only a definite refusal leaves the source private. A lost reply can mean the
+      // link already exists, or even that it was edited and removed in the meantime.
+      if (!code || !linkRefusals.has(code)) {
+        if (await sameFile(target, original)) return { name: chosen, file: original };
+        throw error;
+      }
     }
     // Another disk, or one without hard links. Read the copy's identity through the handle
     // that wrote it, even if somebody replaces the name while the copy is finishing.
-    let copy;
-    try {
-      copy = await open(target, "wx");
-    } catch (error) {
-      if (codeOf(error) === "EEXIST") continue;
+    const copy = await open(target, "wx").catch(async (error: unknown) => {
+      if (codeOf(error) === "EEXIST") return null;
+      await rename(source, partial);
       throw error;
-    }
+    });
+    if (!copy) continue;
     try {
-      await copy.writeFile(createReadStream(source));
+      await copy.writeFile(createReadStream(source)).catch(async (error: unknown) => {
+        // Only undo our own short write. The last byte may have made it, or
+        // someone may already have replaced the file.
+        const file = await copy.stat({ bigint: true });
+        if (file.size >= original.size || !(await sameFile(target, file)))
+          throw new Error("Could not confirm whether the file was placed.", { cause: error });
+        await rm(target);
+        await rename(source, partial);
+        throw error;
+      });
       return { name: chosen, file: await copy.stat({ bigint: true }) };
-    } catch (error) {
-      const file = await copy.stat({ bigint: true }).catch(() => null);
-      const current = await lstat(target, { bigint: true }).catch(() => null);
-      if (file && current && file.dev === current.dev && file.ino === current.ino)
-        await rm(target, { force: true }).catch(() => undefined);
-      throw error;
     } finally {
       await copy.close();
     }
   }
 }
+
+async function sameFile(path: string, file: BigIntStats) {
+  const current = await lstat(path, { bigint: true }).catch(ifMissing);
+  return (
+    current?.dev === file.dev &&
+    current.ino === file.ino &&
+    current.size === file.size &&
+    current.mtimeNs === file.mtimeNs
+  );
+}
+
+function ifMissing(error: unknown) {
+  if (codeOf(error) === "ENOENT") return null;
+  throw error;
+}
+
+const linkRefusals = new Set([
+  "EXDEV",
+  "EMLINK",
+  "EPERM",
+  "EACCES",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "ENOSYS",
+  "ENOENT",
+  "ENOTDIR",
+  "EROFS",
+  "ENOSPC",
+  "EDQUOT",
+]);
 
 function codeOf(error: unknown): string | undefined {
   return error instanceof Error && "code" in error ? String(error.code) : undefined;

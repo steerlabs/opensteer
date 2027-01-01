@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   link,
+  lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -124,6 +126,103 @@ it("never sweeps the beginning of a resumed file while its last piece is arrivin
     });
     expect(result).toEqual({ received: 6, name: piece.name });
     expect(await readFile(join(base, piece.name), "utf8")).toBe("abcdef");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+it.each(["open", "short write", "last byte"])(
+  "only retries a full destination when no complete copy remains (%s)",
+  async (failure) => {
+    const base = await mkdtemp(join(tmpdir(), "brought-full-"));
+    try {
+      const incoming = join(base, "incoming");
+      const uploads = join(base, "Uploads");
+      await mkdir(incoming);
+      await mkdir(uploads);
+      const piece = {
+        folder: async () => uploads,
+        name: "film.mov",
+        offset: 0,
+        read: null,
+        sizeBytes: 6,
+        uploadId: randomUUID(),
+      };
+      await writeFile(join(incoming, piece.uploadId + ".part"), "abcdef");
+      const crossDevice = Object.assign(new Error("another disk"), { code: "EXDEV" });
+      const full = Object.assign(new Error("full"), { code: "ENOSPC" });
+      vi.mocked(link).mockRejectedValueOnce(crossDevice);
+      if (failure === "open") {
+        vi.mocked(open).mockRejectedValueOnce(full);
+      } else {
+        vi.mocked(open).mockImplementationOnce(async (...args) => {
+          const copy = await open(...args);
+          vi.spyOn(copy, "writeFile").mockImplementationOnce(async (data) => {
+            await copy.writeFile(data);
+            if (failure === "short write") await copy.truncate(2);
+            throw full;
+          });
+          return copy;
+        });
+      }
+      const attempt = new BroughtFiles(incoming).put(piece);
+      if (failure === "last byte") {
+        await expect(attempt).rejects.toThrow("Could not confirm");
+        expect(await new BroughtFiles(incoming).put(piece)).toEqual({ name: null, received: 0 });
+        expect(await readFile(join(uploads, piece.name), "utf8")).toBe("abcdef");
+        expect(await readdir(uploads)).toEqual([piece.name]);
+        return;
+      }
+      await expect(attempt).rejects.toBe(full);
+      expect(await readdir(uploads)).toEqual([]);
+
+      // Someone took the name before the status check and repeated last piece arrived.
+      await writeFile(join(uploads, piece.name), "keep");
+      vi.mocked(link).mockRejectedValueOnce(crossDevice).mockRejectedValueOnce(crossDevice);
+      const retry = new BroughtFiles(incoming);
+      const read = vi.fn(async () => Buffer.from("def"));
+      const placed = { name: "film 2.mov", received: 6 };
+      expect(
+        await Promise.all([retry.put(piece), retry.put({ ...piece, offset: 3, read })]),
+      ).toEqual([placed, placed]);
+      expect(read).not.toHaveBeenCalled();
+      expect(await readFile(join(uploads, piece.name), "utf8")).toBe("keep");
+      expect(await readFile(join(uploads, placed.name), "utf8")).toBe("abcdef");
+      expect(await readdir(uploads)).toHaveLength(2);
+      expect(await readdir(incoming)).toEqual([piece.uploadId + ".done"]);
+    } finally {
+      vi.mocked(link).mockReset();
+      vi.mocked(open).mockReset();
+      await rm(base, { recursive: true, force: true });
+    }
+  },
+);
+
+it("places only one file if the hard link succeeded before an error was reported", async () => {
+  const base = await mkdtemp(join(tmpdir(), "brought-link-"));
+  try {
+    const incoming = join(base, "incoming");
+    const piece = {
+      folder: async () => base,
+      name: "film.mov",
+      offset: 0,
+      read: async () => Buffer.from("abc"),
+      sizeBytes: 3,
+      uploadId: randomUUID(),
+    };
+    vi.mocked(link).mockImplementationOnce(async (...args) => {
+      await link(...args);
+      throw Object.assign(new Error("lost reply"), { code: "EIO" });
+    });
+    const placed = { received: 3, name: piece.name };
+    expect(await new BroughtFiles(incoming).put(piece)).toEqual(placed);
+    // An inconclusive receipt check must not forget the placement either.
+    const unreadable = Object.assign(new Error("cannot check"), { code: "EIO" });
+    vi.mocked(lstat).mockRejectedValueOnce(unreadable);
+    await expect(new BroughtFiles(incoming).put(piece)).rejects.toBe(unreadable);
+    expect(await new BroughtFiles(incoming).put({ ...piece, read: null })).toEqual(placed);
+    expect(await readFile(join(base, piece.name), "utf8")).toBe("abc");
+    expect(await readdir(base)).toHaveLength(2);
   } finally {
     await rm(base, { recursive: true, force: true });
   }
