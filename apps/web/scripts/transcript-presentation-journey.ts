@@ -20,6 +20,8 @@
  * - a task's way back or its tasks spill the head past its own box, so the
  *   name runs under the transcript or through the head's rule, at any dock
  *   width, in a browser or under the desktop titlebar;
+ * - the conversation moves sideways in its pane, because the long title of a page a reply used, or
+ *   anything else a row draws past the pane's side, widens what scrolls;
  * - the conversation cannot be put away and brought back from the computer's bar.
  *
  * Evidence: screenshots and result.json under
@@ -149,6 +151,16 @@ const entries = [
   tool(1, 2, 2),
   reply(1, 6, 2, "West 14th Street has a window today; SoHo next."),
   tool(1, 3, 2),
+  // X puts a whole post in its page's title. The tab has since closed.
+  {
+    createdAt: at(2),
+    id: `place:${id("run", 1)}:1`,
+    kind: "place",
+    runId: id("run", 1),
+    site: "x.com",
+    tabId: id("surface", 1),
+    title: `Maya Shah on X: "${"West 14th Street has every colour back in stock this morning. ".repeat(5)}" / X`,
+  },
   reply(1, 2, 3, "**Yes: West 14th Street, today 4–6 pm.** I reserved it."),
   run(1, 3, "completed", id("msg", 2)),
   {
@@ -921,6 +933,65 @@ try {
         });
       }
     }
+
+    for (const [width, key] of [
+      ["narrowest", "Home"],
+      ["widest", "End"],
+    ] as const)
+      await check(`${width} dock: the conversation scrolls one way`, async () => {
+        await handle.focus();
+        await page.keyboard.press(key);
+        const answer = page.locator(`[data-message-id="${id("msg", 2)}"]`);
+        await answer.scrollIntoViewIfNeeded();
+        const observed = await answer.evaluate((node) => {
+          const scroller = node.closest<HTMLElement>(".transcript-scroll")!;
+          const box = (selector: string) => {
+            const { left, right } = node.querySelector(selector)!.getBoundingClientRect();
+            return { left, right };
+          };
+          const sideways = () => {
+            scroller.scrollLeft = 1_000;
+            return {
+              past: scroller.scrollWidth - scroller.clientWidth,
+              moved: scroller.scrollLeft,
+            };
+          };
+          const drawn = {
+            used: box(".reply-places"),
+            copy: box('[aria-label="Copy reply"]'),
+            pane: scroller.getBoundingClientRect().right,
+            ...sideways(),
+          };
+          // Whatever else a row ever draws past the side, reached by the keyboard.
+          const stray = document.createElement("div");
+          stray.style.cssText = "width: 3000px; text-align: right";
+          const button = stray.appendChild(document.createElement("button"));
+          button.textContent = "Far";
+          node.append(stray);
+          button.focus();
+          const strayed = sideways();
+          stray.remove();
+          return { ...drawn, strayed };
+        });
+        const { copy, pane, strayed, used } = observed;
+        expectThat(
+          observed,
+          observed.past === 0 && observed.moved === 0,
+          "a long page title moves the conversation sideways",
+        );
+        expectThat(
+          observed,
+          used.right <= copy.left && copy.left - used.right < 12 && copy.right <= pane,
+          "the reply's actions do not follow the page it used",
+        );
+        expectThat(
+          observed,
+          strayed.past === 0 && strayed.moved === 0,
+          "content past the pane's side moves the conversation sideways",
+        );
+        await shot(page, `${width}-dock-long-page-title`, answer);
+        return observed;
+      });
 
     await check("the computer's bar puts the conversation away and brings it back", async () => {
       const toggle = page.locator(".place .chat-toggle__main");

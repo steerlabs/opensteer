@@ -1,4 +1,4 @@
-import { BrowserSurfaceIdSchema } from "@opensteer/core";
+import { BrowserSurfaceIdSchema, type CommandId, type RunId, type ThreadId } from "@opensteer/core";
 import { BrowserSessionIdSchema } from "@opensteer/core";
 import { PendingAgentEventSchema } from "@opensteer/protocol";
 import { expect } from "vitest";
@@ -241,5 +241,96 @@ describeStore("durable Run place entries", (it) => {
         },
       }),
     ).toBe(false);
+  });
+  it("finds the sidebar task of a Run nobody delegated by where its task is placed", async ({
+    storeFixture,
+  }) => {
+    const { store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("placed-run");
+    const bind = async (
+      work: { readonly commandId: CommandId; readonly runId: RunId; readonly threadId: ThreadId },
+      key: string,
+    ) => {
+      await store.claimCommand(work.commandId, `${key}-dispatcher`);
+      await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: f.harnessInstance.id,
+        leaseTokenHash: `${key}-lease`,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        runId: work.runId,
+        threadId: work.threadId,
+      });
+      return work.runId;
+    };
+    const actorOf = async (runId: RunId) =>
+      (
+        await store.resolvePlaceActors({ agentBindingIds: [`run:${runId}`], ownerIds: [f.userId] })
+      ).map(({ owner, lineageThreadIds }) => ({ owner, lineageThreadIds }));
+    // An automation's own task: inside the task that made it, and started by no delegation.
+    const { thread: monitor } = await store.createThread({
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "placed-monitor",
+      modelSelection: testModelSelection,
+      parentThreadId: f.thread.id,
+      title: "Reply monitor",
+    });
+    const woken = await store.enqueueThreadInput({
+      content: [{ type: "text", text: "Check the inbox" }],
+      idempotencyKey: "placed-monitor-wake",
+      policy: "queue",
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: monitor.id,
+    });
+    const monitorRun = await bind(
+      { commandId: woken.command!.id, runId: woken.run!.id, threadId: monitor.id },
+      "placed-monitor",
+    );
+    const owner = { kind: "task", threadId: f.thread.id };
+    expect(await actorOf(monitorRun)).toEqual([
+      { owner, lineageThreadIds: [monitor.id, f.thread.id] },
+    ]);
+    // What it opens is its own all the same.
+    expect(await store.browserSessionOpenerForBinding(`run:${monitorRun}`, f.userId)).toEqual({
+      kind: "task",
+      threadId: monitor.id,
+      runId: monitorRun,
+    });
+    // A worker it hands out goes up by the delegation, then by where the monitor is placed.
+    const delegate = async (key: string, topLevel?: true) => {
+      const worker = await store.delegateThread({
+        ...(topLevel ? { topLevel } : {}),
+        accessMode: "auto",
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harnessInstance.id,
+        idempotencyKey: key,
+        modelSelection: testModelSelection,
+        origin: { kind: "run", parentRunId: monitorRun, parentThreadId: monitor.id },
+        task: [{ type: "text", text: key }],
+        title: key,
+      });
+      const threadId = worker.thread.id;
+      return {
+        threadId,
+        runId: await bind({ commandId: worker.command.id, runId: worker.run.id, threadId }, key),
+      };
+    };
+    const inside = await delegate("placed-worker");
+    expect(await actorOf(inside.runId)).toEqual([
+      { owner, lineageThreadIds: [inside.threadId, monitor.id, f.thread.id] },
+    ]);
+    // A task of its own in the sidebar stays the one shown, whoever it works for.
+    const top = await delegate("placed-top", true);
+    expect(await actorOf(top.runId)).toEqual([
+      {
+        owner: { kind: "task", threadId: top.threadId },
+        lineageThreadIds: [top.threadId, monitor.id, f.thread.id],
+      },
+    ]);
   });
 });

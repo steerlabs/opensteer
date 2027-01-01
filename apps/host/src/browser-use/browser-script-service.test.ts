@@ -95,7 +95,7 @@ it.each(["selected", "everything"])("filters profiles in %s scripts", async (sco
         { id: ungrantedProfileId, name: "Private", home: null },
       ]),
       detachAgentSessionsForBinding: vi.fn(),
-      tabOccupants: vi.fn(),
+      tabHeldByOther: vi.fn(() => false),
       browserBindingEnded: vi.fn(() => false),
     },
     store: {

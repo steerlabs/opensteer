@@ -1,5 +1,12 @@
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
-import { createId, workOwnerKey, type Tab } from "@opensteer/core";
+import {
+  createId,
+  workOwnerKey,
+  type CommandId,
+  type RunId,
+  type Tab,
+  type ThreadId,
+} from "@opensteer/core";
 import { BrowserRuntime, type BrowserAttachment } from "@opensteer/browser-runtime-core";
 import {
   FakeIsolatingLauncher,
@@ -17,6 +24,8 @@ import { TabService } from "../tabs/tab-service.js";
 import {
   createStoreFixture,
   personalBrowserRepository,
+  testContinuationIdentity,
+  testModelSelection,
 } from "@opensteer/database/test-support/store";
 import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
 import { BrowserAttachTicketClaimsSchema, type InitialPageReady } from "@opensteer/protocol";
@@ -822,6 +831,117 @@ integration("page tab adapter", () => {
     ).toEqual([]);
     expect(errors).toEqual([]);
   });
+
+  it.for(["an automation's own task", "a delegated worker"] as const)(
+    "shows a tab of %s as its sidebar task's, and keeps it that work's own",
+    async (kind) => {
+      const { f, store, profile, browser, tabService, errors } =
+        await createConnectedTabFixture("nested-task-tab");
+      const placed = {
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        harnessInstanceId: f.harnessInstance.id,
+        modelSelection: testModelSelection,
+      };
+      const start = async (threadId: ThreadId, runId: RunId, commandId: CommandId, key: string) => {
+        await store.claimCommand(commandId, `${key}-dispatcher`);
+        const { bindingGeneration } = await store.acquireExecutionBinding({
+          bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+          continuationIdentity: testContinuationIdentity,
+          harnessInstanceId: f.harnessInstance.id,
+          leaseTokenHash: `${key}-lease`,
+          runnerBootId: f.runnerBootId,
+          runnerId: f.runnerId,
+          runId,
+          threadId,
+        });
+        const claims: RunToolScope = {
+          aud: "opensteer-run-tools",
+          iss: "opensteer-host",
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 3600,
+          jti: randomUUID(),
+          requestedBy: f.userId,
+          threadId,
+          runId,
+          environmentId: f.environmentId,
+          runnerId: f.runnerId,
+          runnerBootId: f.runnerBootId,
+          bindingGeneration,
+        };
+        return {
+          threadId,
+          run: { kind: "run", claims } as const,
+          script: {
+            kind: "browser-binding",
+            authority: { ownerId: f.userId, agentBindingId: `run:${runId}` },
+            owner: { kind: "task", threadId },
+          } as const,
+        };
+      };
+      /** A Run in a task inside the fixture's own, or beside it, which nobody delegated. */
+      const wake = async (key: string, parentThreadId?: ThreadId) => {
+        const { thread } = await store.createThread({
+          ...placed,
+          ...(parentThreadId ? { parentThreadId } : {}),
+          idempotencyKey: key,
+          title: key,
+        });
+        const sent = await store.enqueueThreadInput({
+          content: [{ type: "text", text: key }],
+          idempotencyKey: `${key}-wake`,
+          policy: "queue",
+          requestedBy: f.userId,
+          source: { kind: "human" },
+          threadId: thread.id,
+        });
+        return start(thread.id, sent.run!.id, sent.command!.id, key);
+      };
+      const delegate = async (key: string) => {
+        const worker = await store.delegateThread({
+          ...placed,
+          accessMode: "full-access",
+          idempotencyKey: key,
+          origin: { kind: "run", parentRunId: f.runId, parentThreadId: f.threadId },
+          task: [{ type: "text", text: key }],
+          title: key,
+        });
+        return start(worker.thread.id, worker.run.id, worker.command.id, key);
+      };
+      const nested =
+        kind === "a delegated worker"
+          ? await delegate("nested-work")
+          : await wake("nested-work", f.threadId);
+      const shown = [{ taskId: f.threadId, since: expect.any(String) }];
+      const { tab } = await tabService.open(
+        nested.run,
+        { kind: "page", profileId: profile.id, url: "https://example.com/inbox" },
+        "nested-open",
+      );
+      expect(tab.usedBy).toEqual(shown);
+      const usedBy = async () =>
+        (await tabService.bootstrap(f.userId, 240 * 1024)).tabs.find(
+          ({ tabId }) => tabId === tab.tabId,
+        )?.usedBy;
+      expect(await usedBy()).toEqual(shown);
+      // Its own scripts take the tab up again, and the tab still names the one task, once.
+      for (const _again of [1, 2])
+        expect(await tabService.bindBrowserScript(nested.script, tab.tabId)).toMatchObject({
+          tabId: tab.tabId,
+        });
+      expect(await usedBy()).toEqual(shown);
+      // Anyone else's do not: neither a task inside the same one, nor one beside it.
+      for (const other of [await wake("nested-sibling", f.threadId), await wake("unrelated")])
+        await expect(tabService.bindBrowserScript(other.script, tab.tabId)).rejects.toMatchObject({
+          code: "conflict",
+          message: "This tab is in use by another task.",
+        });
+      // The mark leaves with the work.
+      await browser.detachAgentSessionsForBinding(nested.script.authority.agentBindingId);
+      expect(await usedBy()).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  );
 
   it("rolls back a connected agent's open hold when openTab rejects after writing the tab row or before admission", async () => {
     const {

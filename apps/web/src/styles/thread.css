@@ -132,10 +132,13 @@
   overflow-anchor: none;
 }
 
+/* As wide as its scroller, with the reading column centred in it by padding. A conversation scrolls
+   one way: whatever a row draws past the scroller's sides is cut there, and can neither widen what
+   scrolls nor, focused or revealed, pull the conversation aside. */
 .transcript {
-  max-width: var(--transcript-max-width);
-  margin: 0 auto;
-  padding: var(--space-28) var(--space-20) var(--space-36);
+  --transcript-side: max(0px, (100% - var(--transcript-max-width)) / 2);
+  padding: var(--space-28) calc(var(--space-20) + var(--transcript-side)) var(--space-36);
+  overflow-x: clip;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);

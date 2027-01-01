@@ -348,6 +348,15 @@ function pageLabel(page: BrowserPageContentPart): string {
   return page.title || browserPageSite(page.url) || "this page";
 }
 
+/**
+ * The work an actor does itself: its Run's own task, or the connected agent. The person may find
+ * that task under another one, which is what the actor's audience names.
+ */
+function actorWork(actor: BrowserActor, ownerId: UserId): WorkOwner | null {
+  const [threadId] = actor.lineageThreadIds;
+  return threadId ? { kind: "task", threadId } : (actor.audience.get(ownerId)?.owner ?? null);
+}
+
 /** Whether a browser was opened for this work. */
 function openedFor(opener: BrowserSessionOpenerRecord | null | undefined, owner: WorkOwner) {
   const work = openerOwner(opener);
@@ -1206,7 +1215,7 @@ interface BrowserActor {
   readonly generation: number;
   /** The acting Run; null for a connected agent working directly, which has no Run. */
   readonly runId: RunId | null;
-  /** The tasks the work is in; empty for a connected agent. */
+  /** The Run's own task, then each one above it; empty for a connected agent. */
   lineageThreadIds: readonly ThreadId[];
   readonly audience: Map<UserId, { owner: WorkOwner }>;
   readonly surfaces: Map<
@@ -3989,6 +3998,28 @@ export class BrowserService {
     return this.#occupants(ownerId, sessionId, tabId);
   }
 
+  /**
+   * Whether work other than `work` holds this tab. A Run's hold is its own task's and that of the
+   * sidebar task it is shown as, so work inside another task never loses its own tab to that task.
+   */
+  tabHeldByOther(
+    ownerId: UserId,
+    sessionId: BrowserSessionId,
+    tabId: BrowserSurfaceId,
+    work: WorkOwner | undefined,
+  ): boolean {
+    const holdings = this.#holdings.get(sessionId);
+    if (!holdings) return false;
+    for (const actor of this.#actors.values()) {
+      if (actor.sessionId !== sessionId || !actor.surfaces.has(tabId)) continue;
+      const shown = actor.audience.get(ownerId)?.owner;
+      if (!shown || !holdings.has(`${actor.binding}:${tabId}`)) continue;
+      const own = actorWork(actor, ownerId) ?? shown;
+      if (!work || !(sameOwner(shown, work) || sameOwner(own, work))) return true;
+    }
+    return false;
+  }
+
   /** The saved session's record when the agent may reach it, live or not; otherwise null. */
   async agentReachableSavedSession(
     input: {
@@ -4413,9 +4444,7 @@ export class BrowserService {
     bindBrowserScript: (actor, row) => {
       if (
         row.pageBinding &&
-        this.tabOccupants(actor.authority.ownerId, row.pageBinding.sessionId, row.id).some(
-          ({ owner, holding }) => holding && !sameOwner(owner, actor.owner),
-        )
+        this.tabHeldByOther(actor.authority.ownerId, row.pageBinding.sessionId, row.id, actor.owner)
       )
         throw new OpensteerError({
           code: "conflict",
@@ -7446,10 +7475,7 @@ export class BrowserService {
               throw new OpensteerError({ code: "forbidden", message: extensionManagementRefusal });
             if (input.scriptTabId) {
               if (
-                this.tabOccupants(input.ownerId, record.id, input.scriptTabId).some(
-                  ({ owner, holding }) =>
-                    holding && (!input.scriptOwner || !sameOwner(owner, input.scriptOwner)),
-                )
+                this.tabHeldByOther(input.ownerId, record.id, input.scriptTabId, input.scriptOwner)
               )
                 throw new OpensteerError({
                   code: "conflict",
@@ -7650,7 +7676,7 @@ export class BrowserService {
                           title: descriptor?.title ?? "New tab",
                           url: descriptor?.url ?? "about:blank",
                         },
-                        tabOpenedBy(actor.audience.get(input.ownerId)?.owner ?? null),
+                        tabOpenedBy(actorWork(actor, input.ownerId)),
                         {
                           authorize: async (tx) => {
                             await this.admitAgentBrowser(
@@ -8247,20 +8273,24 @@ export class BrowserService {
     if (changed.size) this.#onTabsChanged(undefined, [...changed], holdersChanged);
   }
 
-  /** The work live bindings were bound for in this tab, as the person `ownerId` reads it. */
+  /**
+   * The work live bindings were bound for in this tab, as the person `ownerId` reads it: once a
+   * binding has an actor, the same owner its actor is shown as, so one Run is never two holders.
+   */
   #boundHolders(ownerId: UserId, sessionId: BrowserSessionId, surfaceId: string): TabHolder[] {
     const bindings = this.#boundTabs.get(sessionId)?.get(surfaceId as BrowserSurfaceId);
     if (!bindings) return [];
-    return [...bindings].flatMap(([binding, holder]) =>
-      holder && holder.ownerId === ownerId && !this.#endedBindings.has(binding)
-        ? [
-            tabHolder(
-              holder.owner,
-              holder.at === undefined ? undefined : new Date(holder.at).toISOString(),
-            ),
-          ]
-        : [],
-    );
+    return [...bindings].flatMap(([binding, holder]) => {
+      if (!holder || holder.ownerId !== ownerId || this.#endedBindings.has(binding)) return [];
+      const token = this.#actorKeys.get(`${sessionId}:${binding}`);
+      const actor = token ? this.#actors.get(token) : undefined;
+      return [
+        tabHolder(
+          actor?.audience.get(ownerId)?.owner ?? holder.owner,
+          holder.at === undefined ? undefined : new Date(holder.at).toISOString(),
+        ),
+      ];
+    });
   }
   /** V4: keeps a tab woken for an agent's connection awake until it attaches or the link ends. */
   #holdForAttach(sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId, ttlMs: number): void {
