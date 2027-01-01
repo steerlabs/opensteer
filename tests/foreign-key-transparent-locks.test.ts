@@ -19,7 +19,8 @@ it("requires a deletion or referenced-key reason for strong production row locks
       (file) =>
         /^(?:packages|apps)\/[^/]+\/src\//u.test(file) &&
         /\.(?:[cm]?[jt]sx?|sql)$/u.test(file) &&
-        !/(?:\.test\.|\.test-support\.|(?:^|\/)tests?\/|(?:^|\/)migrations(?:[./])|(?:^|\/)baseline-schema\.)/u.test(
+        // browser-signup-migration: a database step that has already run; its text stays as it is.
+        !/(?:\.test\.|\.test-support\.|(?:^|\/)tests?\/|(?:^|\/)migrations(?:[./])|(?:^|\/)(?:baseline-schema|browser-signup-migration)\.)/u.test(
           file,
         ) &&
         existsSync(path.join(repositoryRoot, file)),

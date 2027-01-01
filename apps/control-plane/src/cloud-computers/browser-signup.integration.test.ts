@@ -719,21 +719,46 @@ integration("public browser admission", () => {
   it("accepts 200 simultaneous applications at the live caps and leaves room for a stop and sign-in", async () => {
     await configure(12, 10);
     const other = await person();
-    const people = [];
+    const people: Awaited<ReturnType<typeof person>>[] = [];
     for (let i = 0; i < 200; i++) people.push(await person(i % 2 ? "google" : "apple"));
     const started = performance.now();
-    let pending = people.length;
-    const joins = people.map((p, i) =>
-      p
-        .post(form, `198.51.100.${i + 1}`)
-        .then((r) => ({ code: r.statusCode, ms: performance.now() - started }))
-        .finally(() => pending--),
-    );
+    let pending = true;
+    let askedAgain = 0;
+    // Nobody waits longer than five seconds for their turn. On a slow machine the last ones are
+    // asked to try again, with nothing begun for them, and press again: everybody gets in, once.
+    const applyAll = async () => {
+      const answered: { code: number; ms: number }[] = [];
+      let turn = people.map((p, i) => ({ p, from: `198.51.100.${i + 1}` }));
+      for (let round = 1; turn.length > 0 && round <= 6; round++) {
+        const answers = await Promise.all(
+          turn.map(async (one) => {
+            const r = await one.p.post(form, one.from);
+            return { one, r, ms: performance.now() - started };
+          }),
+        );
+        const again = answers.filter(({ r }) => r.statusCode === 503);
+        for (const { r } of again) expect(r.headers["retry-after"]).toBe("5");
+        if (round === 1) {
+          const ids = new Set<string | null>(again.map(({ one }) => one.p.id));
+          for (const table of ["browserSignupLine", "cloudComputers"] as const) {
+            const rows = await db.selectFrom(table).select("accountId").execute();
+            expect(rows.filter((row) => ids.has(row.accountId))).toEqual([]);
+          }
+        }
+        for (const { r, ms } of answers)
+          if (r.statusCode !== 503) answered.push({ code: r.statusCode, ms });
+        askedAgain += again.length;
+        turn = again.map(({ one }) => one);
+      }
+      expect(turn).toHaveLength(0);
+      return answered;
+    };
+    const joins = applyAll().finally(() => (pending = false));
     // Observe the age of transactions holding the signup settings row on another connection.
     const observe = async () => {
       let oldest = 0,
         samples = 0;
-      while (pending > 0) {
+      while (pending) {
         const { rows } = await sql<{ ms: number }>`
           select coalesce(max(extract(epoch from clock_timestamp()-a.xact_start)*1000),0)::float8 as ms
           from pg_stat_activity a join pg_locks l on l.pid=a.pid
@@ -753,7 +778,7 @@ integration("public browser admission", () => {
     const visitor = await person();
     expect((await visitor.get()).statusCode).toBe(200);
     const signInMs = performance.now() - startSignIn;
-    const results = (await Promise.all(joins)).sort((a, b) => a.ms - b.ms);
+    const results = (await joins).sort((a, b) => a.ms - b.ms);
     const counts = await door.counts();
     const { oldest, samples } = await measuring;
     console.log(
@@ -761,6 +786,7 @@ integration("public browser admission", () => {
       JSON.stringify({
         oldest,
         samples,
+        askedAgain,
         success: results.filter((r) => r.code === 303).length,
         ...counts,
         stopMs,
