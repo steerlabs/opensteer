@@ -4,7 +4,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
-import { backgroundLightModels, voiceCallSeed } from "@opensteer/core";
+import {
+  accountAccessRefusal,
+  backgroundLightModels,
+  providerErrorType,
+  voiceCallSeed,
+} from "@opensteer/core";
 import {
   forwardLoopbackOAuthCallback,
   parseLoopbackOAuthAuthorizationUrl,
@@ -5742,12 +5747,6 @@ async function inspectCodexCompatibleEndpoint(
       if (response.status === 401) {
         return compatibleKeyRequired(host, `${host} rejected this API key. Enter another key.`);
       }
-      if (response.status === 403) {
-        return compatibleKeyRequired(
-          host,
-          `${host} denied access to the model list. Use an API key with access to these models.`,
-        );
-      }
       if (response.status === 402) {
         return {
           detail: `${host} requires payment. Check your billing and credits there, then try again.`,
@@ -7799,27 +7798,9 @@ function codexAccountGuidance(code: string): { message: string; retryable: boole
 const codexReplies = new Map<string | number, string>([
   [401, "unauthorized"],
   ["unauthorized", "unauthorized"],
-  [403, "authentication_required"],
-  ["forbidden", "authentication_required"],
   [402, "insufficient_quota"],
   [408, "api_error_408"],
 ]);
-
-// Some app-server variants carry the provider's JSON only in additionalDetails.
-function codexProviderErrorType(message: string): string | undefined {
-  const start = message.indexOf("{");
-  // Codex can append the request URL after the provider's response.
-  const end = message.lastIndexOf("}");
-  if (start < 0 || end <= start) return undefined;
-  try {
-    const body: unknown = JSON.parse(message.slice(start, end + 1));
-    if (isRecord(body) && isRecord(body.error))
-      return optionalString(body.error.code) || optionalString(body.error.type);
-  } catch {
-    // Plain provider messages have no machine-readable code.
-  }
-  return undefined;
-}
 
 export function codexErrorCode(error: OpensteerError): string {
   const codexError = error.details?.codexError;
@@ -7829,6 +7810,13 @@ export function codexErrorCode(error: OpensteerError): string {
   if (status !== null && status >= 500 && status < 600) return `api_error_${status}`;
   const reply = codexReplies.get(status ?? variant ?? "");
   if (reply) return reply;
+  const type = providerErrorType(error.message);
+  const forbidden = status === 403 || (status === null && variant === "forbidden");
+  // Codex folds a plan that does not include Codex into the same variant as a usage limit.
+  if (forbidden || variant === "usageLimitExceeded" || type) {
+    if (accountAccessRefusal(error.message, type)) return "authentication_required";
+    if (forbidden) return "api_error_403";
+  }
   if (
     status === null &&
     variant &&
@@ -7836,7 +7824,6 @@ export function codexErrorCode(error: OpensteerError): string {
     variant !== "rateLimitExceeded"
   )
     return variant;
-  const type = codexProviderErrorType(error.message);
   if (
     type === "insufficient_quota" ||
     (status === null && /\binsufficient_quota\b/iu.test(error.message))

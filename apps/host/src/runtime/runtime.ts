@@ -3876,7 +3876,8 @@ export async function createHostRuntime(
           }
           if (event.type === "run.failed") {
             const { code, message } = event.data;
-            const authReason = classifyHomeAuthFailure(code, message);
+            const authReason =
+              code === "invalid_api_key" ? "refused-key" : classifyHomeAuthFailure(code, message);
             if (authReason)
               void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
                 reportMutationFailure,
@@ -4746,7 +4747,7 @@ export async function createHostRuntime(
     deviceAskReconciler.watch();
     const openHomeAuthAsk = async (
       runId: RunId,
-      authReason: "signed-out",
+      authReason: "signed-out" | "refused-key",
       about: {
         /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
         readonly account?: HarnessInstanceId;
@@ -4779,6 +4780,8 @@ export async function createHostRuntime(
         if (!about.account) await refuseProvidedAccount(database, run.harnessInstanceId, run.id);
         return true;
       }
+      // A personal key is replaced in settings. A sign-in cannot renew it.
+      if (authReason === "refused-key") return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4815,7 +4818,7 @@ export async function createHostRuntime(
         ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out" && !about.account) {
+      if (!about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }

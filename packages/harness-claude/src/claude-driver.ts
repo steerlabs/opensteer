@@ -1,5 +1,10 @@
 import { backgroundWakeId, toolOutputWithImages } from "@opensteer/harness";
-import { type ModelSelection, backgroundLightModels } from "@opensteer/core";
+import {
+  type ModelSelection,
+  accountAccessRefusal,
+  backgroundLightModels,
+  providerErrorType,
+} from "@opensteer/core";
 import {
   type HarnessLog,
   type HarnessModelDescriptor,
@@ -1474,14 +1479,13 @@ const cloudIdentityDetails: Readonly<Record<string, string>> = {
 const claudeReplies = {
   401: "unauthorized",
   402: "billing",
-  403: "forbidden",
   408: "temporary",
   429: "rate",
   authentication_failed: "unauthorized",
   cloud_credential_error: "unauthorized",
   ExpiredTokenException: "unauthorized",
   UnrecognizedClientException: "unauthorized",
-  oauth_org_not_allowed: "forbidden",
+  oauth_org_not_allowed: "organization",
   billing_error: "billing",
   model_not_found: "model",
   rate_limit: "rate",
@@ -1496,6 +1500,17 @@ function claudeReply(status: number | null | undefined, type: string | undefined
   }
   if (status != null) {
     if (status >= 500 && status < 600) return "temporary";
+    if (status === 403) {
+      if (type === "oauth_org_not_allowed") return "organization";
+      if (
+        type === "cloud_credential_error" ||
+        type === "ExpiredTokenException" ||
+        type === "UnrecognizedClientException"
+      )
+        return "unauthorized";
+      if (type === "account_on_hold" || type === "verification_required") return "unauthorized";
+      return accountAccessRefusal(detail, providerErrorType(detail)) ?? "forbidden";
+    }
     // A typed refusal of payment is final even when delivered as 429.
     if (status === 429 && type === "billing_error") return "billing";
     if (Object.hasOwn(claudeReplies, status))
@@ -1544,7 +1559,7 @@ async function inspectCloudTolerantly(
             ? detail.split(":", 1)[0]
             : undefined;
     const reply = claudeReply(status, type, detail);
-    if (reply === "unauthorized" || reply === "forbidden") return "refused";
+    if (reply === "unauthorized" || reply === "plan" || reply === "organization") return "refused";
     // The Runner retries inspection errors. Only a missing local credential
     // chain should prompt in the absence of a provider response.
     if (
@@ -2546,7 +2561,7 @@ class ClaudeHarnessSession implements HarnessSession {
           const status = typeof record.meta?.status === "number" ? record.meta.status : undefined;
           const reply = claudeReply(status, undefined, record.message);
           const failure =
-            claudeRefusal(reply, this.#live?.credential) ??
+            claudeRefusal(reply, this.#live?.credential, record.message) ??
             ({
               category: "provider_error",
               code: status === undefined ? "claude_harness_error" : `api_error_${status}`,
@@ -7262,10 +7277,18 @@ const claudeTerminalFailures: Partial<
 function claudeRefusal(
   reply: ReturnType<typeof claudeReply>,
   credential: LiveQuery["credential"] | undefined,
-  type?: SDKAssistantMessageError,
-  detail?: string,
+  detail: string,
 ): ClaudeProviderFailure | undefined {
-  if (reply === "unauthorized" || reply === "forbidden") {
+  if (reply === "forbidden") {
+    return {
+      category: "provider_error",
+      code: "api_error_403",
+      message: detail,
+      preserveSession: true,
+      retryable: false,
+    };
+  }
+  if (reply === "unauthorized" || reply === "organization" || reply === "plan") {
     let message: string;
     if (credential === "api-key") {
       message =
@@ -7273,13 +7296,13 @@ function claudeRefusal(
     } else if (credential === "cloud-identity") {
       message =
         "The provider rejected this computer’s cloud credentials. Renew them and try again.";
-    } else if (type === "oauth_org_not_allowed") {
+    } else if (reply === "organization") {
       message = claudeOrganizationRefusal;
-    } else if (reply === "forbidden") {
+    } else if (reply === "plan") {
       message =
         "Your plan may have ended or may not include Claude Code. Sign in with another account that has access.";
     } else {
-      const explanation = detail ?? "This Claude sign-in is no longer valid";
+      const explanation = detail || "This Claude sign-in is no longer valid";
       message = `${explanation.replace(/[.]$/u, "")}. Sign in to Claude again.`;
     }
     return {
@@ -7353,8 +7376,7 @@ function classifyClaudeResult(
   const refusal = claudeRefusal(
     reply,
     credential,
-    assistantError?.code,
-    status == null ? detail : undefined,
+    status != null && reply === "unauthorized" ? "" : detail,
   );
   if (refusal) return refusal;
   const transient = reply === "temporary" || reply === "rate" || reason === "model_error";

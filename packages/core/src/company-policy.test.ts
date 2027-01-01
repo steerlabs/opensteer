@@ -115,6 +115,7 @@ describe("what an engine's answer about a company's account comes to", () => {
     // A moment: whatever may be over soon.
     ["unavailable", "ai.acme.com did not answer within 60 seconds", "unreachable", "error"],
     ["unavailable", "ai.acme.com answered with HTTP 503.", "unreachable", "error"],
+    ["unavailable", "ai.acme.com answered with HTTP 403.", "unreachable", "error"],
     ["unavailable", "ai.acme.com reported no models", "no-models", "error"],
     ["error", "Codex could not start", "engine-missing"],
   ] as const;
@@ -125,6 +126,13 @@ describe("what an engine's answer about a company's account comes to", () => {
         code: `account-${code}`,
         status: becomes,
       });
+  });
+
+  it("names the company account whose key the gateway rejected", () => {
+    expect(
+      trouble("authentication-required", "ai.acme.com rejected this API key. Enter another key.")
+        .detail,
+    ).toBe("The key for Acme AI was refused.");
   });
 
   it("is the same of an answer that is in our own words already", () => {

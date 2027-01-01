@@ -3305,7 +3305,42 @@ describe("Claude Agent SDK harness", () => {
         "plan",
         false,
       ],
-      ["oauth_org_not_allowed", 403, "oauth_org_not_allowed", "organization", false],
+      ["oauth_org_not_allowed", 403, "Access denied", "organization", false],
+      [
+        "authentication_failed",
+        403,
+        "Proxy: authentication required",
+        /Proxy: authentication required/u,
+        false,
+      ],
+      [
+        "unknown",
+        403,
+        'API Error: 403 {"error":{"type":"forbidden","message":"Request not allowed"}}',
+        /Request not allowed/u,
+        false,
+      ],
+      [
+        "authentication_failed",
+        undefined,
+        "API Error: 403 Forbidden",
+        /API Error: 403 Forbidden/u,
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"model_not_found","message":"Your subscription has ended."}}',
+        /model_not_found/u,
+        false,
+      ],
+      [
+        "unknown",
+        403,
+        "OAuth authentication is currently not allowed for this organization.",
+        "organization",
+        false,
+      ],
       [
         "authentication_failed",
         undefined,
@@ -5220,7 +5255,7 @@ describe("Claude Code sources", () => {
     ],
     ["ExpiredTokenException: expired", 503, false],
     ["Could not load AWS credentials", 429, false],
-    ["Access denied", 403, true],
+    ["Access denied", 403, false],
     ["Access denied", 401, true],
   ] as const)("Bedrock identity recovery for %s (%s)", async (detail, status, refused) => {
     const directory = await temporaryDirectory();

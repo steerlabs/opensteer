@@ -152,11 +152,7 @@ export function companyAccountTrouble(
   const is = (words: RegExp) => words.test(detail);
   const engine = harnessDriverLabel(driverKind);
   const says = companyAccountSays;
-  if (
-    is(
-      /\b(?:401|403)\b|unauthori[sz]ed|invalid api key|authentication|rejected the api key|was refused/iu,
-    )
-  )
+  if (is(/\b401\b|unauthori[sz]ed|invalid api key|rejected (?:the|this) api key|was refused/iu))
     return { code: "account-refused", detail: says.refused(name), status } as const;
   if (status === "authentication-required")
     return { code: "account-refused", detail: says.signedOut, status } as const;

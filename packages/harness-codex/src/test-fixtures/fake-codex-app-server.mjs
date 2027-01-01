@@ -2746,6 +2746,10 @@ function handleTurnStart(message) {
     void notificationsTurn(message.params?.input ?? [], threadId, turnId);
     return;
   }
+  if (process.argv.includes("--refuse-key")) {
+    sendTurnCompleted("failed", { codexErrorInfo: "unauthorized", message: "Key refused" });
+    return;
+  }
   if (scenario.startsWith("account-") && process.env.FAKE_CODEX_REFUSAL) {
     sendTurnCompleted("failed", JSON.parse(process.env.FAKE_CODEX_REFUSAL));
     return;

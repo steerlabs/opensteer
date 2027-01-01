@@ -3748,7 +3748,29 @@ describe("Codex app-server harness", () => {
       [http(401), "Your session has expired.", "refused", false],
       ["unauthorized", "Incorrect API key provided", "refused", false],
       [http(403), "Your subscription has ended.", "plan", false],
-      ["forbidden", "Access denied", "plan", false],
+      ["forbidden", "Access denied", /Access denied/u, false, "api_error_403"],
+      [
+        http(403),
+        "Proxy: authentication required",
+        /Proxy: authentication required/u,
+        true,
+        "api_error_403",
+      ],
+      [
+        http(403),
+        '{"error":{"code":"model_not_found","message":"Your subscription has ended."}}',
+        /model_not_found/u,
+        true,
+        "api_error_403",
+      ],
+      [http(403), '{"error":{"code":"usage_not_included"}}', "plan", false],
+      ["forbidden", "To use Codex with your ChatGPT plan, upgrade to Plus.", "plan", false],
+      [
+        "usageLimitExceeded",
+        "To use Codex with your ChatGPT plan, upgrade to Plus.",
+        "plan",
+        false,
+      ],
       ...[
         'API error: {"error":{"code":"insufficient_quota"}}',
         'Unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}',
@@ -5368,13 +5390,13 @@ describe("Codex sources", () => {
     });
   });
 
-  it.each([401, 403])("lets the person replace a key refused with %i", async (status) => {
+  it("lets the person replace a key refused with 401", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-key-"));
     temporaryDirectories.push(directory);
     const driver = compatibleDriver((_url, init) =>
       new Headers(init?.headers).get("authorization") === "Bearer replacement"
         ? modelListResponse(["available-model"])()
-        : Promise.resolve(new Response("{}", { status })),
+        : Promise.resolve(new Response("{}", { status: 401 })),
     );
     const context = await signedInCompatibleContext(driver, directory);
     await expect(driver.inspect(context)).resolves.toMatchObject({
@@ -5400,17 +5422,20 @@ describe("Codex sources", () => {
     });
   });
 
-  it("keeps other endpoint failures unavailable with their status code", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-503-"));
-    temporaryDirectories.push(directory);
-    const driver = compatibleDriver(() => Promise.resolve(new Response("{}", { status: 503 })));
-    const context = await signedInCompatibleContext(driver, directory);
+  it.each([403, 503])(
+    "keeps endpoint failure %i unavailable with its status code",
+    async (status) => {
+      const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-503-"));
+      temporaryDirectories.push(directory);
+      const driver = compatibleDriver(() => Promise.resolve(new Response("{}", { status })));
+      const context = await signedInCompatibleContext(driver, directory);
 
-    await expect(driver.inspect(context)).resolves.toMatchObject({
-      detail: "openrouter.ai did not return a model list: it answered HTTP 503",
-      status: "unavailable",
-    });
-  });
+      await expect(driver.inspect(context)).resolves.toMatchObject({
+        detail: `openrouter.ai did not return a model list: it answered HTTP ${status}`,
+        status: "unavailable",
+      });
+    },
+  );
 });
 
 describe("Codex configuration", () => {
