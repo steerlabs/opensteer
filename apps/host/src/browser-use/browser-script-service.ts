@@ -2,7 +2,6 @@ import {
   agentGrantAllows,
   BrowserProfileIdSchema,
   refused,
-  sameOwner,
   TabIdSchema,
   type TabId,
 } from "@opensteer/core";
@@ -32,7 +31,7 @@ type Services = {
     | "flushPendingTabDescriptors"
     | "listAgentProfiles"
     | "detachAgentSessionsForBinding"
-    | "tabOccupants"
+    | "tabHeldByOther"
     | "browserBindingEnded"
   > &
     Partial<Pick<BrowserService, "closedByPerson" | "tabTakenUp">>;
@@ -85,9 +84,7 @@ function tabAccess(
         if (!row.url || (execution.agentConnection && !row.profileId)) continue;
         if (
           row.pageBinding &&
-          browser
-            .tabOccupants(authority.ownerId, row.pageBinding.sessionId, row.id)
-            .some(({ owner, holding }) => holding && !sameOwner(owner, actor.owner))
+          browser.tabHeldByOther(authority.ownerId, row.pageBinding.sessionId, row.id, actor.owner)
         )
           continue;
         yield {
