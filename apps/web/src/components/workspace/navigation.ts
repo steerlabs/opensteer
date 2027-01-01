@@ -842,15 +842,18 @@ export function useWorkspaceNavigation(
       reply.current = options?.focusReply ? path : null;
       // A path may carry its own query (All tasks' filter); the place shown stays beside it.
       const [pathname = path, query = ""] = path.split("?", 2);
+      const queryParams = new URLSearchParams(query);
+      // A linked request is read before the task can tell whether to open its panel or a receipt.
+      const questionId = options?.focusRequest ?? queryParams.get("requestId");
       question.current =
-        options?.focusRequest &&
-        !options.replace &&
-        !options.watch &&
+        questionId &&
+        !options?.replace &&
+        !options?.watch &&
         (agentAt(pathname) || taskAt(pathname))
           ? {
               path: pathname,
-              id: options.focusRequest,
-              version: options.focusVersion ?? moves.current,
+              id: questionId,
+              version: options?.focusVersion ?? moves.current,
             }
           : null;
       if (options?.watch) {
@@ -867,7 +870,7 @@ export function useWorkspaceNavigation(
       }
       if (!options?.replace) revealIfCurrent(pathname);
       const params = placeOnly(latest.current.search);
-      for (const [key, value] of new URLSearchParams(query)) params.set(key, value);
+      for (const [key, value] of queryParams) params.set(key, value);
       if (options?.messageId) params.set("messageId", options.messageId);
       if (options?.draftId) params.set("draft", options.draftId);
       if (options?.subagent) params.set("subagent", options.subagent);

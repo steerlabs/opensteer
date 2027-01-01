@@ -598,10 +598,10 @@ const ThreadView = memo(function ThreadView({
   // request that takes its place is never focused instead.
   const [focusTarget, setFocusTarget] = useState<{
     readonly id: string;
-    readonly key: string;
+    readonly linked: boolean;
   } | null>(null);
   useEffect(() => {
-    setFocusTarget(focusRequest ? { id: focusRequest, key: location.key } : null);
+    setFocusTarget(focusRequest ? { id: focusRequest, linked: false } : null);
   }, [focusRequest, location.key]);
   useEffect(() => {
     if (!focusTarget) return;
@@ -628,6 +628,12 @@ const ThreadView = memo(function ThreadView({
       if (!panel) return;
       setFocusTarget(null);
       if (!nav.takeQuestionFocus(focusTarget.id)) return;
+      // An agent can open a link. Leave the keyboard on the question, away from its answers.
+      if (focusTarget.linked) {
+        panel.tabIndex = -1;
+        panel.focus();
+        return;
+      }
       const control = panel.querySelector<HTMLElement>(
         "button:not(:disabled), input:not(:disabled), textarea:not(:disabled)",
       );
@@ -1455,7 +1461,7 @@ const ThreadView = memo(function ThreadView({
   // A Request a link named: one still waiting opens where it is answered,
   // exactly as the Tasks count opens it; a finished one is shown, never answered again.
   const linkedRequest = useLinkedRequest(hostClient, thread.id, (id) =>
-    setFocusTarget({ id, key: location.key }),
+    setFocusTarget({ id, linked: true }),
   );
 
   // ⌘F / Ctrl+F searches this conversation rather than the rendered page,
