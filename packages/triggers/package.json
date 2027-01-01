@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@opensteer/core": "workspace:*",
-    "cron-parser": "5.8.1",
+    "cron-parser": "5.10.1",
     "zod": "catalog:"
   },
   "devDependencies": {
