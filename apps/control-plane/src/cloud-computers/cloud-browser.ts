@@ -15,6 +15,7 @@ import {
   isOfFleet,
   newBrowserId,
   secondFleet,
+  publicFleet,
   type BrowserFleet,
 } from "./browser-fleet.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
@@ -263,7 +264,13 @@ export function wayTo(
   const send = encryptedLogins(controller);
   return async (request, signal) => {
     const theirs = "browser" in request.body ? fleetOf(request.body.browser) : firstFleet;
-    return theirs === fleet ? send(request, signal) : wait;
+    if (theirs !== fleet) return wait;
+    if (fleet === publicFleet) {
+      if (request.path === "/exit" || request.path === "/exit/read" || "login" in request.body)
+        return wait;
+      return controller(request, signal);
+    }
+    return send(request, signal);
   };
 }
 
@@ -379,17 +386,19 @@ interface Options {
   secondController?: BrowserControllerPort | undefined;
   browserSourceOwner?: import("./workspace-provider.js").WorkspaceProvider["browserSourceOwner"];
   secondDatabase?: Db | undefined;
+  publicController?: BrowserControllerPort | undefined;
+  publicDatabase?: Db | undefined;
 }
 /** Everything the calls to one browser service need, and share with no other. */
 interface Road {
   readonly fleet: BrowserFleet;
   readonly db: Db;
   readonly operations: BrowserOperations;
+  pass?: Promise<void> | undefined;
 }
 export class CloudBrowsers {
   readonly #operations: BrowserOperations;
-  readonly #second: Road | undefined;
-  #secondPass: Promise<void> | undefined;
+  readonly #marked = new Map<BrowserFleet, Road>();
   private readonly db: Db;
   private readonly options: Options;
   readonly devices: DeviceExits | undefined;
@@ -426,14 +435,16 @@ export class CloudBrowsers {
       db,
       options.controller && wayTo(firstFleet, options.controller),
     );
-    if (options.secondController) {
-      const own = options.secondDatabase ?? db;
-      const send = wayTo(secondFleet, options.secondController);
-      this.#second = {
-        fleet: secondFleet,
-        db: own,
-        operations: new BrowserOperations(own, send, secondFleet),
-      };
+    for (const [fleet, controller, own] of [
+      [secondFleet, options.secondController, options.secondDatabase ?? db],
+      [publicFleet, options.publicController, options.publicDatabase ?? db],
+    ] as const) {
+      if (typeof controller === "function")
+        this.#marked.set(fleet, {
+          fleet,
+          db: own,
+          operations: new BrowserOperations(own, wayTo(fleet, controller), fleet),
+        });
     }
     if (options.deviceExit && options.controller)
       this.devices = new DeviceExits(db, options.now, async (tx, row, take) => {
@@ -454,7 +465,10 @@ export class CloudBrowsers {
 
   /** Whether there is a service for people without a Cloud Computer. Until then nobody is one. */
   get hasSecondFleet() {
-    return this.#second !== undefined;
+    return this.#marked.has(secondFleet);
+  }
+  get hasPublicFleet() {
+    return this.#marked.has(publicFleet);
   }
   /** The Home's browser of this id, or its main one. An id that is not its own finds nothing. */
   #current(db: Db, deploymentId: string, browserId?: string) {
@@ -666,10 +680,10 @@ export class CloudBrowsers {
   async fleetOfComputer(id: CloudComputerId): Promise<BrowserFleet> {
     const row = await this.db
       .selectFrom("cloudComputers")
-      .select("browserOnly")
+      .select(["browserOnly", "deploymentId"])
       .where("id", "=", id)
       .executeTakeFirst();
-    return row?.browserOnly ? secondFleet : firstFleet;
+    return row?.browserOnly && row.deploymentId ? fleetOfMain(row.deploymentId) : firstFleet;
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {
@@ -727,7 +741,7 @@ export class CloudBrowsers {
       const made = await tx
         .insertInto("cloudComputerBrowsers")
         .values({
-          browser: newBrowserId(held.browserOnly ? secondFleet : firstFleet, false),
+          browser: newBrowserId(held.browserOnly ? fleetOfMain(deploymentId) : firstFleet, false),
           allocation: randomUUID(),
           computerId: held.id,
           deploymentId,
@@ -908,7 +922,7 @@ export class CloudBrowsers {
       browserOnly,
       // One that was asked for and is not there is closed, whatever else the computer has.
       current: current && (browserId === undefined || state !== null),
-      usable: !!usable,
+      usable: !!usable && (fleetOf(usable.browser) !== publicFleet || this.hasPublicFleet),
       opened: current && state === "open",
       exitDevice:
         exitDeviceId && exitRevision !== null
@@ -983,11 +997,7 @@ export class CloudBrowsers {
   async open(deploymentId: string, input: Person | null, browserId?: string) {
     const fleet = browserId === undefined ? fleetOfMain(deploymentId) : fleetOf(browserId);
     const operations =
-      fleet === firstFleet
-        ? this.#operations
-        : fleet === secondFleet
-          ? this.#second?.operations
-          : undefined;
+      fleet === firstFleet ? this.#operations : this.#marked.get(fleet)?.operations;
     // Only the service that this browser is at.
     if (!operations) return wait;
     return operations.open(
@@ -1011,8 +1021,11 @@ export class CloudBrowsers {
       .selectAll("b")
       .executeTakeFirst();
     if (!current) return closed;
-    // No browser of somebody without a computer was ever made at the first service.
-    if (current.browserOnly !== (fleetOf(current.browser) === secondFleet)) return wait;
+    const fleet = fleetOf(current.browser);
+    if (current.browserOnly !== (fleet !== firstFleet) || fleet !== fleetOfMain(deploymentId))
+      return wait;
+    const managedExit = fleet === publicFleet;
+    if (managedExit && (current.exitDeviceId || current.endpointId)) return wait;
     // The authenticated Home selects a page. Account decides whether it is one of
     // this computer's pages. A native top-level view and an agent select none.
     const parent = input?.parent;
@@ -1094,7 +1107,8 @@ export class CloudBrowsers {
             .where("id", "=", computerId)
             .forKeyShare()
             .executeTakeFirstOrThrow();
-        if (!current.exitDeviceId) candidate = await proxyFor(tx, !!watch || !!update);
+        if (!managedExit && !current.exitDeviceId)
+          candidate = await proxyFor(tx, !!watch || !!update);
         if (stage === 0) await associate(tx);
       };
       const result = await operation.dispatch<OpenAnswer | undefined>(
@@ -1110,15 +1124,17 @@ export class CloudBrowsers {
             return { done: wait };
           const proxy = row.exitDeviceId ? undefined : candidate;
           const device = await deviceFor(tx);
-          if (!device && !proxy) return { done: noExit };
+          if (!managedExit && !device && !proxy) return { done: noExit };
           const endpointId = proxy?.login.proxy ?? null,
             country = proxy?.country ?? null;
           const credentials = proxy ? { login: proxy.login } : {};
-          const binding: BrowserExit = device
-            ? { kind: "device", deviceId: device.registration }
-            : { kind: "proxy", endpointId: endpointId!, country: country! };
+          const binding: BrowserExit | undefined = managedExit
+            ? undefined
+            : device
+              ? { kind: "device", deviceId: device.registration }
+              : { kind: "proxy", endpointId: endpointId!, country: country! };
           const changed = row.endpointId !== endpointId || row.country !== country;
-          const needsExit = changed || row.appliedVersion !== row.exitVersion;
+          const needsExit = binding && (changed || row.appliedVersion !== row.exitVersion);
           // A check must never take the first-open path, replace an exit or wake a profile.
           if (update && (row.state !== "open" || !row.startAttempted || needsExit))
             return { done: { waiting: "update", update: "none" } };
@@ -1217,7 +1233,12 @@ export class CloudBrowsers {
                 return wait;
               }
               if (answer.waiting) {
-                if (answer.reason === "full" || answer.reason === "kept") return full;
+                if (
+                  (managedExit && answer.waiting === "full") ||
+                  answer.reason === "full" ||
+                  answer.reason === "kept"
+                )
+                  return full;
                 if (answer.waiting === "opening" && answer.reason === "growing") return growing;
                 return answer.waiting.startsWith("no exit:") ? noExit : wait;
               }
@@ -1228,7 +1249,7 @@ export class CloudBrowsers {
                 }
 
                 if (answer.version === undefined) return wait;
-                if (!answer.exit || !sameExit(answer.exit, binding)) return noExit;
+                if (!answer.exit || !binding || !sameExit(answer.exit, binding)) return noExit;
                 await tx
                   .updateTable("cloudComputerBrowsers")
                   .where("browser", "=", browser)
@@ -1277,11 +1298,13 @@ export class CloudBrowsers {
   }
   /** Neither waits for the other's calls or passes. */
   async #finish(shutdown = false) {
-    const second = async () => {
-      await this.#secondPass;
-      await this.#second?.operations.finish(shutdown);
-    };
-    await Promise.all([this.#operations.finish(shutdown), second()]);
+    await Promise.all([
+      this.#operations.finish(shutdown),
+      ...Array.from(this.#marked.values(), async (road) => {
+        await road.pass;
+        await road.operations.finish(shutdown);
+      }),
+    ]);
   }
   /**
    * Every second, in every replica: a sign-out committed through another one, or a grant that just
@@ -1293,12 +1316,11 @@ export class CloudBrowsers {
     } finally {
       // After it and apart from it: however much is owed there, the next pass over the first
       // service's browsers starts in its second.
-      const second = this.#second;
-      if (second)
-        this.#secondPass ??= this.#poll(second, report)
+      for (const road of this.#marked.values())
+        road.pass ??= this.#poll(road, report)
           .catch(report)
           .finally(() => {
-            this.#secondPass = undefined;
+            road.pass = undefined;
           });
     }
   }

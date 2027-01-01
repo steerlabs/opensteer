@@ -30,7 +30,8 @@ export async function operateCloudComputers(
         !changeStop &&
         args[0] !== "give" &&
         args[0] !== "browser-take-over" &&
-        !(args[0] === "browser-only" && args[1] === "set" && args[2] !== "0")
+        !(args[0] === "browser-only" && args[1] === "set" && args[2] !== "0") &&
+        !(args[0] === "browser-only" && args[1] === "signup" && args[3] !== "0")
       )
         return undefined;
       const { workspaces } = workspaceDependencies(

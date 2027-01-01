@@ -157,6 +157,7 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       // Selling to anybody is a choice somebody makes.
       sales: "invited",
       notReadyAfterMinutes: 30,
+      browserWaitingLimit: undefined,
     });
     expect(config.cloudComputers?.arrivalsFrom).toBeUndefined();
     const arrivals = (flag: string, from?: string) =>
@@ -217,11 +218,19 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       ...environment,
       OPENSTEER_CLOUD_COMPUTER_SALES: "open",
       OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES: "45",
+      OPENSTEER_CLOUD_COMPUTER_BROWSER_WAITING_LIMIT: "0",
       OPENSTEER_CLOUD_COMPUTER_HEARTBEAT_URL: "https://hc.example.com/ping/billing",
     }).cloudComputers;
     expect(watched?.restoreRead).toEqual(restoreRead);
     expect(watched?.sales).toBe("open");
     expect(watched?.notReadyAfterMinutes).toBe(45);
+    expect(watched).toMatchObject({ browserWaitingLimit: 0 });
+    expect(() =>
+      loadControlPlaneConfig({
+        ...environment,
+        OPENSTEER_CLOUD_COMPUTER_BROWSER_WAITING_LIMIT: "-1",
+      }),
+    ).toThrow("OPENSTEER_CLOUD_COMPUTER_BROWSER_WAITING_LIMIT");
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
     // Off unless somebody turns it on, and only where agents have a computer of their own.
     expect(config.cloudComputers).not.toHaveProperty("ownBrowser");
@@ -487,6 +496,70 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     ])
       expect(() => withApps(wrong)).toThrow("OPENSTEER_ACCOUNT_BROWSER_APPS");
     expect(() => withApps("private words that are no JSON")).not.toThrow("private words");
+
+    // Who may open /stop to switch off one cloud browser: accountId:provider:providerSub.
+    const actorOne = "acct_00000000-0000-4000-8000-000000000001";
+    const actorTwo = "acct_00000000-0000-4000-8000-000000000002";
+    const stopByKey = "OPENSTEER_CLOUD_COMPUTER_BROWSER_STOP_BY";
+    const withStopBy = (value: string | undefined) =>
+      loadControlPlaneConfig({
+        ...environment,
+        ...(value === undefined ? {} : { [stopByKey]: value }),
+      }).cloudComputers;
+    expect(withStopBy(undefined)?.browserStopBy).toBeUndefined();
+    expect(withStopBy("")?.browserStopBy).toBeUndefined();
+    expect(withStopBy("   ")?.browserStopBy).toBeUndefined();
+    expect(withStopBy(`${actorOne}:google:108234567890123456789`)?.browserStopBy).toEqual([
+      { accountId: actorOne, provider: "google", providerAccountId: "108234567890123456789" },
+    ]);
+    expect(
+      withStopBy(
+        ` ${actorOne}:google:108234567890123456789 , ${actorTwo}:apple:001234.abcdef0123456789.1234 `,
+      )?.browserStopBy,
+    ).toEqual([
+      { accountId: actorOne, provider: "google", providerAccountId: "108234567890123456789" },
+      {
+        accountId: actorTwo,
+        provider: "apple",
+        providerAccountId: "001234.abcdef0123456789.1234",
+      },
+    ]);
+    // Loaded from the managed Home runtime directory as a file, and empty file disables it.
+    writeFileSync(join(directory, stopByKey), "\n", { mode: 0o600 });
+    expect(loadControlPlaneConfig(environment).cloudComputers?.browserStopBy).toBeUndefined();
+    writeFileSync(join(directory, stopByKey), `${actorOne}:google:sub-file-1\n`, { mode: 0o600 });
+    expect(loadControlPlaneConfig(environment).cloudComputers?.browserStopBy).toEqual([
+      { accountId: actorOne, provider: "google", providerAccountId: "sub-file-1" },
+    ]);
+    expect(() =>
+      loadControlPlaneConfig({
+        ...environment,
+        [stopByKey]: `${actorOne}:google:sub-env-1`,
+        [`${stopByKey}_FILE`]: join(directory, stopByKey),
+      }),
+    ).toThrow(`Configure one of ${stopByKey} and ${stopByKey}_FILE`);
+    rmSync(join(directory, stopByKey));
+    // Every malformed setting refuses startup and never echoes the private value.
+    for (const badStopBy of [
+      "owner@example.com:google:123456",
+      `${actorOne}:google`,
+      `${actorOne}:google:`,
+      `${actorOne}:github:123456`,
+      `${actorOne}:company:123456`,
+      `${actorOne}:GOOGLE:123456`,
+      `${actorOne}:google:owner@gmail.com`,
+      `${actorOne}:google:123:456`,
+      `${actorOne}:google:has space`,
+      `${actorOne}:google:123456,`,
+      `,${actorOne}:google:123456`,
+      `${actorOne}:google:123456,,${actorTwo}:apple:789`,
+      `${actorOne}:google:123456,${actorOne}:google:999999`,
+      "not-an-account:apple:123456",
+    ]) {
+      expect(() => withStopBy(badStopBy), badStopBy).toThrow(stopByKey);
+      expect(() => withStopBy(badStopBy), badStopBy).not.toThrow("123456");
+      expect(() => withStopBy(badStopBy), badStopBy).not.toThrow("owner@gmail.com");
+    }
   } finally {
     rmSync(directory, { recursive: true });
   }

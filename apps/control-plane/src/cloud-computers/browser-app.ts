@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import {
+  type AccountSignInProvider,
   nativeOAuthRedirectSchemeOf,
   NativeOAuthClientIdSchema,
   NativeOAuthRedirectUriSchema,
@@ -192,6 +193,7 @@ export async function ensureBrowserApps(
 }
 
 interface AppSignIn {
+  readonly provider: AccountSignInProvider | null;
   readonly accountId: ControlPlaneAccountId;
   readonly clientId: string;
   readonly authorizationCodeId: string;
@@ -241,7 +243,14 @@ const openInput = oneOf.extend({ proof: openingProof });
 const waitInput = z.strictObject({ join: z.boolean() });
 const deleteInput = z.strictObject({ everything: z.literal(true) });
 /** The version of the terms the app showed, which the person agreed to. */
-const enterInput = z.strictObject({ terms: BrowserTermsSchema });
+const enterInput = z.union([
+  z.strictObject({ terms: BrowserTermsSchema }),
+  z.strictObject({
+    terms: BrowserTermsSchema,
+    adult: z.literal(true),
+    usResident: z.literal(true),
+  }),
+]);
 
 /** What such an app asks: whether the person may have a browser and to come in, which browsers there
  * are, to make, name and erase one, whether one can be opened, how it goes out, to open it, to sign
@@ -285,6 +294,7 @@ export function registerBrowserAppRoutes(
             return reply.callNotFound();
           signIn = {
             accountId: principal.accountId,
+            provider: principal.signInProvider ?? null,
             signedInAt: principal.signedInAt,
             ...principal.nativeGrant,
           };
@@ -342,9 +352,15 @@ export function registerBrowserAppRoutes(
   };
   // Of somebody who has no browser the routes below know nothing, as ever: these say why.
   route("GET", "access", nothing, ({ accountId }) => browserOnly.access(accountId));
-  route("POST", "enter", enterInput, ({ accountId }, _reply, { terms }) =>
-    browserOnly.enter(accountId, terms),
-  );
+  route("POST", "enter", enterInput, async ({ accountId, provider }, reply, input) => {
+    if (!("adult" in input)) return browserOnly.enter(accountId, input.terms);
+    if (!provider) {
+      browserOnly.refuseSignup();
+      return reply.code(403).send({ signInRequired: true });
+    }
+    if (!(await browserOnly.signup(accountId, provider, input))) browserOnly.refuseSignup();
+    return browserOnly.access(accountId);
+  });
   route("POST", "waiting", waitInput, ({ accountId }, _reply, { join }) =>
     browserOnly.wait(accountId, join),
   );

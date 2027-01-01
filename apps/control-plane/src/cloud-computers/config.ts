@@ -9,10 +9,60 @@ import {
   CloudComputerLocationSchema,
   CloudComputerPlanSchema,
   CloudComputerRegionSchema,
+  ControlPlaneAccountIdSchema,
+  type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import { aiPlanMakers, IncludedEndpoint } from "@opensteer/core";
+import { AccountSignInProviderSchema, type AccountSignInProvider } from "@opensteer/core";
 import { z } from "zod";
 import { HomeReleaseSchema, RestoreReadSchema } from "./home-releases.js";
+
+/** One owner sign-in permitted to use `/stop`: Account, session provider and provider subject. */
+export interface BrowserStopActor {
+  readonly accountId: ControlPlaneAccountId;
+  readonly provider: AccountSignInProvider;
+  readonly providerAccountId: string;
+}
+
+const providerSubjectSchema = z.string().regex(/^[A-Za-z0-9._-]{1,255}$/u);
+
+const BrowserStopBySchema = z.string().transform((raw, ctx): readonly BrowserStopActor[] => {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const seen = new Set<string>();
+  const actors: BrowserStopActor[] = [];
+  for (const part of trimmed.split(",")) {
+    const item = part.trim();
+    if (!item) {
+      ctx.addIssue({ code: "custom", message: "Empty entry" });
+      return z.NEVER;
+    }
+    const segments = item.split(":");
+    if (segments.length !== 3) {
+      ctx.addIssue({ code: "custom", message: "Expected accountId:provider:subject" });
+      return z.NEVER;
+    }
+    const accountId = ControlPlaneAccountIdSchema.safeParse(segments[0]);
+    const provider = AccountSignInProviderSchema.safeParse(segments[1]);
+    const providerAccountId = providerSubjectSchema.safeParse(segments[2]);
+    if (!accountId.success || !provider.success || !providerAccountId.success) {
+      ctx.addIssue({ code: "custom", message: "Invalid entry" });
+      return z.NEVER;
+    }
+    const key = `${accountId.data}:${provider.data}`;
+    if (seen.has(key)) {
+      ctx.addIssue({ code: "custom", message: "Duplicate account and provider" });
+      return z.NEVER;
+    }
+    seen.add(key);
+    actors.push({
+      accountId: accountId.data,
+      provider: provider.data,
+      providerAccountId: providerAccountId.data,
+    });
+  }
+  return actors;
+});
 
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
 /** The machines with room for a browser beside the Home. */
@@ -159,6 +209,9 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const appsDomainTrial = has("APPS_DOMAIN_TRIAL")
     ? read("APPS_DOMAIN_TRIAL", z.enum(["0", "1"])) === "1"
     : false;
+  const browserStopBy = has("BROWSER_STOP_BY")
+    ? read("BROWSER_STOP_BY", BrowserStopBySchema)
+    : undefined;
   return {
     provisionerEmail: read(
       "PROVISIONER_EMAIL",
@@ -256,6 +309,9 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ...(aiPlansOff.length && preview
       ? { aiPlansOff: { makers: aiPlansOff, from: new Date(preview.from) } }
       : {}),
+    browserWaitingLimit: has("BROWSER_WAITING_LIMIT")
+      ? read("BROWSER_WAITING_LIMIT", integer(0, 1_000_000))
+      : undefined,
     /** Whether Stripe is set up. */
     payments,
     /**
@@ -286,6 +342,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     interval: has("PRICE_INTERVAL")
       ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
       : ("month" as const),
+    ...(browserStopBy && browserStopBy.length > 0 ? { browserStopBy } : {}),
   };
 }
 

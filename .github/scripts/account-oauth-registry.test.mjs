@@ -262,20 +262,47 @@ test("the Account init expands only complete Google credential groups", () => {
   );
 });
 
+function mounted(fields) {
+  const dir = mkdtempSync(path.join(tmpdir(), "account-browser-apps-"));
+  try {
+    const read = expandRuntimeSecrets(dir, JSON.stringify(fields));
+    const secrets = path.join(dir, "runtime", "secrets");
+    return Object.fromEntries(readdirSync(secrets).map((name) => [name, read(name)]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("mounts only the optional browser service files, preserving multiline values", () => {
+  const document = { ...runtime, [registryKey]: JSON.stringify(registry) };
+  const without = mounted(document);
+  const settings = {
+    OPENSTEER_PUBLIC_BROWSER_CONTROLLER_URL: "https://controller.example.test:8443",
+    OPENSTEER_PUBLIC_BROWSER_CONTROLLER_CA: "first\nsecond\n",
+    OPENSTEER_PUBLIC_BROWSER_CONTROLLER_CERT: "client\ncertificate\n",
+    OPENSTEER_PUBLIC_BROWSER_CONTROLLER_KEY: "client\nkey\n",
+    OPENSTEER_PUBLIC_BROWSER_DOMAIN: "pages.example.test",
+    OPENSTEER_PUBLIC_BROWSER_DOOR: "door.example.test",
+  };
+  assert.deepEqual(mounted({ ...document, ...settings }), { ...without, ...settings });
+  assert.deepEqual(
+    mounted({
+      ...document,
+      OPENSTEER_PUBLIC_BROWSER_CONTROLLER_URL: "",
+      OPENSTEER_PUBLIC_BROWSER_CONTROLLER_CERT: null,
+      OPENSTEER_PUBLIC_BROWSER_CONTROLLER_CA: 42,
+      OPENSTEER_PUBLIC_BROWSER_CONTROLLER_KEY: "   ",
+      OPENSTEER_PUBLIC_BROWSER_CONTROLLER_KEY_FILE: "ignored",
+      OPENSTEER_PUBLIC_BROWSER_UNKNOWN: "ignored",
+    }),
+    without,
+  );
+});
+
 test("the Account init mounts the owner's native browser apps only where the secret has them", () => {
   const key = "OPENSTEER_ACCOUNT_BROWSER_APPS";
   const apps = JSON.stringify([{ clientId: "example-browser" }]);
   const document = { ...runtime, [registryKey]: JSON.stringify(registry) };
-  const mounted = (fields) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "account-browser-apps-"));
-    try {
-      const read = expandRuntimeSecrets(dir, JSON.stringify(fields));
-      const secrets = path.join(dir, "runtime", "secrets");
-      return Object.fromEntries(readdirSync(secrets).map((name) => [name, read(name)]));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
   const without = mounted(document);
   assert.equal(key in without, false);
   assert.deepEqual(mounted({ ...document, [key]: apps }), { ...without, [key]: apps });

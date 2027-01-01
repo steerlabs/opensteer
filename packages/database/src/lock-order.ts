@@ -331,8 +331,13 @@ export const databaseLockOrder = [
   "control-plane:hosted_oauth_broker_refreshes",
   "control-plane:cloud_computer_provisioner_lease",
   "control-plane:cloud_computer_stripe_events",
+  // Serializes owner /stop rate-limit count and write before admission_settings.
+  "advisory:browser-owner-stop",
   // Who gets in, one after the other: held before the Account it is about.
   "control-plane:admission_settings",
+  "control-plane:browser_signup_settings",
+  // Joining the browser's line, one after the other. No stop and nobody coming in takes it.
+  "advisory:browser-waiting-list",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
   "advisory:cloud-browser",
@@ -364,6 +369,8 @@ export const databaseLockOrder = [
   "control-plane:oauth_clients",
   "control-plane:cloud_computer_arrivals",
   "control-plane:cloud_computer_invitations",
+  "control-plane:browser_signup_line",
+  "control-plane:browser_stop_actors",
   "control-plane:admissions",
   "control-plane:stopped_people",
   "control-plane:cloud_computer_checkouts",
@@ -412,6 +419,7 @@ export function advisoryLockResource(key: string, seed: number): string {
     return "advisory:cloud-computer-billing-reconcile";
   if (seed === 0 && key === "cloud-computer-backup-pool")
     return "advisory:cloud-computer-backup-pool";
+  if (seed === 0 && key === "browser-owner-stop") return "advisory:browser-owner-stop";
   if (seed === 2) return "advisory:adoption-proof";
   if (seed === 1) return "advisory:origin";
   if (seed !== 0) throw new Error(`Undeclared advisory hash seed: ${seed}`);
@@ -463,6 +471,7 @@ export function advisoryLockResource(key: string, seed: number): string {
     "account-adoption-completion",
     "initial-owner-setup",
     "auth-admission-capacity",
+    "browser-waiting-list",
     "opensteer:official-native-client",
     "opensteer:official-portal-client",
     "opensteer-deployment-identity",

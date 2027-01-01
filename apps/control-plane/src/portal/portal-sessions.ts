@@ -6,7 +6,8 @@ import {
 import type { AccountSignInProvider } from "@opensteer/core";
 import type { Kysely } from "kysely";
 import { hashCredential } from "../auth/credentials.js";
-import { resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
+import { parseSignInProvider, resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
+import type { BrowserStopActor } from "../cloud-computers/config.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 
 /** Sliding lifetime of a portal browser session, matched to the Account session. */
@@ -24,6 +25,16 @@ export interface PortalSession {
   readonly expiresAt: Date;
   /** Provider this Account session signed in with, when known. */
   readonly signInProvider?: AccountSignInProvider;
+}
+
+/** Verified actor for `/stop`: read purely from the session's own row and `auth_accounts`. */
+export interface BrowserStopSession {
+  readonly accountId: ControlPlaneAccountId;
+  readonly accountSessionCreatedAt: Date;
+  readonly accountSessionId: string;
+  readonly email: string;
+  readonly portalSessionId: string;
+  readonly provider: AccountSignInProvider;
 }
 
 interface IssuedPortalSession {
@@ -138,7 +149,11 @@ export class PortalSessionStore {
   }
 
   /** Reads a live session and slides its expiry at most once a day. */
-  async read(token: string, now = new Date()): Promise<PortalSession | undefined> {
+  async read(
+    token: string,
+    now = new Date(),
+    recordedOnly = false,
+  ): Promise<PortalSession | undefined> {
     const tokenHash = hashCredential(token);
     const row = await this.#database
       .selectFrom("portalSessions")
@@ -159,11 +174,13 @@ export class PortalSessionStore {
       .executeTakeFirst();
     if (!row) return undefined;
     const { sessionSignInProvider, ...sessionRow } = row;
-    const signInProvider = await resolveSessionSignInProvider(this.#database, {
-      accountId: row.accountId,
-      sessionId: row.accountSessionId,
-      sessionSignInProvider,
-    });
+    const signInProvider = recordedOnly
+      ? parseSignInProvider(sessionSignInProvider)
+      : await resolveSessionSignInProvider(this.#database, {
+          accountId: row.accountId,
+          sessionId: row.accountSessionId,
+          sessionSignInProvider,
+        });
     const resolved = { ...sessionRow, ...(signInProvider ? { signInProvider } : {}) };
     const slid = new Date(now.getTime() + portalSessionLifetimeMilliseconds);
     if (slid.getTime() - row.expiresAt.getTime() < portalSessionSlideMilliseconds) {
@@ -175,6 +192,73 @@ export class PortalSessionStore {
       .where("tokenHash", "=", tokenHash)
       .execute();
     return { ...resolved, expiresAt: slid };
+  }
+
+  /**
+   * Pure authorization read for `/stop`: writes nothing, touches no expiry, and never falls back
+   * to `resolveSessionSignInProvider`. All three facts (Account, session row's own provider, and
+   * the sole `auth_accounts` row for that Account and provider) are read freshly each time.
+   */
+  async readBrowserStopActor(
+    token: string,
+    allowed: readonly BrowserStopActor[],
+    now = new Date(),
+  ): Promise<BrowserStopSession | undefined> {
+    const tokenHash = hashCredential(token);
+    const row = await this.#database
+      .selectFrom("portalSessions")
+      .innerJoin("users", "users.id", "portalSessions.accountId")
+      .innerJoin("authSessions", (join) =>
+        join
+          .onRef("authSessions.id", "=", "portalSessions.accountSessionId")
+          .onRef("authSessions.userId", "=", "portalSessions.accountId"),
+      )
+      .select([
+        "portalSessions.id as portalSessionId",
+        "portalSessions.accountId as accountId",
+        "portalSessions.accountSessionId as accountSessionId",
+        "authSessions.createdAt as accountSessionCreatedAt",
+        "authSessions.signInProvider as sessionSignInProvider",
+        "users.email as email",
+      ])
+      .where("portalSessions.tokenHash", "=", tokenHash)
+      .where("portalSessions.expiresAt", ">", now)
+      .where("authSessions.expiresAt", ">", now)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    const provider = parseSignInProvider(row.sessionSignInProvider);
+    if (!provider) return undefined;
+    const match = allowed.find(
+      (entry) => entry.accountId === row.accountId && entry.provider === provider,
+    );
+    if (allowed.length && !match) return undefined;
+    const accounts = await this.#database
+      .selectFrom("authAccounts")
+      .select(["id", "accountId"])
+      .where("userId", "=", row.accountId)
+      .where("providerId", "=", provider)
+      .execute();
+    if (accounts.length !== 1) return undefined;
+    if (match) {
+      if (accounts[0]!.accountId !== match.providerAccountId) return undefined;
+    } else {
+      const actor = await this.#database
+        .selectFrom("browserStopActors")
+        .select("identityId")
+        .where("accountId", "=", row.accountId)
+        .where("provider", "=", provider)
+        .where("identityId", "=", accounts[0]!.id)
+        .executeTakeFirst();
+      if (!actor) return undefined;
+    }
+    return {
+      accountId: row.accountId,
+      accountSessionCreatedAt: row.accountSessionCreatedAt,
+      accountSessionId: row.accountSessionId,
+      email: row.email,
+      portalSessionId: row.portalSessionId,
+      provider,
+    };
   }
 
   /**

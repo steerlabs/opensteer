@@ -655,6 +655,25 @@ export interface ControlPlaneDatabaseSchema {
   cloudComputerCheckouts: CloudComputerCheckoutTable;
   accountSignOuts: import("../cloud-computers/tables.js").AccountSignOutTable;
   cloudComputerInvitations: import("../cloud-computers/invitations.js").CloudComputerInvitationTable;
+  browserSignupSettings: {
+    what: "browser";
+    publicOpen: boolean | null;
+    places: Generated<number>;
+    perHour: Generated<number>;
+    terms: string | null;
+  };
+  browserSignupLine: {
+    ticket: Generated<string>;
+    accountId: ControlPlaneAccountId;
+    identityId: string;
+    terms: string;
+    joinedAt: Generated<Date>;
+  };
+  browserStopActors: {
+    accountId: ControlPlaneAccountId;
+    provider: "apple" | "google";
+    identityId: string;
+  };
   admissions: import("../cloud-computers/browser-only.js").AdmissionTable;
   admissionSettings: import("../cloud-computers/browser-only.js").AdmissionSettingsTable;
   stoppedPeople: import("../cloud-computers/browser-only.js").StoppedPersonTable;

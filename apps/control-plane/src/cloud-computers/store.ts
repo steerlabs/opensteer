@@ -152,6 +152,9 @@ const reportMissingMs = 60 * 60_000;
 
 /** One thing the watch found wrong; each is logged as its own stable event. */
 export type CloudComputerFinding =
+  | ({ readonly event: "account.browser_signup.counts" } & NonNullable<
+      Awaited<ReturnType<BrowserOnly["counts"]>>
+    >)
   | {
       readonly event: "account.cloud_computer.not_ready";
       readonly computerId: CloudComputerId;
@@ -202,6 +205,7 @@ export interface StoreOptions {
   readonly workspaces?: WorkspaceProvider;
   /** Connections of its own for the second browser service's calls (`BrowserOperations`). */
   readonly secondDatabase?: Database | undefined;
+  readonly publicDatabase?: Database | undefined;
   readonly config: CloudComputerConfig;
   readonly accountOrigin: URL;
   /** The account's portal, which every Home it boots links to; sent only when it is HTTPS. */
@@ -254,6 +258,8 @@ export class CloudComputerStore {
       controller: options.workspaces?.browserController,
       secondController: options.workspaces?.secondBrowserController,
       secondDatabase: options.secondDatabase,
+      publicController: options.workspaces?.publicBrowserController,
+      publicDatabase: options.publicDatabase,
       browserSourceOwner: options.workspaces?.browserSourceOwner?.bind(options.workspaces),
       ...this.#portal(),
       deviceExit: options.workspaces?.deviceExit === true,
@@ -263,6 +269,7 @@ export class CloudComputerStore {
     });
     this.browserOnly = new BrowserOnly(database, {
       browsers: this.browsers,
+      waitingLimit: options.config.browserWaitingLimit,
       now: this.#now,
       keyed: (text) => options.cipher.browserSignIn(`person:${text}`),
     });
@@ -270,7 +277,9 @@ export class CloudComputerStore {
 
   /** The exits that this browser service knows. */
   egressOf(fleet: BrowserFleet) {
-    return fleet === firstFleet ? this.fleetEgress : this.secondEgress;
+    if (fleet === firstFleet) return this.fleetEgress;
+    if (fleet === secondFleet) return this.secondEgress;
+    throw new ControlPlaneError("unavailable", "This service manages its own exits");
   }
 
   /** The not-ready limit: also the ready stretch that closes a run of outages. */
@@ -281,6 +290,16 @@ export class CloudComputerStore {
   get plan() {
     const { plan, interval, personalLinux } = this.#options.config;
     return { ...plan, interval, ...(personalLinux ? { personalLinux } : {}) };
+  }
+
+  /** Accounts permitted to use `/stop`, from `OPENSTEER_CLOUD_COMPUTER_BROWSER_STOP_BY`. */
+  get browserStopBy() {
+    return this.#options.config.browserStopBy;
+  }
+
+  /** The store's clock, shared by `/stop` session recency and refusal-log throttling. */
+  get now() {
+    return this.#now;
   }
 
   get #sellable() {
@@ -1621,11 +1640,16 @@ export class CloudComputerStore {
         // Every transaction in the pass commits on the session that holds the replica lock.
         await this.#billingPass(db, run, onError);
         // Under the same lock, so one replica reports each finding once a pass.
-        if (watch)
+        if (watch) {
           await run(async () => {
             for (const finding of await this.#watch(db, watch.notReadyAfterMs))
               watch.onFinding(finding);
           });
+          await run(async () => {
+            const counts = await this.browserOnly.counts(db);
+            if (counts) watch.onFinding({ event: "account.browser_signup.counts", ...counts });
+          });
+        }
         return true;
       } finally {
         await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
@@ -1806,6 +1830,8 @@ export class CloudComputerStore {
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
     await run(() => this.browserOnly.sweep(db));
+    await run(() => this.browserOnly.sweepSignup(db));
+    await run(() => this.browserOnly.promote(db));
     // Lapsed for longer than kept: let the Opensteer go, then delete.
     if (this.#options.deletesLapsed)
       for (const row of await this.#lapsesOver(db))

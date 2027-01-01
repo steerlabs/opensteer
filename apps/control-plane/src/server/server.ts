@@ -301,7 +301,15 @@ export async function createControlPlaneServer(
           : {}),
         fonts,
         ...(dependencies.cloudComputers
-          ? { cloudComputers: dependencies.cloudComputers.store }
+          ? {
+              cloudComputers: dependencies.cloudComputers.store,
+              browserAppName: dependencies.cloudComputers.browserApps?.apps.find(
+                (app) => !app.ended,
+              )?.name,
+              ...(dependencies.cloudComputers.websiteOrigin
+                ? { websiteOrigin: dependencies.cloudComputers.websiteOrigin }
+                : {}),
+            }
           : {}),
         portalOrigin: dependencies.portalOrigin,
         portalSessions: dependencies.portalSessions,
