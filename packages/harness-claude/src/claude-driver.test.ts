@@ -3307,6 +3307,27 @@ describe("Claude Agent SDK harness", () => {
       ],
       ["oauth_org_not_allowed", 403, "Access denied", "organization", false],
       [
+        "unknown",
+        403,
+        'API Error: 403 {"error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization."}}',
+        "organization",
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"forbidden","message":"Your organization has disabled Claude subscription access."}}',
+        "organization",
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"permission_error","message":"Proxy: authentication required"}}',
+        /Proxy: authentication required/u,
+        false,
+      ],
+      [
         "authentication_failed",
         403,
         "Proxy: authentication required",

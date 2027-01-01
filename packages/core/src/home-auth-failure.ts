@@ -20,7 +20,8 @@ export function providerErrorType(message: string): string | undefined {
 
 /** A proxy can also say Forbidden. Only a provider account decision calls for another sign-in. */
 export function accountAccessRefusal(message: string, type: string | undefined) {
-  if (type) {
+  // Generic permission types only repeat the status. The provider can still name a reason.
+  if (type && type !== "permission_error" && type !== "forbidden") {
     if (type === "oauth_org_not_allowed" || type === "deactivated_workspace") return "organization";
     if (type === "usage_not_included" || type === "subscription_expired") return "plan";
     return undefined;
