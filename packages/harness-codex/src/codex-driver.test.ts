@@ -36,6 +36,7 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  isOpenStopProven,
   threadTitlePrompt,
   type HarnessAdapter,
   type HarnessEvent,
@@ -4055,7 +4056,7 @@ describe("Codex app-server harness", () => {
   });
 });
 
-describe("reusable Codex app-servers", () => {
+describe("one Codex app-server per account", () => {
   /** Another task's Run on the fixture's account: its own conversation, environment and token. */
   function taskContext(fixture: Fixture, name: string): HarnessSessionContext {
     return {
@@ -4127,6 +4128,236 @@ describe("reusable Codex app-servers", () => {
     }
   });
 
+  it("keeps the shared launch for a sibling when its first caller cancels during initialize", async () => {
+    const held = await heldRequests("initialize");
+    const fixture = await setup("reasoning", {
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+      serverArguments: ["--unique-threads"],
+    });
+    try {
+      const abort = new AbortController();
+      const sent = whenSent("initialize");
+      const first = fixture.adapter.startSession({
+        ...taskContext(fixture, "first"),
+        signal: abort.signal,
+      });
+      await sent;
+      const sibling = fixture.adapter.startSession(taskContext(fixture, "sibling"));
+      abort.abort();
+      await expect(first).rejects.toMatchObject({ code: "harness_error" });
+      await held.release("initialize");
+      const live = await sibling;
+      expect(live.usable).toBe(true);
+      expect(await runServerPids(fixture)).toHaveLength(1);
+      expect(await threadConfigs(fixture)).toHaveLength(1);
+      await live.stop();
+    } finally {
+      await held.release("initialize");
+      await fixture.adapter.close();
+    }
+  });
+
+  it.each(["thread/start", "thread/resume", "thread/fork"])(
+    "unloads a cancelled %s that answers late beside a live conversation",
+    async (method) => {
+      const held = await heldRequests(method);
+      const fixture = await setup("reasoning", {
+        environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+        serverArguments: ["--unique-threads"],
+      });
+      try {
+        const sibling =
+          method === "thread/start"
+            ? await fixture.adapter.resumeSession("sibling", taskContext(fixture, "sibling"))
+            : await fixture.adapter.startSession(taskContext(fixture, "sibling"));
+        const observer = observe(sibling.events);
+        const abort = new AbortController();
+        const context = { ...taskContext(fixture, "opening"), signal: abort.signal };
+        const sent = whenSent(method);
+        const opening =
+          method === "thread/resume"
+            ? fixture.adapter.resumeSession("saved", context)
+            : fixture.adapter.startSession({
+                ...context,
+                ...(method === "thread/fork"
+                  ? { nativeFork: { reference: sibling.providerSessionReference, turnId: "kept" } }
+                  : {}),
+              });
+        const rejected = expect(opening).rejects.toMatchObject({ code: "harness_error" });
+        await sent;
+        abort.abort();
+        await sibling.execute(fixture.turn("Still here"));
+        await observer.waitFor("run.completed");
+        await held.release(method);
+        await rejected;
+        const configs = await threadConfigs(fixture);
+        expect(configs).toHaveLength(2);
+        const late = configs[1]!.threadId;
+        expect(late).not.toBe(sibling.providerSessionReference);
+        const captured = await fixture.capture();
+        expect(
+          captured
+            .filter((frame) => frame.method === "thread/unsubscribe")
+            .map((frame) => frame.params),
+        ).toEqual([{ threadId: late }]);
+        expect(captured).toContainEqual({ fakeThreadClosed: late });
+        expect(sibling.usable).toBe(true);
+        expect(await runServerPids(fixture)).toHaveLength(1);
+        await sibling.stop();
+      } finally {
+        await held.release(method);
+        await fixture.adapter.close();
+      }
+    },
+  );
+
+  it("does not mark a cancelled unknown load stopped until adapter shutdown proves exit", async () => {
+    const held = await heldRequests("thread/start");
+    const fixture = await setup("reasoning", {
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+      serverArguments: ["--unique-threads"],
+      requestTimeoutMs: 5_000,
+    });
+    try {
+      const sibling = await fixture.adapter.resumeSession(
+        "sibling",
+        taskContext(fixture, "sibling"),
+      );
+      const abort = new AbortController();
+      const sent = whenSent("thread/start");
+      let settled = false;
+      const opening = fixture.adapter
+        .startSession({
+          ...taskContext(fixture, "cancelled"),
+          signal: abort.signal,
+        })
+        .then(
+          () => "opened",
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+      await sent;
+      abort.abort();
+      await vi.waitFor(async () => expect(await sibling.releaseForReuse!()).toBe(false));
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(1);
+      expect(processAlive(pids[0]!)).toBe(true);
+      expect(settled).toBe(false);
+      await fixture.adapter.close();
+      expect(isOpenStopProven(await opening)).toBe(true);
+      expect(processAlive(pids[0]!)).toBe(false);
+    } finally {
+      await held.release("thread/start");
+      await fixture.adapter.close();
+    }
+  });
+
+  it("keeps the source conversation working after a fork times out and falls back", async () => {
+    const held = await heldRequests("thread/fork");
+    const fixture = await setup("reasoning", {
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+      serverArguments: ["--unique-threads"],
+      requestTimeoutMs: 250,
+    });
+    try {
+      const source = await fixture.adapter.startSession(taskContext(fixture, "source"));
+      const observer = observe(source.events);
+      const copy = await fixture.adapter.startSession({
+        ...taskContext(fixture, "copy"),
+        nativeFork: { reference: source.providerSessionReference, turnId: "kept" },
+      });
+      expect(copy.providerSessionReference).not.toBe(source.providerSessionReference);
+      expect(source.usable).toBe(true);
+      const stopping = copy.stop();
+      await held.release("thread/fork");
+      await vi.waitFor(async () =>
+        expect(await fixture.capture()).toContainEqual({
+          fakeThreadClosed: copy.providerSessionReference,
+        }),
+      );
+      await source.execute(fixture.turn("Keep working"));
+      await observer.waitFor("run.completed");
+      expect(observer.error).toBeUndefined();
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(1);
+      expect(processAlive(pids[0]!)).toBe(true);
+      await source.stop();
+      await stopping;
+      expect(processAlive(pids[0]!)).toBe(false);
+    } finally {
+      await held.release("thread/fork");
+      await fixture.adapter.close();
+    }
+  });
+
+  it("keeps a sibling usable until a timed-out unsubscribe eventually closes", async () => {
+    const held = await heldRequests("thread/unsubscribe");
+    const fixture = await setup("reasoning", {
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+      serverArguments: ["--unique-threads"],
+      threadCloseMaxMs: 100,
+    });
+    try {
+      const first = await fixture.adapter.startSession(taskContext(fixture, "first"));
+      const sibling = await fixture.adapter.startSession(taskContext(fixture, "sibling"));
+      let settled = false;
+      const stop = first.stop().then(() => {
+        settled = true;
+      });
+      await vi.waitFor(async () => expect(await sibling.releaseForReuse!()).toBe(false));
+      expect(sibling.usable).toBe(true);
+      expect(settled).toBe(false);
+      await held.release("thread/unsubscribe");
+      await stop;
+      expect(await fixture.capture()).toContainEqual({
+        fakeThreadClosed: first.providerSessionReference,
+      });
+      expect(await runServerPids(fixture)).toHaveLength(1);
+      expect(sibling.usable).toBe(true);
+      await sibling.stop();
+    } finally {
+      await held.release("thread/unsubscribe");
+      await fixture.adapter.close();
+    }
+  });
+
+  it("settles a refused resume without waiting for another conversation to finish", async () => {
+    const fixture = await setup("resume-active-writer", { serverArguments: ["--unique-threads"] });
+    try {
+      const live = await fixture.adapter.startSession(taskContext(fixture, "live"));
+      const observer = observe(live.events);
+      const execution = live.execute(fixture.turn("Still working"));
+      const approval = await observer.waitFor("request.opened");
+      const refused = fixture.adapter
+        .resumeSession("busy", taskContext(fixture, "busy"))
+        .catch((error: unknown) => error);
+      let outcome: unknown;
+      void refused.then((value) => {
+        outcome = value;
+      });
+      await vi.waitFor(() => expect(outcome).toMatchObject({ code: "conflict" }));
+      expect(isOpenStopProven(outcome)).toBe(true);
+      await live.resolveRequest(approval.data.request.id, {
+        kind: "choice",
+        optionId: "allow-once",
+      });
+      const input = await waitForOccurrence(observer, "request.opened", 2);
+      await live.resolveRequest(input.data.request.id, {
+        answers: { environment: ["Staging"], ticket: ["example"] },
+        kind: "form",
+      });
+      await execution;
+      await observer.waitFor("run.completed");
+      expect(live.usable).toBe(true);
+      expect(await runServerPids(fixture)).toHaveLength(1);
+      await live.stop();
+    } finally {
+      await fixture.adapter.close();
+    }
+  });
+
   async function threadConfigs(fixture: Fixture): Promise<JsonRecord[]> {
     return (await fixture.capture()).flatMap((message) =>
       message.fakeThreadConfig ? [message.fakeThreadConfig as JsonRecord] : [],
@@ -4149,7 +4380,7 @@ describe("reusable Codex app-servers", () => {
     }
   });
 
-  it("isolates concurrent Runs of an account, each conversation with its own environment and token", async () => {
+  it("shares one process across concurrent Runs, each conversation with its own environment and token", async () => {
     const fixture = await setup("reasoning", { serverArguments: ["--unique-threads"] });
     try {
       const first = taskContext(fixture, "first");
@@ -4163,7 +4394,7 @@ describe("reusable Codex app-servers", () => {
       await Promise.all(observers.map((observer) => observer.waitFor("run.completed")));
       expect(sessions.map((session) => session.engineProcess)).toEqual(["shared", "shared"]);
       expect(new Set(sessions.map((session) => session.providerSessionReference)).size).toBe(2);
-      expect(await runServerPids(fixture)).toHaveLength(2);
+      expect(await runServerPids(fixture)).toHaveLength(1);
 
       const configs = await threadConfigs(fixture);
       for (const [index, context] of [first, second].entries()) {
@@ -4178,6 +4409,32 @@ describe("reusable Codex app-servers", () => {
         ?.fakeRunnerEnvironment as JsonRecord;
       expect(process.OPENSTEER_BROWSER_CDP_WS).toBeNull();
       await Promise.all(sessions.map((session) => session.stop()));
+    } finally {
+      await fixture.adapter.close();
+    }
+  });
+
+  it("starts one replacement for a changed shared environment without ending the old Run", async () => {
+    const fixture = await setup("reasoning", { serverArguments: ["--unique-threads"] });
+    try {
+      const before = await fixture.adapter.startSession(taskContext(fixture, "before"));
+      const launch = fixture.context.sharedEngine!;
+      const sharedEngine = { ...launch, environment: { ...launch.environment, CHANGED: "1" } };
+      const after = await Promise.all(
+        ["second", "third"].map((name) =>
+          fixture.adapter.startSession({ ...taskContext(fixture, name), sharedEngine }),
+        ),
+      );
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(2);
+      const observer = observe(before.events);
+      await before.execute(fixture.turn("Finish the original task"));
+      await observer.waitFor("run.completed");
+      await before.stop();
+      await waitForProcessExit(pids[0]!);
+      expect(processAlive(pids[1]!)).toBe(true);
+      expect(after.map((session) => session.usable)).toEqual([true, true]);
+      await Promise.all(after.map((session) => session.stop()));
     } finally {
       await fixture.adapter.close();
     }
@@ -4211,14 +4468,14 @@ describe("reusable Codex app-servers", () => {
         keptLoadedConfig: false,
         method: "thread/resume",
       });
-      expect(await runServerPids(fixture)).toHaveLength(2);
+      expect(await runServerPids(fixture)).toHaveLength(1);
       await Promise.all([resumed.stop(), second.stop()]);
     } finally {
       await fixture.adapter.close();
     }
   });
 
-  it("fails only the Run whose app-server dies, and starts the next session on a new one", async () => {
+  it("reports a process crash to every attached session and replaces the failed server", async () => {
     const fixture = await setup("reasoning", {
       serverArguments: ["--unique-threads", "--exit-after-turn-start"],
     });
@@ -4229,12 +4486,15 @@ describe("reusable Codex app-servers", () => {
       const idleObserver = observe(idle.events);
       await running.execute(fixture.turn("Crash"));
       expect((await observer.waitFor("run.failed")).data.message).toContain("exited");
-      expect(idleObserver.error).toBeUndefined();
-      expect([running.usable, idle.usable]).toEqual([false, true]);
+      await idleObserver.done;
+      expect(idleObserver.error).toMatchObject({ message: expect.stringContaining("exited") });
+      expect([running.usable, idle.usable]).toEqual([false, false]);
 
       const replacement = await fixture.adapter.startSession(taskContext(fixture, "replacement"));
       const pids = await runServerPids(fixture);
-      expect(new Set(pids).size).toBe(3);
+      expect(pids).toHaveLength(2);
+      expect(pids[0]).not.toBe(pids[1]);
+      expect(replacement.usable).toBe(true);
       await Promise.all([running.stop(), idle.stop(), replacement.stop()]);
     } finally {
       await fixture.adapter.close();
@@ -4261,22 +4521,59 @@ describe("reusable Codex app-servers", () => {
     }
   });
 
-  it("ends only its own app-server when a stopped conversation never closes", async () => {
+  it("waits for late close proof without ending a sibling or reusing an uncertain server", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opensteer-codex-close-"));
+    temporaryDirectories.push(dir);
+    const release = join(dir, "release");
     const fixture = await setup("reasoning", {
-      requestTimeoutMs: 500,
-      serverArguments: ["--unique-threads", "--never-close"],
+      threadCloseMaxMs: 100,
+      serverArguments: ["--unique-threads", `--hold-close-file=${release}`],
     });
     try {
       const stopping = await fixture.adapter.startSession(taskContext(fixture, "stopping"));
       const other = await fixture.adapter.startSession(taskContext(fixture, "other"));
       const observer = observe(other.events);
-      await stopping.stop();
-      expect(observer.error).toBeUndefined();
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(1);
+      let stopped = false;
+      const stop = stopping.stop().then(() => {
+        stopped = true;
+      });
+      await vi.waitFor(async () =>
+        expect(await fixture.capture()).toContainEqual({
+          fakeCloseHeld: stopping.providerSessionReference,
+        }),
+      );
+      await vi.waitFor(async () => expect(await other.releaseForReuse!()).toBe(false));
+      let retired = false;
+      const retire = stopping.retireEngine!("Stop still unconfirmed").then(() => {
+        retired = true;
+      });
+      const replacement = await fixture.adapter.startSession(taskContext(fixture, "replacement"));
+      expect(await runServerPids(fixture)).toHaveLength(2);
+      expect(stopped).toBe(false);
+      await expect(
+        fixture.adapter.resumeSession(
+          stopping.providerSessionReference,
+          taskContext(fixture, "duplicate"),
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await other.execute(fixture.turn("Keep working"));
+      await observer.waitFor("run.completed");
       expect(other.usable).toBe(true);
-      await fixture.adapter.startSession(taskContext(fixture, "replacement"));
-      expect(await runServerPids(fixture)).toHaveLength(3);
-      // The replacement never closes a conversation either; closing the adapter ends it.
+      await writeFile(release, "");
+      await stop;
+      expect(await fixture.capture()).toContainEqual({
+        fakeThreadClosed: stopping.providerSessionReference,
+      });
+      expect(processAlive(pids[0]!)).toBe(true);
+      expect(observer.error).toBeUndefined();
+      expect(retired).toBe(false);
       await other.stop();
+      await retire;
+      expect(processAlive(pids[0]!)).toBe(false);
+      expect(replacement.usable).toBe(true);
+      await replacement.stop();
     } finally {
       await fixture.adapter.close();
     }
@@ -4316,7 +4613,7 @@ describe("reusable Codex app-servers", () => {
       // One interrupt frame for the stopped turn, no second.
       expect(framesFor(stopping.providerSessionReference, "turn/interrupt")).toHaveLength(1);
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       // The other task's conversation is untouched: no frame
       // stopped or unloaded it, and its next turn runs to its end there.
@@ -4335,11 +4632,11 @@ describe("reusable Codex app-servers", () => {
     }
   });
 
-  it("review2: an unresponsive conversation must not interrupt another task on the account", async () => {
+  it("keeps Stop and forced retirement pending while a sibling works on a server that never confirms close", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opensteer-review-shared-"));
     temporaryDirectories.push(directory);
     const fixture = await setup("long-stream-held", {
-      requestTimeoutMs: 500,
+      threadCloseMaxMs: 100,
       serverArguments: [
         "--unique-threads",
         "--ignore-interrupt",
@@ -4352,28 +4649,54 @@ describe("reusable Codex app-servers", () => {
       const person = await fixture.adapter.startSession(taskContext(fixture, "person"));
       const agentEvents = observe(agent.events);
       const personalEvents = observe(person.events);
-      void agent.execute(fixture.turn("Agent task"));
+      const agentRun = agent.execute(fixture.turn("Agent task"));
       await agentEvents.waitFor("assistant.delta");
-      void person.execute(fixture.turn("Personal task"));
+      const personalRun = person.execute(fixture.turn("Personal task"));
       await personalEvents.waitFor("assistant.delta");
-      await agent.stop();
-      const [stopped, running] = await runServerPids(fixture);
-      expect(processAlive(stopped!)).toBe(false);
-      expect(processAlive(running!)).toBe(true);
-      expect(agentEvents.events.find((event) => event.type === "run.interrupted")).toEqual({
-        type: "run.interrupted",
-        data: { status: "interrupted" },
+      const pids = await runServerPids(fixture);
+      expect(pids).toHaveLength(1);
+      let stopped = false;
+      let retired = false;
+      const stop = agent.stop().then(() => {
+        stopped = true;
+      });
+      await vi.waitFor(async () =>
+        expect(await fixture.capture()).toContainEqual(
+          expect.objectContaining({
+            method: "thread/unsubscribe",
+            params: { threadId: agent.providerSessionReference },
+          }),
+        ),
+      );
+      const retire = agent.retireEngine!("Stop still unconfirmed").then(() => {
+        retired = true;
       });
       await writeFile(join(directory, "release"), "done");
-      await vi.waitFor(() =>
-        expect(
-          personalEvents.events.some(
-            (e) => e.type === "run.completed" || e.type === "run.interrupted",
-          ),
-        ).toBe(true),
-      );
-      expect(personalEvents.events.filter((e) => e.type === "run.interrupted")).toEqual([]);
-      expect(normalizedTypes(personalEvents.events)).toContain("run.completed");
+      await personalRun;
+      await personalEvents.waitFor("run.completed");
+      expect(normalizedTypes(personalEvents.events)).not.toContain("run.interrupted");
+      expect(normalizedTypes(personalEvents.events)).not.toContain("run.failed");
+      expect(processAlive(pids[0]!)).toBe(true);
+      expect(stopped).toBe(false);
+      expect(retired).toBe(false);
+      expect(
+        (await fixture.capture())
+          .filter((entry) =>
+            ["turn/interrupt", "thread/unsubscribe"].includes(String(entry.method)),
+          )
+          .map((entry) => (entry.params as JsonRecord).threadId),
+      ).toEqual([agent.providerSessionReference, agent.providerSessionReference]);
+      await person.stop();
+      await Promise.all([stop, retire, agentRun, agentEvents.done]);
+      expect(processAlive(pids[0]!)).toBe(false);
+      expect(agentEvents.events.filter((event) => event.type === "run.interrupted")).toEqual([
+        {
+          type: "run.interrupted",
+          data: { status: "interrupted" },
+        },
+      ]);
+      expect(normalizedTypes(agentEvents.events)).not.toContain("run.completed");
+      expect(normalizedTypes(agentEvents.events)).not.toContain("run.failed");
     } finally {
       await fixture.adapter.close();
     }
@@ -4405,9 +4728,15 @@ describe("reusable Codex app-servers", () => {
         const interrupting = stopping.interrupt();
         await stopping.stop();
         await stoppingObserver.done;
+        // The old interrupt can still time out after a fresh owner has resumed this ID.
+        const resumed = await fixture.adapter.resumeSession(
+          stopping.providerSessionReference,
+          taskContext(fixture, "resumed"),
+        );
         await interrupting.catch(() => undefined);
+        expect(resumed.usable).toBe(true);
         const pids = await runServerPids(fixture);
-        expect(pids).toHaveLength(2);
+        expect(pids).toHaveLength(1);
         await expect(
           vi.waitFor(
             () => {
@@ -4427,7 +4756,7 @@ describe("reusable Codex app-servers", () => {
         expect(normalizedTypes(otherObserver.events)).not.toContain("run.failed");
         const next = await fixture.adapter.startSession(taskContext(fixture, "next"));
         expect(await runServerPids(fixture)).toEqual(pids);
-        await Promise.all([other.stop(), next.stop()]);
+        await Promise.all([other.stop(), next.stop(), resumed.stop()]);
       } finally {
         await fixture.adapter.close();
       }
@@ -4534,7 +4863,7 @@ describe("reusable Codex app-servers", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: childThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4604,7 +4933,7 @@ describe("reusable Codex app-servers", () => {
       expect(unsubscribeIndex).toBeGreaterThan(interruptIndex);
       expect(captured).toContainEqual({ fakeThreadClosed: threadId });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4645,7 +4974,7 @@ describe("reusable Codex app-servers", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: childThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4863,7 +5192,7 @@ describe("reusable Codex app-servers", () => {
       expect(interrupts).toHaveLength(1);
       expect(captured).toContainEqual({ fakeThreadClosed: threadId });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4902,7 +5231,7 @@ describe("reusable Codex app-servers", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: siblingThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
+      expect(pids).toHaveLength(1);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -5127,7 +5456,7 @@ describe("reusable Codex app-servers", () => {
       await observer.waitFor("run.failed");
       expect(broken.usable).toBe(false);
       expect(other.usable).toBe(true);
-      expect(await runServerPids(fixture)).toHaveLength(2);
+      expect(await runServerPids(fixture)).toHaveLength(1);
       await Promise.all([broken.stop(), other.stop()]);
     } finally {
       await fixture.adapter.close();

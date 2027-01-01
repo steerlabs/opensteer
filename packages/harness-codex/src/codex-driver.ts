@@ -1221,8 +1221,8 @@ class CodexHarnessAdapter implements HarnessAdapter {
   readonly #starting = new Set<Promise<unknown>>();
   /** Ends every process the adapter starts, the account's shared one included. */
   readonly #lifetime = new AbortController();
-  /** Keep at most one idle process per account. Only a fully unloaded process can be reused. */
-  #shared: { readonly key: string; idle?: CodexAppServer } | undefined;
+  /** The account's shared app-server, including its start in flight. */
+  #shared: { readonly key: string; readonly server: Promise<CodexAppServer> } | undefined;
 
   constructor(
     instanceId: HarnessInstanceId,
@@ -1243,6 +1243,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   recycle(): void {
+    void this.#shared?.server.then((server) => server.recycle()).catch(() => undefined);
     this.#shared = undefined;
     for (const server of this.#servers) server.recycle();
   }
@@ -1451,7 +1452,11 @@ class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   async close(): Promise<void> {
-    await this.#sessions.close();
+    const closing = this.#sessions.close();
+    // The registry waits for openings first. A cancelled opening may itself
+    // need the last sibling to stop before its process can exit.
+    for (const server of this.#servers) if (!server.dedicated) server.stopSessions();
+    await closing;
     this.#shared = undefined;
     this.#lifetime.abort(new Error("Codex adapter closed"));
     await Promise.allSettled(this.#starting);
@@ -1472,10 +1477,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
     );
   }
 
-  /**
-   * Unloading a conversation may require ending its process. Concurrent sessions
-   * therefore need separate processes, even when their launches are identical.
-   */
+  /** Only the account's launch is shared. Calls and Run-scoped launches stay dedicated. */
   async #server(context: HarnessSessionContext, lifetime: AbortSignal): Promise<CodexAppServer> {
     this.#sessions.assertOpen();
     const shared = context.sharedEngine;
@@ -1492,24 +1494,20 @@ class CodexHarnessAdapter implements HarnessAdapter {
       context.providerState.providerHomeDirectory ?? null,
       context.providerState.kind,
     ]);
-    if (this.#shared?.key !== key) {
-      this.#shared?.idle?.recycle();
-      this.#shared = { key };
+    const current = this.#shared;
+    if (current?.key === key) {
+      const server = await current.server;
+      if (server.accepting) return server;
+      if (this.#shared === current) this.#shared = undefined;
+      return this.#server(context, lifetime);
     }
-    // Reserve before any await, including startup. Release only after detach.
-    const pool = this.#shared;
-    const idle = pool.idle;
-    delete pool.idle;
-    const server = idle?.usable
-      ? idle
-      : await this.#startServer(context, shared, this.#lifetime.signal);
-    const release = () => {
-      if (this.#shared === pool && server.usable && !pool.idle?.usable) pool.idle = server;
-      else server.recycle();
-    };
-    if (lifetime.aborted) release();
-    else lifetime.addEventListener("abort", release, { once: true });
-    return server;
+    if (current) void current.server.then((server) => server.recycle()).catch(() => undefined);
+    const entry = { key, server: this.#startServer(context, shared, this.#lifetime.signal) };
+    this.#shared = entry;
+    entry.server.catch(() => {
+      if (this.#shared === entry) this.#shared = undefined;
+    });
+    return entry.server;
   }
 
   #startServer(
@@ -1538,7 +1536,13 @@ class CodexHarnessAdapter implements HarnessAdapter {
       baseEnvironment,
       context.providerState,
       this.#source,
-      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory },
+      {
+        ...context,
+        transport: this.#transport,
+        launch: this.#launch,
+        workingDirectory,
+        signal: lifetime,
+      },
     );
     // A call's text log can hold its session descriptions, so it lives in the
     // call's private directory, removed when the call ends. Codex also keeps a
@@ -1655,6 +1659,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   #stopPromise: Promise<void> | undefined;
   /** A load without a validated, claimed conversation cannot be undone by unsubscribing. */
   #unclaimedLoads = 0;
+  #loading: Promise<void> | undefined;
   /**
    * Every turn currently open on Codex for this session (`threadId -> turnId`),
    * root and children alike. Lives on the session so `#unload` still interrupts
@@ -1772,18 +1777,15 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     return this.#server?.dedicated === false ? "shared" : "own";
   }
 
-  /** Retires ONLY the shared app-server this session attached to, never another server. */
-  async retireEngine(reason: string): Promise<void> {
+  /** A last-resort Stop has the same scope and proof requirements as an ordinary Stop. */
+  async retireEngine(_reason: string): Promise<void> {
     const server = this.#server;
-    if (!server || server.dedicated || this.#processLifetime.signal.aborted) return;
-    await server.retire(
-      new OpensteerError({
-        code: "harness_error",
-        message: reason,
-        retryable: true,
-      }),
-      { othersInterrupted: true, initiator: this },
-    );
+    if (!server || server.dedicated) return;
+    if (this.#processLifetime.signal.aborted) return this.#stopPromise;
+    server.drain(this);
+    // The conversation can close first. Retirement itself requires process exit.
+    void this.stop().catch(() => undefined);
+    await server.waitForExit();
   }
 
   get providerSessionReference(): string {
@@ -2371,7 +2373,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       !this.#sessionApprovalGranted &&
       !this.#pendingRequests.size &&
       !this.#openTurns.size &&
-      this.#server?.usable === true
+      this.#server?.accepting === true
     );
   }
 
@@ -2439,7 +2441,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#context.agentTools.token,
       ...Object.values(this.#context.commandEnvironment),
     ]);
-    await this.#loadThread(server, mode);
+    this.#loading = this.#loadThread(server, mode);
+    await this.#loading;
   }
 
   async #loadThread(server: CodexAppServer, mode: SessionMode) {
@@ -2528,14 +2531,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           forked = answer;
           this.#context = { ...this.#context, initialContext: null };
         } else {
-          await client.request("thread/unsubscribe", { threadId: answer.thread.id });
+          // Unload only a copy this session can claim, never another owner's thread.
+          const copy = validateProviderReference(answer.thread.id);
+          server.claim(copy, this);
+          this.#unclaimedLoads--;
+          await server.unload(
+            copy,
+            this,
+            Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs),
+          );
         }
       }
-      this.#assertOpening();
+      if (!forked) this.#assertOpening();
     }
     // A failed fork can fall back to thread/start. Its uncertain result still
     // prevents reuse, even after the fallback conversation has been claimed.
-    if (!forked) this.#unclaimedLoads++;
+    if (!forked && !resume) this.#unclaimedLoads++;
     const rawResult =
       resume && prior
         ? await this.#resumeNativeThread(server, client, prior, params)
@@ -2550,12 +2561,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         `Codex thread/resume returned ${reference} while Opensteer requested ${prior}`,
       );
     }
-    this.#assertOpening();
-    server.clearUnloadWaiter(reference);
+    // Stop may have arrived while the load was in flight. Claim the reply
+    // before checking cancellation so the waiting stop can unload it.
     this.#codexThreadId = reference;
     this.#resumedConversation = resume || !!forked;
     server.claim(reference, this);
+    server.clearUnloadWaiter(reference);
     this.#unclaimedLoads--;
+    this.#assertOpening();
     await assertOpensteerMcpServers(
       client,
       reference,
@@ -2595,8 +2608,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     for (;;) {
       const closeWatcher = server.watchThreadClosed(prior);
       try {
+        this.#unclaimedLoads++;
         return await client.request("thread/resume", params);
       } catch (error) {
+        // An explicit refusal settled this attempt. The requested thread is
+        // already claimed, so normal unload can prove it gone. Timeouts cannot.
+        if (isCodexResumeRpcError(error)) this.#unclaimedLoads--;
         if (!unarchived && isCodexResumeArchivedError(error)) {
           unarchived = true;
           closeWatcher.dispose();
@@ -2698,7 +2715,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         output: "Codex reloaded this conversation after its configuration changed.",
       });
     }
-    await this.#loadThread(server, { reference: threadId, type: "resume" });
+    this.#loading = this.#loadThread(server, { reference: threadId, type: "resume" });
+    await this.#loading;
   }
 
   async #reconcileBackgroundTerminalsOnResume(
@@ -2736,6 +2754,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     turnId: string,
     timeoutMs?: number,
   ): Promise<unknown> | undefined {
+    if (!this.#server?.owns(threadId, this)) return undefined;
     const key = `${threadId}\u0000${turnId}`;
     if (this.#interruptedTurns.has(key)) return undefined;
     this.#interruptedTurns.add(key);
@@ -2867,15 +2886,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       if (server?.dedicated) await server.close();
       else if (server) {
         try {
-          // An in-flight opening can still create a conversation after the last
-          // unsubscribe. End this process before releasing its reservation.
-          if (this.#unclaimedLoads) await server.close();
-          else await this.#unload(server, active);
-        } catch (error) {
-          await server.retire(
-            toHarnessError(error, "Codex session stop failed, so its app-server was ended"),
-            { othersInterrupted: true, initiator: this },
-          );
+          if (this.#unclaimedLoads) {
+            // Do not admit another session. With siblings still attached a
+            // late load can answer and give us a specific thread to unload.
+            server.drain(this);
+            await this.#loading?.catch(() => undefined);
+          }
+          await this.#unload(server, active);
+          if (this.#unclaimedLoads) await server.waitForExit();
+        } catch {
+          server.drain(this);
+          await server.waitForExit();
         }
         // Its conversation closed, or its server is gone: the turn is over.
         if (active && !active.terminal) this.#publishTerminal(active, "interrupted");
@@ -2895,8 +2916,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * Leaves nothing of this session on the shared app-server. Its turns are
    * stopped and its conversations unloaded, which is what ends their
    * commands' terminals and code-mode sessions. A conversation Codex does not
-   * close cannot be proven stopped: the process ends, and the account's next
-   * session starts on a new one.
+   * close keeps Stop pending until close is confirmed or the process exits
+   * after the other owners finish.
    */
   async #unload(server: CodexAppServer, active: ActiveTurn | undefined): Promise<void> {
     // A server that failed is ended; its exit is what proves its conversations gone.
@@ -2988,15 +3009,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       await server.close();
       return;
     }
-    if (unclosed.size === 0 && server.threadsOf(this).length === 0) return;
-    await server.retire(
-      new OpensteerError({
-        code: "harness_error",
-        message: "Codex did not close a stopped conversation, so its app-server was ended",
-        retryable: true,
-      }),
-      { othersInterrupted: true, initiator: this },
-    );
+    if (server.threadsOf(this).length > 0) await server.finishUnload(this);
   }
 
   /** A frame of one of this session's conversations. A frame it cannot read ends only this session. */
@@ -3036,14 +3049,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
   }
 
-  serverFailed(
-    error: OpensteerError,
-    options?: { readonly interrupted?: boolean; readonly engineRetired?: boolean },
-  ): void {
-    this.#handleConnectionFailure(error, {
-      interrupted: options?.interrupted === true,
-      engineRetired: options?.engineRetired === true,
-    });
+  serverFailed(error: OpensteerError): void {
+    this.#handleConnectionFailure(error);
   }
 
   requestTimedOut(error: OpensteerError): void {
@@ -5249,10 +5256,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * The Run ends now, as the stop it was asked for if one was, and the session
    * stops, which frees its conversation for the next Run at once.
    */
-  #handleConnectionFailure(
-    error: OpensteerError,
-    options?: { readonly interrupted?: boolean; readonly engineRetired?: boolean },
-  ): void {
+  #handleConnectionFailure(error: OpensteerError): void {
     if (!this.#publisher.unusable) {
       this.#publisher.latchUnusable(error);
       for (const command of this.#background.values())
@@ -5266,14 +5270,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       const active = this.#activeTurn;
       if (active) {
         try {
-          if (this.#closed || active.interruptRequested || options?.interrupted === true) {
-            const engineRetired =
-              options?.engineRetired === true && !this.#closed && !active.interruptRequested;
-            this.#publishTerminal(
-              active,
-              "interrupted",
-              engineRetired ? { cause: "engine-retired" } : undefined,
-            );
+          if (this.#closed || active.interruptRequested) {
+            this.#publishTerminal(active, "interrupted");
           } else this.#publishFailure(active, error);
         } catch {
           // The active turn is terminal even when its terminal event could not fit.
