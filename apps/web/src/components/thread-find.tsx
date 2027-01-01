@@ -234,12 +234,38 @@ function excerpt(message: FoundMessage, words: readonly string[]): string {
   return text.length - from <= 179 ? `…${text.slice(from)}` : `…${text.slice(from, from + 178)}…`;
 }
 
+/** Inline formatting can split even one word. Keep blocks and other messages separate. */
+function* passageBlocks(message: HTMLElement) {
+  const nodes: Text[] = [];
+  function* visit(element: HTMLElement, inBody: boolean): Generator<Text[]> {
+    const style = element.isConnected ? getComputedStyle(element) : element.style;
+    const skip =
+      (element !== message && element.hasAttribute("data-message-id")) ||
+      element.matches('br, [hidden], [aria-hidden="true"]') ||
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse" ||
+      style.contentVisibility === "hidden";
+    const inline = style.display
+      ? style.display === "inline" || style.display === "contents"
+      : element.matches("a, b, code, del, em, i, span, strong");
+    if ((skip || !inline) && nodes.length) yield nodes.splice(0);
+    if (skip) return;
+    const body = inBody || element.matches(".md-prose, .input-card__plain");
+    for (const child of element.childNodes) {
+      if (child instanceof HTMLElement) yield* visit(child, body);
+      else if (body && child instanceof Text) nodes.push(child);
+    }
+    if (!inline && nodes.length) yield nodes.splice(0);
+  }
+  yield* visit(message, false);
+  if (nodes.length) yield nodes;
+}
+
 /** Measure the rendered words, even when a single paragraph is taller than the pane. */
 export function centerFindPassage(scroller: HTMLElement, message: HTMLElement, phrase: string) {
-  const text = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
-  for (let node = text.nextNode(); node; node = text.nextNode()) {
-    if (!node.parentElement?.closest(".md-prose, .input-card__plain")) continue;
-    const source = node.textContent ?? "";
+  for (const nodes of passageBlocks(message)) {
+    const source = nodes.map((node) => node.data).join("");
     const fields = [{ text: searchText(source.replaceAll(/\s+/gu, " ")), weight: 1 }];
     const hit = matchSearch(fields, [phrase])?.ranges[0];
     if (!hit) continue;
@@ -252,8 +278,16 @@ export function centerFindPassage(scroller: HTMLElement, message: HTMLElement, p
       end += extra;
     }
     const range = document.createRange();
-    range.setStart(node, start);
-    range.setEnd(node, end);
+    let offset = 0;
+    for (const node of nodes) {
+      const next = offset + node.length;
+      if (start >= offset && start < next) range.setStart(node, start - offset);
+      if (end <= next) {
+        range.setEnd(node, end - offset);
+        break;
+      }
+      offset = next;
+    }
     const box = range.getBoundingClientRect();
     if (!box.height) continue;
     scroller.scrollTop +=
