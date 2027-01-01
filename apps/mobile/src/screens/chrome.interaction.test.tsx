@@ -150,11 +150,14 @@ function grant(site: string, lastSignedInAt: string | null = null) {
   };
 }
 
-function host(sources: readonly object[], sites: readonly object[] = []) {
+function host(sources: readonly object[], sites: readonly object[] = [], cloud = false) {
   const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
   const get = vi.fn(async () => ({ data: { sites, sources }, ok: true }));
   const snapshot = {
     connection: "connected",
+    identityConfig: { homeKind: cloud ? "cloud-computer" : "mac" },
+    loadedResources: ["identity", "machine"],
+    machines: [],
     deploymentId: "deployment-a",
     network: "online",
     session: "authenticated",
@@ -214,6 +217,27 @@ function text(): string {
 }
 
 describe("mobile Chrome", () => {
+  it("keeps a Cloud Computer without a Mac out of the Mac setup guide", async () => {
+    host([], [], true);
+    await render();
+    expect(text()).not.toContain("Connect Chrome from Opensteer on your computer");
+    expect(text()).toContain("To connect Chrome, you need a Mac in Opensteer.");
+  });
+
+  it("keeps saved Chrome controls without a Mac or a suggestion to connect another one", async () => {
+    host(
+      [{ id: mac, name: "Studio", connected: false, lastSeenAt: null }],
+      [grant("https://github.com")],
+      true,
+    );
+    await render();
+    expect(text()).toContain(addressWords("github.com"));
+    expect(text()).not.toContain("To connect another Chrome");
+    await press("Disconnect Studio");
+    expect(state.alert?.message).toContain("Browsers already signed in stay signed in.");
+    expect(state.alert?.message).not.toContain("To connect it again");
+  });
+
   it("sends the person to their computer to connect, and offers no way to connect here", async () => {
     host([]);
     await render();

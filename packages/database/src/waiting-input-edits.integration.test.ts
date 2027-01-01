@@ -2,7 +2,7 @@ import { expect } from "vitest";
 import { sql } from "kysely";
 import { createId } from "@opensteer/core";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
-import { describeStore } from "./store.integration.test-support.js";
+import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
 import { OpensteerStore } from "./store.js";
 
 const sessionId = createId("authSession");
@@ -168,9 +168,7 @@ describeStore("waiting input edits", (it) => {
     ).toEqual(before);
   });
 
-  it("blocks the queue at a held head and resumes it on execution-clock expiry", async ({
-    storeFixture: f,
-  }) => {
+  async function heldQueue(f: StoreFixture) {
     // Two messages wait behind a Run, the head held open for editing; then the Run is
     // stopped and the queue resumed, with only the lease left between them and a Run.
     const task = await f.createRunFixture("Lease barrier");
@@ -234,6 +232,35 @@ describeStore("waiting input edits", (it) => {
         takeOver: false,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
+    return { clock, store, task, liveRuns, head, tail, identity };
+  }
+
+  it("replays a lost edit reply after the message starts a run, without starting another", async ({
+    storeFixture: f,
+  }) => {
+    const { store, liveRuns, head, tail, identity } = await heldQueue(f);
+    const request = {
+      ...identity,
+      leaseId: "head-lease",
+      expectedRevision: 0,
+      idempotencyKey: "edit-head",
+      content: [{ type: "text", text: "This edit ran" }],
+    };
+    const before = await store.editThreadInput(request);
+    expect(await liveRuns()).toEqual([{ seedInputId: head.message.id }]);
+    const after = await store.editThreadInput(request);
+    expect(after.edit).toEqual(before.edit);
+    expect(after.message).toEqual(before.message);
+    expect(await liveRuns()).toEqual([{ seedInputId: head.message.id }]);
+    expect(
+      (await store.getThreadInputQueue(identity)).items.map((item) => item.message.id),
+    ).toEqual([tail.message.id]);
+  });
+
+  it("blocks the queue at a held head and resumes it on execution-clock expiry", async ({
+    storeFixture: f,
+  }) => {
+    const { clock, store, task, liveRuns, head, tail, identity } = await heldQueue(f);
     clock.advanceBy(120_000);
     await store.expireThreadInputLeases();
     expect(

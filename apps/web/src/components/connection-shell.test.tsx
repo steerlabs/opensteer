@@ -8,7 +8,7 @@ import type {
 } from "@opensteer/protocol/desktop";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { AppUpdateAction, AppUpdateGate, AppUpdateProvider } from "./app-update.js";
 import {
   ConnectionGateScope,
@@ -93,6 +93,70 @@ it("keeps the same pill, details open, as a layout's column takes it and gives i
     act(() => root.unmount());
     node.remove();
   }
+});
+
+function mountPill() {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    node.remove();
+  });
+  return (state: ClientConnectionState) => {
+    const connection = { ...source.connection, getSnapshot: () => state };
+    act(() =>
+      root.render(
+        <ConnectionGateScope>
+          <ShellConnectionPill current={{ ...source, connection }} />
+        </ConnectionGateScope>,
+      ),
+    );
+    return node.querySelector("[aria-live]")?.textContent;
+  };
+}
+
+it("waits for Home to be ready before announcing recovery after a tab switch", () => {
+  const show = mountPill();
+  const offline: ClientConnectionState = {
+    ...unreachable,
+    network: "offline",
+    issue: { code: "connection", reason: "offline" },
+  };
+  const quiet = { ...offline, showInterruption: false };
+  const ready: ClientConnectionState = {
+    ...unreachable,
+    phase: "ready",
+    issue: null,
+    showInterruption: false,
+  };
+  expect(show(quiet)).toBe("");
+  expect(show(ready)).toBe("");
+  expect(show(offline)).toBe("Offline");
+  // Going away resets the warning timer. Home is still unreachable on return.
+  expect(show({ ...quiet, visibility: "background" })).toBe("");
+  expect(show(quiet)).toBe("");
+  expect(show(ready)).toBe("Connected");
+  // An interruption too short to be announced has no recovery to announce either.
+  expect(show(quiet)).toBe("");
+  expect(show(ready)).toBe("");
+  expect(show(offline)).toBe("Offline");
+  expect(show(ready)).toBe("Connected");
+});
+
+it("announces the name shown in the pill and open details when it becomes known", () => {
+  const show = mountPill();
+  const state = { ...unreachable, asleep: false };
+  expect(show({ ...state, name: null })).toBe("Can't reach your computer");
+  act(() => document.querySelector<HTMLButtonElement>(".connection-pill__words")!.click());
+  const spoken = show(state);
+  expect(document.querySelector(".connection-pill__label")?.textContent).toBe(
+    "Can't reach Mac mini",
+  );
+  expect(document.querySelector(".connection-details")?.getAttribute("aria-label")).toBe(
+    "Mac mini",
+  );
+  expect(spoken).toBe("Can't reach Mac mini");
 });
 
 it("respects presenter retry authority on the gate and details while keeping secondary actions visible", () => {

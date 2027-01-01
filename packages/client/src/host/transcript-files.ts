@@ -234,16 +234,39 @@ export class TranscriptFileController {
     | { readonly status: "ok"; readonly bytes: Blob }
     | Exclude<TranscriptFileDownload, { readonly status: "ok" }>
   > {
+    const parts: Blob[] = [];
+    const result = await this.writeWhole(
+      threadId,
+      file,
+      (bytes, offset) => {
+        // A Blob each, which the browser may keep on disk, not one array of the whole file.
+        parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+        if (file.sizeBytes > transcriptFileContentMaxBytes)
+          onProgress((offset + bytes.byteLength) / file.sizeBytes);
+      },
+      signal,
+    );
+    return result.status === "ok" ? { status: "ok", bytes: new Blob(parts) } : result;
+  }
+  /** Let the phone write each verified piece to its share cache before requesting the next. */
+  async writeWhole(
+    threadId: string | null,
+    file: { readonly resource: FileResource; readonly sizeBytes: number },
+    write: (bytes: Uint8Array, offset: number) => void | Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<
+    { readonly status: "ok" } | Exclude<TranscriptFileDownload, { readonly status: "ok" }>
+  > {
     const { resource, sizeBytes } = file;
     const inPieces = sizeBytes > transcriptFileContentMaxBytes;
-    const parts: Blob[] = [];
     let waits = 0;
-    for (let offset = 0; offset < sizeBytes || parts.length === 0;) {
+    for (let offset = 0; ;) {
+      const length = inPieces ? Math.min(filePieceMaxBytes, sizeBytes - offset) : sizeBytes;
       const part = await this.download(
         threadId,
         resource,
         signal,
-        inPieces ? { length: Math.min(filePieceMaxBytes, sizeBytes - offset), offset } : undefined,
+        inPieces ? { length, offset } : undefined,
       );
       if (part.status === "unreachable" && inPieces && waits < pieceWaitsMs.length) {
         await new Promise((resolve) => setTimeout(resolve, pieceWaitsMs[waits]));
@@ -251,14 +274,13 @@ export class TranscriptFileController {
         continue;
       }
       if (part.status !== "ok") return part;
-      if (part.bytes.byteLength === 0 && offset < sizeBytes) return { status: "failed" };
+      // An un-ranged read always starts at zero. Never pad a short reply by reading it twice.
+      if (part.bytes.byteLength !== length) return { status: "failed" };
       waits = 0;
-      // A Blob each, which the browser may keep on the disk, not one array of the whole file.
-      parts.push(new Blob([part.bytes as Uint8Array<ArrayBuffer>]));
+      await write(part.bytes, offset);
       offset += part.bytes.byteLength;
-      if (inPieces) onProgress(offset / sizeBytes);
+      if (offset === sizeBytes) return { status: "ok" };
     }
-    return { status: "ok", bytes: new Blob(parts) };
   }
   /** Reads an open file, reopening its source once if the revision moved on. */
   async readCurrent<Result extends { readonly status: TranscriptFileDownload["status"] }>(

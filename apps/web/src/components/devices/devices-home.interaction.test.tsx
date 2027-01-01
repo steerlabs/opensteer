@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShellContext, useShell } from "../app-shell.js";
 import { AsleepStepLine, GateAsleepLine } from "../asleep-moment.js";
 import { ConnectionGateView } from "../connection-shell.js";
+import { SetupOpensteerSection } from "../settings/sections/setup-opensteer.js";
 import { DevicesSection } from "./devices-page.js";
 import { HomeFacts } from "./home-facts.js";
 import { MainComputerHeldNotice } from "./main-computer-card.js";
@@ -79,6 +80,7 @@ async function render(
   const cloud = options.cloud;
   const context = {
     hostClient: host,
+    placements: [],
     snapshot,
     desktopBridge: cloud
       ? {
@@ -128,6 +130,64 @@ const mainRow = (container: HTMLElement) =>
   container.querySelector(".device-tree__device > .device-tree__row");
 
 describe("Devices: the main computer says what kind it is", () => {
+  it.each([true, false])(
+    "shows device offers in Devices and Setup according to Mac registration (offline Mac %s)",
+    async (withMac) => {
+      const sections = (
+        <>
+          <DevicesSection />
+          <SetupOpensteerSection
+            view={{
+              deployment: null,
+              kind: "personal",
+              name: "Cloud Computer",
+              machineOwner: false,
+              facts: { desktop: false, onThisComputer: false, remote: true },
+            }}
+          />
+        </>
+      );
+      const { container } = await render(sections, {
+        patch: ({ environments, identityConfig, machines }) => ({
+          identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+          machines: machines.filter(
+            (m) => m.kind !== "computer" || (withMac && m.status === "offline"),
+          ),
+          environments: environments.map((env) => ({
+            ...env,
+            ...(withMac && env.kind === "main" ? { guestComputer: true as const } : {}),
+          })),
+        }),
+      });
+      expect(mainRow(container)).not.toBeNull();
+      expect(container.querySelector(".devices__add button") !== null).toBe(withMac);
+      expect(container.textContent).not.toContain("Please use the website for now.");
+      expect(container.textContent?.includes("You can’t add devices here right now.")).toBe(
+        !withMac,
+      );
+      expect(container.textContent).toContain("Set up Opensteer");
+      expect(container.textContent?.includes("iPhone screen control")).toBe(withMac);
+      expect(container.textContent).not.toContain("Add your Mac");
+    },
+  );
+
+  it.each(["identity", "machine"] as const)(
+    "waits for %s before saying whether devices can be added",
+    async (missing) => {
+      const { container } = await render(<DevicesSection />, {
+        patch: ({ identityConfig, loadedResources }) => ({
+          identityConfig:
+            missing === "identity" ? null : { ...identityConfig!, homeKind: "cloud-computer" },
+          loadedResources: loadedResources.filter((kind) => kind !== missing),
+          machines: [],
+        }),
+      });
+      expect(container.querySelector(".devices__add button")).toBeNull();
+      expect(container.textContent).not.toContain("You can’t add devices here right now.");
+      expect(container.textContent).not.toContain("Please use the website for now.");
+    },
+  );
+
   it("shows the computer’s own name once, whatever it is called", async () => {
     const { container } = await render(<DevicesSection />, {
       machines: (machines) =>

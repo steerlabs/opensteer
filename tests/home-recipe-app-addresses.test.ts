@@ -529,6 +529,8 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
     compose_project() { echo opensteer-home; }
     pod_project() { echo opensteer-home; }
     pod_state() { echo down; }
+    images_present() { :; }
+    room_on_docker_disk() { :; }
     plan_inventory() { :; }
     fetch_release_images() { :; }
     check_release_stamps() { :; }
@@ -547,6 +549,8 @@ it("takes appHostSuffix during prepare_release on a release upgrade and keeps se
     release_dir="${candidateDir}"
     compose_project() { echo opensteer-home; }
     pod_project() { echo opensteer-home; }
+    images_present() { :; }
+    room_on_docker_disk() { :; }
     plan_inventory() { :; }
     fetch_release_images() { :; }
     check_release_stamps() { :; }

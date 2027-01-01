@@ -6,17 +6,18 @@ import {
   open,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   truncate,
   writeFile,
 } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { extname, join, parse } from "node:path";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 
 /** An upload nobody goes on with is kept this long, and so is the answer to a finished one. */
 const keptMs = 24 * 60 * 60_000;
-const finished = ".done";
+const publishing = ".publishing";
 
 /** A name alone cannot distinguish a replacement carrying an older modification time. */
 function receipt(name: string, file: BigIntStats): string {
@@ -60,13 +61,16 @@ export class BroughtFiles {
   }
 
   async #put({ uploadId, name, sizeBytes, offset, read, folder }: BroughtPiece) {
-    const partial = join(this.#directory, uploadId);
-    const done = await this.#stillThere(partial + finished, sizeBytes, folder);
+    const path = join(this.#directory, uploadId);
+    const marker = path + ".done";
+    const done = await this.#stillThere(marker, sizeBytes, folder);
     if (done !== null) return { received: sizeBytes, name: done };
-    let received = await sizeOf(partial);
+    const partial = path + ".part";
+    const file = await lstat(partial).catch(() => null);
+    let received = file?.isFile() ? file.size : null;
     if (received === null) {
       await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-      await this.#forgetOld();
+      await this.#forgetOld(uploadId);
       received = 0;
     }
     if (received > sizeBytes) throw new RangeError("Another file is coming in under this upload.");
@@ -78,9 +82,14 @@ export class BroughtFiles {
       received += bytes.byteLength;
     }
     if (received < sizeBytes) return { received, name: null };
-    const placed = await place(partial, await folder(), name);
-    await writeFile(partial + finished, receipt(placed.name, placed.file), { mode: 0o600 });
-    await rm(partial, { force: true });
+    const destination = await folder();
+    // Leave the resumable name before linking. A public edit changes the same bytes, even
+    // if the person then deletes the visible name and leaves just one link again.
+    const source = path + publishing;
+    await rename(partial, source);
+    const placed = await place(source, destination, name, sizeBytes);
+    await rm(source, { force: true });
+    await writeFile(marker, receipt(placed.name, placed.file), { mode: 0o600 });
     return { received, name: placed.name };
   }
 
@@ -103,25 +112,25 @@ export class BroughtFiles {
     return null;
   }
 
-  async #forgetOld(): Promise<void> {
+  async #forgetOld(starting: string): Promise<void> {
     for (const name of await readdir(this.#directory)) {
       const path = join(this.#directory, name);
       const file = await stat(path).catch(() => null);
-      if (file && Date.now() - file.mtimeMs > keptMs) await rm(path, { force: true });
+      // Older Runners linked the bare upload ID itself. Neither source is safe to resume.
+      const abandoned = name === starting || name === starting + publishing;
+      // A resumed upload can still have yesterday's timestamp while its next piece travels.
+      const id = parse(name).name;
+      if (abandoned || (file && Date.now() - file.mtimeMs > keptMs && !this.#turns.has(id)))
+        await rm(path, { force: true });
     }
   }
-}
-
-async function sizeOf(path: string): Promise<number | null> {
-  const file = await lstat(path).catch(() => null);
-  return file?.isFile() ? file.size : null;
 }
 
 /** Adds the piece whole or not at all, so what is there is always a true beginning of the file. */
 async function append(path: string, at: number, bytes: Uint8Array): Promise<void> {
   const file = await open(
     path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | noFollowFlag(),
+    constants.O_WRONLY | (at === 0 ? constants.O_CREAT : 0) | constants.O_APPEND | noFollowFlag(),
     0o666,
   );
   try {
@@ -134,16 +143,26 @@ async function append(path: string, at: number, bytes: Uint8Array): Promise<void
   }
 }
 
-/** Puts the whole file into the folder as `name`, or `name 2` where one of that name is. */
-async function place(partial: string, folder: string, name: string) {
+/** Leave room for the number without cutting through a character or losing the extension. */
+function numberedName(name: string, count: number): string {
+  const suffix = ` ${count}`;
   const extension = extname(name);
-  const stem = basename(name, extension);
-  const original = await lstat(partial, { bigint: true });
+  const room = 255 - Buffer.byteLength(suffix);
+  const keep = Buffer.byteLength(extension) < room ? extension : "";
+  const stem = Array.from(name.slice(0, name.length - keep.length));
+  while (Buffer.byteLength(stem.join("") + keep) > room) stem.pop();
+  return stem.join("") + suffix + keep;
+}
+
+/** Puts the whole file into the folder as `name`, or `name 2` where one of that name is. */
+async function place(source: string, folder: string, name: string, sizeBytes: number) {
+  const original = await lstat(source, { bigint: true });
+  if (original.size !== BigInt(sizeBytes)) throw new RangeError("The upload is incomplete.");
   for (let count = 1; ; count++) {
-    const chosen = count === 1 ? name : `${stem} ${count}${extension}`;
+    const chosen = count === 1 ? name : numberedName(name, count);
     const target = join(folder, chosen);
     try {
-      await link(partial, target);
+      await link(source, target);
       return { name: chosen, file: original };
     } catch (error) {
       if (codeOf(error) === "EEXIST") continue;
@@ -158,7 +177,7 @@ async function place(partial: string, folder: string, name: string) {
       throw error;
     }
     try {
-      await copy.writeFile(createReadStream(partial));
+      await copy.writeFile(createReadStream(source));
       return { name: chosen, file: await copy.stat({ bigint: true }) };
     } catch (error) {
       const file = await copy.stat({ bigint: true }).catch(() => null);

@@ -137,7 +137,7 @@ import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice"
 import { VoiceStart } from "./voice.js";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { setThreadReading } from "./thread-reading.js";
-import { ThreadFind } from "./thread-find.js";
+import { centerFindPassage, ThreadFind } from "./thread-find.js";
 import {
   anchorCorrection,
   readingAnchor,
@@ -147,7 +147,7 @@ import {
 import { BrandMark } from "./brand.js";
 import { useVisualViewportKeyboardInset } from "./visual-viewport-keyboard.js";
 import { ConversationHeader } from "./workspace/conversation-header.js";
-import { destinationPlaceKey } from "./workspace/navigation.js";
+import { destinationPlaceKey, focusedRequest, messageChoice } from "./workspace/navigation.js";
 import { meteredConnection, RunPage, useRoom, useTypingHere } from "./workspace/run-page.js";
 import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-picture.js";
 import { LivePlace, useRunPlaceView } from "./workspace/viewfinder.js";
@@ -462,6 +462,8 @@ const ThreadView = memo(function ThreadView({
   const [requestFolded, setRequestFolded] = useState(false);
   const phoneStage = phone && work;
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Choosing a place folds the conversation sheet under it.
+  useEffect(() => setSheetOpen(false), [phoneStage, selection]);
   const keyboardInset = useVisualViewportKeyboardInset();
   const {
     executionPreferences,
@@ -580,13 +582,7 @@ const ThreadView = memo(function ThreadView({
   const outbox = hostMessageOutbox(hostClient);
   // The Tasks count opens a task at its exact request; one already answered stays answered.
   const location = useLocation();
-  const focusRequest =
-    typeof location.state === "object" &&
-    location.state !== null &&
-    "focusRequest" in location.state &&
-    typeof location.state.focusRequest === "string"
-      ? location.state.focusRequest
-      : null;
+  const focusRequest = focusedRequest(location.state);
   const onCall = useVoiceOn();
   // On a call, this Thread's Requests ride on the call bar, on every screen.
   const dock = useRequestDock(
@@ -630,11 +626,12 @@ const ThreadView = memo(function ThreadView({
         `.request-card fieldset[data-request-id="${CSS.escape(focusTarget.id)}"]`,
       );
       if (!panel) return;
+      setFocusTarget(null);
+      if (!nav.takeQuestionFocus(focusTarget.id)) return;
       const control = panel.querySelector<HTMLElement>(
         "button:not(:disabled), input:not(:disabled), textarea:not(:disabled)",
       );
       (control ?? panel).focus();
-      setFocusTarget(null);
     });
     return () => cancelAnimationFrame(frame);
   }, [
@@ -643,6 +640,7 @@ const ThreadView = memo(function ThreadView({
     focusTarget,
     hostClient,
     moreRequests,
+    nav.takeQuestionFocus,
     openRequest,
     openRequestId,
     requests,
@@ -707,20 +705,29 @@ const ThreadView = memo(function ThreadView({
         : tailConversation,
     [tailConversation, context, conversational, thread.id],
   );
-  // This device's waiting messages, drawn where they will stand once sent. They
-  // meet the Host's copies before the queue is taken out, so one the Host
-  // already holds in its queue is drawn once, there.
-  const projected = useOutboxTranscript(outbox, thread.id, entries, userId);
-  const withOutbox = useMemo(
-    () =>
-      projected === entries
-        ? tailConversation
-        : withoutOwnAssignment(
-            visibleTranscript(projected, inputQueue, { conversation: conversational }),
-            thread.id,
-          ),
-    [tailConversation, conversational, entries, inputQueue, projected, thread.id],
-  );
+  // A chat has no separate queue. On reconnect a waiting message can confirm a send
+  // before it has a transcript row. Put its preview in queue order before matching local sends.
+  const forOutbox = useMemo(() => {
+    if (!conversational) return entries;
+    if (!userId || !waiting?.length) return tailConversation;
+    const present = new Set(tailConversation.map((entry) => entry.id));
+    const missing = waiting.flatMap(({ entry }) =>
+      entry.author.kind === "human" && entry.author.userId === userId && !present.has(entry.id)
+        ? [{ ...entry, queuePending: true as const }]
+        : [],
+    );
+    return missing.length
+      ? visibleTranscript([...tailConversation, ...missing], inputQueue, { conversation: true })
+      : tailConversation;
+  }, [conversational, entries, inputQueue, tailConversation, userId, waiting]);
+  const projected = useOutboxTranscript(outbox, thread.id, forOutbox, userId);
+  const withOutbox = useMemo(() => {
+    if (conversational) return projected;
+    // In work the local sends meet the Host's copies before the queue is taken out.
+    return projected === entries
+      ? tailConversation
+      : withoutOwnAssignment(visibleTranscript(projected, inputQueue), thread.id);
+  }, [tailConversation, conversational, entries, inputQueue, projected, thread.id]);
   // Links in the transcript name tabs; each chip reads its own from here, so only it follows them.
   const tabSource = useTabSource(hostClient);
   const hasQueuedInputs = Boolean(inputQueue?.items.length);
@@ -1167,6 +1174,7 @@ const ThreadView = memo(function ThreadView({
   const [pendingReveal, setPendingReveal] = useState<{
     readonly messageId: string | null;
     readonly move: number;
+    readonly phrase?: string;
     /** A found message is marked, as a link's target is. */
     readonly found: boolean;
   } | null>(null);
@@ -1176,23 +1184,28 @@ const ThreadView = memo(function ThreadView({
     if (pendingReveal.messageId === null) {
       keepTailInView();
     } else {
-      const { messageId, move } = pendingReveal;
+      const { messageId, move, phrase } = pendingReveal;
       const scroller = currentScroller();
       if (!scroller) return;
       const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
+      const center = (target: HTMLElement) => {
+        if (phrase && centerFindPassage(scroller, target, phrase)) return;
+        target.scrollIntoView({ block: "center" });
+      };
       const reveal = () => {
         if (move !== moves.current) return true;
         const target = scroller.querySelector<HTMLElement>(selector);
         if (!target) return false;
-        target.scrollIntoView({ block: "center" });
+        center(target);
         if (pendingReveal.found) {
           target.classList.add("transcript__found");
           window.setTimeout(() => target.classList.remove("transcript__found"), 2400);
         }
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            if (move === moves.current)
-              scroller.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: "center" });
+            if (move !== moves.current) return;
+            const settled = scroller.querySelector<HTMLElement>(selector);
+            if (settled) center(settled);
           }),
         );
         return true;
@@ -1216,7 +1229,11 @@ const ThreadView = memo(function ThreadView({
    * the live tail. A message still waiting to be taken is at the foot; one the conversation no
    * longer holds says so rather than doing nothing.
    */
-  const jumpToMessage = async (messageId: string, openRun = false): Promise<boolean> => {
+  const jumpToMessage = async (
+    messageId: string,
+    openRun = false,
+    phrase = "",
+  ): Promise<boolean> => {
     if (inputQueue?.items.some((item) => item.message.id === messageId)) {
       goToTail();
       setPendingReveal({ messageId, move: moves.current, found: false });
@@ -1271,7 +1288,7 @@ const ThreadView = memo(function ThreadView({
     setFollows(false);
     setActivityView(null);
     setRevealMessage({ id: messageId, move, separate });
-    setPendingReveal({ messageId, move, found: true });
+    setPendingReveal({ messageId, move, found: true, phrase });
     return true;
   };
 
@@ -1403,6 +1420,15 @@ const ThreadView = memo(function ThreadView({
   const [anchoredMessageId, releaseAnchor] = useAnchoredMessageId();
   const [linkSearch, setLinkSearch] = useSearchParams();
   const anchored = useRef<string | null>(null);
+  const chosen = messageChoice(location.state);
+  // Bring the words into view on this choice, before the jump measures its target.
+  // The same anchor can stay in the address while the reader goes back to a tab.
+  useEffect(() => {
+    if (chosen === null || !anchoredMessageId) return;
+    anchored.current = null;
+    if (phoneStage) setSheetOpen(true);
+    else workspaceDock.show();
+  }, [chosen]);
   // The jump reads history, which only a synchronized detail can do: the anchor waits for it.
   useEffect(() => {
     if (!anchoredMessageId || !detailCurrent || anchored.current === anchoredMessageId) return;
@@ -1415,7 +1441,7 @@ const ThreadView = memo(function ThreadView({
         if (found && runId && conversational) openActivity({ kind: "run", runId }, null);
       })
       .catch(reportFailure("open that message"));
-  }, [anchoredMessageId, detailCurrent]);
+  }, [anchoredMessageId, detailCurrent, chosen]);
 
   const releaseLinkParam = (name: string) =>
     setLinkSearch(
@@ -1445,6 +1471,13 @@ const ThreadView = memo(function ThreadView({
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
+
+  // Offer focus once, only in the view where the person chose Edit.
+  const [editFocusKey, setEditFocusKey] = useState<string | null>(null);
+  const focusEditedReply = useCallback(() => setEditFocusKey(location.key), [location.key]);
+  useLayoutEffect(() => {
+    if (editFocusKey !== null) setEditFocusKey(null);
+  }, [editFocusKey]);
 
   /* ---- Quoting a reply ---- */
 
@@ -1563,7 +1596,7 @@ const ThreadView = memo(function ThreadView({
   const transcriptUnknown = !detailCurrent && (cuts === 0 || (history.silent && history.opening));
   // A chat can hold work of its own and still have nothing to show, till this device sends to it.
   const nothingShown = chat
-    ? history.silent && projected.length === entries.length
+    ? history.silent && projected.length === tailConversation.length
     : (context?.entries ?? withOutbox).length === 0;
   const loadingTranscript = useSyncingPlaceholder(transcriptUnknown && nothingShown, 0);
   const historyStatus =
@@ -1739,8 +1772,6 @@ const ThreadView = memo(function ThreadView({
   // in for the head's picture leaves the head as it is.
   const pageStands = runPage.shown === "page" || (runPage.shown === "row" && !pictureYielded);
 
-  // On a phone with a page open, choosing a place folds the conversation sheet under it.
-  useEffect(() => setSheetOpen(false), [phoneStage, selection]);
   useLayoutEffect(() => {
     if (sheetOpen) keepTailInView();
   }, [sheetOpen]);
@@ -1845,6 +1876,12 @@ const ThreadView = memo(function ThreadView({
     () => reportFailure("change this waiting message"),
     [reportFailure],
   );
+  const showResumeHint =
+    held &&
+    !heldByLimit &&
+    !usageLimit?.model.scheduled &&
+    canRespond &&
+    endedOriginMessage === null;
   const queued = useMemo(
     () =>
       !conversational && (waiting || local.afterQueue.length) ? (
@@ -1858,17 +1895,15 @@ const ThreadView = memo(function ThreadView({
           placements={executionPlacements}
           onError={waitingFailed}
           paused={inputQueue?.paused ?? false}
-          resumable={held && !heldByLimit && canRespond && endedOriginMessage === null}
+          resumable={showResumeHint}
           viewerUserId={userId}
         />
       ) : null,
     [
       canRespond,
       conversational,
-      endedOriginMessage,
       executionPlacements,
-      held,
-      heldByLimit,
+      showResumeHint,
       hostClient,
       inputQueue?.paused,
       local.afterQueue,
@@ -1947,7 +1982,9 @@ const ThreadView = memo(function ThreadView({
                 <ThreadFind
                   client={hostClient}
                   onClose={() => setFinding(false)}
-                  onJump={async (messageId) => void (await jumpToMessage(messageId))}
+                  onJump={async (messageId, phrase) =>
+                    void (await jumpToMessage(messageId, false, phrase))
+                  }
                   threadId={thread.id}
                 />
               ) : null}
@@ -2078,6 +2115,7 @@ const ThreadView = memo(function ThreadView({
                                 }
                               : {})}
                             onReply={voiceThread ? undefined : replyWith}
+                            onRestored={focusEditedReply}
                             renderTask={renderTaskRows}
                             requestShown={dockedRequests.length > 0}
                             startHold={startHold}
@@ -2308,6 +2346,7 @@ const ThreadView = memo(function ThreadView({
                     composerHidden={dock.composerHidden}
                     voiceHidden={phoneStage && !sheetOpen}
                     disabled={false}
+                    focusAfterEdit={conversationShown && editFocusKey === location.key}
                     inputRef={composerInputRef}
                     onEscape={
                       dockedRequests.length > 0

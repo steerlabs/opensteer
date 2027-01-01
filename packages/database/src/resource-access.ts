@@ -1,7 +1,7 @@
 import { firingMayRun } from "./firing-policy.js";
 import { accessCeiling } from "./access-ceiling.js";
 import { accessSubject, reachesAccessTarget } from "./access-target.js";
-import { accessChangeTarget } from "@opensteer/protocol";
+import { accessChangeTarget, type AccessTarget } from "@opensteer/protocol";
 import {
   deviceDefinition,
   hasFeature,
@@ -105,7 +105,12 @@ import { HomeWorkWaiting, mainComputerStanding } from "./main-computer-store.js"
 import { assertPluginAllowed, companyRefusal } from "./plugin-company.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 import { cancelledAssignmentLineage } from "./work-predicates.js";
-import { agentWorkBinding, isAgentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
+import {
+  type AgentOperationRow,
+  agentWorkBinding,
+  isAgentWorkBinding,
+  parseAgentWorkBinding,
+} from "./agent-work-store.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
@@ -1311,6 +1316,10 @@ export async function connectionAfterChange(
   const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, {
     withCause: true,
   });
+  return connectionChangeCause(read);
+}
+
+function connectionChangeCause(read: Awaited<ReturnType<typeof readConnectionStanding>>) {
   if (!read) return null;
   if (read.state === "live") return "live";
   // The Home itself ended it on a reused refresh token: the person did not disconnect it.
@@ -2349,6 +2358,85 @@ export async function admittedExecutionComputers(
     }
   `.execute(database);
   return new Set(rows.map(({ id }) => id));
+}
+
+/** A waiting operation can name its number only while its target is still granted.
+ * Check reach even for a stopped connection, without admitting it to act. */
+export async function waitingOperationStanding(
+  database: Kysely<DatabaseSchema>,
+  operation: AgentOperationRow,
+  tools: {
+    offersAskPerson(grant: AgentGrant, mode: ThreadAccessMode): boolean;
+    calledNames(calls: string): readonly string[];
+    accessTarget(requestId: RequestId): Promise<AccessTarget | null>;
+  },
+): Promise<"hidden" | "stopped" | "reachable" | Exclude<AgentAccessChange, "changed">> {
+  const { userId, connectionId, tool } = operation;
+  const target = agentOperationGrantTarget(operation.target);
+  const read = await readConnectionStanding(database, userId, connectionId, false, {
+    withCause: true,
+    browserProfileId: target.kind === "browser-profile" ? target.profileId : undefined,
+  });
+  if (read?.state !== "live") {
+    const cause = connectionChangeCause(read);
+    return cause === "revoked" ? "disconnected" : cause === "expired" ? "expired" : "ended";
+  }
+  const live = read.connection;
+  const grant = effectiveConnectionGrant(live.grant, live.bridgeSenders);
+  if (target.kind === "device") {
+    // A question has no concrete target. An access ask stands for the proposed change.
+    if (tool === "ask_person") {
+      if (!tools.offersAskPerson(grant, live.accessMode)) return "hidden";
+    } else {
+      const ask = operation.requestId && (await tools.accessTarget(operation.requestId));
+      if (!ask || !reachesAccessTarget(grant, ask, [])) return "hidden";
+      if (ask.kind !== "device" && !(await accessSubject(database, userId, ask))) return "hidden";
+      if (
+        tool === "plugin_execute" &&
+        ask.kind === "plugin" &&
+        agentGrantAccess(grant, {
+          kind: "plugin",
+          target: {
+            kind: "installed",
+            pluginId: ask.pluginId,
+            ...(ask.source.kind === "device" ? { deviceId: ask.source.deviceId } : {}),
+          },
+        }) !== "read-write"
+      )
+        return "hidden";
+    }
+  } else {
+    const readOnly = operation.effect === "read";
+    const access = executionGrantAccess(grant, target);
+    if (!access || (!readOnly && access !== "read-write")) return "hidden";
+    if (tool === "plugin_call" && (target.kind === "plugin" || target.kind === "plugin-server")) {
+      const names = tools.calledNames(operation.calls);
+      if (
+        !names.length ||
+        names.some((name) =>
+          target.kind === "plugin-server"
+            ? !grantedInstallation(grant, target.pluginId, { name, readOnly })
+            : !agentGrantAccess(grant, target, { name, readOnly }),
+        )
+      )
+        return "hidden";
+    }
+    if (target.kind === "browser-profile" && !read.browserProfileActive) return "hidden";
+    if (
+      target.kind === "device-thing" &&
+      !(await reachesTarget(
+        database,
+        {
+          actor: "agent",
+          ownerUserId: userId,
+          agentConnection: { ...live, grant, agentConnectionId: live.id },
+        },
+        target,
+      ))
+    )
+      return "hidden";
+  }
+  return live.stoppedAt || operation.ending === "stopped" ? "stopped" : "reachable";
 }
 
 export async function reachesTarget(

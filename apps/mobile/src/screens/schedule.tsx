@@ -2,6 +2,7 @@ import type { ActionOutcome } from "@opensteer/client/actions";
 import {
   agentRequestQuestion,
   automationPauseNotice,
+  automationRunTime,
   describeEvent,
   describeRepeating,
   formatFullMoment,
@@ -638,16 +639,18 @@ const RunRow = memo(function RunRow(props: {
 }): ReactNode {
   const { occurrence, outcome, error, output, replies } = props.run;
   const outputNotice = occurrence.outputPrunedAt ? output : null;
-  const reply = replies[0];
-  const openable = reply !== undefined && props.reachable.split("\n").includes(reply.run.threadId);
-  const when = formatMoment(occurrence.createdAt, props.now);
+  const multiple = replies.length > 1;
+  const reply = multiple ? undefined : replies[0];
+  const reachable = props.reachable.split("\n");
+  const openable = reply !== undefined && reachable.includes(reply.run.threadId);
+  const { when, due } = automationRunTime(occurrence, props.now);
   const glyph = runGlyph[occurrence.status];
   const control = runControl(occurrence);
   return (
     <>
       <Pressable
         accessibilityHint={openable ? "Opens the reply" : undefined}
-        accessibilityLabel={[when, outcome, error, outputNotice]
+        accessibilityLabel={[when, due, outcome, error, outputNotice]
           .filter((part) => part !== null)
           .join(". ")}
         accessibilityRole={openable ? "button" : "text"}
@@ -659,7 +662,7 @@ const RunRow = memo(function RunRow(props: {
         style={({ pressed }) => [
           styles.run,
           props.first && styles.rowFirst,
-          props.last && styles.rowLast,
+          props.last && !multiple && styles.rowLast,
           !props.first && styles.separated,
           pressed && styles.pressed,
         ]}
@@ -671,6 +674,11 @@ const RunRow = memo(function RunRow(props: {
           <AppText numberOfLines={2} role="secondaryMedium">
             {when} · {outcome}
           </AppText>
+          {due ? (
+            <AppText role="caption" tone="muted">
+              {due}
+            </AppText>
+          ) : null}
           {error === null ? null : (
             <AppText numberOfLines={3} role="caption" tone="muted">
               {error}
@@ -684,6 +692,33 @@ const RunRow = memo(function RunRow(props: {
         </View>
         {openable ? <Symbol name="chevron.right" size={13} tint={color.mutedDim} /> : null}
       </Pressable>
+      {multiple
+        ? replies.map(({ run, outcome: taskOutcome }, index) => {
+            const available = reachable.includes(run.threadId);
+            return (
+              <Pressable
+                key={run.id}
+                accessibilityHint={available ? "Opens the task" : undefined}
+                accessibilityLabel={taskOutcome}
+                accessibilityRole={available ? "button" : "text"}
+                accessibilityState={{ disabled: !available }}
+                disabled={!available}
+                onPress={() => props.onOpen(run.threadId, run.seedInputId)}
+                style={({ pressed }) => [
+                  styles.run,
+                  styles.reply,
+                  props.last && index === replies.length - 1 && styles.rowLast,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <AppText role="secondary" style={styles.words}>
+                  {taskOutcome}
+                </AppText>
+                {available ? <Symbol name="chevron.right" size={13} tint={color.mutedDim} /> : null}
+              </Pressable>
+            );
+          })
+        : null}
       {control && props.onCancel ? (
         <ActionButton
           busy={props.busy}
@@ -740,6 +775,7 @@ const styles = StyleSheet.create({
   plate: { backgroundColor: color.surface, borderRadius: radius.md, overflow: "hidden" },
   pressed: { backgroundColor: color.surfacePressed },
   problem: { color: color.amber, marginTop: -space[8] },
+  reply: { minHeight: touchTarget, paddingLeft: space[14] + 20 + space[12] },
   rowFirst: { borderTopLeftRadius: radius.md, borderTopRightRadius: radius.md },
   rowLast: { borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md },
   runs: { marginTop: -space[16] },

@@ -3,11 +3,13 @@ import { HostTransportError } from "@opensteer/client/connections";
 import { act, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
+import { createId } from "@opensteer/core";
 import { TRIGGER_SCRIPT_UPDATE_REASON } from "@opensteer/triggers/models";
 import {
   HostClientRequestError,
+  formatMoment,
   schedulesClient,
   unwrapRpcResult,
   type HostClient,
@@ -984,6 +986,32 @@ it.each([
   expect(node.querySelector(".automation-run__outcome")?.textContent).toBe("Finished");
 });
 
+it("shows when a late run started and when it was due", async () => {
+  const { node, trigger } = await mount();
+  const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+  const run = detail.occurrences[0]!;
+  const now = Date.now();
+  const due = new Date(now - 3_600_000).toISOString();
+  const startedAt = new Date(now - 60_000).toISOString();
+  const late = {
+    ...run,
+    createdAt: due,
+    startedAt,
+    completedAt: new Date(now).toISOString(),
+    ranLate: true,
+    event: { ...run.event, source: { kind: "schedule", scheduledFor: due } },
+  };
+  Object.defineProperty(client.rpc, "triggers.get", {
+    value: async () => ({ ok: true, data: { ...detail, occurrences: [late] } }),
+  });
+  await act(async () => {
+    await schedulesClient(client).detail(trigger.id).refresh();
+  });
+  const row = node.querySelector(".automation-run")!;
+  expect(row.querySelector("time")?.dateTime).toBe(startedAt);
+  expect(row.textContent).toContain(`Due ${formatMoment(due, now, true)}`);
+});
+
 it("reports a queued run while the computer has yet to start it", async () => {
   const { node, trigger } = await mount();
   await act(async () => button(node, "Run now").click());
@@ -1383,6 +1411,132 @@ it("shows a plain notice instead of empty output when a firing's output was prun
   );
   expect(node.querySelector("details.automation-run__output")).toBeNull();
 });
+
+it.each(["succeeded", "unknown"] as const)(
+  "keeps both task results under one scheduled run when the script outcome is %s",
+  async (status) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 0, 7, 8, 30) });
+    onTestFinished(() => void vi.useRealTimers());
+    const { node, trigger } = await mount("morning");
+    const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    const latest = detail.occurrences[0]!;
+    const completed = detail.downstreamRuns[0]!;
+    const previous = detail.downstreamRuns[1]!;
+    const seed = createId("message");
+    const waiting = {
+      occurrenceId: latest.id,
+      threadTitle: "Newsletter review",
+      run: {
+        ...completed.run,
+        id: createId("run"),
+        threadId: createId("thread"),
+        activationInputId: seed,
+        seedInputId: seed,
+        status: "waiting" as const,
+        completedAt: null,
+      },
+    };
+    Object.defineProperty(client.rpc, "triggers.get", {
+      value: async () => ({
+        ok: true,
+        data: {
+          ...detail,
+          occurrences: [
+            { ...latest, status, exitCode: status === "unknown" ? null : 0 },
+            ...detail.occurrences.slice(1),
+          ],
+          downstreamRuns: [completed, waiting, previous],
+        },
+      }),
+    });
+    await act(async () => schedulesClient(client).detail(trigger.id).refresh());
+    const rows = node.querySelectorAll(".automation-run");
+    expect(rows).toHaveLength(detail.occurrences.length);
+    const row = rows[0]!;
+    expect(row.querySelectorAll("time")).toHaveLength(1);
+    expect(row.querySelectorAll(".automation-run__output")).toHaveLength(1);
+    if (status === "unknown") expect(row.textContent).toContain("Outcome unknown");
+    expect.soft(row.textContent).toContain(`Opensteer replied in ${completed.threadTitle}`);
+    expect.soft(row.textContent).toContain("Waiting in Newsletter review");
+    expect([...row.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(
+      [completed, waiting].map(({ run }) => conversationPath(run.threadId, run.seedInputId)),
+    );
+    expect(rows[1]!.querySelector("a")?.getAttribute("href")).toBe(
+      conversationPath(previous.run.threadId, previous.run.seedInputId),
+    );
+  },
+);
+
+it.each([
+  { tasks: 6, truncated: true },
+  { tasks: 4, truncated: false },
+])(
+  "flags missing task results only when Home reports truncation ($tasks tasks per run)",
+  async ({ tasks, truncated }) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 0, 7, 8, 30) });
+    onTestFinished(() => void vi.useRealTimers());
+    const { node, trigger } = await mount("morning");
+    const detail = unwrapRpcResult(await client.rpc["triggers.get"]({ triggerId: trigger.id }));
+    const first = detail.occurrences[0]!;
+    const template = detail.downstreamRuns[0]!.run;
+    const targets = Array.from({ length: tasks }, () => createId("thread"));
+    const occurrences = Array.from({ length: 25 }, (_, index) => {
+      const id = createId("triggerOccurrence");
+      const time = Date.now() - (index + 1) * 15 * 60_000;
+      const at = new Date(time).toISOString();
+      return {
+        ...first,
+        id,
+        commandId: createId("command"),
+        createdAt: at,
+        startedAt: at,
+        completedAt: new Date(time + 4000).toISOString(),
+        event: {
+          ...first.event,
+          id,
+          receivedAt: at,
+          source: { kind: "schedule", scheduledFor: at },
+        },
+      };
+    });
+    // Both replies contain 100 results. With six tasks the limit cuts through the 17th run.
+    const downstreamRuns = occurrences
+      .flatMap(({ id, createdAt }) => {
+        const causalChainId = createId("causalChain");
+        return targets.map((threadId, index) => {
+          const seedInputId = createId("message");
+          const time = Date.parse(createdAt);
+          return {
+            occurrenceId: id,
+            threadTitle: `Task ${index + 1}`,
+            run: {
+              ...template,
+              id: createId("run"),
+              threadId,
+              causalChainId,
+              activationInputId: seedInputId,
+              seedInputId,
+              createdAt: new Date(time + 5000 - index).toISOString(),
+              startedAt: new Date(time + 6000).toISOString(),
+              completedAt: new Date(time + 20_000).toISOString(),
+            },
+          };
+        });
+      })
+      .slice(0, 100);
+    Object.defineProperty(client.rpc, "triggers.get", {
+      value: async () => ({
+        ok: true,
+        data: { ...detail, occurrences, downstreamRuns, downstreamRunsTruncated: truncated },
+      }),
+    });
+    await act(async () => schedulesClient(client).detail(trigger.id).refresh());
+    const history = node.querySelector('section[aria-labelledby="automation-runs"]')!;
+    expect(history.querySelectorAll(".automation-run")).toHaveLength(25);
+    expect(history.querySelectorAll("a")).toHaveLength(100);
+    expect(history.textContent?.includes("Some task results aren’t listed.")).toBe(truncated);
+  },
+);
 
 it("puts recent runs before secrets and links each answer to its task", async () => {
   const { node, trigger } = await mount("morning");

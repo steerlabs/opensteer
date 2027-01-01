@@ -3,6 +3,28 @@ import type { DeviceFacts } from "./device-facts.js";
 import { computeSetupView } from "./setup-view.js";
 
 describe("computeSetupView", () => {
+  it.each(["web", "phone"] as const)(
+    "keeps the guest's Cloud Computer and web setup without sending them to apps on %s",
+    (viewer) => {
+      const view = computeSetupView({
+        homeKind: "cloud",
+        guestComputer: true,
+        viewer,
+        harnesses: [],
+        machines: [{ id: "cloud", name: "Cloud Computer", status: "online", isHome: true }],
+      });
+      const rows = view.sections.flatMap((section) => section.rows);
+      expect(rows.map((row) => row.id)).toContain("ready-device:cloud");
+      expect(rows.map((row) => row.target)).toEqual(
+        expect.arrayContaining(["ai", "plugins", "connected-agents"]),
+      );
+      expect(rows.map((row) => row.title).join(" ")).not.toMatch(
+        /Mac|phone|Android|Connect Chrome/iu,
+      );
+      expect(view.sections.every((section) => section.rows.length)).toBe(true);
+    },
+  );
+
   it("names the person's own computer that holds the Home by what it runs", () => {
     const homeRow = (platform: string) =>
       computeSetupView({

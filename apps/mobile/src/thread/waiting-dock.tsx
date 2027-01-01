@@ -5,7 +5,7 @@ import { controlFontScaleLimit, space } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { AnswerPill } from "./answer-pill.js";
 import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
-import type { WaitingEditController } from "./waiting-edit.js";
+import { canSaveWaitingEdit, type WaitingEditController } from "./waiting-edit.js";
 
 /**
  * Stands where the composer was while a waiting message is open in place, and
@@ -25,12 +25,14 @@ export function WaitingEditBar(props: {
   if (edit === null) return null;
   const { draft } = edit;
   const saving = edit.phase === "saving";
-  const stuck = edit.gone || draft.conflict !== null || edit.phase === "refused";
+  const stuck =
+    !saving &&
+    edit.phase !== "unconfirmed" &&
+    (edit.gone || draft.conflict !== null || edit.phase === "refused");
   const { items, settled } = editing.files;
   const ready =
     props.canRespond &&
-    edit.phase === "open" &&
-    !edit.gone &&
+    canSaveWaitingEdit(edit) &&
     settled &&
     // An added file is enough of a message, even once every word and part of the old one is gone.
     (waitingDraftSave(draft) !== null || (items.length > 0 && draft.conflict === null));

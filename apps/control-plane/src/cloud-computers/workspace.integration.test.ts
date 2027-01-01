@@ -186,6 +186,32 @@ integration("optional Linux workspaces", () => {
     const anew = await request();
     expect(anew.statusCode).toBe(204);
     expect(anew.headers[workspaceStartsAnewHeader]).toBe("1");
+
+    // Only a confirmed rest, never a warning or an unrelated refusal, is a deadline for Home.
+    const header = "x-opensteer-workspace-traffic-rest-until";
+    const until = new Date(f.now.getTime() + 60_000).toISOString();
+    const warning = {
+      ...state,
+      trafficNotice: "This computer rests.",
+      trafficToday: { gb: 30, limitGb: 30, until },
+    };
+    const resting = {
+      ...warning,
+      state: "stopped",
+      trafficToday: { ...warning.trafficToday, rest: "project" },
+    } as const;
+    views
+      .mockResolvedValueOnce(new Map([[id, warning]]))
+      .mockResolvedValueOnce(new Map([[id, resting]]));
+    expect((await request(computer.generation, status)).headers[header]).toBeUndefined();
+    expect((await request(computer.generation, status)).headers[header]).toBe(until);
+    wake.mockRejectedValueOnce(new ControlPlaneError("unavailable", "Please wait."));
+    views.mockResolvedValueOnce(new Map([[id, resting]]));
+    const refused = await request();
+    expect(refused.statusCode).toBe(503);
+    expect(refused.headers[header]).toBe(until);
+    expect(refused.json().error).toMatchObject({ code: "unavailable", message: "Please wait." });
+    expect((await request(computer.generation + 1, status)).headers[header]).toBeUndefined();
   });
   it("passes daily limits from the provider to the owner's workspace and explains a refused change", async () => {
     const { id, account, path } = await ready();

@@ -248,7 +248,8 @@ export class FollowingWork {
     const [known, there, catalogs] = await Promise.all([
       knownAccounts(store.database),
       store.listHarnessInstances({ environmentIds: [environmentId], includeRemoved: true }),
-      store.listHarnessCatalogs([...computers]),
+      // Who an account was signed in as, whether or not it can run now.
+      store.listHarnessCatalogs([...computers], undefined, { recorded: true }),
     ]);
     const signedInAs: SignedInAs = (id) =>
       catalogs

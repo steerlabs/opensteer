@@ -155,6 +155,7 @@ export const connectedAgentsCopy = {
   "consent.finePrint.everythingFull":
     "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings.",
   "consent.allow": "Allow",
+  "consent.allowAgain": "Check the details, then press Allow again.",
   "consent.allowing": "Allowing…",
   "consent.deny": "Deny",
   "consent.denying": "Denying…",

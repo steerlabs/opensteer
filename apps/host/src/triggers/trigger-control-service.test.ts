@@ -4,6 +4,7 @@ import { TriggerToolsTestClient } from "../mcp/product-tools.test-support.js";
 import {
   createId,
   ModelSelectionSchema,
+  refused,
   type EnvironmentId,
   type Message,
   type Run,
@@ -103,13 +104,14 @@ describe("TriggerControlService", () => {
       }),
     );
   });
-  it("places delegated work on its task's computer, not the Home's, with the selected harness", async () => {
+  it.each(["lost", "refused"])("delegates on the task's computer (%s reply)", async (reply) => {
     // The anchor task runs on `environmentId`; the Home's own computer is another one.
     const targetEnvironmentId = environmentId;
     const targetHarnessId = createId("harnessInstance");
     const selectedHarnessId = createId("harnessInstance");
     const delegateThread = vi.fn(async () => {
-      throw new Error("Delegation reached the selected environment");
+      if (reply === "refused") throw refused("conflict", "The computer refused the delegation.");
+      throw new Error("Lost the delegation reply");
     });
     const { service } = makeService({
       commands: {
@@ -182,7 +184,15 @@ describe("TriggerControlService", () => {
         message: "Run this elsewhere",
         type: "thread.delegate",
       }),
-    ).rejects.toThrow("Delegation reached the selected environment");
+    ).rejects.toMatchObject(
+      reply === "refused"
+        ? { code: "conflict", message: "The computer refused the delegation." }
+        : {
+            message: "This change may have happened. Check the current state before retrying.",
+            next: expect.stringContaining("reuse the same one"),
+          },
+    );
+    expect(delegateThread).toHaveBeenCalledTimes(1);
     expect(delegateThread).toHaveBeenCalledWith(
       expect.objectContaining({
         environmentId: targetEnvironmentId,

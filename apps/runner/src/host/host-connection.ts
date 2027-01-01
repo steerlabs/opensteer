@@ -532,6 +532,7 @@ export class ReconnectingHostConnection {
   /** Until it ends the computer sleeps, or is about to, and nothing connects. */
   #asleep: AbortController | undefined;
   #wokenUntil = 0;
+  #wakeRefusalDelayMs = knockMs;
   /** Ends the knocking for the Home when the computer sleeps again. */
   #knocking: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
@@ -662,7 +663,7 @@ export class ReconnectingHostConnection {
         await waitForRunnerReconnect(2 ** 31 - 1, AbortSignal.any([signal, this.#asleep.signal]));
         continue;
       }
-      const session: { servedMs?: number } = {};
+      const session: { servedMs?: number; retryLater?: boolean } = {};
       try {
         await this.#connectOnce(signal, session);
         failures = 0;
@@ -685,7 +686,13 @@ export class ReconnectingHostConnection {
         }
         if (this.#asleep) continue;
         if (performance.now() < this.#wokenUntil) {
-          await waitForRunnerReconnect(100, signal);
+          // A lost packet merits a quick retry. A Home at capacity needs fewer,
+          // staggered attempts even when a whole group of computers just woke.
+          if (session.retryLater && this.#knocking) {
+            const delay = Math.floor(this.#wakeRefusalDelayMs * (0.75 + Math.random() / 2));
+            this.#wakeRefusalDelayMs = Math.min(wokenAttemptMs, this.#wakeRefusalDelayMs * 2);
+            await waitForRunnerReconnect(delay, AbortSignal.any([signal, this.#knocking.signal]));
+          } else await waitForRunnerReconnect(100, signal);
           continue;
         }
         if (error instanceof HostRefusedError && error.reason === signInRequiredReason)
@@ -902,6 +909,7 @@ export class ReconnectingHostConnection {
     const asleep = this.#asleep;
     this.#asleep = undefined;
     this.#wokenUntil = performance.now() + wokenMs;
+    this.#wakeRefusalDelayMs = knockMs;
     asleep?.abort();
     this.wake();
   }
@@ -925,7 +933,7 @@ export class ReconnectingHostConnection {
    * short, or probes a seemingly-open socket and replaces it quickly if silent.
    */
   wake(): void {
-    if (this.#wakeActiveConnection && this.#socket?.readyState === WebSocket.OPEN) {
+    if (this.#wakeActiveConnection && this.#socket?.readyState !== WebSocket.CLOSED) {
       this.#wakeActiveConnection();
       return;
     }
@@ -1028,7 +1036,10 @@ export class ReconnectingHostConnection {
   }
 
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
-  async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
+  async #connectOnce(
+    signal: AbortSignal,
+    session: { servedMs?: number; retryLater?: boolean },
+  ): Promise<void> {
     let over: Socket | undefined;
     const woken = this.#wokenUntil - performance.now();
     if (woken > 0) {
@@ -1090,6 +1101,7 @@ export class ReconnectingHostConnection {
     const onClose = (code: number, reason: Buffer): void => {
       const detail = reason.toString("utf8").slice(0, 500);
       closeCode = code;
+      session.retryLater = code === 1013;
       socketClosed();
       const error = new Error(`Host connection closed (${code})${detail ? `: ${detail}` : ""}`);
       connectionLifetime.abort(error);
@@ -2056,12 +2068,16 @@ export class ReconnectingHostConnection {
       wakeProbeTimer = undefined;
     };
     const wakeActive = (): void => {
-      if (socket.readyState !== WebSocket.OPEN || wakeProbeTimer) return;
-      sendHeartbeat();
-      for (const module of modules.values()) void this.#moduleHeartbeat(module);
+      if (wakeProbeTimer) return;
+      if (socket.readyState === WebSocket.OPEN) {
+        sendHeartbeat();
+        for (const module of modules.values()) void this.#moduleHeartbeat(module);
+      }
+      // After a long sleep either heartbeat can find an expired lease and start a close.
+      // The old network may never answer that handshake. Keep the wake deadline through it.
       wakeProbeTimer = setTimeout(() => {
         wakeProbeTimer = undefined;
-        if (socket.readyState !== WebSocket.OPEN) return;
+        if (socket.readyState === WebSocket.CLOSED) return;
         this.#wakeReconnect = true;
         this.#logger.info("Host connection did not answer wake probe; reconnecting");
         socket.terminate();
@@ -2175,7 +2191,8 @@ export class ReconnectingHostConnection {
           if (initialAttachError !== undefined) throw initialAttachError;
           return;
         }
-        clearWakeProbe();
+        // A queued frame cannot rescue a socket already waiting for the closing handshake.
+        if (socket.readyState === WebSocket.OPEN) clearWakeProbe();
         const message = parseHostFrame(next.value);
         if (message.type === "host.challenge") {
           throw new Error("Host repeated the Runner authentication handshake");

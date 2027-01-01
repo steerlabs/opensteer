@@ -45,10 +45,11 @@ export function pausedTaskView(input: {
   return {
     checkAgain: account,
     declineLabel: "Close",
-    // The provider refused an account this computer still reads as signed in: only running it
-    // again can tell, and the task's next message does.
+    // A locally saved sign-in can still be the one the provider refused.
     note: account?.available
-      ? `${account.accountName} is signed in here. Send a message to try again.`
+      ? account.reportedSignedOut
+        ? `The provider rejected the sign-in for ${account.accountName}. Sign in again to continue.`
+        : `${account.accountName} is signed in here. Send a message to try again.`
       : // Only an account that reads as needing a sign-in is "still signed out"; one that could
         // not be inspected says why below instead.
         input.checked && account?.availability === "authentication-required"

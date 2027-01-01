@@ -7,10 +7,12 @@ import {
   includedAiModel,
   includedAiName,
   includedAiProvider,
+  ModelSelectionSchema,
 } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as includedAi from "../agents/included-ai.js";
 import { commandHome } from "../commands/command-home.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
@@ -107,6 +109,67 @@ async function setupIncludedFixture() {
 }
 
 describe("Included AI profile administration guard (Find B)", () => {
+  it("lets the guest turn off an ended account without deleting it or detaching an open task", async () => {
+    let policy!: ReturnType<typeof includedAi.homeAiPolicy>;
+    vi.spyOn(includedAi, "loadHomeAiPolicy").mockImplementationOnce(async (main) => {
+      policy = includedAi.homeAiPolicy(main, true);
+      policy.prepare("waiting");
+      policy.receive("waiting");
+      return { ...policy, beforeLease: async (lease) => policy.prepare(lease) };
+    });
+    const { home, environmentId, included, ownPi } = await setupIncludedFixture();
+    const { api, store, ownerId } = home.host;
+    const target = { environmentId, harnessInstanceId: included.id };
+    const switchAccount = (enabled: boolean) =>
+      api["commands.dispatch"]({
+        ...target,
+        type: "harness.enabled.set",
+        enabled,
+        idempotencyKey: randomUUID(),
+      });
+    const read = async () => {
+      const result = await api["resources.detail.get"]({ kind: "harness" });
+      if (!result.ok || result.data.data.kind !== "harness") throw new Error("No accounts");
+      const rows = result.data.data.harnesses;
+      expect(rows.find((row) => row.id === ownPi.id)).not.toHaveProperty("includedAi");
+      return rows.find((row) => row.id === included.id);
+    };
+    const { thread } = await store.createThread({
+      ...target,
+      createdBy: ownerId,
+      idempotencyKey: randomUUID(),
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: includedAiModel,
+        providerId: includedAiProvider,
+        options: {},
+      }),
+      title: "Still open",
+    });
+    expect(await switchAccount(false)).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(await read()).toMatchObject({ includedAi: "managed" });
+    // Losing the lease reports an end too, without a fresh answer from the Account.
+    policy.receive("ended");
+    expect(await read()).toMatchObject({ includedAi: "managed" });
+    expect(await switchAccount(false)).toMatchObject({ ok: false, error: { code: "conflict" } });
+    policy.prepare("ended");
+    expect(policy.receive("ended").changed).toBe(true);
+    expect(await read()).toMatchObject({ includedAi: "ended" });
+    const agent = await home.connect(everythingAgentGrant, "ended-included-guard");
+    const attempt = await home.call(agent.client, "opensteer_command", {
+      command: { ...target, type: "harness.enabled.set", enabled: false },
+    });
+    expect(attempt.structuredContent).toMatchObject({ error: { code: "conflict" } });
+    expect(await store.getHarnessInstance(included.id)).toMatchObject({ enabled: true });
+    expect(await switchAccount(false)).toMatchObject({ ok: true });
+    expect(await read()).toMatchObject({ enabled: false, includedAi: "ended", isDefault: false });
+    expect(await store.getHarnessInstance(ownPi.id)).toMatchObject({ isDefault: true });
+    expect(await store.getThreadForOwner(thread.id, ownerId)).toMatchObject({
+      harnessInstanceId: included.id,
+      title: "Still open",
+    });
+    expect(await switchAccount(true)).toMatchObject({ ok: false, error: { code: "conflict" } });
+  }, 60_000);
+
   it("refuses disabling included AI via the Settings button road (HostApiClient commands.dispatch)", async () => {
     const { home, environmentId, included, expectIncludedIntact } = await setupIncludedFixture();
     const result = await home.host.api["commands.dispatch"]({

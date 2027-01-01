@@ -499,6 +499,33 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     ).resolves.toBeUndefined();
   });
 
+  it("marks a run that was queued on time but waited for its computer to wake up", async ({
+    storeFixture,
+  }) => {
+    const { createRunFixture, store, triggers } = storeFixture;
+    const fixture = await createRunFixture("late-handoff");
+    const due = new Date(Date.now() - 10 * 60_000);
+    const { trigger } = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: fixture.threadId,
+      createdBy: fixture.userId,
+      idempotencyKey: "late-handoff",
+      name: "Waiting for the computer",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: { kind: "schedule", schedule: { at: due.toISOString(), kind: "at" } },
+    });
+    const [queued] = (await triggers.claimDueSchedules(due)).occurrences;
+    expect(queued?.ranLate).toBeUndefined();
+    await store.claimCommand(queued!.commandId, "wake");
+    await triggers.startExecution({
+      commandId: queued!.commandId,
+      runnerBootId: "wake",
+      runnerId: fixture.runnerId,
+    });
+    const detail = await triggers.getForOwner(trigger.id, fixture.userId, 1);
+    expect(detail?.occurrences[0]).toMatchObject({ status: "running", ranLate: true });
+  });
+
   it("marks a run that starts more than a few minutes late, and skips one more than a day overdue with one note", async ({
     storeFixture,
   }) => {

@@ -9,7 +9,7 @@ import * as clipboard from "@opensteer/shared/clipboard";
 // @vitest-environment happy-dom
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 
-import { act, Profiler, useSyncExternalStore } from "react";
+import { act, Profiler, StrictMode, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +65,7 @@ import {
   mcpPresentationTool,
 } from "@opensteer/client/test-support";
 import { AgentTranscript, ConversationActivity, SubagentSteps } from "./agent-activity.js";
+import { rowHeights } from "./virtual-transcript.js";
 import type { TranscriptTabSource } from "./transcript-context.js";
 import type { WorkspaceNavigation } from "./workspace/navigation.js";
 import { useWorkspaceNavigation } from "./workspace/navigation.js";
@@ -608,6 +609,50 @@ describe("AgentTranscript work", () => {
     click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     expect(content()).toEqual([head, answerNode]);
+  });
+
+  it("copies finished code in a streaming list without handing over a partial block", async () => {
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
+    const active: RunEntry = { ...run, status: "running" };
+    const start =
+      "1. Start\n   ```js\n   let n = 2;\n   ```\n2. Repeat\n   ```\n   while (n > 0) {";
+    const answer = { ...note, id: "answer", body: start, streaming: true };
+    const container = mount([active, note, answer]);
+    const root = roots.at(-1)!;
+    await act(async () => {
+      await import("./markdown.js");
+    });
+    const block = (index: number) => container.querySelectorAll(".md-block")[index]!;
+    const copyCode = (index: number) =>
+      act(async () =>
+        block(index).querySelector<HTMLButtonElement>('[aria-label="Copy code"]')?.click(),
+      );
+    expect(block(1).textContent).toContain("while (n > 0) {");
+    await copyCode(1);
+    expect(copy).not.toHaveBeenCalled();
+    await copyCode(0);
+    expect(copy).toHaveBeenCalledWith("let n = 2;");
+
+    const body = start + "\n     n--;\n   }\n   ```";
+    render(root, [active, note, { ...answer, body }]);
+    expect(container.querySelector('[aria-label="Copy reply"]')).toBeNull();
+    await copyCode(1);
+    expect(copy).toHaveBeenLastCalledWith("while (n > 0) {\n  n--;\n}");
+
+    const final = body + "\n\n" + "The loop runs twice. ".repeat(120) + "Done.";
+    render(root, [
+      { ...run, replyMessageId: answer.id },
+      note,
+      { ...answer, body: final, streaming: false },
+    ]);
+    expect(status(container).getAttribute("aria-expanded")).toBe("false");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Copy reply"]')?.click(),
+    );
+    expect(copy).toHaveBeenLastCalledWith(final);
+    click(status(container));
+    await copyCode(1);
+    expect(copy).toHaveBeenLastCalledWith("while (n > 0) {\n  n--;\n}");
   });
 
   it("puts a single copy action on the response after five text-only updates", () => {
@@ -2073,6 +2118,162 @@ describe("a message still on this device", () => {
     } finally {
       disposeMessageOutbox(mock);
       mock.dispose();
+    }
+  });
+});
+
+describe("virtual transcript slots", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function openSlots({ strict = false, followTail = false } = {}) {
+    const observed: Element[] = [];
+    const removed: Element[] = [];
+    const watching = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(node: Element) {
+          if (!node.classList.contains("transcript__virtual-slot")) return;
+          observed.push(node);
+          watching.set(node, this.callback);
+        }
+        unobserve(node: Element) {
+          if (!node.classList.contains("transcript__virtual-slot")) return;
+          removed.push(node);
+          watching.delete(node);
+        }
+        disconnect() {
+          for (const [node, callback] of watching) {
+            if (callback === this.callback) watching.delete(node);
+          }
+        }
+      },
+    );
+    const entries = Array.from({ length: 100 }, (_, index): MessageEntry => ({
+      ...note,
+      runId: null,
+      id: `slot-${index}`,
+      createdAt: new Date(Date.UTC(2026, 7, 16, 10, index)).toISOString(),
+    }));
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { value: 400 });
+    document.body.append(scroller);
+    const root = createRoot(scroller);
+    roots.push(root);
+    const getScroller = () => scroller;
+    const slots = () => [...scroller.querySelectorAll<HTMLElement>(".transcript__virtual-slot")];
+    const show = (activity: "idle" | "working", messages = entries) => {
+      const transcript = (
+        <MemoryRouter>
+          <AgentTranscript
+            activity={activity}
+            conversation
+            entries={messages}
+            followTail={followTail}
+            scroller={getScroller}
+          />
+        </MemoryRouter>
+      );
+      return act(async () => {
+        root.render(strict ? <StrictMode>{transcript}</StrictMode> : transcript);
+        await import("./markdown.js");
+      });
+    };
+    return { entries, observed, removed, root, scroller, show, slots, watching };
+  }
+
+  it("changes observation only for slots entering and leaving the window", async () => {
+    const { observed, removed, scroller, show, slots, watching } = openSlots();
+    await show("idle");
+    const before = slots();
+    expect(before.length).toBeGreaterThan(1);
+    expect(before.every((slot) => watching.has(slot))).toBe(true);
+    observed.length = 0;
+    removed.length = 0;
+    await show("working");
+    expect(scroller.querySelector(".typing")).not.toBeNull();
+    expect(slots()).toHaveLength(before.length);
+    expect(before.every((slot) => slot.isConnected)).toBe(true);
+    expect.soft([observed.length, removed.length], `${before.length} retained`).toEqual([0, 0]);
+
+    const focused = before[0]!.querySelector<HTMLElement>("[data-transcript-row]")!;
+    focused.tabIndex = -1;
+    act(() => focused.focus());
+    observed.length = 0;
+    removed.length = 0;
+    await act(async () => {
+      scroller.scrollTop = 3000;
+      scroller.dispatchEvent(new Event("scroll"));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    const after = slots();
+    const exits = before.filter((slot) => !after.includes(slot));
+    const entries = after.filter((slot) => !before.includes(slot));
+    expect(exits.length).toBeGreaterThan(0);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(focused);
+    expect(watching.has(before[0]!)).toBe(true);
+    expect.soft([observed.length, removed.length]).toEqual([entries.length, exits.length]);
+    expect(entries.every((slot) => observed.includes(slot))).toBe(true);
+    expect(exits.every((slot) => removed.includes(slot))).toBe(true);
+    expect(watching.size).toBe(after.length);
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    act(() => elsewhere.focus());
+    expect(focused.isConnected).toBe(false);
+    expect(watching.has(before[0]!)).toBe(false);
+  });
+
+  it("keeps a retained row at its viewport offset when history is prepended", async () => {
+    const { entries, scroller, show, slots } = openSlots();
+    await show("idle", entries.slice(1));
+    const anchor = slots()[2]!;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 400));
+    vi.spyOn(anchor, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, slots().indexOf(anchor) * 66 - scroller.scrollTop, 600, 66),
+    );
+    await act(async () => {
+      scroller.scrollTop = 140;
+      scroller.dispatchEvent(new Event("scroll"));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(anchor.getBoundingClientRect().top).toBe(-8);
+    await show("idle");
+    expect(scroller.scrollTop).toBe(206);
+    expect(anchor.getBoundingClientRect().top).toBe(-8);
+  });
+
+  it("measures tail growth after strict ref replay and releases slots on unmount", async () => {
+    const { root, show, slots, watching } = openSlots({ strict: true, followTail: true });
+    for (let pass = 0; pass < 2; pass++) {
+      await show("idle");
+      const drawn = slots();
+      expect(drawn.length).toBeGreaterThan(1);
+      expect(watching.size).toBe(drawn.length);
+      expect(drawn.every((slot) => watching.has(slot))).toBe(true);
+      const target = drawn.at(-1)!;
+      const key =
+        target.querySelector<HTMLElement>("[data-transcript-row]")!.dataset.transcriptRow!;
+      const height = 110 + pass;
+      vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, height));
+      const entry: ResizeObserverEntry = {
+        target,
+        borderBoxSize: [],
+        contentBoxSize: [],
+        contentRect: target.getBoundingClientRect(),
+        devicePixelContentBoxSize: [],
+      };
+      act(() => watching.get(target)!([entry], {} as ResizeObserver));
+      expect(rowHeights.peek(600, key)).toBe(height);
+      act(() => root.render(null));
+      expect(watching.size).toBe(0);
     }
   });
 });

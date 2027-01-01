@@ -3193,4 +3193,367 @@ describeStore("connection grants and lineage", (it) => {
     // Byte-for-byte identical whatever the owner-only detail said.
     expect(new Set(observedConnectionPayloads).size).toBe(1);
   });
+
+  it("preserves outcome_unknown over MCP when opensteer_task_create loses access after creation and deduplicates same operationKey across grant changes", async ({
+    storeFixture,
+  }) => {
+    const uncertainMutationMessage =
+      "This change may have happened. Check the current state before retrying.";
+    const uncertainMutationNext =
+      "Check the current state first. If you passed an operationKey, reuse the same one if you retry; if you didn't, only retry after confirming the change didn't happen.";
+    const uncertainMutationEndedNext =
+      "Do not retry. Ask the person to check the current state before repeating the change.";
+
+    const f = await storeFixture.startRunFixture("mcp-create-unknown");
+    const url = await serveMcp(storeFixture);
+    const { database, store } = storeFixture;
+    const connections = new AgentConnectionStore(database);
+    const otherProfile = createId("browserProfile");
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        archivedAt: null,
+        id: otherProfile,
+        name: "Extra profile",
+        ownerId: f.userId,
+        homeRunnerId: f.runnerId,
+        purpose: "person",
+      })
+      .execute();
+
+    // 1. Narrowing tasks: false right after creation before readTask keeps outcome_unknown.
+    const revokedTasks = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: tasksOnly,
+    });
+    const readTask = store.readTask.bind(store);
+    vi.spyOn(store, "readTask").mockImplementationOnce(async (...args) => {
+      await connections.update(f.userId, {
+        connectionId: revokedTasks.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      return readTask(...args);
+    });
+    const afterTasksOff = await revokedTasks.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Created before tasks off",
+        message: "Work on it",
+        operationKey: "create-tasks-off",
+      },
+    });
+    expect(afterTasksOff).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "outcome_unknown",
+          message: `The person changed this agent's access. ${uncertainMutationMessage}`,
+          next: uncertainMutationNext,
+        },
+      },
+    });
+    expect(JSON.stringify(afterTasksOff)).not.toContain("Call again");
+    expect(JSON.stringify(afterTasksOff)).not.toContain("not_found");
+    expect(
+      await database
+        .selectFrom("threads")
+        .select("id")
+        .where("originConnectionId", "=", revokedTasks.id)
+        .execute(),
+    ).toHaveLength(1);
+
+    // 2. Unrelated resource narrows while tasks: true stays + readTask fails -> outcome_unknown,
+    //    and retrying with the same operationKey returns the original task without duplicating it.
+    const sameKeyAgent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: {
+        scope: "selected",
+        tasks: true,
+        resources: [{ kind: "browser-profile", profileId: otherProfile }],
+      },
+    });
+    vi.spyOn(store, "readTask").mockImplementationOnce(async () => {
+      await connections.update(f.userId, {
+        connectionId: sameKeyAgent.id,
+        expectedRevision: 1,
+        grant: tasksOnly,
+      });
+      return null;
+    });
+    const firstTry = await sameKeyAgent.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Same key proof",
+        message: "Work on it",
+        operationKey: "create-same-key-proof",
+      },
+    });
+    expect(firstTry).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "outcome_unknown",
+          message: `The person changed this agent's access. ${uncertainMutationMessage}`,
+          next: uncertainMutationNext,
+        },
+      },
+    });
+    expect(JSON.stringify(firstTry)).not.toContain("Call again");
+    const createdRows = await database
+      .selectFrom("threads")
+      .select("id")
+      .where("originConnectionId", "=", sameKeyAgent.id)
+      .execute();
+    expect(createdRows).toHaveLength(1);
+    const retry = await sameKeyAgent.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Same key proof",
+        message: "Work on it",
+        operationKey: "create-same-key-proof",
+      },
+    });
+    expect(retry.isError, JSON.stringify(retry.content)).not.toBe(true);
+    expect((retry.structuredContent as { taskId: string }).taskId).toBe(createdRows[0]!.id);
+    expect(
+      await database
+        .selectFrom("threads")
+        .select("id")
+        .where("originConnectionId", "=", sameKeyAgent.id)
+        .execute(),
+    ).toHaveLength(1);
+
+    // 3. Unrelated resource narrows after a clean readTask -> returns committed command receipt
+    //    without task content and without telling the agent to "Call again".
+    const cleanReadAgent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: {
+        scope: "selected",
+        tasks: true,
+        resources: [{ kind: "browser-profile", profileId: otherProfile }],
+      },
+    });
+    vi.spyOn(store, "readTask").mockImplementationOnce(async (...args) => {
+      const found = await readTask(...args);
+      await connections.update(f.userId, {
+        connectionId: cleanReadAgent.id,
+        expectedRevision: 1,
+        grant: tasksOnly,
+      });
+      return found;
+    });
+    const cleanAfterNarrow = await cleanReadAgent.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Clean read then narrow",
+        message: "Work on it",
+      },
+    });
+    expect(cleanAfterNarrow.isError).not.toBe(true);
+    expect(cleanAfterNarrow.structuredContent).toEqual({
+      status: "done",
+      result: { type: "thread.start" },
+    });
+    expect(JSON.stringify(cleanAfterNarrow)).not.toContain("Call again");
+    expect(JSON.stringify(cleanAfterNarrow)).not.toContain("Clean read then narrow");
+
+    // 4. Disconnect right after creation before readTask keeps outcome_unknown with ended guidance.
+    const disconnectedAgent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: tasksOnly,
+    });
+    vi.spyOn(store, "readTask").mockImplementationOnce(async (...args) => {
+      await disconnectedAgent.revoke();
+      return readTask(...args);
+    });
+    const afterDisconnect = await disconnectedAgent.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Created before disconnect",
+        message: "Work on it",
+        operationKey: "create-disconnected",
+      },
+    });
+    expect(afterDisconnect).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "outcome_unknown",
+          message: `The person disconnected this agent. ${uncertainMutationMessage}`,
+          next: uncertainMutationEndedNext,
+        },
+      },
+    });
+    expect(JSON.stringify(afterDisconnect)).not.toContain("Call again");
+    expect(JSON.stringify(afterDisconnect)).not.toContain("not_found");
+  });
+
+  it("preserves outcome_unknown or done receipt over MCP when task creation or delegation wait loses access", async ({
+    storeFixture,
+  }) => {
+    const uncertainMutationMessage =
+      "This change may have happened. Check the current state before retrying.";
+    const uncertainMutationNext =
+      "Check the current state first. If you passed an operationKey, reuse the same one if you retry; if you didn't, only retry after confirming the change didn't happen.";
+
+    const f = await storeFixture.startRunFixture("mcp-delegate-wait-unknown");
+    const runScopes: Record<string, ReturnType<typeof fixtureRunScope>> = {};
+    const url = await serveMcp(storeFixture, { runScopes });
+    const { database, store } = storeFixture;
+    const connections = new AgentConnectionStore(database);
+
+    // 1. Connected agent opensteer_task_create(mode: "wait") loses tasks right between create and wait.
+    const agentWait = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: tasksOnly,
+    });
+    const readTask = store.readTask.bind(store);
+    vi.spyOn(store, "readTask").mockImplementationOnce(async (...args) => {
+      const created = await readTask(...args);
+      await connections.update(f.userId, {
+        connectionId: agentWait.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      return created;
+    });
+    const waitCreate = await agentWait.client.callTool({
+      name: "opensteer_task_create",
+      arguments: {
+        title: "Create wait narrow",
+        message: "Work on it",
+        mode: "wait",
+        timeoutMs: 2_000,
+        operationKey: "create-wait-narrow",
+      },
+    });
+    expect(waitCreate).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "outcome_unknown",
+          message: `The person changed this agent's access. ${uncertainMutationMessage}`,
+          next: uncertainMutationNext,
+        },
+      },
+    });
+    expect(JSON.stringify(waitCreate)).not.toContain("Call again");
+    expect(JSON.stringify(waitCreate)).not.toContain("The task was accepted");
+
+    // 2. Lineage Run opensteer_task_delegate(mode: "wait") loses tasks right before wait visibility check.
+    const lineageOwner = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: tasksOnly,
+    });
+    const own = await createTask(lineageOwner, f, "delegate-parent");
+    const run = await queuedRun(storeFixture, own);
+    const active = await startPersonalQueuedRunFixture(store, run.id);
+    runScopes["lineage-wait"] = fixtureRunScope({ ...f, ...active, threadId: own });
+    const lineageRun = await runClient(url, "lineage-wait");
+
+    const getAssignment = store.getAssignmentForOwner.bind(store);
+    let assignmentCalls = 0;
+    vi.spyOn(store, "getAssignmentForOwner").mockImplementation(async (...args) => {
+      assignmentCalls += 1;
+      if (assignmentCalls === 2) {
+        await connections.update(f.userId, {
+          connectionId: lineageOwner.id,
+          expectedRevision: 1,
+          grant: { scope: "selected", tasks: false, resources: [] },
+        });
+      }
+      return getAssignment(...args);
+    });
+    const delegated = await lineageRun.callTool({
+      name: "opensteer_task_delegate",
+      arguments: {
+        title: "Delegated wait narrow",
+        message: "Child work",
+        mode: "wait",
+        timeoutMs: 2_000,
+        operationKey: "delegate-wait-narrow",
+      },
+    });
+    vi.restoreAllMocks();
+    expect(delegated).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "outcome_unknown",
+          message: uncertainMutationMessage,
+          next: uncertainMutationNext,
+        },
+      },
+    });
+    expect(JSON.stringify(delegated)).not.toContain("Call again");
+    expect(JSON.stringify(delegated)).not.toContain("not_found");
+    expect(JSON.stringify(delegated)).not.toContain("The task was accepted");
+
+    // 3. Lineage Run opensteer_task_delegate(mode: "wait") retired mid-wait by live connection.update:
+    //    returns committed command receipt or outcome_unknown, never "Call again" or not_found.
+    const liveOwner = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: tasksOnly,
+    });
+    const liveOwn = await createTask(liveOwner, f, "delegate-live-parent");
+    const liveRun = await queuedRun(storeFixture, liveOwn);
+    const liveActive = await startPersonalQueuedRunFixture(store, liveRun.id);
+    runScopes["lineage-live-wait"] = fixtureRunScope({ ...f, ...liveActive, threadId: liveOwn });
+    const liveClient = await runClient(url, "lineage-live-wait");
+
+    const pendingDelegation = liveClient.callTool({
+      name: "opensteer_task_delegate",
+      arguments: {
+        title: "Delegated live retire",
+        message: "Child work",
+        mode: "wait",
+        timeoutMs: 10_000,
+        operationKey: "delegate-live-retire",
+      },
+    });
+    await vi.waitFor(
+      async () => {
+        const rows = await database
+          .selectFrom("delegations")
+          .select("id")
+          .where("parentThreadId", "=", liveOwn)
+          .execute();
+        expect(rows.length).toBeGreaterThan(0);
+      },
+      { timeout: 5_000 },
+    );
+    await commands(storeFixture, f.userId).update(liveOwner.id, {
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
+    const liveResult = await pendingDelegation;
+    expect(JSON.stringify(liveResult)).not.toContain("Call again");
+    expect(JSON.stringify(liveResult)).not.toContain("not_found");
+    expect(JSON.stringify(liveResult)).not.toContain("Delegated live retire");
+    if (liveResult.isError) {
+      const error = (
+        liveResult.structuredContent as {
+          error: { code: string; message: string; next: string | null };
+        }
+      ).error;
+      expect(error.code).toBe("outcome_unknown");
+      expect([
+        uncertainMutationMessage,
+        `The person changed this agent's access. ${uncertainMutationMessage}`,
+      ]).toContain(error.message);
+      expect(error.next).toBe(uncertainMutationNext);
+    } else {
+      expect(liveResult.structuredContent).toEqual({
+        status: "done",
+        result: { type: "thread.start" },
+      });
+    }
+  });
 });

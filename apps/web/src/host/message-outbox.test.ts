@@ -1,3 +1,4 @@
+import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { IDBFactory } from "fake-indexeddb";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,12 @@ import {
   type StoredCommand,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { clientLoginId, createId, ModelSelectionSchema } from "@opensteer/core";
+import {
+  clientLoginId,
+  createId,
+  messageTextPartMaxLength,
+  ModelSelectionSchema,
+} from "@opensteer/core";
 
 import {
   composerDraftKey,
@@ -41,6 +47,43 @@ it("queues an explicit context boundary without compacting the previous session"
   expect(command).toMatchObject({ delivery: "auto", freshContext: true });
   expect(command).not.toHaveProperty("compaction");
 });
+
+it.each(["characters", "bytes"])(
+  "says a message over the limit in %s never left the device",
+  async (limit) => {
+    const dispatch = vi.fn();
+    const outbox = createMessageOutbox({
+      session: controlledClientSession(),
+      storage: createMessageOutboxStorage({
+        read: async () => null,
+        write: vi.fn(),
+        remove: vi.fn(),
+      }),
+      dispatch,
+      drafts: { restore: async () => "restored" },
+    });
+    try {
+      const body =
+        limit === "characters" ? "x".repeat(messageTextPartMaxLength + 1) : "字".repeat(130_000);
+      const send = async () => {
+        const command = sendMessageCommand(createId("thread"), {
+          body,
+          attachments: [],
+          idempotencyKey: "oversized",
+        });
+        await outbox.enqueue(command);
+      };
+      const issue = await send().catch((error: unknown) =>
+        clientIssue(error, { operation: "action", label: "save this message" }),
+      );
+      expect(issue && presentClientIssue(issue).title).toMatch(/not sent.*too long/iu);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(outbox.getSnapshot().messages).toEqual([]);
+    } finally {
+      outbox.dispose();
+    }
+  },
+);
 
 it("persists and sends messages through IndexedDB without Web Locks", async () => {
   vi.stubGlobal("navigator", {});
@@ -561,6 +604,7 @@ describe("Edit's hand-back to the composer draft", () => {
         content: [{ text: "Queued words", type: "text" as const }, file],
         delivery: "queue" as const,
         idempotencyKey: "queued",
+        freshContext: true,
         quotedMessageId,
         threadId,
         execution,
@@ -585,6 +629,7 @@ describe("Edit's hand-back to the composer draft", () => {
       text: "Queued words\n\nNewer draft",
       // The AI it was sent with is its draft's pick again, on the computer the task runs on.
       pick: {
+        freshContext: true,
         accessMode: "approval-required",
         selection: {
           environmentId,

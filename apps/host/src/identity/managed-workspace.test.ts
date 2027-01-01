@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { workspaceStartsAnewHeader } from "@opensteer/control-plane-protocol";
 import { workspaceReturnLabel } from "@opensteer/protocol";
 import { runnerEnrollmentIssuance } from "../agents/runner-authenticator.js";
+import { normalizeHostError } from "../server/http-errors.js";
 import { returnHint } from "../threads/thread-service.js";
 import { managedWorkspaceComputer, managedWorkspaceWake } from "./managed-workspace.js";
 
@@ -33,13 +34,16 @@ const environmentId = createId("environment");
 const run = { id: createId("command"), environmentId, type: "run.execute" } as const;
 const script = { id: createId("command"), environmentId, type: "trigger.execute" } as const;
 const requestId = randomUUID();
+const workspace = {
+  idempotencyKey: "managed-workspace-" + requestId,
+  runnerId: createId("runner"),
+  generation: 7,
+};
 
 function scenario() {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const signal = new AbortController();
-  const enrollment = vi.fn(
-    async (): Promise<string | undefined> => "managed-workspace-" + requestId,
-  );
+  const enrollment = vi.fn(async (): Promise<typeof workspace | undefined> => workspace);
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }));
   const reread = vi.fn();
   const disconnected = vi.fn((_id: typeof environmentId) => true);
@@ -102,6 +106,11 @@ function linkedComputer() {
     mayWake,
     refused,
     startsAnew,
+    waking: (anew) =>
+      computer.waking(
+        { runnerId: row.runnerId, connectionGeneration: Number(row.connectionGeneration) },
+        anew,
+      ),
     runners: {
       isAttached: attached,
       areAgentsStopped: () => false,
@@ -169,6 +178,157 @@ it.each([
     if (expected) expect(changed).toHaveBeenCalledTimes(3);
   },
 );
+
+it("reads a traffic rest for the displayed computer without a wake, and releases it at reset", async () => {
+  const { computer, database, owner, row, fingerprint, fetch, changed } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const headers = { "x-opensteer-workspace-traffic-rest-until": until };
+  fetch.mockResolvedValueOnce(new Response(null, { status: 204, headers }));
+  const read = () => computer.identify(database, owner, true);
+  await read();
+  await setImmediate();
+  expect(await read()).toMatchObject({ environmentId, trafficRestUntil: until });
+  expect(String(fetch.mock.calls[0]?.[0])).toMatch(/\/workspace\/status$/u);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect((await read())?.trafficRestUntil).toBeNull();
+  await setImmediate();
+  expect((await read())?.trafficRestUntil).toBeUndefined();
+  computer.close();
+});
+
+it("ignores a late traffic rest from a previous connection and does not wake an older Account", async () => {
+  const { computer, database, owner, row, fingerprint, fetch } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const late = Promise.withResolvers<Response>();
+  fetch
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const read = () => computer.identify(database, owner, true);
+  expect((await read())?.trafficRestUntil).toBeNull();
+  row.connectionGeneration = "8";
+  computer.attached({ runnerId: row.runnerId, connectionGeneration: 8 });
+  await read();
+  late.resolve(
+    new Response(null, {
+      status: 204,
+      headers: {
+        "x-opensteer-workspace-traffic-rest-until": new Date(Date.now() + 60_000).toISOString(),
+      },
+    }),
+  );
+  await setImmediate();
+  expect(await read()).toEqual({ environmentId, canWake: true });
+  expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    expect.stringMatching(/\/workspace\/status$/u),
+    expect.stringMatching(/\/workspace\/status$/u),
+  ]);
+  computer.close();
+});
+
+it("passes a confirmed traffic deadline with a wake refusal, never inferring it from the notice", async () => {
+  const { computer, database, owner, row, fingerprint, fetch, signal } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const message = "The computer needs to rest.";
+  for (const deadline of ["tomorrow", new Date(0).toISOString(), until]) {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: "unavailable", message } },
+        {
+          status: 503,
+          headers: { "x-opensteer-workspace-traffic-rest-until": deadline },
+        },
+      ),
+    );
+    const reply = await computer
+      .request(owner, environmentId, signal.signal)
+      .catch(normalizeHostError);
+    expect(reply?.error).toMatchObject({
+      code: "runner_offline",
+      reason: "workspace-wake-notice",
+      message,
+    });
+    expect(reply?.error.trafficRestUntil).toBe(deadline === until ? until : undefined);
+  }
+  expect((await computer.identify(database, owner))?.trafficRestUntil).toBe(until);
+  computer.attached({ runnerId: row.runnerId, connectionGeneration: 8 });
+  expect((await computer.identify(database, owner))?.trafficRestUntil).toBeUndefined();
+  computer.close();
+});
+
+function trafficRest(until: string) {
+  return Response.json(
+    { error: { code: "unavailable", message: "The computer needs to rest." } },
+    { status: 503, headers: { "x-opensteer-workspace-traffic-rest-until": until } },
+  );
+}
+
+it.each(["queue", "watch"])(
+  "replaces an accepted wake with a confirmed traffic rest on the next %s retry",
+  async (source) => {
+    const { computer, database, owner, row, fingerprint, fetch, signal, reread, changed, refused } =
+      linkedComputer();
+    row.requestFingerprint = fingerprint(300);
+    const read = () => computer.identify(database, owner, true);
+    const watch = () => computer.wakeWatch(environmentId, signal.signal, async () => owner);
+    const pending = () => computer.onPending([run], signal.signal);
+    reread.mockImplementation(pending);
+    if (source === "queue") pending();
+    else expect(await watch()).toBe(30_000);
+    await setImmediate();
+    const wake = (await read())?.workspaceReturn;
+    expect(wake?.reason).toBe("waking");
+    await vi.advanceTimersByTimeAsync(5_000);
+    changed.mockClear();
+
+    const until = new Date(Date.now() + 120_000).toISOString();
+    fetch.mockResolvedValueOnce(trafficRest(until));
+    await vi.advanceTimersByTimeAsync(25_000);
+    if (source === "watch") expect(await watch()).toBe(30_000);
+    await setImmediate();
+    expect(await read()).toEqual({ environmentId, canWake: true, trafficRestUntil: until });
+    expect(await computer.workspaceFor(owner)).toBeUndefined();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(refused).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    if (source === "watch") expect(await watch()).toBe(30_000);
+    await setImmediate();
+    expect((await read())?.workspaceReturn).toMatchObject({
+      reason: "waking",
+      expiresAt: wake?.expiresAt,
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    signal.abort();
+    computer.close();
+  },
+);
+
+it("ignores a queued traffic reply after a newer connection starts waking", async () => {
+  const { computer, database, owner, row, fingerprint, fetch, signal, changed } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  computer.waking({ runnerId: row.runnerId, connectionGeneration: 7 }, false);
+  const late = Promise.withResolvers<Response>();
+  fetch.mockReturnValueOnce(late.promise);
+  computer.onPending([run], signal.signal);
+  await setImmediate();
+  expect(fetch).toHaveBeenCalledOnce();
+  row.connectionGeneration = "8";
+  const next = { runnerId: row.runnerId, connectionGeneration: 8 };
+  computer.attached(next);
+  computer.waking(next, false);
+  late.resolve(trafficRest(new Date(Date.now() + 60_000).toISOString()));
+  await setImmediate();
+  expect(changed).not.toHaveBeenCalled();
+  expect((await computer.identify(database, owner, true))?.workspaceReturn?.reason).toBe("waking");
+  signal.abort();
+  computer.close();
+});
 
 it("measures the wake from the first acceptance, including a later cold start", async () => {
   const { computer, database, owner, row, fingerprint, fetch } = linkedComputer();
@@ -502,7 +662,7 @@ it.each([undefined, "bootstrap-main", "managed-workspace-bad", randomUUID()])(
   "ignores absent or unrelated enrollment %s",
   async (key) => {
     const { wake, signal, fetch, reread, enrollment } = scenario();
-    enrollment.mockResolvedValueOnce(key);
+    enrollment.mockResolvedValueOnce(key ? { ...workspace, idempotencyKey: key } : undefined);
     wake([script], signal.signal);
     await setImmediate();
     await vi.advanceTimersByTimeAsync(90_000);
@@ -528,7 +688,7 @@ it("does not hold back a wake behind queued work that may not wake the computer"
 
 it("reads the queue again at once for a task queued while housekeeping was looked at", async () => {
   const { wake, signal, fetch, reread, enrollment } = scenario();
-  const lookup = Promise.withResolvers<string | undefined>();
+  const lookup = Promise.withResolvers<typeof workspace | undefined>();
   enrollment.mockImplementationOnce(() => lookup.promise);
   wake([script], signal.signal);
   wake([script, run], signal.signal);
@@ -607,12 +767,12 @@ it("asks every 30 seconds until the computer is there", async () => {
 
 it("cancels an in-flight lookup if the queue clears, including its scheduled retry", async () => {
   const { wake, signal, fetch, reread, enrollment } = scenario();
-  const blocked = Promise.withResolvers<string>();
+  const blocked = Promise.withResolvers<typeof workspace>();
   enrollment.mockImplementationOnce(() => blocked.promise);
   for (let i = 0; i < 50; i++) wake([run], signal.signal);
   expect(enrollment).toHaveBeenCalledTimes(1);
   wake([], signal.signal);
-  blocked.resolve("managed-workspace-" + requestId);
+  blocked.resolve(workspace);
   await setImmediate();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(fetch).not.toHaveBeenCalled();

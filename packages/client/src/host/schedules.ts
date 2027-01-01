@@ -17,6 +17,7 @@ import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { conversationName } from "./conversation-presentation.js";
 import { taskMark, threadMark, type TaskMark } from "./task-marks.js";
 import {
+  automationReplyOutcome,
   describeEvent,
   describeRepeating,
   formatFullMoment,
@@ -63,7 +64,9 @@ export interface ScheduleDetail {
     readonly error: string | null;
     readonly outcome: string;
     readonly output: string | null;
-    readonly replies: readonly TriggerDetail["downstreamRuns"][number][];
+    readonly replies: readonly (TriggerDetail["downstreamRuns"][number] & {
+      readonly outcome: string;
+    })[];
   }[];
 }
 export type ScheduleState<T> = ClientReadState<T> & { readonly error: string | null };
@@ -157,19 +160,28 @@ export function scheduleDetail(
     item: scheduleItem(summary, snapshot, detail.anchorThread),
     definition: detail,
     occurrences: detail.occurrences.map((occurrence) => {
-      const replies = detail.downstreamRuns.filter((reply) => reply.occurrenceId === occurrence.id);
-      const reply = replies[0];
+      const replies = detail.downstreamRuns
+        .filter((reply) => reply.occurrenceId === occurrence.id)
+        .map((reply) => ({
+          ...reply,
+          outcome: automationReplyOutcome(conversationName(reply.threadTitle), reply.run.status),
+        }));
+      // Only a single task can stand in for the script's successful outcome.
+      const reply = replies.length === 1 ? replies[0] : undefined;
       return {
         occurrence,
         replies,
         error: triggerOccurrenceErrorMessage(occurrence.error),
-        outcome: runOutcome(
-          occurrence,
-          reply ? conversationName(reply.threadTitle) : null,
-          reply?.run.status ?? null,
-          now,
-          snapshot.environments,
-        ),
+        outcome:
+          replies.length > 1 && occurrence.status === "succeeded"
+            ? "Script finished"
+            : runOutcome(
+                occurrence,
+                reply ? conversationName(reply.threadTitle) : null,
+                reply?.run.status ?? null,
+                now,
+                snapshot.environments,
+              ),
         output: runOutput(occurrence),
       };
     }),

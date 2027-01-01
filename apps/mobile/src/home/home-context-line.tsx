@@ -25,6 +25,7 @@ export function homeComputerStatus(
   computer: ExecutionComputer | null,
   connection: "offline" | "ready",
 ): HomeComputerStatus | null {
+  if (connection === "ready" && computer?.trafficRestUntil !== undefined) return null;
   if (connection === "ready" && computer && wakesForTask(computer))
     return { label: "Asleep", dot: color.mutedDim };
   if (connection === "offline" || computer?.online === false)

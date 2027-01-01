@@ -18,6 +18,7 @@ import {
   engineUpdatesAllowed,
   formatCatalogCheckedAge,
   formatCatalogFreshnessLabel,
+  isDefaultAccount,
   normalizeAccountUrl,
   shortEngineVersion,
   type EngineGroup,
@@ -507,6 +508,55 @@ describe("an AI engine row's actions", () => {
   const labels = (actions: ReturnType<typeof aiEngineActions>) => ({
     menu: actions.menu.map(({ id }) => id),
     primary: actions.primary?.id ?? null,
+  });
+
+  it("keeps the included account managed even when the catalog is missing or stale", () => {
+    const own = { ...profile, driverKind: "pi", sourceId: "anthropic", isDefault: false };
+    const input = { environment, catalog: undefined, setupOpenable: true };
+    const managed = { ...own, includedAi: "managed" as const };
+    for (const catalog of [undefined, preparing, ready([model("sample")])]) {
+      const actions = aiEngineActions({ ...input, catalog, profile: managed });
+      expect(labels(actions)).toEqual({ menu: [], primary: null });
+    }
+    expect(labels(aiEngineActions({ ...input, profile: own })).menu).toEqual([
+      "refresh-models",
+      "make-default",
+      "rename",
+      "toggle-enabled",
+      "remove",
+    ]);
+  });
+
+  it("offers Turn off once the included account ends, even offline, and never Turn on", () => {
+    const ended = {
+      ...profile,
+      driverKind: "pi",
+      sourceId: "anthropic",
+      includedAi: "ended" as const,
+    };
+    const input = { environment, profile: ended, catalog: undefined, setupOpenable: true };
+    const actions = (changes: Partial<Parameters<typeof aiEngineActions>[0]>) =>
+      aiEngineActions({ ...input, ...changes });
+    expect(labels(actions({}))).toEqual({ menu: ["toggle-enabled", "remove"], primary: null });
+    expect(isDefaultAccount(ended)).toBe(false);
+    expect(
+      aiAccountsSummary({ ...environment, harnessCatalogs: [ready([model("sample")])] }, [ended])
+        .label,
+    ).toBe("No accounts connected");
+    expect(actions({ environment: { ...environment, connected: false } }).menu).toEqual([
+      { id: "toggle-enabled", label: "Turn off" },
+    ]);
+    expect(labels(actions({ profile: { ...ended, enabled: false } })).menu).toEqual(["remove"]);
+    expect(labels(actions({ profile: { ...ended, includedAi: "removable" } })).menu).toEqual([
+      "remove",
+    ]);
+    expect(
+      actions({ environment: { ...environment, harnessAuthenticationAllowed: false } }).menu,
+    ).toEqual([]);
+    expect(
+      aiEngineAccountRow({ ...input, engineName: "Pi", source: null, unavailableReason: null })
+        .line,
+    ).toMatch(/included ai.*(ended|unavailable)/i);
   });
 
   it("offers sign-in after a provider refusal even if the local catalog is ready", () => {

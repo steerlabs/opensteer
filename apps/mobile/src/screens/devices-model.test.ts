@@ -16,7 +16,7 @@ vi.mock("../phone-setup/phone-membership.js", () => ({
 }));
 
 const macHome: HomeKindFact = { kind: "mac", from: "exposure" };
-const common = { home: macHome, deploymentName: "Opensteer", live: true };
+const common = { home: macHome, offerApps: true, deploymentName: "Opensteer", live: true };
 const flat = (sections: ReturnType<typeof deviceListSections>) =>
   sections.map((section) => ({
     title: section.title,

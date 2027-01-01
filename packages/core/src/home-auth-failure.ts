@@ -1,6 +1,7 @@
 import { harnessUsageLimitFailureCode } from "./models.js";
 
 const signedOutFailureCodes = new Set([
+  "authentication_failed",
   "authentication_required",
   "auth_required",
   "auth_expired",
@@ -9,7 +10,6 @@ const signedOutFailureCodes = new Set([
   "unauthorized",
   "token_expired",
   "session_expired",
-  "invalid_api_key",
   "not_signed_in",
 ]);
 
@@ -28,6 +28,11 @@ const signedOutMessagePattern =
 export function classifyHomeAuthFailure(code: string, message: string): "signed-out" | null {
   if (code === harnessUsageLimitFailureCode) return null;
   const normalizedCode = code.trim().toLowerCase().replaceAll("-", "_");
+  // A refused key needs replacement and a resend. A temporary service
+  // failure can be retried. Neither should queue work behind a sign-in,
+  // even when the provider's text mentions authentication.
+  if (normalizedCode === "invalid_api_key" || /^api_error_5\d\d$/u.test(normalizedCode))
+    return null;
   // Older ACP Runners replaced the refusal code at both session start and prompt time.
   if (
     signedOutFailureCodes.has(normalizedCode) ||

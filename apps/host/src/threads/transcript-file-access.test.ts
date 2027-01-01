@@ -1,7 +1,14 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createId, ThreadIdSchema, UserIdSchema, type RunnerId } from "@opensteer/core";
+import { setImmediate } from "node:timers/promises";
+import {
+  createId,
+  OpensteerError,
+  ThreadIdSchema,
+  UserIdSchema,
+  type RunnerId,
+} from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AttachmentService } from "../attachments/attachment-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
@@ -24,7 +31,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setupTwoComputers() {
+async function setupTwoComputers(computer = { ready: true }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-link-rules-")));
   const homePath = join(root, "home");
   const formerHomePath = join(root, "former-home");
@@ -63,10 +70,16 @@ async function setupTwoComputers() {
       request: Parameters<typeof homeTransport.transport.requestHomeFile>[1],
       signal: AbortSignal,
       bind: Parameters<typeof homeTransport.transport.requestHomeFile>[3],
-    ) =>
-      id === awayRunnerId
-        ? awayTransport.transport.requestHomeFile(id, request, signal, bind)
-        : homeTransport.transport.requestHomeFile(id, request, signal, bind),
+    ) => {
+      if (id === awayRunnerId)
+        return awayTransport.transport.requestHomeFile(id, request, signal, bind);
+      if (!computer.ready)
+        throw new OpensteerError({
+          code: "folder_unavailable",
+          message: "Agent home is not ready on the Home computer",
+        });
+      return homeTransport.transport.requestHomeFile(id, request, signal, bind);
+    },
   );
   const wake = vi.fn(async (runnerId: RunnerId) => {
     if (runnerId === homeRunnerId && !homeOnline) {
@@ -130,6 +143,7 @@ async function setupTwoComputers() {
     authorizeMedia: async () => true,
     dataDirectory: join(root, "host"),
     deploymentId: createId("deployment"),
+    homeReady: (id) => (id === homeRunnerId && homeOnline ? computer.ready : undefined),
     wake,
   });
   cleanups.push(async () => {
@@ -154,6 +168,80 @@ async function setupTwoComputers() {
     wake,
   };
 }
+
+it.each([true, false])(
+  "waits for Agent home after connecting before opening a file (asleep: %s)",
+  async (asleep) => {
+    const home = { ready: false };
+    const f = await setupTwoComputers(home);
+    f.setHomeOnline(!asleep);
+    const open = (path: string) =>
+      f.files.open({ threadId: homeThreadId, source: { kind: "path", path } }, actor);
+    const resolveFile = vi.spyOn(TranscriptFileAccess.prototype, "resolve");
+    const opening = open("home-only.txt");
+    await setImmediate();
+    expect(f.wake).toHaveBeenCalledOnce();
+    expect(f.requestHomeFile).not.toHaveBeenCalled();
+    home.ready = true;
+    await expect(opening).resolves.toMatchObject({
+      status: "ok",
+      preview: { kind: "text", text: "home only" },
+    });
+    expect(resolveFile).toHaveBeenCalledTimes(2);
+    expect(f.requestHomeFile.mock.calls.map(([, request]) => request.type)).toEqual([
+      "host.home-files.resolve",
+      "host.home-files.read",
+    ]);
+    await expect(open("gone.txt")).resolves.toEqual({ status: "unavailable" });
+  },
+);
+
+it("waits for an explicit download, never for a link shown in the transcript", async () => {
+  const home = { ready: true };
+  const f = await setupTwoComputers(home);
+  const source = { kind: "path" as const, path: "out/report.md" };
+  const threadId = homeFolderThreadId;
+  const file = await f.files.open({ threadId, source }, actor);
+  if (file.status !== "ok") throw new Error("Expected a file in the task folder");
+  home.ready = false;
+  f.wake.mockClear();
+  expect(await f.access.resolveMany([source], { userId: owner, threadId })).toEqual([null]);
+  expect(f.wake).not.toHaveBeenCalled();
+
+  f.requestHomeFile.mockClear();
+  const download = f.files.content({ threadId, resource: file.resource }, actor);
+  await setImmediate();
+  expect(f.requestHomeFile).not.toHaveBeenCalled();
+  home.ready = true;
+  expect(Buffer.from((await download).bytes).toString()).toBe("project report");
+  expect(f.requestHomeFile).toHaveBeenCalledOnce();
+});
+
+it("allows cancellation and a retry if Agent home never becomes ready", async () => {
+  const f = await setupTwoComputers({ ready: false });
+  const input = {
+    threadId: homeFolderThreadId,
+    source: { kind: "path" as const, path: "out/report.md" },
+  };
+  vi.useFakeTimers();
+  try {
+    const first = new AbortController();
+    const cancelled = f.files.open(input, actor, first.signal);
+    const waiting = f.files.open(input, actor, new AbortController().signal);
+    const timeout = expect(waiting).rejects.toMatchObject({
+      code: "timeout",
+      retryable: true,
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    first.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await timeout;
+    expect(f.requestHomeFile).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("never falls back to Agent home or wakes the Home computer when reading for a task on another computer", async () => {
   const f = await setupTwoComputers();

@@ -1,6 +1,7 @@
 import {
   includedProfile,
   managesIncluded,
+  type IncludedAccount,
   type Policy as IncludedPolicy,
 } from "./agents/included-ai.js";
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
@@ -548,6 +549,7 @@ export interface HostServerDependencies {
   /** The main computer is about to take over what followed it (`FollowingWork.takingOver`). */
   readonly takingOver?: () => boolean;
   readonly includedPolicy?: (id: string) => IncludedPolicy;
+  readonly includedAccount?: (id: string) => IncludedAccount;
   readonly aiCatalogPending?: (id?: string) => boolean;
   /** Makers whose plan nobody can newly sign in to on this Home's Cloud Computer now. */
   readonly aiPlansOff?: () => readonly string[];
@@ -2090,6 +2092,8 @@ export async function createHostServer(
       const existing = await dependencies.store.listHarnessCatalogs(
         [environmentId],
         targetHarnesses.map((entry) => entry.id),
+        // It drops a record that is not ready: one that only waits for its lease is kept.
+        { recorded: true },
       );
       const existingById = new Map(existing.map((record) => [record.harnessInstanceId, record]));
       // Non-forced environment-wide revalidation (e.g. picker open) respects the
@@ -5896,7 +5900,10 @@ async function assertSetupMethodAvailable(
   target: Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>,
   selection: { readonly connectionSlot?: string; readonly methodId?: string } = {},
 ) {
-  const catalog = await store.getHarnessCatalog(target.environment.id, target.harness.id);
+  const catalog = await store.getHarnessCatalog(target.environment.id, target.harness.id, {
+    // A plan's sign-in that is off is still found here, for its refusal to say so.
+    recorded: true,
+  });
   const slotMethods =
     catalog?.setupMethods.filter(
       (method) =>

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState, mockIphoneRunnerId } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { homeOff } from "./home-off.test-support.js";
@@ -88,6 +88,7 @@ vi.mock("./add-device-guide.js", () => ({
   addDeviceGuideSections: state.guide,
 }));
 vi.mock("./deployment-gate.js", () => ({
+  useAttachedHost: () => state.host,
   DeploymentGate: () => {
     state.gate = true;
     return null;
@@ -95,11 +96,12 @@ vi.mock("./deployment-gate.js", () => ({
 }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
-    if (props.sections.some(({ key }) => key === "main")) state.page = props;
+    if (props.sections.some(({ key }) => key === "main" || key === "ready")) state.page = props;
     return null;
   },
 }));
 const { DevicesSettingsController } = await import("./settings-devices-controller.js");
+const { SettingsSetupScreen } = await import("./settings-setup.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 afterEach(() => {
@@ -120,6 +122,7 @@ async function render(
   home: HomeKindFact,
   run: () => Promise<void>,
   patch: (snapshot: HostSnapshot) => Partial<HostSnapshot> = () => ({}),
+  page = <DevicesSettingsController />,
 ) {
   const host = new MockHostClient({ latencyMs: 0 });
   host.connection.start();
@@ -133,7 +136,7 @@ async function render(
   state.home = home;
   const root = createRoot(document.createElement("div"));
   try {
-    await act(async () => root.render(<DevicesSettingsController />));
+    await act(async () => root.render(page));
     await vi.waitFor(() => expect(state.page).not.toBeNull());
     await run();
   } finally {
@@ -219,6 +222,97 @@ it("draws the main computer once its row can open, not from its name alone", asy
       machines: [],
       loadedResources: loadedResources.filter((kind) => kind !== "machine"),
     }),
+  );
+});
+
+const cloudWithoutMac = ({ identityConfig, machines }: HostSnapshot): Partial<HostSnapshot> => ({
+  identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+  machines: machines.filter((machine) => machine.kind !== "computer"),
+});
+
+it("also omits device offers from Setup on a Cloud Computer without a Mac", async () => {
+  await render(
+    { kind: "cloud", from: "home" },
+    async () => {
+      expect(section("ready")?.rows.length).toBeGreaterThan(0);
+      expect(section("moreDevices")).toBeUndefined();
+      expect(
+        state
+          .page!.sections.flatMap((s) => s.rows)
+          .map(label)
+          .join(" "),
+      ).not.toContain("Add your Mac");
+    },
+    cloudWithoutMac,
+    <SettingsSetupScreen route={{ params: { deploymentId: "dep_fixture" } }} />,
+  );
+});
+
+it.each(["needs-setup", "finish-setup", "elsewhere"])(
+  "offers the website instead of setting up or moving this phone to a Cloud Computer without a Mac (%s)",
+  async (membership) => {
+    state.membership = { state: membership, deploymentName: "Studio" };
+    if (membership === "elsewhere")
+      state.enrollment = { state: "enrolled", deploymentId: "dep_studio", runnerId: "rnr_other" };
+    await render(
+      { kind: "cloud", from: "home" },
+      async () => {
+        const rows = state.page!.sections.flatMap((candidate) => candidate.rows);
+        expect(rows.map(label).join("\n")).not.toMatch(/Finish setting up|Use it here instead/u);
+        expect(rows.some((row) => row.key === "this-phone")).toBe(false);
+        expect(section("main")?.footer?.text).toBe("Please use the website for now.");
+      },
+      cloudWithoutMac,
+    );
+  },
+);
+
+it("offers Add and phone setup on a Cloud Computer with only an offline Mac", async () => {
+  state.membership = { state: "needs-setup" };
+  await render(
+    { kind: "cloud", from: "home" },
+    async () => {
+      expect(state.bar).toEqual({ plus: "Add a device" });
+      const phone = section("others")?.rows.find((row) => row.key === "this-phone");
+      if (phone?.kind !== "button") throw new Error("Missing phone setup");
+      await act(async () => phone.onPress());
+      expect(state.navigated).toEqual([
+        { route: "SetUpPhone", params: { deploymentId: "dep_fixture" } },
+      ]);
+    },
+    ({ identityConfig, machines, environments }) => ({
+      identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+      machines: machines.filter((m) => m.kind !== "computer" || m.status === "offline"),
+      environments: environments.map((env) => ({ ...env, guestComputer: true as const })),
+    }),
+  );
+});
+
+it("keeps enrolled phone controls but offers no Mac or phone guide on a Cloud Computer without a Mac", async () => {
+  state.membership = { state: "ready" };
+  state.enrollment = {
+    state: "enrolled",
+    deploymentId: "dep_fixture",
+    runnerId: mockIphoneRunnerId,
+  };
+  await render(
+    { kind: "cloud", from: "home" },
+    async () => {
+      expect(state.bar).toMatchObject({ headerRight: undefined });
+      expect(section("main")?.rows).toHaveLength(1);
+      expect(state.guide).not.toHaveBeenCalled();
+      const phone = section("others")?.rows.find((row) => row.key === mockIphoneRunnerId);
+      if (phone?.kind !== "button") throw new Error("Missing enrolled phone");
+      expect(phone.detail).toContain("This device");
+      await act(async () => phone.onPress());
+      expect(state.navigated).toEqual([
+        {
+          route: "SettingsDeviceDetail",
+          params: { deploymentId: "dep_fixture", machineId: mockIphoneRunnerId },
+        },
+      ]);
+    },
+    cloudWithoutMac,
   );
 });
 

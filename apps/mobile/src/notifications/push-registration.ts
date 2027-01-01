@@ -165,6 +165,7 @@ export class PushRegistration {
 
   #detachToken: (() => void) | null = null;
   #file: PushStateFile | null = null;
+  #registrationWritten = false;
   #announcedDuringRead: string | null = null;
   #knownToken: string | null = null;
   #readingToken = false;
@@ -359,7 +360,7 @@ export class PushRegistration {
       this.#publishFailure(file, "This phone could not register for notifications.");
       return;
     }
-    const stored = await this.#write({ ...file, registered: desired });
+    const stored = await this.#write({ ...file, registered: desired }, "refresh");
     this.#publish(stored, "registered");
   }
 
@@ -412,12 +413,29 @@ export class PushRegistration {
     );
   }
 
-  async #write(file: PushStateFile): Promise<PushStateFile> {
+  async #matchesOnDisk(content: string): Promise<boolean> {
+    const { privateFiles, filePath } = this.#options;
+    try {
+      const stored = await privateFiles.readFile(filePath, maximumStateFileBytes);
+      if (stored === null) return false;
+      const bytes = new TextEncoder().encode(content);
+      return stored.length === bytes.length && stored.every((byte, i) => byte === bytes[i]);
+    } catch {
+      // An inconclusive read must still attempt the normal atomic replacement.
+      return false;
+    }
+  }
+
+  async #write(file: PushStateFile, kind: "save" | "refresh" = "save"): Promise<PushStateFile> {
     const parsed = PushStateFileSchema.parse(file);
-    await this.#options.privateFiles.writeFileAtomic(
-      this.#options.filePath,
-      JSON.stringify(parsed),
-    );
+    const content = JSON.stringify(parsed);
+    // Only a successful registration write this launch allows a comparison.
+    // The cached file alone cannot tell us if the file was deleted or replaced.
+    if (kind !== "refresh" || !this.#registrationWritten || !(await this.#matchesOnDisk(content))) {
+      this.#registrationWritten = false;
+      await this.#options.privateFiles.writeFileAtomic(this.#options.filePath, content);
+      this.#registrationWritten = kind === "refresh";
+    }
     this.#file = parsed;
     return parsed;
   }

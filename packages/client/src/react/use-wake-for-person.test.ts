@@ -77,6 +77,25 @@ it("starts a sleeping computer once as the person opens a task there", async () 
   expect(wake.mock.calls).toEqual([[{ environmentId }]]);
 });
 
+it("holds a person's wake during the first status read, and discards it on a confirmed rest", async () => {
+  press(true);
+  const checking = { ...asleep, trafficRestUntil: null, detail: "Checking computer…" };
+  await show("thr_1", checking);
+  expect(wake).not.toHaveBeenCalled();
+  await show("thr_1", {
+    ...checking,
+    trafficRestUntil: "2099-01-08T00:00:00Z",
+    detail: "Traffic limit",
+  });
+  await act(async () => write());
+  await show("thr_1", asleep);
+  expect(wake).not.toHaveBeenCalled();
+  await show("thr_2", checking);
+  expect(wake).not.toHaveBeenCalled();
+  await show("thr_2", asleep);
+  expect(wake).toHaveBeenCalledOnce();
+});
+
 it("lets a computer fall asleep under an open task that the person is clicking in", async () => {
   press(true);
   // The page names a computer that is up only where there are several.
@@ -164,6 +183,31 @@ it("formats an Account traffic rest wake notice with local time", async () => {
   expect(waking).toBe(false);
   expect(notice).toBe(localTrafficReset(message));
   expect(notice).toContain("your time (2027-01-08 00:00 UTC)");
+});
+
+it("offers no retry for a confirmed traffic rest until reset, even before the next Home snapshot", async () => {
+  vi.useFakeTimers();
+  const state: { view: ReturnType<typeof useWorkspaceWake> } = { view: null };
+  function Picker() {
+    state.view = useWorkspaceWake(client, asleep, environmentId, scopeKey);
+    return null;
+  }
+  const trafficRestUntil = new Date(Date.now() + 60_000).toISOString();
+  const error = {
+    code: "runner_offline",
+    reason: "workspace-wake-notice",
+    message: "Please wait.",
+    trafficRestUntil,
+  };
+  await act(async () => root.render(createElement(Picker)));
+  wake.mockResolvedValueOnce({ ok: false, error });
+  await act(async () => state.view?.action?.run());
+  expect(state.view?.message).toMatch(/traffic.*until/iu);
+  expect(state.view?.action).toBeUndefined();
+  expect(state.view?.onWrite).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.view?.action?.label).toBe("Wake Linux");
+  expect(wake).toHaveBeenCalledOnce();
 });
 
 it("ignores raw failure text from an unknown wake error", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ThreadMessagePage } from "@opensteer/protocol";
 import {
   formatRelativeTime,
@@ -30,7 +30,7 @@ interface ThreadFindProps {
    * reader to it. The caller owns scrolling, highlighting and stopping
    * tail-follow, because only it knows where the transcript is rendered.
    */
-  readonly onJump: (messageId: string) => Promise<void>;
+  readonly onJump: (messageId: string, phrase: string) => Promise<void>;
   readonly threadId: string;
 }
 
@@ -47,28 +47,32 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
   const [jumpingId, setJumpingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const searchVersion = useRef(0);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
-  // A new conversation is a new search; results from another one must never
-  // offer a jump into a transcript they do not belong to.
-  useEffect(() => {
-    setQuery("");
+  // Results and the Older matches cursor belong to one query in one task.
+  const resetSearch = useCallback((value: string) => {
+    searchVersion.current++;
+    setQuery(value);
     setResults(null);
     setNextBefore(null);
+    setSearching(false);
+    setJumpingId(null);
     setError(null);
-  }, [threadId]);
+  }, []);
+
+  useLayoutEffect(() => resetSearch(""), [threadId, resetSearch]);
 
   const runSearch = async (before?: string) => {
     const trimmed = query.trim();
-    if (!trimmed) {
-      setResults(null);
-      setNextBefore(null);
-      return;
-    }
+    if (!trimmed) return;
+    // Enter can start another request even for the same text.
+    const version = ++searchVersion.current;
     setSearching(true);
+    setJumpingId(null);
     setError(null);
     const outcome = await runAction(client, {
       label: "search this task",
@@ -81,6 +85,7 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
           ...(before ? { before } : {}),
         }),
     });
+    if (version !== searchVersion.current) return;
     setSearching(false);
     if (outcome.kind !== "confirmed") {
       setError(outcomeWords(outcome));
@@ -99,14 +104,16 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
   };
 
   const jump = async (messageId: string) => {
+    const version = searchVersion.current;
     setJumpingId(messageId);
     setError(null);
     const outcome = await runAction(client, {
       label: "open this message",
       done: "opened",
       happened: "this message opened",
-      execute: () => onJump(messageId),
+      execute: () => onJump(messageId, searchQuery(query).join(" ")),
     });
+    if (version !== searchVersion.current) return;
     setJumpingId(null);
     setError(outcomeWords(outcome));
   };
@@ -143,7 +150,7 @@ export function ThreadFind({ client, onClose, onJump, threadId }: ThreadFindProp
           aria-label="Find in conversation"
           className="text-input"
           maxLength={queryLimit}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => resetSearch(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -218,8 +225,40 @@ function excerpt(message: FoundMessage, words: readonly string[]): string {
   const text = messageText(message.content).replaceAll(/\s+/gu, " ").trim();
   if (text.length === 0) return "(attachment only)";
   if (text.length <= 180) return text;
-  const hit = matchSearch([{ text: searchText(text), weight: 1 }], words)?.ranges[0];
+  // Try the words together first. The Host can also find them far apart.
+  const fields = [{ text: searchText(text), weight: 1 }];
+  const phrase = words.length > 1 ? matchSearch(fields, [words.join(" ")]) : null;
+  const hit = (phrase ?? matchSearch(fields, words))?.ranges[0];
   if (!hit || hit.end <= 179) return `${text.slice(0, 179)}…`;
   const from = Math.min(Math.max(0, hit.start - 40), text.length - 179);
   return text.length - from <= 179 ? `…${text.slice(from)}` : `…${text.slice(from, from + 178)}…`;
+}
+
+/** Measure the rendered words, even when a single paragraph is taller than the pane. */
+export function centerFindPassage(scroller: HTMLElement, message: HTMLElement, phrase: string) {
+  const text = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  for (let node = text.nextNode(); node; node = text.nextNode()) {
+    if (!node.parentElement?.closest(".md-prose, .input-card__plain")) continue;
+    const source = node.textContent ?? "";
+    const fields = [{ text: searchText(source.replaceAll(/\s+/gu, " ")), weight: 1 }];
+    const hit = matchSearch(fields, [phrase])?.ranges[0];
+    if (!hit) continue;
+    // The excerpt and browser collapse whitespace. A Range needs the original offsets.
+    let { start, end } = hit;
+    for (const run of source.matchAll(/\s{2,}/gu)) {
+      if (run.index >= end) break;
+      const extra = run[0].length - 1;
+      if (run.index < start) start += extra;
+      end += extra;
+    }
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const box = range.getBoundingClientRect();
+    if (!box.height) continue;
+    scroller.scrollTop +=
+      box.top - scroller.getBoundingClientRect().top + (box.height - scroller.clientHeight) / 2;
+    return true;
+  }
+  return false;
 }

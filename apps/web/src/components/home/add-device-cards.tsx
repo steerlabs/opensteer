@@ -1,4 +1,9 @@
-import { hostsDeployment, isPhoneMachine, isServiceMachine } from "@opensteer/client/computers";
+import {
+  hostsDeployment,
+  isPhoneMachine,
+  isServiceMachine,
+  shouldOfferDeviceApps,
+} from "@opensteer/client/computers";
 import { companyRefuses, unwrapRpcResult } from "@opensteer/client/host";
 import type { AuthSessionSummary } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
@@ -58,12 +63,16 @@ export function AddDeviceCards() {
   const held = useSignInInvitePending();
   const [connecting, setConnecting] = useState(false);
   const offerAgent = !held && !companyRefuses(snapshot.company, "agents");
+  const offerApps = shouldOfferDeviceApps(snapshot);
   const refused = {
     mac: companyRefuses(snapshot.company, "computers"),
     phone: companyRefuses(snapshot.company, "phones"),
   };
   const offered =
-    snapshot.identityConfig?.portalOrigin != null && !held && !(refused.mac && refused.phone);
+    offerApps === true &&
+    snapshot.identityConfig?.portalOrigin != null &&
+    !held &&
+    !(refused.mac && refused.phone);
   const sessions = useSessions(offered && !snapshot.machines.some(isPhoneMachine));
   const offers = offered ? addDeviceOffers({ machines: snapshot.machines, sessions }) : [];
   // A phone that signs in while the card shows ends it; Devices only says so on its next read.
@@ -72,6 +81,7 @@ export function AddDeviceCards() {
     (kind) => refused[kind] === null && (kind !== "phone" || newPhone === null),
   );
   const [adding, setAdding] = useState<Kind | null>(null);
+  if (adding && !offerApps) setAdding(null);
   const homeName =
     snapshot.machines.find(hostsDeployment)?.name ??
     snapshot.identityConfig?.deployment.name ??
@@ -110,7 +120,7 @@ export function AddDeviceCards() {
       {connecting ? (
         <ConnectAgentHere client={hostClient} onClose={() => setConnecting(false)} />
       ) : null}
-      {adding ? (
+      {adding && offerApps ? (
         <AddDeviceDialog
           homeName={homeName}
           initial={adding === "phone" ? "phone" : null}

@@ -11,7 +11,7 @@ import { localTrafficReset } from "./cloud-computer-copy.js";
 import { DeviceIdSchema, resolveHostHomeKind } from "@opensteer/core";
 import type { HostSnapshot } from "../host/client.js";
 import { canRespondToRequests } from "../host/host-connection.js";
-import { hostsDeployment } from "./computers.js";
+import { hostsDeployment, shouldOfferDeviceApps } from "./computers.js";
 import { lendsOnlyItsBrowser } from "@opensteer/protocol";
 import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
@@ -505,13 +505,13 @@ function cloudTurnsOff(cloud: CloudComputerView | null): string {
 }
 
 export function runAgentsHere(
-  snapshot: Pick<HostSnapshot, "identityConfig" | "machines" | "mainComputer">,
+  snapshot: Pick<HostSnapshot, "identityConfig" | "machines" | "mainComputer" | "loadedResources">,
   machineId: string,
   /** The Cloud Computer it leaves, where the app knows it. */
   cloud: CloudComputerView | null = null,
 ): RunAgentsHereView | null {
   const status = snapshot.mainComputer;
-  if (status?.state !== "ok" || status.change) return null;
+  if (status?.state !== "ok" || status.change || !shouldOfferDeviceApps(snapshot)) return null;
   const machine = snapshot.machines.find(({ id }) => id === machineId);
   const device = machine && mainComputerDevices([machine])[0];
   if (!device) return null;

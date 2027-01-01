@@ -289,6 +289,33 @@ it("starts a sleeping Cloud Computer on a click in the box and sends the task at
   await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
+it("explains a traffic rest before a press and does not wake on opening or writing", async () => {
+  const wake = vi
+    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
+  await mount("/", {
+    hostClient(source) {
+      const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
+      main.managedWorkspace = true;
+      main.can = { executeTasks: true, wakeWorkspace: true };
+      main.trafficRestUntil = "2099-01-08T00:00:00Z";
+      source.setEnvironmentConnected(main.id, false);
+      Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+        configurable: true,
+        value: wake,
+      });
+      return source;
+    },
+  });
+  const field = await until("no composer", () => composerField(document.body));
+  expect(document.body.textContent).toMatch(/traffic.*your time \(2099-01-08 00:00 UTC\)/iu);
+  expect(document.body.textContent).not.toMatch(/Wake computer|Try again|wakes when/iu);
+  await click(field);
+  await write(field, "Check this branch");
+  expect(wake).not.toHaveBeenCalled();
+  expect(field.textContent).toContain("Check this branch");
+});
+
 const reset = "your time (2027-01-08 00:00 UTC).";
 
 it.each([false, true])(
@@ -484,6 +511,63 @@ it("can wake the only Cloud Computer explicitly, with no picker or second device
   });
   expect(document.body.textContent).not.toContain("Waking your computer");
   expect(composerField(document.body).textContent).toContain("Build my project");
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps a guest's Codex draft through a shutdown without asking for AI setup", async () => {
+  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>().mockResolvedValue({
+    ok: false,
+    error: { code: "conflict", reason: "workspace-stopped", retryable: false, message: "Stopped." },
+  });
+  await mount("/", {
+    hostClient(source) {
+      const { environments, harnesses } = source.getSnapshot();
+      const main = environments.find((env) => env.kind === "main")!;
+      const codex = harnesses.find((h) => h.environmentId === main.id && h.driverKind === "codex")!;
+      environments.splice(0, environments.length, main);
+      harnesses.splice(0, harnesses.length, codex);
+      main.harnessCatalogs = main.harnessCatalogs.filter((c) => c.harnessInstanceId === codex.id);
+      main.managedWorkspace = true;
+      main.guestComputer = true;
+      main.ownKeyOnly = true;
+      Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+        configurable: true,
+        value: wake,
+      });
+      return source;
+    },
+  });
+  const create = watchStarts();
+  const send = () => element<HTMLButtonElement>('button[aria-label="Start task"]');
+  const model = () => element('[aria-label^="Agent and model: Codex"]').getAttribute("aria-label");
+  const before = model();
+  await write(composerField(document.body), "Check the totals");
+  expect(send().disabled).toBe(false);
+
+  const main = client.getSnapshot().environments[0]!;
+  await act(async () => {
+    main.can = { executeTasks: false, wakeWorkspace: true };
+    client.setEnvironmentConnected(main.id, false);
+  });
+  expect(element('[data-about="computer"]').textContent).toContain(
+    "Your Cloud Computer is offline",
+  );
+  expect(document.querySelector('.composer__footer a[href="/settings/ai"]')).toBeNull();
+  expect(send().disabled).toBe(true);
+  await click(element('[data-about="computer"] .btn'));
+  expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: main.id });
+  expect(element('[data-about="computer"]').textContent).toContain("Choose Start computer");
+  expect(document.querySelector('.composer__footer a[href="/settings/ai"]')).toBeNull();
+  expect(send().disabled).toBe(true);
+
+  await act(async () => {
+    client.getSnapshot().environments[0]!.can = { executeTasks: true };
+    client.setEnvironmentConnected(main.id, true);
+  });
+  expect(document.querySelector('[data-about="computer"]')).toBeNull();
+  expect(model()).toBe(before);
+  expect(composerField(document.body).textContent).toContain("Check the totals");
+  expect(send().disabled).toBe(false);
   expect(create).not.toHaveBeenCalled();
 });
 

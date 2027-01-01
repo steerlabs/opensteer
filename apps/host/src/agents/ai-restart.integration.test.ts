@@ -8,7 +8,7 @@ import {
   ModelSelectionSchema,
 } from "@opensteer/core";
 import { describeStore, testReadyHarnessCatalog } from "@opensteer/database/test-support/store";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { AccountRetry } from "../access/account-retry.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
@@ -16,6 +16,8 @@ import {
   FakeMainComputerAccount,
   ManualLeaseClock,
 } from "../main-computer/main-computer.test-support.js";
+import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
+import { PersonalResources } from "../server/personal-resources.js";
 import { createStartupReadyCatalogStore } from "./harness-catalogs.js";
 import { availableIncluded, dispatchRefusal, loadHomeAiPolicy } from "./included-ai.js";
 import { newTaskSelection } from "./new-task-selection.js";
@@ -514,10 +516,96 @@ describeStore("A personal Linux Home before its first renewal", (it) => {
     expect(await store.claimCommand(command.id, "still-leased")).not.toBeNull();
     const policy = ai.policyFor(environmentId);
     expect(availableIncluded(policy)).toBe(true);
+    expect(policy?.grant).toBe(grant1);
     expect(
       dispatchRefusal(policy, includedHarness, includedSelection, includedModel),
     ).toBeUndefined();
   });
+
+  for (const next of ["guest", "personal"]) {
+    it(`keeps the AI list readable when the switch to ${next} fails to record`, async ({
+      storeFixture,
+    }) => {
+      const { store, database, createRunFixture, recordReadyHarnessCatalog } = storeFixture;
+      const { environmentId, harnessInstance, deploymentId, hostInstanceId, userId, agentHome } =
+        await createRunFixture("catalog-renewal");
+      await recordReadyHarnessCatalog(environmentId, harnessInstance);
+      const place = {
+        deploymentId,
+        computerId: "fixture",
+        dataDirectory: join(agentHome.path, "host"),
+      };
+      const ai = await loadHomeAiPolicy(environmentId, place);
+      const account = new FakeMainComputerAccount();
+      const state = databaseMainComputerState(database);
+      const keeper = new MainComputerLeaseKeeper({
+        account,
+        state,
+        retry: new AccountRetry(() => 60_000),
+        deploymentId,
+        hostInstanceId,
+        kind: "cloud-computer",
+        fallbackName: () => "",
+        linked: async () => true,
+        beforeAiLease: ai.beforeLease,
+        onIncludedAi: ai.receive,
+      });
+      onTestFinished(() => keeper.close());
+      const resources = new PersonalResources(
+        {
+          store,
+          resourceRevisions: new ResourceRevisions(() => undefined),
+          aiCatalogPending: ai.pending,
+          includedPolicy: ai.policyFor,
+          runners: {
+            identityForEnvironment: () => undefined,
+            offeredAgents: () => undefined,
+            startsAnew: () => false,
+            agentsStoppedSince: () => null,
+          },
+        } as never,
+        async () => [],
+      );
+      const list = () => resources.detail(userId, { kind: "harness-catalog" });
+      await expect(list()).rejects.toMatchObject({ code: "conflict" });
+      const grant = fixtureIncludedGrant();
+      account.includedAi = next === "guest" ? undefined : grant;
+      await keeper.start();
+      const before = await list();
+      expect(before.data).toMatchObject({
+        environments: [{ harnessCatalogs: [{ harnessInstanceId: harnessInstance.id }] }],
+      });
+
+      account.includedAi = next === "guest" ? grant : undefined;
+      let duringWrite: ReturnType<typeof ai.current>;
+      vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async () => {
+        duringWrite = ai.current();
+        throw new Error("database down");
+      });
+      await keeper.renewNow();
+      const after = await list();
+      // The same catalogs are readable, now under guest restrictions in both directions.
+      expect(after).toMatchObject(before);
+      expect(after.data).toMatchObject({ environments: [{ guestComputer: true }] });
+      expect(duringWrite).toMatchObject({ ended: true });
+      expect(ai.pending(environmentId)).toBe(false);
+      expect(ai.current()).toMatchObject({ ended: true });
+      expect(ai.current()?.grant).toBeUndefined();
+      // A failed renewal is not confirmation that included AI has ended.
+      expect(ai.includedAccount(environmentId)).toBe("managed");
+      const restarted = await loadHomeAiPolicy(environmentId, place);
+      expect(restarted.current()).toEqual({ ended: true, ownKeyOnly: true });
+      expect(restarted.includedAccount(environmentId)).toBe("managed");
+
+      await keeper.renewNow();
+      expect(ai.pending()).toBe(false);
+      expect(ai.current()?.grant).toBe(account.includedAi);
+      if (next === "personal") {
+        expect(ai.current()).toBeUndefined();
+        expect((await loadHomeAiPolicy(environmentId, place)).current()).toBeUndefined();
+      }
+    });
+  }
 
   it("refreshes stored free-model catalogs when a personal Home becomes a guest", async ({
     storeFixture,

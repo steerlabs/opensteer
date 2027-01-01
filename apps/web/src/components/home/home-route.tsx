@@ -16,7 +16,6 @@ import {
   startHeldBack,
   startUnderWay,
   writtenForChat,
-  type HostSnapshot,
   type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
@@ -228,20 +227,23 @@ function HomeDraft(props: HomeDraftProps) {
     const draft = draftKey && composerDrafts.read(draftKey);
     return Boolean(draft && holdsContent(draft));
   });
-  const { starters, dismiss } = useHomeSuggestions(hostClient);
   const asked = useHomeAsks(hostClient).length > 0;
-  const firstRun = useHostSelector(hostClient, hasNoTasks);
+  const firstRun = useHostSelector(hostClient, ({ tasks, activeTasks }) => {
+    if (activeTasks.length > 0) return false;
+    return tasks === null ? null : tasks.entries.length === 0;
+  });
   // A new Cloud Computer's first screen: one question and something to start with. What the plugin
   // suggests, setting Opensteer up first of all, waits until the first task is there.
-  // Null until it is known: this page comes with the tasks, and what computer it is on after them.
-  const firstHere = useHostSelector(hostClient, (state) => {
+  const onCloud = useHostSelector(hostClient, (state) => {
     // Read first: what nobody reads is never fetched.
-    const onCloud = runsOnCloudComputer(state);
-    return state.tasks === null || !state.loadedResources.includes("identity")
-      ? null
-      : hasNoTasks(state) && !manager && onCloud;
+    const cloud = runsOnCloudComputer(state);
+    return state.loadedResources.includes("identity") ? cloud : null;
   });
+  // Either read can rule out a first Cloud Computer task before the other arrives.
+  const firstHere = manager || firstRun === false ? false : onCloud && firstRun;
   const firstOnCloud = firstHere === true;
+  // Home holds the first cards it shows while the composer has focus, even as more arrive.
+  const { starters, dismiss } = useHomeSuggestions(firstHere === false ? hostClient : null);
   // What they wrote on the website meanwhile goes into the first task's draft, below what is
   // there, for them to send. The address keeps it until the draft is saved, so a reload loses
   // nothing. Anywhere else a link must not write here by itself: it is shown, and they add it or
@@ -310,7 +312,7 @@ function HomeDraft(props: HomeDraftProps) {
           />
         </ComposerNoticeArea>
       }
-      firstRun={firstRun}
+      firstRun={firstRun === true}
       contact={
         manager ? { name: title, intro: managerWords.intro, note: managerWords.model } : null
       }
@@ -352,9 +354,6 @@ function HomeDraft(props: HomeDraftProps) {
     />
   );
 }
-
-const hasNoTasks = (state: Pick<HostSnapshot, "activeTasks" | "tasks">) =>
-  state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0;
 
 /** `ready` once it can be sent, or why it can't. */
 function placeholderFor(
@@ -416,8 +415,11 @@ function NewTaskComposer({
     placements: environmentPlacements,
     selection,
   } = execution;
+  // A stopped computer makes even a connected AI unavailable. A sleeping one can take tasks.
   const needsOwnAi =
-    !selection && !environmentPlacements.some((placement) => placement.available)
+    ownKeyOnly?.can.executeTasks &&
+    !selection &&
+    !environmentPlacements.some((placement) => placement.available)
       ? ownKeyOnly
       : undefined;
   const activeComputer = execution.computers.selected;

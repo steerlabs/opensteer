@@ -715,7 +715,7 @@ describe("Product tool handlers", () => {
   it("delegates to a sleeping computer that its Home wakes, and to no other absent one", async () => {
     // Reaching the durable command is what counts here: the queue does the rest.
     const delegateThread = vi.fn(async () => {
-      throw new Error("Queued there");
+      throw new Error("Lost the delegation reply");
     });
     const delegate = (absent: { asleep: boolean; restarting?: true }) =>
       makeService({
@@ -736,7 +736,10 @@ describe("Product tool handlers", () => {
       "Restarting, about 2 min",
     );
     expect(delegateThread).not.toHaveBeenCalled();
-    await expect(delegate({ asleep: true })).rejects.toThrow("Queued there");
+    await expect(delegate({ asleep: true })).rejects.toMatchObject({
+      message: "This change may have happened. Check the current state before retrying.",
+      next: expect.stringContaining("reuse the same one"),
+    });
     expect(delegateThread).toHaveBeenCalledOnce();
   });
   it("replays an exact durable delegation before rechecking placement", async () => {

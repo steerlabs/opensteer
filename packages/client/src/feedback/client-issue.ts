@@ -107,6 +107,8 @@ export function clientIssueFromFailure(
   if (failure.reason === "draft-previous-login") return { code: "draft-previous-login" };
   if (failure.reason === "draft-files-full" || failure.reason === "draft-text-full")
     return { code: "draft-limit", reason: failure.reason };
+  if (failure.reason === "message-too-long")
+    return { code: "rejected", reason: failure.reason, done: "sent" };
   if (failure.reason === "queue-full") return { code: "queue-full" };
   if (failure.code === "unauthorized") return { code: "sign-in" };
   if (failure.reason === companyGateReason) return { code: "company" };
@@ -175,6 +177,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "presence-required": "Sign in again to continue.",
   "request-changed": "This request changed. Review it before answering.",
   "request-review-required": "Review the latest request before answering.",
+  "reminder-time-passed": "That time has passed. Choose a later time.",
   forbidden: "You don't have access.",
   "permission-denied": "You don't have access.",
   "access-denied": "You don't have access.",
@@ -187,6 +190,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
     "Edit the task and give the folder’s full path, or choose a folder inside Agent home.",
   "folder-left-in-cloud":
     "The folder chosen for it stayed on your Cloud Computer. Edit it and choose another one.",
+  "message-too-long": "This message is too long. Shorten it or send it in parts.",
   "draft-unverified": "The draft may have changed or been discarded. Edit to recover your message.",
   "browser-session-closed": "This tab is closed.",
   "browser-tab-closed": "This tab is closed.",
@@ -560,7 +564,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
     case "queue-full":
       return result("Too many messages waiting.");
     case "preparation-required":
-      return result("Waiting to upload", null, "Sends once your files upload.");
+      return result("Waiting to upload", null, "Waiting for a connection to upload your files.");
   }
 }
 

@@ -1,6 +1,6 @@
 import { readTestResource } from "../server/test-host-api-request.js";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -96,6 +96,7 @@ interface WireFixture {
   readonly baseUrl: string;
   readonly completionModels: string[];
   readonly holdingRequest: Promise<void>;
+  readonly mcpTools: string[];
   readonly mcpResults: unknown[];
   readonly requests: WireRequest[];
   readonly close: () => Promise<void>;
@@ -110,6 +111,7 @@ interface WireFixture {
 async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
   const requests: WireRequest[] = [];
   const completionModels: string[] = [];
+  const mcpTools: string[] = [];
   const mcpResults: unknown[] = [];
   let holdingRequestStarted!: () => void;
   const holdingRequest = new Promise<void>((resolve) => {
@@ -235,10 +237,12 @@ async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
         const reply = input.messages
           .slice(lastUserIndex + 1)
           .find((message) => message.role === "tool");
+        const name = input.tools?.find((tool) =>
+          /^opensteer-[0-9a-f]{16}_opensteer_task_list$/u.test(tool.function.name),
+        )?.function.name;
         if (reply) mcpResults.push(reply.content);
-        else {
-          const name = "opensteer_opensteer_task_list";
-          expect(input.tools?.map((tool) => tool.function.name)).toContain(name);
+        else if (name) {
+          mcpTools.push(name);
           response.write(
             row(
               {
@@ -295,6 +299,7 @@ async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     completionModels,
     holdingRequest,
+    mcpTools,
     mcpResults,
     requests,
     close: async () => {
@@ -764,6 +769,8 @@ qualification("local endpoint qualification", () => {
         }),
       });
       const turn = await stack.sendMessage({ text: "CALL_NATIVE_MCP", threadId });
+      const suffix = createHash("sha256").update(threadId).digest("hex").slice(0, 16);
+      expect(fixture.mcpTools).toEqual([`opensteer-${suffix}_opensteer_task_list`]);
       expect(turn.status).toBe("completed");
       expect(fixture.mcpResults).toHaveLength(1);
       expect(JSON.stringify(fixture.mcpResults)).toContain(title);
@@ -900,16 +907,22 @@ qualification("local endpoint qualification", () => {
         expect(reset.contextWindow).toBeUndefined();
         expect(reset.unavailableReason).toMatch(/context window is unknown/iu);
         expect(reset.needsContextWindow).toBe(true);
-        await expect(
-          stack.createThread({
-            modelSelection: ModelSelectionSchema.parse({
-              modelId: reset.modelId,
-              options: {},
-              providerId: reset.providerId,
-            }),
-            title: `Unavailable model ${randomUUID()}`,
+        const creation = await stack.api["commands.dispatch"]({
+          type: "thread.create",
+          idempotencyKey: randomUUID(),
+          environmentId: stack.environmentId,
+          harnessInstanceId: stack.harnessInstanceId,
+          modelSelection: ModelSelectionSchema.parse({
+            modelId: reset.modelId,
+            options: {},
+            providerId: reset.providerId,
           }),
-        ).rejects.toThrow();
+          title: `Unavailable model ${randomUUID()}`,
+        });
+        expect(creation).toMatchObject({
+          ok: false,
+          error: { code: "conflict", message: reset.unavailableReason },
+        });
         evidence.connection = stack.catalog.connections[0];
         evidence.model = {
           nativeModelId: model.nativeModelId,
@@ -1443,6 +1456,13 @@ qualification("local endpoint qualification", () => {
           }),
           title: `Keyed native provider ${randomUUID()}`,
         });
+        // Sign-in can publish a ready catalog while another full inspection is in flight.
+        // Await a fresh inspection before counting the session's model lookups.
+        const refreshed = await stack.api["harness.catalog.refresh"]({
+          environmentId: stack.environmentId,
+          harnessInstanceId: stack.harnessInstanceId,
+        });
+        if (!refreshed.ok) throw new Error(refreshed.error.message);
         const beforeRun = fixture.requests.length;
         const turn = await stack.sendMessage({
           text: "Reply with WIRE_ONLY_READY.",

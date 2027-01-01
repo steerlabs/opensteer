@@ -10,6 +10,7 @@ import type { WorkspaceRunning } from "@opensteer/client/host";
 import { useEffect, useRef, useState } from "react";
 import {
   linuxIdleBlockerDetail,
+  sharedFolderPowerWarning,
   LinuxPublicKeySchema,
   type CloudComputerId,
   type LinuxWorkspaceChangeRequest,
@@ -83,11 +84,14 @@ export function LinuxWorkspaceSettings({
     revision,
     state,
     workspace.autoWake,
+    workspace.noMachine,
+    workspace.trafficToday?.rest,
     personalLinux,
   ]);
   useEffect(() => {
     if (confirmingStop && confirmingStop !== stopScope) setConfirmingStop(undefined);
   }, [confirmingStop, stopScope]);
+  const risk = sharedFolderPowerWarning(workspace);
   const power = personalLinux ? personalComputerPower(workspace, !waiting && !homeSilent) : null;
   const [linking, setLinking] = useState<LinuxWorkspace["device"]>();
   const [remove, setRemove] = useState<string | null>(null);
@@ -101,7 +105,7 @@ export function LinuxWorkspaceSettings({
   const running = state === "running";
   const { connection, showSshWake } = linuxWorkspaceTools(workspace);
   const setup = state === "available";
-  const failed = state === "failed";
+  const failed = state === "failed" && !power?.pending;
   const resting = workspace.trafficToday?.rest;
   const sleeping = !resting && state === "stopped" && workspace.autoWake;
   const actionClass = power ? "" : "linux-workspace-action";
@@ -114,7 +118,7 @@ export function LinuxWorkspaceSettings({
       : linuxAvailabilityDetail(workspace, personalLinux);
   const powerDetail =
     power?.tone === "good"
-      ? alwaysOn
+      ? alwaysOn || risk
         ? null
         : (linuxIdleBlockerDetail(workspace, true) ?? "Sleeps when nobody needs it.")
       : sleeping && given
@@ -202,7 +206,7 @@ export function LinuxWorkspaceSettings({
         <SettingsRow
           className={actionClass}
           title="Automatic wake"
-          detail={power ? cloudWords("cloud.personal.noWake") : linuxKeepStoppedDetail}
+          detail={risk ?? (power ? cloudWords("cloud.personal.noWake") : linuxKeepStoppedDetail)}
           action={
             <button
               type="button"
@@ -219,8 +223,10 @@ export function LinuxWorkspaceSettings({
       {failed ? (
         <SettingsRow
           className={actionClass}
-          title={power ? "Shut down if it’s running" : "Stop Linux if it’s running"}
-          detail="Stops programs and SSH sessions."
+          title={
+            risk ? "Power" : power ? "Shut down if it’s running" : "Stop Linux if it’s running"
+          }
+          detail={risk ?? "Stops programs and SSH sessions."}
           action={stop}
         />
       ) : null}
@@ -300,7 +306,7 @@ export function LinuxWorkspaceSettings({
           }
         />
       ) : null}
-      {state !== "available" ? (
+      {state !== "available" && !workspace.keepRunningOff ? (
         <SettingsRow
           title={keepRunning}
           detail={<span id="linux-availability">{availability}</span>}
@@ -309,7 +315,7 @@ export function LinuxWorkspaceSettings({
               label={keepRunning}
               checked={alwaysOn}
               describedBy="linux-availability"
-              disabled={waiting || failed}
+              disabled={waiting || state === "failed"}
               onChange={(next) => change({ kind: "availability", alwaysOn: next })}
             />
           }
@@ -454,7 +460,7 @@ export function LinuxWorkspaceSettings({
       )}
       {connection || showSshWake ? (
         <div className="linux-workspace-guides">
-          {connection ? <T3Connection ssh={connection} /> : null}
+          {connection ? <T3Connection ssh={connection} powerWarning={risk} /> : null}
           {showSshWake ? (
             <SshWake
               computerId={computerId}
@@ -553,6 +559,7 @@ export function LinuxWorkspaceSettings({
             {power?.warning ??
               "Save your work first. This closes programs and SSH sessions. You can lose unsaved work. Opensteer tasks will wait for you to start Linux."}
           </p>
+          {risk ? <p>{risk}</p> : null}
           {activeWorkers > 0 ? (
             <p role="status">
               {personalLinux
@@ -588,7 +595,9 @@ export function LinuxWorkspaceSettings({
         >
           <p>
             This key will no longer open new connections.{" "}
-            {power ? "Shut down the computer" : "Stop Linux"} to disconnect existing sessions.
+            {risk
+              ? "Removing it won’t disconnect existing sessions."
+              : `${power ? "Shut down the computer" : "Stop Linux"} to disconnect existing sessions.`}
           </p>
           {workspace.sshWake?.grants.some((grant) => grant.fingerprint === remove) ? (
             <p>This also turns off SSH wake for this key.</p>
@@ -602,7 +611,13 @@ export function LinuxWorkspaceSettings({
   );
 }
 
-function T3Connection({ ssh }: { readonly ssh: NonNullable<LinuxWorkspace["ssh"]> }) {
+function T3Connection({
+  ssh,
+  powerWarning,
+}: {
+  readonly ssh: NonNullable<LinuxWorkspace["ssh"]>;
+  readonly powerWarning: string | undefined;
+}) {
   return (
     <SettingsDisclosure id="linux-t3-connection" icon="terminal" title="Connect T3 Code">
       <div className="linux-workspace-guide">
@@ -633,9 +648,14 @@ function T3Connection({ ssh }: { readonly ssh: NonNullable<LinuxWorkspace["ssh"]
         <CopyBlock label="Run once in a Linux terminal" value="t3 service install" />
         <p>
           Check it with <code>t3 service status</code>. By default, the service keeps the computer
-          awake, which can cost money. Run <code>pcc sleep allow t3code.service</code> to let the
-          service sleep. T3 Code keeps the computer awake while agents work. Disconnect SSH when
-          you’re done. Wake through Opensteer or the SSH wake shortcut.
+          awake, which can cost money.{" "}
+          {powerWarning ?? (
+            <>
+              Run <code>pcc sleep allow t3code.service</code> to let the service sleep. T3 Code
+              keeps the computer awake while agents work. Disconnect SSH when you’re done. Wake
+              through Opensteer or the SSH wake shortcut.
+            </>
+          )}
         </p>
         <p>
           Use <code>pcc sleep status</code> to check the setting. To remove the service, finish

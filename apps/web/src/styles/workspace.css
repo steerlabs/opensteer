@@ -785,6 +785,13 @@
   color: var(--text-soft);
 }
 
+@media (pointer: coarse) {
+  .drawer-btn {
+    justify-content: center;
+    min-width: var(--touch-target);
+  }
+}
+
 .drawer-btn:hover {
   color: var(--text);
   background-color: var(--fill-quiet);

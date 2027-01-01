@@ -1,5 +1,5 @@
 import { apiVersionForHost } from "@opensteer/deployment-authority";
-import { utf8ByteLength, type AuthSessionId } from "@opensteer/core";
+import { taskWorkIsIdle, utf8ByteLength, type AuthSessionId } from "@opensteer/core";
 import {
   readScopedHostMessage,
   ScopedHostMessageSchema,
@@ -188,6 +188,7 @@ export class ScopedPersonalStream {
   readonly #handles = new Map<number, LiveIdentity>();
   readonly #deferred = new Set<ObservedDetail>();
   #selected: string | undefined;
+  #prefetch: { detail: ObservedDetail; stop: () => void } | undefined;
 
   readonly cache: PersonalStreamCache | undefined;
   /** The Deployment a saved start is read for, also cleared when no viewer is known yet. */
@@ -267,7 +268,7 @@ export class ScopedPersonalStream {
       this.#details.delete(key);
       this.#details.set(key, detail);
     }
-    this.#reconcile();
+    this.#readerChanged();
   }
 
   observe(scope: DetailScope) {
@@ -275,7 +276,7 @@ export class ScopedPersonalStream {
     detail.observers++;
     this.#details.delete(scopeKey(scope));
     this.#details.set(scopeKey(scope), detail);
-    this.#reconcile();
+    this.#readerChanged();
     let released = false;
     return () => {
       if (released) return;
@@ -307,16 +308,39 @@ export class ScopedPersonalStream {
   async #restore() {
     if (!this.cache || this.#send || this.#identity) return;
     const authority = this.#authority;
-    const shell = await this.cache.latestShell(this.#cacheDeploymentId).catch(() => null);
+    let open: ObservedDetail | undefined;
+    let held: PersonalStreamCheckpoint | null | undefined;
+    let read: Promise<PersonalStreamCheckpoint | null> | undefined;
+    const shell = await this.cache
+      .latestShell(this.#cacheDeploymentId, (identity) => {
+        if (!this.#startup || !this.#selected || this.#authority !== authority || this.#identity)
+          return;
+        open = this.#details.get(this.#selected);
+        if (!open || open.saved || open.scope.kind !== "thread") return;
+        read = this.#load({
+          ...identity,
+          scopeKey: scopeKey(open.scope),
+          format: personalCacheFormat,
+        }).then((value) => {
+          held = value;
+          return value;
+        });
+      })
+      .catch(() => null);
     if (!shell || this.#authority !== authority || this.#identity || (this.#send && !this.#startup))
       return;
     let candidate = validShellCheckpoint(shell);
-    if (!candidate) return;
+    if (
+      !candidate ||
+      (this.#cacheDeploymentId && candidate.identity.deploymentId !== this.#cacheDeploymentId)
+    )
+      return;
     if (this.#startup) {
-      if (this.#tabs) {
-        candidate = { ...candidate, tabs: await this.#readTabs(candidate.identity) };
+      if (this.#tabs || read) {
+        const tabs = await this.#readTabs(candidate.identity);
         if ((await this.cache.fence(candidate.identity)) !== shell.fence) return;
         if (this.#authority !== authority || this.#identity) return;
+        candidate = { ...candidate, tabs };
       }
       this.#fence = Promise.resolve(shell.fence);
       if (this.#send) {
@@ -324,6 +348,34 @@ export class ScopedPersonalStream {
         return;
       }
       this.#candidate = candidate;
+      // Recheck the selection after storage and the login fence. A slow read is shared
+      // with the usual detail path, without delaying the list any longer.
+      if (
+        open &&
+        read &&
+        !open.saved &&
+        this.#selected &&
+        this.#details.get(this.#selected) === open
+      ) {
+        if (held === undefined) {
+          this.#warmCheckpoint = {
+            threadId: open.scope.threadId,
+            authority,
+            until: Date.now() + 5_000,
+            // This result may arrive after the list's login check.
+            read: read.then(async (value) =>
+              value && (await this.cache!.fence(value.scope).catch(() => -1)) === shell.fence
+                ? value
+                : null,
+            ),
+          };
+        } else {
+          const saved = held && validDetailCheckpoint(held, open.scope, candidate.identity);
+          open.saved = "read";
+          if (saved) this.#installDetail(open, saved, open.transcript.getSnapshot().generation);
+          else open.transcript.begin(++this.#generation, false);
+        }
+      }
       this.#installShell(candidate);
       return;
     }
@@ -413,6 +465,7 @@ export class ScopedPersonalStream {
     // Freeze can follow backgrounding before the next checkpoint timer.
     if (this.#background) this.flushCheckpoints();
     this.#send = undefined;
+    this.#prefetch?.stop();
     this.#handles.clear();
     this.#shellReady = false;
     this.#early.length = 0;
@@ -567,6 +620,7 @@ export class ScopedPersonalStream {
     if (background === this.#background) return;
     this.#background = background;
     if (background) {
+      this.#prefetch?.stop();
       this.flushCheckpoints();
       for (const detail of this.#details.values()) detail.text.flush();
     }
@@ -896,7 +950,7 @@ export class ScopedPersonalStream {
       frame.scope.kind !== "shell" &&
       frame.scope.threadId === detail.scope.threadId &&
       scopeKey(frame.scope) === scopeKey(detail.scope) &&
-      frame.generation === detail.transcript.getSnapshot().generation
+      frame.generation === detail.transcript.generation
     )
       return detail;
     return undefined;
@@ -931,6 +985,11 @@ export class ScopedPersonalStream {
       this.#subscribe(detail, false, true);
       return;
     }
+    if (
+      this.#prefetch?.detail === detail &&
+      (frame.type === "host.synchronized" || frame.type === "host.removed")
+    )
+      queueMicrotask(this.#prefetch.stop);
     if (frame.type === "host.removed") {
       this.#deactivate(detail);
       this.#removeCheckpoint(detail.scope);
@@ -1078,6 +1137,12 @@ export class ScopedPersonalStream {
     return detail.observers > 0 || scopeKey(detail.scope) === this.#selected;
   }
 
+  // Register the real reader first so pressing the prefetched task keeps its subscription.
+  #readerChanged() {
+    if (this.#prefetch) this.#prefetch.stop();
+    else this.#reconcile();
+  }
+
   #reconcile() {
     for (const [slot, detail] of this.#slots) {
       if (!this.#background && this.#observed(detail)) continue;
@@ -1099,6 +1164,42 @@ export class ScopedPersonalStream {
       for (const detail of this.#details.values())
         if (this.#observed(detail) && !detail.slot) this.#mustLoad(detail);
     this.#evict();
+  }
+
+  /** A spare subscription only. Never start a connection or attach a view and its side reads. */
+  prefetchThread(scope: Extract<DetailScope, { kind: "thread" }>) {
+    if (
+      this.#prefetch ||
+      this.#background ||
+      !this.#send ||
+      !this.#shellReady ||
+      !this.#listsTask(scope.threadId)
+    )
+      return;
+    const task = this.shell.getSnapshot().tasks.get(scope.threadId)!;
+    // A live subscription asks the Runner for held text. Only warm local data during work.
+    if (
+      task.status === "running" ||
+      task.status === "waiting" ||
+      (task.work && !taskWorkIsIdle(task.work))
+    )
+      return this.warmThreadCheckpoint(scope);
+    // Count readers still waiting for disk too. Leave the last slot for real demand.
+    const readers = [...this.#details.values()].filter((detail) => this.#observed(detail));
+    if (readers.length >= detailIds.length - 1) return;
+    const detail = this.detail(scope);
+    if (this.#observed(detail) || detail.transcript.getSnapshot().snapshot) return;
+    const stop = () => {
+      if (this.#prefetch?.stop !== stop) return;
+      this.#prefetch = undefined;
+      clearTimeout(timer);
+      detail.observers--;
+      this.#reconcile();
+    };
+    const timer = setTimeout(stop, 5_000);
+    this.#prefetch = { detail, stop };
+    detail.observers++;
+    this.#reconcile();
   }
 
   /** Warm one read without creating a detail, changing selection, or claiming a socket slot. */
@@ -1330,7 +1431,7 @@ export class ScopedPersonalStream {
   #checkpoint(scope: PersonalScope, detail?: ObservedDetail) {
     if (!this.cache || !this.#identity) return;
     // Only a synchronized cut is worth saving; a catch-up frame never replaces the last one marked.
-    if (detail && !detail.transcript.getSnapshot().synchronized) return;
+    if (detail && !detail.transcript.synchronized) return;
     this.#markDirty(scopeKey(scope), detail && { detail, state: detail.transcript.getSnapshot() });
   }
 

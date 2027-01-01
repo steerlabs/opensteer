@@ -4,6 +4,7 @@ import type {
   CloudComputerView,
   LinuxWorkspace,
 } from "./cloud-computers.js";
+import { sharedFolderPowerWarning } from "./shared-folder.js";
 
 export const supportEmail = "tim@opensteer.com";
 
@@ -109,7 +110,7 @@ export const cloudComputerCopy = {
   "cloud.personal.stopDetail":
     "Save your work first. Shutting down closes apps and SSH sessions. Unsaved work will be lost. Tasks on this computer will wait until you start it again.",
   "cloud.personal.sleepStopDetail":
-    "Shutting down discards any work still in memory. To save it first, cancel and wake your computer. Automatic wake stays off until you start the computer again.",
+    "Your saved files stay. You may need to reopen programs when you wake your computer. Shutting down discards any work still in memory and turns off automatic wake until you start the computer again.",
   "cloud.personal.noWake":
     "Shut down to prevent automatic wake until you start the computer again.",
   "cloud.personal.startsAnew":
@@ -297,6 +298,7 @@ export const cloudComputerCopy = {
   "cloud.web.title": "Opensteer Cloud Computer · Opensteer",
   "cloud.web.signIn": "Sign in to continue",
   "cloud.web.useIt": "Open Opensteer on your phone or computer to use it.",
+  "cloud.web.guest": "Please use the website for now.",
   "cloud.web.checkout.title": "Set up your Cloud Computer",
   "cloud.web.checkout.detail": "You pay on Stripe, then come back here while it’s set up.",
   "cloud.web.checkout.back": "Back",
@@ -430,6 +432,14 @@ export function personalLinuxStatus(
           }
         : { label: "Stopped", reason: cloudWords("cloud.personal.stayStopped"), tone: "neutral" };
     case "failed": {
+      if (workspace.noMachine && !workspace.trafficToday?.rest)
+        return {
+          label: "Waiting for a computer",
+          reason:
+            "No computer is free at Google right now. Yours is off. Your saved files stay on disk. We’ll start it as soon as one is free.",
+          tone: "neutral",
+          pending: true,
+        };
       // Only the row with both power controls can offer this sequence. A status summary
       // can appear on the same screen, and a traffic pause can take Start away.
       const single = workspace.workerLimit === 0 && workspace.activeWorkers === 0;
@@ -437,7 +447,7 @@ export function personalLinuxStatus(
         label: "Needs attention",
         reason: !single
           ? cloudWords("cloud.reason.not-responding")
-          : canRestart && !workspace.trafficToday?.rest
+          : canRestart && !workspace.trafficToday?.rest && !sharedFolderPowerWarning(workspace)
             ? cloudWords("cloud.personal.restartHelp")
             : "",
         tone: "attention",
@@ -492,15 +502,22 @@ export function personalComputerPower(workspace: LinuxWorkspace, canRestart = fa
  * warns.
  */
 export function cloudComputerSuspendWarning(computer: CloudComputerView): string {
-  if (!computer.personalLinux) return cloudWords("cloud.suspend.body");
   const workspace = computer.status === "ready" ? computer.workspace : undefined;
+  const risk = sharedFolderPowerWarning(workspace);
   const alone = workspace
     ? workspace.workerLimit === 0 && workspace.activeWorkers === 0
     : computer.given === true &&
       computer.status !== "ready" &&
       !computer.deploymentId &&
       !computer.ranBefore;
-  return cloudWords(alone ? "cloud.personal.suspendConfirmAlone" : "cloud.personal.suspendConfirm");
+  const warning = cloudWords(
+    !computer.personalLinux
+      ? "cloud.suspend.body"
+      : alone
+        ? "cloud.personal.suspendConfirmAlone"
+        : "cloud.personal.suspendConfirm",
+  );
+  return risk ? `${warning} ${risk}` : warning;
 }
 
 /** Hide an old observation when another setting or newer state takes priority. */
@@ -514,6 +531,7 @@ export function linuxIdleBlockerDetail(
     state !== "running" ||
     alwaysOn ||
     !idleBlocker ||
+    sharedFolderPowerWarning(workspace) ||
     activeWorkers ||
     idleCheckAt ||
     device === "connecting" ||

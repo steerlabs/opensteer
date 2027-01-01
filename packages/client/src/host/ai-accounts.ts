@@ -54,19 +54,24 @@ export interface AiEngineAction {
 export function signInExpired(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
   return (
     catalog?.status === "ready" &&
+    !profile.includedAi &&
     profile.reportedSignedOut === true &&
     profile.refused === undefined
   );
 }
 
+function includedUnavailable(profile: HarnessSummary) {
+  return profile.includedAi === "ended" || profile.includedAi === "removable";
+}
+
 /** Whether new work starts on it. One the company rules out keeps the mark, and gets none. */
 export function isDefaultAccount(profile: HarnessSummary): boolean {
-  return profile.isDefault && profile.refused === undefined;
+  return profile.isDefault && profile.refused === undefined && !includedUnavailable(profile);
 }
 
 /** Whether a sign-in is the person's to do. The company signs its own in, and may rule theirs out. */
 function theirsToSignIn(profile: HarnessSummary) {
-  return !profile.company && profile.refused === undefined;
+  return !profile.company && !profile.includedAi && profile.refused === undefined;
 }
 
 /** It waits for the person to sign in. */
@@ -96,7 +101,7 @@ export function aiAccountsSummary(
   let unsigned = 0;
   for (const profile of harnesses) {
     if (profile.environmentId !== environment.id || !profile.enabled) continue;
-    if (profile.refused !== undefined) continue;
+    if (profile.refused !== undefined || includedUnavailable(profile)) continue;
     const catalog = environment.harnessCatalogs.find(
       ({ harnessInstanceId }) => harnessInstanceId === profile.id,
     );
@@ -149,6 +154,15 @@ export function aiEngineActions({
   readonly source?: HarnessSourceDescriptor | null;
 }): { readonly menu: readonly AiEngineAction[]; readonly primary: AiEngineAction | null } {
   const allowed = environment.harnessAuthenticationAllowed;
+  if (profile.includedAi) {
+    const menu: AiEngineAction[] = [];
+    if (allowed && includedUnavailable(profile)) {
+      if (profile.includedAi === "ended" && profile.enabled)
+        menu.push({ id: "toggle-enabled", label: "Turn off" });
+      if (environment.connected) menu.push({ danger: true, id: "remove", label: "Remove" });
+    }
+    return { menu, primary: null };
+  }
   const signIn = needsSignIn(profile, catalog);
   // Neither a sign-in nor another look helps an account that the Home rules out.
   const live = allowed && profile.enabled && environment.connected && profile.refused === undefined;
@@ -802,6 +816,13 @@ function aiEngineStatus(
   // The Home rules it out: its own reason, and no trouble with the account.
   const { refused } = profile;
   if (refused !== undefined) return { detail: refused, label: refused, tone: "quiet" };
+  if (includedUnavailable(profile))
+    return {
+      detail:
+        "Included AI is unavailable. Sign in with your plan or add an API key in Settings → AI.",
+      label: "Unavailable",
+      tone: "quiet",
+    };
   if (!environment?.connected) {
     return { detail: "This work location is offline", label: "Offline", tone: "bad" };
   }

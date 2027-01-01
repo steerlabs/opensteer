@@ -23,14 +23,14 @@ const descriptions = {
     'Request a login for tabId and site in a shared profile. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillLogin", {loginRef, field}) with field username, password or code. A script controlling the page can read filled values; never read them back, print or store them.',
   card_request:
     'Request a card for tabId and site. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillCard", {cardRef, field}) with field number, expiry, expiry-month, expiry-year, cvc, name or billing-postal-code. Opensteer fills the card into the page without returning it. A script in that page can read it. Never read it back or store it. Filling is not purchase approval; get that from the person.',
-  plugin_call: `Call one plugin's {path,input} from discover (at most ${callsLimit} JSON characters). Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
+  plugin_call: `For one plugin from discover, pass calls as {path,input} or an array (up to ${callsLimit} JSON characters). Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
   plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
   plugin_resources:
     "List shared plugin schedules, workflow runs or webhook metadata by pluginId. This read omits workflow outputs and definitions.",
   plugin_resume:
     "Resume plugin input with executionId. Each call waits up to 25 seconds while pending.",
   opensteer_task_read:
-    "Read messages or activity of a task run by the person's agent; itemId reads one full item.",
+    "Read task messages or activity. query searches messages. For cut text, pass itemId and nextTextOffset as textOffset. For older items, pass nextCursor as cursor.",
   opensteer_task_queue:
     "List waiting inputs for a task. Use the IDs and revisions with commands offered by opensteer_commands.",
   opensteer_task_send:
@@ -38,7 +38,7 @@ const descriptions = {
   opensteer_task_interrupt:
     "Stop the current turn of a task run by the person's agent and hold its queue. Only the person can resume it.",
   opensteer_task_wait:
-    "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
+    "Wait for a task to settle or ask a question. A child taskId from discover gets its delegated result. Timeout leaves work running. If hasMore, repeat with afterMessageId.",
   show_to_person:
     "Put a tabId or taskId on the person's screen, over whatever is there. Use it when they ask to see something. changed and already-visible mean it is there, in view unless foreground is false. Follow the instructions in next if present.",
   ask_person:
@@ -94,12 +94,12 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
     return connectionStateDescription(connectionStateAreas(grant), grant.scope === "everything");
   if (tool.name === "opensteer_task_create")
     return [
-      "Start a task for the person's agent with their default account and model.",
+      "Start a task on the person's default account and model. It can run shell commands or transfer files within its access.",
       ...(connectionStateAreas(grant).includes("devices")
-        ? ["Choose a computer with opensteer_state (devices), or omit computerId for the Home."]
+        ? ["Choose computerId from opensteer_state devices or omit for Home."]
         : []),
-      "An agent on a Cloud Computer may have extra computers for heavy work. Its own instructions there say whether and how to use them.",
-      "Use taskId with opensteer_task_wait or opensteer_task_read.",
+      "Cloud Computers may offer extra computers for heavy work.",
+      "Set mode to wait for up to timeoutMs here, or use taskId with opensteer_task_wait or opensteer_task_read.",
     ].join(" ");
   const { apps, phones } = connectionComputerKinds(grant);
   if (tool.name === "computer_use")
@@ -113,8 +113,9 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
     ].join(" ");
   if (tool.name === "browser_use")
     return [
-      `Run one browser script, up to ${callsLimit} characters. Await pages(), openPage(tabId), page.goto() and page.locator() actions (Playwright names where supported). print() results; help() shows the full API.`,
-      "In a shared profile, await newPage(url, {profileId}) opens a tab and await page.close() closes it.",
+      `Run JavaScript in one shared profile (up to ${callsLimit} characters). Pass profileId or tabId to select it.`,
+      'const p = await newPage("https://…", {profileId:"…"}); await p.waitForLoad(); print(await p.js("document.body.innerText"))',
+      "For existing tabs await pages() or openPage(tabId). Await actions. help() lists the API.",
     ].join(" ");
   if (tool.name === "browser_connect")
     return [
@@ -223,8 +224,10 @@ export function connectionToolSchema(tool: AgentTool, grant: AgentGrant) {
     "operationId" in input.shape ? input.safeExtend({ operationId: z.string().optional() }) : input;
   return z.toJSONSchema(advertised, {
     io: "input",
-    override: ({ jsonSchema }) => {
+    override: ({ jsonSchema, path }) => {
       delete jsonSchema.description;
+      // These limits let the caller choose how much work fits in one call.
+      if (path.at(-1) === "timeoutMs" || path.at(-1) === "maxCharsPerItem") return;
       delete jsonSchema.default;
       if (jsonSchema.additionalProperties === true) delete jsonSchema.additionalProperties;
       if (jsonSchema.enum !== undefined || jsonSchema.const !== undefined) delete jsonSchema.type;

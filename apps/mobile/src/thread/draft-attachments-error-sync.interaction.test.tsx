@@ -143,3 +143,32 @@ it("keeps a rejected photo's error and non-retryable state when another photo jo
     await act(async () => root.unmount());
   }
 });
+
+it("keeps a photo retryable and says where to free space when the Home disk fills", async () => {
+  const uploads = controlledUploads();
+  const { root, strip } = await mountStrip(fakeConnection());
+  try {
+    platform.choosePhotos.mockResolvedValueOnce([platform.chosenFile("a.jpg", "image/jpeg")]);
+    platform.importAttachment.mockResolvedValueOnce(copied("a.jpg"));
+    await act(async () => {
+      await strip.current!.pick("photos");
+    });
+    await act(async () => {
+      uploads[0]!.reject(
+        new HostClientRequestError({
+          code: "conflict",
+          reason: "disk-full",
+          message: "Storage full",
+          status: 409,
+        }),
+      );
+    });
+    expect(strip.current!.items[0]).toMatchObject({
+      error: expect.stringContaining("space"),
+      retryable: true,
+      status: "error",
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

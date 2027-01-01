@@ -45,6 +45,7 @@ vi.mock("react-native", () => ({
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: (name: string, params: object) => ({ type: "PUSH", payload: { name, params } }),
+    pop: (count: number) => ({ type: "POP", payload: { count } }),
     popTo: (name: string, params: object) => ({ type: "POP_TO", payload: { name, params } }),
   },
 }));
@@ -104,11 +105,14 @@ async function mount() {
     { key: "home", name: "Home", params: { deploymentId: snapshot.deploymentId } },
     state.route,
   ];
-  // As the stack does: the pushed screen is the one in front.
   state.dispatch.mockImplementation(({ type, payload }) => {
-    if (type !== "PUSH") return;
-    state.route = { key: `${payload.name}-${state.routes.length}`, ...payload };
-    state.routes = [...state.routes, state.route!];
+    if (type === "PUSH")
+      state.routes = [
+        ...state.routes,
+        { key: `${payload.name}-${state.routes.length}`, ...payload },
+      ];
+    else if (type === "POP") state.routes = state.routes.slice(0, -payload.count);
+    state.route = state.routes.at(-1);
   });
   const container = document.createElement("div");
   document.body.append(container);
@@ -220,6 +224,33 @@ it("shows an agent's tab over whatever is there, by its tabId alone, and Back re
     expect(state.routes.at(-2)).toBe(under);
   }
   expect(await f.ask({ tabId })).toMatchObject({ status: "already-visible" });
+});
+
+it("returns through a task's Tabs grid to the conversation the person left", async () => {
+  const f = await mount();
+  const { deploymentId } = f.snapshot;
+  const taskId = ThreadIdSchema.parse(f.source.id);
+  const original = state.routes;
+  state.dispatch(pushed("ThreadTabs", { deploymentId, originThreadId: taskId }));
+  const tabId = pageTab(f);
+  const opened = await f.ask({ tabId });
+  expect.soft(opened).toMatchObject({ status: "changed", view: { screen: "tab", tabId, taskId } });
+  expect(await f.ask({ taskId })).toMatchObject({
+    status: "changed",
+    view: { screen: "task", taskId },
+  });
+  expect(state.routes).toEqual(original);
+});
+
+it("keeps the tab in Back history when asked for a different task from All apps", async () => {
+  const f = await mount();
+  state.dispatch(pushed("Apps", { deploymentId: f.snapshot.deploymentId }));
+  const tabId = pageTab(f);
+  expect.soft(await f.ask({ tabId })).toMatchObject({ view: { tabId, taskId: f.source.id } });
+  const tab = state.route;
+  const taskId = ThreadIdSchema.parse(f.target.id);
+  expect(await f.ask({ taskId })).toMatchObject({ status: "changed", view: { taskId } });
+  expect(state.routes.at(-2)).toBe(tab);
 });
 
 it("leaves the person at the message they are typing, and tells the agent", async () => {

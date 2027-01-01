@@ -132,21 +132,66 @@ button.pop-up__title {
   }
 }
 
+/* Long messages scroll within the row so Disconnect and Close stay in reach. */
+.pop-ups[data-compact="foot"] {
+  --pop-ups-bottom: calc(
+    max(var(--space-8), var(--voice-reserve, 0px)) + env(safe-area-inset-bottom, 0px)
+  );
+}
+
+.pop-ups[data-compact] > .pop-up {
+  align-items: center;
+  max-height: 64px;
+  overflow-y: auto;
+}
+
+.pop-ups[data-compact] .pop-up__words {
+  max-height: min(2lh, 46px);
+  padding-block: 0;
+  overflow-y: auto;
+}
+
+.pop-ups[data-compact] .pop-up > svg {
+  display: none;
+}
+
+/* Under Settings in a wide window. The standing notice is last, at the window's foot, and leaves
+   Settings at least half of the window; one with more to say scrolls. A confirmation lies over
+   the end of the page for a moment and takes the pointer only on its own buttons. */
+.pop-ups--settings > .pop-up[data-stays] {
+  order: 1;
+  flex: none;
+  max-height: max(var(--touch-target), 50dvh - var(--pop-ups-bottom) - var(--space-40));
+  overflow-y: auto;
+}
+
+.pop-ups--settings > .pop-up:not([data-stays]) {
+  pointer-events: none;
+}
+
+.pop-ups--settings > .pop-up:not([data-stays]) button {
+  pointer-events: auto;
+}
+
 @media (max-width: 680px) {
-  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] {
+  .pop-ups:not(.pop-ups--toolbar, [data-compact]) > .pop-up[data-layout="agent-access"] {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     row-gap: 0;
   }
 
-  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] .pop-up__action {
+  .pop-ups:not(.pop-ups--toolbar, [data-compact])
+    > .pop-up[data-layout="agent-access"]
+    .pop-up__action {
     grid-column: 2;
     grid-row: 2;
     justify-self: start;
     margin-inline-start: calc(-1 * var(--space-8));
   }
 
-  .pop-ups:not(.pop-ups--toolbar) > .pop-up[data-layout="agent-access"] .pop-up__close {
+  .pop-ups:not(.pop-ups--toolbar, [data-compact])
+    > .pop-up[data-layout="agent-access"]
+    .pop-up__close {
     grid-column: 3;
     grid-row: 1;
   }

@@ -166,6 +166,7 @@ import {
   type AccountOrigin,
   type CreateHarnessInstanceInput,
   type HarnessCatalogRecord,
+  type HarnessCatalogView,
   type HarnessInstanceRecord,
 } from "./harness-store.js";
 import { type MachineOwnershipRecord } from "./machine-ownership.js";
@@ -256,6 +257,8 @@ export class OpensteerStore {
   readonly notificationState: NotificationStateStore;
   readonly ownerProfile: OwnerProfileStore;
   readonly browserHistory: BrowserHistoryStore;
+  /** Read at each catalog read; without one the recorded catalogs are what holds. */
+  harnessCatalogView?: HarnessCatalogView;
   constructor(
     database: Kysely<DatabaseSchema>,
     options: {
@@ -1491,14 +1494,31 @@ export class OpensteerStore {
   async listHarnessCatalogs(
     environmentIds: readonly EnvironmentId[],
     harnessInstanceIds?: readonly HarnessInstanceId[],
+    /** `recorded` is for whoever keeps the records themselves, never to offer an account from. */
+    options?: { readonly recorded?: boolean },
   ): Promise<readonly HarnessCatalogRecord[]> {
-    return harnessStore.listHarnessCatalogs(this.#database, environmentIds, harnessInstanceIds);
+    const rows = await harnessStore.listHarnessCatalogs(
+      this.#database,
+      environmentIds,
+      harnessInstanceIds,
+    );
+    return options?.recorded ? rows : ((await this.harnessCatalogView?.read(rows)) ?? rows);
   }
   async getHarnessCatalog(
     environmentId: EnvironmentId,
     harnessInstanceId: HarnessInstanceId,
+    options?: { readonly recorded?: boolean },
   ): Promise<HarnessInstanceCatalog | null> {
-    return harnessStore.getHarnessCatalog(this.#database, environmentId, harnessInstanceId);
+    const catalog = await harnessStore.getHarnessCatalog(
+      this.#database,
+      environmentId,
+      harnessInstanceId,
+    );
+    if (!catalog || !this.harnessCatalogView || options?.recorded) return catalog;
+    const [row] = await this.harnessCatalogView.read([
+      { catalog, environmentId, harnessInstanceId },
+    ]);
+    return row!.catalog;
   }
   /** The last valid settings.json in Agent home, and the file's current status. */
   async getAgentHomeSettings(userId: UserId) {

@@ -492,3 +492,39 @@ describe("a file too large to attach", () => {
     });
   });
 });
+
+it("explains a full Home disk and lets the same attachment try again", async () => {
+  vi.mocked(stageAttachment)
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        reason: "disk-full",
+        message: "Storage full",
+        status: 409,
+      }),
+    )
+    .mockResolvedValueOnce(notes);
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["abc"], "notes.txt", { type: "text/plain" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]).toMatchObject({
+    error: expect.stringContaining("space"),
+    retryable: true,
+  });
+  await act(async () => files.retry(files.items[0]!.localId));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+});
+
+it("tells the person how to attach a photo that cannot be converted from HEIC", async () => {
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["broken"], "IMG_02.HEIC", { type: "image/heic" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]).toMatchObject({
+    error: expect.stringContaining("Export it as JPEG"),
+    retryable: false,
+  });
+});

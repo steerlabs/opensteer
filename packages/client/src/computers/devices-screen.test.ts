@@ -247,6 +247,26 @@ describe("the Devices screen", () => {
       expect(row).toMatchObject({ status: "Asleep", tone: "asleep" });
   });
 
+  it("explains a confirmed traffic rest from Home without Account settings, only while offline", () => {
+    const cloud = kindOf({ homeKind: "cloud-computer" });
+    const main = {
+      kind: "main",
+      connected: false,
+      managedWorkspace: true,
+      can: { executeTasks: true, wakeWorkspace: true },
+      trafficRestUntil: "2026-11-21T00:00:00Z",
+    } as const;
+    const machines = [{ ...home, status: "offline" as const, asleepSince: home.lastSeenAt }];
+    const view = screen(cloud, machines, { environments: [main] });
+    expect(view.main.detail).toMatch(/traffic.*2026-11-21 00:00 UTC/iu);
+    expect(view.computers[0]?.status).toBe(view.main.detail);
+    expect(screen(cloud, [home], { environments: [main] }).main.detail).toBe("On");
+    for (const trafficRestUntil of [now.toISOString(), "tomorrow"])
+      expect(
+        screen(cloud, machines, { environments: [{ ...main, trafficRestUntil }] }).main.tone,
+      ).toBe("asleep");
+  });
+
   it("uses the main workspace's return notice while it starts or wakes", () => {
     const cloud = kindOf({ homeKind: "cloud-computer" });
     const machines = [{ ...home, status: "offline" as const, asleepSince: home.lastSeenAt }];
@@ -313,8 +333,19 @@ describe("the Devices screen", () => {
           trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
         },
         [wake],
-        "Stopped",
-        "offline",
+        expect.stringMatching(/traffic.*2027-01-08 00:00 UTC/iu),
+        "waiting",
+      ],
+      [
+        {
+          ...linux,
+          state: "stopped",
+          autoWake: true,
+          trafficToday: { gb: 30.4, limitGb: 30, until: now.toISOString(), rest: "person" },
+        },
+        [wake],
+        "Asleep",
+        "asleep",
       ],
       [{ ...linux, state: "stopped" }, [wake], "Stopped", "offline"],
       [{ ...linux, state: "starting" }, [wake], "Starting your Cloud Computer", "waiting"],

@@ -755,9 +755,21 @@ export class PersonalSyncSocket {
     this.#inFlight.set(credit, current);
     current.bytes += bytes;
     current.changes += changes;
+    // A subscription can last all day. AbortSignal.any leaves bookkeeping on its
+    // long-lived source for every frame, even after the transport has finished.
+    const dispatch = new AbortController();
+    const cancel = () => dispatch.abort(current.controller.signal.reason);
+    current.controller.signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(
+      () =>
+        dispatch.abort(
+          new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+        ),
+      5_000,
+    );
+    timer.unref();
     let sent = false;
     try {
-      const signal = AbortSignal.any([current.controller.signal, AbortSignal.timeout(5000)]);
       sent = await this.#port.send(
         encoded,
         () => {
@@ -769,12 +781,14 @@ export class PersonalSyncSocket {
           }
           return true;
         },
-        signal,
+        dispatch.signal,
         frame.type,
       );
       if (!sent && guard()) this.close("Personal sync transport did not dispatch a frame");
       return sent && this.#matches(current);
     } finally {
+      clearTimeout(timer);
+      current.controller.signal.removeEventListener("abort", cancel);
       this.#inFlight.delete(credit);
       if ((!durable && !live) || !sent) {
         const index = current.credit.indexOf(credit);

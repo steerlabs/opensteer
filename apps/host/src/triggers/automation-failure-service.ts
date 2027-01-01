@@ -103,9 +103,11 @@ function noticeText(notice: PendingAutomationFailure): string {
   if (notice.reason === "outcome-unknown") {
     // Opensteer cannot know whether the script's effects happened, and running
     // it again is the agent's decision, not something to do silently.
-    const headline = /\bexited with code\b/iu.test(notice.detail)
+    const headline = /^Automation script exited with code\b/iu.test(notice.detail)
       ? `${automation} ended without saying whether its effect happened during its only scheduled run, so its outcome is unknown. It was not run again.`
-      : `${automation} lost contact with its computer during its only scheduled run, so its outcome is unknown. It may not have finished, and it will not run again on its own.`;
+      : /^Outcome unknown: the computer reconnected without this firing/iu.test(notice.detail)
+        ? `${automation} lost contact with its computer during its only scheduled run, so its outcome is unknown. It may not have finished, and it will not run again on its own.`
+        : `${automation} has no confirmed result for its scheduled run. Its outcome is unknown. Opensteer did not retry it.`;
     return [
       headline,
       "",

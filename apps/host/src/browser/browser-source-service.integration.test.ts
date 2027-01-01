@@ -12,18 +12,23 @@ import { browserSiteDomain } from "@opensteer/browser-profile/source-state";
 import {
   createId,
   BrowserSurfaceIdSchema,
+  isRaisedBeforeEffect,
   OpensteerError,
+  type AuthenticatedSession,
   type RequestId,
   type RunnerId,
   type UserId,
   type DeploymentId,
 } from "@opensteer/core";
 import {
+  AgentConnectionStore,
   BrowserSourceStore,
+  CommandRequestStore,
   createDatabase,
   databaseShutdownDetails,
   migrateToLatest,
   OpensteerStore,
+  stopAgent,
   TabStore,
 } from "@opensteer/database";
 
@@ -38,6 +43,8 @@ import { createBrowserSessionId } from "@opensteer/protocol";
 import type {
   BrowserClientMessage,
   BrowserRuntimeServerMessage,
+  HostApiCommand,
+  HostApiServerContext,
   LoginAuthorizationOutcome,
   PasswordSignInAuthorityCommand,
   PasswordSignInAuthorityEvent,
@@ -67,7 +74,13 @@ import { connect as connectTcp } from "node:net";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { installTrustedProxy } from "../identity/anonymous-client-address.js";
-import { registerBrowserSourceWire } from "../server/browser-source-registration.js";
+import {
+  handleBrowserSourceCommand,
+  registerBrowserSourceWire,
+  type BrowserSourceRpcOptions,
+} from "../server/browser-source-registration.js";
+import { personActor } from "../commands/actor.js";
+import { CommandRequestService, type ProposerLineageKey } from "../commands/requests.js";
 import { normalizeHostError } from "../server/http-errors.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
@@ -320,6 +333,7 @@ class FakeRuntimeConnection extends EventEmitter implements BrowserRuntimeConnec
 class FakeChrome {
   exports = 0;
   holdExports = false;
+  onInspect: (reply: () => void) => void = (reply) => reply();
   status: BrowserSourceStatus = "available";
   /** Cookies Chrome returns for a site; by default one sign-in cookie on it. */
   cookiesFor: (site: string) => BrowserCookie[] = (site) => [
@@ -359,12 +373,14 @@ class FakeChrome {
         socket.send(JSON.stringify({ type: "pong", nonce: message.nonce }));
       if (message.type === "source.error") this.errors.push(message);
       if (message.type === "source.inspect") {
-        socket.send(
-          JSON.stringify({
-            operationId: message.operationId,
-            status: this.status,
-            type: "source.inspect.result",
-          }),
+        this.onInspect(() =>
+          socket.send(
+            JSON.stringify({
+              operationId: message.operationId,
+              status: this.status,
+              type: "source.inspect.result",
+            }),
+          ),
         );
       }
       if (message.type === "source.export") {
@@ -4411,6 +4427,667 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       expect((await service.listState({ ownerId })).sites).toEqual([]);
       expect((await store.requests.get(asked.requestId))?.status).toBe("pending");
     } finally {
+      await chrome.close();
+    }
+  });
+
+  async function proposalDoor(ownerId: UserId) {
+    const authSessionId = `ses_${randomUUID()}`;
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: authSessionId as never,
+        userId: ownerId,
+        token: randomUUID(),
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 60 * 60_000),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        lastSeenAt: new Date(),
+        deviceLabel: "Owner Mac",
+        ipAddress: null,
+        userAgent: null,
+      })
+      .execute();
+    const session = {
+      id: authSessionId,
+      user: { id: ownerId },
+    } as unknown as AuthenticatedSession;
+    const context = { session, surface: "canonical" } as unknown as HostApiServerContext;
+    const connections = new AgentConnectionStore(database);
+    const makeConnection = async (label: string) => {
+      const record = await connections.create({
+        userId: ownerId,
+        label,
+        clientName: label,
+        accessMode: "full-access",
+        resource: `${sourceOrigin}/mcp`,
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(record.id, { accessHash: `hash-${randomUUID()}` });
+      return record;
+    };
+    const commandRequests = new CommandRequestService({
+      store: new CommandRequestStore(database, store.requests),
+      database,
+      requests: store.requests,
+      homeKind: "mac",
+      signInSource: service.proposedSignInSource.bind(service),
+    });
+    const rpcOptions: BrowserSourceRpcOptions = {
+      authority: {
+        document: { deploymentId: personal.deploymentId },
+      } as BrowserSourceRpcOptions["authority"],
+      canonicalOrigin: sourceOrigin,
+      currentRoute: async () => currentRoute,
+      database,
+      deploymentName: async () => "Test",
+      passwords,
+      personal: true,
+      revalidateSession: async () => {},
+      service,
+      signInvitation: () => "",
+    };
+    const submit = (
+      connection: Awaited<ReturnType<typeof makeConnection>>,
+      command: Extract<HostApiCommand, { readonly type: "browser.session.sign-in" }>,
+    ) =>
+      commandRequests.propose({
+        ownerUserId: ownerId,
+        command,
+        ask: { status: "ask", reason: "approval" },
+        face: 0,
+        proposer: {
+          kind: "connection",
+          name: connection.label,
+          taskTitle: null,
+          key: `connection:${connection.id}` as ProposerLineageKey,
+          connectionId: connection.id,
+          grantRevision: connection.grantRevision,
+        },
+        proposerCallerKey: `connection:${connection.id}`,
+        origin: { connectionId: connection.id },
+        callKey: command.idempotencyKey,
+      });
+    const propose = async (...args: Parameters<typeof submit>) => {
+      const proposed = await submit(...args);
+      expect(proposed.status).toBe("pending");
+      if (proposed.status !== "pending") throw new Error("Expected pending proposal");
+      return proposed.requestId;
+    };
+    const approve = async (requestId: RequestId, approvalKey = `approve-${requestId}`) => {
+      const row = await database
+        .selectFrom("requests")
+        .select("revision")
+        .where("id", "=", requestId)
+        .executeTakeFirstOrThrow();
+      return commandRequests.approve(
+        personActor(context),
+        {
+          requestId,
+          expectedRevision: String(row.revision),
+          idempotencyKey: approvalKey,
+        },
+        (approver, approvedCommand) =>
+          handleBrowserSourceCommand(
+            rpcOptions,
+            approvedCommand as never,
+            context,
+            approver.proposal,
+          ),
+        (proposal) => personActor(context, proposal),
+      );
+    };
+    return { approve, context, makeConnection, propose, rpcOptions, submit };
+  }
+
+  it("leaves the original site grant untouched after a one-time copy from another Chrome", async () => {
+    const { ownerId, sessionId, deploymentId } = await scene();
+    const preferred = await pairChrome(ownerId, "Regular");
+    const once = await pairChrome(ownerId, "One time");
+    const regularChrome = await connectChrome(preferred);
+    const temporaryChrome = await connectChrome(once);
+    const site = "https://preference.test";
+    try {
+      const scope = { ownerId, deploymentId, site };
+      await sourceStore.upsertGrant({ ...scope, preferredSourceId: preferred.sourceId });
+      const before = await sourceStore.getGrant(scope);
+      const door = await proposalDoor(ownerId);
+      const who = await door.makeConnection("Copy agent");
+      const id = await door.propose(who, {
+        type: "browser.session.sign-in",
+        sessionId,
+        sourceId: once.sourceId,
+        url: site,
+        idempotencyKey: randomUUID(),
+      });
+      expect(await door.approve(id)).toMatchObject({ status: "done" });
+      expect(temporaryChrome.exports).toBe(1);
+      expect(regularChrome.exports).toBe(0);
+      expect(await sourceStore.getGrant(scope)).toEqual(before);
+    } finally {
+      await regularChrome.close();
+      await temporaryChrome.close();
+    }
+  });
+
+  it("tracks Chrome inspection only when choosing between profiles", async () => {
+    const { ownerId, sessionId } = await scene();
+    const paired = await pairChrome(ownerId, "Regular");
+    const chrome = await connectChrome(paired);
+    try {
+      const door = await proposalDoor(ownerId);
+      const who = await door.makeConnection("Copy agent");
+      const ask = (url: string) =>
+        door.propose(who, {
+          type: "browser.session.sign-in",
+          sessionId,
+          sourceId: null,
+          url,
+          idempotencyKey: randomUUID(),
+        });
+      const before = chrome.received.length;
+      const first = await ask("https://first-frame.test");
+      expect((await store.requests.get(first))?.command?.command.sourceId).toBe(paired.sourceId);
+      expect(
+        chrome.received.slice(before).filter(({ type }) => type.startsWith("source.")),
+      ).toEqual([]);
+      await door.approve(first);
+
+      const other = await connectChrome(await pairChrome(ownerId, "Other"), "no-state");
+      try {
+        const attempts = () =>
+          database
+            .selectFrom("commandAttempts")
+            .select("state")
+            .where("connectionId", "=", who.id)
+            .where("type", "=", "browser.source.inspect")
+            .execute();
+        let reply: (() => void) | undefined;
+        chrome.onInspect = (send) => {
+          reply = send;
+        };
+        const second = ask("https://two-chromes.test");
+        try {
+          await waitFor(() => !!reply);
+          expect(await attempts()).toEqual([{ state: "running" }]);
+        } finally {
+          reply?.();
+        }
+        expect((await store.requests.get(await second))?.command?.command.sourceId).toBe(
+          paired.sourceId,
+        );
+        expect(await attempts()).toEqual([{ state: "done" }]);
+        expect(other.exports).toBe(0);
+      } finally {
+        await other.close();
+      }
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  for (const defaultFirst of [true, false]) {
+    it(`replays both calls when the same Chrome was named ${defaultFirst ? "after" : "before"} a default choice`, async () => {
+      const { ownerId, sessionId } = await scene();
+      const paired = await pairChrome(ownerId, "Regular");
+      const chrome = await connectChrome(paired);
+      try {
+        const door = await proposalDoor(ownerId);
+        const who = await door.makeConnection("Copy agent");
+        const call = (sourceId: typeof paired.sourceId | null) => ({
+          type: "browser.session.sign-in" as const,
+          sessionId,
+          sourceId,
+          url: "https://same.test",
+          idempotencyKey: randomUUID(),
+        });
+        const first = call(defaultFirst ? null : paired.sourceId);
+        const second = call(defaultFirst ? paired.sourceId : null);
+        const firstId = await door.propose(who, first);
+        const secondId = await door.propose(who, second);
+        const cards = new Set([firstId, secondId]);
+        for (const id of cards) expect(await door.approve(id)).toMatchObject({ status: "done" });
+
+        const restarted = await proposalDoor(ownerId);
+        const answer = (requestId: RequestId) => ({
+          status: "answered",
+          requestId,
+          outcome: { status: "done" },
+        });
+        expect(await restarted.submit(who, first)).toMatchObject(answer(firstId));
+        expect(await restarted.submit(who, second)).toMatchObject(answer(secondId));
+        expect(chrome.exports).toBe(cards.size);
+        expect(cards.has(await restarted.propose(who, call(null)))).toBe(false);
+      } finally {
+        await chrome.close();
+      }
+    });
+  }
+
+  it("checks the full Chrome name even when the change is beyond the end of the heading", async () => {
+    const { ownerId, sessionId } = await scene();
+    const prefix =
+      "Regional sales and operations team for the Pacific Northwest, Seattle headquarters · ";
+    const paired = await pairChrome(ownerId, prefix + "Work");
+    const chrome = await connectChrome(paired);
+    try {
+      const door = await proposalDoor(ownerId);
+      const who = await door.makeConnection("Copy agent");
+      const id = await door.propose(who, {
+        type: "browser.session.sign-in",
+        sessionId,
+        sourceId: paired.sourceId,
+        url: "https://rename.test",
+        idempotencyKey: randomUUID(),
+      });
+      const card = (await store.requests.get(id))!.command!;
+      await sourceStore.rename({ ownerId, sourceId: paired.sourceId, name: prefix + "Personal" });
+      await expect(door.approve(id)).rejects.toMatchObject({ reason: "request-changed" });
+      expect(chrome.exports).toBe(0);
+      const revised = (await store.requests.get(id))!.command!;
+      expect(revised.sentence).toBe(card.sentence);
+      expect(revised.compared).not.toBe(card.compared);
+      expect(revised.notes).toContainEqual({ path: "/sourceId", name: `“${prefix}Personal”` });
+      expect(await door.approve(id)).toMatchObject({ status: "done" });
+      expect(chrome.exports).toBe(1);
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  it("pins the Chrome on the card when an agent leaves the source open", async () => {
+    const { connection, ownerId, sessionId } = await scene();
+    const first = await pairChrome(ownerId, "Work");
+    const second = await pairChrome(ownerId, "Work");
+    const laptop = createId("device");
+    await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+      values (${laptop}, ${personal.deploymentId}, 'user', ${ownerId}, 'Laptop', 'computer',
+        '{"reach":"nobody","use":true}'::jsonb)`.execute(database);
+    await sql`update browser_sources set device_id = ${laptop} where id = ${first.sourceId}`.execute(
+      database,
+    );
+    const home = await connectChrome(first);
+    const work = await connectChrome(second, "no-state");
+    try {
+      const door = await proposalDoor(ownerId);
+      const agent = await door.makeConnection("Copy agent");
+      const command = {
+        type: "browser.session.sign-in" as const,
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: "https://which-chrome.test",
+      };
+      const requestId = await door.propose(agent, command);
+      const card = (await store.requests.get(requestId))!.command!;
+      expect(card.sentence).toContain("“Work” on “Laptop”");
+      expect(card.command.sourceId).toBe(first.sourceId);
+      expect(card.governs.id).toBe(first.sourceId);
+      expect(card.homeAdded).toContain("sourceId");
+      expect(home.exports + work.exports).toBe(0);
+
+      // Only the other Chrome has the sign-in now. A retry is still the same ask.
+      home.status = "no-state";
+      work.status = "available";
+      expect(await door.propose(agent, command)).toBe(requestId);
+      expect(await door.approve(requestId)).toMatchObject({ status: "failed" });
+      expect(work.exports).toBe(0);
+      expect(connection.imports()).toEqual([]);
+    } finally {
+      await home.close();
+      await work.close();
+    }
+  });
+
+  it("requires a fresh yes if Chrome was not available until after the card appeared", async () => {
+    const { connection, ownerId, sessionId } = await scene();
+    const door = await proposalDoor(ownerId);
+    const agent = await door.makeConnection("Copy agent");
+    const requestId = await door.propose(agent, {
+      type: "browser.session.sign-in",
+      idempotencyKey: randomUUID(),
+      sessionId,
+      sourceId: null,
+      url: "https://late-chrome.test",
+    });
+    const paired = await pairChrome(ownerId, "New Chrome");
+    const chrome = await connectChrome(paired);
+    try {
+      await expect(door.approve(requestId)).rejects.toMatchObject({ reason: "request-changed" });
+      expect(chrome.exports).toBe(0);
+      const revised = (await store.requests.get(requestId))!.command!;
+      expect(revised.sentence).toContain("“New Chrome”");
+      expect(revised.command.sourceId).toBe(paired.sourceId);
+      expect(revised.governs.id).toBe(paired.sourceId);
+      expect(revised.homeAdded).toContain("sourceId");
+      await sourceStore.rename({ ownerId, sourceId: paired.sourceId, name: "Office Chrome" });
+      await expect(door.approve(requestId)).rejects.toMatchObject({ reason: "request-changed" });
+      expect(chrome.exports).toBe(0);
+      expect((await store.requests.get(requestId))!.command!.sentence).toContain("“Office Chrome”");
+      expect(await door.approve(requestId)).toMatchObject({ status: "done" });
+      expect(chrome.exports).toBe(1);
+      expect(connection.imports()).toHaveLength(1);
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  it("makes one copy for an approved browser.session.sign-in proposal without remembering the site, preserves existing grants and owner clicks, and replays without a second copy", async () => {
+    const { agent, connection, ownerId, sessionId, deploymentId } = await scene();
+    const paired = await pairChrome(ownerId, "Chrome on Mac");
+    const chrome = await connectChrome(paired);
+    try {
+      const door = await proposalDoor(ownerId);
+      const agentConn = await door.makeConnection("Copy agent");
+      const onceSite = "https://once-only.test";
+
+      // 1. Approved proposal copies once and creates no lasting site permission.
+      const requestId = await door.propose(agentConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: `${onceSite}/account`,
+      });
+      const approvalKey = `approve-${requestId}`;
+      const approved = await door.approve(requestId, approvalKey);
+      expect(approved).toMatchObject({
+        status: "done",
+        result: { type: "browser.session.sign-in" },
+      });
+      expect(chrome.exports).toBe(1);
+      expect(connection.imports()).toHaveLength(1);
+      expect((await service.listState({ ownerId })).sites).toEqual([]);
+      expect(await sourceStore.getGrant({ ownerId, site: onceSite, deploymentId })).toBeNull();
+
+      // Next agent copy for the same site must still ask.
+      const nextAsk = await service.agentCopyChromeCookies({
+        ...agent,
+        callId: randomUUID(),
+        site: onceSite,
+      });
+      expect(nextAsk).toMatchObject({ status: "pending", site: onceSite });
+      if (nextAsk.status !== "pending") throw new Error("Expected pending sign-in Request");
+
+      // Repeating with the same idempotency key makes no second copy and still creates no grant.
+      expect(await door.approve(requestId, approvalKey)).toMatchObject({ status: "done" });
+      expect(
+        await handleBrowserSourceCommand(
+          door.rpcOptions,
+          {
+            type: "browser.session.sign-in",
+            idempotencyKey: `command-request:${requestId}`,
+            sessionId,
+            sourceId: null,
+            url: `${onceSite}/account`,
+          },
+          door.context,
+          {
+            requestId,
+            revision: "1",
+            proposedBy: { kind: "connection", connectionId: agentConn.id },
+            readmit: async () => {},
+          },
+        ),
+      ).toMatchObject({
+        type: "browser.session.sign-in",
+        outcome: { status: "applied", site: onceSite },
+      });
+      expect(chrome.exports).toBe(1);
+      expect(connection.imports()).toHaveLength(1);
+      expect((await service.listState({ ownerId })).sites).toEqual([]);
+
+      // 2. The person's own direct click still remembers the site.
+      const rememberedSite = "https://already-allowed.test";
+      expect(
+        await handleBrowserSourceCommand(
+          door.rpcOptions,
+          {
+            type: "browser.session.sign-in",
+            idempotencyKey: randomUUID(),
+            sessionId,
+            sourceId: null,
+            url: rememberedSite,
+          },
+          door.context,
+        ),
+      ).toMatchObject({
+        type: "browser.session.sign-in",
+        outcome: { status: "applied", site: rememberedSite },
+      });
+      expect((await service.listState({ ownerId })).sites).toEqual([
+        expect.objectContaining({
+          site: rememberedSite,
+          preferredSourceId: paired.sourceId,
+          deploymentId,
+        }),
+      ]);
+
+      // 3. An already-allowed site stays allowed after an approved proposal for it.
+      const existingReqId = await door.propose(agentConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: rememberedSite,
+      });
+      expect(await door.approve(existingReqId)).toMatchObject({ status: "done" });
+      expect((await service.listState({ ownerId })).sites).toEqual([
+        expect.objectContaining({
+          site: rememberedSite,
+          preferredSourceId: paired.sourceId,
+          deploymentId,
+        }),
+      ]);
+      expect(
+        await service.agentCopyChromeCookies({
+          ...agent,
+          callId: randomUUID(),
+          site: rememberedSite,
+        }),
+      ).toMatchObject({ status: "copied", site: rememberedSite });
+
+      // 4. Ordinary "Allow" on a browser.sign-in Request still remembers the site.
+      expect(
+        await service.respond({
+          ownerId,
+          requestId: nextAsk.requestId,
+          expectedRevision: (await store.requests.revision(nextAsk.requestId))!,
+          decision: { decision: "allow", sourceId: paired.sourceId },
+        }),
+      ).toMatchObject({ status: "applied", site: onceSite });
+      expect((await service.listState({ ownerId })).sites.map(({ site }) => site).sort()).toEqual([
+        rememberedSite,
+        onceSite,
+      ]);
+    } finally {
+      await chrome.close();
+    }
+  });
+
+  it("re-admits an approved browser.session.sign-in proposal before applying cookies and ignores Chromes that do not lend to agents", async () => {
+    const { connection, ownerId, sessionId } = await scene();
+    const paired = await pairChrome(ownerId, "Chrome on Mac");
+    const chrome = await connectChrome(paired);
+    let workChrome: FakeChrome | null = null;
+    try {
+      const door = await proposalDoor(ownerId);
+      const stoppedConn = await door.makeConnection("Stopped mid-copy");
+      const site = "https://stopped-mid-export.test";
+
+      // 1. Agent stopped after approval begins exporting and before cookies are imported: no copy.
+      const stoppedReqId = await door.propose(stoppedConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: site,
+      });
+      chrome.holdExports = true;
+      const approval = door.approve(stoppedReqId);
+      await waitFor(() => chrome.held.length === 1);
+      await stopAgent(database, { userId: ownerId, connectionId: stoppedConn.id });
+      chrome.holdExports = false;
+      chrome.releaseExports();
+      expect(await approval).toMatchObject({ status: "failed" });
+      expect(connection.imports()).toEqual([]);
+      expect((await service.listState({ ownerId })).sites).toEqual([]);
+      expect(
+        await database
+          .selectFrom("browserSignIns")
+          .select("id")
+          .where("ownerId", "=", ownerId)
+          .execute(),
+      ).toEqual([]);
+      expect(
+        (
+          await database
+            .selectFrom("commandAttempts")
+            .select("state")
+            .where("idempotencyKey", "=", `command-request:${stoppedReqId}`)
+            .executeTakeFirst()
+        )?.state,
+      ).toBe("failed");
+
+      // Fail closed if a proposal reaches handleBrowserSourceCommand without readmit or database.
+      const command = {
+        type: "browser.session.sign-in" as const,
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: site,
+      };
+      for (const [opts, proposal] of [
+        [
+          { ...door.rpcOptions, database: undefined },
+          {
+            requestId: stoppedReqId,
+            revision: "1",
+            proposedBy: { kind: "connection" },
+            readmit: async () => {},
+          },
+        ],
+        [
+          door.rpcOptions,
+          {
+            requestId: stoppedReqId,
+            revision: "1",
+            proposedBy: { kind: "connection" },
+          },
+        ],
+      ] as const) {
+        const err = await handleBrowserSourceCommand(opts, command, door.context, proposal).catch(
+          (error: unknown) => error,
+        );
+        expect(err).toBeInstanceOf(OpensteerError);
+        expect(err).toMatchObject({ code: "forbidden" });
+        expect(isRaisedBeforeEffect(err)).toBe(true);
+      }
+
+      // 2. Only a Chrome whose device lends to agents counts for a proposed browser.session.sign-in.
+      await service.revokeSource({ ownerId, sourceId: paired.sourceId });
+      await chrome.close();
+      const workPaired = await pairChrome(ownerId, "Chrome on Work Mac");
+      workChrome = await connectChrome(workPaired);
+      const workMac = createId("device");
+      await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+        values (${workMac}, ${personal.deploymentId}, 'user', ${ownerId}, 'Work Mac', 'computer',
+          '{"reach":"nobody","use":false}'::jsonb)`.execute(database);
+      await sql`update browser_sources set device_id = ${workMac} where id = ${workPaired.sourceId}`.execute(
+        database,
+      );
+      const setUse = (use: boolean) =>
+        sql`update devices set access_policy = access_policy || jsonb_build_object('use', ${use}::boolean)
+          where id = ${workMac}`.execute(database);
+
+      const agentConn = await door.makeConnection("Device switch agent");
+      const noSourceReqId = await door.propose(agentConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: null,
+        url: "https://work-only-auto.test",
+      });
+      expect(await door.approve(noSourceReqId)).toMatchObject({
+        status: "failed",
+        result: {
+          type: "browser.session.sign-in",
+          outcome: { status: "problem", problem: "no-chrome" },
+        },
+      });
+      expect(workChrome.exports).toBe(0);
+      expect(connection.imports()).toEqual([]);
+
+      const explicitSourceReqId = await door.propose(agentConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: workPaired.sourceId,
+        url: "https://work-only-explicit.test",
+      });
+      expect(await door.approve(explicitSourceReqId)).toMatchObject({ status: "failed" });
+      expect(
+        (
+          await database
+            .selectFrom("commandAttempts")
+            .select("state")
+            .where("idempotencyKey", "=", `command-request:${explicitSourceReqId}`)
+            .executeTakeFirst()
+        )?.state,
+      ).toBe("failed");
+      expect(workChrome.exports).toBe(0);
+      expect(connection.imports()).toEqual([]);
+
+      // Switched off while Chrome is exporting: fence stops the import before cookies land.
+      await setUse(true);
+      const fencedReqId = await door.propose(agentConn, {
+        type: "browser.session.sign-in",
+        idempotencyKey: randomUUID(),
+        sessionId,
+        sourceId: workPaired.sourceId,
+        url: "https://work-fenced.test",
+      });
+      workChrome.holdExports = true;
+      const fencedApproval = door.approve(fencedReqId);
+      await waitFor(() => workChrome!.held.length === 1);
+      await setUse(false);
+      workChrome.holdExports = false;
+      workChrome.releaseExports();
+      expect(await fencedApproval).toMatchObject({
+        status: "failed",
+        result: {
+          type: "browser.session.sign-in",
+          outcome: { status: "problem", problem: "chrome-offline" },
+        },
+      });
+      expect(connection.imports()).toEqual([]);
+
+      // The person's own direct click still uses that Chrome and remembers the site.
+      expect(
+        await handleBrowserSourceCommand(
+          door.rpcOptions,
+          {
+            type: "browser.session.sign-in",
+            idempotencyKey: randomUUID(),
+            sessionId,
+            sourceId: workPaired.sourceId,
+            url: "https://owner-direct-work.test",
+          },
+          door.context,
+        ),
+      ).toMatchObject({
+        type: "browser.session.sign-in",
+        outcome: { status: "applied", site: "https://owner-direct-work.test" },
+      });
+      expect((await service.listState({ ownerId })).sites).toEqual([
+        expect.objectContaining({ site: "https://owner-direct-work.test" }),
+      ]);
+    } finally {
+      chrome.releaseExports();
+      workChrome?.releaseExports();
+      await workChrome?.close();
       await chrome.close();
     }
   });

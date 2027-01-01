@@ -96,9 +96,71 @@ integration("the release a Cloud Computer is given", () => {
         headers: { authorization },
         payload,
       });
-    return { id, post };
+    const feed = (tag?: string) =>
+      f.http({
+        method: "GET",
+        url: cloudComputerReleaseFeedPath(id),
+        headers: { authorization: `Basic ${secret}`, ...(tag && { "if-none-match": tag }) },
+      });
+    return { id, post, feed, release: made.release };
   };
   const said = (event: string) => f.logs.filter((line) => line.includes(event));
+
+  it("keeps conditional polls separate while a pinned update is in progress", async () => {
+    const practice = await sold();
+    const before = config.release;
+    const next = { ...before, version: "1.2.4", installerSha256: "9".repeat(64) };
+    const firstRelease = { computerIds: [practice.id], release: next, restore: read };
+    const oldTag = (await practice.feed()).headers.etag!;
+    try {
+      Object.assign(config, { restoreRead: undefined, firstRelease });
+      await noteConfiguredRelease(database, before, f.now);
+      await noteConfiguredRelease(database, next, f.now);
+      const other = await sold();
+      expect(other.release.version).toBe(before.version);
+      expect((await other.feed(oldTag)).statusCode).toBe(304);
+      const update = await practice.feed(oldTag);
+      expect(update.statusCode).toBe(200);
+      expect(update.json()).toMatchObject({ release: { version: next.version } });
+      const newTag = update.headers.etag!;
+      expect((await practice.feed(newTag)).statusCode).toBe(304);
+      expect((await other.feed(oldTag)).statusCode).toBe(304);
+      expect((await other.feed()).json()).toMatchObject({ release: { version: before.version } });
+      expect((await practice.feed()).body).toBe(update.body);
+
+      // One failure is visible to the operator. The second Home still has no pending update.
+      const lastUpdate = {
+        result: "rolled-back",
+        at: reportTime(f.now),
+        fromVersion: before.version,
+        toVersion: next.version,
+      };
+      expect((await practice.post({ lastUpdate, updateFailure: "release" })).statusCode).toBe(204);
+      expect(await operator("home-releases")).toMatchObject({
+        configured: before.version,
+        given: before.version,
+        first: { computerIds: [practice.id], configured: next.version, given: next.version },
+        releases: [{ version: next.version, wentBack: practice.id }, { version: before.version }],
+      });
+      await operator("home-release-hold", next.version, "investigating");
+      expect((await practice.feed()).json()).toMatchObject({
+        release: { version: before.version },
+      });
+      expect((await other.feed(oldTag)).statusCode).toBe(304);
+      await operator("home-release-unhold", next.version);
+      expect((await practice.feed()).body).toBe(update.body);
+
+      // After the practice Home succeeds the operator promotes the identical build.
+      Object.assign(config, { release: next, firstRelease: undefined });
+      f.now = new Date(+f.now + 60_000);
+      expect((await practice.feed(newTag)).statusCode).toBe(304);
+      expect((await other.feed(oldTag)).json()).toMatchObject({
+        release: { version: next.version },
+      });
+    } finally {
+      Object.assign(config, { release: before, restoreRead: read, firstRelease: undefined });
+    }
+  });
 
   it("sounds each alarm once with no fallback and counts two different named Homes", async () => {
     const [first, second] = [await sold(), await sold()];
@@ -285,7 +347,7 @@ integration("the release a Cloud Computer is given", () => {
       lastUpdate: { result: "waiting", at: reportTime(at), fromVersion: "1.2.3", toVersion },
       trialWait,
     });
-    const told = async (home: typeof second, payload: object) => {
+    const told = async (home: Pick<typeof second, "id" | "post">, payload: object) => {
       f.logs.length = 0;
       expect((await home.post(payload)).statusCode).toBe(204);
       expect(said("account.home_release")).toEqual([]);

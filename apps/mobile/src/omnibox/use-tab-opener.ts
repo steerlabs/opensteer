@@ -23,6 +23,8 @@ export interface TabOpener {
   readonly dismiss: () => void;
   /** The Guest page the Home needs a computer named for, asked for again once one is. */
   readonly guest: { readonly request: OpenRequest; readonly url: string } | null;
+  /** An edit can dismiss the current request before the next render updates openingKey. */
+  readonly isOpening: () => boolean;
   readonly line: ActionLineValue | null;
   readonly open: (request: OpenRequest) => void;
   readonly openingKey: string | null;
@@ -52,6 +54,7 @@ export function useTabOpener(config: Config): TabOpener {
   const [opening, setOpening] = useState<OpenRequest | null>(null);
   const [outcome, setOutcome] = useState<Outcome>({});
   const asked = useRef<AbortController | null>(null);
+  const isOpening = useCallback(() => asked.current !== null, []);
   const latest = useRef(config);
   latest.current = config;
   const settle = useCallback((next: Outcome) => {
@@ -64,7 +67,7 @@ export function useTabOpener(config: Config): TabOpener {
   useEffect(() => () => asked.current?.abort(), []);
   const open = useCallback(
     (request: OpenRequest) => {
-      if (asked.current !== null) return;
+      if (isOpening()) return;
       const { signal } = (asked.current = new AbortController());
       setOpening(request);
       setOutcome({});
@@ -83,7 +86,7 @@ export function useTabOpener(config: Config): TabOpener {
         if (next.tabId !== undefined) latest.current.onOpened(next.tabId);
       });
     },
-    [settle],
+    [isOpening, settle],
   );
   const refusals = useRef(0);
   const refuse = useCallback(
@@ -96,6 +99,7 @@ export function useTabOpener(config: Config): TabOpener {
   return {
     dismiss,
     guest: outcome.guest ?? null,
+    isOpening,
     line: outcome.line ?? null,
     open,
     openingKey: opening?.key ?? null,

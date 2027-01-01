@@ -528,6 +528,112 @@ describe("a pinned group", () => {
     );
   const announced = () => element(".side-section--tabs p[aria-live]").textContent;
 
+  it.each([
+    { finishes: false, cancel: false },
+    { finishes: true, cancel: false },
+    { finishes: true, cancel: true },
+  ])(
+    "drags a task onto a folded group (a command above finishes: $finishes, cancel: $cancel)",
+    async ({ finishes, cancel }) => {
+      await mount("/", {
+        hostClient: (source) => {
+          vi.spyOn(source, "getSnapshot");
+          return source;
+        },
+      });
+      const tasks = taskList(client.getSnapshot()).open.filter(
+        (task) => !task.done && !task.workLine,
+      );
+      const busy = tasks.find((task) => task.tone === "working")!.threadId;
+      const moving = tasks.find((task) => task.threadId !== busy)!.threadId;
+      const sales = await act(async () => client.createTaskGroup("Sales"));
+      await chooseFor("Sales", "Pin");
+      await click(toggle("Sales"));
+      await act(async () => client.placeTask(busy, { pinned: true, after: null }));
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", busy, "# Sales", "Tasks"]);
+
+      // The upper task has an extra line only while its command is running.
+      const snapshot = client.getSnapshot();
+      // Ask the mock to notify its subscribers of the snapshot change.
+      const publish = () =>
+        act(async () => client.setEnvironmentConnected(snapshot.environments[0]!.id, true));
+      if (finishes) {
+        const entry = [...snapshot.activeTasks, ...snapshot.tasks!.entries].find(
+          ({ thread }) => thread.id === busy,
+        )!;
+        const { thread } = entry;
+        const work = { ...thread.work, commands: 1 };
+        vi.mocked(client.getSnapshot).mockReturnValue({
+          ...snapshot,
+          activeTasks: [
+            ...snapshot.activeTasks.filter((item) => item.thread.id !== busy),
+            { ...entry, thread: { ...thread, work } },
+          ],
+        });
+        await publish();
+        expect(row(busy)!.textContent).toContain("1 command running");
+      }
+
+      // happy-dom has no layout. Model the sidebar's single- and double-line rows.
+      const list = element<HTMLElement>(".side-section--tasks .side-list");
+      list.getBoundingClientRect = () => new DOMRect(0, 0, 240, 600);
+      list.closest("nav")!.getBoundingClientRect = list.getBoundingClientRect;
+      list.style.rowGap = "1px";
+      const rows = [...list.querySelectorAll<HTMLElement>(":scope > [data-motion-key]")];
+      for (const [index, item] of rows.entries()) {
+        Object.defineProperties(item, {
+          offsetHeight: { get: () => (item.querySelector(".side-task__work") ? 49 : 34) },
+          offsetTop: {
+            get: () => rows.slice(0, index).reduce((top, prev) => top + prev.offsetHeight + 1, 0),
+          },
+        });
+        item.getBoundingClientRect = () => new DOMRect(0, item.offsetTop, 240, item.offsetHeight);
+      }
+      const pointer = (type: string, clientY: number, target: EventTarget = window) =>
+        act(async () =>
+          target.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              pointerId: 1,
+              pointerType: "mouse",
+              clientX: 60,
+              clientY,
+            }),
+          ),
+        );
+      const task = row(moving)!;
+      const start = task.getBoundingClientRect().top + task.getBoundingClientRect().height / 2;
+      await pointer("pointerdown", start, element(".side-task__main", task));
+      await pointer("pointermove", start - 8);
+      expect(task.getAttribute("data-sort")).toBe("lifted");
+      if (finishes) {
+        vi.mocked(client.getSnapshot).mockReset();
+        await publish();
+        expect(taskList(client.getSnapshot()).open[0]?.workLine).toBeNull();
+      }
+      const place = vi.spyOn(client, "placeTask");
+      const group = heading("Sales")!;
+      const middle = group.offsetTop + group.offsetHeight / 2;
+      await pointer("pointermove", middle);
+      await pointer(cancel ? "pointercancel" : "pointerup", middle);
+      expect(row(busy)!.textContent).not.toContain("1 command running");
+      if (cancel) {
+        expect(place).not.toHaveBeenCalled();
+        expect(row(moving)).toBe(task);
+        return;
+      }
+      expect.soft(drawn().slice(0, 4)).toEqual(["Pinned", busy, "# Sales", "Tasks"]);
+      expect(place).toHaveBeenCalledExactlyOnceWith(moving, {
+        pinned: false,
+        groupId: sales,
+        after: null,
+      });
+      expect(row(moving)).toBeNull();
+      await click(toggle("Sales"));
+      expect(drawn().slice(0, 5)).toEqual(["Pinned", busy, "# Sales", moving, "Tasks"]);
+    },
+  );
+
   it("goes up whole from its menu, keeps its tasks, fold and +, and comes back atop the rest", async () => {
     await mount("/");
     let groups!: Awaited<ReturnType<typeof grouped>>;

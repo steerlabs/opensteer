@@ -167,6 +167,48 @@ test("cannot dispatch an old generation after replacing the same slot", async ()
   }
 });
 
+test.each(["unsubscribe", "timeout"])(
+  "only the outstanding send is cancelled on %s",
+  async (end) => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const stalled = Promise.withResolvers<boolean>();
+    const close = vi.fn();
+    const socket = new PersonalSyncSocket({
+      read: async () => ({
+        throughSequence: "1",
+        cursor,
+        frames: [{ type: "host.snapshot", scope, snapshot, throughSequence: "1" }],
+      }),
+      async send(_encoded, guard, signal, type) {
+        if (!guard()) return false;
+        signals.push(signal);
+        if (type === "host.snapshot") return true;
+        signal.addEventListener("abort", () => stalled.reject(signal.reason), { once: true });
+        return stalled.promise;
+      },
+      close,
+    });
+    try {
+      socket.subscribe(subscription(1));
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+      if (end === "unsubscribe") socket.unsubscribe(subscription(1));
+      await vi.advanceTimersByTimeAsync(end === "timeout" ? 1 : 0);
+      expect(signals.map((signal) => signal.aborted)).toEqual([false, true]);
+      expect(vi.getTimerCount()).toBe(0);
+      if (end === "timeout") {
+        expect(signals[1]?.reason).toMatchObject({ name: "TimeoutError" });
+        expect(close).toHaveBeenCalledWith("Personal scope delivery failed");
+      } else expect(close).not.toHaveBeenCalled();
+    } finally {
+      stalled.resolve(false);
+      socket.close("test finished");
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("holds selected detail until the initial shell is dispatched", async () => {
   const shellStarted = Promise.withResolvers<void>();
   const releaseShell = Promise.withResolvers<void>();

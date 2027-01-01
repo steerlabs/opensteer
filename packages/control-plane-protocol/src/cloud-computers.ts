@@ -574,7 +574,11 @@ export const LinuxWorkspaceSchema = z.object({
   revision: z.number().int().nonnegative(),
   state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
   alwaysOn: z.boolean(),
+  /** Its owner can't keep it running, so apps offer no such switch. An earlier Account says nothing. */
+  keepRunningOff: z.literal(true).optional().catch(undefined),
   autoWake: z.literal(true).optional(),
+  /** On a failed start, the computer is off and the provider is retrying for capacity. */
+  noMachine: z.literal(true).optional().catch(undefined),
   restartNeeded: z.literal(true).optional().catch(undefined),
   trafficNotice: z.string().min(1).optional().catch(undefined),
   trafficToday: z
@@ -606,6 +610,15 @@ export const LinuxWorkspaceSchema = z.object({
   // A recent observation can explain why the idle timer hasn't started.
   // Optional for existing Accounts and guests. Never authorizes a power change.
   idleBlocker: LinuxIdleBlockerSchema.optional(),
+  // The last reported folder fault. Null means verified recovery, omission means unknown.
+  sharedFolder: z
+    .object({
+      state: z.enum(["stopped", "down", "silent"]),
+      since: z.iso.datetime({ precision: 3 }),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
   // What that "program" is called, where the computer knows it. Display only.
   idleProgram: LinuxProgramNameSchema.optional().catch(undefined),
   /**
@@ -796,6 +809,8 @@ export const managedWorkspaceCheckPath = (id: CloudComputerId) =>
 export const managedWorkspaceStatusPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/workspace/status`;
 export const workspacePowerHeader = "x-opensteer-workspace-power";
+/** Confirmed daily traffic pause, on a status read or an unavailable wake. */
+export const workspaceTrafficRestHeader = "x-opensteer-workspace-traffic-rest-until";
 export const managedWorkspaceWakePath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/workspace/wake`;
 export const WorkspaceWakeSchema = z.strictObject({

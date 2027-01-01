@@ -219,3 +219,17 @@ describe("composerShelf", () => {
     });
   });
 });
+
+it("shows why a photo failed even when retry is possible and its tile has no subtitle", () => {
+  const error = "Free up space on your computer and try again.";
+  const photo = file("photo", {
+    error,
+    mediaType: "image/jpeg",
+    preview: "blob:photo",
+    transfer: "failed",
+  });
+  expect(composerShelf({ media: [photo] }).status).toMatchObject({
+    action: { kind: "retry" },
+    text: error,
+  });
+});

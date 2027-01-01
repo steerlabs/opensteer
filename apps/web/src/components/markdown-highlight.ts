@@ -7,8 +7,8 @@ type Element = Extract<Tree["children"][number], { type: "element" }>;
 type HighlightedCode = Pick<Element, "children" | "properties">;
 
 const highlight = rehypeHighlight();
-const openingFence = /^(`{3,}|~{3,})/u;
-const closingFence = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/u;
+const openingFence = /^(?:`{3}|~{3})/u;
+const possibleCloser = /(?:`{3}|~{3})$/u;
 
 /**
  * Finished code, highlighted, by its language and text, shared by every reply: a block drawn
@@ -23,16 +23,20 @@ export const highlightedCode = new BoundedCache<string, HighlightedCode>({
 
 function growingFence(code: Element, source: string): boolean {
   const { start, end } = code.position ?? {};
-  if (start?.offset === undefined || end?.offset === undefined || end.offset < source.length)
-    return false;
-  const opener = openingFence.exec(source.slice(start.offset))?.[1];
-  if (!opener) return false;
-  if (start.line === end.line) return true;
-  const closer = closingFence.exec(source.slice(end.offset - end.column + 1))?.[1];
-  return !closer || opener[0] !== closer[0] || opener.length > closer.length;
+  if (start?.offset === undefined || end?.offset === undefined) return false;
+  // Until a quote prefix is complete, the parser can leave its line break outside the node too.
+  if (!/^(?:\r\n?|\n)?[ \t>]*$/u.test(source.slice(end.offset))) return false;
+  if (!openingFence.test(source.slice(start.offset))) return false;
+  const lastLine = source.slice(end.offset - end.column + 1, end.offset).trimEnd();
+  if (start.line === end.line || !possibleCloser.test(lastLine)) return true;
+
+  // Rendered code includes its final newline. A real closer takes a source line
+  // without adding a code line, unlike an indented or too-short delimiter.
+  const body = code.children[0];
+  return body?.type === "text" && body.value.match(/\r\n?|\n/gu)?.length === end.line - start.line;
 }
 
-/** Highlights each finished code fence; one still being written stays plain until it closes. */
+/** A fence still being written stays plain and has no Copy button until it closes. */
 export function markdownHighlight({ streaming }: { streaming: boolean }): Highlight {
   return (tree, file) => {
     const source = streaming ? String(file).trimEnd() : "";
@@ -43,9 +47,12 @@ export function markdownHighlight({ streaming }: { streaming: boolean }): Highli
           visit(node);
           continue;
         }
-        const body = node.children[0];
-        if (!node.properties.className || body?.type !== "text" || growingFence(node, source))
+        if (streaming && growingFence(node, source)) {
+          parent.properties.ariaBusy = "true";
           continue;
+        }
+        const body = node.children[0];
+        if (!node.properties.className || body?.type !== "text") continue;
         const key = `${String(node.properties.className)}\n${body.value}`;
         const held = highlightedCode.get(key);
         if (held) Object.assign(node, held);

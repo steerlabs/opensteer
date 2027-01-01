@@ -160,6 +160,13 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
   const choicesDisabled = locked || !responder.delay.armed;
   const several = fields.length > 1;
   const multi = field.multiSelect;
+  const choiceHint = multi
+    ? "Choose any"
+    : !question.finishes
+      ? "Chooses this answer and moves on"
+      : several
+        ? "Sends all answers"
+        : "Sends this answer";
   const optional = field.required === false;
   const choices = field.choices ?? [];
   const typedHere = props.composer === null && questionTakesTyping(field);
@@ -278,13 +285,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                 const busy = session.pendingId === `option:${choice.value}`;
                 return (
                   <Pressable
-                    accessibilityHint={
-                      multi
-                        ? "Choose any"
-                        : step.kind === "send" || !several
-                          ? "Sends this answer"
-                          : "Chooses this answer and moves on"
-                    }
+                    accessibilityHint={choiceHint}
                     accessibilityLabel={[choice.label, choice.description]
                       .filter(Boolean)
                       .join(", ")}

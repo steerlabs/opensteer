@@ -33,6 +33,7 @@ import {
   requestToolNames,
   type AgentTool,
 } from "@opensteer/agent-tools";
+import { parseToolPath } from "@opensteer/plugin-engine-mcp";
 import {
   AgentOperationIdSchema,
   RequestIdSchema,
@@ -49,6 +50,7 @@ import {
   type AgentAccessChange,
   type AgentConnectionId,
   type AgentGrant,
+  type AgentOperationId,
   type AgentOperationTarget,
   type RunId,
   type Thread,
@@ -60,6 +62,7 @@ import {
 import {
   admitExecution,
   agentOperationGrantTarget,
+  agentStoppedMessage,
   agentWorkOpen,
   connectionAfterChange,
   commandAccessChangedMessage,
@@ -68,8 +71,10 @@ import {
   AgentStopped,
   liveAgentConnection,
   operationAccessHeld,
+  waitingOperationStanding,
   settleAgentOperationOnAccessEnd,
   shownDeviceThings,
+  storedProposal,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
   coveredPluginServers,
@@ -90,7 +95,7 @@ import {
   withAgentOperationReceipt,
 } from "../agent-work/agent-work-service.js";
 import { advertisedToolInputSchema, expectedToolInputSchema } from "../agents/agent-tools-plan.js";
-import { retiredTool } from "@opensteer/protocol";
+import { accessChangeTarget, retiredTool } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -100,7 +105,13 @@ import type { RequestHold } from "./request-hold.js";
 import type { SavedLoginService } from "../browser/saved-logins.js";
 import type { PluginExecutions } from "../plugins/plugin-executions.js";
 import { mcpToolCallId } from "./call-id.js";
-import { agentToolFailure, internalToolFailureCode } from "./agent-tool-failure.js";
+import {
+  agentToolFailure,
+  internalToolFailureCode,
+  uncertainMutationEndedNext,
+  uncertainMutationMessage,
+  uncertainMutationNext,
+} from "./agent-tool-failure.js";
 import { lentDevice, lentNow } from "./lent-now.js";
 import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import {
@@ -247,6 +258,55 @@ const accessRefusalCodes: ReadonlyMap<string, string> = new Map([
   [commandAccessChangedMessage, "access_changed"],
 ]);
 
+type CheckOperationStanding = (
+  identity: { readonly id: AgentOperationId } | { readonly key: string },
+) => Promise<
+  | Awaited<ReturnType<typeof waitingOperationStanding>>
+  | { operationId: AgentOperationId; status: "completed" | "failed" }
+  | { operationId: AgentOperationId; status: "unknown"; next: string }
+  | null
+>;
+
+function calledPluginToolNames(calls: string): string[] {
+  try {
+    const parsed = JSON.parse(calls) as { calls?: unknown };
+    const list = Array.isArray(parsed?.calls) ? parsed.calls : parsed?.calls ? [parsed.calls] : [];
+    const names: string[] = [];
+    for (const entry of list) {
+      const path =
+        entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string"
+          ? entry.path
+          : null;
+      if (!path) return [];
+      const toolPath = parseToolPath(path);
+      if (toolPath.malformed || !toolPath.namespace) return [];
+      const prefix = toolPath.namespace + ".";
+      // The engine keeps the leading tools. for non-identifier dotted paths.
+      const canonical = toolPath.canonical.startsWith("tools." + prefix)
+        ? toolPath.canonical.slice("tools.".length)
+        : toolPath.canonical;
+      if (!canonical.startsWith(prefix)) return [];
+      names.push(canonical.slice(prefix.length));
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
+function withheldOperation(
+  operationId: AgentOperationId,
+  status: "completed" | "failed",
+  change: AgentAccessChange,
+) {
+  return agentToolRecordResult({
+    status,
+    operationId,
+    next: agentWithheldNext(status, change),
+    ...(status === "failed" ? { isError: true } : {}),
+  });
+}
+
 /**
  * The one rule for a call answered after its authority ended or changed: its answer is its
  * receipt, never its content. The receipt is the operation's true status, its operationId when it
@@ -261,13 +321,22 @@ async function receiptAfterAccessChange(
     caller,
     database,
     commandEffect,
+    checkOperation,
+    operationKey,
   }: {
-    readonly caller?: AgentCaller;
+    readonly caller?: AgentCaller | undefined;
     readonly database?: OpensteerStore["database"] | undefined;
-    readonly commandEffect?: McpCall["commandEffect"];
+    readonly commandEffect?: McpCall["commandEffect"] | undefined;
+    readonly checkOperation?: CheckOperationStanding | undefined;
+    readonly operationKey?: string | undefined;
   },
 ) {
-  if (commandEffect) {
+  const receipt = result.structuredContent as Record<string, unknown> | undefined;
+  const receiptError = z
+    .object({ code: z.string(), message: z.string(), next: z.string().nullable() })
+    .safeParse(receipt?.error).data;
+  // A post-write refresh can lose the tool's answer even when the command itself committed.
+  if (commandEffect && receiptError?.code !== "outcome_unknown") {
     const [type, readStatus] = commandEffect;
     const status = await readStatus();
     if (status === "done") return agentToolRecordResult({ status, result: { type } });
@@ -277,12 +346,52 @@ async function receiptAfterAccessChange(
         next: "Opensteer could not confirm whether the command ran.",
       });
   }
-  const words = agentAccessChangeWords[change];
-  const receipt = result.structuredContent as Record<string, unknown> | undefined;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
+  let status = typeof receipt?.status === "string" ? receipt.status : "pending";
+  const waiting = change === "changed" && (status === "pending" || status === "refused");
+  const lookup = operationId
+    ? waiting && { id: operationId }
+    : operationKey && { key: operationKey };
+  if (!commandEffect && checkOperation && lookup) {
+    const standing = await checkOperation(lookup).catch(() => "unavailable" as const);
+    if (standing && typeof standing === "object") {
+      if (standing.status === "unknown") return agentToolRecordResult(standing);
+      return withheldOperation(standing.operationId, standing.status, change);
+    }
+    if (change === "changed") {
+      if (standing === "hidden")
+        return agentToolFailureResult({
+          code: "not_found",
+          message: hiddenTargetMessage,
+          next: null,
+        });
+      if (standing === "stopped")
+        return agentToolFailureResult(
+          { code: "stopped_by_person", message: agentStoppedMessage, next: null },
+          undefined,
+          operationId ? { operationId, status: "refused" } : undefined,
+        );
+      if (standing === "unavailable") {
+        // A failed lookup proves neither that the connection ended nor that a retry is safe.
+        if (!operationId)
+          return agentToolFailureResult({
+            code: "outcome_unknown",
+            message: uncertainMutationMessage,
+            next: uncertainMutationNext,
+          });
+      } else if (standing && standing !== "reachable") change = standing;
+    }
+  }
+  const words = agentAccessChangeWords[change];
   if (commandEffect || !operationId) {
+    if (receiptError?.code === "outcome_unknown")
+      return agentToolFailureResult({
+        code: "outcome_unknown",
+        message: `${words.message} ${uncertainMutationMessage}`,
+        next: change === "changed" ? uncertainMutationNext : uncertainMutationEndedNext,
+      });
     // A refusal by the changed access itself, in the Home's fixed words, says it already.
-    const refused = z.object({ message: z.string() }).safeParse(receipt?.error).data?.message;
+    const refused = receiptError?.message;
     const code = change === "changed" ? accessRefusalCodes.get(refused ?? "") : undefined;
     return agentToolFailureResult(
       code && refused
@@ -291,7 +400,6 @@ async function receiptAfterAccessChange(
     );
   }
   const identity = { operationId };
-  let status = typeof receipt?.status === "string" ? receipt.status : "pending";
   if (status === "pending" && change !== "changed") {
     const outcome =
       database && caller?.kind === "connection"
@@ -308,26 +416,18 @@ async function receiptAfterAccessChange(
     status = outcome;
   }
   // The Home's own ending sentences, kept where the work said one of them; nothing else of it.
-  const error = z
-    .object({ code: z.string(), message: z.string(), next: z.string().nullable() })
-    .safeParse(receipt?.error).data;
   const ownEnding =
-    error &&
+    receiptError &&
     Object.values(agentOperationEndingWords).some(
-      ({ message, next }) => error.message === message && error.next === next,
+      ({ message, next }) => receiptError.message === message && receiptError.next === next,
     )
-      ? error
+      ? receiptError
       : undefined;
   switch (status) {
     case "completed":
     case "failed":
-      return agentToolRecordResult({
-        status,
-        ...identity,
-        next: agentWithheldNext(status, change),
-        ...(status === "failed" ? { isError: true } : {}),
-      });
-    case "refused":
+      return withheldOperation(operationId, status, change);
+    case "refused": {
       return agentToolFailureResult(
         ownEnding
           ? {
@@ -338,6 +438,7 @@ async function receiptAfterAccessChange(
         undefined,
         { ...identity, status: "refused" },
       );
+    }
     case "unknown": {
       const ending =
         typeof receipt?.next === "string" ? agentOperationEndingOf(receipt.next) : null;
@@ -362,7 +463,7 @@ async function receiptAfterAccessChange(
         { ...identity, status: "unknown" },
       );
     }
-    default:
+    default: {
       // Only a live connection can still be waiting for the person.
       return agentToolRecordResult({
         status,
@@ -372,6 +473,7 @@ async function receiptAfterAccessChange(
             ? `${words.message} Call again with this operationId; it now answers under the changed access.`
             : `${words.message} Its Request no longer stands.`,
       });
+    }
   }
 }
 const maximumTimerMs = 2_147_483_647;
@@ -857,12 +959,19 @@ export class OpensteerMcpService {
               }
             : {}),
         },
-        finish: async <Result extends { readonly content: unknown }>(result: Result) =>
+        finish: async <Result extends { readonly content: unknown }>(
+          result: Result,
+          toolName?: string,
+        ) =>
           call?.ended
             ? receiptAfterAccessChange(result, await call.ended, {
                 caller: activeCaller,
                 database: this.options.store.database,
                 commandEffect: call.commandEffect,
+                checkOperation: toolName
+                  ? this.#operationStanding(activeCaller, toolName)
+                  : undefined,
+                operationKey: call.operationKey,
               })
             : result,
       };
@@ -902,7 +1011,7 @@ export class OpensteerMcpService {
             longRequestHold,
           },
         );
-        return finish(result);
+        return finish(result, toolName);
       });
     };
 
@@ -1026,8 +1135,11 @@ export class OpensteerMcpService {
             query.length === 0 || query.length > 500
               ? invalidQuery("query must be a non-empty string up to 500 characters.")
               : await (async () => {
-                  // Ask the same live, caller-filtered catalog as an ordinary commands query.
+                  // A name in this caller's offer asks for that schema alone.
+                  const exact = searchable.find((tool) => tool.name === query.toLowerCase());
+                  // Ask the same live, caller-filtered catalog as an ordinary keyword query.
                   const catalog =
+                    !exact &&
                     advertisedByName.has("opensteer_commands") &&
                     this.options.handlers.opensteer_commands
                       ? await this.callToolResult(
@@ -1051,7 +1163,7 @@ export class OpensteerMcpService {
                       commands: z.array(z.object({ type: z.string(), title: z.string() })),
                     })
                     .safeParse(catalog?.structuredContent).data?.commands;
-                  const tools = searchDeferredTools(searchable, query, matches);
+                  const tools = searchDeferredTools(exact ? [exact] : searchable, query, matches);
                   if (tools === null) {
                     return invalidQuery(
                       "query must include letters or digits; try a tool name or keyword.",
@@ -1150,7 +1262,7 @@ export class OpensteerMcpService {
               }
             }
           }
-          return finish(result);
+          return finish(result, innerName);
         },
       );
       listedTools = [
@@ -1259,12 +1371,20 @@ export class OpensteerMcpService {
     resolveCaller: () => Promise<AgentCaller>,
     pluginHome = false,
   ) {
-    const call: { caller?: AgentCaller; commandEffect?: McpCall["commandEffect"] } = {};
+    const call: {
+      caller?: AgentCaller;
+      commandEffect?: McpCall["commandEffect"];
+      operationKey?: string;
+    } = {};
     const result = await this.#toolResult(
       name,
       args,
       {
         ...identity,
+        keyed: (key) => {
+          call.operationKey = key;
+          identity.keyed?.(key);
+        },
         observeCommandEffect: (type, readStatus) => {
           // Both ways a receipt is made read the same status, once.
           let status: ReturnType<typeof readStatus> | undefined;
@@ -1279,7 +1399,11 @@ export class OpensteerMcpService {
     );
     const change = call.caller && (await this.#changeSince(call.caller, name));
     return change
-      ? receiptAfterAccessChange(result, change, { ...call, database: this.options.store.database })
+      ? receiptAfterAccessChange(result, change, {
+          ...call,
+          database: this.options.store.database,
+          checkOperation: this.#operationStanding(call.caller, name),
+        })
       : result;
   }
 
@@ -1576,7 +1700,6 @@ export class OpensteerMcpService {
         message: `${tool.name} may change something, and this plugin call only reads.`,
       });
     let key = toolOperationKey(caller, input, identity.operationKey);
-    identity.keyed?.(key);
     const database = this.options.store.database;
     let resume: Awaited<ReturnType<typeof findAgentOperation>>;
     const operationId = "operationId" in input ? input.operationId : undefined;
@@ -1723,6 +1846,8 @@ export class OpensteerMcpService {
         }
       }
     }
+    // A rejected replay must never acquire a receipt just by guessing an operation key.
+    if (!resume) identity.keyed?.(key);
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") await checkOffering();
@@ -2123,10 +2248,48 @@ export class OpensteerMcpService {
       subject: { kind: "connection", agentConnectionId: caller.connectionId },
       ...(grantTarget.kind === "browser-profile" ? { grantTarget } : {}),
       allowWhileHomeHeld: true,
-    }).catch(() => null);
+    }).catch((error: unknown) => {
+      if (error instanceof AgentStopped) throw error;
+      return null;
+    });
     if (execution === null) return false;
     if (grantTarget.kind === "browser-profile") return true;
     return reachesTarget(database, execution, grantTarget);
+  }
+  #operationStanding(
+    caller: AgentCaller | undefined,
+    toolName: string,
+  ): CheckOperationStanding | undefined {
+    const database = this.options.store.database;
+    if (caller?.kind !== "connection" || !database) return undefined;
+    return async (identity) => {
+      if ("key" in identity && !connectionDirectTools.has(toolName)) return null;
+      const row = await findAgentOperation(database, {
+        userId: caller.userId,
+        agentConnectionId: caller.connectionId,
+        identity,
+      });
+      if (!row) return "id" in identity ? "hidden" : null;
+      // A second call may already have sent the work our call saw waiting. Its receipt
+      // belongs to this agent, even when the target itself can no longer be named.
+      switch (row.state) {
+        case "handed-off":
+        case "unknown":
+          return { operationId: row.id, status: "unknown", next: unknownOperationNext(row.ending) };
+        case "completed":
+        case "failed":
+          return { operationId: row.id, status: row.state };
+      }
+      return waitingOperationStanding(database, row, {
+        offersAskPerson: (grant, mode) => grantOffersTool(grant, "ask_person", mode),
+        calledNames: calledPluginToolNames,
+        accessTarget: async (id) => {
+          const request = await this.options.store.requests.get(id);
+          const proposal = request?.command && storedProposal(request.command);
+          return proposal?.type === "access.set" ? accessChangeTarget(proposal.change) : null;
+        },
+      });
+    };
   }
   /** What happened to a session's access, read from its connection's standing. */
   async #changeOf(session: McpSession): Promise<AgentAccessChange> {

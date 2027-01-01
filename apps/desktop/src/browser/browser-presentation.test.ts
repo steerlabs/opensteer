@@ -1607,6 +1607,39 @@ it("forwards page keys once while the chooser is shown and restores page keys on
   expect(f.contents.send).not.toHaveBeenCalled();
 });
 
+it("forwards ⌘, to Settings from a native page and leaves typing to the page", async () => {
+  onPlatform("darwin");
+  const f = fixture();
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  f.contents.send.mockClear();
+  const preventDefault = vi.fn();
+  const page = f.native.view.webContents;
+  const comma = {
+    type: "keyDown",
+    key: ",",
+    code: "Comma",
+    meta: true,
+    control: false,
+    alt: false,
+    shift: false,
+  };
+  for (const change of [{ meta: false }, { shift: true }, { alt: true }, { control: true }])
+    page.emit("before-input-event", { preventDefault }, { ...comma, ...change });
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(f.contents.send).not.toHaveBeenCalled();
+
+  page.emit("before-input-event", { preventDefault }, comma);
+  expect(f.contents.send).toHaveBeenCalledExactlyOnceWith(
+    desktopBridgeChannels.browserPresentationEvent,
+    {
+      type: "key",
+      key: { key: ",", code: "Comma", meta: true, shift: false, ctrl: false, alt: false },
+    },
+  );
+  expect(preventDefault).toHaveBeenCalledOnce();
+});
+
 it("moves typing out of the native page before dispatching New Tab", async () => {
   const f = fixture();
   f.socket("admitted");

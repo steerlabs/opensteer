@@ -1,7 +1,7 @@
 import { accessChangeTarget, type AccessChange, type AccessTarget } from "@opensteer/protocol";
 import { accessRuleChange, accessSubject, companyOf } from "@opensteer/database";
 import { installedPluginSources } from "../plugins/engine-storage.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   AgentConnectionIdSchema,
   agentConnectionWidened,
@@ -72,6 +72,7 @@ import { PersonalActions, type ActionReaders } from "./personal-actions.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   commandAgentOutput,
+  commandFace,
   commandResourceKey,
   commandRow,
   commandTable,
@@ -98,6 +99,7 @@ import {
   type CommandReviewNote,
 } from "@opensteer/protocol/command-review";
 import { sql, type Kysely } from "kysely";
+import type { BrowserSourceService } from "../browser/browser-source-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { CommandAsk } from "./dispatch.js";
 import type { PersonActor } from "./actor.js";
@@ -303,6 +305,7 @@ export class CommandRequestService {
   readonly #requests: { get(id: RequestId): Promise<Request | null> };
   readonly actions: PersonalActions;
   readonly #onObservationError: ActionReaders["onObservationError"];
+  readonly #signInSource: BrowserSourceService["proposedSignInSource"] | undefined;
   readonly #homeKind: HostRuntimeHomeKind | undefined;
   /** Runs a lost receipt's one later write: the Request's own, and its outside attempt's. */
   readonly #later: LaterWork;
@@ -327,6 +330,7 @@ export class CommandRequestService {
       readonly requests: { get(id: RequestId): Promise<Request | null> };
       /** What this Home's own computer is (its configuration): where its own work runs. */
       readonly homeKind?: HostRuntimeHomeKind | undefined;
+      readonly signInSource?: BrowserSourceService["proposedSignInSource"];
       readonly offersBrowserExits?: () => boolean;
       /** When a lost receipt is written once more (default: after 30 seconds). */
       readonly later?: LaterWork;
@@ -338,6 +342,7 @@ export class CommandRequestService {
     this.actions = new PersonalActions(options);
     this.#onObservationError = options.onObservationError;
     this.#homeKind = options.homeKind;
+    this.#signInSource = options.signInSource;
     this.offersBrowserExits = options.offersBrowserExits ?? (() => false);
     this.#later = options.later ?? laterBy(30_000);
   }
@@ -429,17 +434,17 @@ export class CommandRequestService {
     const face = commandAskedFace(input.command.type, input.face);
     // A close of a group's members names the members the person will be shown, and closes only
     // those: one that joins later is untouched (D4).
-    const command = await proposalForStorage(
+    const requested = await proposalForStorage(
       this.#database,
       await this.#withShownMembers(input.command, input.ownerUserId),
     );
-    if (!command) throw new OpensteerError({ code: "bad_request", message: askForTasks });
-    const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
-    const stored = proposedCommand(row, command);
+    if (!requested) throw new OpensteerError({ code: "bad_request", message: askForTasks });
+    const governs = row.governs(requested);
+    const stored = proposedCommand(row, requested);
     const callId = `command:${input.proposer.key}:${input.callKey}`.slice(0, 512);
     const askKey = digest([
       input.proposer.key,
-      command.type,
+      requested.type,
       commandResourceKey(governs),
       ...(row.personProposal ? [stored] : []),
       ...(input.accessTarget ? [callId] : []),
@@ -462,7 +467,22 @@ export class CommandRequestService {
       });
       if (settled && settled.status !== "pending") return settled;
     }
-    if (early) return this.#proposalResult(early, command, input.origin, input.onPending);
+    if (early) return this.#proposalResult(early, requested, input.origin, input.onPending);
+    const subject = proposalSubject({
+      originatingConnectionId: "connectionId" in input.origin ? input.origin.connectionId : null,
+      originatingRunId: "runId" in input.origin ? input.origin.runId : null,
+      originatingOccurrenceId: "occurrenceId" in input.origin ? input.origin.occurrenceId : null,
+      originatingWatchActivationId:
+        "watchActivationId" in input.origin ? input.origin.watchActivationId : null,
+      connectionId: input.proposer.connectionId,
+    });
+    // A retry must find the same ask even if another Chrome has become available.
+    const command = await this.#withSignInSource(
+      requested,
+      input.ownerUserId,
+      input.proposer,
+      async (tx) => !!subject && stillReaches(tx, input.ownerUserId, subject, requested),
+    );
     const observeSince =
       command.type === "plugins.account.link" || command.type === "browser.source.pair"
         ? Date.now()
@@ -494,13 +514,16 @@ export class CommandRequestService {
       gives: words.gives,
       ...(words.words ? { words: words.words } : {}),
       ...(words.compared === undefined ? {} : { compared: words.compared }),
-      command: RequestJsonObjectSchema.parse(JSON.parse(JSON.stringify(stored))),
+      command: RequestJsonObjectSchema.parse(
+        JSON.parse(JSON.stringify(command === requested ? stored : proposedCommand(row, command))),
+      ),
+      ...(command !== requested ? { homeAdded: ["sourceId"] } : {}),
       ...(command !== input.command && command.type === "tab.group.close"
         ? { homeAdded: ["tabIds"] }
         : {}),
       secretPaths,
       ...(observeSince === undefined ? {} : { observeSince }),
-      governs: JSON.parse(JSON.stringify(governs)) as CommandRequestPart["governs"],
+      governs: words.governs,
       askKey,
       argumentsDigest,
       proposer: { ...input.proposer },
@@ -509,14 +532,6 @@ export class CommandRequestService {
       notes: words.notes,
       editor: commandEditor(command.type),
     };
-    const subject = proposalSubject({
-      originatingConnectionId: "connectionId" in input.origin ? input.origin.connectionId : null,
-      originatingRunId: "runId" in input.origin ? input.origin.runId : null,
-      originatingOccurrenceId: "occurrenceId" in input.origin ? input.origin.occurrenceId : null,
-      originatingWatchActivationId:
-        "watchActivationId" in input.origin ? input.origin.watchActivationId : null,
-      connectionId: input.proposer.connectionId,
-    });
     const opened = await this.#store.open({
       ownerUserId: input.ownerUserId,
       callId,
@@ -563,6 +578,37 @@ export class CommandRequestService {
       }
     }
     return pendingProposal(opened, origin, onPending);
+  }
+
+  async #withSignInSource(
+    command: HostApiCommand,
+    owner: UserId,
+    proposer: CommandRequestPart["proposer"],
+    stillAsks: (tx: Kysely<DatabaseSchema>) => Promise<boolean>,
+  ): Promise<HostApiCommand> {
+    if (command.type !== "browser.session.sign-in" || command.sourceId) return command;
+    const sourceId = await this.#signInSource?.(owner, command, async (inspect) => {
+      // Each read of Chrome's current state has its own lifetime, separate from the copy.
+      const lookup = await runCommandEffect({
+        row: commandRow(command.type) as CommandRow,
+        attempts: commandAttempts(this.#database),
+        attempt: {
+          requestedBy: owner,
+          callerKey: proposer.key,
+          connectionId: proposer.connectionId ?? null,
+          type: "browser.source.inspect",
+          idempotencyKey: randomUUID(),
+        },
+        readmit: async (tx) => {
+          if (!(await stillAsks(tx))) throw proposerGone();
+        },
+        act: inspect,
+        later: this.#later,
+      });
+      if (lookup.status !== "done") throw lookup.error;
+      return lookup.output;
+    });
+    return sourceId ? { ...command, sourceId } : command;
   }
 
   /**
@@ -705,20 +751,24 @@ export class CommandRequestService {
         pending = (await this.#store.reconcileRunning(input.requestId)) ?? pending;
       return pending.command!.outcome ?? { status: "running" };
     }
-    const command = storedProposal(pending.command);
-    if (!command)
+    const parsed = storedProposal(pending.command);
+    if (!parsed)
       throw new OpensteerError({
         code: "conflict",
         reason: "command-changed",
         message:
           "This request no longer reads as a change Opensteer can make, so it can’t be approved.",
       });
-    const row = commandRow(command.type) as CommandRow;
+    // Old cards and asks made while Chrome was offline may still have no source.
+    // Resolve outside the transaction. A new choice changes the command under review.
     const stored = pending as Request & { readonly command: CommandRequestPart };
-    const askedFace = Math.max(
-      0,
-      row.faces.findIndex((shape) => shape.class === stored.command!.face),
+    const command = await this.#withSignInSource(
+      parsed,
+      actor.userId,
+      stored.command.proposer,
+      (tx) => this.#proposerStillAsks(tx, actor.userId, stored, parsed),
     );
+    const row = commandRow(command.type) as CommandRow;
     const taskConnection =
       command.type.startsWith("thread.") || command.type === "run.interrupt"
         ? stored.command.proposer.connectionId
@@ -736,9 +786,8 @@ export class CommandRequestService {
         // transaction: a Disconnect, a narrowing or a paused automation since closes the ask, and
         // nothing runs.
         stillAsks,
-        // The Home's words as they are true now, read under the same lock: if they no longer read
-        // as the person reviewed them, or were made by comparing with something else, the card is
-        // written anew and nothing is approved.
+        // Check both the parsed command and its description under the same lock. A change
+        // to either requires a fresh decision, even when the other still matches.
         checkWords: async (transaction, part) => {
           const saved = await proposalForStorage(transaction, command);
           if (!saved) {
@@ -746,6 +795,16 @@ export class CommandRequestService {
             return null;
           }
           if (taskConnection) reviewed = await standingAt(transaction, taskConnection);
+          // Only a face decided by stored state needs the class from the original admission.
+          const askedFace =
+            commandFace(saved) ??
+            Math.max(
+              0,
+              row.faces.findIndex((shape) => shape.class === part.face),
+            );
+          const face = row.faces[askedFace]!.class;
+          // The digest identifies the original call, even after the card has been rewritten.
+          const proposed = canonicalJson(proposedCommand(row, saved));
           const words = await this.#words(
             saved,
             askedFace,
@@ -755,7 +814,8 @@ export class CommandRequestService {
             null,
           );
           if (
-            saved === command &&
+            face === part.face &&
+            proposed === canonicalJson(part.command) &&
             words.compared === part.compared &&
             canonicalJson(words.alsoCovers ?? null) === canonicalJson(part.alsoCovers ?? null) &&
             words.sentence === (part.sentence ?? part.summary) &&
@@ -766,9 +826,10 @@ export class CommandRequestService {
             return null;
           const rewritten: CommandRequestPart = {
             ...part,
-            ...(saved === command
-              ? {}
-              : { command: RequestJsonObjectSchema.parse(proposedCommand(row, saved)) }),
+            face,
+            command: RequestJsonObjectSchema.parse(JSON.parse(proposed)),
+            ...(command !== parsed ? { homeAdded: ["sourceId"] } : {}),
+            governs: words.governs,
             summary: words.summary,
             sentence: words.sentence,
             gives: words.gives,
@@ -1054,8 +1115,12 @@ export class CommandRequestService {
     const command = JSON.parse(canonicalJson(sent)) as HostApiCommand;
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
+    const named = command.type === "browser.sign-in.copy" ? null : governs;
+    const chrome = named?.kind === "chrome" ? await pairedChrome(database, owner, named.id) : null;
     const names =
-      command.type === "browser.sign-in.copy" ? null : await this.name(governs, owner, database);
+      named && named.kind !== "chrome"
+        ? await this.name(named, owner, database)
+        : (chrome?.label ?? null);
     const task =
       proposer.connectionId &&
       governs.kind === "task" &&
@@ -1081,7 +1146,10 @@ export class CommandRequestService {
       !!access?.words?.paths.length,
       database,
     );
+    if (chrome?.fullName) notes.push({ path: commandPath(["sourceId"]), name: chrome.fullName });
     let sentence = commandSentence(command, () => names);
+    if (command.type === "browser.session.sign-in" && names)
+      sentence = `Copy a Chrome sign-in from ${names} into a browser your agents use`;
     if (command.type === "browser.sign-in.copy")
       sentence = await signInCopySentence(command, owner, database, notes);
     if (command.type === "ui.activate") {
@@ -1125,36 +1193,33 @@ export class CommandRequestService {
       if (at >= 0) notes[at] = note;
       else if (path.length <= notePathLimit && notes.length < noteLimit) notes.push(note);
     }
-    const place = await this.#scriptPlace(command, owner, database);
+    const automation = await this.#automationContext(
+      {
+        ownerUserId: owner,
+        command,
+        proposer,
+        proposerCallerKey: proposal?.proposerCallerKey,
+        origin: proposal?.origin,
+      },
+      database,
+    );
+    const place = await this.#scriptPlace(automation.anchorThreadId, owner, database);
     // Said before the person agrees to a program that wouldn't run under the company's limit.
     const held = place && programsHeld(companyOf(database).policy);
     const gives =
       access?.gives !== undefined
         ? access.gives
-        : commandGives(
-            command,
-            face,
-            place,
-            await this.#automationContext(
-              {
-                ownerUserId: owner,
-                command,
-                proposer,
-                proposerCallerKey: proposal?.proposerCallerKey,
-                origin: proposal?.origin,
-              },
-              database,
-            ),
-          );
+        : commandGives(command, face, place, automation.context);
     return {
       sentence,
       asker,
+      governs: JSON.parse(JSON.stringify(governs)) as CommandRequestPart["governs"],
       summary: titleFirst(sentence, ` · ${asker}`),
       ...(access?.words ? { words: access.words } : {}),
       gives: held ? [gives, held].filter(Boolean).join(" ") : gives,
       notes,
       alsoCovers: access?.alsoCovers,
-      compared: access?.compared ?? task,
+      compared: access?.compared ?? task ?? chrome?.compared,
     };
   }
 
@@ -1622,31 +1687,10 @@ export class CommandRequestService {
    * quoted as every outside name is. Null for every other command.
    */
   async #scriptPlace(
-    command: HostApiCommand,
+    anchor: string | null,
     owner: UserId,
     database: Kysely<DatabaseSchema> = this.#database,
   ): Promise<CommandScriptPlace | null> {
-    if (
-      !["trigger.create", "trigger.update", "trigger.reschedule", "trigger.run"].includes(
-        command.type,
-      )
-    )
-      return null;
-    const input = command as unknown as {
-      readonly triggerId?: string;
-      readonly input?: { readonly anchorThreadId?: string };
-    };
-    const anchor =
-      command.type === "trigger.create"
-        ? (input.input?.anchorThreadId ?? null)
-        : ((
-            await database
-              .selectFrom("triggers")
-              .select("anchorThreadId")
-              .where("id", "=", (input.triggerId ?? "") as never)
-              .where("createdBy", "=", owner)
-              .executeTakeFirst()
-          )?.anchorThreadId ?? null);
     if (anchor === null) return null;
     const device = await database
       .selectFrom("threads")
@@ -1674,8 +1718,10 @@ export class CommandRequestService {
   }
 
   /**
-   * Facts the Home reads about an automation for approval risk words (O2): whether the proposing
-   * agent can change the script that reads the secret, or how many secrets a script edit receives.
+   * Facts the Home reads about an automation for approval risk words (O2): its anchor task,
+   * whether a connected agent is proposing to act on the person's own automation, whether the
+   * proposing agent can change the script that reads a secret, or how many secrets a script edit
+   * receives.
    */
   async #automationContext(
     input: {
@@ -1686,19 +1732,68 @@ export class CommandRequestService {
       readonly origin?: CommandRequestOrigin | undefined;
     },
     database: Kysely<DatabaseSchema> = this.#database,
-  ): Promise<CommandAutomationContext | null> {
-    if (input.command.type === "trigger.update") {
-      if (input.command.input.script === undefined) return null;
+  ): Promise<{
+    readonly anchorThreadId: string | null;
+    readonly context: CommandAutomationContext | null;
+  }> {
+    if (input.command.type === "trigger.create") {
+      return { anchorThreadId: input.command.input.anchorThreadId ?? null, context: null };
+    }
+    if (
+      input.command.type === "trigger.update" ||
+      input.command.type === "trigger.reschedule" ||
+      input.command.type === "trigger.run"
+    ) {
+      const changingScript =
+        input.command.type === "trigger.update" && input.command.input.script !== undefined;
+      const row = changingScript
+        ? await database
+            .selectFrom("triggers")
+            .select(["anchorThreadId", "originConnectionId", "secretNames", "encryptedSecrets"])
+            .where("id", "=", input.command.triggerId)
+            .where("createdBy", "=", input.ownerUserId)
+            .executeTakeFirst()
+        : await database
+            .selectFrom("triggers")
+            .select(["anchorThreadId", "originConnectionId"])
+            .where("id", "=", input.command.triggerId)
+            .where("createdBy", "=", input.ownerUserId)
+            .executeTakeFirst();
+      if (!row) return { anchorThreadId: null, context: null };
+      const runsAsOwner = Boolean(input.proposer.connectionId) && row.originConnectionId === null;
+      const secretCount: CommandAutomationContext["secretCount"] = changingScript
+        ? "secretNames" in row && Array.isArray(row.secretNames)
+          ? row.secretNames.length
+          : "encryptedSecrets" in row && row.encryptedSecrets !== null
+            ? "unknown"
+            : 0
+        : undefined;
+      return {
+        anchorThreadId: row.anchorThreadId ?? null,
+        context:
+          runsAsOwner || secretCount !== undefined
+            ? {
+                ...(secretCount !== undefined ? { secretCount } : {}),
+                ...(runsAsOwner ? { runsAsOwner: true } : {}),
+              }
+            : null,
+      };
+    }
+    if (
+      input.command.type === "trigger.status.set" &&
+      input.command.status === "active" &&
+      input.proposer.connectionId
+    ) {
       const row = await database
         .selectFrom("triggers")
-        .select(["secretNames", "encryptedSecrets"])
+        .select("originConnectionId")
         .where("id", "=", input.command.triggerId)
         .where("createdBy", "=", input.ownerUserId)
         .executeTakeFirst();
-      if (!row) return null;
-      if (Array.isArray(row.secretNames)) return { secretCount: row.secretNames.length };
-      if (row.encryptedSecrets !== null) return { secretCount: "unknown" };
-      return { secretCount: 0 };
+      return {
+        anchorThreadId: null,
+        context: row?.originConnectionId === null ? { runsAsOwner: true } : null,
+      };
     }
     if (input.command.type === "trigger.secrets.set") {
       const triggerRow = await database
@@ -1720,7 +1815,10 @@ export class CommandRequestService {
               ? ({ kind: "connection", agentConnectionId: input.proposer.connectionId } as const)
               : null;
       if (!subject) {
-        return existingSecretNames.length > 0 ? { existingSecretNames } : null;
+        return {
+          anchorThreadId: null,
+          context: existingSecretNames.length > 0 ? { existingSecretNames } : null,
+        };
       }
       try {
         const admission = await admitCommand(database, {
@@ -1737,17 +1835,23 @@ export class CommandRequestService {
           } as unknown as HostApiCommand,
         });
         return {
-          ...(existingSecretNames.length > 0 ? { existingSecretNames } : {}),
-          proposerCanChangeScript: admission.answer === "now",
+          anchorThreadId: null,
+          context: {
+            ...(existingSecretNames.length > 0 ? { existingSecretNames } : {}),
+            proposerCanChangeScript: admission.answer === "now",
+          },
         };
       } catch {
         return {
-          ...(existingSecretNames.length > 0 ? { existingSecretNames } : {}),
-          proposerCanChangeScript: false,
+          anchorThreadId: null,
+          context: {
+            ...(existingSecretNames.length > 0 ? { existingSecretNames } : {}),
+            proposerCanChangeScript: false,
+          },
         };
       }
     }
-    return null;
+    return { anchorThreadId: null, context: null };
   }
 
   /** The governed thing as the person's apps name it, where the Home can tell cheaply. */
@@ -1791,6 +1895,8 @@ export class CommandRequestService {
               .executeTakeFirst()
           )?.name,
         );
+      case "chrome":
+        return (await pairedChrome(database, owner, id))?.label ?? null;
       case "browser-profile":
         return quotedName(
           (
@@ -1857,6 +1963,27 @@ export class CommandRequestService {
         return null;
     }
   }
+}
+
+/** Shorten only the heading. Check both full names and show a longer profile beside its ID. */
+async function pairedChrome(database: Kysely<DatabaseSchema>, owner: UserId, id: string | null) {
+  if (!id) return null;
+  const source = await database
+    .selectFrom("browserSources as source")
+    .leftJoin("devices", "devices.id", "source.deviceId")
+    .select(["source.name", "devices.name as computer"])
+    .where("source.id", "=", id as never)
+    .where("source.ownerId", "=", owner)
+    .where("source.revokedAt", "is", null)
+    .executeTakeFirst();
+  if (!source) return null;
+  const name = quoted(source.name);
+  const fullName = quoted(source.name, 120);
+  return {
+    label: name + (source.computer ? ` on ${quoted(source.computer)}` : ""),
+    fullName: fullName === name ? null : fullName,
+    compared: comparedDigest([source.name, source.computer]),
+  };
 }
 
 /** Compare both ends with all the person's browsers, again when the person answers. */

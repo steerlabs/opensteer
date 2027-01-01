@@ -144,6 +144,9 @@ type Candidate = {
   readonly source: BrowserSourceRecord;
   readonly status: BrowserSourceStatus | "offline";
 };
+type TrackInspection = (
+  inspect: () => Promise<readonly Candidate[]>,
+) => Promise<readonly Candidate[]>;
 /**
  * A delivery that stopped at the last check before import: a standing sign-in
  * whose site was removed, or a Request that is no longer pending.
@@ -171,6 +174,8 @@ type DeliveryInput = {
   readonly ownerId: UserId;
   /** Create the site's grant on success (an owner's own click), rather than only use it. */
   readonly rememberSite: boolean;
+  /** Re-admits an approved proposal right before cookies are imported. */
+  readonly readmitProposal?: (() => Promise<void>) | undefined;
   readonly requestId: RequestId | null;
   readonly expectedRequestRevision?: string;
   readonly settlementSessionId?: string;
@@ -888,6 +893,35 @@ export class BrowserSourceService {
       : write();
   }
 
+  /** Resolve the default for the person's card without exporting anything from Chrome. */
+  async proposedSignInSource(
+    ownerId: UserId,
+    command: {
+      readonly sessionId: string;
+      readonly surfaceId?: string | undefined;
+      readonly url: string;
+    },
+    track: TrackInspection,
+  ): Promise<BrowserSourceId | null> {
+    const site = parseSignInSite(command.url);
+    if (await this.#refusesSite(site)) return null;
+    const target = await this.#browser.signInTarget({
+      ownerId,
+      sessionId: parseSignInSessionId(command.sessionId),
+      ...(command.surfaceId ? { surfaceId: command.surfaceId } : {}),
+    });
+    if (!target?.live || !target.stateImport) return null;
+    const choice = await this.#chooseForOwner(
+      ownerId,
+      target.deploymentId,
+      site,
+      null,
+      true,
+      track,
+    );
+    return "source" in choice ? choice.source.id : null;
+  }
+
   /**
    * Shim for one-site Chrome sign-in into a live session (`browser.session.sign-in`), built on the
    * same Chrome export and cookie-apply core as `copySignIns`.
@@ -903,6 +937,7 @@ export class BrowserSourceService {
     readonly url: string;
     readonly sourceId: BrowserSourceId | null;
     readonly idempotencyKey: string;
+    readonly readmitProposal?: (() => Promise<void>) | undefined;
   }): Promise<BrowserSignInOutcome> {
     const site = parseSignInSite(input.url);
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
@@ -912,7 +947,9 @@ export class BrowserSourceService {
       ...(input.surfaceId ? { surfaceId: input.surfaceId } : {}),
     });
     if (!target) {
-      throw new OpensteerError({ code: "not_found", message: "Browser Session not found." });
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "Browser Session not found." }),
+      );
     }
     const invocationId = invocationUuid(`owner:${input.ownerId}:${input.idempotencyKey}`);
     const receipt = await this.#store.getSignIn({ ownerId: input.ownerId, invocationId });
@@ -924,18 +961,23 @@ export class BrowserSourceService {
     }
     if (!target.live) return problem("session-closed", site, null);
     if (!target.stateImport) return problem(stateImportRefusal(target), site, null);
+    const forAgents = input.readmitProposal !== undefined;
     const choice = await this.#chooseForOwner(
       input.ownerId,
       target.deploymentId,
       site,
       input.sourceId,
+      forAgents,
     );
     if ("problem" in choice) return problem(choice.problem, site, choice.sourceName);
+    // A Chrome that appeared after review was never named on the approved card.
+    if (forAgents && !input.sourceId) return problem("choose-source", site, null);
     const delivered = await this.#deliver({
       actor: "owner",
       invocationId,
       ownerId: input.ownerId,
-      rememberSite: true,
+      ...(input.readmitProposal ? { readmitProposal: input.readmitProposal } : {}),
+      rememberSite: !forAgents,
       requestId: null,
       requireGrant: false,
       site,
@@ -1525,14 +1567,18 @@ export class BrowserSourceService {
     deploymentId: DeploymentId,
     site: string,
     sourceId: BrowserSourceId | null,
+    forAgents = false,
+    track?: TrackInspection,
   ): Promise<SourceChoice> {
     if (sourceId) {
-      const source = await this.#store.get(sourceId, ownerId);
+      const source = await this.#store.get(sourceId, ownerId, { forAgents });
       if (!source) {
-        throw new OpensteerError({
-          code: "not_found",
-          message: "That Chrome is no longer connected.",
-        });
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "not_found",
+            message: "That Chrome is no longer connected.",
+          }),
+        );
       }
       return this.#isConnected(source.id)
         ? { source }
@@ -1540,12 +1586,20 @@ export class BrowserSourceService {
     }
     const [grant, sources] = await Promise.all([
       this.#store.getGrant({ ownerId, site, deploymentId }),
-      this.#store.list(ownerId),
+      this.#store.list(ownerId, { forAgents }),
     ]);
     const preferred = sources.find((source) => source.id === grant?.preferredSourceId);
     if (preferred && this.#isConnected(preferred.id)) return { source: preferred };
     if (sources.length === 0) return { problem: "no-chrome", sourceName: null };
-    const candidates = await this.#candidates(sources, site);
+    // Naming the only connected profile on a card needs no message to Chrome.
+    // When there is a choice, the proposer's Disconnect must cover the inspection.
+    if (track) {
+      const connected = sources.filter((source) => this.#isConnected(source.id));
+      if (connected.length === 0) return { problem: "chrome-offline", sourceName: null };
+      if (connected.length === 1) return { source: connected[0]! };
+    }
+    const inspect = () => this.#candidates(sources, site);
+    const candidates = await (track ? track(inspect) : inspect());
     const available = candidates.filter((candidate) => candidate.status === "available");
     if (available.length === 1 && available[0]) return { source: available[0].source };
     if (available.length > 1) return { problem: "choose-source", sourceName: null };
@@ -1662,7 +1716,7 @@ export class BrowserSourceService {
       return problem("session-closed", site, null);
     }
     const fence = await this.#store.fence({
-      forAgents: input.actor !== "owner",
+      forAgents: input.actor !== "owner" || input.readmitProposal !== undefined,
       ownerId: input.ownerId,
       rememberSite: input.rememberSite,
       requestId: input.requestId,
@@ -1683,10 +1737,12 @@ export class BrowserSourceService {
     if (fence === "grant-removed") return { status: "grant-removed" };
     if (fence === "request-closed") return { status: "request-closed" };
     if (fence === "deployment-unavailable") {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Opensteer is unavailable right now",
-      });
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "forbidden",
+          message: "Opensteer is unavailable right now",
+        }),
+      );
     }
     const admitted = await this.#browser.signInTarget({
       ownerId: input.ownerId,
@@ -1695,6 +1751,15 @@ export class BrowserSourceService {
       ...(target.agentBindingId ? { agentBindingId: target.agentBindingId } : {}),
     });
     if (!admitted?.live) return problem("session-closed", site, null);
+    if (input.readmitProposal) {
+      try {
+        await input.readmitProposal();
+      } catch (error) {
+        throw error instanceof Error && !(error instanceof OperationOutcomeUnknown)
+          ? raisedBeforeEffect(error)
+          : error;
+      }
+    }
     let applied: Awaited<ReturnType<BrowserService["applySiteCookies"]>>;
     try {
       applied = await this.#browser.applySiteCookies(target.sessionId, site, cookies);

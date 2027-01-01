@@ -147,7 +147,7 @@ export function HostedBrowserView({
   reportFailure: ReportFailure;
 }) {
   const tabId = place?.key ?? null;
-  const { nav } = useWorkspace();
+  const { nav, selection } = useWorkspace();
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
     nav.showPlace({ kind: "tab", tabId: id }),
   );
@@ -379,6 +379,11 @@ export function HostedBrowserView({
               blank={blank}
               browser={browser}
               follow={follow}
+              focusDestination={
+                selection.kind === "place" && !asleep && !place?.tab.usedBy.length
+                  ? selection.destination.tabId
+                  : null
+              }
               tabId={asleep ? undefined : (tabId ?? undefined)}
               shown={visible && !missing.erased && (!asleep || opening)}
               wasChosen={nav.wasChosen}

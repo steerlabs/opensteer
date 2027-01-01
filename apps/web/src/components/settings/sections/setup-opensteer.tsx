@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { computeSetupView, type SetupHomeKind, type SetupViewRow } from "@opensteer/core";
-import { hostsDeployment, isDeviceAsleep } from "@opensteer/client/computers";
+import {
+  hostsDeployment,
+  isDeviceAsleep,
+  shouldOfferDeviceApps,
+} from "@opensteer/client/computers";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../../app-shell.js";
 import { useHomeKind } from "../../devices/home-facts.js";
@@ -123,6 +127,7 @@ export function SetupOpensteerSection({ view }: { readonly view: SettingsView })
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [location.hash]);
 
+  const offerApps = shouldOfferDeviceApps(snapshot);
   const setupView = useMemo(() => {
     const harnesses = placements.map((placement) => ({
       id: placement.harnessInstanceId,
@@ -144,6 +149,7 @@ export function SetupOpensteerSection({ view }: { readonly view: SettingsView })
     }));
     return computeSetupView({
       homeKind: toSetupHomeKind(homeKindFact.kind),
+      guestComputer: !offerApps,
       viewer: view.facts.desktop ? "mac" : "web",
       harnesses,
       machines,
@@ -162,6 +168,7 @@ export function SetupOpensteerSection({ view }: { readonly view: SettingsView })
     hasPhoneSession,
     homeKindFact.kind,
     messagingChannelCount,
+    offerApps,
     passwordsAvailable,
     placements,
     pluginCount,

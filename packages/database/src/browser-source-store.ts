@@ -823,7 +823,7 @@ export class BrowserSourceStore {
     readonly actor: BrowserSignInActor;
     readonly requestId: RequestId | null;
     readonly settlementSessionId?: string;
-    /** Create the grant if it is missing; otherwise only an active grant is touched. */
+    /** An owner's own click remembers the site. A one-time approval leaves its grant untouched. */
     readonly rememberSite: boolean;
   }): Promise<{
     readonly receipt: BrowserSignInReceipt;
@@ -869,7 +869,8 @@ export class BrowserSourceStore {
           { ...input, preferredSourceId: input.sourceId },
           now,
         );
-      } else {
+      } else if (input.actor !== "owner") {
+        // Only a delivery using the site's existing grant updates its last use and preference.
         await transaction
           .updateTable("browserSiteGrants")
           .set({ lastSignedInAt: now, preferredSourceId: input.sourceId })

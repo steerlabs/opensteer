@@ -185,10 +185,11 @@ function BrowserSearch(props: BrowserSearchRoute & { readonly hostClient: HostCl
     edit(text);
     input.current?.focus();
   };
-  const submit = () => {
-    if (typed !== null) omnibox.submit();
+  const submit = (text: string) => {
     // Return on an address left as it was goes there again.
-    else if (address !== null && address.url !== "") omnibox.go(address.url, false);
+    if (typed === null && text === address?.url) {
+      if (text !== "") omnibox.go(text, false);
+    } else omnibox.submit(text);
   };
   /** A computer's page, or every app, opens once search has closed: Back returns under it. */
   const leaveFor = (action: NavigationAction) => {

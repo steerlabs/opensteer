@@ -16,6 +16,7 @@ import {
   history,
   mount,
   pageTab,
+  pressEnter,
   tabSearch,
   root,
   setRoot,
@@ -23,7 +24,7 @@ import {
   watchStarts,
   write,
 } from "./workspace.interaction.test-support.js";
-import { composerText } from "../composer-editor.test-support.js";
+import { composerText, typeInto } from "../composer-editor.test-support.js";
 
 const field = () => element<HTMLElement>("[data-composer-input]");
 const place = () => history.at(-1)!;
@@ -110,6 +111,92 @@ async function attach(name: string) {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+async function refusedReply() {
+  const { first, second } = await replyLeftIn("Meet at noon");
+  const dispatch = client.dispatch.bind(client);
+  const send = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+    if (args[0].type === "thread.sendMessage")
+      throw new HostClientRequestError({ code: "conflict", message: "Not accepted", status: 409 });
+    return dispatch(...args);
+  });
+  await pressEnter(field());
+  const edit = await until("The refused reply never offered Edit", () =>
+    element<HTMLButtonElement>(".delivery--rejected .delivery__action"),
+  );
+  expect(edit.textContent).toBe("Edit");
+  await act(async () => edit.focus());
+  expect(document.activeElement).toBe(edit);
+  return { edit, first, second, send };
+}
+
+it("returns the keyboard to the restored reply so the next correction and Enter reach it", async () => {
+  const { edit, first, send } = await refusedReply();
+  await click(edit);
+  await until("Edit never put the reply back", () => {
+    expect(edit.isConnected).toBe(false);
+    expect(composerText(field())).toBe("Meet at noon");
+  });
+  expect(document.activeElement).toBe(field());
+  // Browser typing starts at the DOM caret, even when the editor already tracks the end.
+  expect(window.getSelection()?.focusOffset).toBe("Meet at noon".length);
+  typeInto(document.activeElement!, " tomorrow");
+  await pressEnter(document.activeElement!);
+  await until("The correction never reached the task", () =>
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "thread.sendMessage",
+      threadId: first,
+      content: [{ type: "text", text: "Meet at noon tomorrow" }],
+    }),
+  );
+});
+
+it.each(["another control", "another task", "a page beside the task"])(
+  "leaves focus alone when Edit finishes after moving to %s",
+  async (destination) => {
+    const { edit, first, second } = await refusedReply();
+    const outbox = hostMessageOutbox(client)!;
+    const restore = outbox.restoreDraft;
+    const gate = deferred<void>();
+    const pending = vi.spyOn(outbox, "restoreDraft").mockImplementationOnce(async (key) => {
+      await gate.promise;
+      return restore(key);
+    });
+    await click(edit);
+    expect(pending).toHaveBeenCalledOnce();
+    if (destination === "another control") {
+      const other = element<HTMLElement>('[aria-label="New task"]');
+      await act(async () => other.focus());
+      expect(document.activeElement).toBe(other);
+    } else {
+      if (destination === "another task") await openTask(second);
+      else await act(async () => goTo!(`/tasks/${first}${tabSearch(pageTab())}`));
+      // A page without a focused control must not inherit the earlier Edit either.
+      await act(async () => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      expect(document.activeElement?.tagName).toBe("BODY");
+    }
+    const chosen = document.activeElement;
+    await act(async () => {
+      gate.resolve();
+      await expect(pending.mock.results[0]!.value).resolves.toBe("restored");
+    });
+    expect(document.activeElement === chosen).toBe(true);
+    expect(composerText(field())).toBe(destination === "another task" ? "" : "Meet at noon");
+  },
+);
+
+it("does not move focus to an empty reply when Edit cannot save the draft", async () => {
+  const { edit } = await refusedReply();
+  vi.spyOn(composerDrafts, "transaction").mockRejectedValueOnce(new Error("Disk full"));
+  await click(edit);
+  await until("The failed Edit was never reported", () =>
+    expect(element('[role="log"]').textContent).toContain("Couldn't change this message"),
+  );
+  expect(composerText(field())).toBe("");
+  expect(document.activeElement).not.toBe(field());
+});
 
 describe("what a person has written and not sent", () => {
   it("keeps a draft through a reload, on the same address", async () => {

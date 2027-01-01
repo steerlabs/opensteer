@@ -67,3 +67,16 @@ it("says that a family holds nothing for a caller, not that there is none", asyn
     expect(await find({ query })).toEqual([]);
   await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
 });
+
+it("gives compact command inputs with the exact choices and ID sources still present", async () => {
+  const caller = { kind: "run", key: "run:one", userId: "usr_one" };
+  const found = await tools.opensteer_commands({ caller, input: { type: "tab.open" } } as never);
+  expect(found).toMatchObject({
+    sources: { "target.profileId": expect.stringContaining("browser_profile_list") },
+    input: { required: expect.arrayContaining(["target"]) },
+  });
+  const text = JSON.stringify(found);
+  expect(text).not.toMatch(/"pattern"|"\$schema"/u);
+  expect(text).toContain('"guest"');
+  expect(text).toContain('"profileId"');
+});

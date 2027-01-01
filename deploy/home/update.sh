@@ -45,6 +45,20 @@ remember_failed() {
 # failed_release IDENTITY: the line that remembers that release, if any.
 failed_release() { awk -v id="$1" '$2 == id { print; exit }' "$home_dir/update.failed" 2>/dev/null || :; }
 
+# Rejected releases can leave too little room to fetch the one that fixes them.
+# Use the same disk and budget as room_for_release, but bound this advisory
+# check because the updater still holds the Home lock.
+warn_next_update_space() {
+  local root free need
+  root=$(timeout 5 docker info --format '{{.DockerRootDir}}' 2>/dev/null) && [[ $root == /* ]] &&
+    free=$(timeout 5 df -Pm -- "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') && [[ $free =~ ^[0-9]+$ ]] ||
+    return 0
+  need=$(release_image_mib)
+  ((free >= need)) && return 0
+  echo "Docker's disk has $free MiB free. The next update with new images needs $need MiB." >&2
+  printf 'Ask the operator to expand the filesystem containing %q. Keep images, releases and backups for recovery.\n' "$root" >&2
+}
+
 # main_state: how this Home's main unit stands: active; inactive (a person stopped it); failed (its
 # last start failed). A Home without systemd counts as active.
 main_state() {
@@ -244,6 +258,7 @@ update_home() (
     elif [[ $preparation == 78 && $pinned == true ]]; then
       remember_failed "$to" release
       record_update_result failed "$old_version" "$new_version" "$offered_at" release
+      warn_next_update_space
     elif [[ $preparation == 75 && $pinned == true ]]; then
       record_update_result failed "$old_version" "$new_version" "$offered_at" local
       fail 'The new Home could not be tried here. Nothing was stopped. The next check tries again.'
@@ -264,7 +279,8 @@ update_home() (
     confirm_release ||
       fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
   fi
-  # Pulling the images and ongoing work can spend the space we measured earlier.
+  # After the pull, either release still needs room for new containers and their logs.
+  room_on_docker_disk 512 || fail 'There is not enough room to switch releases. Nothing was stopped.'
   # An online dump is already in place. Check again before stopping for one.
   if ((offline)); then
     room_for_release || fail 'There is not enough room for the database copy. Nothing was stopped.'
@@ -329,6 +345,7 @@ update_home() (
       if own_home "$unit"; then
         if ((status == 5)); then
           record_update_result failed "$old_version" "$new_version"
+          warn_next_update_space
           fail "The update failed and was undone; the next check tries it again."
         fi
         # Count the candidate's failure only if the same Home started again.
@@ -337,6 +354,7 @@ update_home() (
         remember_failed "$to" "$why"
         read -r first _ since _ < <(failed_release "$identity") || since=$offered_at
         record_update_result rolled-back "$old_version" "$new_version" "$since" "${why:-local}"
+        warn_next_update_space
         if [[ -s "$home_dir/releases/${first:-${to##*/}}/database.dump" ]]; then
           fail "The update was rolled back. This release is not tried again by itself; the database dump taken before its first attempt is kept in $home_dir/releases/${first:-${to##*/}}/database.dump until another release updates this Home."
         fi

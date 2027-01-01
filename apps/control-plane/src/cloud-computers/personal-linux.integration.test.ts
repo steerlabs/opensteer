@@ -24,6 +24,7 @@ import {
   CloudComputerTransferClaimResponseSchema,
   cloudComputerTransferClaimPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { DeploymentIdSchema } from "@opensteer/core";
 import { cloudComputerHealthPath } from "@opensteer/protocol/problems";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { issueCloudBrowser } from "./cloud-browser.js";
@@ -662,6 +663,7 @@ integration("a computer that runs its own browser", () => {
       id,
       managedHome,
       ask,
+      computer,
       /** Which browsers the browser service has for it once it is claimed. */
       async claim() {
         expect((await f.complete(computer)).statusCode).toBe(200);
@@ -767,6 +769,39 @@ integration("a computer that runs its own browser", () => {
       expect(await claim()).toEqual(first === "own" ? [] : ["first"]);
     },
   );
+
+  it("reports a compatible first offer to the operator even when the common pin cannot run a browser", async () => {
+    const { id, claim, feed } = await boot();
+    await claim();
+    const other = await boot();
+    const completed = await f.complete(other.computer, {
+      ...f.identity,
+      deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000011"),
+    });
+    expect(completed.statusCode).toBe(200);
+    const release = { ...known, version: "1.2.5" };
+    const restore = { database: "0002_read", postgres: `postgres:18@sha256:${"e".repeat(64)}` };
+    Object.assign(f.config, {
+      release: { ...older, version: "1.2.4" },
+      firstRelease: { computerIds: [id], release, restore },
+    });
+    try {
+      expect(await feed()).toBe(release.version);
+      const report = await runCloudComputerOperator(f.cloud, ["home-releases"]);
+      expect(report).toMatchObject({ first: { given: release.version } });
+      expect(await standing()).not.toContain("that run their own stay on what they have");
+      expect(await other.feed()).toBe(503);
+      expect(report).toMatchObject({
+        ownBrowser: expect.stringContaining("1 of 2 can update to 1.2.5"),
+      });
+      expect(await standing()).toContain("No computer running its own browser can be made anew");
+      await f.cloud.holdHomeRelease(release.version, "hold the practice update");
+      expect(await feed()).toBe(503);
+      expect(await standing()).toContain("The 2 that run their own stay on what they have");
+    } finally {
+      Object.assign(f.config, { release: known, firstRelease: undefined });
+    }
+  });
 
   it("is never given a release that would lose its browser", async () => {
     const { claim, feed } = await boot();

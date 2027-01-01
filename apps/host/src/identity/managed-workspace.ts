@@ -7,6 +7,7 @@ import {
   managedWorkspaceWakePath,
   managedWorkspaceStatusPath,
   workspacePowerHeader,
+  workspaceTrafficRestHeader,
   WorkspaceWakeSchema,
   managedWorkspaceEnrollmentPath,
   WorkspacePermitCheckSchema,
@@ -29,7 +30,7 @@ import {
   type OpensteerStore,
   type PendingCommandRow,
 } from "@opensteer/database";
-import type { WorkspaceReturn } from "@opensteer/protocol";
+import { HostApiErrorSchema, type WorkspaceReturn } from "@opensteer/protocol";
 import type { RunnerRegistry } from "@opensteer/orchestration";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import type { FastifyInstance } from "fastify";
@@ -121,8 +122,25 @@ function workspaceTransport(options: WakeOptions) {
     // The pinned transport only accepts manual redirects. Never follow a
     // redirect or treat a move to another origin as an accepted wake.
     if (response.status >= 300 && response.status < 400) throw new Error("Account redirected");
-    return { status: response.status, headers: response.headers, notice };
+    const until =
+      notice || (path === managedWorkspaceStatusPath && response.status === 204)
+        ? HostApiErrorSchema.shape.trafficRestUntil.safeParse(
+            response.headers.get(workspaceTrafficRestHeader),
+          ).data
+        : undefined;
+    const trafficRestUntil = until && Date.parse(until) > Date.now() ? until : undefined;
+    return { status: response.status, headers: response.headers, notice, trafficRestUntil };
   };
+}
+
+type WakeIdentity = { runnerId: RunnerId; generation: number; idempotencyKey: string };
+
+function sameIdentity(a: WakeIdentity, b: WakeIdentity) {
+  return (
+    a.runnerId === b.runnerId &&
+    a.generation === b.generation &&
+    a.idempotencyKey === b.idempotencyKey
+  );
 }
 
 function wakeTransport(
@@ -132,8 +150,8 @@ function wakeTransport(
   },
 ) {
   const post = workspaceTransport(options);
-  return async (key: string | undefined, signal: AbortSignal) => {
-    const response = await post(key, signal, managedWorkspaceWakePath);
+  return async ({ idempotencyKey }: WakeIdentity, signal: AbortSignal) => {
+    const response = await post(idempotencyKey, signal, managedWorkspaceWakePath);
     if (!response) return;
     if (response.status === 204) options.waking?.(response.headers.has(workspaceStartsAnewHeader));
     if (response.status === 204 && response.headers.has(workspaceStartsAnewHeader))
@@ -159,10 +177,10 @@ const askAgainAfter = { accepted: 30_000, unconfirmed: 30_000, refused: undefine
 
 async function askToWake(
   send: ReturnType<typeof wakeTransport>,
-  key: string,
+  computer: WakeIdentity,
   signal: AbortSignal,
 ): Promise<WakeAnswer | undefined> {
-  const status = await send(key, signal).then(
+  const status = await send(computer, signal).then(
     (response) => response?.status,
     () => "lost" as const,
   );
@@ -178,7 +196,9 @@ export function managedWorkspaceWake(
   options: WakeOptions & {
     readonly disconnected: (environment: EnvironmentId) => boolean;
     /** The enrollment to wake for the computers queued work waits on, or none where none may be. */
-    readonly enrollment: (environments: readonly EnvironmentId[]) => Promise<string | undefined>;
+    readonly enrollment: (
+      environments: readonly EnvironmentId[],
+    ) => Promise<WakeIdentity | undefined>;
     readonly reread: () => void;
   },
   send = wakeTransport(options),
@@ -204,8 +224,8 @@ export function managedWorkspaceWake(
     signal.addEventListener("abort", clearRetry, { once: true });
   }
   async function request(environments: readonly EnvironmentId[], signal: AbortSignal) {
-    const key = await options.enrollment(environments);
-    if (!key) {
+    const computer = await options.enrollment(environments);
+    if (!computer) {
       // Nothing was asked of Account, so work that may wake the computer is not held back.
       next = 0;
       if (retry) {
@@ -214,7 +234,7 @@ export function managedWorkspaceWake(
       }
       return;
     }
-    const answer = await askToWake(send, key, signal);
+    const answer = await askToWake(send, computer, signal);
     const again = answer && askAgainAfter[answer];
     if (again === undefined) return;
     next = Date.now() + again;
@@ -271,7 +291,11 @@ function workspaceEnrollments(database: Database, mainEnvironment?: EnvironmentI
     .selectFrom("executionEnvironments")
     .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
     .innerJoin("runnerEnrollments", "runnerEnrollments.runnerId", "runners.id")
-    .select("runnerEnrollments.idempotencyKey")
+    .select([
+      "runnerEnrollments.idempotencyKey",
+      "runners.id as runnerId",
+      "runners.connectionGeneration",
+    ])
     .where("runnerEnrollments.idempotencyKey", "like", enrollmentPrefix + "%")
     .where("runnerEnrollments.consumedAt", "is not", null)
     .where("runners.ephemeral", "=", false)
@@ -319,8 +343,27 @@ export function managedWorkspaceComputer(
   },
 ) {
   const transport = wakeTransport(options);
-  const send: typeof transport = async (key, signal) => {
-    const response = await transport(key, signal);
+  const send = async (computer: WakeIdentity, signal: AbortSignal) => {
+    const read = traffic;
+    const stop = departures.get(computer.runnerId);
+    const response = await transport(computer, signal);
+    // A queued task or a watch can also be the first to hear about the rest or its end.
+    if (
+      read === traffic &&
+      (!read || sameIdentity(read, computer)) &&
+      stop === departures.get(computer.runnerId) &&
+      (!stop || stop.generation === computer.generation) &&
+      !signal.aborted &&
+      !ending.signal.aborted &&
+      !runners.isRunnerConnected(computer.runnerId) &&
+      response &&
+      (response.trafficRestUntil ||
+        (read && (response.status === 204 || refusesWake(response.status))))
+    ) {
+      if (response.trafficRestUntil && (stop?.reason === "waking" || stop?.reason === "starting"))
+        stop.hidden = true;
+      rememberTraffic(computer, response.trafficRestUntil);
+    }
     if (response && refusesWake(response.status)) {
       if (departures.size) {
         departures.clear();
@@ -339,8 +382,6 @@ export function managedWorkspaceComputer(
     const row = await workspaceEnrollments(database, options.mainEnvironment)
       .select([
         "executionEnvironments.id as environmentId",
-        "runners.id as runnerId",
-        "runners.connectionGeneration",
         "runnerEnrollments.requestFingerprint",
         executionEnvironmentAdmitted(environment, ownerId).as("admitted"),
         environmentAgentsOff(environment).as("agentsOff"),
@@ -402,7 +443,7 @@ export function managedWorkspaceComputer(
         message: "Check this computer’s connection and access before trying again.",
       });
     const stop = departures.get(row.runnerId);
-    const response = await send(row.idempotencyKey, signal).catch(() => undefined);
+    const response = await send(row, signal).catch(() => undefined);
     // A notice supersedes an old wake estimate, without stopping work or moving the deadline.
     if (
       response?.notice &&
@@ -424,6 +465,9 @@ export function managedWorkspaceComputer(
     throw new OpensteerError({
       code: "runner_offline",
       ...(response?.notice ? { reason: "workspace-wake-notice" } : {}),
+      ...(response?.trafficRestUntil
+        ? { details: { trafficRestUntil: response.trafficRestUntil } }
+        : {}),
       message:
         response?.notice ??
         "Couldn’t confirm a wake request. Check Linux in Cloud Computer settings.",
@@ -443,6 +487,61 @@ export function managedWorkspaceComputer(
   };
   const departures = new Map<RunnerId, Departure>();
   const ending = new AbortController();
+
+  // A Home has one managed workspace. Share a read across all its screens, never across
+  // enrollments or connections. Never wait on Account inside a database read.
+  type Target = NonNullable<Awaited<ReturnType<typeof target>>>;
+  type Traffic = WakeIdentity & {
+    until: string | null | undefined;
+    checkedAt: number;
+  };
+  let traffic: Traffic | undefined;
+  let reset: NodeJS.Timeout | undefined;
+  function forgetTraffic() {
+    clearTimeout(reset);
+    traffic = undefined;
+  }
+  function rememberTraffic(
+    { runnerId, generation, idempotencyKey }: WakeIdentity,
+    until: string | undefined,
+  ) {
+    const changed = traffic?.until !== until;
+    forgetTraffic();
+    traffic = { runnerId, generation, idempotencyKey, until, checkedAt: Date.now() };
+    if (until) {
+      reset = setTimeout(
+        () => {
+          forgetTraffic();
+          options.changed?.();
+        },
+        Math.min(Date.parse(until) - Date.now(), 86_400_000),
+      );
+      reset.unref();
+    }
+    if (changed) options.changed?.();
+  }
+  function trafficStatus(row: Target, check: boolean) {
+    if (!row.canWake || ending.signal.aborted) return;
+    if (traffic && !sameIdentity(traffic, row)) forgetTraffic();
+    if (check && (!traffic || (!traffic.until && Date.now() - traffic.checkedAt >= 30_000))) {
+      const pending: Traffic = {
+        runnerId: row.runnerId,
+        generation: row.generation,
+        idempotencyKey: row.idempotencyKey,
+        until: traffic ? undefined : null,
+        checkedAt: Date.now(),
+      };
+      traffic = pending;
+      const signal = AbortSignal.any([ending.signal, AbortSignal.timeout(quietMs)]);
+      void post(row.idempotencyKey, signal, managedWorkspaceStatusPath)
+        .catch(() => undefined)
+        .then((reply) => {
+          if (traffic === pending) rememberTraffic(row, reply?.trafficRestUntil);
+        });
+    }
+    return traffic?.until;
+  }
+
   function expectBack({ runnerId, connectionGeneration }: Connection, reason: Departure["reason"]) {
     const prior = departures.get(runnerId);
     // Repeated wake requests must never move the estimate or the deadline.
@@ -469,9 +568,7 @@ export function managedWorkspaceComputer(
       }, ms).unref();
     }
   }
-  function returning(
-    row: NonNullable<Awaited<ReturnType<typeof target>>>,
-  ): WorkspaceReturn | undefined {
+  function returning(row: Target): WorkspaceReturn | undefined {
     const stop = departures.get(row.runnerId);
     if (!row.canWake || !stop || stop.hidden || stop.generation !== row.generation) return;
     const wakes = stop.reason === "waking" || stop.reason === "starting";
@@ -491,6 +588,11 @@ export function managedWorkspaceComputer(
         .catch(() => undefined)
         .then((response) => {
           if (departures.get(row.runnerId) !== stop) return;
+          if (response?.trafficRestUntil) {
+            departures.delete(row.runnerId);
+            rememberTraffic(row, response.trafficRestUntil);
+            return;
+          }
           const power = response?.status === 204 && response.headers.get(workspacePowerHeader);
           if (power === "running" || power === "starting") stop.confirmed = true;
           else departures.delete(row.runnerId);
@@ -508,17 +610,21 @@ export function managedWorkspaceComputer(
   let watchCooldown = 0;
   return {
     attached({ runnerId, connectionGeneration }: Connection) {
+      if (traffic?.runnerId === runnerId && traffic.generation < connectionGeneration)
+        forgetTraffic();
       const prior = departures.get(runnerId);
       if (prior && prior.generation < connectionGeneration) departures.delete(runnerId);
     },
     close() {
       ending.abort();
+      forgetTraffic();
       departures.clear();
     },
     stopping(connection: Connection, updating: boolean) {
       expectBack(connection, updating ? "updating" : "restarting");
     },
     waking(connection: Connection, anew: boolean) {
+      if (traffic?.runnerId === connection.runnerId) forgetTraffic();
       expectBack(connection, anew ? "starting" : "waking");
     },
     /** Read this fact on demand only while a managed computer is expected back. */
@@ -549,7 +655,7 @@ export function managedWorkspaceComputer(
       const remaining = watchCooldown - Date.now();
       if (remaining > 0) return remaining;
       watchCooldown = Date.now() + 30_000;
-      const answer = await askToWake(send, row.idempotencyKey, signal);
+      const answer = await askToWake(send, row, signal);
       const again = answer && askAgainAfter[answer];
       if (again !== undefined) watchCooldown = Date.now() + again;
       return again;
@@ -568,7 +674,7 @@ export function managedWorkspaceComputer(
         // Connected already, it is on its way up.
         known = runners.isRunnerConnected(runnerId)
           ? "accepted"
-          : ((await askToWake(send, row.idempotencyKey, until)) ?? known);
+          : ((await askToWake(send, row, until)) ?? known);
         const again = askAgainAfter[known];
         if (again === undefined) return known;
         await delay(again, undefined, { signal: until }).catch(() => undefined);
@@ -584,21 +690,23 @@ export function managedWorkspaceComputer(
             .where("executionEnvironments.id", "in", environments)
             .where("runners.revokedAt", "is", null)
             .executeTakeFirst();
-          return row?.idempotencyKey;
+          return row && { ...row, generation: Number(row.connectionGeneration) };
         },
       },
       send,
     ),
     // The owner needs the device identity for saved drafts and the removal
     // warning even when Agents is off. Only an offline, enabled device can wake.
-    async identify(database: Database, ownerId: UserId) {
+    async identify(database: Database, ownerId: UserId, forDisplay = false) {
       const row = await target(database, ownerId, "identify");
       if (!row) return;
       const workspaceReturn = returning(row);
+      const trafficRestUntil = trafficStatus(row, forDisplay && !workspaceReturn);
       return {
         environmentId: row.environmentId,
         canWake: row.canWake,
-        ...(workspaceReturn ? { workspaceReturn } : {}),
+        ...(trafficRestUntil !== undefined ? { trafficRestUntil } : {}),
+        ...(workspaceReturn && !trafficRestUntil ? { workspaceReturn } : {}),
       };
     },
     request,

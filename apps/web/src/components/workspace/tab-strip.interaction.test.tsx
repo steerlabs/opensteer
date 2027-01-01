@@ -2,6 +2,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeList, taskAttention, taskList } from "@opensteer/client/host";
+import { BrowserProfileIdSchema } from "@opensteer/core";
 import {
   client,
   click,
@@ -9,8 +10,10 @@ import {
   history,
   isMockPage,
   mount,
+  pageTab,
   settle,
   tabSearch,
+  typeInto,
   until,
 } from "./workspace.interaction.test-support.js";
 
@@ -208,6 +211,37 @@ describe("the way to another task", () => {
     );
     expect(shown()).toBe(page!.key);
     expect(document.querySelector(".task-switcher")).toBeNull();
+  });
+
+  it("keeps the address being typed in New tab when switching tasks", async () => {
+    putAway();
+    await mount((source) => `/${tabSearch(pageTab(source))}`);
+    await click(element(".tab-strip__new"));
+    const address = "https://reports.example/quarterly/";
+    const field = () => element<HTMLInputElement>(".start-page__input");
+    await typeInto(field(), address);
+    const background = await act(async () =>
+      client.openTab({
+        kind: "page",
+        url: "https://background.example/",
+        profileId: BrowserProfileIdSchema.parse(client.getSnapshot().browserProfiles[0]!.id),
+      }),
+    );
+    expect(stripTab(background.tabId).classList.contains("is-active")).toBe(false);
+    expect(field().value).toBe(address);
+
+    await click(element(`.conv-header ${button}`));
+    await click(element(".task-switcher__row"));
+    expect(history.at(-1)!.path).toMatch(/^\/tasks\//u);
+    expect(element(".tab-strip__tab.is-active").textContent).toContain("New tab");
+    expect(field().value).toBe(address);
+
+    await click(element(`.conv-header ${button}`));
+    await click(element(".task-switcher__new"));
+    expect(history.at(-1)!.path).toBe("/");
+    expect(field().value).toBe(address);
+    await click(element(".tab-strip__main", stripTab(background.tabId)));
+    expect(shown()).toBe(background.tabId);
   });
 
   it("brings the conversation that was put away back on the task chosen", async () => {

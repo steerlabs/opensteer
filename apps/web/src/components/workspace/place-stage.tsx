@@ -15,8 +15,8 @@ import {
 } from "@opensteer/client/host";
 import {
   memo,
+  startTransition,
   useCallback,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -263,9 +263,14 @@ function SelectedPlace({
   const placeKey = selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
   const live = usePlace(hostClient, placeKey) ?? null;
   const hosted = useHostedPage(hostClient, placeKey);
-  // The create reply releases the launch before navigation selects the tab. Defer
-  // that render with the router so the same iframe and one-use grant survive.
-  const openingHosted = useDeferredValue(useHostedLaunch(hostClient));
+  // Show the browser in the launch commit so its frame can start the page at once.
+  // Only defer release: the create reply arrives before the router selects the new tab.
+  const launching = useHostedLaunch(hostClient);
+  const [openingHosted, setOpeningHosted] = useState(launching);
+  if (launching && launching !== openingHosted) setOpeningHosted(launching);
+  useEffect(() => {
+    if (!launching && openingHosted) startTransition(() => setOpeningHosted(null));
+  }, [launching, openingHosted]);
   const frame = openingHosted ?? hosted;
   const frameTab = hostedIdentity(placeKey ?? undefined) !== null;
 

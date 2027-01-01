@@ -475,6 +475,23 @@ it("turns an Android phone's screen control off and keeps the phone and its app"
   expect(button("Remove phone")).toBeDefined();
 });
 
+it.each([true, false])(
+  "offers iPhone screen setup on a Cloud Computer with a registered Mac (%s)",
+  async (withMac) => {
+    await mount((source) => {
+      const snapshot = source.getSnapshot();
+      vi.spyOn(source, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" },
+        machines: snapshot.machines.filter((machine) => withMac || machine.kind !== "computer"),
+      });
+      return deviceRoute(mockIphoneRunnerId);
+    });
+    await vi.waitFor(() => expect(button("Remove phone")).toBeDefined());
+    expect(screenControl().includes("Set it up in Opensteer on a Mac")).toBe(withMac);
+  },
+);
+
 it("offers screen control on a phone that has only the app, set up from its page", async () => {
   await mount(unified(mockGalaxyRunnerId));
   await vi.waitFor(() => {
@@ -704,6 +721,64 @@ it("lists paired Macs and disconnects one Mac while keeping the remaining Mac ac
   expect(
     client.getSnapshot().machines.find(({ id }) => id === phoneId)?.phoneDisplay?.driver?.attached,
   ).toBe(true);
+});
+
+it("explains a traffic rest on Devices and the device page without an Account connection", async () => {
+  let id = "";
+  await mount(devicesRoute, {
+    hostClient(source) {
+      const snapshot = source.getSnapshot();
+      const main = snapshot.environments.find((env) => env.kind === "main")!;
+      const machine = snapshot.machines.find((item) => item.kind === "home")!;
+      id = machine.id;
+      Object.assign(snapshot.identityConfig!, { homeKind: "cloud-computer" });
+      Object.assign(machine, { status: "offline", asleepSince: new Date().toISOString() });
+      Object.assign(main, {
+        connected: false,
+        managedWorkspace: true,
+        trafficRestUntil: "2099-01-08T00:00:00Z",
+      });
+      return source;
+    },
+  });
+  const rest = /traffic.*2099-01-08 00:00 UTC/iu;
+  expect(document.querySelector(".devices-row__status")?.textContent).toMatch(rest);
+  await act(async () => goTo!(deviceRoute(id)));
+  await vi.waitFor(() =>
+    expect(document.querySelector(".computer-header")?.textContent).toMatch(rest),
+  );
+  expect(document.body.textContent).not.toContain("SSH connection wakes it");
+});
+
+it("names the matching optional Linux device during a traffic rest", async () => {
+  let id = "";
+  await mount(devicesRoute, {
+    hostClient(source) {
+      const snapshot = source.getSnapshot();
+      const machine = snapshot.machines.find((item) => item.name === "Alex's MacBook Pro")!;
+      id = machine.id;
+      const env = snapshot.environments.find(
+        (item) => item.runnerId === (machine.selfRunnerId ?? id),
+      )!;
+      Object.assign(machine, { status: "offline", asleepSince: new Date().toISOString() });
+      Object.assign(env, {
+        connected: false,
+        managedWorkspace: true,
+        trafficRestUntil: "2099-01-08T00:00:00Z",
+      });
+      return source;
+    },
+  });
+  expect(document.body.textContent).toMatch(/Alex's MacBook Pro.*traffic.*2099-01-08 00:00 UTC/iu);
+  expect(document.querySelector(".devices-row__status")?.textContent ?? "").not.toMatch(
+    /traffic/iu,
+  );
+  await act(async () => goTo!(deviceRoute(id)));
+  await vi.waitFor(() =>
+    expect(document.querySelector(".computer-header")?.textContent).toMatch(
+      /traffic.*2099-01-08 00:00 UTC/iu,
+    ),
+  );
 });
 
 it("shows Asleep status and calm explanation on Devices list and device page", async () => {

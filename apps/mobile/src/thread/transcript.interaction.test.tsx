@@ -287,7 +287,9 @@ vi.mock("./attachment-views.js", async () => ({
   >(null),
 }));
 vi.mock("../markdown/markdown.js", () => ({
-  Markdown: ({ text }: { text: string }) => <p>{text}</p>,
+  Markdown: ({ excerpt, text }: { excerpt?: boolean; text: string }) => (
+    <p data-excerpt={excerpt || undefined}>{text}</p>
+  ),
   PlainProse: ({ text }: { text: string }) => <p>{text}</p>,
 }));
 
@@ -573,6 +575,47 @@ describe("native transcript prose", () => {
     render([run, command, note]);
     expect(prose().closest("[data-animated-view]")).toBeNull();
     expect(container.querySelector("[data-animated-view]")?.textContent).toContain("Ran a command");
+  });
+
+  it("treats a live reply missing its opening fence as an excerpt until its start arrives", () => {
+    const { container, render } = setup();
+    const text = "…Examples\n```ts\nfirst()\n```\nThen use\n```ts\nsecond()\n```";
+    // On returning to a task, the live stream can start inside the first snippet.
+    // Its closing fence would offer to copy "Then use" as part of the second.
+    let live = { text: text.slice(text.indexOf("first()")), incomplete: true };
+    const listeners = new Set<() => void>();
+    const store = {
+      get: (id: string) => (id === note.id ? live : undefined),
+      subscribe(id: string, listener: () => void) {
+        if (id === note.id) listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const snapshot = {};
+    const hostClient = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      getThreadTranscript: () => undefined,
+      getThreadItemText: () => store,
+    } as unknown as HostClient;
+    const scope = {
+      focused: true,
+      hostClient,
+      onOpenSubagent: vi.fn(),
+      onViewWork: vi.fn(),
+      threadId: "thread",
+    };
+    render([run, { ...note, itemId: note.id, body: "", streaming: true }], {}, true, (row) => (
+      <TaskScopeContext value={scope}>{row}</TaskScopeContext>
+    ));
+    expect(container.querySelector("p[data-excerpt]")?.textContent).toBe(`…${live.text}`);
+    live = { text, incomplete: false };
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+    expect(container.querySelector("p")?.textContent).toBe(text);
+    expect(container.querySelector("p[data-excerpt]")).toBeNull();
+    expect(container.querySelector('[aria-label="Copy reply"]')).toBeNull();
   });
 
   it("only copies the completed response, including after expanding all earlier work", () => {

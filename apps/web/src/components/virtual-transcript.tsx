@@ -63,6 +63,13 @@ interface VisualAnchor {
   readonly scrollTop: number;
 }
 
+/** Shorter rows or spacers forced the reader to the new end. Any further move is theirs. */
+function clampedToEnd(scroller: HTMLElement, held: VisualAnchor, top: number): boolean {
+  if (top >= held.scrollTop) return false;
+  const end = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  return held.scrollTop > end && Math.abs(top - end) <= 1;
+}
+
 /**
  * Variable-height viewport virtualization for transcripts.
  *
@@ -124,8 +131,19 @@ export function useVirtualTranscript({
       for (const size of sizes) total += size;
       return Math.max(0, total - viewport);
     }
+    // A new column width can replace many measured heights above the reader with estimates.
+    // Plan around the row's new position so it stays mounted for restoreAnchor, even when
+    // the spacer changes by more than the overscan.
+    const anchor = anchorRef.current;
+    if (anchor) {
+      let start = 0;
+      for (let index = 0; index < keys.length; index++) {
+        if (keys[index] === anchor.key) return Math.max(0, start - anchor.offset);
+        start += sizes[index]!;
+      }
+    }
     return scroll.current.top;
-  }, [followTail, initialAtTail, sizes]);
+  }, [followTail, initialAtTail, keys, sizes]);
 
   const effectiveHeight =
     scroll.current.height || (typeof window !== "undefined" ? window.innerHeight : 900);
@@ -202,6 +220,10 @@ export function useVirtualTranscript({
     if ((latest.current.followTail && !tailBroken.current) || scrollTop <= 0) {
       return null;
     }
+    // The clamp's scroll event and its frame can both precede ResizeObserver.
+    // Keep the pre-resize row until the new layout has been measured.
+    const held = anchorRef.current;
+    if (held && clampedToEnd(scrollerEl, held, scrollTop)) return held;
     const rect = scrollerEl.getBoundingClientRect();
     let best: { key: string; offset: number } | null = null;
     for (const [key, element] of elements.current) {
@@ -220,33 +242,21 @@ export function useVirtualTranscript({
   const restoreAnchor = useRef((scrollerEl: HTMLElement) => {
     const held = anchorRef.current;
     if (!held) return;
-    // If the user scrolled since the anchor was captured, discard the stale anchor.
-    if (Math.abs(scrollerEl.scrollTop - held.scrollTop) > 1) {
-      anchorRef.current = captureAnchor.current(scrollerEl);
-      return;
-    }
+    const top = scrollerEl.scrollTop;
+    if (Math.abs(top - held.scrollTop) > 1 && !clampedToEnd(scrollerEl, held, top)) return;
     const element = elements.current.get(held.key);
-    if (!element || !element.isConnected) {
-      anchorRef.current = captureAnchor.current(scrollerEl);
-      return;
-    }
+    if (!element?.isConnected) return;
     const rect = scrollerEl.getBoundingClientRect();
     const drift = element.getBoundingClientRect().top - rect.top - held.offset;
     if (Math.abs(drift) >= 0.5) {
-      const nextScrollTop = Math.max(0, scrollerEl.scrollTop + drift);
+      const nextScrollTop = Math.max(0, top + drift);
       programmaticScrollTop.current = nextScrollTop;
       scrollerEl.scrollTop = nextScrollTop;
       const appliedScrollTop = scrollerEl.scrollTop;
       programmaticScrollTop.current = appliedScrollTop;
-      const actualDelta = appliedScrollTop - held.scrollTop;
       scroll.current = {
         ...scroll.current,
-        top: Math.max(0, scroll.current.top + actualDelta),
-      };
-      anchorRef.current = {
-        key: held.key,
-        offset: element.getBoundingClientRect().top - rect.top,
-        scrollTop: appliedScrollTop,
+        top: Math.max(0, appliedScrollTop - scroll.current.offsetTop),
       };
     }
   });
@@ -444,14 +454,14 @@ export function useVirtualTranscript({
         list instanceof HTMLElement && list !== node
           ? list.offsetTop + (parseFloat(getComputedStyle(list).paddingTop) || 0)
           : 0;
-      const top = Math.max(0, node.scrollTop - offsetTop);
+      // Plan from the same position we captured, even if this frame beat row measurement.
+      anchorRef.current = captureAnchor.current(node);
+      const top = Math.max(0, (anchorRef.current?.scrollTop ?? node.scrollTop) - offsetTop);
       const height = node.clientHeight;
       const before = scroll.current;
       const firstRead = !initialized.current;
       initialized.current = true;
       scroll.current = { top, height, offsetTop };
-      // Refresh the visual anchor to the reader's post-scroll position.
-      anchorRef.current = captureAnchor.current(node);
       if (!firstRead && before.height === height && Math.abs(before.top - top) < 1) return;
       const { items: drawn, sizes: held, gap, pinnedIndices: pinned } = latest.current;
       const next = windowPlan({

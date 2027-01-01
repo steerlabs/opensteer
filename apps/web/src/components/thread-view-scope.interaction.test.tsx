@@ -466,6 +466,32 @@ describe("what the open task shows of itself", () => {
     expect(document.querySelector(".conversation-menu")).toBeNull();
   });
 
+  it("shows a traffic rest in a task before typing, without waking the computer", async () => {
+    await open(expenses);
+    const wake = vi.fn(async () => ({ ok: true, data: {} }));
+    Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
+      configurable: true,
+      value: wake,
+    });
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((environment) => ({
+        ...environment,
+        can: { executeTasks: true, wakeWorkspace: true },
+        connected: false,
+        managedWorkspace: true,
+        status: "disconnected",
+        trafficRestUntil: "2099-01-08T00:00:00Z",
+      })),
+    }));
+    expect(document.querySelector(".composer-notices")?.textContent).toMatch(
+      /traffic.*2099-01-08 00:00 UTC/iu,
+    );
+    await act(async () => rewrite(composerField(document.body), "Check the receipts"));
+    expect(wake).not.toHaveBeenCalled();
+    expect(document.querySelector(".conv-header")?.textContent).not.toMatch(/Asleep|Waking/u);
+  });
+
   it("shows the Account notice in an open task when writing a reply", async () => {
     await open(expenses);
     const message = "This computer rests until 2027-01-08 00:00 UTC.";

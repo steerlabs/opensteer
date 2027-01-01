@@ -15,7 +15,7 @@ import {
 } from "@opensteer/client/host";
 import { useAgentView } from "@opensteer/client/react";
 import { AgentConnectionIdSchema, type AgentConnectionId } from "@opensteer/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { AgentHoldings } from "./agent-holdings.js";
@@ -23,12 +23,13 @@ import { TraceStretch, agentActionLabel } from "./agent-work.js";
 import { useShell } from "./app-shell.js";
 import { EarlierButton } from "./earlier-button.js";
 import { Icon } from "./icon.js";
-import { RequestStack, useDockedRequests } from "./input-surface.js";
+import { RequestStack, useRequestDock } from "./input-surface.js";
 import { Unavailable } from "./references/unavailable.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { SidebarRestoreButton } from "./sidebar-chrome.js";
 import { actionLine } from "./use-action.js";
 import { watchAgent } from "./workspace/open-agent-watch.js";
+import { focusedRequest } from "./workspace/navigation.js";
 import { DrawerButton } from "./workspace/drawer-button.js";
 import { useWorkspace } from "./workspace/workspace-context.js";
 import { SentenceText } from "../ui/address-text.js";
@@ -49,16 +50,6 @@ export function AgentViewRoute() {
 
 /** How near the end the reader must be for new work to keep the view at the end. */
 const followSlack = 80;
-
-/** The request a notification or a pop-up sent the person to, carried in the entry's state. */
-export function focusedRequest(state: unknown): string | null {
-  return typeof state === "object" &&
-    state !== null &&
-    "focusRequest" in state &&
-    typeof state.focusRequest === "string"
-    ? state.focusRequest
-    : null;
-}
 
 /**
  * A connected agent's one view: everything it did here, oldest first, one day after another,
@@ -83,18 +74,27 @@ function AgentView({
   const { agents, connection, history, dock } = view;
   const { holdings } = view;
   const scope = requestScope({ kind: "agent", connectionId });
-  const items = useDockedRequests(
+  const { items, openId, setOpenId, question } = useRequestDock(
     client,
     scope,
     view.asks.map(({ request }) => request),
-    false,
   );
-  const [chosen, setChosen] = useState<string | null>(null);
-  useEffect(() => setChosen(focus), [focus, location.key]);
-  const openId =
-    items.find((item) => item.surface.request.id === chosen)?.surface.request.id ??
-    items[0]?.surface.request.id ??
-    null;
+  useEffect(() => setOpenId(focus), [focus, location.key, setOpenId]);
+  const shown = Boolean(connection && dock);
+  const questions = useRef<HTMLDivElement>(null);
+  const questionId = question?.surface.request.id;
+  useEffect(() => {
+    if (!shown || focus === null || focus !== questionId) return;
+    // Let the dock open before focusing the question itself. Leave the answers alone.
+    const frame = requestAnimationFrame(() => {
+      if (!nav.takeQuestionFocus(focus)) return;
+      const panel = questions.current?.querySelector<HTMLElement>(
+        `fieldset[tabindex="-1"][data-request-id="${CSS.escape(focus)}"]`,
+      );
+      if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, location.key, nav.takeQuestionFocus, questionId, shown]);
 
   // The view keeps to the end while the reader is there, as a task's transcript does.
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -108,7 +108,6 @@ function AgentView({
     0,
   );
   // Its history can be there before the place that shows it, and an opened list takes room there.
-  const shown = Boolean(connection && dock);
   const listed = view.disclosure?.expanded ?? false;
   useLayoutEffect(() => {
     const node = scrollRef.current;
@@ -253,11 +252,11 @@ function AgentView({
         </div>
       </div>
 
-      <div className="composer-dock">
+      <div className="composer-dock" ref={questions}>
         <RequestStack
           disabled={false}
           items={items}
-          onOpen={setChosen}
+          onOpen={setOpenId}
           openId={openId}
           scope={scope}
         />

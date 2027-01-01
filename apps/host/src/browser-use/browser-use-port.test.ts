@@ -3,6 +3,7 @@ import { agentWorkBinding } from "@opensteer/database";
 import { browserHostMethods, createBrowserSessionId } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { BrowserUseCall, BrowserUsePort } from "./browser-repl-service.js";
 import { createBrowserUsePort, type BrowserUseTabAccess } from "./browser-use-port.js";
@@ -73,6 +74,15 @@ function setup() {
 }
 
 describe("Browser Use port", () => {
+  it("keeps a refused attachment uncertain after the page opened", async () => {
+    const { browser, tabs, port, call, row } = setup();
+    browser.attachCdpForAgent.mockRejectedValueOnce(refused("forbidden", "Access changed."));
+    await expect(port.newPage({ url: row.url }, call)).rejects.toBeInstanceOf(
+      OperationOutcomeUnknown,
+    );
+    expect(tabs.open).toHaveBeenCalledOnce();
+  });
+
   it("passes admitted tab identity to the scoped relay and opens with the requested profile", async () => {
     const { authority, browser, binding, owner, tabs, port, call, row, dispatch } = setup();
     expect(await port.listPages(call)).toEqual([row]);

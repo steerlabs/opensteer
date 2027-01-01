@@ -178,6 +178,22 @@ it("shows a server Home its address and owner, never Remote access or the Cloud 
   });
 });
 
+it("explains a traffic rest on the device page before Account settings arrive", async () => {
+  state.home = { kind: { kind: "cloud", from: "home" }, computer: null };
+  await open(homeMac, async (host) => {
+    const main = host.getSnapshot().environments.find((env) => env.kind === "main")!;
+    main.managedWorkspace = true;
+    main.trafficRestUntil = "2099-01-08T00:00:00Z";
+    await act(async () => {
+      host.setMachineStatus(homeMac, "offline");
+      host.setEnvironmentConnected(main.id, false);
+    });
+    expect(state.page?.sections.find(({ key }) => key === "name")?.footer).toMatchObject({
+      text: expect.stringMatching(/traffic.*2099-01-08 00:00 UTC/iu),
+    });
+  });
+});
+
 it("shows a Cloud Computer Home its status, and never the Cloud Computer offer", async () => {
   state.home = {
     kind: fact("cloud"),

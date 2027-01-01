@@ -158,7 +158,7 @@ export function setupAiRows(
   const local = placements.filter(
     (placement) => placement.environmentKind === "main" && placement.availability !== "disabled",
   );
-  const ready = local.filter((placement) => placement.available);
+  const ready = local.filter((placement) => placement.available && !placement.reportedSignedOut);
   const readyRows: SetupAiRow[] = ready.map((placement) => {
     const matched = setupPlans.find((candidate) => matches(candidate, placement));
     const shared =
@@ -226,14 +226,16 @@ function planAction(
   );
   if (
     accounts.some(
-      ({ availability }) => availability === "preparing" || availability === "runtime-check",
+      ({ availability, available }) =>
+        availability === "preparing" || (availability === "runtime-check" && !available),
     )
   ) {
     return { kind: "working" };
   }
   const signIn = accounts.find(
     (placement) =>
-      placement.availability === "authentication-required" &&
+      (placement.availability === "authentication-required" ||
+        (placement.available && placement.reportedSignedOut)) &&
       placement.setupAvailable &&
       placement.harnessAuthenticationAllowed &&
       planSignInMethod(placement.setupMethods, options) !== undefined,

@@ -11,7 +11,10 @@ import {
   cloudComputerEntryDetail,
   cloudComputerDeleteInput,
   cloudComputerWebsite,
+  cloudComputerSuspendDetail,
   cloudWords,
+  sharedFolderWarning,
+  shouldOfferDeviceApps,
   type CloudComputerDetail,
   type CloudComputerStepView,
   type CloudComputerTone,
@@ -87,6 +90,7 @@ export function CloudComputerPage() {
     showSsh: true,
   });
   const portalOrigin = shell.snapshot.identityConfig?.portalOrigin ?? null;
+  const offerApps = shouldOfferDeviceApps(shell.snapshot);
   const openWebsite = useOpenWebsite();
   const refresh = cloud.refresh;
   const [workspaceAction, setWorkspaceAction] = useState(false);
@@ -113,8 +117,11 @@ export function CloudComputerPage() {
     return (
       <>
         {back}
-        <SectionHeader title={cloudWords("cloud.title")} lead={cloudWords("cloud.lead")} />
-        <WhatItIs />
+        <SectionHeader
+          title={cloudWords("cloud.title")}
+          lead={cloudWords(offerApps === false ? "cloud.web.guest" : "cloud.lead")}
+        />
+        <WhatItIs offerApps={offerApps} />
         <SettingsGroup heading={null} headingId="cloud-computer-website">
           <SettingsRow
             title={cloudWords("cloud.account.website")}
@@ -196,7 +203,11 @@ export function CloudComputerPage() {
               </div>
             </Notice>
           ) : null}
-          <WhatItIs browser={screen.plan?.browser} personalLinux={personalLinux} />
+          <WhatItIs
+            browser={screen.plan?.browser}
+            personalLinux={personalLinux}
+            offerApps={offerApps}
+          />
           <SettingsGroup heading={null} headingId="cloud-computer-price">
             <SettingsRow
               className="cloud-computer__price"
@@ -319,10 +330,12 @@ export function CloudComputerPage() {
 function WhatItIs({
   browser = false,
   personalLinux = false,
+  offerApps,
 }: {
   /** What is sold now gets a browser. */
   readonly browser?: boolean | undefined;
   readonly personalLinux?: boolean;
+  readonly offerApps: boolean | null;
 }) {
   const points = [
     ["moon", "cloud.point.awake.title", "cloud.point.awake.detail"],
@@ -331,7 +344,9 @@ function WhatItIs({
       : []),
     ...(browser ? ([["globe", "cloud.point.ip.title", "cloud.point.ip.detail"]] as const) : []),
     ["shield", "cloud.point.backup.title", "cloud.point.backup.detail"],
-    ["laptop", "cloud.point.mac.title", "cloud.point.mac.detail"],
+    ...(offerApps
+      ? ([["laptop", "cloud.point.mac.title", "cloud.point.mac.detail"]] as const)
+      : []),
   ] as const;
   return (
     <SettingsGroup heading={null} headingId="cloud-computer-points">
@@ -445,6 +460,7 @@ function ComputerStatus({
   // Personal Ubuntu already names its state beside its own power control.
   const workspace =
     computer.personalLinux && computer.workspace?.state === "available" ? null : computer.workspace;
+  const folderWarning = sharedFolderWarning(computer.workspace?.sharedFolder);
   const showStatus =
     !here || !computer.personalLinux || !workspace || computer.silent || computer.lapse;
   const showProfiles = here && !computer.noBrowser;
@@ -534,7 +550,13 @@ function ComputerStatus({
             )
           }
         />
-      ) : computer.address ? (
+      ) : null}
+      {folderWarning ? (
+        <Notice live tone="caution">
+          {folderWarning}
+        </Notice>
+      ) : null}
+      {!here && computer.address ? (
         <ReadyActions
           address={computer.address}
           deploymentId={computer.deploymentId}
@@ -607,10 +629,9 @@ function ComputerStatus({
         {computer.canSuspend ? (
           <SettingsRow
             title={cloudWords("cloud.suspend")}
-            detail={cloudWords(
-              computer.personalLinux && workspace
-                ? "cloud.personal.suspend"
-                : "cloud.suspend.detail",
+            detail={cloudComputerSuspendDetail(
+              computer.workspace,
+              Boolean(computer.personalLinux && workspace),
             )}
             action={
               <button

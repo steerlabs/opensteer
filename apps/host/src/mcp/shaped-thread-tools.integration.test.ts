@@ -1,5 +1,5 @@
 import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
-import { dispatchCommand } from "../commands/dispatch.js";
+import { dispatchCommand, type ObserveCommandEffect } from "../commands/dispatch.js";
 import type { HostApiCommand } from "@opensteer/protocol";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { everythingAgentGrant, ThreadAccessModeSchema } from "@opensteer/core";
@@ -93,6 +93,8 @@ import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
 import { ThreadWaitService } from "../threads/thread-wait.js";
 import { ProductToolHandlers } from "./handlers/product.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { agentToolFailure } from "./agent-tool-failure.js";
 import { CommandTools } from "./handlers/commands.js";
 import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import { TaskQuestionNotices } from "../threads/task-question-notices.js";
@@ -214,6 +216,54 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     vault,
     questionNotices,
   };
+}
+
+async function lineageRun(storeFixture: StoreFixture, key: string) {
+  const f = await storeFixture.startRunFixture(key);
+  const connections = new AgentConnectionStore(storeFixture.database);
+  const session = setup(storeFixture, f);
+  const connection = await connections.create({
+    userId: f.userId,
+    label: "Delegator",
+    clientName: "Delegator",
+    resource: "https://example.test/mcp",
+    accessMode: "full-access",
+    grant: { scope: "selected", tasks: true, resources: [] },
+    expiresAt: new Date(Date.now() + 3_600_000),
+  });
+  await connections.connect(connection.id, { accessHash: randomUUID() });
+  await storeFixture.database
+    .updateTable("threads")
+    .set({ originConnectionId: connection.id })
+    .where("id", "=", f.thread.id)
+    .execute();
+  await storeFixture.database
+    .updateTable("runs")
+    .set({
+      connectionId: connection.id,
+      admittedGrantRevision: 1,
+      admittedAccessMode: "full-access",
+    })
+    .where("id", "=", f.run.id)
+    .execute();
+  const caller: RunCaller = {
+    ...session.caller,
+    agentConnection: {
+      agentConnectionId: connection.id,
+      grant: { scope: "selected", tasks: true, resources: [] },
+      grantRevision: 1,
+      consentVersion: 2,
+      accessMode: "full-access",
+      bridgeSenders: null,
+    },
+  };
+  const narrow = () =>
+    connections.update(f.userId, {
+      connectionId: connection.id,
+      expectedRevision: 1,
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
+  return { ...session, f, caller, narrow };
 }
 
 /** A chat under way, with one AI account of each owner on its computer, both on the same model. */
@@ -2553,6 +2603,131 @@ describeStore("shaped agent task tools", (it) => {
     ).toEqual([]);
   });
 
+  for (const cut of ["between", "during", "after"] as const)
+    it(`reports both task edits when access changes ${cut} the writes`, async ({
+      storeFixture,
+    }) => {
+      const { product, commands, caller, narrow, f } = await lineageRun(
+        storeFixture,
+        "edit-" + cut,
+      );
+      const observeCommandEffect = vi.fn<ObserveCommandEffect>();
+      const rename = commands.renameThread.bind(commands);
+      const done = commands.setThreadDone.bind(commands);
+      let during: string | undefined;
+      vi.spyOn(commands, "renameThread").mockImplementationOnce(async (...args) => {
+        const result = await rename(...args);
+        if (cut === "between") await narrow();
+        return result;
+      });
+      vi.spyOn(commands, "setThreadDone").mockImplementationOnce(async (...args) => {
+        if (cut === "during") {
+          await narrow();
+          during = await observeCommandEffect.mock.lastCall?.[1]();
+        }
+        const result = await done(...args);
+        if (cut === "after") await narrow();
+        return result;
+      });
+      const update = product.opensteer_task_update({
+        caller,
+        operationKey: randomUUID(),
+        input: { title: "First edit", done: true },
+        observeCommandEffect,
+      });
+      const result = await update.catch((error: unknown) => error);
+      expect((await storeFixture.store.readTask(f.thread.id, f.userId))?.title).toBe("First edit");
+      if (cut === "during") expect(during).toBe("unknown");
+      const effect = observeCommandEffect.mock.lastCall!;
+      expect(await effect[1]()).toBe(cut === "after" ? "done" : "unknown");
+      if (cut === "after") expect(effect[0]).toBe("thread.done.set");
+      else expect(result).toBeInstanceOf(OperationOutcomeUnknown);
+    });
+
+  for (const step of ["delegate", "replay", "cancel"] as const)
+    it(`keeps the outcome unknown when access narrows at the delegation refresh on ${step}`, async ({
+      storeFixture,
+    }) => {
+      const { product, caller, narrow, f } = await lineageRun(storeFixture, "refresh-" + step);
+      const call = {
+        caller,
+        operationKey: randomUUID(),
+        input: opensteer_task_delegate.input.parse({ message: "Delegated work" }),
+      };
+      const first = step === "delegate" ? null : await product.opensteer_task_delegate(call);
+      const read = storeFixture.store.getAssignmentForOwner.bind(storeFixture.store);
+      vi.spyOn(storeFixture.store, "getAssignmentForOwner").mockImplementation(async (args) => {
+        if (args.connectionAuthority) await narrow();
+        return read(args);
+      });
+      const result =
+        step === "cancel"
+          ? product.opensteer_delegation_cancel({
+              caller,
+              input: { delegationId: first!.assignmentId! },
+              operationKey: randomUUID(),
+            })
+          : product.opensteer_task_delegate(call);
+      await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(
+        await storeFixture.database
+          .selectFrom("delegations")
+          .select("id")
+          .where("parentThreadId", "=", f.thread.id)
+          .execute(),
+      ).toHaveLength(1);
+    });
+
+  it("observes the Run's cancellation before refreshing the queue", async ({ storeFixture }) => {
+    const f = await storeFixture.startRunFixture("queue-cancel-receipt");
+    const { product, caller } = setup(storeFixture, f);
+    const target = await storeFixture.startRunFixture("queue-cancel-target");
+    const taskId = target.thread.id;
+    const sent = await product.opensteer_task_send({
+      caller,
+      operationKey: randomUUID(),
+      input: opensteer_task_send.input.parse({ taskId, message: "Pending", delivery: "queue" }),
+    });
+    const observeCommandEffect = vi.fn<ObserveCommandEffect>();
+    const read = storeFixture.store.getThreadInputQueue.bind(storeFixture.store);
+    let status: string | undefined;
+    vi.spyOn(storeFixture.store, "getThreadInputQueue").mockImplementationOnce(async (args) => {
+      status = await observeCommandEffect.mock.lastCall?.[1]();
+      return read(args);
+    });
+    const result = await product.opensteer_task_queue({
+      caller,
+      operationKey: randomUUID(),
+      observeCommandEffect,
+      input: opensteer_task_queue.input.parse({
+        taskId,
+        action: "cancel",
+        messageId: sent.messageId,
+      }),
+    });
+    expect(result.items).toEqual([]);
+    expect(status).toBe("done");
+    expect(observeCommandEffect.mock.lastCall?.[0]).toBe("thread.input.cancel");
+  });
+
+  it("keeps the outcome unknown when access narrows at the queue refresh", async ({
+    storeFixture,
+  }) => {
+    const { product, caller, narrow } = await lineageRun(storeFixture, "refresh-queue");
+    const read = storeFixture.store.getThreadInputQueue.bind(storeFixture.store);
+    vi.spyOn(storeFixture.store, "getThreadInputQueue").mockImplementationOnce(async (args) => {
+      await narrow();
+      return read(args);
+    });
+    await expect(
+      product.opensteer_task_queue({
+        caller,
+        input: { action: "resume" },
+        operationKey: randomUUID(),
+      }),
+    ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  });
+
   it("keeps the committed title and a pending Done decision in the same receipt", async ({
     storeFixture,
   }) => {
@@ -4297,5 +4472,185 @@ describeStore("person tools from delegated work", (it) => {
       program: { kind: "trigger", occurrenceId: occurrence.id },
     } as unknown as Extract<AgentCaller, { kind: "program" }>;
     expect(await listed(program)).toEqual(of(b.threadId, e.threadId));
+  });
+
+  it("reports outcome_unknown with operationKey guidance when post-effect reads or waits fail on task create, request answer, or delegation wait", async ({
+    storeFixture,
+  }) => {
+    const uncertainMutationMessage =
+      "This change may have happened. Check the current state before retrying.";
+    const uncertainMutationNext =
+      "Check the current state first. If you passed an operationKey, reuse the same one if you retry; if you didn't, only retry after confirming the change didn't happen.";
+
+    // 1. opensteer_task_create when tasks: false is saved right after thread.start commits.
+    const f = await storeFixture.startRunFixture("post-effect-create");
+    const s = setup(storeFixture, f);
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const record = await connections.create({
+      userId: f.userId,
+      label: "Creator",
+      clientName: "Creator",
+      resource: "https://example.test/mcp",
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await connections.connect(record.id, { accessHash: randomUUID() });
+    const connectionCaller: AgentCaller = {
+      kind: "connection",
+      key: `connection:${record.id}`,
+      connectionId: record.id,
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+      grantRevision: 1,
+      agentConnection: {
+        agentConnectionId: record.id,
+        grant: { scope: "selected", tasks: true, resources: [] },
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access",
+        bridgeSenders: null,
+      },
+    };
+    const readTask = storeFixture.store.readTask.bind(storeFixture.store);
+    vi.spyOn(storeFixture.store, "readTask").mockImplementationOnce(async (...args) => {
+      await connections.update(f.userId, {
+        connectionId: record.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      return readTask(...args);
+    });
+    const createError = await s.product
+      .opensteer_task_delegate({
+        caller: connectionCaller,
+        operationKey: randomUUID(),
+        input: {
+          ...opensteer_task_create.input.parse({ message: "Created task", title: "Post create" }),
+          create: true,
+        },
+      })
+      .catch((error: unknown) => error);
+    expect(createError).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(agentToolFailure(createError, "write", undefined, true)).toEqual({
+      code: "outcome_unknown",
+      message: uncertainMutationMessage,
+      next: uncertainMutationNext,
+      retryable: false,
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("threads")
+        .select("id")
+        .where("originConnectionId", "=", record.id)
+        .execute(),
+    ).toHaveLength(1);
+
+    // 2. opensteer_request_answer(respond) when post-write request read fails after request.respond commits.
+    const q = await questionTask(storeFixture, "post-effect-answer");
+    const answerConnection = await connections.create({
+      userId: q.f.userId,
+      label: "Responder",
+      clientName: "Responder",
+      resource: "https://example.test/mcp",
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await connections.connect(answerConnection.id, { accessHash: randomUUID() });
+    await storeFixture.database
+      .updateTable("threads")
+      .set({ originConnectionId: answerConnection.id })
+      .where("id", "in", [q.f.thread.id, q.task.threadId])
+      .execute();
+    await storeFixture.database
+      .updateTable("runs")
+      .set({
+        connectionId: answerConnection.id,
+        admittedGrantRevision: 1,
+        admittedAccessMode: "full-access",
+      })
+      .where("id", "in", [q.f.run.id, q.task.runId!])
+      .execute();
+    const lineageResponder: RunCaller = {
+      ...q.caller,
+      agentConnection: {
+        agentConnectionId: answerConnection.id,
+        grant: { scope: "selected", tasks: true, resources: [] },
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access",
+        bridgeSenders: null,
+      },
+    };
+    const answerRequest = q.product.answerRequest.bind(q.product);
+    vi.spyOn(q.product, "answerRequest").mockImplementationOnce(async (...args) => {
+      const done = await answerRequest(...args);
+      await connections.update(q.f.userId, {
+        connectionId: answerConnection.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      return done;
+    });
+    const answerError = await q.respond(lineageResponder).catch((error: unknown) => error);
+    expect(answerError).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(agentToolFailure(answerError, "write", undefined, true)).toEqual({
+      code: "outcome_unknown",
+      message: uncertainMutationMessage,
+      next: uncertainMutationNext,
+      retryable: false,
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("commands")
+        .select("id")
+        .where("type", "=", "request.respond")
+        .where("runId", "=", q.task.runId)
+        .execute(),
+    ).toHaveLength(1);
+
+    // 3. opensteer_task_delegate(mode: "wait") when wait fails with hiddenTarget after delegation commits.
+    const {
+      f: w,
+      product,
+      caller,
+      narrow,
+    } = await lineageRun(storeFixture, "post-effect-delegate-wait");
+    const getAssignment = storeFixture.store.getAssignmentForOwner.bind(storeFixture.store);
+    let reads = 0;
+    vi.spyOn(storeFixture.store, "getAssignmentForOwner").mockImplementation(async (...args) => {
+      reads += 1;
+      if (reads === 2) await narrow();
+      return getAssignment(...args);
+    });
+    const waitError = await product
+      .opensteer_task_delegate({
+        caller,
+        operationKey: randomUUID(),
+        input: opensteer_task_delegate.input.parse({
+          message: "Delegated child",
+          title: "Post delegate wait",
+          mode: "wait",
+          timeoutMs: 2_000,
+        }),
+      })
+      .catch((error: unknown) => error);
+    vi.restoreAllMocks();
+    expect(waitError).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(agentToolFailure(waitError, "write", undefined, true)).toEqual({
+      code: "outcome_unknown",
+      message: uncertainMutationMessage,
+      next: uncertainMutationNext,
+      retryable: false,
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("delegations")
+        .select("id")
+        .where("parentThreadId", "=", w.thread.id)
+        .execute(),
+    ).toHaveLength(1);
   });
 });

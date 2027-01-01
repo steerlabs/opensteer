@@ -123,6 +123,7 @@ import {
   type ComputerInventoryAuthority,
   type ComputerUseSessionAuthority,
 } from "../computer-use/computer-use-service.js";
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { DeviceAccessRefusal, type KnownDevice } from "../administration/device-access.js";
 import {
   deviceAccessBlocked,
@@ -2062,6 +2063,12 @@ export class DeviceService {
           }
         },
       );
+      // Only a settled cancellation proves the device slept between actions.
+      if (
+        result.structuredContent?.error?.code === "cancelled" &&
+        work.sleep.reason instanceof DeviceAccessRefusal
+      )
+        throw confirmedCommandFailure(work.sleep.reason);
       if (result.structuredContent?.error?.code !== "outcome-unknown") work.sleep.throwIfAborted();
       return result;
     } finally {

@@ -111,6 +111,19 @@ describe("placing automations", () => {
     expect(runOutcome(queued as never, null, null, now)).toBe("Queued");
   });
 
+  it("distinguishes a queued or waiting task from one working on the automation's request", () => {
+    const script = { status: "succeeded" } as const;
+    expect(runOutcome(script as never, "Brief", "queued", now)).toBe("Queued in Brief");
+    expect(runOutcome(script as never, "Brief", "starting", now)).toBe("Starting in Brief");
+    expect(runOutcome(script as never, "Brief", "waiting", now)).toBe("Waiting in Brief");
+    expect(runOutcome(script as never, "Brief", "running", now)).toBe(
+      "Opensteer is working in Brief",
+    );
+    expect(runOutcome({ status: "unknown" } as never, "Brief", "completed", now)).toBe(
+      "Outcome unknown",
+    );
+  });
+
   it.each([false, true])(
     "leaves a restored reminder uncertain even with a contact loss time (sent: %s)",
     (sent) => {

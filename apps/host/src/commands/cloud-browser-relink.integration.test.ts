@@ -26,7 +26,7 @@ describe("An agent whose connection to a cloud browser ends", () => {
   let fleet: Server;
   let away = false;
   /** Runs while a new connection is being made. */
-  let connecting: (() => Promise<unknown>) | undefined;
+  let connecting: ((socket: Duplex) => Promise<unknown>) | undefined;
   /** Ends the connection at the step that names this, instead of answering it. */
   let breaksAt: string | undefined;
   let end = (socket: WebSocket) => socket.terminate();
@@ -133,7 +133,7 @@ describe("An agent whose connection to a cloud browser ends", () => {
       });
     };
     fleet.on("upgrade", (request, socket, head) => {
-      void Promise.resolve(connecting?.()).then(() => accept(request, socket, head));
+      void Promise.resolve(connecting?.(socket)).then(() => accept(request, socket, head));
     });
   }, 120_000);
   beforeEach(() => {
@@ -263,7 +263,13 @@ describe("An agent whose connection to a cloud browser ends", () => {
     away = true;
     await expect(connect().open()).rejects.toThrow("did not open in time");
     const closing = connect();
-    connecting = async () => closing.close();
+    connecting = async (socket) => {
+      // Closing the client mid-upgrade can reset the fixture's raw socket before its 503.
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ECONNRESET") throw error;
+      });
+      closing.close();
+    };
     await expect(closing.open()).rejects.toThrow("Browser connection lost");
     away = false;
     connecting = undefined;

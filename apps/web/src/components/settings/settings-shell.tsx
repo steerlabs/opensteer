@@ -17,6 +17,7 @@ import { ShellContext, useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
 import { PluginConnectWindow, type PluginConnectInput } from "../plugins/plugin-connect.js";
 import { useVoiceValue } from "@opensteer/client/react";
+import { observeResize } from "@opensteer/shared/resizeObserver";
 import { VoiceButton, VoiceDock } from "../voice.js";
 import { Icon } from "../icon.js";
 import {
@@ -221,6 +222,30 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
     observer.observe(node, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [location]);
+
+  // A notice shrinks the pane in a wide window and adds scrolling padding on a phone.
+  // Keep the end in view when either change would push Stop below it.
+  useLayoutEffect(() => {
+    const node = content.current;
+    if (!node) return;
+    let pane = node.clientHeight;
+    let padding = parseFloat(getComputedStyle(node).paddingTop) || 0;
+    let tall = window.innerHeight;
+    return observeResize([node], () => {
+      const nextPadding = parseFloat(getComputedStyle(node).paddingTop) || 0;
+      const added = nextPadding - padding;
+      const atEnd = node.scrollTop + pane >= node.scrollHeight - added - 1;
+      if (
+        atEnd &&
+        (node.clientHeight < pane || (added > 0 && node.scrollTop > 0)) &&
+        window.innerHeight === tall
+      )
+        node.scrollTop = node.scrollHeight;
+      padding = nextPadding;
+      pane = node.clientHeight;
+      tall = window.innerHeight;
+    });
+  }, []);
 
   return (
     <div className="page settings">

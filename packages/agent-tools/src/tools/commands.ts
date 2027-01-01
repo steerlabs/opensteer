@@ -19,7 +19,7 @@ export const opensteer_commands = defineAgentTool({
   name: "opensteer_commands",
   title: "List what you can change",
   description:
-    "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
+    "Find Opensteer changes by query or family. Omit both to list families. Pass type for inputs and ID sources. Now runs directly. Ask needs approval. Person action needs the person to finish on their device.",
   input: z.strictObject({
     query: z.string().trim().min(1).max(500).optional(),
     family: z.string().min(1).max(40).optional(),
@@ -180,27 +180,26 @@ export function connectionStateAreas(
 }
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
-  view: "view: the person's open screens, the one they are most likely on first, each with its tab, task, visible IDs and actions.",
+  view: "view: open screens, likely active first, with tab, task, visible IDs and actions.",
   settings:
-    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch.",
+    "settings: owner, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id and skill switches.",
   ui: "ui: Home source revision and interface builds.",
-  connections:
-    "connections: connected agents (other AI apps the person connected) and what each may use.",
-  access: "access: devices, apps, folders and plugin rules you may see.",
+  connections: "connections: connected agents and their grants.",
+  access: "access: device, app, folder and plugin rules.",
   devices: "devices: devices and what each allows.",
   chats: "chats: chat accounts/chats.",
   engines:
-    "engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs.",
+    "engines: AI accounts, sign-ins, drivers, sources, installs and updates. For model IDs pass modelPage with harnessInstanceId and optional offset.",
   sessions: "sessions: signed-in devices and session IDs.",
   "browser-sources": "browser-sources: paired Chrome sources and connectivity.",
   "remote-access": "remote-access: mode, reachability and current operation.",
-  requests: "requests: what waits for the person and the results of recent approvals and declines.",
+  requests: "requests: pending and recent decisions.",
   activity: "activity: agent actions.",
-  problems: "problems: what is going wrong with this Home.",
+  problems: "problems: Home issues.",
   usage:
-    "usage: tokens each task used in the last day and week, helpers included, under the model it ran with; dollars only where the engine states them.",
+    "usage: daily and weekly tokens by task and model, including helpers, plus reported costs.",
 };
-const stateLead = "See what is set up in Opensteer now, limited to what you may see.";
+const stateLead = "Read current Opensteer state by area.";
 
 /** The state tool's description for a connection: only the areas it may read. */
 export function connectionStateDescription(
@@ -209,10 +208,8 @@ export function connectionStateDescription(
 ): string {
   const words = areas.map((area) =>
     area === "connections"
-      ? "connections: this connection and its grant. Use connectionId for activity and before for its next page." +
-        (wholeHome
-          ? " Your whole-Home grant also reads the Agents directory and its activity."
-          : "")
+      ? "connections: this connection and grant. Pass connectionId for activity and nextBefore as before." +
+        (wholeHome ? " Includes the Agents directory and activity." : "")
       : area === "devices"
         ? "devices: granted devices."
         : stateAreaWords[area],
@@ -266,7 +263,7 @@ export const opensteer_state = defineAgentTool({
   description: [
     stateLead,
     ...stateAreas.map((area) => stateAreaWords[area]),
-    "Use connectionId for its activity and before for the next page. During a live call, view is the calling app, with atSpeech.",
+    "For connection activity pass connectionId and page with nextBefore as before. During a live call, view is the calling app with atSpeech.",
   ].join(" "),
   input: stateInput,
   output: z.object({ area: z.string(), view: z.record(z.string(), z.unknown()) }),

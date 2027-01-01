@@ -109,6 +109,7 @@ describe("Markdown an agent wrote", () => {
     const second = "```js\nconst second = 2;";
     const draw = (text: string, streaming = true) =>
       act(() => root.render(<Markdown text={text} streaming={streaming} />));
+    const copies = () => container.querySelectorAll('[aria-label="Copy code"]');
 
     draw(`${first}\n\n${second}`);
     expect(container.querySelector("pre code.hljs .hljs-keyword")?.textContent).toBe("const");
@@ -117,11 +118,37 @@ describe("Markdown an agent wrote", () => {
     );
     draw(`${first}\n\n${second}\nconst third = 3;`);
     expect(container.querySelectorAll("pre code.hljs")).toHaveLength(1);
+    expect(copies()).toHaveLength(1);
     draw(`${first}\n\n${second}\n\`\`\``);
     expect(container.querySelectorAll("pre code.hljs")).toHaveLength(2);
+    expect(copies()).toHaveLength(2);
 
     draw(`${first}\n\n${second}`, false);
     expect(container.querySelectorAll("pre code.hljs")).toHaveLength(2);
+    expect(copies()).toHaveLength(2);
+  });
+
+  it.each([
+    ["an indented delimiter", "```js\nlet n = 2;\n    ```", "\n```"],
+    ["a tab before a delimiter", "~~~\nline\n\t~~~", "\n~~~"],
+    ["a quoted delimiter", "> ```\n> line\n>     ```", "\n> ```"],
+    ["a quote prefix", "> ```js\n> let n = 2;\n> ", "```"],
+    ["part of a nested quote prefix", "> > ```js\n> > let n = 2;\n>", " > ```"],
+    ["part of a compact quote prefix", ">>~~~\r\n>>line\r\n>", ">~~~"],
+  ])("waits for the closing fence before offering Copy after %s", (_name, start, closer) => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    const draw = (text: string) => act(() => root.render(<Markdown streaming text={text} />));
+    draw(start);
+    const code = container.querySelector("pre")?.textContent;
+    expect(code).toBeTruthy();
+    expect(container.querySelector('[aria-label="Copy code"]')).toBeNull();
+    draw(start + closer);
+    expect(container.querySelector("pre")?.textContent).toBe(code);
+    expect(container.querySelector('[aria-label="Copy code"]')).not.toBeNull();
+    draw(start + closer + "  \n>");
+    expect(container.querySelector('[aria-label="Copy code"]')).not.toBeNull();
   });
 
   it("reads a person's words as typed: no single-tilde strike, raw HTML stays text", () => {

@@ -140,6 +140,7 @@ export {
 export {
   assertPersonsOwnAccount,
   hasWorkUnderWay,
+  type HarnessCatalogView,
   readHarnessCatalogModelPage,
   type AccountModelAccess,
 } from "./harness-store.js";

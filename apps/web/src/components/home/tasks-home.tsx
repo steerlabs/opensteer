@@ -1,5 +1,7 @@
 import { taskMark, type TaskStarter } from "@opensteer/client/host";
-import { useRef, useState, type ReactNode } from "react";
+import { observeResize } from "@opensteer/shared/resizeObserver";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { visualViewportKeyboardInset } from "../visual-viewport-keyboard.js";
 import { ContactAvatar } from "../workspace/task-mark.js";
 
 /**
@@ -43,6 +45,24 @@ export function TasksHome({
 }) {
   const innerRef = useRef<HTMLDivElement>(null);
   const [focusedInside, setFocusedInside] = useState(false);
+  // The keyboard shortens Home's scrollport, and each new line can push Start task
+  // past its foot. Move only Home, and only while the person is writing.
+  useEffect(() => {
+    const inner = innerRef.current;
+    const scroll = inner?.parentElement;
+    if (!focusedInside || !inner || !scroll || typeof ResizeObserver === "undefined") return;
+    return observeResize([scroll, inner], () => {
+      const field = document.activeElement;
+      if (!field?.matches("[data-composer-input]") || !inner.contains(field)) return;
+      if (!visualViewportKeyboardInset(window)) return;
+      const composer = field.closest(".composer");
+      if (!composer) return;
+      const hidden =
+        composer.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom;
+      if (hidden > 0) scroll.scrollTop += Math.ceil(hidden);
+    });
+  }, [focusedInside]);
+
   // While focus is inside Home its cards hold still: new ones wait until focus leaves, and the
   // person's dismissals go at once. Cards first arriving are held; none at all clears the hold.
   const [held, setHeld] = useState<readonly TaskStarter[] | null>(null);

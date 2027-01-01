@@ -50,12 +50,16 @@ export const HostBootstrapEnvironmentSchema = z.object({
   status: HostEnvironmentStatusSchema,
   /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
   managedWorkspace: z.literal(true).optional(),
+  /** Preview guest on this Cloud Computer. Display guidance only, never an access decision. */
+  guestComputer: z.literal(true).optional(),
   /** Makers (`aiPlanMakers`) whose plan nobody can newly sign in to on this computer now. */
   aiPlansOff: z.array(z.string()).max(32).optional(),
   /** Where to direct a person with no AI yet. The Home enforces its lease separately. */
   ownKeyOnly: z.literal(true).optional(),
   /** Why this computer is expected back. Display only, never permission to send work. */
   workspaceReturn: WorkspaceReturnSchema.optional(),
+  /** Account-confirmed traffic pause. Null during the first status read, absent on older Homes. */
+  trafficRestUntil: z.iso.datetime().nullable().optional(),
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew: z.literal(true).optional(),
   can: z.object({
@@ -98,6 +102,8 @@ export const HostBootstrapHarnessSchema = z.object({
   reportedSignedOut: z.boolean().optional(),
   /** The address it was signed in with on the computer it came from. For the person alone. */
   wasSignedInAs: z.string().optional(),
+  /** Only an explicit end also allows turning it off. A copy left on another computer can be removed. */
+  includedAi: z.enum(["managed", "ended", "removable"]).optional(),
   company: GivenByCompanySchema.optional(),
   /** Why the Home lets nothing run on it now, whatever its state. Absent is no reason. */
   refused: z.string().optional(),

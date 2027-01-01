@@ -129,10 +129,12 @@ import {
 } from "react";
 import {
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   View,
   type FlatListProps,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
   type ListRenderItemInfo,
   type NativeScrollEvent,
@@ -551,6 +553,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const [atTail, setAtTail] = useState(true);
   // Whether the list follows the newest entry, and what the pill and reading state show of it.
   const follow = useCallback((follows: boolean): void => {
+    if (follows) gesture.current = null;
     tail.current.follows = follows;
     setAtTail(follows);
   }, []);
@@ -608,12 +611,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       // it as it comes into view, not merely as it mounts.
       if (!inView) return;
       hostClient.activateThread(threadId);
-      const leave = notifications.enterView({ kind: "task", deploymentId, threadId });
-      return () => {
-        leave();
-        hostClient.deactivateThread?.(threadId);
-      };
-    }, [deploymentId, hostClient, inView, notifications, threadId]),
+      return () => hostClient.deactivateThread?.(threadId);
+    }, [hostClient, inView, threadId]),
   );
   // Whether this conversation is the screen in front of the reader. Read
   // markers and alert suppression both depend on it: a pane under another
@@ -622,6 +621,13 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // the route under it, so it counts as looking away too.
   const focused = useInFront();
   const composerMenu = useComposerMenu(focused && appForeground);
+  // Opening the sidebar keeps the task active, but its questions need pop-ups while covered.
+  useFocusEffect(
+    useCallback(() => {
+      if (!focused) return;
+      return notifications.enterView({ kind: "task", deploymentId, threadId });
+    }, [deploymentId, focused, notifications, threadId]),
+  );
   // What an arriving alert has to know before it interrupts: an alert about
   // the conversation in front of the reader, at its latest activity, is telling
   // them what they are already watching.
@@ -1672,6 +1678,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     }
   }, [anchorMessageId, follow, localSendKeys, releasePlace, requestId, scrollToLatest]);
 
+  const showResumeHint =
+    held && !heldByLimit && !usageLimit?.model.scheduled && canRespond && endedMessage === null;
   const queueFooter = useMemo(
     () =>
       // An open edit stays drawn whatever the queue says, so its words are never lost.
@@ -1686,7 +1694,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           local={local.afterQueue}
           onOpenThread={props.onOpenThread}
           paused={inputQueue?.paused ?? false}
-          resumable={held && !heldByLimit && canRespond && endedMessage === null}
+          resumable={showResumeHint}
           choice={choice}
           placements={placements}
           threadId={threadId}
@@ -1702,9 +1710,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       editing,
       editingReply,
       canRespond,
-      endedMessage,
-      held,
-      heldByLimit,
+      showResumeHint,
       hostClient,
       local.afterQueue,
       withOutbox,
@@ -1848,10 +1854,16 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
 
-  // Never under a finger: the list moves only where the reader puts it.
+  // The reply can finish growing under a finger, with no further layout after release.
+  const pinAfterDrag = useRef(false);
   const keepPinned = useCallback((): void => {
-    if (tail.current.follows && !dragging.current) scrollToLatest(false);
-  }, [dragging, scrollToLatest]);
+    if (!tail.current.follows) return;
+    if (dragging.current) pinAfterDrag.current = true;
+    else if (flinging.current && gesture.current === "older") {
+      const { content, inset, viewport } = extent.current;
+      if (content + inset - viewport > tail.current.offset + 1) follow(false);
+    } else scrollToLatest(false);
+  }, [dragging, follow, scrollToLatest]);
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
       const { content, inset, viewport } = extent.current;
@@ -1886,12 +1898,45 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   }, [scrolling]);
   const onScrollBeginDrag = useCallback(() => {
     scrolling.onScrollBeginDrag();
+    flinging.current = false;
     gesture.current = null;
   }, [scrolling]);
-  const onEndDrag = useCallback(() => {
-    scrolling.onScrollEndDrag();
-    revealReceipt();
-  }, [revealReceipt, scrolling]);
+  const onEndDrag = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent> | GestureResponderEvent) => {
+      scrolling.onScrollEndDrag();
+      revealReceipt();
+      const pending = pinAfterDrag.current;
+      pinAfterDrag.current = false;
+      if (!tail.current.follows) return;
+
+      // Release can precede the last scroll sample and the first frame of a fling.
+      // A cancelled touch has no scroll metrics, so keep its last sampled position.
+      const native = event?.nativeEvent;
+      const release = native && "contentOffset" in native ? native : undefined;
+      const previous = tail.current.offset;
+      const offset = release?.contentOffset.y ?? previous;
+      const { content, inset, viewport } = extent.current;
+      const end = content + inset - viewport;
+
+      // Android reports finger velocity, iOS reports scroll velocity.
+      const velocity = release?.velocity?.y ?? 0;
+      const upward = Platform.OS === "android" ? velocity > 0 : velocity < 0;
+      const target = release?.targetContentOffset?.y;
+      if (release) {
+        // A flick can leave the foot after release, before its first scroll sample.
+        // A bounce whose destination is the foot is still following.
+        const earlier = target === undefined ? upward : target < offset && target < end - 1;
+        if (end > 1 && earlier) gesture.current = "older";
+        else if (gesture.current === "older") gesture.current = null;
+      }
+      if (!pending) return;
+      tail.current.offset = offset;
+      if (end <= offset + 1) return;
+      if (offset < previous || upward || (target ?? offset) < offset) follow(false);
+      else scrollToLatest(false);
+    },
+    [follow, revealReceipt, scrolling, scrollToLatest],
+  );
   // FlatList estimates the row until it has measured it; retry once layout catches up.
   const onScrollToIndexFailed = useCallback(
     ({ averageItemLength, index }: { averageItemLength: number; index: number }) => {

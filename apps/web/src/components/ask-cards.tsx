@@ -1,7 +1,7 @@
 import type { Request } from "@opensteer/core";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
-import { focusedRequest } from "./agent-view.js";
+import { focusedRequest } from "./workspace/navigation.js";
 import { useShell } from "./app-shell.js";
 import { RequestStack, useDockedRequests } from "./input-surface.js";
 

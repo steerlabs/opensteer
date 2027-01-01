@@ -84,7 +84,10 @@ import {
 import { assertThreadCaller } from "@opensteer/database";
 import { runAuthorityScope, type RealtimeHub } from "@opensteer/orchestration";
 import { AgentThreadStartSchema, type HostApiCommand } from "@opensteer/protocol";
-import type { CommandAuthority } from "../../commands/dispatch.js";
+import type { CommandEffectStatus } from "../../commands/command-effect.js";
+import type { CommandAuthority, ObserveCommandEffect } from "../../commands/dispatch.js";
+import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
+import { uncertainMutationMessage, uncertainMutationNext } from "../agent-tool-failure.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
@@ -220,6 +223,40 @@ function canReportPartial(error: unknown) {
   return error instanceof Error && error.name !== "AbortError";
 }
 
+function unknownAfterEffect(error?: unknown): Error {
+  if (error instanceof OperationOutcomeUnknown)
+    return error.next
+      ? error
+      : new OperationOutcomeUnknown(
+          error.message || uncertainMutationMessage,
+          error.ending,
+          uncertainMutationNext,
+        );
+  return new OperationOutcomeUnknown(uncertainMutationMessage, null, uncertainMutationNext);
+}
+
+// Delegations have their own admission transaction. A retiring session can ask for the
+// receipt while the transaction's reply is still in flight, even after it committed.
+async function delegationEffect<T>(
+  observe: ObserveCommandEffect | undefined,
+  type: "thread.start" | "thread.sendMessage" | "assignment.cancel" | "node.stop",
+  send: () => Promise<T>,
+): Promise<T> {
+  let status: CommandEffectStatus = "unknown";
+  observe?.(type, () => status);
+  try {
+    const result = await send();
+    status = "done";
+    return result;
+  } catch (error) {
+    if (error instanceof OpensteerError && error.reason !== "outcome-unknown") {
+      status = "failed";
+      throw error;
+    }
+    throw unknownAfterEffect(error);
+  }
+}
+
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
   #door: CommandTools | undefined;
@@ -234,6 +271,7 @@ export class ProductToolHandlers {
     caller: AgentCaller,
     command: Record<string, unknown>,
     act: (door: CommandAuthority) => Promise<T>,
+    observeCommandEffect?: ObserveCommandEffect,
   ): Promise<T> {
     // Without the runtime's door (one with its Request service) it is the same door over this
     // store: the same admission, and an ask is refused rather than put to the person.
@@ -244,7 +282,12 @@ export class ProductToolHandlers {
       administration: {} as never,
       secretDigestKey: Buffer.alloc(0),
     });
-    return this.#door.through(caller, command as unknown as HostApiCommand, act);
+    return this.#door.through(
+      caller,
+      command as unknown as HostApiCommand,
+      act,
+      observeCommandEffect,
+    );
   }
   async #readableTabPlaces<
     T extends { tabId: import("@opensteer/core").TabId; site: string | null },
@@ -910,6 +953,7 @@ export class ProductToolHandlers {
     caller,
     input,
     operationKey,
+    observeCommandEffect,
   }: ToolCall<"opensteer_task_interrupt">) {
     const threadId = taskTargetId(caller, input.taskId);
     const thread = await this.#threads.assertTarget(caller, threadId);
@@ -946,8 +990,11 @@ export class ProductToolHandlers {
           runId,
           idempotencyKey: interruptKey,
         } as const;
-        await this.#through(caller, command, (door) =>
-          this.#threads.interrupt(caller, command, door),
+        await this.#through(
+          caller,
+          command,
+          (door) => this.#threads.interrupt(caller, command, door),
+          observeCommandEffect,
         );
       }
       return {
@@ -963,8 +1010,11 @@ export class ProductToolHandlers {
       interruptedRunIds: targeted,
       unconfirmedRunIds,
       stopRequested,
-    } = await this.#through(caller, command, (door) =>
-      this.#threads.stopTask(caller, command, door),
+    } = await this.#through(
+      caller,
+      command,
+      (door) => this.#threads.stopTask(caller, command, door),
+      observeCommandEffect,
     );
     const interruptedRunIds = targeted.filter((id) => !unconfirmedRunIds?.includes(id));
     // The task's own Run, never a descendant's: an idle parent's Stop reaches only its children.
@@ -997,17 +1047,39 @@ export class ProductToolHandlers {
     };
   }
 
-  async opensteer_task_update({ caller, input, operationKey }: ToolCall<"opensteer_task_update">) {
+  async opensteer_task_update({
+    caller,
+    input,
+    operationKey,
+    observeCommandEffect,
+  }: ToolCall<"opensteer_task_update">) {
     if (input.title !== undefined && input.done !== undefined) {
+      // Retirement can read this between the two commands, even before Done is admitted.
+      // The rename alone can never settle the combined change.
+      let done: Parameters<ObserveCommandEffect>[1] | undefined;
       const renamed = await this.#updateTask({
         caller,
         input: { taskId: input.taskId, title: input.title },
         operationKey: operationKey + ":title",
+        observeCommandEffect: (_, title) => {
+          observeCommandEffect?.("thread.done.set", async () => {
+            const first = await title();
+            if (first !== "done") return first;
+            return (await done?.()) === "done" ? "done" : "unknown";
+          });
+        },
       });
       try {
-        return await this.#updateTask({ caller, input, operationKey });
+        return await this.#updateTask({
+          caller,
+          input,
+          operationKey,
+          observeCommandEffect: (_, read) => {
+            done = read;
+          },
+        });
       } catch (error) {
-        if (!canReportPartial(error)) throw error;
+        if (!canReportPartial(error)) throw unknownAfterEffect(error);
         const decision = taskChangeReceipt(error);
         return {
           ...renamed,
@@ -1028,10 +1100,20 @@ export class ProductToolHandlers {
         };
       }
     }
-    return this.#updateTask({ caller, input, operationKey });
+    return this.#updateTask({
+      caller,
+      input,
+      operationKey,
+      ...(observeCommandEffect ? { observeCommandEffect } : {}),
+    });
   }
 
-  async #updateTask({ caller, input, operationKey }: ToolCall<"opensteer_task_update">) {
+  async #updateTask({
+    caller,
+    input,
+    operationKey,
+    observeCommandEffect,
+  }: ToolCall<"opensteer_task_update">) {
     const action: "rename" | "done" | "reopen" =
       input.done === undefined ? "rename" : input.done ? "done" : "reopen";
     const threadId = taskTargetId(caller, input.taskId);
@@ -1054,6 +1136,7 @@ export class ProductToolHandlers {
           ? { type: "thread.rename", ...shared, title: input.title! }
           : { type: "thread.done.set", ...shared, done: action === "done" },
         (door) => this.#threads.write(caller, write, door),
+        observeCommandEffect,
       );
       return {
         title: result.thread.title,
@@ -1090,12 +1173,16 @@ export class ProductToolHandlers {
         : {}),
     });
     if (write.action === "done" || write.action === "reopen") {
-      const result = await this.#through(caller, tableCommand, (door) =>
-        this.#commands.setThreadDone({
-          ...command,
-          done: write.action === "done",
-          admission: admitted(door),
-        }),
+      const result = await this.#through(
+        caller,
+        tableCommand,
+        (door) =>
+          this.#commands.setThreadDone({
+            ...command,
+            done: write.action === "done",
+            admission: admitted(door),
+          }),
+        observeCommandEffect,
       );
       return {
         title: result.thread.title,
@@ -1104,12 +1191,16 @@ export class ProductToolHandlers {
         doneWhenRunEnds: result.doneWhenRunEnds,
       };
     }
-    const result = await this.#through(caller, tableCommand, (door) =>
-      this.#commands.renameThread({
-        ...command,
-        admission: admitted(door),
-        title: write.title!,
-      }),
+    const result = await this.#through(
+      caller,
+      tableCommand,
+      (door) =>
+        this.#commands.renameThread({
+          ...command,
+          admission: admitted(door),
+          title: write.title!,
+        }),
+      observeCommandEffect,
     );
     return {
       title: result.thread.title,
@@ -1164,6 +1255,7 @@ export class ProductToolHandlers {
     caller,
     input,
     operationKey,
+    observeCommandEffect,
   }: Omit<ToolCall<"opensteer_delegation_cancel">, "input"> & {
     input: {
       delegationId?: import("@opensteer/core").AssignmentId | undefined;
@@ -1182,14 +1274,16 @@ export class ProductToolHandlers {
       if (!node) throw hiddenTarget("Subagent is unavailable");
       if (node.runId !== claims.runId)
         throw forbidden("Only this Run's agent may stop its subagents");
-      await this.#commands.stopNode({
-        nodeId: node.id,
-        runId: node.runId,
-        threadId: node.threadId,
-        requestedBy: caller.userId,
-        authority: threadCallerAuthority(caller),
-        idempotencyKey: idempotencyKey(caller, requestId, "node.stop"),
-      });
+      await delegationEffect(observeCommandEffect, "node.stop", () =>
+        this.#commands.stopNode({
+          nodeId: node.id,
+          runId: node.runId,
+          threadId: node.threadId,
+          requestedBy: caller.userId,
+          authority: threadCallerAuthority(caller),
+          idempotencyKey: idempotencyKey(caller, requestId, "node.stop"),
+        }),
+      );
       return { subagentId: node.id, status: "stopping" as const };
     }
     if (caller.kind === "connection") requireRun(caller);
@@ -1199,33 +1293,39 @@ export class ProductToolHandlers {
     const target = await this.#store.readTask(assignment.workerThreadId, caller.userId);
     if (!target) throw hiddenTarget("task is unavailable");
     assertMutableTarget(caller, target);
-    const cancelled = await this.#commands.cancelAssignment({
-      assignmentId: input.delegationId!,
-      requestedBy: caller.userId,
-      ...(caller.kind === "run"
-        ? {
-            actorRunId: caller.claims.runId,
-            admission: runAdmission(caller, "opensteer_delegation_cancel", input, requestId, [
-              assignment.workerThreadId,
-            ]),
-          }
-        : {}),
-      idempotencyKey: idempotencyKey(caller, requestId, "assignment.cancel"),
-    });
-    const task = await this.#task(caller, cancelled.assignment);
+    const cancelled = await delegationEffect(observeCommandEffect, "assignment.cancel", () =>
+      this.#commands.cancelAssignment({
+        assignmentId: input.delegationId!,
+        requestedBy: caller.userId,
+        ...(caller.kind === "run"
+          ? {
+              actorRunId: caller.claims.runId,
+              admission: runAdmission(caller, "opensteer_delegation_cancel", input, requestId, [
+                assignment.workerThreadId,
+              ]),
+            }
+          : {}),
+        idempotencyKey: idempotencyKey(caller, requestId, "assignment.cancel"),
+      }),
+    );
+    const task = await this.#taskAfterEffect(caller, cancelled.assignment);
     return assignment.status !== "open"
       ? { ...task, next: "The delegation had already settled." }
       : task;
   }
 
-  async #task(caller: AgentCaller, summary: AssignmentSummary) {
+  async #taskAfterEffect(caller: AgentCaller, summary: AssignmentSummary) {
     const connectionAuthority = connectionAuthorityForLineage(caller);
-    const assignment = await this.#store.getAssignmentForOwner({
-      assignmentId: summary.id,
-      ownerId: caller.userId,
-      ...(connectionAuthority ? { connectionAuthority } : {}),
-    });
-    if (!assignment) throw hiddenTarget("delegation is unavailable");
+    const assignment = await this.#store
+      .getAssignmentForOwner({
+        assignmentId: summary.id,
+        ownerId: caller.userId,
+        ...(connectionAuthority ? { connectionAuthority } : {}),
+      })
+      .catch((error: unknown) => {
+        throw unknownAfterEffect(error);
+      });
+    if (!assignment) throw unknownAfterEffect();
     return taskItem(
       assignment.pendingRequests === undefined
         ? summary
@@ -1307,6 +1407,7 @@ export class ProductToolHandlers {
     input,
     operationKey,
     signal,
+    observeCommandEffect,
     checkLive,
     liveCaller,
     delivery,
@@ -1336,8 +1437,17 @@ export class ProductToolHandlers {
           "respond",
         ),
       };
-      await this.#through(caller, respond, (door) => this.answerRequest(caller, respond, door));
-      const { request, revision } = await this.#visibleRequest(caller, respond.requestId);
+      await this.#through(
+        caller,
+        respond,
+        (door) => this.answerRequest(caller, respond, door),
+        observeCommandEffect,
+      );
+      const { request, revision } = await this.#visibleRequest(caller, respond.requestId).catch(
+        (error: unknown) => {
+          throw unknownAfterEffect(error);
+        },
+      );
       return {
         request: { ...agentRequest(request, "full", callerLineage(caller)?.grant), revision },
         next: "Answer recorded.",
@@ -1681,6 +1791,7 @@ export class ProductToolHandlers {
     caller: Extract<AgentCaller, { kind: "connection" }>,
     input: DelegationCall["input"],
     requestId: string,
+    observeCommandEffect?: ObserveCommandEffect,
   ) {
     const { existing: thread } = await this.#prepareConnectionDelegation(caller, input);
     if (!thread) throw hiddenTarget("Task is unavailable");
@@ -1691,30 +1802,37 @@ export class ProductToolHandlers {
       content: [{ type: "text", text: input.message }],
       idempotencyKey: idempotencyKey(caller, requestId, "message"),
     };
-    const result = await this.#through(caller, send, (door) =>
-      this.#threads.sendInput(
-        caller,
-        {
-          threadId: thread.id,
-          requestedBy: caller.userId,
-          content: send.content,
-          policy: "queue",
-          requireUnassigned: true,
-          source: messageSource(caller, requestId),
-          idempotencyKey: send.idempotencyKey,
-        },
-        undefined,
-        door,
-      ),
+    const result = await this.#through(
+      caller,
+      send,
+      (door) =>
+        this.#threads.sendInput(
+          caller,
+          {
+            threadId: thread.id,
+            requestedBy: caller.userId,
+            content: send.content,
+            policy: "queue",
+            requireUnassigned: true,
+            source: messageSource(caller, requestId),
+            idempotencyKey: send.idempotencyKey,
+          },
+          undefined,
+          door,
+        ),
+      observeCommandEffect,
     );
     return { ...result, thread };
   }
   async #startStandaloneTask(call: DelegationCall, requestId: string) {
-    const { caller, input } = call;
+    const { caller, input, observeCommandEffect } = call;
     const prior = await this.#priorStandaloneTask(caller, input, call.operationKey);
     if (prior)
-      return this.#through(caller, prior, (door) =>
-        this.#threads.start(caller, prior, undefined, door),
+      return this.#through(
+        caller,
+        prior,
+        (door) => this.#threads.start(caller, prior, undefined, door),
+        observeCommandEffect,
       );
     const placement =
       caller.kind === "connection"
@@ -1737,11 +1855,15 @@ export class ProductToolHandlers {
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
     });
     const revision = "harnessRevision" in placement ? placement.harnessRevision : undefined;
-    return this.#through(caller, start, (door) =>
-      this.#threads.start(caller, start, undefined, door, undefined, {
-        ...(caller.kind !== "connection" ? { carried: true } : {}),
-        ...(revision !== undefined ? { expectedHarnessRevision: revision } : {}),
-      }),
+    return this.#through(
+      caller,
+      start,
+      (door) =>
+        this.#threads.start(caller, start, undefined, door, undefined, {
+          ...(caller.kind !== "connection" ? { carried: true } : {}),
+          ...(revision !== undefined ? { expectedHarnessRevision: revision } : {}),
+        }),
+      observeCommandEffect,
     );
   }
   async opensteer_task_delegate(call: DelegationCall) {
@@ -1758,7 +1880,7 @@ export class ProductToolHandlers {
       });
       return { ...task, ...wait.task, wait };
     } catch (error) {
-      if (!canReportPartial(error)) throw error;
+      if (!canReportPartial(error)) throw unknownAfterEffect(error);
       return {
         ...task,
         next: "The task was accepted, but the wait failed. Check its status with opensteer_task_read and taskId.",
@@ -1777,7 +1899,7 @@ export class ProductToolHandlers {
       );
       const delivered =
         caller.kind === "connection" && input.taskId
-          ? await this.#continueStandaloneTask(caller, input, requestId)
+          ? await this.#continueStandaloneTask(caller, input, requestId, call.observeCommandEffect)
           : await this.#startStandaloneTask(call, requestId);
       const created = delivered.thread;
       const connectionAuthority = connectionAuthorityForLineage(caller);
@@ -1790,10 +1912,10 @@ export class ProductToolHandlers {
         .catch((error: unknown) => {
           // A personal creation receipt remains usable if a subsequent refresh fails.
           // Never substitute an unscoped pending count under a connection's grant.
-          if (connectionAuthority || !canReportPartial(error)) throw error;
+          if (connectionAuthority || !canReportPartial(error)) throw unknownAfterEffect(error);
           return created;
         });
-      if (!thread) throw hiddenTarget("Task is unavailable");
+      if (!thread) throw unknownAfterEffect();
       return {
         ...(input.mode !== "wait" &&
         !delivered.wasDuplicate &&
@@ -1878,9 +2000,11 @@ export class ProductToolHandlers {
           titleSource: input.title === undefined ? "provisional" : "chosen",
           ...(input.topLevel ? { topLevel: true } : {}),
         } as const;
+        const delegatedType = existingThread ? "thread.sendMessage" : "thread.start";
         const replayed = await this.#store.findDelegatedThreadByIdempotency(delegateInput);
         if (replayed) {
-          return this.#task(caller, replayed.assignment);
+          call.observeCommandEffect?.(delegatedType, () => "done");
+          return this.#taskAfterEffect(caller, replayed.assignment);
         }
         if (input.places?.length) {
           if (!this.#placeContext) throw conflict("Place forwarding is unavailable on this Host");
@@ -1910,18 +2034,20 @@ export class ProductToolHandlers {
         // A mode the delegator chose is a promise the task's own engine has to keep.
         if (input.accessMode)
           this.#assertAccessMode(environment.id, harness.driverKind, delegateInput.accessMode);
-        const delegated = await this.#commands.delegateAdmittedThread({
-          admission: mutationAdmission(
-            caller,
-            "opensteer_task_delegate",
-            input,
-            requestId,
-            existingThread ? [existingThread.id] : [],
-          ),
-          input: delegateInput,
-        });
+        const delegated = await delegationEffect(call.observeCommandEffect, delegatedType, () =>
+          this.#commands.delegateAdmittedThread({
+            admission: mutationAdmission(
+              caller,
+              "opensteer_task_delegate",
+              input,
+              requestId,
+              existingThread ? [existingThread.id] : [],
+            ),
+            input: delegateInput,
+          }),
+        );
         if (delegated.browserUsage) this.#onBrowserUsage?.(delegated.browserUsage);
-        return this.#task(caller, delegated.assignment);
+        return this.#taskAfterEffect(caller, delegated.assignment);
       },
     );
   }
@@ -2083,7 +2209,12 @@ export class ProductToolHandlers {
     };
   }
 
-  async opensteer_task_send({ caller, input, operationKey }: ToolCall<"opensteer_task_send">) {
+  async opensteer_task_send({
+    caller,
+    input,
+    operationKey,
+    observeCommandEffect,
+  }: ToolCall<"opensteer_task_send">) {
     const anchor = caller.kind === "connection" ? null : callerThread(caller);
     const requestId = operationId(caller, operationKey, "opensteer_task_send");
     const destination = ThreadIdSchema.parse(input.taskId);
@@ -2122,6 +2253,7 @@ export class ProductToolHandlers {
             : mutationAdmission(caller, "opensteer_task_send", input, requestId, [thread.id]),
           door,
         ),
+      observeCommandEffect,
     );
     return {
       ...(delivered.disposition === "pending" || delivered.disposition === "run-queued"
@@ -2198,6 +2330,7 @@ export class ProductToolHandlers {
     caller,
     input,
     operationKey,
+    observeCommandEffect,
   }: ToolCall<"opensteer_task_configure">) {
     const target = await this.#reachableThread(caller, input.taskId);
     const configure = {
@@ -2214,8 +2347,11 @@ export class ProductToolHandlers {
     const thread =
       input.aiAccountId || input.modelSelection
         ? (
-            await this.#through(caller, configure, (door) =>
-              this.#threads.configure(caller, configure, door),
+            await this.#through(
+              caller,
+              configure,
+              (door) => this.#threads.configure(caller, configure, door),
+              observeCommandEffect,
             )
           ).thread
         : target;
@@ -2233,6 +2369,7 @@ export class ProductToolHandlers {
     caller,
     input,
     operationKey,
+    observeCommandEffect,
   }: Omit<ToolCall<"opensteer_task_queue">, "input"> & {
     input: Omit<ToolCall<"opensteer_task_queue">["input"], "action"> & {
       action: "list" | "cancel" | "move" | "steer" | "resume";
@@ -2251,13 +2388,20 @@ export class ProductToolHandlers {
       ),
     };
     switch (input.action) {
-      case "cancel":
-        await this.#threads.cancel(caller, {
+      case "cancel": {
+        const cancel = {
           ...command,
-          type: "thread.input.cancel",
+          type: "thread.input.cancel" as const,
           messageId: input.messageId!,
-        });
+        };
+        await this.#through(
+          caller,
+          cancel,
+          (door) => this.#threads.cancel(caller, cancel, undefined, door),
+          observeCommandEffect,
+        );
         break;
+      }
       case "move": {
         const move = {
           ...command,
@@ -2265,8 +2409,11 @@ export class ProductToolHandlers {
           messageId: input.messageId!,
           beforeMessageId: input.beforeMessageId!,
         };
-        await this.#through(caller, move, (door) =>
-          this.#threads.move(caller, move, undefined, door),
+        await this.#through(
+          caller,
+          move,
+          (door) => this.#threads.move(caller, move, undefined, door),
+          observeCommandEffect,
         );
         break;
       }
@@ -2277,14 +2424,22 @@ export class ProductToolHandlers {
           messageId: input.messageId!,
           expectedRunId: input.expectedRunId!,
         };
-        await this.#through(caller, steer, (door) =>
-          this.#threads.steer(caller, steer, undefined, door),
+        await this.#through(
+          caller,
+          steer,
+          (door) => this.#threads.steer(caller, steer, undefined, door),
+          observeCommandEffect,
         );
         break;
       }
       case "resume": {
         const resume = { ...command, type: "thread.inputQueue.resume" as const };
-        await this.#through(caller, resume, (door) => this.#threads.resume(caller, resume, door));
+        await this.#through(
+          caller,
+          resume,
+          (door) => this.#threads.resume(caller, resume, door),
+          observeCommandEffect,
+        );
         break;
       }
     }
@@ -2299,7 +2454,9 @@ export class ProductToolHandlers {
               : "The queue was already unpaused.",
           }
         : {}),
-      ...(await this.#queue(caller, target)),
+      ...(await this.#queue(caller, target).catch((error: unknown) => {
+        throw unknownAfterEffect(error);
+      })),
     };
   }
   async #queue(caller: AgentCaller, thread: Thread) {

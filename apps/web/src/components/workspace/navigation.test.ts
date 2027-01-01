@@ -14,6 +14,7 @@ import {
   rememberedPlace,
   SettingsLayerContext,
   startPageLink,
+  startPageOpening,
   useSettingsAddresses,
   workspaceSide,
 } from "./navigation.js";
@@ -140,6 +141,27 @@ it("replaces the pending selection on success and keeps an unknown failure on th
     open: false,
   });
   expect(open).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a link still waiting to open on its own entry so Back cannot open it twice", async () => {
+  const { nav } = await workspace();
+  await act(async () => nav.current!.showLauncher({ address: "https://waiting.example/" }));
+  await act(async () => nav.current!.openConversation("/tasks/second"));
+  expect(startPageOpening(nav.current!.address().state)).toBe("");
+});
+
+it("carries New tab and its origin between tasks without repeating a link or question", async () => {
+  const { nav } = await workspace();
+  await act(async () => nav.current!.showPlace(destination));
+  await act(async () =>
+    nav.current!.showLauncher({ address: "https://reports.example/", open: false }),
+  );
+  const startId = startPageOpening(nav.current!.address().state);
+  const opening = { startId, startFrom: placeAddress(destination) };
+  await act(async () => nav.current!.openConversation("/tasks/second", { focusRequest: "ask" }));
+  expect(nav.current!.address().state).toEqual({ ...opening, focusRequest: "ask" });
+  await act(async () => nav.current!.openConversation("/tasks/third"));
+  expect(nav.current!.address().state).toEqual(opening);
 });
 
 it("only the newest opening may select its result", async () => {

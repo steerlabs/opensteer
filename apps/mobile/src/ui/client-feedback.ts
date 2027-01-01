@@ -17,6 +17,7 @@ import {
   presentClientIssue,
   type ClientIssue,
 } from "@opensteer/client/feedback";
+import { messageTextPartMaxLength } from "@opensteer/core";
 import { useClientAction, useClientRead } from "@opensteer/client/react";
 import {
   createClientRead,
@@ -31,6 +32,12 @@ import type { ActionLineValue } from "./action-line.js";
  * How a screen says what its own reads and actions came to, beside them:
  * never the connection, which the shell says.
  */
+
+export function unsavedDraftNotice(text: string, fallback?: string): string {
+  return text.length > messageTextPartMaxLength
+    ? "This draft is too long to save. Shorten it or attach the text as a file before closing Opensteer."
+    : (fallback ?? failureSentence(presentClientIssue({ code: "draft-unsaved" })));
+}
 
 /**
  * An outcome as its line: muted and felt as a warning when it never went out

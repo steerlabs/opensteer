@@ -101,7 +101,7 @@ export interface Omnibox {
   readonly results: readonly StartPageResult[];
   readonly selected: StartPageProfileChoice;
   readonly sources: OmniboxSources;
-  readonly submit: () => void;
+  readonly submit: (text: string) => void;
   /** Google suggests searches here, whether or not any have arrived yet. */
   readonly suggests: boolean;
 }
@@ -171,19 +171,20 @@ export function useOmnibox(config: {
   const browsing = canBrowse || startup.notice !== null;
   const suggests = useSuggestsSearches(hostClient) && canBrowse;
   const suggestions = useSearchSuggestions(hostClient, query, canBrowse);
-  const results = useMemo(
-    () =>
+  const resultsFor = useCallback(
+    (text: string, suggested: readonly string[] = []) =>
       startPageResults(index, {
         choice,
         history: sources.history,
         includeApps: true,
         includeWeb: browsing,
         limit: Infinity,
-        query,
-        suggestions,
+        query: text,
+        suggestions: suggested,
       }).filter((result) => result.key !== address?.tabId),
-    [address?.tabId, browsing, choice, index, query, sources.history, suggestions],
+    [address?.tabId, browsing, choice, index, sources.history],
   );
+  const results = useMemo(() => resultsFor(query, suggestions), [query, resultsFor, suggestions]);
 
   const { dismiss: dismissOpen, guest: asked, open, openingKey, refuse } = opener;
   const go = (url: string, typed: boolean) => {
@@ -197,7 +198,7 @@ export function useOmnibox(config: {
   };
   const choose = (result: StartPageResult, runnerId?: string) => {
     const { action } = result;
-    if (openingKey !== null) return;
+    if (opener.isOpening()) return;
     startup.cancel();
     if (action.kind === "switch-to-place") {
       onShow(action.placeKey as TabId, false);
@@ -241,13 +242,15 @@ export function useOmnibox(config: {
       typed,
     });
   };
-  const submit = () => {
-    // Guest is waiting for a computer, which Return doesn't name.
-    if (asked !== null) return;
-    const first = results[0];
+  const submit = (text: string) => {
+    const unchanged = text === query;
+    // Return cannot choose a Guest computer. An edit dismisses the old prompt before rendering.
+    if (asked !== null && unchanged) return;
+    // The keyboard can submit the last edit before its results have rendered.
+    const first = (unchanged ? results : resultsFor(text))[0];
     if (first !== undefined) {
       if (first.available || first.action.kind !== "open-tab") choose(first);
-    } else if (browsing && query.trim() !== "") refuse("Enter a valid website address.");
+    } else if (browsing && text.trim() !== "") refuse("Enter a valid website address.");
   };
 
   const { dismiss: dismissCreation } = localProfile;

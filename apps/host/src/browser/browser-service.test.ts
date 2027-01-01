@@ -5611,6 +5611,76 @@ describe("BrowserService", () => {
     expect(await guestOn([main, laptop], false)).toMatchObject({ runnerId: main.runnerId });
   });
 
+  it.each([
+    ["named", "stream"],
+    ["default", "stream"],
+    ["named", "inventory"],
+    ["default", "inventory"],
+    ["named", "failed inventory"],
+    ["default", "failed inventory"],
+  ] as const)(
+    "waits for the Home's own browser only while starting (task Guest, %s, %s)",
+    async (choice, stage) => {
+      const keys = generateKeyPairSync("ed25519");
+      const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+      const ownerId = createId("user");
+      const repository = new MemoryBrowserRepository(ownerId);
+      repository.mainRunnerId = testRunner({}).runnerId;
+      const own = testRunner({ agents: false });
+      repository.ownBrowserId = own.runnerId;
+      // A pending and a failed inventory carry the same message. Only the former can finish.
+      const unavailableReason =
+        "Waiting for this computer to reconcile its browser profile storage.";
+      const runners: TestBrowserRunner[] =
+        stage === "stream" ? [] : [{ ...own, unavailableReason }];
+      const waitForTarget = vi.fn(async () => {
+        expect(repository.tabOpens.size).toBe(0);
+        expect(runtime.connectionCount()).toBe(0);
+        runners[0] = own;
+      });
+      const service = placementService({
+        keys,
+        ownerId,
+        repository,
+        runtime,
+        runners,
+        personal: true,
+        cloudComputer: true,
+        startup: {
+          waitForTarget,
+          pendingAdmission: (id) =>
+            id === own.runnerId && stage === "inventory" && runners[0] !== own,
+        },
+      });
+      const task = {
+        ownerId,
+        agentBindingId: `run:${createId("run")}`,
+        owner: { kind: "task" as const, threadId: createId("thread") },
+        environmentId: createId("environment"),
+      };
+      const command = {
+        type: "browser.tab.open",
+        identity: { kind: "guest" },
+        idempotencyKey: "first-guest",
+        ...(choice === "named"
+          ? { placement: { kind: "runner" as const, runnerId: own.runnerId } }
+          : {}),
+      } as const;
+      const open = () => service.openTab(ownerId, command, task);
+      if (stage === "failed inventory") {
+        await expect(open()).rejects.toMatchObject({ message: unavailableReason });
+        expect(waitForTarget).not.toHaveBeenCalled();
+        expect(runtime.connectionCount()).toBe(0);
+        return;
+      }
+      const [opened, duplicate] = await Promise.all([open(), open()]);
+      expect(opened.session.placement.runnerId).toBe(own.runnerId);
+      expect(duplicate).toEqual(opened);
+      expect(waitForTarget).toHaveBeenCalledExactlyOnceWith(own.runnerId, expect.any(AbortSignal));
+      expect(runtime.connectionCount()).toBe(1);
+    },
+  );
+
   it("opens a person's and an agent's pages in the browser beside a Cloud Computer's Home, with their Mac there too", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
@@ -6492,6 +6562,7 @@ function placementService(options: {
   readonly cloudComputer?: boolean;
   /** Admission waits that never settle: an open that waits on an absent computer hangs. */
   readonly awaitsBrowsers?: boolean;
+  readonly startup?: Pick<BrowserRuntimeTargetResolver, "pendingAdmission" | "waitForTarget">;
   readonly keys: { readonly privateKey: KeyObject };
   readonly ownerId: UserId;
   readonly repository?: MemoryBrowserRepository;
@@ -6503,6 +6574,7 @@ function placementService(options: {
   const relay = runnerTarget({ url: options.runtime.url });
   const targetResolver: BrowserRuntimeTargetResolver = {
     ...(options.awaitsBrowsers ? { waitForTarget: () => new Promise<void>(() => undefined) } : {}),
+    ...options.startup,
     placements: () =>
       options.runners.map((runner) => ({
         agents: runner.agents === true,

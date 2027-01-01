@@ -804,8 +804,12 @@ export async function getAssignmentForOwner(
     database,
     async (transaction) => {
       await requirePersonalOwner(transaction, input.ownerId);
-      const visibleRequests = input.connectionAuthority
-        ? await connectionRequests(transaction, input.connectionAuthority, { ownerVerified: true })
+      // This reads the delegation itself. Access to the connection's own Requests alone
+      // cannot authorize either end of the task after its grant changes.
+      const authority = input.connectionAuthority;
+      const scope = authority && (await connectionTaskReadScope(transaction, authority));
+      const visibleRequests = authority
+        ? await connectionRequests(transaction, authority, { ownerVerified: true, scope: scope! })
         : undefined;
       const row = await transaction
         .selectFrom("delegations")
@@ -820,12 +824,18 @@ export async function getAssignmentForOwner(
             )`.as("pendingRequests"),
           ),
         )
+        .$if(scope === "selected", (query) =>
+          query.where("workerThread.originConnectionId", "=", authority!.connectionId),
+        )
         .where("delegations.id", "=", input.assignmentId)
         .executeTakeFirst();
       if (!row) return null;
       const parent = await transaction
         .selectFrom("threads")
         .select("threads.id")
+        .$if(scope === "selected", (query) =>
+          query.where("threads.originConnectionId", "=", authority!.connectionId),
+        )
         .where("threads.id", "=", row.parentThreadId)
         .executeTakeFirst();
       if (!parent) return null;

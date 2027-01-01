@@ -17,6 +17,7 @@ import {
   dictationLabels,
   dictationView,
   dictationStartLabel,
+  joinDictationText,
   type DictationSelection,
 } from "@opensteer/client/dictation";
 import { DictationStatus, DictationLive, useDictation } from "./dictation.js";
@@ -162,6 +163,8 @@ interface ComposerProps {
    * the AI picker's review, a Find panel — can give it back to the words.
    */
   inputRef?: React.RefObject<HTMLElement | null> | undefined;
+  /** Edit put the message back into this draft and removed its own button. */
+  focusAfterEdit?: boolean;
   /**
    * Where this draft is kept. Fixed for the life of a composer: a parent that
    * shows another draft mounts another composer, and its place context with it.
@@ -262,6 +265,7 @@ export function Composer({
   footerExtras,
   voice,
   inputRef,
+  focusAfterEdit = false,
   draftKey = null,
   workspaceTarget,
   onHoldingChange,
@@ -330,7 +334,11 @@ export function Composer({
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(saved?.refusal ?? null);
   const [staleDraft, setStaleDraft] = useState(false);
-  const [draftUnsaved, setDraftUnsaved] = useState<boolean | "changed">(false);
+  const [draftUnsaved, setDraftUnsaved] = useState<boolean | "changed">(() => {
+    // Reopening a draft held only in this window restores its words without a new save.
+    if (!draftKey || !composerDrafts.isUnsaved(draftKey)) return false;
+    return composerDrafts.changed(draftKey, saved) ? "changed" : true;
+  });
   const sending = nothingSending;
   const [dropping, setDropping] = useState(false);
   const submittingRef = useRef(false);
@@ -408,13 +416,15 @@ export function Composer({
     dictation.start({
       owner,
       read: () => ({ text: ownerDraft.text, selection: readSelection() }),
-      commit: (text, selection) => {
+      commit: (text, selection, transcript) => {
         const before = ownerDraft.text;
         ownerDraft.text = text;
         const editing = () => mounted.current && currentOwner.current === owner;
         if (draftKey && held) {
+          // A reopened draft may have changed while recognition finished. Only the
+          // spoken words still belong at the end of that draft.
           const edit = (current: string) =>
-            current === before || !current.trim() ? text : `${text}\n${current}`;
+            current === before ? text : joinDictationText([current, transcript]);
           // Send and leave both await the same durable edit. The live field
           // still applies the text itself so it has an undo step.
           draftSave.current = draftSave.current.then(async () => {
@@ -481,6 +491,18 @@ export function Composer({
   const restoreAttachments = staged.restore;
   const acceptsFiles = attachments !== null && !disabled && !readOnly && sendBlocked === null;
 
+  const focusDraftEnd = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const end = editor.readSnapshot().text.length;
+    editor.setSelection({ start: end, end });
+  }, []);
+  useLayoutEffect(() => {
+    if (focusAfterEdit && !hidden && !readOnly && document.activeElement === document.body)
+      focusDraftEnd();
+  }, [focusAfterEdit, focusDraftEnd, hidden, readOnly]);
+
   useEffect(() => {
     if (!restore || appliedRestore.current === restore) return;
     appliedRestore.current = restore;
@@ -503,15 +525,9 @@ export function Composer({
     // A restore that carries no quote is not a reason to drop the one already
     // standing above the field; only an explicit null takes it away.
     if (restore.quote !== undefined) setQuote(restore.quote);
-    const frame = requestAnimationFrame(() => {
-      const editor = editorRef.current;
-      if (!editor) return;
-      editor.focus();
-      const end = editor.readSnapshot().text.length;
-      editor.setSelection({ start: end, end });
-    });
+    const frame = requestAnimationFrame(focusDraftEnd);
     return () => cancelAnimationFrame(frame);
-  }, [context, restore, restoreAttachments]);
+  }, [context, focusDraftEnd, restore, restoreAttachments]);
 
   const uploadsPending = staged.items.some((item) => item.status !== "ready");
   const chips = context?.chips ?? [];
@@ -1130,9 +1146,14 @@ export function Composer({
       </button>
     ) : null;
   const picks = placeContext !== null || references !== null || Boolean(files || commands?.length);
-  const shown = useMemo(() => shownText(displayedText), [displayedText]);
-  const foldText =
-    variant === "conversation" ? shown || placeholderFloor(recipient, placeholder) : undefined;
+  const foldText = useMemo(() => {
+    if (variant !== "conversation") return undefined;
+    const shown = shownText(displayedText);
+    if (!shown) return placeholderFloor(recipient, placeholder);
+    // Any newline asks FoldToFit for the whole line. Keep that hint stable
+    // while typing, but preserve every single line so it can fit again.
+    return shown.includes("\n") ? "\n" : shown;
+  }, [displayedText, placeholder, recipient, variant]);
   const fieldAttributes = useMemo(
     () => ({
       "aria-label": "Message",

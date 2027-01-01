@@ -3444,6 +3444,83 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it.each([false, true])(
+    "reconnects after waking past the lease when the old network cannot answer a close (heartbeat first: %s)",
+    async (heartbeatFirst) => {
+      const host = await fakeAgentsHost();
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      const runner = engineRecheckRunner(host.url, () => true, undefined, 80);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "first attach");
+        host.pause(1);
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        if (heartbeatFirst) await vi.advanceTimersByTimeAsync(1_000);
+        runner.connection.wake();
+        await host.until(() => host.attaches.length === 2, "reattach after a long sleep");
+      } finally {
+        abort.abort();
+        host.cutHandshake();
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps the wake deadline if a delayed frame arrives on a closing socket", async () => {
+    const host = await fakeAgentsHost();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const runner = engineRecheckRunner(host.url, () => true, undefined, 200);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const oldRenewal = new Date(Date.now() + 120_000).toISOString();
+      host.pause(1);
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      runner.connection.wake();
+      // The return path delivers one queued frame from before suspend.
+      // Home still cannot read the Runner's close, so no closing handshake.
+      host.send(1, { connectionLeaseExpiresAt: oldRenewal, type: "host.connection.lease-renewed" });
+      await host.until(() => host.attaches.length === 2, "reattach despite delayed renewal");
+    } finally {
+      abort.abort();
+      host.cutHandshake();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off when a reachable Home keeps refusing woken Runners", async () => {
+    const host = await fakeAgentsHost();
+    const group = Array.from({ length: 4 }, () => engineRecheckRunner(host.url, () => true));
+    const abort = new AbortController();
+    const running = group.map(({ connection }) => connection.run(abort.signal));
+    try {
+      await host.until(() => host.attaches.length === group.length, "first attaches");
+      await Promise.all(group.map(({ connection }) => connection.sleep()));
+      // If every computer makes a first try and two prompt retries, the next
+      // upgrade is the first that succeeds. It should be outside the first second.
+      host.refuseNext(group.length * 3);
+      const wake = performance.now();
+      for (const { connection } of group) connection.wakeFromSleep();
+      await host.until(() => host.attaches.length > group.length, "reattach after refusals");
+      expect(performance.now() - wake).toBeGreaterThanOrEqual(1_000);
+    } finally {
+      abort.abort();
+      host.cutHandshake();
+      await Promise.all(running);
+      await Promise.all(group.map(({ runtime }) => runtime.close()));
+      await host.close();
+    }
+  });
+
   it("leaves the Host for a sleep, stays away until the wake, and comes back at once", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
@@ -4114,6 +4191,8 @@ async function fakeAgentsHost(
     cutHandshake: () => {
       for (const client of webSockets.clients) client.terminate();
     },
+    /** The old network path goes silent, including the closing handshake. */
+    pause: (generation: number) => connections.get(generation)!.socket.pause(),
     /** Closes one connection as the Host would. */
     disconnect: (generation: number, code: number, reason: string) => {
       const connection = connections.get(generation);

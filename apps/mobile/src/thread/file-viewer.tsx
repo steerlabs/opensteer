@@ -13,7 +13,11 @@ import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
 import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
-import type { FileSource, PageLinks } from "@opensteer/protocol";
+import {
+  transcriptFileContentMaxBytes,
+  type FileSource,
+  type PageLinks,
+} from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Image } from "expo-image";
 import { feedbackActions } from "@opensteer/client/feedback";
@@ -35,7 +39,7 @@ import {
   useImageActions,
   type ImageActionsSource,
 } from "../images/image-actions.js";
-import { shareFileBytes } from "../platform/attachment-draft-files.js";
+import { shareFileParts } from "../platform/attachment-draft-files.js";
 import { DeploymentGate, useAttachedHost } from "../screens/deployment-gate.js";
 import { color, radius, space, type } from "../theme.js";
 import { CopyableAddressText } from "../ui/copyable-address-text.js";
@@ -132,7 +136,7 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
   const download =
     file === null
       ? null
-      : file.preview.kind === "image"
+      : file.preview.kind === "image" && file.sizeBytes <= transcriptFileContentMaxBytes
         ? () => imageActions.act("share")
         : () => {
             const key = `share:${Date.now()}`;
@@ -143,14 +147,15 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
             setLine(null);
             setSaving(true);
             void client.transcriptFiles
-              .readCurrent(params.threadId, source, file, (current) =>
-                client.transcriptFiles.download(params.threadId, current.resource),
-              )
-              .then(async ({ file: current, refreshed, result }) => {
-                if (refreshed?.status === "ok") setShown(refreshed);
-                if (result.status === "ok")
-                  await shareFileBytes(result.bytes, current.name, result.metadata.contentType);
-                else if (result.status === "unavailable")
+              .readCurrent(params.threadId, source, file, (current) => {
+                if (current !== file) setShown(current);
+                return shareFileParts(current.name, current.mediaType, (write) =>
+                  client.transcriptFiles.writeWhole(params.threadId, current, write),
+                );
+              })
+              .then(({ refreshed, result }) => {
+                if (result.status === "ok") return;
+                if (result.status === "unavailable")
                   setShown(
                     refreshed?.status === "unavailable" ? refreshed : { status: "unavailable" },
                   );

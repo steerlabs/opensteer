@@ -1,7 +1,7 @@
 import { useDraftVersion } from "../thread/use-draft-version.js";
 import { withPlace } from "@opensteer/client/composer-shelf";
 import { clientScopeKey } from "@opensteer/client/connections";
-import { clientIssue, failureSentence, presentClientIssue } from "@opensteer/client/feedback";
+import { clientIssue } from "@opensteer/client/feedback";
 import {
   useClientConnection,
   useHostSelector,
@@ -13,7 +13,7 @@ import {
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
-import { issueLine } from "../ui/client-feedback.js";
+import { issueLine, unsavedDraftNotice } from "../ui/client-feedback.js";
 import { ContactAvatar } from "../ui/task-mark.js";
 import { notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
@@ -40,7 +40,7 @@ import {
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
-  type StoredMessage,
+  type MessageTakeBack,
 } from "@opensteer/client/host";
 import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { useNavigation } from "@react-navigation/native";
@@ -179,7 +179,10 @@ export function NewTaskPane(props: NewTaskProps): ReactNode {
 }
 
 function NewTask(
-  props: NewTaskProps & { readonly hostClient: HostClient; readonly userId: UserId },
+  props: NewTaskProps & {
+    readonly hostClient: HostClient;
+    readonly userId: UserId;
+  },
 ): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -191,6 +194,7 @@ function NewTask(
   const draftId = newTaskDraftId(manager);
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
+  const isRestoring = () => drafts.isRestoring(deploymentId, userId, draftKey);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
   const groups = useHostSelector(hostClient, selectTaskGroups);
   const group = groups?.find(({ id }) => id === props.groupId) ?? null;
@@ -325,7 +329,7 @@ function NewTask(
     requestedSelection: ExecutionSelection | null = null,
     committedText?: string,
   ): Promise<void> => {
-    if (inFlight.current || (wake && !wake.sends)) return;
+    if (inFlight.current || isRestoring() || (wake && !wake.sends)) return;
     const scope = hostClient.connection.getSnapshot().scope;
     const ownerScope = clientScopeKey(scope);
     if (!scope || !ownerScope || outbox === null) {
@@ -361,7 +365,7 @@ function NewTask(
       return;
     }
     if (!(await authorizeAiSharing(aiSharing, hostClient))) return;
-    if (!mounted.current || inFlight.current) return;
+    if (!mounted.current || inFlight.current || isRestoring()) return;
     inFlight.current = true;
     setSending(true);
     setLine(null);
@@ -490,6 +494,13 @@ function NewTask(
     if (!opened) settle();
   });
   const startedId = started?.threadId;
+  // Returning to New task starts a fresh visit even while the previous start awaits its answer.
+  // The outbox still shows that message here. A manager's setup stays put until it has a chat.
+  const resetOnReturn = manager ? startedId !== undefined : sentKey !== null;
+  useEffect(() => {
+    if (!resetOnReturn) return;
+    return navigation.addListener("focus", () => settle());
+  }, [navigation, resetOnReturn]);
   useEffect(() => {
     if (startedId === undefined) return;
     let waiting = true;
@@ -501,22 +512,41 @@ function NewTask(
     });
     // Once the task has faded in over this screen, it is Home again underneath.
     const ended = navigation.addListener("transitionEnd", () => settle());
-    const back = navigation.addListener("focus", () => settle());
     return () => {
       waiting = false;
       ended();
-      back();
     };
   }, [navigation, reduceMotion, startedId]);
 
-  // The words go back to the draft they were written in, which is then the one shown; where the
-  // task was to start goes with them.
-  const onRestored = ({ command }: StoredMessage) => {
-    if (command.type !== "thread.start") return;
-    onManager?.(command.chat === true);
-    if (command.chat) return;
-    onFolder?.(command.folder ?? null);
-    onGroup(command.groupId ?? null);
+  // Edit prepends to the saved draft. Finish native typing first and hold the field through
+  // that write, or a keystroke based on the old text can replace the returned words.
+  const onEdit = async (key: string): Promise<MessageTakeBack> => {
+    const command = starts.rows.find(({ localId }) => localId === key)?.command;
+    if (command?.type !== "thread.start" || !outbox || inFlight.current) return "occupied";
+    const release = drafts.holdRestore(
+      deploymentId,
+      userId,
+      newTaskDraftKey(newTaskDraftId(command.chat)),
+    );
+    if (!release) return "occupied";
+    inFlight.current = true;
+    try {
+      const field = input.current;
+      if (field && (await field.flushPendingInput(field.readSnapshot().generation)).composing)
+        return "occupied";
+      const result = await outbox.restoreDraft(key);
+      if (result === "restored" && mounted.current) {
+        onManager?.(command.chat === true);
+        if (!command.chat) {
+          onFolder?.(command.folder ?? null);
+          onGroup(command.groupId ?? null);
+        }
+      }
+      return result;
+    } finally {
+      inFlight.current = false;
+      release();
+    }
   };
   const status = wake?.waking
     ? null
@@ -587,7 +617,7 @@ function NewTask(
           deploymentId={deploymentId}
           hostClient={hostClient}
           onNotice={setLine}
-          onRestored={onRestored}
+          onEdit={onEdit}
           rows={starts.rows}
           userId={userId}
         />
@@ -605,7 +635,9 @@ function NewTask(
           </AppText>
         </Pressable>
       )}
-      {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
+      {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? (
+        <ComposerNotice tone="failed">{unsavedDraftNotice(text)}</ComposerNotice>
+      ) : null}
       {line === null ? null : <ComposerOutcome line={line} onClose={() => setLine(null)} />}
     </>
   );
@@ -686,6 +718,7 @@ function NewTask(
       quote={null}
       savedAttachmentKeys={draft?.attachments?.map(attachmentKey) ?? []}
       selectionLabel={modelName ?? "Choose AI"}
+      restoring={isRestoring()}
       sending={sending}
       staged={staged}
       started={sent !== null}
@@ -698,7 +731,7 @@ function NewTask(
             deploymentId={deploymentId}
             hostClient={hostClient}
             onNotice={setLine}
-            onRestored={onRestored}
+            onEdit={onEdit}
             rows={[sent]}
             userId={userId}
           />
@@ -726,14 +759,6 @@ function NewTask(
         />
       ) : null}
     </>
-  );
-}
-
-function DraftUnsaved(): ReactNode {
-  return (
-    <ComposerNotice tone="failed">
-      {failureSentence(presentClientIssue({ code: "draft-unsaved" }))}
-    </ComposerNotice>
   );
 }
 

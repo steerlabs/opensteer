@@ -140,6 +140,41 @@ describe("personal realtime negotiation", () => {
     expect(wire.bytesRead - before).toBeLessThan(text.length / 10);
   });
 
+  it("compresses a large batch of task changes on resume", async () => {
+    const changes = Array.from({ length: 20 }, (_, ordinal) => ({
+      sequence: "1",
+      ordinal,
+      operation: "remove",
+      entityKind: "task",
+      entityId: createId("thread"),
+    }));
+    readCut.mockReset().mockResolvedValue({
+      throughSequence: "1",
+      cursor: { ...shellCursor, afterSequence: "1" },
+      frames: [
+        {
+          type: "host.changes",
+          scope: { kind: "shell" },
+          fromSequence: "0",
+          throughSequence: "1",
+          changes,
+        },
+      ],
+    });
+    await using peer = await realtimeSocket();
+    const wire = (peer.socket as unknown as { _socket: Socket })._socket;
+    const before = wire.bytesRead;
+    const first = once(peer.socket, "message");
+    peer.socket.send(JSON.stringify({ ...attach, cursor: shellCursor }));
+    const [data] = await deadline(first);
+    const text = String(data);
+    expect(ScopedHostMessageSchema.parse(JSON.parse(text))).toMatchObject({
+      type: "host.changes",
+      changes,
+    });
+    expect(wire.bytesRead - before).toBeLessThan(text.length / 2);
+  });
+
   it("agrees on no compression with an app that offers none", async () => {
     await using peer = await realtimeSocket({ perMessageDeflate: false });
     expect(peer.socket.extensions).toBe("");

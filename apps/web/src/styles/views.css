@@ -1942,6 +1942,11 @@ span.ai-bar__checked {
 /* The pane is <= 640px wide: a narrow window, or the dialog beside its 224px list at
    901-960px. */
 @media (max-width: 640px), (min-width: 901px) and (max-width: 960px) {
+  /* Even the longest account description must leave the row's controls inside the card. */
+  .ai-group__accounts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .ai-row__usage > .usage-meter {
     display: none;
   }

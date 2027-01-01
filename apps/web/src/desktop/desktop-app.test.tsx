@@ -2310,6 +2310,12 @@ describe("the main computer's entry screens", () => {
       ),
     );
     expect(mac.bridge.startNewHere).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
+    const message =
+      "Starting a new Opensteer isn't available while yours is on this Cloud Computer.";
+    mac.bridge.startNewHere.mockRejectedValueOnce(desktopRefusal(message));
+    await act(async () => mac.button("Delete and start new").click());
+    await vi.waitFor(() => expect(mac.text()).toContain(message));
+    expect(mac.text()).not.toContain("Couldn't confirm this change.");
     expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
     await mac.close();
   });

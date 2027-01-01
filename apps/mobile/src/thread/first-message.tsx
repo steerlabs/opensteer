@@ -288,6 +288,7 @@ export function FirstMessageComposer(props: {
   /** Attachment identities in this phone's shared, saved draft. */
   readonly savedAttachmentKeys: readonly string[];
   readonly selectionLabel: string;
+  readonly restoring?: boolean;
   readonly sending: boolean;
   readonly staged: DraftAttachments;
   readonly text: string;
@@ -308,6 +309,7 @@ export function FirstMessageComposer(props: {
   const stacked = useStackedLayout();
   const { blocker, sending, staged } = props;
   const started = props.started === true;
+  const editable = !started && !props.restoring;
   const places = props.places ?? null;
   const tabsToAdd = useAnyListedPlace(places?.hostClient ?? null);
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -337,7 +339,7 @@ export function FirstMessageComposer(props: {
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
-  const actionable = written && !started && !sending && (blocker === null || blocker.choose);
+  const actionable = written && editable && !sending && (blocker === null || blocker.choose);
   const canSend =
     actionable || (dictating && !started && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
@@ -545,7 +547,7 @@ export function FirstMessageComposer(props: {
         onPick={pickStarter}
         page={auto !== null}
         stacked={stacked}
-        visible={!open && !holds && !started}
+        visible={!open && !holds && editable}
       />
     ) : null;
   const topInset = props.topInset ?? 0;
@@ -793,7 +795,7 @@ export function FirstMessageComposer(props: {
                   }}
                   accessibilityLabel="Message"
                   autoFocus={props.autoFocus ?? false}
-                  editable={!started}
+                  editable={editable}
                   maxImageBytes={attachmentMaxBytes}
                   onBlur={field.onBlur}
                   onChangeText={changeText}

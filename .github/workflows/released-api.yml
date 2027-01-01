@@ -21,3 +21,5 @@ jobs:
         with:
           node-version: "24.24.0"
       - run: node .github/scripts/ci-released-api.mjs --live
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

@@ -86,6 +86,22 @@ describe("Owner worker allowance", () => {
     }
   });
 
+  it("hides the keep-running switch only on an explicit restriction", () => {
+    const workspace = {
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 0,
+      workerLimit: 0,
+    };
+    const restricted = { ...workspace, keepRunningOff: true };
+    expect(LinuxWorkspaceSchema.parse(restricted)).toEqual(restricted);
+    expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
+    for (const keepRunningOff of [false, "true", null])
+      expect(LinuxWorkspaceSchema.parse({ ...workspace, keepRunningOff })).toEqual(workspace);
+  });
+
   it("reads a restart notice only from a positive update report", () => {
     const workspace = {
       state: "running",
@@ -100,6 +116,20 @@ describe("Owner worker allowance", () => {
     expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
     for (const restartNeeded of [false, "1", {}, null])
       expect(LinuxWorkspaceSchema.parse({ ...workspace, restartNeeded })).toEqual(workspace);
+  });
+
+  it("only reads an explicit wait for Google capacity", () => {
+    const failed = {
+      state: "failed",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 0,
+      workerLimit: 0,
+    };
+    expect(LinuxWorkspaceSchema.parse({ ...failed, noMachine: true }).noMachine).toBe(true);
+    for (const noMachine of [undefined, false, 1, "yes"])
+      expect(LinuxWorkspaceSchema.parse({ ...failed, noMachine }).noMachine).toBeUndefined();
   });
 
   it("reads each daily limit independently of the other workspace details", () => {

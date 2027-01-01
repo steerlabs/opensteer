@@ -157,6 +157,23 @@ describe("a single tree", () => {
     for (const path of paths) expect(await readFile(join(staging, path), "utf8")).toBe(path);
   });
 
+  it("reads a non-ASCII filename with a legacy signed-byte tar checksum", async () => {
+    const file = entry("agent-home/ü.md", "File", Buffer.from("notes"));
+    // Older tar writers counted each header byte as a signed char, with spaces for the checksum.
+    const header = file.subarray(0, 512);
+    header.fill(0x20, 148, 156);
+    const sum = new Int8Array(header).reduce((total, byte) => total + byte, 0);
+    header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+
+    const staging = join(root, "staging");
+    await unpackTree(
+      Readable.from([entry("agent-home", "Directory"), file, end]),
+      "agent-home",
+      staging,
+    );
+    expect(await readFile(join(staging, "ü.md"), "utf8")).toBe("notes");
+  });
+
   it("carries a link by its own name only, however many point at one folder or at themselves", async () => {
     const home = await sourceHome();
     await symlink(".", join(home, "self"));

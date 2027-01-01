@@ -6,6 +6,12 @@ name: opensteer-home
 x-container: &container
   cap_drop: [ALL]
   restart: "no"
+  # Docker keeps logs on the system disk, even when the Home's data is on a separate disk.
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "3"
   cpus: 1
   mem_limit: 512m
   memswap_limit: 512m

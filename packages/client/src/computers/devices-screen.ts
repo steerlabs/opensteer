@@ -5,7 +5,12 @@ import type { EnvironmentSummary } from "../host/client.js";
 import { accessCopy } from "../access/copy.js";
 import { phoneHasApp, phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
 import { cloudComputerDetail, cloudSuggestionAllowed } from "./cloud-computer.js";
-import { cloudWords, personalLinuxStatus } from "./cloud-computer-copy.js";
+import {
+  cloudWords,
+  personalLinuxStatus,
+  trafficRestLabel,
+  workspaceTrafficNotice,
+} from "./cloud-computer-copy.js";
 import type { ClientIssue } from "../feedback/client-issue.js";
 import {
   computerPresence,
@@ -138,6 +143,7 @@ export interface MainComputerView {
 
 export interface DeviceScreenRow {
   readonly machine: MachineSummary;
+  readonly trafficNotice?: string;
   readonly title: string;
   /** Its status, and the choice after it while the device is online. */
   readonly detail: string;
@@ -266,11 +272,40 @@ function deviceRowStatus(machine: MachineSummary, now: Date): DeviceStatus {
 export interface MainComputerFacts {
   readonly home: HomeKindFact;
   readonly environments?:
-    | readonly Pick<EnvironmentSummary, "kind" | "connected" | "can" | "workspaceReturn">[]
+    | readonly (Pick<
+        EnvironmentSummary,
+        "kind" | "connected" | "can" | "workspaceReturn" | "managedWorkspace" | "trafficRestUntil"
+      > & { readonly runnerId?: string | null })[]
     | undefined;
   /** The connection can know the Home is unreachable before its list changes. */
   readonly notice?: ClientIssue | null;
   readonly now?: Date;
+}
+
+/** Match the managed computer by its Home identity, including an optional Linux device. */
+export function deviceTrafficNotice(machine: MachineSummary | null, facts: MainComputerFacts) {
+  const { home, now = new Date() } = facts;
+  if (
+    machine &&
+    (machine.status !== "offline" ||
+      deviceIssue(machine, now) ||
+      unanswered(facts.notice ?? null, machine, home, now))
+  )
+    return;
+  const main = !machine || hostsDeployment(machine);
+  const environment = facts.environments?.find((env) =>
+    main
+      ? env.kind === "main"
+      : env.kind === "local" && env.runnerId === (machine.selfRunnerId ?? machine.id),
+  );
+  if (environment?.connected) return;
+  const computer = main ? home.personalComputer : undefined;
+  if (computer && (computer.status !== "ready" || computer.silent)) return;
+  const traffic = computer?.workspace?.trafficToday;
+  return (
+    (traffic?.rest && trafficRestLabel(traffic.until, now)) ??
+    (environment && workspaceTrafficNotice(environment, now))
+  );
 }
 
 /**
@@ -301,6 +336,8 @@ export function mainDeviceStatus(
         return { status: label, tone: "waiting" };
       return { status: label, tone: tone === "attention" ? "attention" : "offline" };
     }
+    const traffic = deviceTrafficNotice(machine, facts);
+    if (traffic) return { status: traffic, tone: "waiting" };
     if (main?.workspaceReturn && !main.connected)
       return {
         status:
@@ -309,8 +346,7 @@ export function mainDeviceStatus(
       };
 
     const workspace = computer?.status === "ready" ? computer.workspace : undefined;
-    const sleeps =
-      workspace?.state === "stopped" && workspace.autoWake && !workspace.trafficToday?.rest;
+    const sleeps = workspace?.state === "stopped" && workspace.autoWake;
     if (workspace && !sleeps && workspace.state !== "running") {
       const { label, tone } = personalLinuxStatus(workspace);
       return {
@@ -490,7 +526,14 @@ export function devicesScreen(
       ...(isMain ? { main: state } : {}),
     });
     if (!isMain && isPhoneMachine(machine)) phones.push(row);
-    else computers.push(row);
+    else {
+      const traffic = !isMain && deviceTrafficNotice(machine, input);
+      computers.push(
+        traffic
+          ? { ...row, trafficNotice: traffic, status: traffic, detail: traffic, tone: "waiting" }
+          : row,
+      );
+    }
   }
   computers.sort((a, b) => rowRank(a) - rowRank(b));
   phones.sort((a, b) => rowRank(a) - rowRank(b));

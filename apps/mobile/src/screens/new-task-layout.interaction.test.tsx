@@ -215,6 +215,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
     usageNotices,
     drafts: liveDrafts ?? {
       getKeyVersion: () => 0,
+      isRestoring: () => false,
       readDictatedText: () => null,
       readDraft: () => (typed.text === null ? null : { text: typed.text }),
       readDraftUnsaved: () => false,

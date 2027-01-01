@@ -26,6 +26,7 @@ import {
   forTheMainComputer,
   isOutboxCommand,
   messageDraftParts,
+  messageTooLong,
   outboxLane,
   startedTaskId,
   type OutboxCommand,
@@ -657,9 +658,18 @@ class SessionMessageOutbox implements MessageOutbox {
     const generation = this.#generation;
     if (options?.expectedLogin) assertMessageLogin(options.expectedLogin, scope);
     if (!scope) throw storageFailure();
-    const parsed = hostApi["commands.dispatch"].payload.parse(
-      this.#options.prepare?.(command) ?? command,
-    );
+    const prepared = this.#options.prepare?.(command) ?? command;
+    const result = hostApi["commands.dispatch"].payload.safeParse(prepared);
+    if (!result.success) {
+      if (messageTooLong(prepared.content))
+        throw new ClientOperationError("This message is too long.", "blocked", {
+          kind: "local",
+          reason: "message-too-long",
+          retryable: false,
+        });
+      throw result.error;
+    }
+    const parsed = result.data;
     if (!isOutboxCommand(parsed)) throw storageFailure();
     await this.#loaded;
     if (this.#state.issue?.code === "storage-unavailable") {

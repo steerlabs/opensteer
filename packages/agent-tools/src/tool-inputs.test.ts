@@ -6,6 +6,7 @@ import {
   connectionTaskCreateInput,
   connectionToolDescription,
   connectionToolInput,
+  connectionToolSchema,
 } from "./connection-tools.js";
 import { agentTools, type AgentToolName } from "./tools/index.js";
 function tool(name: AgentToolName) {
@@ -169,6 +170,55 @@ describe("Opensteer tool inputs", () => {
       }).success,
     ).toBe(false);
     expect(connectionTaskCreateInput.shape.computerId.description).toContain("Home");
+  });
+
+  it("shows connected agents how to continue a clipped item and the accepted window sizes", () => {
+    const grant = { scope: "everything" } as const;
+    const read = tool("opensteer_task_read");
+    const words = connectionToolDescription(read, grant);
+    expect(words).toContain("nextTextOffset");
+    expect(words).toContain("textOffset");
+    expect(connectionToolSchema(read, grant).properties).toMatchObject({
+      maxCharsPerItem: { maximum: 50_000 },
+    });
+  });
+
+  it("advertises the inline wait and its bound wherever a task can be started", () => {
+    const grant = { scope: "everything" } as const;
+    const create = tool("opensteer_task_create");
+    for (const words of [create.description, connectionToolDescription(create, grant)]) {
+      expect(words).toContain("mode");
+      expect(words).toContain("wait");
+    }
+    for (const spec of [create, tool("opensteer_task_wait")]) {
+      expect(connectionToolSchema(spec, grant).properties).toMatchObject({
+        timeoutMs: { maximum: 100_000, default: 50_000 },
+      });
+    }
+  });
+
+  it("names the calls wrapper and how to repair an invalid plugin call", () => {
+    const plugin = tool("plugin_call");
+    expect.soft(connectionToolDescription(plugin, { scope: "everything" })).toContain("calls");
+    const invalid = connectionCallInput(plugin).safeParse({ calls: { path: "tools.demo.read" } });
+    expect(invalid.error?.issues[0]?.message).toContain("{path,input}");
+  });
+
+  it("names the command search field and the activity cursor in the listing", () => {
+    expect(tool("opensteer_commands").description).toContain("query");
+    for (const grant of [
+      { scope: "everything" },
+      { scope: "selected", tasks: false, resources: [] },
+    ] as const)
+      expect(connectionToolDescription(tool("opensteer_state"), grant)).toContain(
+        "nextBefore as before",
+      );
+  });
+
+  it("shows how to open and read a page in one connected browser call", () => {
+    const words = connectionToolDescription(tool("browser_use"), { scope: "everything" });
+    expect(words).toContain("newPage");
+    expect(words).toContain("document.body.innerText");
   });
 
   it("tells a connected agent where a command can use an extra computer", () => {

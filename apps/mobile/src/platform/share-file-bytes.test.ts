@@ -40,6 +40,9 @@ vi.mock("expo-file-system", () => {
     get exists(): boolean {
       return disk.files.has(this.uri);
     }
+    get size(): number {
+      return disk.files.get(this.uri)?.byteLength ?? 0;
+    }
     async write(bytes: Uint8Array): Promise<void> {
       const parent = this.uri.slice(0, this.uri.lastIndexOf("/"));
       if (parent !== "file:///cache" && !disk.directories.has(parent))
@@ -89,6 +92,16 @@ describe("shareFileBytes", () => {
     ]);
     expect(disk.files.size).toBe(0);
     expect(disk.directories.size).toBe(0);
+  });
+
+  it("keeps the extension of a long name and fits the phone's byte limit", async () => {
+    const name = `${"a".repeat(250)}.pdf`;
+    await shareFileBytes(sample, name, "application/pdf");
+    expect(disk.shared.at(-1)?.uri.split("/").at(-1)).toBe(name);
+    await shareFileBytes(sample, `${"ü📷".repeat(80)}.jpg`, "image/jpeg");
+    const shared = disk.shared.at(-1)!.uri.split("/").at(-1)!;
+    expect(shared).toMatch(/^(?:ü📷)+ü?\.jpg$/u);
+    expect(new TextEncoder().encode(shared).length).toBeLessThanOrEqual(255);
   });
 
   it.each([

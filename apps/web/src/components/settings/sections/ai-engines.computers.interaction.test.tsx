@@ -313,6 +313,33 @@ describe("choosing between computers", () => {
     expect(page.options()).toContain("Alex's MacBook Pro (This computer)");
   });
 
+  it.each([false, true])(
+    "matches Devices on a guest Cloud Computer (offline Mac %s)",
+    async (withMac) => {
+      const page = await mount({
+        only: [mainId],
+        environment: (env) => ({ ...env, managedWorkspace: true, guestComputer: true }),
+      });
+      const current = shell.current as { snapshot: HostSnapshot };
+      const { identityConfig, machines } = current.snapshot;
+      shell.current = {
+        ...current,
+        snapshot: {
+          ...current.snapshot,
+          identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+          machines: machines.filter(
+            (m) => m.kind === "home" || (withMac && m.status === "offline"),
+          ),
+        },
+      };
+      await page.follow(mainId);
+      expect(page.only()).not.toBeNull();
+      const link = page.container.querySelector('[aria-label="Connect another computer"]');
+      expect(link?.getAttribute("href")).toBe(withMac ? "/settings/devices" : undefined);
+      expect(page.container.textContent).toContain("Add account");
+    },
+  );
+
   it("leads to the computers themselves", async () => {
     const page = await mount();
     const link = page.container.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
@@ -550,6 +577,24 @@ describe("many computers", () => {
       );
     return { ...page, rows: options };
   }
+
+  it("waits for the Cloud Computer’s device list before offering to connect in the menu", async () => {
+    const page = await mountMany();
+    const current = shell.current as { snapshot: HostSnapshot };
+    const { identityConfig, loadedResources } = current.snapshot;
+    shell.current = {
+      ...current,
+      snapshot: {
+        ...current.snapshot,
+        identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+        loadedResources: loadedResources.filter((kind) => kind !== "machine"),
+      },
+    };
+    await page.follow(mainId);
+    await page.openList();
+    expect(page.rows()).toHaveLength(6);
+    expect(page.list()!.textContent).not.toContain("Connect another computer");
+  });
 
   it("say in their list that the company allows no others", async () => {
     const page = await mountMany();

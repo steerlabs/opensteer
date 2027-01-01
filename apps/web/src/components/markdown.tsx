@@ -63,16 +63,20 @@ function TranscriptImage({ alt, src }: ComponentProps<"img">) {
   return words ? <span>{words}</span> : null;
 }
 
-function TranscriptBlock({ children }: ComponentProps<"pre">) {
+function TranscriptBlock({ children, "aria-busy": busy }: ComponentProps<"pre">) {
   const words = useRef<HTMLPreElement | null>(null);
   return (
     <div className="md-block">
-      <pre ref={words}>{children}</pre>
-      <CopyMark
-        className="md-block__copy"
-        label="Copy code"
-        text={() => words.current?.textContent?.replace(/\n$/u, "") ?? ""}
-      />
+      <pre aria-busy={busy} ref={words}>
+        {children}
+      </pre>
+      {busy ? null : (
+        <CopyMark
+          className="md-block__copy"
+          label="Copy code"
+          text={() => words.current?.textContent?.replace(/\n$/u, "") ?? ""}
+        />
+      )}
     </div>
   );
 }

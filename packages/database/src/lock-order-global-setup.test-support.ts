@@ -68,20 +68,23 @@ function writeGraph(path: string, summary: Record<string, unknown>): void {
 /** Physical database isolation must preserve the whole suite's logical lock graph. */
 export default function setup(project?: TestProject) {
   const requested = process.env.OPENSTEER_LOCK_ORDER_TRACE;
-  const scratch = requested ? null : mkdtempSync(join(tmpdir(), "opensteer-lock-order-"));
-  const trace = requested ?? join(scratch!, "trace.jsonl");
+  const trace =
+    requested || join(mkdtempSync(join(tmpdir(), "opensteer-lock-order-")), "trace.jsonl");
   const directory = mkdtempSync(join(dirname(trace), basename(trace) + ".workers-"));
   process.env.OPENSTEER_LOCK_ORDER_TRACE = trace;
   process.env.OPENSTEER_LOCK_ORDER_TRACE_DIRECTORY = directory;
   const mode = lockOrderMode();
   const recordOnly = mode === "record";
+  // A failed check keeps the original worker files, including any unparseable lines.
+  // Only make a second, merged copy when someone asked for it.
+  const mergeTrace = Boolean(requested) || recordOnly;
   const teardown = async () => {
     const edges = new Map<string, LockOrderEdge>();
     const files = new Set<string>();
     const errors: string[] = [];
     let acquisitions = 0;
     let violations = 0;
-    writeFileSync(trace, "");
+    if (mergeTrace) writeFileSync(trace, "");
     const traces = readdirSync(directory)
       .filter((name) => name.endsWith(".jsonl"))
       .sort();
@@ -96,7 +99,7 @@ export default function setup(project?: TestProject) {
         });
         for await (const line of lines) {
           const value = recordSchema.parse(JSON.parse(line));
-          appendFileSync(trace, line + "\n");
+          if (mergeTrace) appendFileSync(trace, line + "\n");
           if (completed) throw new Error("Record after file-end");
           if (value.type === "file-start") {
             if (file || files.has(value.file)) throw new Error("Duplicate file-start");
@@ -157,9 +160,8 @@ export default function setup(project?: TestProject) {
         `Database lock graph: ${violations} rank/order violations; ${cycles.length} conflicting cycle witnesses; ${errors.length} trace errors. See ${trace}.graph.json${errors.length ? `\n${errors[0]}` : ""}`,
       );
     }
-    if (scratch && !recordOnly) {
+    if (!mergeTrace) {
       for (const name of traces) rmSync(join(directory, name));
-      rmSync(trace);
     }
   };
   return async () => {

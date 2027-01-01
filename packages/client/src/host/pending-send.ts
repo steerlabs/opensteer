@@ -3,6 +3,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   isPlaceContentPart,
+  messageContentMaxSerializedBytes,
+  messageTextPartMaxLength,
   noBrowserSessionId,
   ThreadIdSchema,
   type ThreadId,
@@ -28,6 +30,14 @@ export type StoredCommand = Extract<
   HostApiCommand,
   { readonly type: "thread.sendMessage" | "thread.start" }
 >;
+
+/** A paste can fit its text part but exceed the byte limit once encoded with the other parts. */
+export function messageTooLong(content: readonly z.input<typeof ContentPartSchema>[]): boolean {
+  return (
+    content.some((part) => part.type === "text" && part.text.length > messageTextPartMaxLength) ||
+    new TextEncoder().encode(JSON.stringify(content)).byteLength > messageContentMaxSerializedBytes
+  );
+}
 
 /**
  * A new task names its computer only where that is another one than the main computer: it may reach

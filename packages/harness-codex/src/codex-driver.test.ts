@@ -20,6 +20,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import {
+  classifyHomeAuthFailure,
   createToolArguments,
   heldToolCallTimeoutMs,
   ModelSelectionSchema,
@@ -1750,6 +1751,33 @@ describe("Codex app-server harness", () => {
     });
     if (started?.status !== "pending") throw new Error("Expected pending Codex sign-in");
     await expect(started.result).resolves.toEqual({ status: "ready" });
+  });
+
+  it.each([
+    ["device-auth-disabled", /ChatGPT.*(?:off|disabled).*ChatGPT in browser/iu],
+    ["device-auth-expired", /code.*expired.*new code/iu],
+  ] as const)("explains how to recover from %s", async (scenario, guidance) => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-authentication-"));
+    temporaryDirectories.push(directory);
+    const driver = new CodexHarnessDriver({ launch: fakeLaunch(scenario) });
+    const attempt = driver.authenticate({
+      config: {},
+      environment: {},
+      providerState: testProviderState(directory, "ambient"),
+      signal: new AbortController().signal,
+      sourceId: "openai",
+      workingDirectory: directory,
+    });
+    if (scenario === "device-auth-disabled") {
+      await expect(attempt).rejects.toThrow(guidance);
+    } else {
+      const started = await attempt;
+      if (started.status !== "pending") throw new Error("Expected pending Codex sign-in");
+      await expect(started.result).resolves.toMatchObject({
+        detail: expect.stringMatching(guidance),
+        status: "failed",
+      });
+    }
   });
 
   it("cancels a pending Codex device flow and closes its app-server", async () => {
@@ -3694,6 +3722,150 @@ describe("Codex app-server harness", () => {
     }
   });
 
+  describe.each(["chatgpt", "apiKey"])("Codex account recovery with %s", (account) => {
+    const key = account === "apiKey";
+    const replaceKey = /API key.*another key.*send/iu;
+    const actions = {
+      refused: key ? replaceKey : /sign in to Codex again/iu,
+      plan: key ? replaceKey : /plan.*ended.*another account/iu,
+    };
+    const http = (httpStatusCode: number | null) => ({ httpConnectionFailed: { httpStatusCode } });
+    const exhausted = { responseTooManyFailedAttempts: { httpStatusCode: 429 } };
+    it.each([
+      [http(null), "authentication_error", /try again/iu, true],
+      [http(408), "authentication_error", /try again/iu, true],
+      [http(503), "Authentication service unavailable (authentication_error)", /try again/iu, true],
+      [http(503), "Service Unavailable", /try again/iu, true],
+      [http(503), 'API error: {"error":{"code":"insufficient_quota"}}', /try again/iu, true],
+      ["internalServerError", "authentication_error", /try again/iu, true],
+      [http(429), "authentication_error", /rate limit.*try again/iu, true],
+      [http(429), "insufficient_quota in a proxy notice", /rate limit.*try again/iu, true],
+      [http(402), "Payment required", /billing.*credits.*send/iu, false],
+      [http(401), "Unexpected status 401 Unauthorized", "refused", false],
+      [http(401), "Incorrect API key provided", "refused", false],
+      [http(401), "Your API key is invalid.", "refused", false],
+      [http(401), "The API key has been revoked.", "refused", false],
+      [http(401), "Your session has expired.", "refused", false],
+      ["unauthorized", "Incorrect API key provided", "refused", false],
+      [http(403), "Your subscription has ended.", "plan", false],
+      ["forbidden", "Access denied", "plan", false],
+      ...[
+        'API error: {"error":{"code":"insufficient_quota"}}',
+        'Unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}',
+        'Unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}, url: https://example.test/v1/responses',
+        'API error: {"error":{"type":"insufficient_quota","code":null}}',
+      ].map(
+        (text) =>
+          [
+            exhausted,
+            text,
+            /billing.*add credits or use another account.*send/iu,
+            false,
+            "insufficient_quota",
+          ] as const,
+      ),
+      [
+        exhausted,
+        'API error: {"error":{"code":"rate_limit_exceeded","message":"Rate limit reached on requests per min. Please try again in 2s."}}',
+        /rate limit.*try again/iu,
+        true,
+        "api_error_429",
+      ],
+      [
+        "invalidRequest",
+        'API error: {"error":{"code":"model_not_found"}}',
+        /choose another model/iu,
+        false,
+      ],
+      [
+        exhausted,
+        "You've hit your usage limit. Try again at Jan 1, 2035 2:30 PM.",
+        /usage limit/iu,
+        true,
+        harnessUsageLimitFailureCode,
+        "2035-01-01T14:31:00.000Z",
+      ],
+    ] as const)(
+      "handles %j %s",
+      async (
+        codexErrorInfo,
+        message,
+        guidance,
+        retryable,
+        expectedCode?: string,
+        resetAt?: string,
+      ) => {
+        const fixture = await setup("account-" + account, {
+          environmentOverrides: {
+            FAKE_CODEX_REFUSAL: JSON.stringify({ codexErrorInfo, message }),
+            TZ: "UTC",
+          },
+        });
+        try {
+          const session = await fixture.adapter.startSession(fixture.context);
+          const observer = observe(session.events);
+          await session.execute(fixture.turn("Continue"));
+          const { data } = await observer.waitFor("run.failed");
+          const rejected = typeof guidance === "string";
+          const ask = rejected && !key ? "signed-out" : null;
+          expect(classifyHomeAuthFailure(data.code, data.message)).toBe(ask);
+          expect(classifyHomeAuthFailure(data.code, "")).toBe(ask);
+          if (rejected && key) expect(data.code).toBe("invalid_api_key");
+          if (expectedCode) expect(data.code).toBe(expectedCode);
+          expect(data.code === harnessUsageLimitFailureCode).toBe(Boolean(resetAt));
+          expect(data.usageLimitResetAt).toBe(resetAt);
+          expect(data.ownerMessage ?? data.message).toMatch(
+            rejected ? actions[guidance] : guidance,
+          );
+          expect(data.retryable).toBe(retryable);
+          const reads = (await fixture.capture()).filter(
+            (entry) => entry.method === "account/read",
+          );
+          expect(reads.map((entry) => entry.params)).toEqual(
+            rejected ? [{ refreshToken: false }] : [],
+          );
+          await session.stop();
+        } finally {
+          await fixture.adapter.close();
+        }
+      },
+    );
+  });
+
+  it.each([
+    ["openai-compatible", "chatgpt", "invalid_api_key", /another key/iu],
+    ["openai", "signed-out", "unauthorized", /sign in to Codex again/iu],
+    ["openai", "unknown", "codex_account_unavailable", /check.*AI settings/iu],
+  ] as const)(
+    "handles a refusal on %s with account %s",
+    async (sourceId, account, code, guidance) => {
+      const fixture = await setup("account-" + account, {
+        sourceId,
+        providerStateKind: "isolated",
+        environmentOverrides: {
+          FAKE_CODEX_REFUSAL: JSON.stringify({
+            codexErrorInfo: "unauthorized",
+            message: "Access denied",
+          }),
+        },
+      });
+      try {
+        const session = await fixture.adapter.startSession(fixture.context);
+        const observer = observe(session.events);
+        await session.execute(fixture.turn("Continue"));
+        const { data } = await observer.waitFor("run.failed");
+        expect(data.code).toBe(code);
+        expect(data.message).toMatch(guidance);
+        expect(classifyHomeAuthFailure(data.code, data.message)).toBe(
+          account === "signed-out" ? "signed-out" : null,
+        );
+        await session.stop();
+      } finally {
+        await fixture.adapter.close();
+      }
+    },
+  );
+
   it("reports an exhausted Codex plan as the shared usage-limit failure code", async () => {
     const fixture = await setup("usage-limit");
     const session = await fixture.adapter.startSession(fixture.context);
@@ -3861,7 +4033,7 @@ describe("Codex app-server harness", () => {
   });
 });
 
-describe("one Codex app-server per account", () => {
+describe("reusable Codex app-servers", () => {
   /** Another task's Run on the fixture's account: its own conversation, environment and token. */
   function taskContext(fixture: Fixture, name: string): HarnessSessionContext {
     return {
@@ -3886,6 +4058,53 @@ describe("one Codex app-server per account", () => {
     });
   }
 
+  it("review3: abort during thread/start never gives an unconfirmed process to another task", async () => {
+    const held = await heldRequests("thread/start");
+    const fixture = await setup("reasoning", {
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+      serverArguments: ["--unique-threads", "--never-close"],
+      requestTimeoutMs: 5000,
+      threadCloseMaxMs: 160,
+    });
+    const abort = new AbortController();
+    try {
+      const opening = fixture.adapter
+        .startSession({
+          ...taskContext(fixture, "first"),
+          signal: abort.signal,
+        })
+        .then(
+          () => "opened",
+          () => "rejected",
+        );
+      await vi.waitFor(
+        async () => {
+          expect((await fixture.capture()).some((m) => m.method === "thread/start")).toBe(true);
+        },
+        { timeout: 3000 },
+      );
+      abort.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // The first thread ID has yet to arrive. A resume is a different RPC and can answer.
+      const next = await fixture.adapter.resumeSession(
+        "saved-thread",
+        taskContext(fixture, "later"),
+      );
+      expect(next.usable).toBe(true);
+      await held.release("thread/start");
+      expect(await opening).toBe("rejected");
+      const pids = await runServerPids(fixture);
+      expect({
+        laterUsable: next.usable,
+        launches: pids.length,
+        left: pids.filter(processAlive).length,
+      }).toEqual({ laterUsable: true, launches: 2, left: 1 });
+    } finally {
+      await held.release("thread/start");
+      await fixture.adapter.close();
+    }
+  });
+
   async function threadConfigs(fixture: Fixture): Promise<JsonRecord[]> {
     return (await fixture.capture()).flatMap((message) =>
       message.fakeThreadConfig ? [message.fakeThreadConfig as JsonRecord] : [],
@@ -3908,7 +4127,7 @@ describe("one Codex app-server per account", () => {
     }
   });
 
-  it("serves every Run of an account from one app-server, each conversation with its own environment and token", async () => {
+  it("isolates concurrent Runs of an account, each conversation with its own environment and token", async () => {
     const fixture = await setup("reasoning", { serverArguments: ["--unique-threads"] });
     try {
       const first = taskContext(fixture, "first");
@@ -3922,7 +4141,7 @@ describe("one Codex app-server per account", () => {
       await Promise.all(observers.map((observer) => observer.waitFor("run.completed")));
       expect(sessions.map((session) => session.engineProcess)).toEqual(["shared", "shared"]);
       expect(new Set(sessions.map((session) => session.providerSessionReference)).size).toBe(2);
-      expect(await runServerPids(fixture)).toHaveLength(1);
+      expect(await runServerPids(fixture)).toHaveLength(2);
 
       const configs = await threadConfigs(fixture);
       for (const [index, context] of [first, second].entries()) {
@@ -3962,20 +4181,22 @@ describe("one Codex app-server per account", () => {
 
       const next = taskContext(fixture, "next");
       const resumed = await fixture.adapter.resumeSession(reference, next);
+      await first.retireEngine!("A late Stop for the previous session");
+      expect(resumed.usable).toBe(true);
       const loads = (await threadConfigs(fixture)).filter((entry) => entry.threadId === reference);
       expect(loads.at(-1)).toMatchObject({
         environment: next.commandEnvironment,
         keptLoadedConfig: false,
         method: "thread/resume",
       });
-      expect(await runServerPids(fixture)).toHaveLength(1);
+      expect(await runServerPids(fixture)).toHaveLength(2);
       await Promise.all([resumed.stop(), second.stop()]);
     } finally {
       await fixture.adapter.close();
     }
   });
 
-  it("fails every Run on an app-server that dies, and starts the next session on a new one", async () => {
+  it("fails only the Run whose app-server dies, and starts the next session on a new one", async () => {
     const fixture = await setup("reasoning", {
       serverArguments: ["--unique-threads", "--exit-after-turn-start"],
     });
@@ -3986,14 +4207,12 @@ describe("one Codex app-server per account", () => {
       const idleObserver = observe(idle.events);
       await running.execute(fixture.turn("Crash"));
       expect((await observer.waitFor("run.failed")).data.message).toContain("exited");
-      await idleObserver.done;
-      expect(idleObserver.error).toBeDefined();
-      expect([running.usable, idle.usable]).toEqual([false, false]);
+      expect(idleObserver.error).toBeUndefined();
+      expect([running.usable, idle.usable]).toEqual([false, true]);
 
       const replacement = await fixture.adapter.startSession(taskContext(fixture, "replacement"));
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(2);
-      expect(pids[0]).not.toBe(pids[1]);
+      expect(new Set(pids).size).toBe(3);
       await Promise.all([running.stop(), idle.stop(), replacement.stop()]);
     } finally {
       await fixture.adapter.close();
@@ -4020,7 +4239,7 @@ describe("one Codex app-server per account", () => {
     }
   });
 
-  it("ends the app-server, and every session on it, when a stopped conversation never closes", async () => {
+  it("ends only its own app-server when a stopped conversation never closes", async () => {
     const fixture = await setup("reasoning", {
       requestTimeoutMs: 500,
       serverArguments: ["--unique-threads", "--never-close"],
@@ -4030,11 +4249,10 @@ describe("one Codex app-server per account", () => {
       const other = await fixture.adapter.startSession(taskContext(fixture, "other"));
       const observer = observe(other.events);
       await stopping.stop();
-      await observer.done;
-      expect(observer.error).toBeDefined();
-      expect(other.usable).toBe(false);
+      expect(observer.error).toBeUndefined();
+      expect(other.usable).toBe(true);
       await fixture.adapter.startSession(taskContext(fixture, "replacement"));
-      expect(await runServerPids(fixture)).toHaveLength(2);
+      expect(await runServerPids(fixture)).toHaveLength(3);
       // The replacement never closes a conversation either; closing the adapter ends it.
       await other.stop();
     } finally {
@@ -4076,9 +4294,9 @@ describe("one Codex app-server per account", () => {
       // One interrupt frame for the stopped turn, no second.
       expect(framesFor(stopping.providerSessionReference, "turn/interrupt")).toHaveLength(1);
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
-      // The other task's conversation on the same server is untouched: no frame
+      // The other task's conversation is untouched: no frame
       // stopped or unloaded it, and its next turn runs to its end there.
       expect(framesFor(other.providerSessionReference, "turn/interrupt")).toHaveLength(0);
       expect(framesFor(other.providerSessionReference, "thread/unsubscribe")).toHaveLength(0);
@@ -4095,46 +4313,45 @@ describe("one Codex app-server per account", () => {
     }
   });
 
-  it("retires the shared app-server when a stopped turn's conversation never closes, and cuts its other turns short", async () => {
-    const neverReleased = join(await mkdtemp(join(tmpdir(), "opensteer-codex-held-")), "release");
+  it("review2: an unresponsive conversation must not interrupt another task on the account", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-review-shared-"));
+    temporaryDirectories.push(directory);
     const fixture = await setup("long-stream-held", {
       requestTimeoutMs: 500,
       serverArguments: [
         "--unique-threads",
         "--ignore-interrupt",
         "--never-close",
-        `--release-file=${neverReleased}`,
+        `--release-file=${join(directory, "release")}`,
       ],
     });
     try {
-      const stopping = await fixture.adapter.startSession(taskContext(fixture, "stopping"));
-      const other = await fixture.adapter.startSession(taskContext(fixture, "other"));
-      const stoppingObserver = observe(stopping.events);
-      const otherObserver = observe(other.events);
-      void stopping.execute(fixture.turn("Write at length"));
-      await stoppingObserver.waitFor("assistant.delta");
-      void other.execute(fixture.turn("Write at length too"));
-      await otherObserver.waitFor("assistant.delta");
-      await stopping.stop();
-      // What ended the wait: the server's process has exited.
-      const [pid] = await runServerPids(fixture);
-      expect(processAlive(pid!)).toBe(false);
-      await otherObserver.done;
-      // The other task's turn was cut short by the server's end with its own cause,
-      // while the stopping task's turn ended as a plain stop.
-      const otherEnd = otherObserver.events.find((event) => event.type === "run.interrupted");
-      expect(otherEnd).toEqual({
-        type: "run.interrupted",
-        data: { status: "interrupted", cause: "engine-retired" },
-      });
-      const stoppingEnd = stoppingObserver.events.find((event) => event.type === "run.interrupted");
-      expect(stoppingEnd).toEqual({
+      const agent = await fixture.adapter.startSession(taskContext(fixture, "agent"));
+      const person = await fixture.adapter.startSession(taskContext(fixture, "person"));
+      const agentEvents = observe(agent.events);
+      const personalEvents = observe(person.events);
+      void agent.execute(fixture.turn("Agent task"));
+      await agentEvents.waitFor("assistant.delta");
+      void person.execute(fixture.turn("Personal task"));
+      await personalEvents.waitFor("assistant.delta");
+      await agent.stop();
+      const [stopped, running] = await runServerPids(fixture);
+      expect(processAlive(stopped!)).toBe(false);
+      expect(processAlive(running!)).toBe(true);
+      expect(agentEvents.events.find((event) => event.type === "run.interrupted")).toEqual({
         type: "run.interrupted",
         data: { status: "interrupted" },
       });
-      expect(normalizedTypes(otherObserver.events)).not.toContain("run.failed");
-      expect(other.usable).toBe(false);
-      await other.stop();
+      await writeFile(join(directory, "release"), "done");
+      await vi.waitFor(() =>
+        expect(
+          personalEvents.events.some(
+            (e) => e.type === "run.completed" || e.type === "run.interrupted",
+          ),
+        ).toBe(true),
+      );
+      expect(personalEvents.events.filter((e) => e.type === "run.interrupted")).toEqual([]);
+      expect(normalizedTypes(personalEvents.events)).toContain("run.completed");
     } finally {
       await fixture.adapter.close();
     }
@@ -4168,7 +4385,7 @@ describe("one Codex app-server per account", () => {
         await stoppingObserver.done;
         await interrupting.catch(() => undefined);
         const pids = await runServerPids(fixture);
-        expect(pids).toHaveLength(1);
+        expect(pids).toHaveLength(2);
         await expect(
           vi.waitFor(
             () => {
@@ -4295,7 +4512,7 @@ describe("one Codex app-server per account", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: childThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4365,7 +4582,7 @@ describe("one Codex app-server per account", () => {
       expect(unsubscribeIndex).toBeGreaterThan(interruptIndex);
       expect(captured).toContainEqual({ fakeThreadClosed: threadId });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4406,7 +4623,7 @@ describe("one Codex app-server per account", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: childThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4624,7 +4841,7 @@ describe("one Codex app-server per account", () => {
       expect(interrupts).toHaveLength(1);
       expect(captured).toContainEqual({ fakeThreadClosed: threadId });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4663,7 +4880,7 @@ describe("one Codex app-server per account", () => {
       expect(captured).toContainEqual({ fakeThreadClosed: siblingThreadId });
       expect(captured).toContainEqual({ fakeThreadClosed: stopping.providerSessionReference });
       const pids = await runServerPids(fixture);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(2);
       expect(processAlive(pids[0]!)).toBe(true);
       expect(other.usable).toBe(true);
       await other.stop();
@@ -4888,7 +5105,7 @@ describe("one Codex app-server per account", () => {
       await observer.waitFor("run.failed");
       expect(broken.usable).toBe(false);
       expect(other.usable).toBe(true);
-      expect(await runServerPids(fixture)).toHaveLength(1);
+      expect(await runServerPids(fixture)).toHaveLength(2);
       await Promise.all([broken.stop(), other.stop()]);
     } finally {
       await fixture.adapter.close();
@@ -5151,14 +5368,46 @@ describe("Codex sources", () => {
     });
   });
 
-  it("reports a refused endpoint by its status code", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-401-"));
+  it.each([401, 403])("lets the person replace a key refused with %i", async (status) => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-key-"));
     temporaryDirectories.push(directory);
-    const driver = compatibleDriver(() => Promise.resolve(new Response("{}", { status: 401 })));
+    const driver = compatibleDriver((_url, init) =>
+      new Headers(init?.headers).get("authorization") === "Bearer replacement"
+        ? modelListResponse(["available-model"])()
+        : Promise.resolve(new Response("{}", { status })),
+    );
+    const context = await signedInCompatibleContext(driver, directory);
+    await expect(driver.inspect(context)).resolves.toMatchObject({
+      detail: expect.stringMatching(/openrouter.ai.*API key.*(?:another|access)/iu),
+      setupMethods: [expect.objectContaining({ methodId: "compatible-api-key" })],
+      status: "authentication-required",
+    });
+    const next = await driver.authenticate(context, { methodId: "compatible-api-key" });
+    if (next.status !== "pending") throw new Error("Expected another key");
+    await next.submit?.("replacement");
+    await expect(next.result).resolves.toEqual({ status: "ready" });
+    await expect(driver.inspect(context)).resolves.toMatchObject({ status: "ready" });
+  });
+
+  it("explains a payment refusal without asking for another key", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-billing-"));
+    temporaryDirectories.push(directory);
+    const driver = compatibleDriver(() => Promise.resolve(new Response("{}", { status: 402 })));
+    const context = await signedInCompatibleContext(driver, directory);
+    await expect(driver.inspect(context)).resolves.toMatchObject({
+      detail: expect.stringMatching(/openrouter.ai.*billing.*try again/iu),
+      status: "unavailable",
+    });
+  });
+
+  it("keeps other endpoint failures unavailable with their status code", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-503-"));
+    temporaryDirectories.push(directory);
+    const driver = compatibleDriver(() => Promise.resolve(new Response("{}", { status: 503 })));
     const context = await signedInCompatibleContext(driver, directory);
 
     await expect(driver.inspect(context)).resolves.toMatchObject({
-      detail: "openrouter.ai did not return a model list: it answered HTTP 401",
+      detail: "openrouter.ai did not return a model list: it answered HTTP 503",
       status: "unavailable",
     });
   });

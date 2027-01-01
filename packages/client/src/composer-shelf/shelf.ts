@@ -308,6 +308,9 @@ function shelfStatus(media: readonly ShelfMediaInput[], notice: string | null): 
           }
         : null;
     const only = failed.length === 1 ? failed[0]! : null;
+    // A photo has no subtitle in which to explain what to do before trying again.
+    if (only?.preview && only.error && isInlineImageType(only.mediaType))
+      return { action, text: only.error, tone: "danger" };
     const text =
       only !== null
         ? only.retryable === false

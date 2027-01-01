@@ -227,9 +227,9 @@ describe("usageLimitRecoveryModel", () => {
     expect(plain(limited({ heldCount: 2 })?.timing)).toBe("Resets Dec 21, 5:28 PM");
   });
 
-  it("offers nothing while a scheduled task is about to go on", () => {
+  it("keeps manual resume available when auto-resume is due", () => {
     expect(limited({ scheduled: true, now: Date.parse(later) })).toMatchObject({
-      timing: "Resuming…",
+      timing: "Auto-resume pending",
       resuming: true,
       resumeActionLabel: null,
       holdsMessages: false,
@@ -375,8 +375,13 @@ describe("usageLimitRecoveryModel", () => {
       { runId: other, resetAt: later, autoResume: true },
       { runId, resetAt: today, autoResume: true },
       { runId, resetAt: later, autoResume: false },
-    ])
+    ]) {
       expect(limited({ thread: { limitRecovery } })?.scheduled).toBe(false);
+      expect(limited({ thread: { limitRecovery }, now: Date.parse(later) })).toMatchObject({
+        resumeActionLabel: "Resume now",
+        holdsMessages: false,
+      });
+    }
   });
 
   it("waits on nothing once the task has gone on or changed accounts", () => {
@@ -484,7 +489,7 @@ describe("taskUsageLimitLabel", () => {
     expect(label(day(21), true)).toBe("Resumes Mon");
     expect(label(day(24), true)).toBe("Resumes Dec 24");
     expect(label(day(31), true)).toBe("Resumes Dec 31");
-    expect(label(today, true, Date.parse(today))).toBe("Resuming…");
+    expect(label(today, true, Date.parse(today))).toBe("Auto-resume pending");
   });
 
   it("stays quiet about an unscheduled one until it can go on", () => {

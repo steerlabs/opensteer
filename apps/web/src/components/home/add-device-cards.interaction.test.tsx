@@ -6,13 +6,14 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { AuthSessionSummary } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { MachineSummary } from "@opensteer/protocol";
+import { PersonalResourceDataSchema } from "@opensteer/protocol/resources";
 import { AddDeviceCards, addDeviceOffers } from "./add-device-cards.js";
 import { loadTheRest } from "../later.js";
 
 // What these tests are about comes after the first download.
 beforeAll(loadTheRest);
 
-let shell: Record<string, unknown>;
+let shell: Record<string, unknown> & { snapshot: object };
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));
 vi.mock("../../desktop/places-context.js", () => ({ useDesktopPlaces: () => null }));
 
@@ -44,8 +45,18 @@ async function mount(input: {
   readonly machines: readonly MachineSummary[];
   readonly sessions: readonly AuthSessionSummary[];
   readonly portalOrigin?: string | null;
+  readonly cloud?: "guest" | "ordinary";
 }) {
   const snapshot = client.getSnapshot();
+  const data = PersonalResourceDataSchema.parse({
+    kind: "environment",
+    environments: snapshot.environments.map((env) => ({
+      ...env,
+      ...(input.cloud ? { managedWorkspace: true } : {}),
+      ...(input.cloud === "guest" && env.kind === "main" ? { guestComputer: true } : {}),
+    })),
+  });
+  if (data.kind !== "environment") throw new Error("Expected environments");
   shell = {
     deploymentAccess: null,
     desktopBridge: null,
@@ -53,8 +64,10 @@ async function mount(input: {
     hostClient: withSessions(client, input.sessions),
     snapshot: {
       ...snapshot,
+      environments: data.environments,
       identityConfig: {
         ...snapshot.identityConfig,
+        ...(input.cloud ? { homeKind: "cloud-computer" } : {}),
         portalOrigin:
           input.portalOrigin === undefined ? "https://app.opensteer.test" : input.portalOrigin,
       },
@@ -64,6 +77,14 @@ async function mount(input: {
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  await draw();
+  return async (machines: readonly MachineSummary[]) => {
+    shell.snapshot = { ...shell.snapshot, machines };
+    await draw();
+  };
+}
+
+async function draw() {
   await act(async () =>
     root!.render(
       <MemoryRouter>
@@ -72,7 +93,6 @@ async function mount(input: {
     ),
   );
   await act(async () => undefined);
-  return container;
 }
 
 /** The mock Home, answering which devices are signed in with `sessions`. */
@@ -119,6 +139,31 @@ it("offers Connect first on a fresh Home, independently of device sign-in", asyn
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Connect"),
   );
 });
+it.each(["guest", "ordinary"] as const)(
+  "offers devices only while a Mac is registered on the Cloud Computer (%s)",
+  async (cloud) => {
+    const update = await mount({ cloud, machines: [home], sessions: [] });
+    expect(cardTitles()).toEqual(["Connect an agent"]);
+    const mac = machine({
+      id: "rnr_laptop",
+      kind: "computer",
+      device: { form: "laptop", platform: "macos" },
+      ownership: "mine",
+      status: "offline",
+    });
+    await update([home, mac]);
+    expect(cardTitles()).toEqual(["Connect an agent", "Add your phone"]);
+    await act(async () => button("Add your phone").click());
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    await update([home]);
+    expect(cardTitles()).toEqual(["Connect an agent"]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await update([home, mac]);
+    expect(cardTitles()).toEqual(["Connect an agent", "Add your phone"]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
+
 it("offers none while the company takes no other device", async () => {
   client.dispose();
   client = new MockHostClient({ latencyMs: 0, connections: [] });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { HostClient } from "@opensteer/client/host";
+import { HostClientRequestError, stageAttachment, type HostClient } from "@opensteer/client/host";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,26 @@ describe("answer files", () => {
     expect(current!.parts.get("passport")).toEqual([
       expect.objectContaining({ artifactId: "att_1", name: "passport.jpg" }),
     ]);
+  });
+
+  it("can retry an answer after freeing space on the Home", async () => {
+    vi.mocked(stageAttachment).mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        reason: "disk-full",
+        message: "Storage full",
+        status: 409,
+      }),
+    );
+    await render(true);
+    await pickPassport();
+    expect(current!.items[0]).toMatchObject({
+      error: expect.stringContaining("space"),
+      retryable: true,
+      status: "failed",
+    });
+    await act(async () => current!.retry(current!.items[0]!.key));
+    expect(current!.settled).toBe(true);
   });
 
   it("uploads a file again under a new reservation once the Host would no longer take it", async () => {

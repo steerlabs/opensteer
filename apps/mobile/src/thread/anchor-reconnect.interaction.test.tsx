@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { HttpHostClient } from "@opensteer/client/host";
+import { HttpHostClient, taskList } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost, type MockPersonalSocket } from "@opensteer/client/mock";
-import { createId } from "@opensteer/core";
+import { createId, type NotificationView } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { MobileNotifications } from "../notifications/mobile-notifications.js";
+import type { MobileNotificationPort } from "../notifications/notification-port.js";
+import type { PushRegistration } from "../notifications/push-registration.js";
+import { TaskNews } from "../notifications/task-news.js";
+import type { PopUp } from "../ui/pop-up.js";
 
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
@@ -56,10 +61,23 @@ vi.mock("react-native-reanimated", () => ({
 
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 44 }));
 
+const phone = vi.hoisted(() => ({
+  covered: false,
+  dispatch: vi.fn(),
+  getRootState: vi.fn(),
+  notifications: null as MobileNotifications | null,
+  show: vi.fn((_key: string, _notice: PopUp) => () => undefined),
+}));
 vi.mock("@react-navigation/native", async () => {
   const { useEffect } = await import("react");
   const navigation = { dispatch: vi.fn(), navigate: vi.fn(), setParams: vi.fn() };
   return {
+    CommonActions: { reset: (payload: object) => ({ type: "RESET", payload }) },
+    createNavigationContainerRef: () => ({
+      dispatch: phone.dispatch,
+      getRootState: phone.getRootState,
+      isReady: () => true,
+    }),
     StackActions: {
       pop: vi.fn(() => ({ type: "POP" })),
       push: vi.fn((name: string, params: object) => ({ payload: { name, params }, type: "PUSH" })),
@@ -71,7 +89,7 @@ vi.mock("@react-navigation/native", async () => {
 });
 
 vi.mock("../ui/pop-up.js", () => {
-  const popUps = { failed: vi.fn(), show: vi.fn(() => () => undefined) };
+  const popUps = { failed: vi.fn(), show: phone.show };
   return { usePopUps: () => popUps };
 });
 
@@ -138,14 +156,23 @@ vi.mock("../ui/notifications-context.js", () => {
     enterView: () => () => undefined,
     readingLatest: () => undefined,
   };
-  return { useMobileNotifications: () => notifications };
+  return { useMobileNotifications: () => phone.notifications ?? notifications };
 });
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   DisplayTitle: ({ children }: { readonly children?: ReactNode }) => <h1>{children}</h1>,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../ui/in-front.js", () => ({ useInFront: () => true }));
+vi.mock("../sidebar/sidebar-context.js", () => ({
+  useSidebarVisible: () => phone.covered,
+  sidebarRef: {
+    current: {
+      close() {
+        phone.covered = false;
+      },
+    },
+  },
+}));
 vi.mock("../ui/pane.js", () => ({ usePaneInView: () => true }));
 vi.mock("../ui/screen.js", () => {
   const insets = { paddingLeft: 0, paddingRight: 0 };
@@ -317,8 +344,105 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   for (const dispose of disposers.splice(0)) dispose();
+  phone.covered = false;
+  phone.notifications = null;
+  phone.show.mockClear();
+  phone.dispatch.mockClear();
+  phone.getRootState.mockReset();
   document.body.replaceChildren();
 });
+
+it.each(["request-opened", "run-failed"] as const)(
+  "alerts for a task behind the sidebar and reveals it on Open task (%s)",
+  async (kind) => {
+    const client = new MockHostClient({ latencyMs: 0, places: "absent" });
+    disposers.push(() => client.dispose());
+    const snapshot = client.getSnapshot();
+    const deploymentId = snapshot.deploymentId!;
+    const threadId = taskList(snapshot).open[0]!.threadId;
+    const question = kind === "request-opened";
+    const requestId = question ? createId("request") : null;
+    const home = { key: "home", name: "Home", params: { deploymentId } };
+    phone.getRootState.mockReturnValue({
+      index: 1,
+      routes: [home, { key: "task", name: "Thread", params: { deploymentId, threadId } }],
+    });
+    const activate = vi.spyOn(client, "activateThread");
+    const subscribe = vi.spyOn(client, "subscribeNotifications");
+    const presentWhen = vi.fn<MobileNotificationPort["presentWhen"]>();
+    const notifications = new MobileNotifications({
+      port: { clearView: async () => undefined, presentWhen } as unknown as MobileNotificationPort,
+      registration: {} as PushRegistration,
+    });
+    phone.notifications = notifications;
+    root = createRoot(document.createElement("div"));
+    const homeProps = { deploymentId, hostClient: client };
+    const draw = () =>
+      act(async () => {
+        root!.render(
+          <>
+            <TaskNews {...homeProps} notifications={notifications} />
+            <ThreadPane
+              {...homeProps}
+              onGone={() => undefined}
+              onOpenThread={() => undefined}
+              requestId={null}
+              threadId={threadId}
+            />
+          </>,
+        );
+      });
+    const notify = () =>
+      act(() => {
+        subscribe.mock.lastCall![0]({
+          id: createId("notification"),
+          kind,
+          title: "Release notes",
+          body: question ? "Which changes should I include?" : "Couldn’t finish",
+          messageId: null,
+          occurredAt: new Date().toISOString(),
+          requestId,
+          runId: question ? null : createId("run"),
+          threadId,
+        } as NotificationView);
+      });
+    await draw();
+    await notify();
+    expect(phone.show).not.toHaveBeenCalledWith(`task:${threadId}`, expect.anything());
+    phone.covered = true;
+    await draw();
+    const task = `com.opensteer.mobile:/deployments/${deploymentId}/threads/${threadId}`;
+    const deepLink = requestId ? `${task}?requestId=${requestId}` : task;
+    expect(presentWhen.mock.lastCall![0]({ data: { deepLink } })).toBe(false);
+    await notify();
+    const notices = phone.show.mock.calls.filter(([key]) => key === `task:${threadId}`);
+    expect(notices).toHaveLength(1);
+    const notice = notices[0]![1];
+    expect(notice).toMatchObject({
+      title: question ? "Input needed" : "Couldn’t finish",
+      action: { label: "Open task" },
+    });
+    act(() => notice.action!.run());
+    if (question) {
+      expect(phone.dispatch).toHaveBeenCalledExactlyOnceWith({
+        type: "RESET",
+        payload: {
+          index: 1,
+          routes: [home, { name: "Thread", params: { deploymentId, threadId, requestId } }],
+        },
+      });
+    } else {
+      // The task is already underneath. No route change will close the drawer for us.
+      expect(phone.dispatch).not.toHaveBeenCalled();
+    }
+    expect(phone.covered).toBe(false);
+    await draw();
+    expect(activate).toHaveBeenCalledOnce();
+    phone.show.mockClear();
+    await notify();
+    expect(phone.show).not.toHaveBeenCalledWith(`task:${threadId}`, expect.anything());
+  },
+);
 
 function createConnectedThread() {
   const seed = new MockHostClient({ latencyMs: 0, places: "absent" });

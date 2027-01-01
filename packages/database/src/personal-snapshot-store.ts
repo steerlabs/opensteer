@@ -17,7 +17,7 @@ import {
   type PersonalShellTask,
 } from "@opensteer/protocol/personal-sync";
 import { mainComputerStatus, readMainComputer } from "./main-computer-store.js";
-import { activeRunQueue, encodeOverlayCursor, overlayPage } from "./personal-overlay-store.js";
+import { encodeOverlayCursor, overlayPage } from "./personal-overlay-store.js";
 import { threadQueueView } from "./personal-queue-view.js";
 import { nodeSubjectView } from "./execution-nodes.js";
 import { clientSendKeyWireReserve } from "@opensteer/protocol/transcript";
@@ -349,10 +349,18 @@ export async function buildPersonalDetailSnapshot(
   };
   const requests = await overlayPage(tx, scope, address, "requests");
   const tools = await overlayPage(tx, scope, address, "tools", 10, 8 * 1024);
-  // The task's Runs serve both its top-level subagents and its queue: read once.
-  const activeRuns = root ? await activeRunQueue(tx, thread.id) : undefined;
-  const nodes = await overlayPage(tx, scope, address, "nodes", 10, 8 * 1024, undefined, activeRuns);
-  const queue = root ? await threadQueueView(tx, thread.id, state.sequence, activeRuns) : null;
+  // Reuse the queue's ordered Runs for top-level subagents, even when the queue is empty.
+  const queue = root ? await threadQueueView(tx, thread.id, state.sequence) : null;
+  const nodes = await overlayPage(
+    tx,
+    scope,
+    address,
+    "nodes",
+    10,
+    8 * 1024,
+    undefined,
+    queue?.queue.runs,
+  );
   const nodeSubject =
     scope.kind === "node" ? await nodeSubjectView(tx, thread.id, scope.nodeId) : undefined;
   return PersonalDetailSnapshotSchema.parse({

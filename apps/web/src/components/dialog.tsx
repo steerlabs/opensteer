@@ -1,12 +1,12 @@
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
-import { WindowLayer } from "./window-layer.js";
+import { observeVisualViewportKeyboardInset } from "./visual-viewport-keyboard.js";
+import { LayerDocument, WindowLayer } from "./window-layer.js";
 import { createContext, use, useEffect, useId, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icon.js";
 import { fromLivePage } from "../ui-utils.js";
 import { useReadFailed } from "./read-gate.js";
 
-const focusableSelector =
-  'iframe, summary, a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const focusableSelector = "iframe, summary, a[href], button, textarea, input, select, [tabindex]";
 
 interface DialogProps {
   /** Controls beside the close button, such as a ⋯ menu of the dialog's rarer actions. */
@@ -100,22 +100,52 @@ function DialogContent({
   large,
 }: Omit<DialogProps, "holdsSecret">) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  // In Safari the keyboard can pan the page as well as covering its bottom.
+  useEffect(() => {
+    const layer = dialogRef.current?.parentElement;
+    const view = layer?.ownerDocument.defaultView;
+    if (!layer || !view) return;
+    return observeVisualViewportKeyboardInset(view, (bottom) => {
+      const viewport = view.visualViewport;
+      const covered = viewport?.scale === 1 && viewport.height < view.innerHeight;
+      layer.toggleAttribute("data-keyboard", covered);
+      layer.style.top = covered ? `${Math.max(0, viewport.offsetTop)}px` : "";
+      layer.style.bottom = covered ? `${bottom}px` : "";
+      // The focused field may now be below the scrollable body's new bottom.
+      const field = layer.ownerDocument.activeElement;
+      if (covered && field?.closest(".dialog-layer") === layer)
+        field.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }, []);
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   // Read while the dialog first renders, before a field inside it takes focus.
+  const doc = use(LayerDocument) ?? document;
+  const active = doc.activeElement;
   const openerRef = useRef(
     returnFocusTo ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+      (doc.defaultView && active instanceof doc.defaultView.HTMLElement ? active : null),
   );
 
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
     const opener = openerRef.current;
     // A field that asked for focus (`autoFocus`) is where the person starts; a dialog with none
     // lands on its close button. A place of its own lands on itself instead: its first Tab
     // reaches its first control, and nothing in it is marked as chosen before the person chooses.
-    if (!dialogRef.current?.contains(document.activeElement))
-      (large ? dialogRef.current : closeRef.current)?.focus();
-    return () => opener?.focus();
+    if (!dialog.contains(doc.activeElement)) (large ? dialog : closeRef.current)?.focus();
+
+    // A step can remove its own focused control without re-rendering the dialog. A child
+    // opened in a separate window layer can also outlive the control that opened it.
+    const changes = new MutationObserver((records) => {
+      if (records.some((record) => record.removedNodes.length)) recoverDialogFocus(doc);
+    });
+    changes.observe(dialog, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      recoverDialogFocus(doc, opener);
+    };
   }, []);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) =>
@@ -151,7 +181,7 @@ function DialogContent({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
-        tabIndex={large ? -1 : undefined}
+        tabIndex={-1}
       >
         <header className="dialog__header">
           {!question ? null : "art" in question ? (
@@ -266,6 +296,16 @@ export function DialogFacts({ facts }: { readonly facts: readonly DialogFact[] }
   );
 }
 
+// A field, popover or other dialog that took focus keeps it. If the opener is gone or
+// can no longer take focus, the last layer in document order is the one still on top.
+function recoverDialogFocus(doc: Document, opener?: HTMLElement | null) {
+  if (doc.activeElement !== doc.body) return;
+  if (opener?.isConnected) opener.focus();
+  if (doc.activeElement !== doc.body) return;
+  const dialogs = doc.querySelectorAll<HTMLElement>(".dialog-layer > .dialog");
+  dialogs[dialogs.length - 1]?.focus({ preventScroll: true });
+}
+
 /**
  * A modal's keyboard: Escape closes it, and Tab stays inside it. Shared by
  * every overlay so they behave alike.
@@ -281,19 +321,24 @@ export function handleModalKeyDown(
     onClose();
     return;
   }
-  if (event.key !== "Tab" || !container) return;
+  if (event.key !== "Tab" || event.defaultPrevented || !container) return;
+  const active = container.ownerDocument.activeElement;
   const focusable = [...container.querySelectorAll<HTMLElement>(focusableSelector)].filter(
     (element) =>
+      element.tabIndex >= 0 &&
+      !element.matches(":disabled") &&
       !element.closest("[inert]") &&
-      (element.offsetParent !== null || element === document.activeElement),
+      // A link under a closed disclosure can have an offset parent but no visible box.
+      (element.checkVisibility?.({ visibilityProperty: true }) ??
+        (element.offsetParent !== null && !element.closest("details:not([open]) > :not(summary)"))),
   );
   if (focusable.length === 0) return;
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
+  if (event.shiftKey && (active === first || active === container)) {
     event.preventDefault();
     last?.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
+  } else if (!event.shiftKey && active === last) {
     event.preventDefault();
     first?.focus();
   }

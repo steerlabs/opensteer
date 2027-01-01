@@ -206,7 +206,7 @@ export function usePlacePicture(place: RunPlaceView | null) {
 /**
  * A Run place's picture, filling the frame it is put in. A page or Mac window draws the place's
  * media target (`RunPlaceView.target`) by the media viewer — a page's browser target, a window's
- * tab — with the Home's still of the tab standing in until a live picture is drawn. A phone's
+ * tab — with the Home's still of the tab standing in until the stream draws a picture. A phone's
  * screen shows on the display socket until phones move to the media plane: it is drawn by the
  * conversation's one decoder. It holds no watch of its own. It says whether it has pixels on
  * screen, which a newly drawn form lacks until its first picture arrives, and whether its picture
@@ -282,9 +282,9 @@ function useViewfinderContext() {
  * A place's live picture. A page's is fitted to the frame's width and panned so the task's
  * pointer stays in the middle third (eased, clamped to the picture's real overflow, still under
  * reduced motion), with the agents' cursors. A window's is drawn whole, and says why it shows no
- * live picture when it sleeps, its picture is withheld or failed. Until the media viewer draws the
- * target (or while it sleeps), the Home's still of the tab stands in, counted as a picture from
- * before; a withheld picture shows nothing, and its still leaves every screen of this client.
+ * live picture when it sleeps, its picture is withheld or failed. The Home's still stands in until
+ * the viewer draws a poster or a frame. A withheld picture shows nothing, and its still leaves
+ * every screen of this client.
  */
 function PlaceFinder({
   attempt,
@@ -338,8 +338,13 @@ function PlaceFinder({
   const status = viewerPictureStatus(snapshot);
   const view = mediaPictureView(status);
   const withheld = view.protectedReason !== null;
-  const drawn = withheld ? null : drawnMediaPicture(snapshot);
-  const painted = !withheld && (drawn !== null || still !== null);
+  // A poster already fills the canvas, but only a decoded frame can be live or locate a cursor.
+  const decoded = drawnMediaPicture(snapshot);
+  const poster = snapshot?.picture === "poster" ? snapshot.posterSize : null;
+  const drawn = withheld ? null : (decoded ?? poster);
+  const fallback = withheld || drawn ? null : still;
+  const picture = drawn ?? fallback;
+  const painted = picture !== null;
   // The Home dropped the still of a protected picture: the shared cache drops it too, so no form
   // of this tab, now or mounted later, draws it again.
   useEffect(() => {
@@ -366,9 +371,9 @@ function PlaceFinder({
   );
 
   // Only a form on screen says what is drawn: one put away would contradict the form shown.
-  const stale = drawn === null || status?.state !== "live";
-  const width = drawn?.width ?? (withheld ? undefined : still?.width);
-  const height = drawn?.height ?? (withheld ? undefined : still?.height);
+  const stale = decoded === null || view.stale;
+  const width = picture?.width;
+  const height = picture?.height;
   useEffect(() => {
     if (!enabled) return;
     reportRunPlacePicture(
@@ -426,7 +431,7 @@ function PlaceFinder({
         allowUpscale
         className={
           page
-            ? frame
+            ? drawn
               ? ""
               : "viewfinder__canvas--empty"
             : drawn && usable
@@ -450,11 +455,11 @@ function PlaceFinder({
     // The words stay whatever the conversation counts: a withheld picture says why it is gone.
     return (
       <span className="viewfinder__native">
-        {!drawn && still && !withheld ? (
+        {fallback ? (
           <img
             alt=""
             className={usable ? "place-canvas" : "place-canvas place-picture--gone"}
-            src={still.uri}
+            src={fallback.uri}
           />
         ) : null}
         {canvas}
@@ -479,10 +484,10 @@ function PlaceFinder({
         }
         ref={imageRef}
       >
-        {!frame && still ? (
+        {fallback ? (
           <img
             alt=""
-            src={still.uri}
+            src={fallback.uri}
             style={{ position: "absolute", top: 0, left: 0, width: "100%", display: "block" }}
           />
         ) : null}

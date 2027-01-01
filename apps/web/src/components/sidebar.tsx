@@ -174,6 +174,7 @@ import { useTabCloseLine, useTabCloser } from "./workspace/tab-closer.js";
 import { RowSubtitle } from "./action-line.js";
 import { TabGroupHeader, tabGroupStyle } from "./workspace/tab-group.js";
 import { TabMenu } from "./workspace/tab-menu.js";
+import { taskAhead } from "./workspace/task-ahead.js";
 import { RowMotion } from "./workspace/row-motion.js";
 import { SideSplit, useTabsHeight } from "./workspace/side-split.js";
 import { DoneLine, useQuietSeen } from "./workspace/done-line.js";
@@ -674,7 +675,8 @@ export function Sidebar({
       onCloseMobile();
       const path = navRef.current.threadPath(threadId);
       navRef.current.openConversation(
-        messageId ? path + "?messageId=" + encodeURIComponent(messageId) : path,
+        path,
+        messageId ? { messageId, fromSearch: true } : undefined,
       );
     },
     [onCloseMobile],
@@ -945,8 +947,9 @@ export function Sidebar({
   const groupInHand = openRow ? (openRow.pinned ? null : openRow.groupId) : writingIn;
   const openTone = workspace.work ? "open" : "filled";
   const taskRow = (listed: TaskRow, section: TaskSection | null = null) => {
-    // A lift holds the order, never what a row says: each row draws as it is now.
-    const row = directory.rows.get(listed.threadId) ?? listed;
+    // The drag measures its rows once. Keep those rows until release so a progress
+    // line appearing or disappearing cannot move a group away from its drop target.
+    const row = section ? listed : (directory.rows.get(listed.threadId) ?? listed);
     const isOpen = row.threadId === openRowThreadId;
     return (
       <TaskRowItem
@@ -1715,6 +1718,16 @@ function useReminderRefresh(active: boolean): number {
   return minute + resumeTick;
 }
 
+// When a reminder button disappears, keep the arrow keys in the menu without
+// handing a pending key press to the new action or time.
+function keepReminderMenuFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (button.ownerDocument.activeElement === button)
+      button.closest<HTMLElement>('[role="menu"]')?.focus({ preventScroll: true });
+  };
+}
+
 function TaskReminderPopover({
   anchor,
   at,
@@ -1794,6 +1807,7 @@ function TaskReminderPopover({
       {choices.map(({ until, label }) => (
         <button
           key={until}
+          ref={keepReminderMenuFocus}
           className="picker__row"
           type="button"
           role="menuitem"
@@ -1985,9 +1999,20 @@ const TaskRowItem = memo(function TaskRowItem({
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
       onKeyDown={sort ? (event) => sort.keyMove(event, threadId) : undefined}
-      onPointerDown={sort ? (event) => sort.press(event, threadId) : undefined}
-      onPointerEnter={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
-      onPointerLeave={() => highlight.set(null)}
+      onPointerDown={(event) => {
+        if (isCommittedPrimaryPress(event) && mainRef.current?.contains(event.target as Node))
+          taskAhead(hostClient).press(threadId, event.pointerType);
+        sort?.press(event, threadId);
+      }}
+      onPointerEnter={(event) => {
+        highlight.set({ placeKey: null, threadId, threadIds: [] });
+        if (!open && !editing && !event.buttons)
+          taskAhead(hostClient).near(threadId, event.pointerType);
+      }}
+      onPointerLeave={() => {
+        highlight.set(null);
+        taskAhead(hostClient).away();
+      }}
     >
       {editing ? (
         <ThreadTitleEditor
@@ -2090,6 +2115,9 @@ const TaskRowItem = memo(function TaskRowItem({
           {endsChat ? null : doneItem}
           {!row.done && !chat ? (
             <button
+              // A press already underway must never wake a newly arrived reminder.
+              key={row.snoozedUntil ?? "remind"}
+              ref={keepReminderMenuFocus}
               className="picker__row"
               role="menuitem"
               type="button"

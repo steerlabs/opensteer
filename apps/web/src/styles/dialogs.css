@@ -472,6 +472,26 @@ button.agent-row:hover,
     calc(var(--space-22) + env(safe-area-inset-left, 0px));
 }
 
+/* With the keyboard up, viewport units still include the covered part of the window.
+   Constrain the sheet to its visible layer and let the body scroll between the controls. */
+.dialog-layer[data-keyboard] {
+  container: keyboard-dialog / size;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.dialog-layer[data-keyboard] > .dialog {
+  max-height: 100%;
+}
+
+/* A header, a two-row footer and a touch field with safe-area padding need about
+   300px. Below that, let them scroll together instead of squeezing the field. */
+@container keyboard-dialog (height < 300px) {
+  .dialog:not(.dialog--large) {
+    display: block;
+    overflow-y: auto;
+  }
+}
+
 .dialog-scrim {
   position: absolute;
   inset: 0;

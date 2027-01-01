@@ -15,6 +15,7 @@ import {
 } from "../host/lifecycle.js";
 import { classifyClientFailure, unrefTimer, type ClientFailure } from "./operation-error.js";
 import { homeLeavingReasons, HostTransportError } from "./host-transport-error.js";
+import { connectionTimer, type ConnectionTimer } from "./connection-timer.js";
 
 export interface ClientScope {
   readonly authorityKey: string;
@@ -91,6 +92,7 @@ export interface ConnectionAttempt {
 export interface ConnectionLease {
   readonly closed: Promise<ClientFailure>;
   readonly liveness?: RealtimeLiveness;
+  /** Last frame on the monotonic clock (performance.now), independent of wall clock changes. */
   lastProgressAt?(): number;
   /** The last thing heard was a reply being written (`RealtimeLiveness.writingIdleMs`). */
   writing?(): boolean;
@@ -166,7 +168,8 @@ class SessionConnectionController implements ConnectionController {
   #probeAbort: AbortController | null = null;
   #probeFollowsNetwork = false;
   #lastProbeAt = 0;
-  #backgroundAt: number | null = null;
+  #connectedAt: ConnectionTimer | null = null;
+  #backgroundAt: ConnectionTimer | null = null;
   /** Why the Home is away, as it said when it went, for as long as that is believed. */
   #leaving: { readonly why: HomeLeaving; readonly end: ReturnType<typeof setTimeout> } | null =
     null;
@@ -356,10 +359,13 @@ class SessionConnectionController implements ConnectionController {
   }
   #cancel(clearScope = false, unreadable = false): void {
     if (this.#lease) {
+      // A handover or a long sleep can retire a live socket before it reports a failure.
+      if (this.#desired && !clearScope)
+        this.#reconnectingUntil = performance.now() + (this.#options.liveness?.reconnectingMs ?? 0);
       // Only a connection that lasted ends the slowing down. One that synced and failed at once, on a
       // frame this app cannot read, would otherwise be made again every fraction of a second. One that
       // ended any other way was no such failure.
-      const lasted = Date.now() - (this.#state.lastConnectedAt ?? 0) >= 10_000;
+      const lasted = this.#connectedAt !== null && this.#connectedAt.elapsedMs() >= 10_000;
       if (lasted) this.#attempt = 0;
       if (lasted || !unreadable) this.#unreadable = 0;
     }
@@ -390,12 +396,14 @@ class SessionConnectionController implements ConnectionController {
     lease?.close();
   }
   #restart(explicit: boolean): void {
-    if (!explicit && this.#unreadable > 0 && Date.now() < this.#retryNotBefore) {
+    if (!explicit && this.#unreadable > 0 && performance.now() < this.#retryNotBefore) {
       if (!this.#retry && !this.#suspended())
         this.#retry = setTimeout(() => {
           this.#retry = null;
           this.#restart(false);
-        }, this.#retryNotBefore - Date.now());
+        }, this.#retryNotBefore - performance.now());
+      // Returning to the foreground restarts the notice timer even if the retry must wait.
+      this.#waiting();
       return;
     }
     if (explicit) {
@@ -430,6 +438,7 @@ class SessionConnectionController implements ConnectionController {
       if (this.#lease === lease) return;
       this.#recovery++;
       this.#lease = lease;
+      this.#connectedAt = connectionTimer();
       this.#clearHold();
       this.#clearLeaving();
       this.#publish({
@@ -442,7 +451,7 @@ class SessionConnectionController implements ConnectionController {
         ...(this.#state.network === "offline" ? { network: "online" } : {}),
         ...(this.#state.asleep ? { asleep: false } : {}),
         readyRevision: this.#state.readyRevision + 1,
-        lastConnectedAt: Date.now(),
+        lastConnectedAt: this.#connectedAt.startedAt,
       });
       this.#scheduleIdleProbe();
       void lease.closed.then(
@@ -553,8 +562,6 @@ class SessionConnectionController implements ConnectionController {
       (!failure.retryable &&
         ((failure.provenance === "host" && ["forbidden", "not_found"].includes(failure.code)) ||
           failure.reason === "identity-mismatch"));
-    if (this.#lease && this.#state.phase === "ready")
-      this.#reconnectingUntil = Date.now() + (this.#options.liveness?.reconnectingMs ?? 0);
     const epoch = this.#state.epoch + 1;
     this.#cancel(accessLost, failure.reason === "unreadable-frame");
     if (!this.#desired || this.#state.epoch !== epoch) return;
@@ -583,7 +590,7 @@ class SessionConnectionController implements ConnectionController {
       phase: "recovering",
       network: this.#osNetwork,
       issue: this.#connectionIssue(
-        failure.kind === "transport" && Date.now() >= this.#reconnectingUntil,
+        failure.kind === "transport" && performance.now() >= this.#reconnectingUntil,
         this.#osNetwork,
       ),
       ...(explicit ? { showInterruption: true } : {}),
@@ -610,7 +617,7 @@ class SessionConnectionController implements ConnectionController {
         base * 2 ** Math.min(Math.max(this.#attempt++, this.#unreadable - 1), 16),
       ) *
       (0.5 + (this.#options.random ?? Math.random)() * 0.5);
-    this.#retryNotBefore = Date.now() + delay;
+    this.#retryNotBefore = performance.now() + delay;
     this.#retry = setTimeout(() => {
       this.#retry = null;
       this.#restart(false);
@@ -619,7 +626,7 @@ class SessionConnectionController implements ConnectionController {
   }
   #background(): void {
     if (this.#disposed) return;
-    this.#backgroundAt = Date.now();
+    this.#backgroundAt = connectionTimer();
     this.#clearHold();
     this.#publish({
       visibility: "background",
@@ -639,17 +646,19 @@ class SessionConnectionController implements ConnectionController {
   }
   #foreground(): void {
     if (this.#disposed) return;
-    const duration = Date.now() - (this.#backgroundAt ?? Date.now());
+    const background = this.#backgroundAt;
+    const trustMs = this.#options.lifecycle?.socketTrustWindowMs ?? socketTrustWindowMs;
+    // If the clock went back during suspension, even a short measured gap may hide a long sleep.
+    const expired =
+      trustMs !== Infinity &&
+      ((background?.elapsedMs() ?? 0) >= trustMs ||
+        (background !== null && Date.now() < background.startedAt));
     this.#backgroundAt = null;
     this.#recovery++;
-    if (Date.now() >= this.#retryNotBefore || this.#unreadable === 0) this.#attempt = 0;
+    if (performance.now() >= this.#retryNotBefore || this.#unreadable === 0) this.#attempt = 0;
     this.#publish({ visibility: "foreground" });
     if (!this.#desired || this.#state.phase === "blocked") return;
-    if (
-      this.#lease &&
-      !this.#lease.reconnectOnForeground?.() &&
-      duration < (this.#options.lifecycle?.socketTrustWindowMs ?? socketTrustWindowMs)
-    ) {
+    if (this.#lease && !this.#lease.reconnectOnForeground?.() && !expired) {
       this.#checkLease(false, true);
       this.#scheduleIdleProbe();
     } else this.#restart(false);
@@ -658,8 +667,11 @@ class SessionConnectionController implements ConnectionController {
     if (this.#options.idleProbes === false || this.#idle || !this.#lease || this.#suspended())
       return;
     const left = () => {
-      const last = Math.max(this.#lastProbeAt, this.#lease?.lastProgressAt?.() ?? Date.now());
-      return this.#idleMs() - (Date.now() - last);
+      const last = Math.max(
+        this.#lastProbeAt,
+        this.#lease?.lastProgressAt?.() ?? performance.now(),
+      );
+      return this.#idleMs() - (performance.now() - last);
     };
     // A reply may start meanwhile, which shortens the wait: looked at again by then.
     const writingIdleMs = (this.#lease.liveness ?? this.#options.liveness)?.writingIdleMs;
@@ -700,13 +712,13 @@ class SessionConnectionController implements ConnectionController {
       !force &&
       !followsNetwork &&
       lease.lastProgressAt &&
-      Date.now() - lease.lastProgressAt() < this.#idleMs()
+      performance.now() - lease.lastProgressAt() < this.#idleMs()
     )
       return;
     const probe = new AbortController();
     const aborted = () => probe.abort(controller.signal.reason);
     controller.signal.addEventListener("abort", aborted, { once: true });
-    const sentAt = Date.now();
+    const sentAt = performance.now();
     // A return to foreground or a network change is a moment the person is
     // waiting, so its probe keeps the short deadline; only a quiet socket's
     // routine probe gets the longer, weak-link allowance.
@@ -733,7 +745,7 @@ class SessionConnectionController implements ConnectionController {
         if (this.#controller === controller) {
           const unanswered =
             liveness?.sayWhenUnanswered === true &&
-            Date.now() - sentAt >= connectionInterruptionHoldMs;
+            performance.now() - sentAt >= connectionInterruptionHoldMs;
           if (this.#osNetwork === "offline") {
             this.#failed(classifyClientFailure(error), unanswered);
           } else if (this.#probeFollowsNetwork) {
@@ -754,7 +766,7 @@ class SessionConnectionController implements ConnectionController {
           this.#probeFollowsNetwork = false;
         }
       });
-    this.#lastProbeAt = Date.now();
+    this.#lastProbeAt = performance.now();
     this.#probe = pending;
     this.#probeAbort = probe;
   }

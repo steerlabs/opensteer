@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   approvedAppItemKey,
   BrowserPreferences,
@@ -325,7 +325,7 @@ vi.mock("react-native", async () => ({
     autoFocus?: boolean;
     accessibilityLabel: string;
     onChangeText: (text: string) => void;
-    onSubmitEditing: () => void;
+    onSubmitEditing: (event: { nativeEvent: { text: string } }) => void;
     value: string;
   }) => (
     <input
@@ -333,7 +333,11 @@ vi.mock("react-native", async () => ({
       aria-label={props.accessibilityLabel}
       onChange={(event) => props.onChangeText(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") props.onSubmitEditing();
+        if (event.key !== "Enter") return;
+        const text = event.currentTarget.value;
+        // Native can deliver the last change and Return together, before React renders again.
+        if (text !== props.value) props.onChangeText(text);
+        props.onSubmitEditing({ nativeEvent: { text } });
       }}
       value={props.value}
     />
@@ -352,6 +356,9 @@ const windowInfo = (windowId: typeof chosenWindow, title: string) => ({
 const field = "Search or enter website";
 let root: Root | null = null;
 let container: HTMLDivElement;
+beforeEach(() => {
+  state.routes = overTabs;
+});
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = null;
@@ -360,7 +367,6 @@ afterEach(async () => {
   vi.clearAllMocks();
   state.focused = true;
   state.android = false;
-  state.routes = overTabs;
 });
 async function setup(
   options: {
@@ -1160,6 +1166,38 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
   expect(w.host.browserPreferences.browserChoice).toEqual({ kind: "guest" });
 });
 
+it("renews the Guest computer choice when a correction arrives with Return", async () => {
+  const w = await setup({ guest: true });
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  const chosen = { kind: "profile", profileId: work.id } as const;
+  w.host.browserPreferences.pickBrowser(chosen);
+  await w.render();
+  await type("example.org/item/1");
+  await submit();
+  const choices = () => container.querySelector('[data-testid="search-guest-computers"]');
+  expect(choices()).not.toBeNull();
+
+  container.querySelector<HTMLInputElement>(`input[aria-label="${field}"]`)!.value =
+    "example.org/item/12";
+  await submit();
+  expect(w.open).toHaveBeenCalledTimes(2);
+  const url = "https://example.org/item/12";
+  expect(w.open).toHaveBeenLastCalledWith(
+    { guest: true, kind: "page", url, viewport: { width: 393, height: 852 } },
+    { typed: true },
+  );
+  expect(choices()).not.toBeNull();
+  await submit();
+  expect(w.open).toHaveBeenCalledTimes(2);
+  expect(state.dispatch).not.toHaveBeenCalled();
+
+  await press("Open as Guest on Mac mini");
+  expect(w.open).toHaveBeenCalledTimes(3);
+  expect(w.open.mock.calls[2]![0]).toMatchObject({ guest: true, computerId: w.app.machineId, url });
+  expect(state.dispatch).toHaveBeenCalledOnce();
+  expect(w.host.browserPreferences.browserChoice).toEqual(chosen);
+});
+
 it("lets go of a Guest computer choice on an edit or another profile", async () => {
   const w = await setup();
   const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
@@ -1340,6 +1378,33 @@ describe("a page's own address", () => {
       handed({ typed: false, url: "https://www.google.com/search?q=coffee%20near%20me" }),
     );
     expect(state.goBack).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "example.org/item/1"])(
+    "uses the last edit when it arrives with Return (previous edit %s)",
+    async (previous) => {
+      const { open } = await onAddress("Work");
+      if (previous !== null) await act(async () => typeInto(container, "Address", previous));
+      address().value = "example.org/item/12";
+      await enter();
+      expect(address().value).toBe("example.org/item/12");
+      expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+        handed({ typed: true, url: "https://example.org/item/12" }),
+      );
+      expect(state.goBack).toHaveBeenCalledOnce();
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stays put when the last deletion arrives with Return", async () => {
+    const { open } = await onAddress("Work");
+    await act(async () => typeInto(container, "Address", "a"));
+    address().value = "";
+    await enter();
+    expect(address().value).toBe("");
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.goBack).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -2307,6 +2372,33 @@ it("browses with what is online when the chosen profile's computer is offline, k
   expect(w.host.browserPreferences.browserChoice).toEqual({
     kind: "profile",
     profileId: travel.id,
+  });
+});
+
+it("opens the correction when its last edit and Return arrive while a page is opening", async () => {
+  const w = await setup();
+  await w.render();
+  await press("Work · Mac mini");
+  const first = Promise.withResolvers<Tab>();
+  w.open.mockReturnValueOnce(first.promise);
+  await type("example.org/first");
+  await submit();
+  expect(w.open).toHaveBeenCalledOnce();
+
+  container.querySelector<HTMLInputElement>(`input[aria-label="${field}"]`)!.value =
+    "example.org/last";
+  await submit();
+  expect(w.open).toHaveBeenCalledTimes(2);
+  const last = await openedTab(w.open);
+  expect(last.url).toBe("https://example.org/last");
+
+  await act(async () => first.resolve(await w.openTab(w.open.mock.calls[0]![0])));
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: { arrival: "card", deploymentId: "deployment", tabId: last.tabId },
+    },
   });
 });
 

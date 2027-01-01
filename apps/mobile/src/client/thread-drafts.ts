@@ -53,7 +53,7 @@ import { z } from "zod";
  * editors share this store, and their callbacks cannot outlive the app process.
  */
 
-/** What one message can hold: a draft cut shorter would be sent cut. */
+/** What can be combined into one message. Direct edits can still need shortening. */
 const maxDraftCharacters = messageTextPartMaxLength;
 const maxDraftAttachments = 10;
 /** The places one draft carries: every tab, app and phone a person would name in one message. */
@@ -62,6 +62,18 @@ export const maxDraftPlaces = 16;
 // on how many drafts a phone keeps. Drafts and messages share it: a write past
 // it is refused and the composer says so, rather than dropping an older draft.
 const maxDraftFileBytes = 10 * 1_024 * 1_024;
+
+// One UTF-16 code unit can take six bytes in JSON. Keep the space an entire
+// message of escaped characters could need, including both quotes. This also
+// leaves room to save ordinary pastes that need shortening before Send.
+const maxDraftTextBytes = 6 * maxDraftCharacters + 2;
+function oversizedPaste(text: string): boolean {
+  return (
+    text.length > maxDraftCharacters &&
+    (text.length > maxDraftTextBytes ||
+      new TextEncoder().encode(JSON.stringify(text)).byteLength > maxDraftTextBytes)
+  );
+}
 
 const DraftAttachmentsSchema = z
   .array(
@@ -80,7 +92,9 @@ const DraftAttachmentsSchema = z
   .max(maxDraftAttachments);
 const LegacyDraftSchema = z.strictObject({
   attachments: DraftAttachmentsSchema.optional(),
-  text: z.string().max(maxDraftCharacters),
+  // Disk reads are bounded by maxDraftFileBytes. In memory the draft can
+  // still hold a larger paste as the person adds files or shortens it.
+  text: z.string(),
   updatedAt: z.string().min(1).max(40),
 });
 /**
@@ -381,6 +395,8 @@ export interface ThreadDraftStore {
   ): { text: string; unsaved: boolean } | null;
   discardDictatedText(deploymentId: string, userId: string, threadId: string): Promise<void>;
   readDraft(deploymentId: string, userId: string, threadId: string): ThreadDraft | null;
+  isRestoring(deploymentId: string, userId: string, threadId: string): boolean;
+  holdRestore(deploymentId: string, userId: string, threadId: string): (() => void) | null;
   /** Hold the quote for this Send. Release later choices to the next draft on completion or cancellation. */
   holdReplyQuote(deploymentId: string, userId: string, threadId: string): (() => void) | null;
   /** The draft revision a send can claim. The claim itself waits for durability. */
@@ -408,8 +424,9 @@ export interface ThreadDraftStore {
     expected: DraftPick | undefined,
   ): Promise<void>;
   readDraftSummary(deploymentId: string, userId: string): DraftSummary;
-  /** True while words, a quote or places shown in this draft could not be written to disk. */
+  /** True immediately for an oversized paste, or if writing the draft to disk failed. */
   readDraftUnsaved(deploymentId: string, userId: string, threadId: string): boolean;
+  /** Accept the full input. A paste above the draft budget stays in memory with readDraftUnsaved set. */
   writeDraft(
     deploymentId: string,
     userId: string,
@@ -477,6 +494,8 @@ export function createThreadDraftStore(options: {
   readonly currentCopy?: (saved: string) => string;
 }): ThreadDraftStore {
   let drafts = new Map<string, ThreadDraft>();
+  // The last complete version on disk, including the files that go with its words.
+  let savedDrafts = drafts;
   let pending = new Map<string, TaskStartRecord>();
   let loaded: Promise<void> | null = null;
   let ready = false;
@@ -518,6 +537,9 @@ export function createThreadDraftStore(options: {
   // the revision being saved, bound to the login and handed to the outbox.
   type QuoteHold = { next?: Edit; saved: PromiseWithResolvers<void> };
   const quoteHolds = new Map<string, QuoteHold>();
+  // Home and Ask can show the same draft. Only a live Edit holds it: an outbox row
+  // can still say "restoring" after a failed write, when Edit needs to work again.
+  const restoring = new Set<string>();
   type Change = (
     nextDrafts: Map<string, ThreadDraft>,
     nextPending: Map<string, TaskStartRecord>,
@@ -672,6 +694,7 @@ export function createThreadDraftStore(options: {
       !drafts.has(entryKey) &&
       !pending.has(entryKey) &&
       !overlays.has(entryKey) &&
+      !restoring.has(entryKey) &&
       !summaryCounts.has(entryKey) &&
       !unsavedDictation.has(entryKey) &&
       !keyListeners.has(entryKey)
@@ -724,9 +747,8 @@ export function createThreadDraftStore(options: {
     notify(listeners);
   };
 
-  const draftIntent = (fields: DraftFields) =>
+  const draftIntentWithoutText = (fields: DraftFields) =>
     JSON.stringify([
-      fields.text,
       fields.quote?.messageId,
       fields.places ?? [],
       (fields.attachments ?? []).map((item) => item.localUri ?? item.attachmentId),
@@ -750,7 +772,10 @@ export function createThreadDraftStore(options: {
     if (nothingKept(nextFields)) nextDrafts.delete(entryKey);
     else {
       const before = nextDrafts.get(entryKey);
-      const same = before && draftIntent(draftFields(before)) === draftIntent(nextFields);
+      const same =
+        before &&
+        before.text === nextFields.text &&
+        draftIntentWithoutText(draftFields(before)) === draftIntentWithoutText(nextFields);
       const revision = same ? threadDraftRevision(before)! : globalThis.crypto.randomUUID();
       nextDrafts.set(
         DraftKeySchema.parse(entryKey),
@@ -783,9 +808,27 @@ export function createThreadDraftStore(options: {
     nextDrafts: ReadonlyMap<string, ThreadDraft>,
     nextPending: ReadonlyMap<string, TaskStartRecord>,
   ) => {
+    // Hold the entire oversized draft in memory. Every change, including
+    // attachments, uses the live draft. Other tasks save beside the previous
+    // complete version until the person shortens or discards these words.
+    const snapshot = new Map(nextDrafts);
+    let deferred = false;
+    for (const [key, draft] of nextDrafts) {
+      if (!oversizedPaste(draft.text)) continue;
+      deferred = true;
+      const saved = savedDrafts.get(key);
+      if (saved) snapshot.set(key, saved);
+      else snapshot.delete(key);
+    }
+    if (deferred) {
+      const changes = new Set<string>();
+      collectChanges(savedDrafts, snapshot, changes);
+      collectChanges(pending, nextPending, changes);
+      if (changes.size === 0) return;
+    }
     const bytes = new TextEncoder().encode(
       JSON.stringify({
-        drafts: Object.fromEntries(nextDrafts),
+        drafts: Object.fromEntries(snapshot),
         pending: Object.fromEntries(nextPending),
         schemaVersion: 4,
       }),
@@ -793,6 +836,7 @@ export function createThreadDraftStore(options: {
     if (bytes.byteLength > maxDraftFileBytes)
       throw new Error("Saved messages exceed this device’s storage limit.");
     await options.privateFiles.writeFileAtomic(options.filePath, bytes);
+    savedDrafts = snapshot;
   };
 
   const collectChanges = <Value>(
@@ -1035,6 +1079,7 @@ export function createThreadDraftStore(options: {
             if (localUris !== undefined)
               pending.set(entryKey, { ...message, localUris: localUris.map(moved) });
         }
+        savedDrafts = drafts;
         const hydrated = new Set([...drafts.keys(), ...pending.keys()]);
         const obsolete = new Map<
           string,
@@ -1235,6 +1280,7 @@ export function createThreadDraftStore(options: {
           outcome = "restored";
           return;
         }
+        if (held && oversizedPaste(held.text)) return;
         const recoveredSendKeys = [...(held?.recoveredSendKeys ?? []), entry.localId].slice(-40);
         const revision = threadDraftRevision(held ?? null);
         if (held && revision && draftSendKey(scope, target, revision) === entry.localId) {
@@ -1279,6 +1325,7 @@ export function createThreadDraftStore(options: {
           return;
         if (current?.quote && quotedMessageId && current.quote.messageId !== quotedMessageId)
           return;
+        const pick = held?.pick ?? sentPick(command, environmentId);
         const textShift = current?.text.trim() ? parts.body.length + 2 : 0;
         const rewindReturns = current?.rewindReturns?.map((item) =>
           item.textStart === item.textEnd
@@ -1304,7 +1351,7 @@ export function createThreadDraftStore(options: {
               : undefined),
           recoveredSendKeys,
           ...(rewindReturns?.length ? { rewindReturns } : {}),
-          pick: held?.pick ?? sentPick(command, environmentId),
+          pick: !start && command.freshContext ? { ...pick, freshContext: true } : pick,
           workspaceTarget: held?.workspaceTarget,
         });
         outcome = "restored";
@@ -1344,7 +1391,9 @@ export function createThreadDraftStore(options: {
         const limit =
           (patch.attachments?.length ?? 0) > maxDraftAttachments
             ? "draft-files-full"
-            : (patch.text?.length ?? 0) > maxDraftCharacters
+            : patch.text !== undefined &&
+                (patch.text.length > maxDraftCharacters ||
+                  (current && oversizedPaste(current.text)))
               ? "draft-text-full"
               : null;
         if (limit)
@@ -1442,6 +1491,18 @@ export function createThreadDraftStore(options: {
       return readVisibleDraft(deploymentId, userId, threadId);
     },
 
+    isRestoring: (deploymentId, userId, threadId) =>
+      restoring.has(key(deploymentId, userId, threadId)),
+    holdRestore(deploymentId, userId, threadId) {
+      const entryKey = key(deploymentId, userId, threadId);
+      if (restoring.has(entryKey)) return null;
+      restoring.add(entryKey);
+      publish(new Set([entryKey]));
+      return () => {
+        restoring.delete(entryKey);
+        publish(new Set([entryKey]));
+      };
+    },
     holdReplyQuote(deploymentId, userId, threadId) {
       const entryKey = key(deploymentId, userId, threadId);
       if (quoteHolds.has(entryKey)) return null;
@@ -1462,7 +1523,8 @@ export function createThreadDraftStore(options: {
       const login = clientScopeKey(scope)!;
       return mutate((nextDrafts) => {
         const draft = nextDrafts.get(entryKey);
-        if (!draft || threadDraftRevision(draft) !== revision) throw changedTaskDraft();
+        if (!draft || threadDraftRevision(draft) !== revision || oversizedPaste(draft.text))
+          throw changedTaskDraft();
         assertDraftLogin(draft.replyScope, login);
         nextDrafts.set(entryKey, DraftSchema.parse({ ...draft, revision, replyScope: login }));
       });
@@ -1528,7 +1590,9 @@ export function createThreadDraftStore(options: {
     },
 
     readDraftUnsaved(deploymentId, userId, threadId): boolean {
-      return unsaved.has(key(deploymentId, userId, threadId));
+      const entryKey = key(deploymentId, userId, threadId);
+      const text = overlays.get(entryKey)?.text?.patch.text ?? drafts.get(entryKey)?.text;
+      return unsaved.has(entryKey) || (text !== undefined && oversizedPaste(text));
     },
 
     writePick(deploymentId, userId, threadId, pick, expected) {
@@ -1541,13 +1605,7 @@ export function createThreadDraftStore(options: {
 
     async writeDraft(deploymentId, userId, threadId, text, writeOptions): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      await saveEdit(
-        "text",
-        entryKey,
-        userId,
-        { text: text.slice(0, maxDraftCharacters) },
-        writeOptions?.debounce === true,
-      );
+      await saveEdit("text", entryKey, userId, { text }, writeOptions?.debounce === true);
     },
 
     async writeDraftAttachments(

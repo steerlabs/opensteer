@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { countRenders } from "./render-count.test-support.js";
 import { act } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { placeList } from "@opensteer/client/host";
 import {
   client,
@@ -102,4 +102,47 @@ it("updates memoized TaskRowItem link hrefs when switching tabs or toggling Talk
   const backToWorkHref = taskLink().getAttribute("href") ?? "";
   expect(backToWorkHref).toContain(`panel=browser`);
   expect(backToWorkHref).toContain(`tab=${first!.key}`);
+});
+
+it("a task the pointer rests on is read before it is pressed, and crossing the list reads none", async () => {
+  await mount("/");
+  act(() => void client.scriptPlaces());
+  await settle(100);
+  const rows = [...document.querySelectorAll<HTMLElement>(".side-task[data-thread-id]")];
+  expect(rows.length).toBeGreaterThan(2);
+  const read = vi.fn();
+  Object.assign(client, { prefetchThread: read });
+  const point = (row: HTMLElement, type: "pointerover" | "pointerout") =>
+    act(
+      () => void row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" })),
+    );
+  point(rows[0]!, "pointerover");
+  point(rows[0]!, "pointerout");
+  point(rows[1]!, "pointerover");
+  expect(read).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(rows[1]!.dataset.threadId));
+});
+
+it("scrolling a task link by touch never prefetches it", async () => {
+  await mount("/");
+  act(() => void client.scriptPlaces());
+  await settle(100);
+  const row = element(".side-task[data-thread-id] .side-task__main:not([aria-current])");
+  const read = vi.fn();
+  Object.assign(client, { prefetchThread: read });
+  for (const type of ["pointerover", "pointerdown", "pointercancel", "pointerout"]) {
+    act(
+      () =>
+        void row.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerType: "touch",
+            button: 0,
+            isPrimary: true,
+          }),
+        ),
+    );
+  }
+  await settle(100);
+  expect(read).not.toHaveBeenCalled();
 });

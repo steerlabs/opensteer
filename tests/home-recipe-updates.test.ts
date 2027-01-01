@@ -5,6 +5,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -200,7 +201,13 @@ compose() {
   esac
 }
 ${dockerStub(work, log)}
-df() { printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\nstand-in 100000 1 %s 1%% /\\n' "$(cat "${join(work, "free")}")"; }
+# Keep bounded disk checks on the same stand-ins as the preflight.
+timeout() { if [[ $2 == docker || $2 == df ]]; then shift; "$@"; else command timeout "$@"; fi; }
+df() {
+  local disk=docker
+  if [[ \${!#} == "$home_dir" ]]; then disk=home; fi
+  printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\nstand-in 100000 1 %s 1%% /\\n' "$(cat "${work}/$disk-free")"
+}
 eval "real_$(declare -f start_pod)"
 start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
 run_release() {
@@ -308,7 +315,8 @@ beforeEach(() => {
   mkdirSync(join(home, "releases", "1.2.4-stray0"));
   // On this machine: A's images, and room for more.
   writeFileSync(join(work, "present"), `${[...Object.values(images("a")), postgres].join("\n")}\n`);
-  writeFileSync(join(work, "free"), "50000");
+  writeFileSync(join(work, "docker-free"), "50000");
+  writeFileSync(join(work, "home-free"), "50000");
   // systemd stood in for: the Home's main unit is active unless work/main-state says otherwise.
   writeFileSync(
     join(work, "systemctl"),
@@ -609,10 +617,32 @@ it.each([
     "there is no room for the release's images",
     () => {
       pinned(release("B"));
-      writeFileSync(join(work, "free"), "2000");
+      writeFileSync(join(work, "docker-free"), "2000");
     },
     "",
     "There is not enough room on this machine for the release. Nothing was changed.",
+  ],
+  [
+    "there is no room for the images of its own browser",
+    () => {
+      for (const marker of ["personal-linux", "own-browser"]) writeFileSync(join(home, marker), "");
+      pinned(release("B"));
+      writeFileSync(join(work, "docker-free"), "5300");
+    },
+    "",
+    "Docker's disk has 5300 MiB free",
+  ],
+  [
+    "the new images left Docker's disk full",
+    () => pinned(release("B", { duringPrepare: `echo 511 > "${work}/docker-free"` })),
+    "",
+    "There is not enough room to switch releases. Nothing was stopped.",
+  ],
+  [
+    "Docker's free space is unknown after an online copy",
+    () => pinned(release("B", { duringPrepare: `echo unknown > "${work}/docker-free"` })),
+    "same_migrations() { return 0; }",
+    "Docker's free disk could not be read.",
   ],
   [
     "the installer holds a file its release does not list, such as the Home's own state",
@@ -638,6 +668,19 @@ it.each([
   expect(result.stderr).toContain(says);
   untouched();
   expect(data()).toBe(before);
+});
+
+it.each([
+  [4600, false],
+  [6000, true],
+] as const)("updates with %i MiB for images and 512 MiB left to switch", (free, ownBrowser) => {
+  writeFileSync(join(home, "personal-linux"), "");
+  if (ownBrowser) writeFileSync(join(home, "own-browser"), "");
+  writeFileSync(join(work, "docker-free"), String(free));
+  pinned(release("B", { duringPrepare: `echo 512 > "${work}/docker-free"` }));
+  const result = update(newer);
+  expect(result.status, result.stderr).toBe(0);
+  expect(current()).toMatch(/^releases\/1\.2\.4-/u);
 });
 
 it("says nothing was changed when the switch's record fails, and leaves no record a start would act on", () => {
@@ -819,6 +862,7 @@ function candidate(standIns = "") {
            esac
          }
          ${dockerStub(work, log)}
+         df() { printf 'header\\nfs 100000 1 50000\\n'; }
          sync() { :; } # macOS syncs every disk at each call; when a release flushes is its own test
          check_release_stamps() { :; }
          same_migrations() { :; }
@@ -1119,6 +1163,87 @@ function oldSplitIn(release: string) {
 
 const sourceFiles = () =>
   Object.fromEntries(releaseFiles.map((file) => [file, readFileSync(join(source, file), "utf8")]));
+
+function olderUpdater(free: number, cost: number) {
+  // The installed updater budgeted 4600 MiB even with its own browser and
+  // never checked Docker's disk again. Only the candidate has the new checks.
+  appendFileSync(
+    join(home, "current", "common.sh"),
+    `
+    release_image_mib() { echo 4600; }
+    eval "real_$(declare -f room_on_docker_disk)"
+    room_on_docker_disk() { [[ $1 == 512 ]] || real_room_on_docker_disk "$@"; }
+  `,
+  );
+  for (const marker of ["personal-linux", "own-browser"]) writeFileSync(join(home, marker), "");
+  pinned(sourceFiles());
+  writeFileSync(join(work, "docker-free"), String(free));
+  return `
+    eval "old_$(declare -f compose)"
+    compose() {
+      old_compose "$@"
+      if [[ $1 == pull ]] && ! images_present 2>/dev/null; then
+        local left=$(($(cat "${work}/docker-free") - ${cost}))
+        ((left >= 0)) || return 1
+        echo "$left" > "${work}/docker-free"
+        sed -n 's/^OPENSTEER_HOME_[A-Z_]*_IMAGE=//p' "$release_dir/images.env" >> "${work}/present"
+      fi
+    }
+    check_release_stamps() { :; }
+    same_migrations() { :; }
+    gate_release() { :; }
+  `;
+}
+
+it.each([
+  [5300, 5304, false],
+  [5600, 5304, false],
+  [6000, 5704, true],
+] as const)(
+  "protects an older updater with %i MiB free and no migration trial",
+  (free, cost, pull) => {
+    const result = update(newer, "scheduled-update", undefined, olderUpdater(free, cost));
+    expect(said().includes("compose pull")).toBe(pull);
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(result.stderr).toContain(`Docker's disk has ${pull ? free - cost : free} MiB free`);
+    expect(said()).not.toMatch(/compose stop|pg_dump/u);
+    untouched();
+  },
+);
+
+it.each([
+  ["recipe only", 512],
+  ["already staged", 4600],
+  ["exact fit", 6000],
+] as const)("lets an older updater switch with %s starting at %i MiB free", (scenario, free) => {
+  if (scenario === "recipe only") runsImagesB();
+  if (scenario === "already staged") {
+    appendFileSync(join(work, "present"), Object.values(images("b")).join("\n") + "\n");
+  }
+  const result = update(newer, "scheduled-update", undefined, olderUpdater(free, 5488));
+  expect(result.status, result.stderr).toBe(0);
+  expect(current()).toMatch(/^releases\/1\.2\.4-/u);
+});
+
+it("lets an older updater reuse its pulled images for a stopped retry", () => {
+  const result = update(
+    newer,
+    "update",
+    undefined,
+    olderUpdater(6000, 5304) +
+      `
+    source "$release_dir/backup.sh"
+    retry_failed=true
+    same_migrations() { return 1; }
+    awk() { if [[ \${!#} == /proc/meminfo ]]; then echo 1000; else command awk "$@"; fi; }
+    stat() { if [[ \${!#} == */volumes ]]; then echo 2; else echo 1; fi; }
+    trial_release() { echo stopped-trial >> "${log}"; }
+  `,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(said(), result.stderr).toMatch(/compose stop[\s\S]*stopped-trial/u);
+  expect(current()).toMatch(/^releases\/1\.2\.4-/u);
+});
 
 it("keeps a rollback when the older release finishes it with its own recovery code", () => {
   const { back, b } = rollBackToA("finish_switch() { kill -KILL $BASHPID; }");
@@ -1909,6 +2034,36 @@ it.each([false, true])(
   },
 );
 
+it("applies log rotation to a running Home and its database when only the recipe changes", () => {
+  runsImagesB();
+  writeFileSync(join(home, "personal-linux"), "");
+  const old = inCurrent("compose.yaml").replace(/^  logging:\n(?:    .*\n)+/mu, "");
+  writeFileSync(join(home, "current", "compose.yaml"), old);
+  const result = offlineCheck(
+    "return 1",
+    `
+    same_migrations() { :; }
+    start_pod() { real_start_pod "$@"; }
+    prepare_runner_apparmor() { :; }
+    host_pid() { echo 42; }
+    apply_firewall() { :; }
+    check_firewall() { :; }
+    pod_healthy() { :; }
+    readlink() { if [[ $1 == /proc/* ]]; then echo 'net:[1]'; else command readlink "$@"; fi; }
+  `,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Same images, another recipe");
+  expect(inCurrent("compose.yaml")).toContain("max-size:");
+  expect(readFileSync(join(home, "previous", "compose.yaml"), "utf8")).toBe(old);
+  // The old recipe removes the other services. The new one must let Compose recreate PostgreSQL.
+  expect(said()).toContain(
+    "compose down host gateway runner browser-runtime browser-egress channel-runtime",
+  );
+  const release = current().slice("releases/".length);
+  expect(said()).toContain(`compose up -d --pull never postgres host (${release})`);
+});
+
 it("refuses the stopped copy if a Cloud Computer writer is still present", () => {
   writeFileSync(join(home, "personal-linux"), "");
   const result = offlineCheck(
@@ -2037,7 +2192,7 @@ it("reads a self-hosted Home's feed from config.env, and a line it cannot read i
 });
 
 it("does not remember a release whose switch failed for another reason than its gate", () => {
-  pinned(release("B"));
+  pinned(release("B", { duringPrepare: `echo 4000 > "${work}/docker-free"` }));
   const result = update(newer, "scheduled-update", undefined, "switch_link() { return 1; }");
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("The switch to 1.2.4 failed before it was made");
@@ -2045,6 +2200,9 @@ it("does not remember a release whose switch failed for another reason than its 
   expect(current()).toBe(`releases/${running}`);
   expect(said()).toContain(`start_pod (${running})`);
   expect(existsSync(join(home, "update.failed"))).toBe(false);
+  expect(result.stderr).toContain(
+    "Docker's disk has 4000 MiB free. The next update with new images needs 4600 MiB.",
+  );
 });
 
 it("remembers every release that failed here, keeping the first one's line and dump", () => {
@@ -2057,6 +2215,55 @@ it("remembers every release that failed here, keeping the first one's line and d
   expect(lines).toHaveLength(2);
   expect(`${lines[0]}\n`).toBe(firstLine);
   expect(readFileSync(join(failed, "database.dump"), "utf8")).toBe("pre-migration dump\n");
+});
+
+it("warns at rollback when the next update with new images would run out of room", () => {
+  const rejected = (left: number) => ({
+    duringPrepare: `echo ${left} > "${work}/docker-free"`,
+    gate: 1,
+  });
+  pinned(release("B", rejected(4600)));
+  const first = update(newer);
+  expect(first.stderr).toContain("The update was rolled back.");
+  expect(first.stderr).not.toContain("next update with new images");
+
+  pinned(release("C", rejected(4000)), "1.2.5");
+  const second = update({ version: "1.2.5", images: images("c") });
+  expect(second.stderr).toContain("The update was rolled back.");
+  expect(lastUpdate()).toMatchObject({ result: "rolled-back", toVersion: "1.2.5" });
+  const before = said();
+  pinned(release("D"), "1.2.6");
+  const blocked = update({ version: "1.2.6", images: images("d") });
+  expect(blocked.stderr).toContain("Docker's disk has 4000 MiB free. This step needs 4600 MiB.");
+  expect(said()).toBe(before);
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("docker image rm");
+  expect(second.stderr).toContain(
+    "Docker's disk has 4000 MiB free. The next update with new images needs 4600 MiB.",
+  );
+  expect(second.stderr).toContain(`expand the filesystem containing ${work}`);
+});
+
+it("warns after a rejected trial using the Home's own image budget", () => {
+  for (const marker of ["personal-linux", "own-browser"]) writeFileSync(join(home, marker), "");
+  pinned(release("B", { duringPrepare: `echo 5300 > "${work}/docker-free"`, prepare: 78 }));
+  const result = update(newer);
+  expect(result.status).not.toBe(0);
+  expect(lastUpdate()).toMatchObject({ result: "failed", toVersion: "1.2.4" });
+  expect(said()).not.toMatch(/compose down|docker image rm/u);
+  expect(result.stderr).toContain(
+    "Docker's disk has 5300 MiB free. The next update with new images needs 6000 MiB.",
+  );
+  expect(result.stderr).toContain("Keep images, releases and backups");
+});
+
+it("keeps the rollback result without a space warning when the disk check times out", () => {
+  pinned(release("B", { duringPrepare: `echo 4000 > "${work}/docker-free"`, gate: 1 }));
+  const result = update(newer, "scheduled-update", undefined, "timeout() { return 124; }");
+  expect(result.stderr).toContain("The update was rolled back.");
+  expect(result.stderr).not.toContain("next update with new images");
+  expect(lastUpdate()).toMatchObject({ result: "rolled-back", toVersion: "1.2.4" });
+  expect(said()).toContain(`start_pod (${running})`);
 });
 
 /** B is this checkout's code, its preparation and gate stood in for: after the switch, its own code owns the Home. */
@@ -2298,7 +2505,7 @@ it.each([
 });
 
 it("checks the room left for a stopped copy after pulling the images", () => {
-  pinned(release("B", { duringPrepare: `echo 128 > "${work}/free"` }));
+  pinned(release("B", { duringPrepare: `echo 128 > "${work}/home-free"` }));
   const result = update(newer);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("128 MiB free");
@@ -3051,7 +3258,7 @@ it.each([
     eval "normal_$(declare -f docker)"
     docker() {
       if [[ $1 == inspect && \${!#} == candidate-host ]]; then
-        ${problem === "disk" ? `echo 0 > "${work}/free"` : ""}
+        ${problem === "disk" ? `echo 0 > "${work}/docker-free"` : ""}
         echo '${JSON.stringify(inspection)}'
       elif [[ $1 == image && $2 == inspect && $3 == --format ]]; then echo '${image}'
       else normal_docker "$@"; fi

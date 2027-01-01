@@ -4,6 +4,7 @@ import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import { commandHolds, type CommandHolder } from "@opensteer/database";
 import { commandSchemaVariants } from "@opensteer/protocol";
 import { commandRow, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
+import { subschemasOf } from "@opensteer/shared/advertisedJsonSchema";
 import { z } from "zod";
 import type { AgentCaller } from "./agent-caller.js";
 
@@ -37,6 +38,21 @@ export function commandInputSchemas(
     }
     return schema;
   });
+}
+
+// Command details go to the caller, not a provider's tool validator. Keep constraints on
+// values the caller writes. Only opaque IDs are copied verbatim from the listed sources.
+export function compactCommandInput(schema: Record<string, unknown>) {
+  delete schema.$schema;
+  const pattern = schema.pattern;
+  if (typeof pattern === "string") {
+    const suffix = pattern.match(/^\^[a-z]+_(.*)$/u)?.[1];
+    if (suffix === "[0-9a-f-]{36}$" || suffix?.startsWith("[0-9a-f]{8}-[0-9a-f]{4}-"))
+      delete schema.pattern;
+  }
+  for (const child of subschemasOf(schema))
+    if (child && typeof child === "object") compactCommandInput(child as Record<string, unknown>);
+  return schema;
 }
 
 export const unsupportedCommand = () =>

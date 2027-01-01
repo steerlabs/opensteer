@@ -1006,6 +1006,189 @@ test("a browser that starts on what it saved gives way to the company's page at 
   }
 });
 
+test("a login-bound start shows the open task's saved words in the same update as the list", async () => {
+  const { cache } = await savedCache();
+  const load = vi.spyOn(cache, "load");
+  const { client, order } = warmClient(cache, () => {}, immediate);
+  client.activateThread(threadId);
+  const words: number[] = [];
+  const stop = client.subscribe(() => {
+    if (client.getSnapshot().tasks?.entries.length)
+      words.push(client.getThreadTranscript(threadId)!.getSnapshot().entries.length);
+  });
+  try {
+    await vi.waitFor(() => expect(words.length).toBeGreaterThan(0));
+    expect(words[0]).toBe(1);
+    await vi.waitFor(() =>
+      expect(client.getThreadTranscript(threadId)!.getSnapshot().savedStateRead).toBe(true),
+    );
+    expect(load.mock.calls.filter(([scope]) => scope.scopeKey !== "tabs")).toHaveLength(1);
+    expect(order).toEqual([]);
+  } finally {
+    stop();
+    client.dispose();
+  }
+});
+
+test.each(["viewerId", "deploymentId", "epoch"] as const)(
+  "the first list never shows a task saved for another %s",
+  async (field) => {
+    const { cache } = await savedCache();
+    const stream = new ScopedPersonalStream(
+      {
+        ...cache,
+        async load(key) {
+          const held = await cache.load(key);
+          if (held?.kind !== "detail") throw new Error("Missing fixture detail");
+          const mismatch = { [field]: crypto.randomUUID() };
+          return {
+            ...held,
+            scope: { ...held.scope, ...mismatch },
+            cursor: { ...held.cursor, ...mismatch },
+          };
+        },
+      },
+      undefined,
+      deploymentId,
+      undefined,
+      undefined,
+      "immediate",
+    );
+    stream.select(threadScope);
+    const detail = stream.detail(threadScope);
+    const seen: number[] = [];
+    const stop = detail.transcript.subscribe(() =>
+      seen.push(detail.transcript.getSnapshot().items.size),
+    );
+    try {
+      await stream.restore();
+      expect(stream.shell.getSnapshot().tasks.has(threadId)).toBe(true);
+      expect(seen.every((count) => count === 0)).toBe(true);
+      expect(detail.transcript.getSnapshot().snapshot).toBeNull();
+    } finally {
+      stop();
+      stream.clear(false);
+    }
+  },
+);
+
+test("clearing the viewer while the task is read fences both the saved list and the words", async () => {
+  const { cache } = await savedCache();
+  const stream = new ScopedPersonalStream(
+    {
+      ...cache,
+      async load(key) {
+        const held = await cache.load(key);
+        await cache.removeViewer({ deploymentId, viewerId });
+        return held;
+      },
+    },
+    undefined,
+    deploymentId,
+    undefined,
+    undefined,
+    "immediate",
+  );
+  stream.select(threadScope);
+  await stream.restore();
+  expect(stream.shell.getSnapshot().snapshot).toBeNull();
+  expect(stream.detail(threadScope).transcript.getSnapshot().snapshot).toBeNull();
+  stream.clear(false);
+});
+
+test("a task read that outlives the saved list cannot publish after viewer removal", async () => {
+  const { cache } = await savedCache();
+  const gate = Promise.withResolvers<void>();
+  const stream = new ScopedPersonalStream(
+    {
+      ...cache,
+      async load(key) {
+        const held = await cache.load(key);
+        await gate.promise;
+        return held;
+      },
+    },
+    undefined,
+    deploymentId,
+    undefined,
+    undefined,
+    "immediate",
+  );
+  stream.select(threadScope);
+  try {
+    await vi.waitFor(() => expect(stream.shell.getSnapshot().tasks.has(threadId)).toBe(true));
+    await cache.removeViewer({ deploymentId, viewerId });
+    gate.resolve();
+    await stream.restore();
+    expect(stream.detail(threadScope).transcript.getSnapshot().snapshot).toBeNull();
+  } finally {
+    stream.clear(false);
+  }
+});
+
+test.each([0, 5])(
+  "the list appears after %i ms of tab storage even when the open task takes 80 ms",
+  async (tabsMs) => {
+    const { cache } = await savedCache();
+    vi.useFakeTimers();
+    const tabs = Promise.withResolvers<void>();
+    const words = Promise.withResolvers<void>();
+    const stream = new ScopedPersonalStream(
+      {
+        ...cache,
+        async load(key) {
+          await (key.scopeKey === "tabs" ? tabs : words).promise;
+          return cache.load(key);
+        },
+      },
+      undefined,
+      deploymentId,
+      undefined,
+      undefined,
+      "immediate",
+      tabsMs ? { saved: () => null, restore: () => {} } : undefined,
+    );
+    stream.select(threadScope);
+    const detail = stream.detail(threadScope);
+    try {
+      await vi.advanceTimersByTimeAsync(tabsMs);
+      tabs.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stream.shell.getSnapshot().tasks.has(threadId)).toBe(true);
+      expect(detail.transcript.getSnapshot().items.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(80 - tabsMs);
+      words.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(detail.transcript.getSnapshot().items.size).toBe(1);
+    } finally {
+      stream.clear(false);
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("a slow read of the open task's saved words does not hold the saved list back", async () => {
+  const { cache } = await savedCache();
+  const gate = Promise.withResolvers<void>();
+  const load = vi.fn(async (scope: Parameters<PersonalStreamCache["load"]>[0]) => {
+    if (scope.scopeKey !== "tabs") await gate.promise;
+    return cache.load(scope);
+  });
+  const { client } = warmClient({ ...cache, load }, () => {}, immediate);
+  client.activateThread(threadId);
+  try {
+    await vi.waitFor(() => expect(client.getSnapshot().tasks?.entries).toHaveLength(1));
+    const transcript = client.getThreadTranscript(threadId)!;
+    expect(transcript.getSnapshot().entries).toEqual([]);
+    gate.resolve();
+    await vi.waitFor(() => expect(transcript.getSnapshot().entries).toHaveLength(1));
+    // The read already under way served both.
+    expect(load.mock.calls.filter(([scope]) => scope.scopeKey !== "tabs")).toHaveLength(1);
+  } finally {
+    client.dispose();
+  }
+});
+
 test("a login-bound start shows the shell and observed details without opening a socket or reading the Host", async () => {
   const { cache } = await savedCache();
   const shell = (await cache.latestShell())!;
@@ -1034,7 +1217,7 @@ test("a login-bound start shows the shell and observed details without opening a
   const missing = createId("thread");
   const release = client.observeThread(missing);
   try {
-    expect(latestShell).toHaveBeenCalledExactlyOnceWith(deploymentId);
+    expect(latestShell).toHaveBeenCalledExactlyOnceWith(deploymentId, expect.any(Function));
     await vi.waitFor(() => expect(client.getSnapshot().tasks?.entries).toHaveLength(1));
     expect(client.getSnapshot()).toMatchObject({
       user: session.user,

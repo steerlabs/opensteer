@@ -359,11 +359,11 @@ export class HostedCdp {
       socket.readyState !== WebSocket.OPEN ||
       this.#pending.size >= standardCdpMaxPending
     )
-      throw lost();
+      throw raisedBeforeEffect(lost());
     const id = ++this.#next;
     const frame = JSON.stringify({ id, method, params, sessionId });
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
-      throw lost();
+      throw raisedBeforeEffect(lost());
     const pending: Pending = {
       ...Promise.withResolvers<unknown>(),
       mayHaveEffect,

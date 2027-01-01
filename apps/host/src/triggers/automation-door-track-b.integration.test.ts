@@ -20,7 +20,7 @@ import { expect, vi } from "vitest";
 import type { AdministrationService } from "../administration/administration-service.js";
 import { personActor } from "../commands/actor.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
-import { CommandRequestService } from "../commands/requests.js";
+import { CommandRequestService, type ProposerLineageKey } from "../commands/requests.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { AdministrationToolHandlers } from "../mcp/handlers/administration.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
@@ -822,5 +822,352 @@ describeStore("Track B: automation commands through the one door (brief section 
         operationKey: "cmd-door-outside",
       }),
     ).rejects.toMatchObject({ code: "not_found", message: commandNotFoundMessage });
+  });
+
+  it("shows the owner-authority sentence only when a connected agent changes, runs, reschedules, or activates the person's automation", async ({
+    storeFixture,
+  }) => {
+    const {
+      f,
+      database,
+      store,
+      triggerStore,
+      triggers,
+      commandRequests,
+      handlers,
+      approveRequest,
+    } = await setup(storeFixture, "approval-required");
+    const connections = new AgentConnectionStore(database);
+    const makeConnection = async (label: string, accessMode: ThreadAccessMode) => {
+      const record = await connections.create({
+        userId: f.userId,
+        label,
+        clientName: label,
+        accessMode,
+        resource: "https://track-b.opensteer.test/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(record.id, { accessHash: `hash-${label}-${randomUUID()}` });
+      return {
+        id: record.id,
+        grantRevision: record.grantRevision,
+        caller: {
+          kind: "connection",
+          key: `connection:${record.id}`,
+          connectionId: record.id,
+          userId: f.userId as UserId,
+          accessMode,
+          grant: { scope: "everything" as const },
+        } as unknown as AgentCaller,
+      };
+    };
+
+    const conn = await makeConnection("Everything agent", "full-access");
+
+    // Person's automation (originConnectionId === null).
+    const personal = await triggers.create(
+      {
+        anchorThreadId: f.threadId,
+        idempotencyKey: "person-auto-words",
+        name: "Personal automation",
+        ownerId: f.userId,
+        script,
+        source: {
+          kind: "schedule",
+          schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+        },
+      },
+      null,
+    );
+    const personalId = personal.trigger.id;
+    let personalRev = personal.trigger.currentRevisionId!;
+
+    // Connected agent's own automation (originConnectionId === conn.id).
+    const ownTask = await storeFixture.startRunFixture("conn-own-auto-task");
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "full-access", originConnectionId: conn.id, createdBy: f.userId })
+      .where("id", "=", ownTask.threadId)
+      .execute();
+    await database
+      .updateTable("runners")
+      .set({
+        kind: "main",
+        capabilities: sql`(select jsonb_agg(distinct value) from jsonb_array_elements_text(capabilities || '["automation-script-v1"]'::jsonb))`,
+      } as never)
+      .where("id", "=", ownTask.runnerId)
+      .execute();
+    const ownCreated = (await handlers.write({
+      caller: conn.caller,
+      input: {
+        taskId: ownTask.threadId,
+        name: "Agent own automation",
+        script: scriptInput,
+        source: scheduleSource,
+      },
+      operationKey: "conn-own-auto-create",
+    })) as { trigger: { id: TriggerId } };
+    const ownId = ownCreated.trigger.id;
+
+    // Lower conn to approval-required so renames on personal and script/run on own also ask.
+    await database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", conn.id)
+      .execute();
+    const connSupervised = {
+      ...conn.caller,
+      accessMode: "approval-required",
+    } as unknown as AgentCaller;
+
+    const askGives = async (
+      result: unknown,
+      action: "approve" | "withdraw",
+      proposerConnId: string,
+    ) => {
+      expect(result).toMatchObject({ status: "pending", requestId: expect.any(String) });
+      const requestId = (result as { requestId: RequestId }).requestId;
+      const gives = (await store.requests.get(requestId))?.command?.gives ?? null;
+      if (action === "approve") {
+        expect((await approveRequest(requestId)).status).toBe("done");
+      } else {
+        await commandRequests.withdraw({
+          ownerUserId: f.userId,
+          requestId,
+          proposerKey: `connection:${proposerConnId}` as ProposerLineageKey,
+        });
+      }
+      return gives;
+    };
+    const latestRevision = async (triggerId: TriggerId) =>
+      (
+        await database
+          .selectFrom("triggers")
+          .select("currentRevisionId")
+          .where("id", "=", triggerId)
+          .executeTakeFirstOrThrow()
+      ).currentRevisionId!;
+
+    // 1. Connected agent changing script on the person's automation: sentence behind script place,
+    // and approving the card succeeds without mistaking face 1 for face 0 (rename).
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: personalId,
+            expectedRevisionId: personalRev,
+            script: { text: "console.log('edited-by-conn')" },
+          },
+          operationKey: "conn-personal-update-script",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you. It will still use your access.");
+    personalRev = await latestRevision(personalId);
+
+    // 2. Changing schedule/source without script also carries the sentence and approves cleanly.
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: personalId,
+            expectedRevisionId: personalRev,
+            source: { kind: "schedule", cron: "0 10 * * *", timezone: "UTC" },
+          },
+          operationKey: "conn-personal-update-source",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you. It will still use your access.");
+    personalRev = await latestRevision(personalId);
+
+    // 3. Script edit on a personal automation with secrets puts the authority sentence last.
+    await database
+      .updateTable("triggers")
+      .set({ secretNames: sql`'["API_KEY"]'::jsonb` as never })
+      .where("id", "=", personalId)
+      .execute();
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: personalId,
+            expectedRevisionId: personalRev,
+            script: { text: "console.log('with-secret')" },
+          },
+          operationKey: "conn-personal-update-secret-script",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBe(
+      "Its script runs on your Mac, as you. The new script receives this automation's 1 secret. It will still use your access.",
+    );
+    personalRev = await latestRevision(personalId);
+
+    // 4. A mere rename shows no sentence.
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: personalId,
+            expectedRevisionId: personalRev,
+            name: "Renamed personal automation",
+          },
+          operationKey: "conn-personal-rename",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBeNull();
+
+    // 5. Starting (trigger.run) and rescheduling (trigger.reschedule) the person's automation.
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: { automationId: personalId, action: "run_now" },
+          operationKey: "conn-personal-run",
+        }),
+        "withdraw",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you. It will still use your access.");
+
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: personalId,
+            action: "reschedule",
+            nextFireAt: "2040-01-03T08:30:00.000Z",
+          },
+          operationKey: "conn-personal-reschedule",
+        }),
+        "withdraw",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you. It will still use your access.");
+
+    // 6. Pausing shows no sentence; switching back on (active) shows the sentence alone.
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: { automationId: personalId, action: "pause" },
+          operationKey: "conn-personal-pause",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBeNull();
+    expect((await triggerStore.getForOwner(personalId, f.userId, 5))?.trigger.status).toBe(
+      "paused",
+    );
+
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: { automationId: personalId, action: "resume" },
+          operationKey: "conn-personal-resume",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBe("It will still use your access.");
+    expect((await triggerStore.getForOwner(personalId, f.userId, 5))?.trigger.status).toBe(
+      "active",
+    );
+
+    // 7. Connected agent's own automation (originConnectionId !== null): never shows the sentence.
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: {
+            automationId: ownId,
+            expectedRevisionId: await latestRevision(ownId),
+            script: { text: "console.log('own-edited')" },
+          },
+          operationKey: "conn-own-update-script",
+        }),
+        "approve",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you.");
+
+    expect(
+      await askGives(
+        await handlers.write({
+          caller: connSupervised,
+          input: { automationId: ownId, action: "run_now" },
+          operationKey: "conn-own-run",
+        }),
+        "withdraw",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you.");
+
+    const connProposer = {
+      kind: "connection" as const,
+      name: "Everything agent",
+      taskTitle: null,
+      key: `connection:${conn.id}` as ProposerLineageKey,
+      connectionId: conn.id,
+      grantRevision: conn.grantRevision,
+    };
+    expect(
+      await askGives(
+        await commandRequests.propose({
+          ownerUserId: f.userId,
+          command: {
+            type: "trigger.reschedule",
+            idempotencyKey: "conn-own-reschedule",
+            triggerId: ownId,
+            nextFireAt: "2040-01-04T08:30:00.000Z",
+          },
+          ask: { status: "ask", reason: "mode" },
+          face: 0,
+          proposer: connProposer,
+          proposerCallerKey: `connection:${conn.id}`,
+          origin: { connectionId: conn.id },
+          callKey: "conn-own-reschedule",
+        }),
+        "withdraw",
+        conn.id,
+      ),
+    ).toBe("Its script runs on your Mac, as you.");
+
+    await triggers.setStatus(f.userId, { triggerId: ownId, status: "paused" }, null);
+    expect(
+      await askGives(
+        await commandRequests.propose({
+          ownerUserId: f.userId,
+          command: {
+            type: "trigger.status.set",
+            idempotencyKey: "conn-own-resume",
+            triggerId: ownId,
+            status: "active",
+          },
+          ask: { status: "ask", reason: "mode" },
+          face: 2,
+          proposer: connProposer,
+          proposerCallerKey: `connection:${conn.id}`,
+          origin: { connectionId: conn.id },
+          callKey: "conn-own-resume",
+        }),
+        "withdraw",
+        conn.id,
+      ),
+    ).toBeNull();
   });
 });

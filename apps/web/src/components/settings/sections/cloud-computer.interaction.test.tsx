@@ -133,6 +133,7 @@ async function mount(
   bridge: ReturnType<typeof bridgeFor> | null,
   options: {
     readonly portalOrigin?: string | null;
+    readonly cloudHome?: boolean;
     readonly deploymentId?: string;
     readonly withSearch?: boolean;
     readonly cloud?: MockHostClient;
@@ -201,9 +202,10 @@ async function mount(
         },
       ],
       environments: [],
+      loadedResources: ["identity", "machine"],
       machines: [],
       identityConfig: {
-        homeKind: options.cloud ? "cloud-computer" : "mac",
+        homeKind: options.cloud || options.cloudHome ? "cloud-computer" : "mac",
         portalOrigin:
           options.portalOrigin === undefined
             ? "https://app.opensteer.example"
@@ -580,6 +582,21 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(dialog).not.toContain("extra computers");
   });
 
+  it("offers to keep it running only where its owner may", async () => {
+    const { page, update } = await currentCloud({ given: true });
+    const row = () =>
+      page.querySelector('input[role="switch"][aria-label="Keep computer running"]');
+    expect(row()).not.toBeNull();
+    for (const state of ["running", "stopped", "failed"] as const) {
+      await update({ keepRunningOff: true, state });
+      expect(row()).toBeNull();
+      expect(page.textContent).not.toMatch(/Keep computer running|keeps it running/u);
+      // Its power control stays.
+      expect(page.querySelector("#linux-workspace")).not.toBeNull();
+    }
+    expect(button(page, "Start computer")).toBeDefined();
+  });
+
   it("names extra computers on Suspend for a computer that has some", async () => {
     const { page } = await currentCloud();
     await act(async () => button(page, "Suspend").click());
@@ -670,6 +687,29 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(button(page, "Start computer").disabled).toBe(false);
     await update({ state: "available" });
     expect(page.textContent).toContain("Setting up Ubuntu");
+  });
+
+  it("drops shutdown advice and an open confirmation while waiting for Google capacity", async () => {
+    const { page, update } = await openWorkspace({ state: "failed", workerLimit: 0 }, false, true);
+    await act(async () => button(page, "Shut down").click());
+    await update({ noMachine: true });
+    expect(page.textContent).toContain("No computer is free at Google right now.");
+    expect(page.textContent).not.toMatch(/Shut down|Start computer|isn’t answering/u);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await update({ noMachine: undefined });
+    expect(button(page, "Start computer").disabled).toBe(false);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("offers growth only for a size the computer can take", async () => {
+    const { page, update } = await currentCloud({ given: true });
+    const now = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    await update({ size: { now, mayGrowBig: false } });
+    expect(page.querySelector("#linux-size")?.textContent).toContain("16 GB");
+    expect(page.querySelector("#linux-growth")).toBeNull();
+    const larger = { memoryGiB: 64, processors: 16, usdPerHour: 0.79 };
+    await update({ size: { now, larger, mayGrowBig: false } });
+    expect(page.querySelector("#linux-growth")?.textContent).toContain("May grow big");
   });
 
   it("keeps billing off a given computer and keeps space warnings in view", async () => {
@@ -830,6 +870,59 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "Ubuntu's disk is almost full. Ask your agent to show you large files before you decide what to remove.",
     );
     expect(page.textContent).not.toMatch(/private folder|Agent home/);
+  });
+
+  it.each([false, true])(
+    "shows the shared folder observation with Home silent=%s",
+    async (silent) => {
+      const { page, update } = await currentCloud({ silent });
+      const since = "2026-12-29T04:30:00.000Z";
+      const warning = () => page.querySelector('.notice--caution[role="status"]')?.textContent;
+      expect(warning()).toBeUndefined();
+      await update({ sharedFolder: { state: "stopped", since } });
+      expect(warning()).toContain("Saving in ~/projects has stopped");
+      if (silent) expect(page.textContent).toContain("Not responding");
+      expect(page.textContent).toContain("Running");
+      const text = page.textContent!;
+      expect(text.indexOf("Saving in ~/projects")).toBeLessThan(
+        text.indexOf(silent ? "Not responding" : "Running"),
+      );
+      await update({ sharedFolder: null });
+      expect(warning()).toBeUndefined();
+      await update({ sharedFolder: { state: "silent", since } });
+      expect(warning()).toContain("isn’t answering");
+    },
+  );
+
+  it("does not recommend shutdown in Suspend while shared folder saving is stopped", async () => {
+    const { page, update } = await currentCloud({});
+    await update({ sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" } });
+    expect(page.textContent).toContain("Don't shut down, restart or resize your computer.");
+    expect(page.textContent).not.toContain("choose Shut down instead");
+    await update({ sharedFolder: null });
+    expect(page.textContent).toContain("choose Shut down instead");
+  });
+
+  it("withdraws sleep and shutdown tips from Linux and SSH settings until saving recovers", async () => {
+    const fingerprint = "SHA256:" + "B".repeat(43);
+    const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
+    const { page, update } = await openWorkspace({
+      keys: [fingerprint],
+      ssh: { address: "192.0.2.1", port: 2222, user: "opensteer", hostKey, fingerprint },
+      device: "offline",
+      sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" },
+    });
+    await act(async () => button(page, "Connect T3 Code").click());
+    expect(page.textContent).not.toContain("pcc sleep allow");
+    expect(page.textContent).not.toContain("Stop Linux manually");
+    await act(async () => button(page, "Remove").click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).not.toContain("Stop Linux to disconnect");
+    expect(dialog.textContent).toContain("existing sessions");
+    await act(async () => button(page, "Cancel").click());
+    await update({ sharedFolder: null });
+    expect(page.textContent).toContain("pcc sleep allow");
+    expect(page.textContent).toContain("Stop Linux manually");
   });
 
   it("keeps a silent Home distinct from its running Ubuntu", async () => {
@@ -2182,9 +2275,18 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(bridge.cloudComputerRead).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the website link without suggesting a computer join a Cloud Home without a Mac", async () => {
+    const page = await mount(null, { cloudHome: true });
+    expect(page.textContent).not.toContain("Your computer can join it");
+    expect(page.textContent).toContain("Please use the website for now.");
+    expect(page.textContent).toContain("A saved copy of each disk");
+    expect(button(page, "Open the Opensteer website")).toBeDefined();
+  });
+
   it("sends a browser tab, which holds no Account credential, to the Opensteer website", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const page = await mount(null);
+    expect(page.textContent).toContain("Your computer can join it");
     expect(page.textContent).toContain(
       "Sign in to your Opensteer account on the website to set up and manage your Cloud Computer.",
     );

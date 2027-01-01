@@ -41,10 +41,10 @@ desktop app.
 - Choose **Wake computer** after idle sleep or **Start computer** after a
   manual shutdown.
 - To keep it off, save your work and choose **Shut down**. If it’s asleep,
-  wake it first to save open work. Shutting down discards unsaved work,
-  ends any extra computers, and disables automatic wake until
-  you start the computer again. You can still open Opensteer and use your
-  other devices.
+  you can try waking it to save open work. Programs may have closed.
+  Shutting down discards unsaved work, ends any extra computers, and disables
+  automatic wake until you start the computer again. You can still open
+  Opensteer and use your other devices.
 
 Optional workspaces use **Start Linux**, **Stop Linux** and **Keep Linux stopped**.
 Running time on an optional workspace can cost money.
@@ -347,10 +347,9 @@ at least 8 characters and one `*` before the suffix, in quotes:
 `pcc sleep allow 'my-editor-*.scope'`. Check your choices with
 `pcc sleep status` and use `pcc sleep keep <unit>` to withdraw permission.
 
-A service that sleeps with the computer goes on where it was. Its own timers
-stand still meanwhile, so a ten minute wait inside the program ends later by
-the time slept. Calendar timers of systemd that came due run right after the
-wake, and Opensteer's automations wake the computer on time.
+Your saved files stay. If Linux resumes from memory, a service can continue
+where it left off. Its own timers can pause during sleep. If Linux starts
+from disk instead, you may need to restart the service.
 
 After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
@@ -392,10 +391,13 @@ or after a manual stop, choose **Wake computer** or **Start computer** in
 After an idle period, supported machines can sleep with their memory
 intact. Save your work to disk. Linux can restart from disk instead,
 including after an update, a change to SSH keys or a long time asleep.
+If Opensteer itself is put to rest, your saved files stay, but you may
+need to reopen programs when you return.
 
 Choose **Shut down** (or **Keep Linux stopped** on an optional workspace)
-to turn a sleeping machine fully off without waking it. This discards work held only in memory. Tasks assigned to Linux
-wait until you start it again. Tasks on your other devices can still run.
+to turn a sleeping machine fully off without waking it. This discards work
+held only in memory. Tasks assigned to Linux wait until you start it again.
+Tasks on your other devices can still run.
 
 A manual stop closes programs and keeps Linux stopped until you start it.
 Stopping preserves files on disk. It doesn't preserve processes in memory.

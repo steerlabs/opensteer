@@ -9,12 +9,14 @@ vi.mock("@expo/ui/swift-ui", () => {
     (name: string) =>
     ({
       children,
+      footer,
       label,
       modifiers,
       onPress,
       title,
     }: {
       children?: ReactNode;
+      footer?: ReactNode;
       label?: string;
       modifiers?: readonly { name: string; args: unknown[] }[];
       onPress?: () => void;
@@ -28,6 +30,7 @@ vi.mock("@expo/ui/swift-ui", () => {
       >
         {onPress ? <button onClick={onPress}>{label}</button> : label}
         {children}
+        {footer}
       </div>
     );
   return {
@@ -66,6 +69,7 @@ vi.mock("@expo/ui/swift-ui", () => {
   };
 });
 const modifiers = vi.hoisted(() => [
+  "accessibilityHidden",
   "accessibilityHint",
   "accessibilityLabel",
   "autocorrectionDisabled",
@@ -77,6 +81,7 @@ const modifiers = vi.hoisted(() => [
   "keyboardType",
   "lineLimit",
   "monospacedDigit",
+  "opacity",
   "textContentType",
   "tint",
 ]);
@@ -133,6 +138,7 @@ function ready(
     onLabel: vi.fn(),
     finePrint: "Fine print.",
     busy: null,
+    allowAgain: false,
     error: null,
     notice: null,
     onAllow: vi.fn(),
@@ -225,6 +231,28 @@ it("shows who asks whole, and Allow as large as Deny, at a large text size", asy
     });
   } finally {
     text.stacked = false;
+    act(() => root.unmount());
+  }
+});
+
+it("keeps room beside Allow while the reminder is hidden from view and VoiceOver", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const props = ready("482913");
+  try {
+    await act(async () => root.render(<AgentAuthorizationForm {...props} />));
+    const reminder = [...element.querySelectorAll<HTMLElement>('[data-native="Text"]')].find(
+      (text) => text.textContent === "Check the details, then press Allow again.",
+    );
+    expect(reminder).toBeDefined();
+    const applied = () => JSON.parse(reminder!.dataset.modifiers!);
+    expect(applied()).toContainEqual({ name: "opacity", args: [0] });
+    expect(applied()).toContainEqual({ name: "accessibilityHidden", args: [true] });
+    await act(async () => root.render(<AgentAuthorizationForm {...props} allowAgain />));
+    expect(element.contains(reminder!)).toBe(true);
+    expect(applied()).toContainEqual({ name: "opacity", args: [1] });
+    expect(applied()).toContainEqual({ name: "accessibilityHidden", args: [false] });
+  } finally {
     act(() => root.unmount());
   }
 });

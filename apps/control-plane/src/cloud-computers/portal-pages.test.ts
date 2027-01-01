@@ -38,13 +38,15 @@ function linux(
   personal = false,
   silent = false,
   given = false,
+  preview: { freeUntil: string } | null = null,
 ) {
   return cloudComputerLandingBody({
     account,
+    preview,
     state: {
       kind: "computer",
       plan,
-      openAction: null,
+      openAction: preview ? "/open" : null,
       computer: {
         id,
         ...(personal ? { personalLinux: true } : {}),
@@ -70,6 +72,26 @@ function linux(
 }
 
 describe("Cloud Computer website pages", () => {
+  it("keeps preview guests on the website through a resize, without changing other Cloud Computers", () => {
+    const now = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    const next = { memoryGiB: 32, processors: 8, usdPerHour: 0.43 };
+    const fields = { size: { now, next, big: next, mayGrowBig: false } };
+    const preview = { freeUntil: "2030-03-07" };
+    const guest = linux("running", fields, true, false, true, preview);
+    expect(guest).not.toContain("Opensteer on your Mac or PC");
+    expect(guest).toContain("Please use the website for now.");
+    expect(guest).toContain('action="/open"');
+    expect(guest).toContain("Restart now");
+    const otherGuest = linux("running", fields, false, false, true, preview);
+    expect(otherGuest).not.toMatch(/desktop or mobile app|Open Opensteer on your phone/u);
+    const olderGift = linux("running", fields, true, false, true);
+    const paid = linux("running", fields, true, false, false, preview);
+    for (const ordinary of [olderGift, paid]) {
+      expect(ordinary).toContain("Opensteer on your Mac or PC");
+      expect(ordinary).not.toContain("Please use the website for now.");
+    }
+  });
+
   it("names no price and no billing for a computer that was given", () => {
     const body = (computer: object) =>
       cloudComputerLandingBody({
@@ -363,6 +385,73 @@ describe("Cloud Computer website pages", () => {
     expect(body).not.toContain("saved files stay in place");
   });
 
+  it("shows the shared folder observation before the computer status on the web", () => {
+    const since = "2026-12-29T04:30:00.000Z";
+    const message = words("Saving in ~/projects has stopped and won't resume on its own.");
+    for (const personal of [true, false]) {
+      const body = linux(
+        "running",
+        { device: "online", sharedFolder: { state: "stopped", since } },
+        personal,
+      );
+      expect(body).toContain(message);
+      expect(body).toContain(cloudWords("cloud.status.running"));
+      expect(body.indexOf(message)).toBeLessThan(body.indexOf(cloudWords("cloud.status.running")));
+      expect(linux("running", { sharedFolder: null }, personal)).not.toContain(message);
+      expect(linux("running", {}, personal)).not.toContain(message);
+    }
+  });
+
+  it("keeps the risk to recent work in power confirmations and drops sleep advice", () => {
+    const now = { memoryGiB: 32, processors: 8, usdPerHour: 0.43 };
+    const next = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    for (const personal of [true, false]) {
+      const body = linux(
+        "running",
+        {
+          sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" },
+          size: { now, next, big: now, mayGrowBig: false },
+          device: "online",
+          idleBlocker: "container",
+          activeWorkers: 0,
+        },
+        personal,
+      );
+      expect(body).not.toContain("Stop it when you’re done");
+      for (const action of ["Restart now", personal ? "Shut down" : "Stop Linux", "Suspend"]) {
+        const confirm = body.split(">" + action + "</summary>")[1]?.split("</details>")[0];
+        expect(confirm).toContain("only copy of recent work");
+      }
+    }
+  });
+
+  it("does not advise restarting a failed computer while folder saving is stopped", () => {
+    const body = linux(
+      "failed",
+      { workerLimit: 0, sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" } },
+      true,
+    );
+    expect(body).toContain(words("Don't shut down, restart or resize your computer."));
+    expect(body).toContain("Needs attention");
+    expect(body).not.toContain("Choose Shut down");
+    expect(linux("failed", { workerLimit: 0, sharedFolder: null }, true)).toContain(
+      "Choose Shut down",
+    );
+  });
+
+  it("waits for Google capacity without advising the owner to end the retry", () => {
+    const waiting = linux("failed", { noMachine: true, workerLimit: 0 }, true);
+    expect(waiting).toContain("No computer is free at Google right now.");
+    expect(waiting).toContain("Yours is off.");
+    expect(waiting).toContain("as soon as one is free.");
+    expect(waiting).not.toContain("Choose Shut down");
+    expect(waiting).not.toContain('value="start"');
+    expect(waiting).not.toContain('value="stop"');
+    expect(linux("running", { noMachine: true, device: "online" }, true)).not.toContain(
+      "No computer is free",
+    );
+  });
+
   it("reports the personal computer's actual state even when Account is already available", () => {
     for (const [label, html] of [
       ["Setting up Ubuntu", linux("available", { device: "available" }, true)],
@@ -419,6 +508,8 @@ describe("Cloud Computer website pages", () => {
       sleeping,
     )?.[1];
     expect(shutdown).toContain("work still in memory");
+    expect(shutdown).toContain("Your saved files stay.");
+    expect(shutdown).toContain("You may need to reopen programs when you wake your computer.");
     expect(shutdown).not.toContain("stay on disk");
     expect(shutdown).toContain("Confirm shutdown");
     expect(sleeping).not.toContain("Keep Linux stopped");

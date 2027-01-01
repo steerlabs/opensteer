@@ -55,7 +55,8 @@ export class HostSessionExchangeError extends ClientOperationError {
 export type SessionExchangeAccount = Pick<
   AccountDeploymentDirectoryService,
   "issuePersonalHostSessionGrant"
->;
+> &
+  Partial<Pick<AccountDeploymentDirectoryService, "accountIdentity">>;
 
 export type SessionExchangeFetch = (
   deploymentId: string,
@@ -181,7 +182,9 @@ export class HostSessionExchange {
       leased.signal.throwIfAborted();
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason;
-      throw this.#fail(key, accountFailure(error));
+      const failure = await accountFailure(error, this.#account);
+      options.signal?.throwIfAborted();
+      throw this.#fail(key, failure);
     }
     const grant = IssueAccountHostSessionGrantResponseSchema.parse(leased.response).grant;
     const accountSignal = leased.signal;
@@ -419,9 +422,17 @@ export class HostSessionExchange {
   }
 }
 
-function accountFailure(error: unknown): HostSessionExchangeError {
+async function accountFailure(
+  error: unknown,
+  account: SessionExchangeAccount,
+): Promise<HostSessionExchangeError> {
   if (error instanceof AccountRequestError) {
-    if (error.status === 401) {
+    // A grant request can get a 401 even while signed in. Only the local Account
+    // can confirm it has signed out. An unknown identity keeps the failure transient.
+    if (
+      error.status === 401 &&
+      (await account.accountIdentity?.().catch(() => undefined)) === null
+    ) {
       return new HostSessionExchangeError(
         "account-required",
         "Sign in to your Opensteer account again to reconnect this Opensteer.",

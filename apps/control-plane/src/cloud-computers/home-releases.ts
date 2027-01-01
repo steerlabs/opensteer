@@ -127,6 +127,12 @@ export function newerVersion(left: string, right: string): boolean {
 /** What this Account's settings say of releases: the one they name, and whether it follows the list. */
 export interface HomeReleaseSettings {
   readonly release: HomeRelease;
+  readonly firstRelease?:
+    | {
+        readonly computerIds: readonly CloudComputerId[];
+        readonly release: HomeRelease;
+      }
+    | undefined;
   readonly restoreRead?: RestoreRead | undefined;
 }
 
@@ -139,6 +145,9 @@ export async function homeReleaseHeld(db: Db, version: string): Promise<boolean>
     .executeTakeFirst();
   return !!held;
 }
+
+// Boot and rebuild callers also pass entire computer rows. Only an update can use the first pin.
+type ReleaseTarget = { readonly ownBrowser: boolean; readonly updateFor?: CloudComputerId };
 
 /** The newest named release whose Homes we could bring back. One that no longer fits stays named. */
 async function newestFollowed(
@@ -165,7 +174,7 @@ async function newestFollowed(
 }
 
 /**
- * The release every Cloud Computer is given now: the newest one this Account took from the public
+ * The release a Cloud Computer is given now: the newest one this Account took from the public
  * list and could bring a Home of back, or the one in its settings while that is as new or the list
  * is not followed. Never one that somebody holds, wherever it is named: then the last good one, or
  * none. This is the only place that chooses it. A Home refuses an older one by itself, so holding a release keeps it from Homes that
@@ -174,15 +183,47 @@ async function newestFollowed(
  */
 export async function findHomeRelease(
   db: Db,
-  { release: configured, restoreRead }: HomeReleaseSettings,
-  computer?: { readonly ownBrowser: boolean },
+  { release: configured, restoreRead, firstRelease }: HomeReleaseSettings,
+  computer?: ReleaseTarget | "practice",
 ): Promise<HomeRelease | undefined> {
-  const needsOwnBrowser = computer?.ownBrowser === true;
+  const practice = computer === "practice";
+  let needsOwnBrowser = !practice && computer?.ownBrowser === true;
+  if (
+    firstRelease &&
+    (practice || (computer?.updateFor && firstRelease.computerIds.includes(computer.updateFor)))
+  ) {
+    const { computerIds, release } = firstRelease;
+    const known = await db
+      .selectFrom("cloudComputers")
+      .select(["id", "ownBrowser"])
+      .where("id", "in", computerIds)
+      .where("bootCompletedAt", "is not", null)
+      .where("leftAt", "is", null)
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .execute();
+    // The operator asks for an offer the whole list can use, even on fallback.
+    const anyBrowser = known.some((home) => home.ownBrowser);
+    if (practice) needsOwnBrowser = anyBrowser;
+    if (
+      known.length === computerIds.length &&
+      (release.ownBrowser || (!needsOwnBrowser && !anyBrowser)) &&
+      !(await homeReleaseHeld(db, release.version))
+    )
+      return release;
+  }
   const unfit =
     (await homeReleaseHeld(db, configured.version)) || (needsOwnBrowser && !configured.ownBrowser);
   const followed = restoreRead && (await newestFollowed(db, restoreRead, needsOwnBrowser));
   if (followed && (unfit || newerVersion(followed.version, configured.version))) return followed;
   return unfit ? undefined : configured;
+}
+
+/** Use the same two decisions for the operator's version numbers and browser guidance. */
+export async function homeReleaseOffers(db: Db, settings: HomeReleaseSettings) {
+  const given = await findHomeRelease(db, settings);
+  const first = settings.firstRelease && (await findHomeRelease(db, settings, "practice"));
+  return { given, first };
 }
 
 /**
@@ -196,18 +237,29 @@ export async function ownBrowserStanding(
     /** Set: Cloud Computers are given away, and those never get one at the browser service. */
     readonly preview?: object | undefined;
   },
+  offers?: Awaited<ReturnType<typeof homeReleaseOffers>>,
 ): Promise<string | undefined> {
-  const { count } = await db
+  const { firstRelease } = settings;
+  const { count, listed } = await db
     .selectFrom("cloudComputers")
-    .select(({ fn }) => fn.countAll<string>().as("count"))
+    .select(({ fn }) => [
+      fn.countAll<string>().as("count"),
+      (firstRelease
+        ? fn.countAll<string>().filterWhere("id", "in", firstRelease.computerIds)
+        : sql<number>`0`
+      ).as("listed"),
+    ])
     .where("ownBrowser", "=", true)
     .where("tombstonedAt", "is", null)
     .executeTakeFirstOrThrow();
   const have = Number(count);
   if (!settings.ownBrowser && !have) return undefined;
-  const given = await findHomeRelease(db, settings);
+  const { given, first } = offers ?? (await homeReleaseOffers(db, settings));
   if (!given || given.ownBrowser) return undefined;
+  // A practice release can update a Home but never boots a replacement.
   const fits = await findHomeRelease(db, settings, { ownBrowser: true });
+  const staged =
+    first?.ownBrowser && first.version === firstRelease?.release.version && Number(listed) > 0;
   return [
     `Home ${given.version} cannot run a browser of its own.`,
     ...(settings.ownBrowser
@@ -223,7 +275,9 @@ export async function ownBrowserStanding(
       ? [
           fits
             ? `The ${have} that run their own are given ${fits.version} instead.`
-            : `The ${have} that run their own stay on what they have, and none of them can be made anew.`,
+            : staged
+              ? `Of those running their own browser, ${listed} of ${have} can update to ${first.version}.${Number(listed) < have ? " The others stay on what they have." : ""} No computer running its own browser can be made anew.`
+              : `The ${have} that run their own stay on what they have, and none of them can be made anew.`,
         ]
       : []),
   ].join(" ");
@@ -233,7 +287,7 @@ export async function ownBrowserStanding(
 export async function currentHomeRelease(
   db: Db,
   settings: HomeReleaseSettings,
-  computer?: { readonly ownBrowser: boolean },
+  computer?: ReleaseTarget,
 ): Promise<HomeRelease> {
   const release = await findHomeRelease(db, settings, computer);
   if (!release)

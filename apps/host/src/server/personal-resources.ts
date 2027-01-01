@@ -1,4 +1,9 @@
-import { availableIncluded, withoutFreeModels } from "../agents/included-ai.js";
+import {
+  availableIncluded,
+  includedProfile,
+  withoutFreeModels,
+  type Policy,
+} from "../agents/included-ai.js";
 import {
   includedAiProvider,
   accountRefusal,
@@ -56,6 +61,18 @@ import {
 } from "./resource-page.js";
 
 type DetailEnvironment = Extract<ResourceData, { kind: "environment" }>["environments"][number];
+
+// The Account sends a policy only for the guest's main environment. That classification
+// survives a wait for the Runner, a key-only preview and the end of included AI.
+export function guestComputerFields(policy: Policy, managedWorkspace: boolean) {
+  return policy === undefined
+    ? {}
+    : {
+        guestComputer: true as const,
+        ...(managedWorkspace && policy.ownKeyOnly ? { ownKeyOnly: true as const } : {}),
+      };
+}
+
 type MachinePage = {
   readonly tx: PersonalMutationTransaction;
   readonly deviceIds: readonly string[];
@@ -416,6 +433,13 @@ export class PersonalResources {
             const refused = accountRefusal(company.account(harness.providedBy), company.policy);
             return {
               ...harnessView(harness),
+              ...(includedProfile(harness.config)
+                ? {
+                    includedAi:
+                      this.#dependencies.includedAccount?.(harness.environmentId) ??
+                      ("managed" as const),
+                  }
+                : {}),
               ...(refused === null ? {} : { refused }),
               ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
               ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
@@ -447,7 +471,7 @@ export class PersonalResources {
     const identity =
       // A personal Linux main may be the only row, including a read by id.
       workspace && rows.some((row) => row.kind === "main" || row.kind === "local")
-        ? await workspace.identify(store.database, ownerId)
+        ? await workspace.identify(store.database, ownerId, true)
         : undefined;
     return rows.map(({ agentsOn, temporary: _temporary, ...environment }) => {
       const runner = this.#dependencies.runners.identityForEnvironment(environment.id);
@@ -488,10 +512,14 @@ export class PersonalResources {
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
         ...(managedWorkspace && aiPlansOff.length ? { aiPlansOff: [...aiPlansOff] } : {}),
-        ...(managedWorkspace && this.#dependencies.includedPolicy?.(environment.id)?.ownKeyOnly
-          ? { ownKeyOnly: true as const }
-          : {}),
+        ...guestComputerFields(
+          this.#dependencies.includedPolicy?.(environment.id),
+          managedWorkspace,
+        ),
         ...(workspaceReturn ? { workspaceReturn } : {}),
+        ...(canWake && identity.trafficRestUntil !== undefined
+          ? { trafficRestUntil: identity.trafficRestUntil }
+          : {}),
         ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
           ? { startsAnew: true as const }
           : {}),

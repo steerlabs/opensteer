@@ -100,6 +100,18 @@ describe("safe client issues", () => {
     );
   });
 
+  it("explains why a reminder time that passed during saving was refused", () => {
+    const error = new HostClientRequestError({
+      code: "bad_request",
+      message: "Unfiltered Host message",
+      reason: "reminder-time-passed",
+      status: 400,
+    });
+    const issue = clientIssue(error, { operation: "action", label: "change this automation" });
+    expect(presentClientIssue({ ...issue!, done: "changed" }).title).toBe(
+      "Not changed. That time has passed. Choose a later time.",
+    );
+  });
   it("explains a stopped-computer refusal in plain words instead of the Host text", () => {
     const error = new HostClientRequestError({
       code: "conflict",

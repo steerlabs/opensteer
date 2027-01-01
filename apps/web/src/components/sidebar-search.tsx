@@ -171,11 +171,10 @@ export function SidebarSearch({
     // The list's own tasks are found above, as a person types; these are the ones it has not loaded.
     const earlier = matches.filter((hit) => hit.byTitle && !loaded.has(hit.threadId));
     const said = matches.filter((hit) => !hit.byTitle);
-    for (const [kind, hits] of [
-      ["earlier", earlier],
-      ["message", said],
-    ] as const)
-      if (hits.length) groups.push(hits.map((hit) => ({ ...hit, kind, key: hit.messageId })));
+    if (earlier.length)
+      groups.push(earlier.map((hit) => ({ ...hit, kind: "earlier", key: taskKey(hit.threadId) })));
+    if (said.length)
+      groups.push(said.map((hit) => ({ ...hit, kind: "message", key: hit.messageId })));
     return groups;
   }, [matches, index, words, tasks]);
   const results = groups.flat();
@@ -398,6 +397,11 @@ interface Index {
   }>[];
 }
 
+/** Keep a title selected when its row moves from Earlier tasks to Tasks. */
+function taskKey(threadId: string): string {
+  return `task:${threadId}`;
+}
+
 function searchIndex(
   tasks: readonly TaskRow[],
   taskGroups: ReadonlyMap<string, string>,
@@ -422,7 +426,7 @@ function searchIndex(
       const thread = threads.get(row.threadId);
       const ask = row.tone === "asking" ? (attention.get(row.threadId)?.title ?? null) : null;
       return {
-        key: `task:${row.threadId}`,
+        key: taskKey(row.threadId),
         item: { row, ask },
         fields: threadSearchFields(
           {

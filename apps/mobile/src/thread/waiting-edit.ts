@@ -4,6 +4,8 @@ import {
   addWaitingDraftFiles,
   followWaitingDraft,
   hydrateWaitingDraft,
+  isSettledInputMutationError,
+  messageTooLong,
   openWaitingDraft,
   reloadWaitingDraft,
   removeWaitingDraftPart,
@@ -41,15 +43,22 @@ export interface WaitingEdit {
   readonly draft: WaitingDraft;
   /**
    * `opening` until this phone holds the message, `saving` while a save is out,
+   * `unconfirmed` while the same edit can be retried after a lost reply,
    * `away` while the task is out of sight and the message is let go, `refused`
    * when it could not be held.
    */
-  readonly phase: "opening" | "open" | "saving" | "away" | "refused";
+  readonly phase: "opening" | "open" | "saving" | "unconfirmed" | "away" | "refused";
   /** Why it could not be held or saved, under the words until the next try. */
   readonly failure: string | null;
   readonly replyFull?: boolean;
   /** It left the line, taken by a Run or settled elsewhere; only its words are left. */
   readonly gone: boolean;
+}
+
+// A save whose reply was lost can be replayed under its original key even
+// after the message has left the queue.
+export function canSaveWaitingEdit(edit: WaitingEdit): boolean {
+  return edit.phase === "unconfirmed" || (edit.phase === "open" && !edit.gone);
 }
 
 export interface WaitingEditController {
@@ -121,7 +130,7 @@ export function useWaitingEdit(
   if (kept !== null && items !== null) {
     const current = items.find((item) => item.messageId === kept.messageId);
     const draft =
-      current === undefined || kept.phase === "saving"
+      current === undefined || kept.phase === "saving" || kept.phase === "unconfirmed"
         ? kept.draft
         : followWaitingDraft(kept.draft, {
             content: [
@@ -260,6 +269,12 @@ export function useWaitingEdit(
     const shown = editRef.current;
     if (shown === null) return;
     if (!active) {
+      // A lost reply still belongs to this editor, even if a Run takes the
+      // message while we are away. Only release its hold on the queue.
+      if (shown.phase === "unconfirmed") {
+        void lease.current?.editor?.releaseLease();
+        return;
+      }
       if (shown.phase === "away" || lease.current?.saving === true || moving.current) return;
       letGo();
       setKept((current) => (current === null ? current : { ...current, phase: "away" }));
@@ -269,7 +284,7 @@ export function useWaitingEdit(
       );
       take(shown.messageId);
     }
-  }, [active, letGo, take]);
+  }, [active, letGo, phase, take]);
 
   const open = useCallback(
     (item: WaitingInput): void => {
@@ -332,9 +347,8 @@ export function useWaitingEdit(
       held?.editor == null ||
       held.saving ||
       opened === null ||
-      opened.phase !== "open" ||
-      opened.gone ||
-      filesRef.current.refresh()
+      !canSaveWaitingEdit(opened) ||
+      (opened.phase !== "unconfirmed" && filesRef.current.refresh())
     )
       return null;
     const editor = held.editor;
@@ -343,7 +357,7 @@ export function useWaitingEdit(
     // The field's last keystroke can still be on its way to React: save what it holds now.
     const input = field.current;
     const flushed =
-      input === null
+      input === null || opened.phase === "unconfirmed"
         ? null
         : await input.flushPendingInput(input.readSnapshot().generation).catch(() => null);
     const shown = editRef.current;
@@ -352,8 +366,7 @@ export function useWaitingEdit(
       lease.current !== held ||
       shown === null ||
       shown.messageId !== opened.messageId ||
-      shown.phase !== "open" ||
-      shown.gone
+      !canSaveWaitingEdit(shown)
     ) {
       held.saving = false;
       if (held.ended) void editor.cancel();
@@ -371,6 +384,16 @@ export function useWaitingEdit(
       // Nothing changed: let the message go on as it was.
       close();
       return plan.revision;
+    }
+    if (messageTooLong(plan.content)) {
+      held.saving = false;
+      const failure = presentClientIssue({
+        code: "rejected",
+        reason: "message-too-long",
+        done: "saved",
+      }).title;
+      setKept({ ...shown, draft, failure });
+      return null;
     }
     setKept({ ...shown, draft, failure: null, phase: "saving" });
     try {
@@ -392,19 +415,27 @@ export function useWaitingEdit(
         void editor.cancel();
         return null;
       }
-      const away = !activeRef.current;
+      const unconfirmed = !isSettledInputMutationError(error);
+      const away = !activeRef.current && !unconfirmed;
       if (away) letGo();
       const { code, kind } = classifyClientFailure(error);
-      const settled = kind === "rejection" && (code === "conflict" || code === "not_found");
+      const changed = kind === "rejection" && (code === "conflict" || code === "not_found");
+      const failure = unconfirmed
+        ? "Couldn’t confirm your edit. Save again to check."
+        : failureWords(
+            error,
+            editWords,
+            changed
+              ? "This message changed before your edit was saved."
+              : "Your edit wasn’t saved. Try again.",
+          );
       setKept((current) =>
         current?.messageId !== shown.messageId
           ? current
           : {
               ...current,
-              failure: settled
-                ? failureWords(error, editWords, "This message changed before your edit was saved.")
-                : failureWords(error, editWords, "Your edit wasn’t saved. Try again."),
-              phase: away ? "away" : "open",
+              failure,
+              phase: away ? "away" : unconfirmed ? "unconfirmed" : "open",
             },
       );
       return null;

@@ -15,6 +15,8 @@
  * the operation that reconciles the catalog and republishes the selection.
  */
 
+import { connectionTimer, type ConnectionTimer } from "./connection-timer.js";
+
 /** One ambient directory sync per window, regardless of how many triggers arrive. */
 export const accountDirectoryRefreshCooldownMilliseconds = 5 * 60 * 1_000;
 /** Shorter cooldown after a failed sync or for explicit recovery triggers. */
@@ -85,7 +87,7 @@ export class AccountDirectoryRefreshService<T = unknown> {
   readonly #now: () => number;
   readonly #observe: (event: AccountDirectoryRefreshEvent) => void;
   #inFlight: Promise<T> | null = null;
-  #lastAttemptFinishedAt: number | null = null;
+  #lastAttemptFinishedAt: ConnectionTimer | null = null;
   #lastAttemptFailed = false;
   #refresh: (() => Promise<T>) | null = null;
 
@@ -158,7 +160,7 @@ export class AccountDirectoryRefreshService<T = unknown> {
     const lastAttemptFinishedAt = this.#lastAttemptFinishedAt;
     if (
       lastAttemptFinishedAt !== null &&
-      this.#now() - lastAttemptFinishedAt < this.#cooldownFor(trigger)
+      lastAttemptFinishedAt.elapsedMs() < this.#cooldownFor(trigger)
     ) {
       return this.#report(trigger, "throttled");
     }
@@ -208,7 +210,7 @@ export class AccountDirectoryRefreshService<T = unknown> {
     })().finally(() => {
       this.#inFlight = null;
       this.#lastAttemptFailed = failed;
-      this.#lastAttemptFinishedAt = this.#now();
+      this.#lastAttemptFinishedAt = connectionTimer(this.#now);
     });
     this.#inFlight = operation;
     return operation;

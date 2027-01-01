@@ -166,7 +166,7 @@ const harness = vi.hoisted(() => ({
     }) => void;
     readonly onScroll?: (event: object) => void;
     readonly onScrollBeginDrag?: () => void;
-    readonly onScrollEndDrag?: () => void;
+    readonly onScrollEndDrag?: (event?: object) => void;
     readonly onTouchCancel?: () => void;
     readonly onMomentumScrollBegin?: () => void;
     readonly onMomentumScrollEnd?: () => void;
@@ -1496,6 +1496,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
   );
   // The one waiting message open in place, as the client's editor holds it.
   const editor = {
+    releaseLease: vi.fn(async () => undefined),
     cancel: vi.fn(async () => undefined),
     leaseId: "lease-here",
     revision: 0,
@@ -2187,6 +2188,42 @@ describe("a conversation with a page", () => {
     expect(
       container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
     ).toBe("Hang the mirror first, then the art");
+  });
+
+  it("never sends a shortened copy of an oversized paste", async () => {
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const { container, drafts } = await mount(host, workId);
+    const paste = "x".repeat(messageTextPartMaxLength) + " Keep this last sentence.";
+    await type(container, "Message", paste);
+    await press(container, "Send message");
+    expect(sent(host.dispatch)).not.toContain("thread.sendMessage");
+    expect(text(container)).toContain("This message is too long");
+    expect(drafts.readDraft(deploymentId, userId, workId)?.text === paste).toBe(true);
+    await type(container, "Message", "Shorter");
+    await press(container, "Send message");
+    expect(sent(host.dispatch)).toEqual(["thread.sendMessage"]);
+  });
+
+  it("limits the warning for an oversized paste to its own task and lets another send", async () => {
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const drafts = createThreadDraftStore({
+      filePath: "/private/words.json",
+      now: () => new Date(at),
+      privateFiles: new MemoryPrivateFilesystem(),
+      saveRetryDelaysMs: [],
+    });
+    await drafts.load();
+    const paste = "字".repeat(3_500_000);
+    const chat = fakeHost(snapshotFor({ entries: [], run: null, threadId: conversationId }));
+    const first = await mount(chat, conversationId, { drafts });
+    await type(first.container, "Message", paste);
+    expect(text(first.container)).toContain("attach the text as a file");
+    const { container } = await mount(host, workId, { drafts });
+    expect(text(container)).not.toContain("attach the text as a file");
+    await type(container, "Message", "Ready");
+    await press(container, "Send message");
+    expect(sent(host.dispatch)).toEqual(["thread.sendMessage"]);
+    expect(drafts.readDraft(deploymentId, userId, conversationId)?.text === paste).toBe(true);
   });
 
   it("keeps a task's composing text until Send is tapped after composition ends", async () => {
@@ -3425,10 +3462,13 @@ describe("a link into Chat", () => {
       harness.scrollToOffset.mockClear();
       act(() => harness.list?.onContentSizeChange?.(390, 2_000));
       expect(harness.scrollToOffset).not.toHaveBeenCalled();
-      act(() => {
-        harness.list?.onTouchCancel?.();
-        harness.list?.onContentSizeChange?.(390, 2_100);
+      act(() => harness.list?.onTouchCancel?.());
+      expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
+        animated: false,
+        offset: 1_400,
       });
+      harness.scrollToOffset.mockClear();
+      act(() => harness.list?.onContentSizeChange?.(390, 2_100));
       expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
         animated: false,
         offset: 1_500,
@@ -4644,6 +4684,155 @@ describe("a task", () => {
     expect(harness.navigate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["at the old end", 1000, 1000, 0, "follow"],
+    ["cancelled", 1000, null, 0, "follow"],
+    ["reading back", 950, 950, 0, "stay"],
+    ["at the new end", 1150, 1150, 0, "there"],
+    ["last move up at release", 1000, 950, 0, "stay"],
+    ["upward fling at release", 1000, 950, -0.7, "stay"],
+    ["upward fling before the next scroll", 1000, 1000, -0.7, "stay"],
+    ["reached the new end at release", 1000, 1150, 0, "there"],
+    ["still moving down", 1000, 1100, 0.7, "follow"],
+  ] as const)(
+    "follows a reply that finishes during a drag only if still needed (%s)",
+    async (_case, sampledY, releaseY, velocity, expected) => {
+      const runId = createId("run");
+      const answer = wrote(
+        "| Day | Total |\n|---|---|\n" + "| Monday | 12 |\n".repeat(30),
+        runId,
+        workId,
+      );
+      const host = fakeHost(
+        snapshotFor({
+          entries: [ran(runId), { ...answer, streaming: true }],
+          run: { id: runId, status: "running" },
+          threadId: workId,
+        }),
+      );
+      const { container } = await mount(host, workId);
+      const list = () => harness.list!;
+      const metrics = (y: number, height: number) => ({
+        contentOffset: { x: 0, y },
+        contentSize: { height, width: 390 },
+        layoutMeasurement: { height: 600, width: 390 },
+      });
+      const scroll = (y: number, height: number) =>
+        list().onScroll?.({ nativeEvent: metrics(y, height) });
+      act(() => {
+        list().onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+        list().onContentSizeChange?.(390, 1600);
+        list().onScrollBeginDrag?.();
+        scroll(700, 1600);
+        scroll(1000, 1600);
+      });
+      harness.scrollToOffset.mockClear();
+      const final = { ...answer, body: answer.body + "| Tuesday | 18 |\n\nThe total is 378." };
+      await act(async () =>
+        host.move(
+          snapshotFor({
+            entries: [ran(runId, { replyMessageId: answer.id, status: "completed" }), final],
+            run: null,
+            threadId: workId,
+          }),
+        ),
+      );
+      expect(text(container)).toContain("The total is 378.");
+      act(() => {
+        list().onContentSizeChange?.(390, 1750);
+        if (sampledY !== 1000) scroll(sampledY, 1750);
+      });
+      expect(harness.scrollToOffset).not.toHaveBeenCalled();
+      act(() => {
+        if (releaseY === null) list().onTouchCancel?.();
+        else
+          list().onScrollEndDrag?.({
+            nativeEvent: { ...metrics(releaseY, 1750), velocity: { x: 0, y: velocity } },
+          });
+      });
+      if (expected === "follow")
+        expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
+          animated: false,
+          offset: 1150,
+        });
+      else expect(harness.scrollToOffset).not.toHaveBeenCalled();
+      expect(hasButton(container, "Jump to latest")).toBe(expected === "stay");
+    },
+  );
+
+  it.each([
+    ["ios", [1030, 1015, 1000], -1, 501, "read back"],
+    ["android", [999], 0.125, undefined, "read back"],
+    ["ios", [970, 990, 1000], 0.7, 1000, "follow"],
+    ["android", [970, 990, 1000], -0.7, undefined, "follow"],
+    ["ios", [1020, 1030], 0, 1000, "follow"],
+    ["android", [999], 0, undefined, "follow"],
+  ] as const)(
+    "respects a flick when a reply first grows during momentum (%s, %s, velocity %s)",
+    async (os, samples, velocity, target, intent) => {
+      const runId = createId("run");
+      const answer = wrote(
+        "August transactions\n\n" + "Payment received.\n\n".repeat(40),
+        runId,
+        workId,
+      );
+      const reply = (body: string) =>
+        snapshotFor({
+          entries: [ran(runId), { ...answer, body, streaming: true }],
+          run: { id: runId, status: "running" },
+          threadId: workId,
+        });
+      const host = fakeHost(reply(answer.body));
+      const { container } = await mount(host, workId);
+      const list = () => harness.list!;
+      const metrics = (y: number) => ({
+        contentOffset: { x: 0, y },
+        contentSize: { height: 1600, width: 390 },
+        layoutMeasurement: { height: 600, width: 390 },
+      });
+      const { Platform } = await import("react-native");
+      const previous = Platform.OS;
+      try {
+        Object.assign(Platform, { OS: os });
+        act(() => {
+          list().onLayout?.({ nativeEvent: { layout: metrics(1000).layoutMeasurement } });
+          list().onContentSizeChange?.(390, 1600);
+          list().onScroll?.({ nativeEvent: metrics(1000) });
+        });
+        harness.scrollToOffset.mockClear();
+        // The reader may still be within a point of the foot when they flick back.
+        // On iOS, distinguish a reversal from a bounce that only returns to the foot.
+        act(() => {
+          list().onScrollBeginDrag?.();
+          for (const y of samples) list().onScroll?.({ nativeEvent: metrics(y) });
+          list().onScrollEndDrag?.({
+            nativeEvent: {
+              ...metrics(samples.at(-1)!),
+              velocity: { x: 0, y: velocity },
+              ...(target !== undefined && { targetContentOffset: { x: 0, y: target } }),
+            },
+          });
+          list().onMomentumScrollBegin?.();
+        });
+        expect(harness.scrollToOffset).not.toHaveBeenCalled();
+        // The next layout arrives before the first frame away. Pinning to 1250
+        // would take the first 250 points of the reader's screen out of view.
+        await act(async () => host.move(reply(answer.body + "Refund issued.\n\n".repeat(7))));
+        expect(text(container)).toContain("Refund issued.");
+        act(() => list().onContentSizeChange?.(390, 1850));
+        if (intent === "read back") expect(harness.scrollToOffset).not.toHaveBeenCalled();
+        else
+          expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
+            animated: false,
+            offset: 1250,
+          });
+        expect(hasButton(container, "Jump to latest")).toBe(intent === "read back");
+      } finally {
+        Object.assign(Platform, { OS: previous });
+      }
+    },
+  );
+
   it("keeps the tail pinned when a live task settles and folds", async () => {
     const task = taskAtWork();
     const answer = wrote("The statements reconcile.", task.runId, workId);
@@ -5095,6 +5284,29 @@ describe("a task", () => {
     expect(editField(container)).toBeNull();
   });
 
+  it("keeps an oversized queued edit writable until it fits", async () => {
+    const waiting = said("Old", null);
+    const host = fakeHost(
+      snapshotFor({
+        entries: [waiting],
+        queue: [waitingInput(waiting, workId)],
+        run: null,
+        threadId: workId,
+      }),
+    );
+    const { container } = await mount(host, workId);
+    await tapWaiting(container, waiting.body);
+    await type(container, "Edit message", "x".repeat(messageTextPartMaxLength + 1));
+    await press(container, "Save");
+    expect(host.editor.save).not.toHaveBeenCalled();
+    expect(text(container)).toContain("too long");
+    expect(editField(container)?.disabled).toBe(false);
+    expect(editField(container)?.value.length).toBe(messageTextPartMaxLength + 1);
+    await type(container, "Edit message", "Shorter");
+    await press(container, "Save");
+    expect(host.editor.save).toHaveBeenCalledWith([{ text: "Shorter", type: "text" }], 0);
+  });
+
   it("keeps a waiting edit open while composing and releases Save for the completed text", async () => {
     const waiting = said("Include the card fees", null);
     const host = fakeHost(
@@ -5140,6 +5352,92 @@ describe("a task", () => {
     expect(editField(container)).toBeNull();
     expect(text(container)).toContain(waiting.body);
   });
+
+  it("retries a lost save reply as the same edit after the message leaves the queue", async () => {
+    const task = taskAtWork();
+    const waiting = said("Include the card fees", null);
+    const run = { id: task.runId, status: "running" } as const;
+    const host = fakeHost(
+      snapshotFor({
+        entries: [...task.entries, waiting],
+        queue: [waitingInput(waiting, workId)],
+        run,
+        threadId: workId,
+      }),
+    );
+    host.editor.save.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { container } = await mount(host, workId);
+    await tapWaiting(container, waiting.body);
+    await type(container, "Edit message", "Include the card fees and the FX rate");
+    await press(container, "Save");
+    await act(async () =>
+      host.move(
+        snapshotFor({
+          entries: [...task.entries, { ...waiting, runId: task.runId }],
+          queue: [],
+          run,
+          threadId: workId,
+        }),
+      ),
+    );
+    expect(hasButton(container, "Send as new message…")).toBe(false);
+    expect(text(container)).toContain("Couldn’t confirm");
+    expect(editField(container)?.disabled).toBe(true);
+    // A delayed field snapshot must not undo the attempted edit on retry.
+    composerEditorFake.ahead = waiting.body;
+    await press(container, "Save");
+    expect(host.editor.save).toHaveBeenCalledTimes(2);
+    const [first, retry] = host.editor.save.mock.calls;
+    expect(retry).toEqual(first);
+    expect(editField(container)).toBeNull();
+  });
+
+  it.each(["before", "after"])(
+    "retries the same edit when its save reply is lost %s switching apps",
+    async (when) => {
+      const task = taskAtWork();
+      const waiting = said("Include the card fees", null);
+      const run = { id: task.runId, status: "running" } as const;
+      const host = fakeHost(
+        snapshotFor({
+          entries: [...task.entries, waiting],
+          queue: [waitingInput(waiting, workId)],
+          run,
+          threadId: workId,
+        }),
+      );
+      const reply = Promise.withResolvers<never>();
+      host.editor.save.mockReturnValueOnce(reply.promise);
+      const { container } = await mount(host, workId);
+      await tapWaiting(container, waiting.body);
+      const words = "Include the card fees and the FX rate";
+      await type(container, "Edit message", words);
+      await press(container, "Save");
+      const loseReply = () => reply.reject(new TypeError("Lost the reply"));
+      if (when === "before") await act(async () => loseReply());
+      await act(async () => harness.appListeners.forEach((listener) => listener("background")));
+      if (when === "after") await act(async () => loseReply());
+      expect(host.editor.releaseLease).toHaveBeenCalledOnce();
+      expect(host.editor.cancel).not.toHaveBeenCalled();
+      await act(async () =>
+        host.move(
+          snapshotFor({
+            entries: [...task.entries, { ...waiting, body: words, runId: task.runId }],
+            queue: [],
+            run,
+            threadId: workId,
+          }),
+        ),
+      );
+      await act(async () => harness.appListeners.forEach((listener) => listener("active")));
+      await settle();
+      expect(hasButton(container, "Send as new message…")).toBe(false);
+      await press(container, "Save");
+      expect(host.editor.save).toHaveBeenCalledTimes(2);
+      expect(host.editor.save.mock.calls[1]).toEqual(host.editor.save.mock.calls[0]);
+      expect(host.editWaitingMessage).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps an edit the agent took first, and hands it to the composer as a new message", async () => {
     const task = taskAtWork();
@@ -5655,7 +5953,7 @@ describe("a task", () => {
   it("waits out a usage limit in the turn it stopped, and offers Resume once it has reset", async () => {
     const runId = createId("run");
     const waiting = said("Include the card fees", null);
-    const limited = (resetAt: string) => {
+    const limited = (resetAt: string, scheduled = false) => {
       const snapshot = snapshotFor({
         entries: [
           said("Reconcile August", runId),
@@ -5685,6 +5983,7 @@ describe("a task", () => {
                 failureCode: "harness_usage_limit",
                 latestRunCompletedAt: at,
                 usageLimitResetAt: resetAt,
+                ...(scheduled ? { limitRecovery: { runId, resetAt, autoResume: true } } : {}),
               }
             : thread,
         ),
@@ -5699,10 +5998,17 @@ describe("a task", () => {
     expect(hasButton(container, "Resume at reset")).toBe(true);
     expect(hasButton(container, "Switch model")).toBe(false);
     expect(queued()).toContain("Held");
-    expect(queued()).not.toContain("tap Resume");
+    expect(queued()).not.toContain("Press Resume");
     expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
 
-    await act(async () => host.move(limited(new Date(Date.now() - 1_000).toISOString())));
+    const resetAt = new Date(Date.now() - 1_000).toISOString();
+    await act(async () => host.move(limited(resetAt, true)));
+    expect.soft(text(container)).toContain("Auto-resume pending");
+    expect.soft(queued()).not.toContain("Press Resume");
+    expect(hasButton(container, "Resume")).toBe(true);
+    expect(host.resumeThreadInputQueue).not.toHaveBeenCalled();
+
+    await act(async () => host.move(limited(resetAt)));
     expect(hasButton(container, "Resume now")).toBe(true);
     expect(queued()).toContain(
       "Held. Press Resume to go on. What waits here goes first, before a new message.",

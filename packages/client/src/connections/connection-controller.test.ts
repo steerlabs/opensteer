@@ -60,6 +60,37 @@ function lease(): ConnectionLease {
 }
 afterEach(() => vi.useRealTimers());
 describe("session recovery owner", () => {
+  it("resets retry delays after a healthy attachment even when the clock goes back", async () => {
+    vi.useFakeTimers();
+    const closed = Promise.withResolvers<ClientFailure>();
+    let online = false;
+    const connect = vi.fn(async (): Promise<ConnectionLease> => {
+      if (!online) throw new HostTransportError("unreachable");
+      return { ...lease(), closed: closed.promise };
+    });
+    const connection = createConnectionController({
+      driver: { connect },
+      random: () => 1,
+      idleProbes: false,
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(18_899);
+      online = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connection.getSnapshot().phase).toBe("ready");
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      online = false;
+      const before = connect.mock.calls.length;
+      closed.resolve(classifyClientFailure(new HostTransportError("unreachable")));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(connect.mock.calls.length).toBe(before + 1);
+    } finally {
+      connection.dispose();
+    }
+  });
+
   it("keeps a young handshake on reachability validation and resets the sleeping backoff", async () => {
     vi.useFakeTimers();
     const life = lifecycle();
@@ -126,6 +157,54 @@ describe("session recovery owner", () => {
     }
   });
 
+  it("replaces a dead phone socket after a long background and backward clock jump", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const connect = vi.fn(async () => ({ ...lease(), probe: () => new Promise<void>(() => {}) }));
+    const connection = createConnectionController({ driver: { connect }, lifecycle: life.port });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      life.background();
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      expect(connect).toHaveBeenCalledOnce();
+      life.foreground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it.each([
+    { trustMs: 10_000, jump: 60_000, attaches: 2 },
+    { trustMs: 10_000, jump: -60_000, attaches: 2 },
+    { trustMs: Infinity, jump: -60_000, attaches: 1 },
+  ])(
+    "respects a $trustMs ms trust window across a $jump ms wall change with timers paused",
+    async ({ trustMs, jump, attaches }) => {
+      vi.useFakeTimers();
+      const life = lifecycle();
+      const connect = vi.fn(async () => lease());
+      const connection = createConnectionController({
+        driver: { connect },
+        lifecycle: { ...life.port, socketTrustWindowMs: trustMs },
+      });
+      try {
+        connection.start();
+        await vi.advanceTimersByTimeAsync(0);
+        life.background();
+        vi.setSystemTime(Date.now() + jump);
+        life.foreground();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(connect).toHaveBeenCalledTimes(attaches);
+      } finally {
+        connection.dispose();
+      }
+    },
+  );
+
   it("keeps the unreadable-frame cooldown through reachability, path changes, and foreground", async () => {
     vi.useFakeTimers();
     const life = lifecycle();
@@ -150,11 +229,38 @@ describe("session recovery owner", () => {
       life.network("online", "changed");
       life.background();
       life.foreground();
-      await vi.advanceTimersByTimeAsync(299_999);
+      // The cooldown delays the socket, but the person still needs to know the page is stale.
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(connectionNotice(connection.getSnapshot())).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connectionNotice(connection.getSnapshot())).toMatchObject({ code: "connection" });
+      life.network("offline");
+      expect(connectionNotice(connection.getSnapshot())).toMatchObject({ reason: "offline" });
+      life.network("online");
+      expect(connectionNotice(connection.getSnapshot())).toMatchObject({ reason: "reconnecting" });
+      await vi.advanceTimersByTimeAsync(294_999);
       expect(connect).toHaveBeenCalledOnce();
       connection.retry();
       expect(connect).toHaveBeenCalledTimes(2);
       expect(connect.mock.calls[1]![0].intent).toBe("explicit");
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("keeps a retry after an unreadable frame within its cooldown when the clock goes back", async () => {
+    vi.useFakeTimers();
+    const connect = vi.fn(async () => lease());
+    connect.mockRejectedValueOnce(
+      new HostTransportError("unreachable", { reason: "unreadable-frame" }),
+    );
+    const connection = createConnectionController({ driver: { connect }, random: () => 1 });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(100);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(connection.getSnapshot().phase).toBe("ready");
     } finally {
       connection.dispose();
     }
@@ -402,7 +508,7 @@ describe("session recovery owner", () => {
       driver: {
         async connect() {
           connects++;
-          const openedAt = Date.now();
+          const openedAt = performance.now();
           // A half-open socket: it never answers and never closes.
           return {
             ...lease(),
@@ -459,11 +565,53 @@ describe("session recovery owner", () => {
       showInterruption: true,
       issue: { code: "connection", reason: "reconnecting" },
     });
+    vi.setSystemTime(Date.now() - 3_600_000);
     // A computer that is really gone is said to be, once an attempt after that has failed too.
     await vi.advanceTimersByTimeAsync(20_000);
     expect(connection.getSnapshot().issue).toMatchObject({ reason: "unreachable" });
     connection.dispose();
   });
+  it.each(["a network change", "a failed network probe", "overnight sleep"])(
+    "allows the same minute for reconnecting after %s as after a socket close",
+    async (cause) => {
+      vi.useFakeTimers();
+      const life = lifecycle();
+      const connect = vi.fn(async (): Promise<ConnectionLease> => {
+        throw new HostTransportError("unreachable");
+      });
+      connect.mockResolvedValueOnce({ ...lease(), probe: () => new Promise(() => {}) });
+      const connection = createConnectionController({
+        driver: { connect },
+        lifecycle: life.port,
+        liveness: { idleMs: 15_000, deadlineMs: 10_000, reconnectingMs: 60_000 },
+        random: () => 1,
+      });
+      try {
+        connection.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(connection.getSnapshot().phase).toBe("ready");
+        if (cause === "overnight sleep") {
+          life.background();
+          await vi.advanceTimersByTimeAsync(8 * 60 * 60_000);
+          life.foreground();
+        } else if (cause === "a failed network probe") {
+          life.network("online", "same");
+          await vi.advanceTimersByTimeAsync(3_000);
+        } else life.network("online", "changed");
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(connectionNotice(connection.getSnapshot())).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(connectionNotice(connection.getSnapshot())).toMatchObject({
+          reason: "reconnecting",
+        });
+        await vi.advanceTimersByTimeAsync(70_000);
+        expect(connectionNotice(connection.getSnapshot())).toMatchObject({ reason: "unreachable" });
+      } finally {
+        connection.dispose();
+      }
+    },
+  );
+
   describe("while a reply is being written", () => {
     const liveness = {
       idleMs: 15_000,
@@ -475,7 +623,7 @@ describe("session recovery owner", () => {
       let progressAt = 0,
         written = true;
       const connect = vi.fn(async () => {
-        progressAt = Date.now();
+        progressAt = performance.now();
         return {
           ...lease(),
           lastProgressAt: () => progressAt,
@@ -485,7 +633,7 @@ describe("session recovery owner", () => {
               probes.push(Date.now());
               if (answerAfterMs !== null)
                 setTimeout(() => {
-                  progressAt = Date.now();
+                  progressAt = performance.now();
                   resolve();
                 }, answerAfterMs);
             }),
@@ -504,7 +652,7 @@ describe("session recovery owner", () => {
         connection,
         probes,
         text: () => {
-          progressAt = Date.now();
+          progressAt = performance.now();
         },
         ended: () => {
           written = false;
@@ -589,7 +737,7 @@ describe("session recovery owner", () => {
       driver: {
         async connect() {
           connects++;
-          progressAt = Date.now();
+          progressAt = performance.now();
           // A slow cellular link: frames arrive, the pong never does in time.
           return {
             ...lease(),
@@ -607,7 +755,7 @@ describe("session recovery owner", () => {
     expect(probes).toBe(1);
     // Data arrives while the ping is outstanding.
     await vi.advanceTimersByTimeAsync(4_000);
-    progressAt = Date.now();
+    progressAt = performance.now();
     await vi.advanceTimersByTimeAsync(6_000);
     expect(connects).toBe(1);
     expect(connection.getSnapshot().phase).toBe("ready");

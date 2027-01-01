@@ -473,6 +473,26 @@ describe("selection actions own exactly their axis, one history entry each", () 
     expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(place)));
   });
 
+  it("reopens the hidden task from its mark on the current tab without revisiting the page", async () => {
+    await mount((source) => {
+      const place = pageTab(source);
+      return `/tasks/${taskOf(place.occupants[0]!)}${tabSearch(place)}`;
+    });
+    const place = pageTab();
+    const tab = element(`.side-tab[data-place-key="${place.key}"]`);
+    const canvas = element(".place .browser-canvas");
+    const before = history.length;
+    const conversation = element("#workspace-conversation");
+    await click(element('[aria-label="Hide the conversation"]'));
+    await click(element(".side-tab__main", tab));
+    expect(conversation.getAttribute("aria-hidden")).toBe("true");
+
+    await click(element(`.occupant-mark[data-thread-id="${taskOf(place.occupants[0]!)}"]`, tab));
+    expect(conversation.getAttribute("aria-hidden")).toBe("false");
+    expect(history).toHaveLength(before);
+    expect(element(".place .browser-canvas")).toBe(canvas);
+  });
+
   it("a task in the header's family: only the conversation", async () => {
     await mount((source) => `/tasks/${delegating(source)}${tabSearch(pageTab(source))}`);
     const place = pageTab();
@@ -905,6 +925,56 @@ describe("sidebar Tasks until Done", () => {
     await until("The other task never moved to Done", () =>
       expect(doneRows().some((item) => item.threadId === other.threadId)).toBe(true),
     );
+    expect(history.slice(entries)).toEqual([]);
+  });
+
+  async function markDoneWithReplyPending() {
+    await mount("/", { mock: { automations: "absent" } });
+    const { accessMode, environmentId, harnessInstanceId, modelSelection } = client
+      .getSnapshot()
+      .threads.find((thread) => thread.purpose === "task" && thread.status === "idle")!;
+    const seed = (title: string) =>
+      client.seedTask({ accessMode, environmentId, harnessInstanceId, modelSelection, title });
+    const [current, neighbor, remaining] = await act(async () => {
+      const last = await seed("Plan the visit");
+      const second = await seed("Compare hotels");
+      const first = await seed("Check flights");
+      return [first, second, last] as const;
+    });
+    await click(element(".side-task__main", row(current.id)!));
+    expect(history.at(-1)?.path).toBe(`/tasks/${current.id}`);
+    const entries = history.length;
+    const reply = deferred<void>();
+    const setDone = client.setTaskDone.bind(client);
+    // The list update arrives before the reply to this click.
+    vi.spyOn(client, "setTaskDone").mockImplementationOnce(async (id, done) => {
+      const result = await setDone(id, done);
+      await reply.promise;
+      return result;
+    });
+    await click(element(`[aria-label="Mark Done: ${current.title}"]`));
+    await until("The first change never arrived", () => expect(row(current.id)).toBeNull());
+    return { current, neighbor, remaining, entries, reply };
+  }
+
+  it("skips a neighbor that also moved to Done while the first reply was pending", async () => {
+    const { current, neighbor, remaining, entries, reply } = await markDoneWithReplyPending();
+    await click(element(`[aria-label="Mark Done: ${neighbor.title}"]`));
+    await click(shelf());
+    expect(row(current.id)).not.toBeNull();
+    expect(row(neighbor.id)).not.toBeNull();
+    expect(history.slice(entries)).toEqual([]);
+    await act(async () => reply.resolve());
+    expect(history.slice(entries)).toMatchObject([{ path: `/tasks/${remaining.id}` }]);
+  });
+
+  it("stays on a task reopened from Done before the original reply arrives", async () => {
+    const { current, entries, reply } = await markDoneWithReplyPending();
+    await click(shelf());
+    await click(element(`[aria-label="Reopen: ${current.title}"]`));
+    await choose("Active");
+    element(`[aria-label="Mark Done: ${current.title}"]`, row(current.id)!);
+    await act(async () => reply.resolve());
     expect(history.slice(entries)).toEqual([]);
   });
 

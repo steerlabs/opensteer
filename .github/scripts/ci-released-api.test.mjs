@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { updateTag as androidUpdateTag } from "../../scripts/mobile-android-release.ts";
 import { buildTag, updateTag } from "../../scripts/mobile-ios-release.ts";
 import { checkCandidate, checkReleasedApis } from "./ci-released-api.mjs";
@@ -222,6 +223,31 @@ test("offline lint accepts a wider API window and rejects losing the supported v
     checkReleasedApis({ ...f, request: undefined }),
     /v0.1.13-insider.*API 82–83/,
   );
+});
+
+test("the live audit sends its read-only token only to GitHub release lookups", async (t) => {
+  const f = fixture(t);
+  f.commit(82, 81, 81);
+  f.tag("home-v0.1.10");
+  const request = async (url, options) => {
+    const auth = new Headers(options?.headers).get("authorization");
+    if (new URL(url).origin === "https://api.github.com") {
+      if (!auth) return new Response(null, { status: 403 });
+      assert.equal(auth, "Bearer test-token");
+    } else {
+      assert.equal(auth, null);
+    }
+    return f.request(url);
+  };
+  await assert.rejects(checkReleasedApis({ ...f, request }), /Cannot verify GitHub release .*403/);
+  await checkReleasedApis({ ...f, request, githubToken: "test-token" });
+
+  const workflow = parse(
+    readFileSync(new URL("../workflows/released-api.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  const audit = workflow.jobs.live.steps.find((step) => step.run?.endsWith(" --live"));
+  assert.equal(audit.env.GITHUB_TOKEN, "${{ github.token }}");
 });
 
 test("checks published Beta releases, skips drafts and unassociated tags, and verifies Apple independently", async (t) => {

@@ -35,6 +35,8 @@ function setInputValue(input: HTMLInputElement, value: string) {
 
 async function mountWithReminderSpy(options?: { readonly snoozedUntil?: string }) {
   let targetThreadId = "";
+  const listeners = new Set<() => void>();
+  let snoozedUntil = options?.snoozedUntil;
   const dispatched: Array<{ readonly threadId: string; readonly until: string | null }> = [];
   let lastSource: HostSnapshot | null = null;
   let shown: HostSnapshot | null = null;
@@ -49,17 +51,27 @@ async function mountWithReminderSpy(options?: { readonly snoozedUntil?: string }
       const withSnooze = <T extends { readonly thread: HostSnapshot["threads"][number] }>(
         entry: T,
       ): T =>
-        options?.snoozedUntil && entry.thread.id === targetThreadId
-          ? { ...entry, thread: { ...entry.thread, snoozedUntil: options.snoozedUntil } }
+        snoozedUntil && entry.thread.id === targetThreadId
+          ? { ...entry, thread: { ...entry.thread, snoozedUntil } }
           : entry;
       return new Proxy(source, {
         get(target, name) {
+          if (name === "subscribe") {
+            return (listener: () => void) => {
+              listeners.add(listener);
+              const off = target.subscribe(listener);
+              return () => {
+                listeners.delete(listener);
+                off();
+              };
+            };
+          }
           if (name === "getSnapshot") {
             return () => {
               const current = target.getSnapshot();
               if (lastSource !== current) {
                 lastSource = current;
-                shown = options?.snoozedUntil
+                shown = snoozedUntil
                   ? {
                       ...current,
                       tasks: current.tasks
@@ -67,9 +79,7 @@ async function mountWithReminderSpy(options?: { readonly snoozedUntil?: string }
                         : null,
                       activeTasks: current.activeTasks.map(withSnooze),
                       threads: current.threads.map((thread) =>
-                        thread.id === targetThreadId
-                          ? { ...thread, snoozedUntil: options.snoozedUntil }
-                          : thread,
+                        thread.id === targetThreadId ? { ...thread, snoozedUntil } : thread,
                       ),
                     }
                   : current;
@@ -102,10 +112,17 @@ async function mountWithReminderSpy(options?: { readonly snoozedUntil?: string }
     },
   });
 
-  return { targetThreadId, dispatched };
+  function publish(until: string) {
+    snoozedUntil = until;
+    lastSource = null;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+  }
+  return { targetThreadId, dispatched, publish };
 }
 
-async function openRemindMenu(threadId: string) {
+async function openTaskActions(threadId: string) {
   const row = element<HTMLElement>(`.side-task[data-thread-id="${threadId}"]`);
   await act(async () => {
     row.dispatchEvent(
@@ -117,12 +134,20 @@ async function openRemindMenu(threadId: string) {
       }),
     );
   });
-  const remindButton = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-    (item) => item.textContent?.trim() === "Remind me…",
+}
+
+function taskAction(name: string) {
+  const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent?.trim() === name,
   );
-  if (!remindButton) throw new Error("Remind me… menu item not found");
+  if (!button) throw new Error(`${name} menu item not found`);
+  return button;
+}
+
+async function openRemindMenu(threadId: string) {
+  await openTaskActions(threadId);
   await act(async () => {
-    remindButton.click();
+    taskAction("Remind me…").click();
   });
 }
 
@@ -131,6 +156,62 @@ function popover(): HTMLElement {
   if (!node) throw new Error("Remind me popover not found");
   return node;
 }
+
+it.each(["Remind me…", "Wake now"])(
+  "does not let a press on %s cancel a reminder that arrives during the press",
+  async (action) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 0, 7, 8, 45) });
+    const previous = new Date(2027, 0, 7, 8, 30).toISOString();
+    const later = new Date(2027, 0, 7, 9, 45).toISOString();
+    const { targetThreadId, dispatched, publish } = await mountWithReminderSpy(
+      action === "Wake now" ? { snoozedUntil: previous } : undefined,
+    );
+    await openTaskActions(targetThreadId);
+    const pressed = taskAction(action);
+    act(() => {
+      pressed.focus();
+      pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    publish(later);
+    expect(element(`.side-task[data-thread-id="${targetThreadId}"]`).textContent).toContain(
+      reminderTime(later),
+    );
+    const released = taskAction("Wake now");
+    await act(async () => {
+      released.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      // A release on the same button finishes the click.
+      if (released === pressed) released.click();
+    });
+    expect(dispatched).toEqual([]);
+    expect(element('[aria-label="Task actions"]').contains(document.activeElement)).toBe(true);
+    await act(async () => taskAction("Wake now").click());
+    expect(dispatched).toEqual([{ threadId: targetThreadId, until: null }]);
+  },
+);
+
+it("keeps the keyboard in Remind me when the focused time changes", async () => {
+  const { targetThreadId, dispatched } = await mountWithReminderSpy();
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    now: new Date(2027, 0, 7, 8, 45, 59, 900),
+  });
+  await openRemindMenu(targetThreadId);
+  expect(document.activeElement?.textContent).toMatch(/^In 1 hour/);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(popover().contains(document.activeElement)).toBe(true);
+  act(() => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+  });
+  expect(document.activeElement?.textContent).toMatch(/^In 1 hour/);
+  await act(async () => (document.activeElement as HTMLButtonElement).click());
+  expect(dispatched).toEqual([
+    { threadId: targetThreadId, until: new Date(2027, 0, 7, 9, 46).toISOString() },
+  ]);
+});
 
 describe("web task reminders across time zone travel", () => {
   it("prevents silent +3h shift on NY -> LA flight, shows active zone, and offers recovery", async () => {

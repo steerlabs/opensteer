@@ -110,7 +110,7 @@ export function subagentDetail(
       : snapshot.status === "ready" &&
           node.status !== "running" &&
           !snapshot.hasMore &&
-          !entries.some((entry) => entry.kind !== "agent")
+          entries.length === 0
         ? "summary-only"
         : snapshot.status;
   return {

@@ -28,7 +28,7 @@ export function LinuxSize({
     if (!restart) setConfirming(false);
   }, [restart]);
   if (!view) return null;
-  const { keep, keepLabel, growthDetail } = view;
+  const { keep, keepLabel, growth, growthDetail } = view;
   return (
     <>
       <SettingsRow
@@ -63,20 +63,22 @@ export function LinuxSize({
           ) : undefined
         }
       />
-      <SettingsRow
-        id="linux-growth"
-        title={growthTitle}
-        detail={growthDetail && <span id="linux-growth-detail">{growthDetail}</span>}
-        action={
-          <SettingsSwitch
-            label={growthTitle}
-            checked={view.growthOn}
-            {...(growthDetail && { describedBy: "linux-growth-detail" })}
-            disabled={pending}
-            onChange={() => change(view.growth)}
-          />
-        }
-      />
+      {growth ? (
+        <SettingsRow
+          id="linux-growth"
+          title={growthTitle}
+          detail={growthDetail && <span id="linux-growth-detail">{growthDetail}</span>}
+          action={
+            <SettingsSwitch
+              label={growthTitle}
+              checked={view.growthOn}
+              {...(growthDetail && { describedBy: "linux-growth-detail" })}
+              disabled={pending}
+              onChange={() => change(growth)}
+            />
+          }
+        />
+      ) : null}
       {confirming && restart ? (
         <Restart
           workspace={workspace}

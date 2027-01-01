@@ -11,6 +11,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
   use,
 } from "react";
 import { createPortal } from "react-dom";
@@ -84,10 +85,11 @@ const selectActivity = ({ activity }: VoiceSnapshot) => activity;
 const selectTasks = ({ tasks }: VoiceSnapshot) => tasks;
 const selectNotice = ({ notice }: VoiceSnapshot) => notice;
 const selectSince = ({ since }: VoiceSnapshot) => since;
+const connectedSince = ({ phase, since }: VoiceSnapshot) =>
+  phase === "idle" || phase === "connecting" ? null : since;
 const selectAvailable = ({ available }: VoiceSnapshot) => available;
 const selectWorkspaceHint = ({ workspaceHint, notice }: VoiceSnapshot) =>
   notice ? null : (workspaceHint ?? null);
-const selectShowing = ({ notice, phase }: VoiceSnapshot) => phase !== "idle" || notice !== null;
 const selectStatus = (snapshot: VoiceSnapshot) => voiceBar(snapshot).status;
 const selectSpeaker = (snapshot: VoiceSnapshot) => voiceBar(snapshot).speaker;
 const selectWords = (snapshot: VoiceSnapshot) => voiceBar(snapshot).words;
@@ -148,7 +150,9 @@ const dockStore = {
   current: () => docks.at(-1) ?? null,
 };
 function changeDocks(change: () => void) {
+  const previous = dockStore.current();
   change();
+  if (previous === dockStore.current()) return;
   for (const listener of dockListeners) listener();
 }
 
@@ -186,13 +190,65 @@ export function VoiceDock({
  */
 export function VoiceIsland({ ask }: { readonly ask?: ReactNode }) {
   const controller = useContext(VoiceContext);
-  const showing = useVoiceValue(selectShowing);
-  const dock = useSyncExternalStore(dockStore.subscribe, dockStore.current, () => null);
-  if (!controller || !showing) return null;
+  const phase = useVoiceValue(selectPhase);
+  const notice = useVoiceValue(selectNotice);
+  const mute = useRef<HTMLButtonElement>(null);
+  const end = useRef<HTMLButtonElement>(null);
+  const focus = useRef<{ button: typeof mute; since: number; moving: boolean } | null>(null);
+  // React can batch a restart into one render. Observe the boundary while the
+  // control has focus, even when the next call gets the same start time.
+  useLayoutEffect(() => {
+    focus.current = null;
+    return controller?.subscribe(() => {
+      const saved = focus.current;
+      if (!saved) return;
+      if (saved.moving || connectedSince(controller.getSnapshot()) !== saved.since)
+        focus.current = null;
+    });
+  }, [controller]);
+
+  // The old dock detaches before its replacement mounts. Only carry the action
+  // that still has focus then, and abandon the move on any Voice update.
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      dockStore.subscribe(() => {
+        const saved = focus.current;
+        if (saved?.button.current?.isConnected) {
+          if (document.activeElement === saved.button.current) saved.moving = true;
+          else focus.current = null;
+        }
+        notify();
+      }),
+    [],
+  );
+  const dock = useSyncExternalStore(subscribe, dockStore.current, () => null);
+  useLayoutEffect(() => {
+    const saved = focus.current;
+    if (!saved?.moving) return;
+    focus.current = null;
+    if (document.activeElement === document.body)
+      saved.button.current?.focus({ preventScroll: true });
+  }, [dock]);
+  if (!controller || (phase === "idle" && !notice)) return null;
+  const onControlFocus = (button: typeof mute) => {
+    const since = connectedSince(controller.getSnapshot());
+    focus.current = since === null ? null : { button, since, moving: false };
+  };
   const island = (
     <>
       {ask}
-      <Island controller={controller} docked={dock !== null} />
+      {phase === "idle" && notice ? (
+        <Notice controller={controller} docked={dock !== null} notice={notice} />
+      ) : (
+        <Pill
+          controller={controller}
+          docked={dock !== null}
+          mute={mute}
+          end={end}
+          onControlFocus={onControlFocus}
+          phase={phase}
+        />
+      )}
     </>
   );
   return dock ? createPortal(island, dock) : <VoiceFloat>{island}</VoiceFloat>;
@@ -404,14 +460,6 @@ function usePillFit(turn: string | null) {
   return { lane, room, words };
 }
 
-function Island({ controller, docked }: { controller: VoiceControls; docked: boolean }) {
-  const phase = useVoiceValue(selectPhase);
-  const notice = useVoiceValue(selectNotice);
-  if (phase === "idle" && notice)
-    return <Notice controller={controller} docked={docked} notice={notice} />;
-  return <Pill controller={controller} docked={docked} />;
-}
-
 /** Why a call ended or never began: above the message box it is docked at, else a pop-up. */
 function Notice({
   controller,
@@ -468,8 +516,21 @@ function VoicePopUp({
  * Nothing in it scales: the plate slides out from under the controls, and the
  * words are wiped into view by a window that moves with the plate's edge.
  */
-function Pill({ controller, docked }: { controller: VoiceControls; docked: boolean }) {
-  const phase = useVoiceValue(selectPhase);
+function Pill({
+  controller,
+  docked,
+  mute,
+  end,
+  onControlFocus,
+  phase,
+}: {
+  controller: VoiceControls;
+  docked: boolean;
+  mute: RefObject<HTMLButtonElement | null>;
+  end: RefObject<HTMLButtonElement | null>;
+  onControlFocus: (button: RefObject<HTMLButtonElement | null>) => void;
+  phase: VoiceSnapshot["phase"];
+}) {
   const muted = useVoiceValue(selectMuted);
   const tasks = useVoiceValue(selectTasks);
   const status = useVoiceValue(selectStatus);
@@ -512,6 +573,8 @@ function Pill({ controller, docked }: { controller: VoiceControls; docked: boole
           className={`voice-island__button${muted ? " voice-island__button--on" : ""}`}
           disabled={phase === "connecting"}
           onClick={() => controller.setMuted(!muted)}
+          onFocus={() => onControlFocus(mute)}
+          ref={mute}
           title={muted ? "Unmute" : "Mute"}
           type="button"
         >
@@ -521,6 +584,8 @@ function Pill({ controller, docked }: { controller: VoiceControls; docked: boole
           aria-label="End"
           className="voice-island__button voice-island__end"
           onClick={() => void controller.stop()}
+          onFocus={() => onControlFocus(end)}
+          ref={end}
           title="End"
           type="button"
         >

@@ -104,6 +104,7 @@ export function linuxSettings(input: {
   readonly path: string;
   readonly workspace: LinuxWorkspace;
   readonly summary: "given" | "personal" | "linux";
+  readonly guest?: boolean;
 }): string {
   const { id, path, workspace, summary } = input;
   const size = sizeView(workspace, summary === "given");
@@ -144,20 +145,21 @@ export function linuxSettings(input: {
   const confirmations: string[] = [];
   if (size) {
     const keep = size.keep && size.keepLabel ? button(size.keep, size.keepLabel) : "";
-    rows.push(
-      setting(size.title, size.detail, keep),
-      setting(
-        growthTitle,
-        size.growthDetail,
-        flip(size.growthOn, growthTitle, size.growth),
-        size.growthOn,
-      ),
-    );
+    rows.push(setting(size.title, size.detail, keep));
+    if (size.growth)
+      rows.push(
+        setting(
+          growthTitle,
+          size.growthDetail,
+          flip(size.growthOn, growthTitle, size.growth),
+          size.growthOn,
+        ),
+      );
     if (size.restart)
       confirmations.push(
         confirm(
           "Restart now",
-          `${size.detail} ${restartDetail} Opensteer on your Mac or PC lists what runs there now.`,
+          `${size.detail} ${restartDetail}${input.guest ? "" : " Opensteer on your Mac or PC lists what runs there now."}`,
           size.restart,
         ),
       );

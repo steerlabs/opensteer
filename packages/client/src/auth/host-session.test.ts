@@ -200,18 +200,20 @@ describe("HostSession", () => {
   });
 
   it("asks soon again where nobody answered, ever more slowly, and only after the whole pause at a no", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     try {
       const fixture = hostSessionFixture(remotePersonalConnection("connect", 7));
       const { establish } = fixture.exchange;
       const asksAfter = async (ms: number) => {
         const before = establish.mock.calls.length;
-        vi.setSystemTime(Date.now() + ms);
+        vi.advanceTimersByTime(ms);
         await fixture.sessions.recoverUnauthorized(fixture.attachment);
         return establish.mock.calls.length > before;
       };
       establish.mockRejectedValue(new Error("The computer is still starting"));
       expect(await asksAfter(0)).toBe(true);
+      // Correcting the clock after wake must not put off the next sign-in attempt.
+      vi.setSystemTime(Date.now() - 3_600_000);
       for (const pause of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
         expect(await asksAfter(pause - 1)).toBe(false);
         expect(await asksAfter(1)).toBe(true);

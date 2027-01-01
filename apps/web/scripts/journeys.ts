@@ -29,6 +29,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "pane-seams", seconds: 16 },
   { name: "phone-page", seconds: 8 },
   { name: "phone-setup", seconds: 95 },
+  { name: "phone-web", seconds: 5 },
   { name: "pinned-tabs", seconds: 14 },
   { name: "sending", seconds: 29 },
   { name: "sidebar-search", seconds: 20 },

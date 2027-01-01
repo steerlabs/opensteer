@@ -22,7 +22,9 @@ import {
   ManagedHomeClaimReceiptSchema,
   managedWorkspaceCheckPath,
   managedWorkspaceEnrollmentPath,
+  managedWorkspaceStatusPath,
   managedWorkspaceWakePath,
+  workspaceTrafficRestHeader,
   WorkspacePermitCheckSchema,
   WorkspaceWakeSchema,
   personalHostAccessRouteEnvelopeSha256,
@@ -754,8 +756,15 @@ it.each([
         connected: false,
         can: { executeTasks: false, wakeWorkspace: true },
       };
+      const trafficRestUntil = new Date(Date.now() + 60_000).toISOString();
+      computerFetch.mockResolvedValueOnce(
+        new Response(null, {
+          status: 204,
+          headers: { [workspaceTrafficRestHeader]: trafficRestUntil },
+        }),
+      );
       expect(await detail()).toMatchObject([offline]);
-      expect(await detail(environmentId)).toMatchObject([offline]);
+      expect(await detail(environmentId)).toMatchObject([{ ...offline, trafficRestUntil }]);
       // Known to be asleep, it takes a task too, with the engines it last offered.
       asleep.mockReturnValue(true);
       expect(await detail(environmentId)).toMatchObject([
@@ -792,7 +801,10 @@ it.each([
       expect(await hint()).toEqual({ environmentId, canWake: false });
       await expect(wake()).rejects.toMatchObject({ code: "conflict" });
       stopped.mockReturnValue(null);
-      expect(computerFetch).not.toHaveBeenCalled();
+      expect(computerFetch.mock.calls.map(([url]) => String(url))).toEqual([
+        accountOrigin + managedWorkspaceStatusPath(id),
+      ]);
+      computerFetch.mockClear();
 
       await wake();
       expect(wakes).toHaveLength(1);
@@ -2312,15 +2324,18 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
   const confirmed = Promise.withResolvers<void>();
   const claiming = claimingAccount();
   let identity = { deploymentId: "", hostInstanceId: "", hostKeyFingerprint: "" };
-  const start = async () =>
+  const start = async (initialBrowserRunnerEnrollmentToken?: string) =>
     (
       await ownTestDatabaseProducer(database.url, async () => {
-        const runtime = await createHostRuntime(config, {
-          personalAccountGrantFetch: account,
-          accountControlFetch: claiming.fetch(account),
-          accountDirectoryFetch: account,
-          managedConnectorBinary: binary,
-        });
+        const runtime = await createHostRuntime(
+          { ...config, initialBrowserRunnerEnrollmentToken },
+          {
+            personalAccountGrantFetch: account,
+            accountControlFetch: claiming.fetch(account),
+            accountDirectoryFetch: account,
+            managedConnectorBinary: binary,
+          },
+        );
         if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
         return { host: runtime, close: () => runtime.close() };
       })
@@ -2591,6 +2606,38 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     expect((await signedIn()).json()).toMatchObject({
       session: { user: { email: "pat@example.test" } },
     });
+
+    // A backup from before this Home had a browser. Resume must open the door immediately,
+    // even when the person takes longer to decide than the browser normally takes to start.
+    const restoreId = crypto.randomUUID();
+    await host.store.database
+      .updateTable("mainComputer")
+      .set({ restoreId, pausedAt: new Date(), leaseUntil: null })
+      .execute();
+    await host.close();
+    const browserWake = vi.spyOn(OwnBrowserDoor.prototype, "wake");
+    host = await start(randomBytes(32).toString("hex"));
+    expect(browserWake).not.toHaveBeenCalled();
+    const resumed = await injectRpcRequest(
+      host.app,
+      "commands.dispatch",
+      { type: "mainComputer.restore.resume", restoreId, idempotencyKey: crypto.randomUUID() },
+      { ...atRoute, ...doors.desktop },
+    );
+    expect(resumed.statusCode, resumed.body).toBe(200);
+    expect(browserWake).toHaveBeenCalledOnce();
+    const door = browserWake.mock.contexts[0];
+    browserWake.mockRestore();
+    if (!(door instanceof OwnBrowserDoor)) throw new Error("Expected an own browser");
+    await door.idle();
+    expect(door.starting).toBe(true);
+    expect(
+      await host.store.database
+        .selectFrom("runnerEnrollments")
+        .select("id")
+        .where("name", "=", "Cloud Browser")
+        .execute(),
+    ).toHaveLength(1);
 
     // As a Home that has just moved here starts (`awaitAccountConfirmation`). The Account confirms
     // the move once the way to the former computer is gone, and the Host doesn't wait for that.
